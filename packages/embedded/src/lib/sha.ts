@@ -22,6 +22,22 @@ export class Sha256 {
   readonly #schedule = new Uint32Array(64);
   #length = 0;
 
+  /** A hash that absorbed `length` bytes of whole blocks and stood at `state`, as one kept them. */
+  static resume(this: void, state: Uint8Array, length: number): Sha256 {
+    if (state.length !== 32 || length % 64 !== 0)
+      throw new EmbeddedInvariantError("sha256 resumes from a whole-block state only.");
+    const hash = new Sha256();
+    const view = new DataView(state.buffer, state.byteOffset, 32);
+    for (let index = 0; index < 8; index += 1) hash.#words[index] = view.getUint32(index * 4);
+    hash.#length = length;
+    return hash;
+  }
+
+  /** Bytes absorbed so far, every one in a whole block. */
+  get length(): number {
+    return this.#length;
+  }
+
   /** The state after every block absorbed so far. */
   get state(): Uint8Array {
     const out = new DataView(new ArrayBuffer(32));

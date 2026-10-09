@@ -5,6 +5,7 @@ import { Writer } from "./merge/writer";
 import { Ledger } from "./ledger";
 import { Materialize } from "./materialize";
 import { Fields } from "./merge/field";
+import { Images } from "./merge/images";
 import {
   editRequestValidator,
   previewRequestValidator,
@@ -251,12 +252,12 @@ export const detach = mutation({
   },
 });
 
-/** Write a field's state image at its current checkpoint, when one is due. */
+/** One bounded step of a field's state image build, which schedules the next. */
 export const image = internalMutation({
   args: { fieldId: v.id("fields") },
   returns: v.null(),
   handler: async (ctx, args) => {
-    await new Fields(ctx).image(args.fieldId);
+    await new Images(ctx).step(args.fieldId);
     return null;
   },
 });

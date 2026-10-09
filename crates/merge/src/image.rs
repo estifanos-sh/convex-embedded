@@ -3,28 +3,29 @@
 //!
 //! It carries the operations the field's arena keeps — each live contribution, every sequence,
 //! text and tree operation, each container create, each mark with the window its author froze —
-//! grouped by the group that wrote them and placed at that group's height, each count's sum, and
-//! the clock: every actor's latest group with its height and the root of the context it stood on,
-//! and those contexts' tries as the deployment files them (a summary per root, a body per branch).
-//! What the field dropped (a contribution a later one or a retraction saw, a retraction whose
-//! coverage is settled) is not carried, so an image costs what the field holds and its writers,
-//! never its history. `packages/embedded/src/component/merge/image.ts` writes it.
+//! each at the height of the group that wrote it, each count's sum, and the clock: every actor's
+//! latest group with its height and the root of the context it stood on, and those contexts' tries
+//! as the deployment files them (a summary per root, a body per branch). What the field dropped (a
+//! contribution a later one or a retraction saw, a retraction whose coverage is settled) is not
+//! carried, so an image costs what the field holds and its writers, never its history.
+//! `packages/embedded/src/component/merge/image.ts` writes it.
 //!
-//! `0x03 ‖ lineage 32 ‖ clock ‖ contexts ‖ nodes ‖ groups ‖ counts ‖ learned`, each
-//! list a minimal LEB128 count of its items:
+//! The deployment writes an image a bounded slice at a time, as it walks the clock and the arena,
+//! so it is a stream of records in whatever order that walk meets them, and this reader orders
+//! them: `0x03 ‖ lineage 32 ‖ record* ‖ 0x00`, each record a tag and its body:
 //!
-//! - clock: `actor 16 ‖ counter vu64 ‖ height vu64 ‖ (0x00 | 0x01 ‖ cut root 32)`, ascending actor;
-//! - contexts: `root 32 ‖ vu32 ‖ summary`; nodes: `vu32 ‖ body`;
-//! - groups: `group 24 ‖ height vu64 ‖ vu32 kept`, ascending by height then group, each kept
-//!   operation `ordinal vu32 ‖ vu32 ‖ operation ‖ window`, a window `0x00` (none), `0x01` (skip),
-//!   `0x02` (named) or `0x03 ‖ bound ‖ bound`, a bound `0x00` (the text's edge), `0x01 ‖ scalar 28`
+//! - `0x01` fact: `actor 16 ‖ counter vu64 ‖ height vu64 ‖ (0x00 | 0x01 ‖ cut root 32)`, one per
+//!   actor;
+//! - `0x02` context: `root 32 ‖ vu32 ‖ summary`; `0x03` node: `vu32 ‖ body`;
+//! - `0x04` kept operation: `group 24 ‖ height vu64 ‖ ordinal vu32 ‖ vu32 ‖ operation ‖ window`,
+//!   every operation of one group at one height, a window `0x00` (none), `0x01` (skip), `0x02`
+//!   (named) or `0x03 ‖ bound ‖ bound`, a bound `0x00` (the text's edge), `0x01 ‖ scalar 28`
 //!   (beside it) or `0x02 ‖ scalar 28` (holding it);
-//! - counts: `(0x00 | 0x01 ‖ operation 26) ‖ vu32 ‖ ASCII decimal sum`;
-//! - learned: facts as the clock spells them, for placed groups other than each actor's latest,
-//!   which a later witness names; a device keeps here what it learned beside the frames since.
+//! - `0x05` count: `(0x00 | 0x01 ‖ operation 26) ‖ vu32 ‖ ASCII decimal sum`.
 //!
 //! What a pulled frame's witness names below the cut travels beside the frame as [`Learned`]:
-//! `facts ‖ contexts ‖ nodes`, each list spelled as the image spells it.
+//! `facts ‖ contexts ‖ nodes`, each a minimal LEB128 count of its items, each item spelled as its
+//! record's body.
 
 use crate::bytes::Reader;
 use crate::protocol::Group;
@@ -36,6 +37,14 @@ pub type Filed<'a> = ([u8; 32], &'a [u8]);
 
 /// The leading byte of an image.
 pub const IMAGE_TAG: u8 = 0x03;
+
+/// Each record's tag; `END` closes the stream.
+const END: u8 = 0x00;
+const FACT: u8 = 0x01;
+const CONTEXT: u8 = 0x02;
+const NODE: u8 = 0x03;
+const KEPT: u8 = 0x04;
+const COUNT: u8 = 0x05;
 
 /// One actor's latest group in the image's clock.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -91,8 +100,10 @@ pub struct Image<'a> {
     pub groups: Vec<Kept>,
     /// Each count's sum by container, the root as `""`.
     pub counts: Vec<(crate::protocol::Address, String)>,
-    pub learned: Vec<Fact>,
 }
+
+/// The operations of one group an image keeps, gathered from their records.
+type Gathered<'a> = (u64, Vec<(usize, &'a [u8], Option<Window>)>);
 
 struct Cursor<'a>(Reader<'a>);
 
@@ -194,30 +205,60 @@ impl<'a> Image<'a> {
         }
         let lineage = cursor.array()?;
         let mut clock: Vec<Fact> = Vec::new();
-        for _ in 0..cursor.count()? {
-            let fact = cursor.fact()?;
-            if clock.last().is_some_and(|last| last.actor >= fact.actor) {
-                return Err(WireError::NonCanonical);
+        let mut contexts = Vec::new();
+        let mut nodes = Vec::new();
+        let mut gathered: crate::hash::HashMap<[u8; 24], Gathered<'a>> =
+            crate::hash::HashMap::default();
+        let mut counts = Vec::new();
+        loop {
+            match cursor.byte()? {
+                END => break,
+                FACT => clock.push(cursor.fact()?),
+                CONTEXT => contexts.push((cursor.array()?, cursor.framed()?)),
+                NODE => nodes.push(cursor.framed()?),
+                KEPT => {
+                    let id: [u8; 24] = cursor.array()?;
+                    let height = cursor.vu64()?;
+                    let ordinal = cursor.count()?;
+                    let operation = cursor.framed()?;
+                    let window = cursor.window()?;
+                    let group = gathered.entry(id).or_insert_with(|| (height, Vec::new()));
+                    if group.0 != height {
+                        return Err(WireError::NonCanonical);
+                    }
+                    group.1.push((ordinal, operation, window));
+                }
+                COUNT => {
+                    let container = match cursor.byte()? {
+                        0x00 => crate::protocol::Address::Root,
+                        0x01 => crate::protocol::Address::Created(crate::wire::operation_name(
+                            &cursor.array()?,
+                        )?),
+                        _ => return Err(WireError::UnknownTag),
+                    };
+                    let sum = std::str::from_utf8(cursor.framed()?)
+                        .map_err(|_| WireError::InvalidUtf8)?;
+                    counts.push((container, sum.to_owned()));
+                }
+                _ => return Err(WireError::UnknownTag),
             }
-            clock.push(fact);
         }
-        let contexts = cursor.contexts()?;
-        let nodes = cursor.nodes()?;
-        let mut groups: Vec<Kept> = Vec::new();
-        let mut last: Option<(u64, [u8; 24])> = None;
-        for _ in 0..cursor.count()? {
-            let id: [u8; 24] = cursor.array()?;
-            let height = cursor.vu64()?;
-            if last.is_some_and(|last| last >= (height, id)) {
-                return Err(WireError::NonCanonical);
-            }
-            last = Some((height, id));
-            let mut kept = Vec::new();
+        if !cursor.0.rest().is_empty() {
+            return Err(WireError::TrailingBytes);
+        }
+        clock.sort_unstable_by_key(|fact| fact.actor);
+        if clock.windows(2).any(|pair| pair[0].actor == pair[1].actor) {
+            return Err(WireError::NonCanonical);
+        }
+        let mut ordered: Vec<([u8; 24], Gathered<'a>)> = gathered.into_iter().collect();
+        ordered.sort_unstable_by(|(left, (lh, _)), (right, (rh, _))| (lh, left).cmp(&(rh, right)));
+        let mut groups = Vec::with_capacity(ordered.len());
+        for (id, (height, mut operations)) in ordered {
+            operations.sort_unstable_by_key(|(ordinal, _, _)| *ordinal);
+            let mut kept = Vec::with_capacity(operations.len());
             let mut windows = Vec::new();
-            for _ in 0..cursor.count()? {
-                let ordinal = cursor.count()?;
-                let operation = cursor.framed()?;
-                if let Some(window) = cursor.window()? {
+            for (ordinal, operation, window) in operations {
+                if let Some(window) = window {
                     windows.push((ordinal, window));
                 }
                 kept.push((ordinal, operation));
@@ -229,22 +270,6 @@ impl<'a> Image<'a> {
                 windows,
             });
         }
-        let mut counts = Vec::new();
-        for _ in 0..cursor.count()? {
-            let container = match cursor.byte()? {
-                0x00 => crate::protocol::Address::Root,
-                0x01 => crate::protocol::Address::Created(crate::wire::operation_name(
-                    &cursor.array()?,
-                )?),
-                _ => return Err(WireError::UnknownTag),
-            };
-            let sum = std::str::from_utf8(cursor.framed()?).map_err(|_| WireError::InvalidUtf8)?;
-            counts.push((container, sum.to_owned()));
-        }
-        let learned = cursor.facts()?;
-        if !cursor.0.rest().is_empty() {
-            return Err(WireError::TrailingBytes);
-        }
         Ok(Self {
             lineage,
             clock,
@@ -252,7 +277,6 @@ impl<'a> Image<'a> {
             nodes,
             groups,
             counts,
-            learned,
         })
     }
 }

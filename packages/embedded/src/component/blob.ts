@@ -3,6 +3,9 @@ import { bytesHash } from "../lib/hash";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { read as readTime } from "./time";
 
+/** Chunks one transaction reads and deletes: half of Convex's 16 MiB data read. */
+export const CHUNK_SLICE = Math.floor((8 * 1024 * 1024) / WIRE_BLOB_CHUNK_BYTES);
+
 type Chunk = Doc<"chunks">;
 
 /** Content-addressed byte blobs, stored as ordered chunks; a checkpoint names its state image by one. */
@@ -21,46 +24,47 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
       .collect();
   }
 
-  /** Bytes cut into the chunks a blob stores, each with its digest. */
-  static async split(
-    this: void,
-    bytes: ArrayBuffer,
-  ): Promise<Array<{ bytes: ArrayBuffer; hash: string }>> {
-    const source = new Uint8Array(bytes);
-    const chunks: ArrayBuffer[] = [];
-    for (let start = 0; start < source.byteLength; start += WIRE_BLOB_CHUNK_BYTES) {
-      chunks.push(source.slice(start, start + WIRE_BLOB_CHUNK_BYTES).buffer);
-    }
-    return await Promise.all(
-      chunks.map(async (bytes) => ({ bytes, hash: await bytesHash(bytes) })),
-    );
-  }
-
-  /** The blob with this digest, or a new one holding these chunks. `null` when it is held with other bytes. */
-  async write(
-    this: Blobs<MutationCtx>,
-    chunks: readonly { bytes: ArrayBuffer; hash: string }[],
-    hash: string,
-  ): Promise<Id<"blobs"> | null> {
-    const bytes = chunks.reduce((total, chunk) => total + chunk.bytes.byteLength, 0);
-    const existing = await this.ctx.db
-      .query("blobs")
-      .withIndex("by_hash", (q) => q.eq("hash", hash))
-      .unique();
-    if (existing) {
-      return existing.bytes === bytes && existing.chunks === chunks.length ? existing._id : null;
-    }
+  /** A new blob holding nothing yet, to append chunks to and then {@link seal}. */
+  async create(this: Blobs<MutationCtx>): Promise<Id<"blobs">> {
     const now = readTime();
-    const blobId = await this.ctx.db.insert("blobs", {
-      hash,
-      bytes,
-      chunks: chunks.length,
+    return await this.ctx.db.insert("blobs", {
+      hash: "",
+      bytes: 0,
+      chunks: 0,
       createdAt: now,
       updatedAt: now,
     });
-    for (const [ordinal, chunk] of chunks.entries()) {
-      await this.ctx.db.insert("chunks", { blobId, ordinal, ...chunk });
+  }
+
+  /** Append the chunk at `ordinal` to a blob being written. */
+  async write(
+    this: Blobs<MutationCtx>,
+    blobId: Id<"blobs">,
+    ordinal: number,
+    bytes: ArrayBuffer,
+  ): Promise<void> {
+    await this.ctx.db.insert("chunks", { blobId, ordinal, bytes, hash: await bytesHash(bytes) });
+  }
+
+  /**
+   * Name a written blob by the digest of its bytes: the blob that holds them, which is another
+   * blob when one holds that digest already, or `null` when that one holds other bytes.
+   */
+  async seal(
+    this: Blobs<MutationCtx>,
+    blobId: Id<"blobs">,
+    sealed: { hash: string; bytes: number; chunks: number },
+  ): Promise<Id<"blobs"> | null> {
+    const existing = await this.ctx.db
+      .query("blobs")
+      .withIndex("by_hash", (q) => q.eq("hash", sealed.hash))
+      .first();
+    if (existing !== null && existing._id !== blobId) {
+      return existing.bytes === sealed.bytes && existing.chunks === sealed.chunks
+        ? existing._id
+        : null;
     }
+    await this.ctx.db.patch("blobs", blobId, { ...sealed, updatedAt: readTime() });
     return blobId;
   }
 
@@ -75,7 +79,7 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
 
   /**
    * Release the blob `holder` references: nothing when another checkpoint still holds it, else
-   * the blob row and up to `limit` rows of its chunks; `isDone` once none remain. The row goes first, so no digest lookup finds a blob whose
+   * the blob row and up to `limit` rows of its chunks, never more than {@link CHUNK_SLICE}; `isDone` once none remain. The row goes first, so no digest lookup finds a blob whose
    * chunks are going; chunks a release leaves behind are the orphan sweep's.
    */
   async remove(
@@ -92,7 +96,7 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
       await this.ctx.db.delete("blobs", blobId);
       deleted = 1;
     }
-    const budget = Math.max(0, limit - deleted);
+    const budget = Math.min(CHUNK_SLICE, Math.max(0, limit - deleted));
     const chunks = await this.ctx.db
       .query("chunks")
       .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blobId))

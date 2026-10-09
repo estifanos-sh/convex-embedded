@@ -726,6 +726,37 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     };
   }
 
+  /**
+   * Point reads of one tree as it stood at `cursor`: each page the version written at or before it
+   * and superseded after it, if any. A page costs one index range whatever was written since, so a
+   * pass reading a pinned root a slice at a time costs its slice, never the churn since `cursor`.
+   */
+  pinned(fieldId: Id<"fields">, tree: ArenaTree, cursor: bigint): TreeRead {
+    return async (ranges) => {
+      const pages = new Map<string, ArrayBuffer>();
+      for (const [position, last] of ranges) {
+        if (position !== last)
+          throw hostedError("EMBEDDED_INVARIANT", "A pinned arena read names one page at a time.");
+        for await (const version of this.ctx.db
+          .query("arenaPages")
+          .withIndex("by_fieldid_and_tree_and_position_and_since", (q) =>
+            q.eq("fieldId", fieldId).eq("tree", tree).eq("position", position).lte("since", cursor),
+          )
+          .order("desc")) {
+          const until = version.until === undefined ? undefined : Arena.#cursor(version.until);
+          if (until === undefined || until > cursor) {
+            pages.set(position, version.bytes);
+            break;
+          }
+          // Versions of one page never overlap, so one gone before `cursor` ends the search; one
+          // written and superseded within the commit at `cursor` stands beside the version kept.
+          if (Arena.#cursor(version.since) < cursor) break;
+        }
+      }
+      return pages;
+    };
+  }
+
   /** A page version's cursor, which a later transaction always reads committed. */
   static #cursor(this: void, cursor: Doc<"arenaPages">["since"]): bigint {
     if (typeof cursor === "bigint") return cursor;

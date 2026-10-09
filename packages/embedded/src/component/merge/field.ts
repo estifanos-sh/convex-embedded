@@ -1,22 +1,11 @@
-import { Reference } from "../../lib/reference";
 import { Clock, ClockTrie, type Context, Paths } from "../../merge/clock";
 import type { Frame } from "../../merge/frame";
-import {
-  groupAt,
-  hex,
-  identityKeyOf,
-  lineageKey,
-  provisionalKey,
-  unhex,
-} from "../../merge/identity";
-import { bytesHash } from "../../lib/hash";
+import { identityKeyOf, lineageKey, provisionalKey, unhex } from "../../merge/identity";
 import { Blobs } from "../blob";
-import type { internal } from "../_generated/api";
 import { Arena, type ArenaFold } from "./arena";
-import { Image, type Fact, type Filed } from "./image";
+import { Images } from "./images";
 import { Nodes } from "./nodes";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
-import { IMAGE_FLOOR_BYTES } from "../bounds";
 import { read as readTime } from "../time";
 import { Retention } from "../retention";
 import { Effects } from "./effect";
@@ -24,8 +13,6 @@ import type { Placed } from "./admission";
 import type { MergeKind } from "./engine";
 import { hostedError } from "../../lib/error";
 import { Tallies } from "./tallies";
-
-const IMAGE = Reference.make<typeof internal.protocol.image>("protocol:image");
 
 type Field = Doc<"fields">;
 type Checkpoint = Doc<"checkpoints">;
@@ -106,7 +93,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   /**
    * A checkpoint as the wire carries it: its state image, named by the image's blob, which never
    * changes, so a replica paging it reads one image or is told it is stale. A checkpoint before
-   * its first image stands on the empty image, which no wire carries: a replica starts empty and
+   * reads the field's log as the tail past that image.
    * reads the field's log, at most the image floor of it, as the tail past that image.
    */
   static manifest(this: void, checkpoint: Checkpoint | undefined) {
@@ -241,7 +228,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     await tallies.write(arena.tallies);
   }
 
-  /** Write a checkpoint over `current`, carrying its image, and schedule an image when one is due. */
+  /** Write a checkpoint over `current`, carrying its image, and start an image when one is due. */
   async #publish(
     this: Fields<MutationCtx>,
     field: Field,
@@ -279,111 +266,19 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       arena,
       ...image,
     });
-    // A field stands on the empty image until its first is written: a pull reads its whole log.
-    // A push that would leave that log past the floor writes the first image itself, so no pull
-    // reads more than the floor of history past an image, whatever the scheduled image waits on.
-    if (image.image === undefined && bytes >= IMAGE_FLOOR_BYTES) await this.image(field._id);
-    else if (Fields.#due({ bytes, ...image })) {
-      await this.ctx.scheduler.runAfter(0, IMAGE, { fieldId: field._id });
-    }
+    // An image is written in bounded steps from the checkpoint just written, pinned as it stands;
+    // until it is published a pull reads the log past the image before it, or the whole log.
+    if (Images.due({ bytes, ...image }))
+      await new Images(this.ctx).start(field, {
+        lineage: unhex(await this.canonical(field)),
+        through: args.throughCursor,
+        logBytes: bytes,
+        clock: args.clock,
+        values: arena.values,
+      });
     // It stays for collection to take once released.
     if (current && !kept) await this.checkpointRemove(current, 2);
     if (kept) await retention.schedule(field._id);
-  }
-
-  /**
-   * Whether a checkpoint of `bytes` of history is due a new state image: it has none, or it has
-   * folded at least that image's size and {@link IMAGE_FLOOR_BYTES} since, so writing images costs
-   * the history once over and a pull reads at most that much history past one.
-   */
-  static #due(checkpoint: { bytes: number; image?: Checkpoint["image"] }): boolean {
-    const image = checkpoint.image;
-    return (
-      image === undefined ||
-      checkpoint.bytes - image.logBytes >= Math.max(IMAGE_FLOOR_BYTES, image.bytes)
-    );
-  }
-
-  /**
-   * Write the state image of the field at its current checkpoint when one is due, read off the
-   * checkpoint's arena values and the clock it stores: each actor's latest group with its height
-   * and the context it stood on, and those contexts' tries whole.
-   */
-  async image(this: Fields<MutationCtx>, fieldId: Id<"fields">): Promise<void> {
-    const field = await this.ctx.db.get("fields", fieldId);
-    if (!field || field.detached) return;
-    const checkpoint = await this.checkpoint(field);
-    const through = checkpoint?.throughCursor;
-    if (checkpoint === undefined || through === undefined || !Fields.#due(checkpoint)) return;
-    const { arena } = checkpoint;
-    const lineage = unhex(await this.canonical(field));
-    const nodes = new Nodes(this.ctx, field, new Paths());
-    const trie = ClockTrie.stored(new Uint8Array(checkpoint.clock), nodes.paths);
-    await nodes.whole(trie);
-    const leaves = [...trie.leaves()];
-    const facts: Fact[] = [];
-    const contexts: Filed[] = [];
-    const filed = new Set<string>();
-    const bodies = new Map<string, Uint8Array>();
-    for (const leaf of leaves) {
-      const group = await this.ctx.db
-        .query("groups")
-        .withIndex("by_fieldid_and_groupid", (q) =>
-          q.eq("fieldId", field._id).eq("groupId", groupAt(hex(leaf.actor), leaf.counter)),
-        )
-        .unique();
-      const root = group?.root;
-      if (root === undefined)
-        throw hostedError("EMBEDDED_INVARIANT", "A placed group's row names no context root.");
-      facts.push({
-        actor: leaf.actor,
-        counter: leaf.counter,
-        height: leaf.height,
-        cut: unhex(root),
-      });
-      if (filed.has(root)) continue;
-      filed.add(root);
-      const row = await this.ctx.db
-        .query("contexts")
-        .withIndex("by_fieldid_and_root", (q) => q.eq("fieldId", field._id).eq("root", root))
-        .unique();
-      if (row === null)
-        throw hostedError("EMBEDDED_INVARIANT", "A placed group's context is not stored.");
-      const summary = new Uint8Array(row.trie);
-      const trie = ClockTrie.stored(summary, nodes.paths);
-      await nodes.whole(trie);
-      contexts.push([unhex(root), summary]);
-      for (const [key, body] of trie.bodies()) bodies.set(key, body);
-    }
-    const bytes = await Image.encode({
-      lineage,
-      root: arena.values,
-      read: this.arena.read(field._id, "values"),
-      facts,
-      contexts,
-      nodes: [...bodies.values()],
-    });
-    const buffer = bytes.slice().buffer;
-    const hash = await bytesHash(buffer);
-    const blobs = new Blobs(this.ctx);
-    const blobId = await blobs.write(await Blobs.split(buffer), hash);
-    if (blobId === null) return;
-    await this.ctx.db.patch("checkpoints", checkpoint._id, {
-      imageBlobId: blobId,
-      image: {
-        bytes: bytes.length,
-        hash,
-        through,
-        logBytes: checkpoint.bytes,
-      },
-    });
-    const previous = checkpoint.imageBlobId;
-    if (previous !== undefined && previous !== blobId) {
-      const released = await this.ctx.db.get("blobs", previous);
-      await blobs.remove(previous, checkpoint._id, (released?.chunks ?? 0) + 2);
-    }
-    // The log below the new image's cut is collectable now.
-    await new Retention(this.ctx).schedule(field._id);
   }
 
   async create(this: Fields<MutationCtx>, at: Address, kind: MergeKind): Promise<Field> {

@@ -54,6 +54,12 @@ export type TreeRead = (
 /** A tree's entries: each key, a {@link Key} byte string, and its payload. */
 export type Entries = Map<string, Uint8Array>;
 
+/** Where a walk of a tree's entries stands: the leaf it reached, and the last key it took there. */
+export interface Walked {
+  readonly leaf: string;
+  readonly key: string;
+}
+
 export type Changes = ReadonlyMap<string, (held: Uint8Array | undefined) => Uint8Array | undefined>;
 
 /** An arena that disagrees with the history it names; never thrown past the fold that finds it. */
@@ -587,6 +593,48 @@ export class Tree {
       }
     }
     return out.toSorted(byKey);
+  }
+
+  /**
+   * The tree's entries after `after`, leaf by leaf in position order and in key order within a
+   * leaf, each handed to `take` until it declines one: `done` once every entry was taken, and `at`
+   * the last one taken, where the next walk resumes. Each page is read alone and checked against
+   * the node naming it, so a walk reads the nodes on the path to where it resumes, those it
+   * enters, and the leaves it takes from, never the rest of the tree.
+   */
+  static async walk(
+    root: string,
+    after: Walked | undefined,
+    take: (key: string, payload: Uint8Array) => Promise<boolean>,
+    read: TreeRead,
+  ): Promise<{ readonly done: boolean; readonly at: Walked | undefined }> {
+    let at = after;
+    if (root === EMPTY) return { done: true, at };
+    const page = async (position: string) => (await read([[position, position]])).get(position);
+    const visit = async (prefix: string, digest: string): Promise<boolean> => {
+      for (const entry of Tree.node(await page(NODE + prefix), prefix, digest)) {
+        // Leaves are prefix-free, so position order is the walk's: a subtree wholly before the
+        // leaf the walk stopped in was taken whole.
+        if (
+          after !== undefined &&
+          entry.position < after.leaf &&
+          !after.leaf.startsWith(entry.position)
+        )
+          continue;
+        if (entry.branch) {
+          if (!(await visit(entry.position, entry.digest))) return false;
+          continue;
+        }
+        const resumed = after !== undefined && entry.position === after.leaf;
+        for (const [key, payload] of Tree.leaf(await page(entry.position), entry)) {
+          if (resumed && key <= after.key) continue;
+          if (!(await take(key, payload))) return false;
+          at = { leaf: entry.position, key };
+        }
+      }
+      return true;
+    };
+    return { done: await visit("", root), at };
   }
 
   /**

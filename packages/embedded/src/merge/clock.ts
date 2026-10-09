@@ -235,6 +235,13 @@ export class Paths {
     return body;
   }
 
+  /** The branch filed under `key`, with its children held. */
+  branch(key: string): Node {
+    const body = this.#bodies.get(key);
+    if (body === undefined) throw new MissingNode([key]);
+    return body;
+  }
+
   /** Whether the body of the branch filed under `key` is held. */
   has(key: string): boolean {
     return this.#bodies.has(key);
@@ -356,6 +363,47 @@ export class ClockTrie {
 
   #open(node: Node): Node {
     return this.#paths.open(node);
+  }
+
+  /**
+   * Where the trie a stored summary names starts: its one leaf, or the key of the page its root
+   * branch heads; neither for the empty trie.
+   */
+  static head(this: void, summary: Uint8Array): { leaf?: ContextLeaf; page?: string } {
+    if (summary.length === 0) return {};
+    const root = decodeSummary(new ByteReader(summary));
+    return root.sole === undefined ? { page: hex(root.hash) } : { leaf: root.sole };
+  }
+
+  /**
+   * The stored page filed under `key`, walked alone: the body of each branch it holds, the leaves
+   * beneath those branches, and the keys of the pages that branches beneath it head. A whole trie
+   * walked a page at a time from its {@link head} opens each page once, so a pass that stops
+   * between pages resumes from the keys it has yet to open.
+   */
+  static page(
+    this: void,
+    key: string,
+    bytes: Uint8Array,
+  ): { bodies: Uint8Array[]; leaves: ContextLeaf[]; pages: string[] } {
+    const paths = new Paths();
+    paths.loadPage(key, bytes);
+    const head = paths.branch(key);
+    const bodies: Uint8Array[] = [];
+    const leaves: ContextLeaf[] = [];
+    const pages: string[] = [];
+    const stack = [head];
+    for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+      const open = paths.open(node);
+      bodies.push(Paths.encode(open));
+      for (const child of [open.right, open.left]) {
+        if (child === null) continue;
+        if (child.sole !== undefined) leaves.push(child.sole);
+        else if (span(child) === span(head)) stack.push(child);
+        else pages.push(hex(child.hash));
+      }
+    }
+    return { bodies, leaves, pages };
   }
 
   static #with(node: Node | null, entry: ContextLeaf, paths: Paths): Node {

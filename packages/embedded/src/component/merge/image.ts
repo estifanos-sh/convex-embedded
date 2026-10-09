@@ -1,13 +1,21 @@
 import { vu32, vu64 } from "../../merge/bytes";
-import { decodeOperationText, operationGroup, operationOrdinal } from "../../merge/frame";
-import { compareBytes } from "../../merge/identity";
+import { decodeOperationText, operationOrdinal } from "../../merge/frame";
 import { Held } from "./held";
 import { Key, TAG } from "./key";
 import { Order } from "./order";
-import { Finding, Tree, type TreeRead } from "./tree";
+import { Finding } from "./tree";
 
 /** The leading byte of an image: `crates/merge/src/image.rs` `IMAGE_TAG`. */
 const IMAGE_TAG = 0x03;
+/** Each record's leading byte, as `crates/merge/src/image.rs` reads it; `end` closes the image. */
+const RECORD = {
+  end: 0x00,
+  fact: 0x01,
+  context: 0x02,
+  node: 0x03,
+  kept: 0x04,
+  count: 0x05,
+} as const;
 
 /** A placed group as a witness resolves it: its writer, counter, height, and the context it stood on. */
 export interface Fact {
@@ -31,11 +39,13 @@ export interface Learned {
 /**
  * A state image: what a field holds at a fold cut, for a device to install instead of replaying the
  * history behind it. Written from the arena's values index alone, so it costs what the field holds
- * and its writers, never its history. `crates/merge/src/image.rs` reads it and documents the bytes.
+ * and its writers, never its history. It is a stream of records, each spelled here on its own, so
+ * a build writes it a bounded slice at a time; `crates/merge/src/image.rs` reads it, orders its
+ * records and documents the bytes.
  */
 export class Image {
   /** The parts as one buffer, copied once; an image's parts are too many to spread as arguments. */
-  static #join(parts: readonly Uint8Array[]): Uint8Array {
+  static join(this: void, parts: readonly Uint8Array[]): Uint8Array {
     let length = 0;
     for (const part of parts) length += part.length;
     const output = new Uint8Array(length);
@@ -84,86 +94,70 @@ export class Image {
 
   /** What a frame's witness names below a cut, as `merge::image::Learned` reads it. */
   static learned(this: void, learned: Learned): Uint8Array {
-    return Image.#join([
+    return Image.join([
       ...Image.#facts(learned.facts),
       ...Image.#contexts(learned.contexts),
       ...Image.#nodes(learned.nodes),
     ]);
   }
 
+  /** An image's opening: its tag and its field's lineage, before every record. */
+  static head(this: void, lineage: Uint8Array): Uint8Array {
+    return Image.join([Uint8Array.of(IMAGE_TAG), lineage]);
+  }
+
+  /** The byte closing an image, after every record. */
+  static readonly end = Uint8Array.of(RECORD.end);
+
+  /** One actor's latest group in the image's clock. */
+  static fact(this: void, fact: Fact): Uint8Array {
+    return Image.join([Uint8Array.of(RECORD.fact), ...Image.#facts([fact]).slice(1)]);
+  }
+
+  /** A context the clock's facts stand on, as the store files it. */
+  static context(this: void, root: Uint8Array, summary: Uint8Array): Uint8Array {
+    return Image.join([Uint8Array.of(RECORD.context), root, ...Image.#framed(summary)]);
+  }
+
+  /** One branch body of a context's trie. */
+  static node(this: void, body: Uint8Array): Uint8Array {
+    return Image.join([Uint8Array.of(RECORD.node), ...Image.#framed(body)]);
+  }
+
   /**
-   * The image of the field whose values index is rooted at `root`, at the cut `facts` names, with
-   * every context those facts stand on and those tries' nodes.
+   * The records one entry of the arena's values index carries: a count's sum, or each operation
+   * it holds with its bytes whole, read from the pieces beside it with `piece`; none for an entry
+   * of the order or a piece itself, which the operation that owns it carries.
    */
-  static async encode(args: {
-    readonly lineage: Uint8Array;
-    readonly root: string;
-    readonly read: TreeRead;
-    readonly facts: readonly Fact[];
-    readonly contexts: readonly Filed[];
-    readonly nodes: readonly Uint8Array[];
-  }): Promise<Uint8Array> {
-    const entries = await Tree.entries(args.root, args.read);
-    const pieces = new Map(entries);
-    const groups = new Map<
-      string,
-      { id: Uint8Array; height: bigint; kept: [number, Uint8Array, Uint8Array][] }
-    >();
-    const counts: Uint8Array[] = [];
-    let counted = 0;
-    for (const [key, payload] of entries) {
-      const tag = Key.tag(key);
-      if (tag === TAG.count) {
-        const container = Key.container(key);
-        counted += 1;
-        counts.push(
-          ...(container === null ? [Uint8Array.of(0x00)] : [Uint8Array.of(0x01), container]),
-          ...Image.#framed(payload),
-        );
-        continue;
-      }
-      if (tag === TAG.piece || Order.tags.has(tag)) continue;
-      for (const kept of Held.decode(payload)) {
-        const held = await kept.whole(async (piece) => pieces.get(piece));
-        const group = operationGroup(held.id);
-        let entry = groups.get(group);
-        if (entry === undefined) {
-          entry = { id: Image.operation(held.id).subarray(0, 24), height: held.height, kept: [] };
-          groups.set(group, entry);
-        }
-        if (entry.height !== held.height) {
-          throw new Finding(`arena group ${group} holds two heights`);
-        }
-        // The image spells an absent window `0`, and a frozen one as the arena keeps it.
-        entry.kept.push([
-          operationOrdinal(held.id),
-          held.bytes,
-          held.window ?? Uint8Array.of(0x00),
-        ]);
-      }
+  static async entry(
+    this: void,
+    key: string,
+    payload: Uint8Array,
+    piece: (key: string) => Promise<Uint8Array | undefined>,
+  ): Promise<Uint8Array> {
+    const tag = Key.tag(key);
+    if (tag === TAG.count) {
+      const container = Key.container(key);
+      return Image.join([
+        Uint8Array.of(RECORD.count),
+        ...(container === null ? [Uint8Array.of(0x00)] : [Uint8Array.of(0x01), container]),
+        ...Image.#framed(payload),
+      ]);
     }
-    const ordered = [...groups.values()].toSorted(
-      (left, right) =>
-        (left.height < right.height ? -1 : left.height > right.height ? 1 : 0) ||
-        compareBytes(left.id, right.id),
-    );
-    const facts = args.facts.toSorted((left, right) => compareBytes(left.actor, right.actor));
-    const out: Uint8Array[] = [
-      Uint8Array.of(IMAGE_TAG),
-      args.lineage,
-      ...Image.#facts(facts),
-      ...Image.#contexts(args.contexts),
-      ...Image.#nodes(args.nodes),
-      vu32(ordered.length),
-    ];
-    for (const { id, height, kept } of ordered) {
-      out.push(id, vu64(height), vu32(kept.length));
-      for (const [ordinal, operation, window] of kept.toSorted(([left], [right]) => left - right))
-        out.push(vu32(ordinal), ...Image.#framed(operation), window);
+    if (tag === TAG.piece || Order.tags.has(tag)) return new Uint8Array(0);
+    const out: Uint8Array[] = [];
+    for (const kept of Held.decode(payload)) {
+      const held = await kept.whole(piece);
+      // The image spells an absent window `0`, and a frozen one as the arena keeps it.
+      out.push(
+        Uint8Array.of(RECORD.kept),
+        Image.operation(held.id).subarray(0, 24),
+        vu64(held.height),
+        vu32(operationOrdinal(held.id)),
+        ...Image.#framed(held.bytes),
+        held.window ?? Uint8Array.of(0x00),
+      );
     }
-    out.push(vu32(counted));
-    for (const part of counts) out.push(part);
-    out.push(vu32(0));
-    return Image.#join(out);
+    return Image.join(out);
   }
 }

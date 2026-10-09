@@ -395,9 +395,6 @@ impl Engine {
         let mut engine = Self::new(kind).scoped(image.lineage);
         engine.learn_clock(&image.contexts, &image.nodes)?;
         engine.context.install(&image.clock);
-        for fact in &image.learned {
-            engine.context.learn(fact);
-        }
         engine.chain_intact = false;
         for kept in image.groups {
             engine.install_group(kept);

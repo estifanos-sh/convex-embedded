@@ -344,7 +344,9 @@ export default defineSchema({
     bytes: v.bytes(),
     since: v.commitTs(),
     until: v.optional(v.commitTs()),
-  }).index("by_fieldid_and_tree_and_until_and_position", ["fieldId", "tree", "until", "position"]),
+  })
+    .index("by_fieldid_and_tree_and_until_and_position", ["fieldId", "tree", "until", "position"])
+    .index("by_fieldid_and_tree_and_position_and_since", ["fieldId", "tree", "position", "since"]),
 
   /**
    * The arena root each push published: `cursor` the commit that published it, which the
@@ -358,6 +360,42 @@ export default defineSchema({
     root: arenaValidator,
   }).index("by_fieldid_and_through", ["fieldId", "through"]),
 
+  /**
+   * A field's state image being written, a bounded step at a time, at most one per field: the
+   * checkpoint it is for, pinned as its commit, log size, clock and values root, which every step
+   * reads as they stood then; the blob its chunks go to; and how far its walk has come.
+   */
+  images: defineTable({
+    fieldId: v.id("fields"),
+    lineage: v.bytes(),
+    through: v.commitTs(),
+    logBytes: v.number(),
+    clock: v.bytes(),
+    values: v.string(),
+    blobId: v.id("blobs"),
+    /** Walking the clock, then the values index; clearing once published or abandoned. */
+    phase: v.union(v.literal("clock"), v.literal("values"), v.literal("clear")),
+    /** What the clock walk has yet to open, the next last. */
+    stack: v.array(v.string()),
+    /** The values entry the walk took last: the leaf it sits in, and its key. */
+    after: v.object({ leaf: v.string(), key: v.bytes() }).optional(),
+    /** The SHA-256 state over the chunks written, each whole, and the bytes written past them. */
+    digest: v.bytes(),
+    chunks: v.number(),
+    tail: v.bytes(),
+    /** Whether clearing deletes the blob too: the build was abandoned, or its bytes held already. */
+    drop: v.boolean(),
+  })
+    .index("by_fieldid", ["fieldId"])
+    .index("by_blobid", ["blobId"]),
+
+  /** What an image's clock walk has filed once: a context root, or a page of a context's trie. */
+  imageMarks: defineTable({ imageId: v.id("images"), key: v.string() }).index(
+    "by_imageid_and_key",
+    ["imageId", "key"],
+  ),
+
+  /** A content-addressed blob; one an image is still being written to has no hash yet (`""`). */
   blobs: defineTable({
     hash: v.string(),
     bytes: v.number(),

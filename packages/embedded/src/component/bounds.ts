@@ -13,3 +13,11 @@ export const MAX_SOURCE_EFFECTS = Math.min(MAX_SOURCE_BYTES / 1024, 8192 - 1);
  * history past it.
  */
 export const IMAGE_FLOOR_BYTES = 64 * 1024;
+/**
+ * Image bytes one step of a state image's build encodes before it stops: a sixteenth of Convex's
+ * 16 MiB of data read and written a transaction, so the pages a step walks, the tail it carries
+ * and the chunks it writes stay well inside one, with room for the one entry a step may pass it by.
+ */
+export const IMAGE_SLICE_BYTES = 1024 * 1024;
+/** Pages and rows one step of an image's build reads: a quarter of Convex's 4,096 index ranges. */
+export const IMAGE_SLICE_PAGES = 1024;

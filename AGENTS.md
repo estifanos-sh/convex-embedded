@@ -946,8 +946,10 @@ clock nodes, about 710 bytes a group) are kept for admitting a stale author, and
 to its field is kept apart from the log. A `hold` names a field or one checkpoint for a `reason`
 (`export`, `read`) until its `expiresAt`. `protocol.collect(fieldId, limit)` and
 `protocol.orphans(cursor, limit)` each delete a bounded, resumable slice and never touch what an
-unexpired hold names; collection is scheduled by the component, never left to a caller. A reader
-whose checkpoint was collected is answered `stale`.
+unexpired hold names; collection is scheduled by the component, never left to a caller. A slice
+reads and deletes at most `CHUNK_SLICE` blob chunks (half of a transaction's data read), and the
+orphan sweep never takes a blob an image is still being written to. A reader whose checkpoint was
+collected is answered `stale`.
 
 Every push applies the groups it places to the field's arena in its own transaction, once per
 field however many groups the commit carries, and publishes the root it reaches as the field's
@@ -1056,15 +1058,28 @@ scope alone by the cycle law `State` applies, so it costs the container's operat
 field's history. A field the arena cannot render is an `EMBEDDED_INVARIANT`, never a rebuild.
 
 A replica that never held a field pulls its state image instead of its history. The image (`crates/merge/src/image.rs`,
-`component/merge/image.ts`) is what the arena's values index holds at a checkpoint, grouped by the
-group that wrote it at that group's height, each count's sum, and the clock: every actor's latest
-group with its height and the context it stood on, those tries whole. It is written by
-`protocol.image` off the push path, read off the checkpoint's arena and stored clock, and
-named by its own blob, which never changes: a replica paging it reads one image or is answered
-`stale`. Each push carries the newest image onto the checkpoint it writes, and a new one is due
-once the history applied since is at least the image's size and `IMAGE_FLOOR_BYTES`, so writing
-images costs the history once over and a cold pull reads the state and at most that much history
-past it. A replica standing on an image knows
+`component/merge/image.ts`) is what the arena's values index holds at a checkpoint, each operation
+at the height of the group that wrote it, each count's sum, and the clock: every actor's latest
+group with its height and the context it stood on, those tries whole, each context and trie page
+once. It is a stream of records the reader orders, so it is written off the push path as a
+sequence of bounded steps (`Images`, `component/merge/images.ts`, one build a field, its row the
+pass marker, each step scheduling the next with `ctx.scheduler`). A build pins the checkpoint a
+push just wrote: its commit, clock and values root, which persistent arena versions keep readable
+while pushes continue, each page read as the version live at that commit by one point read. Each
+step walks a slice of the clock a page at a time, filing each fact's context and that context's
+trie pages once (`imageMarks`), then a slice of the values index at the pinned root, resuming from
+the leaf and key it took last; it stops once it has encoded `IMAGE_SLICE_BYTES` or read
+`IMAGE_SLICE_PAGES` pages, passing them by at most one entry, so a step costs its slice, never the
+field. It appends what it encoded to the image's blob in whole chunks, carrying the SHA-256 state
+over them and the bytes past the last, so the last step knows the digest, names the blob by it and
+publishes it onto the field's newest checkpoint in one commit: a replica paging it reads one image
+or is answered `stale`. A build whose pinned root was collected, whose field detached, or whose
+field already stands on an image at or past its commit is abandoned; an ended build clears its
+marks, and an abandoned one its chunks, a slice a step. Each push carries the newest image onto the
+checkpoint it writes, and a new one is due once the history applied since is at least the image's
+size and `IMAGE_FLOOR_BYTES`, so writing images costs the history once over and a cold pull reads
+the state and at most that much history past it, plus what lands while an image is written. A
+replica standing on an image knows
 each actor's latest group at its cut, and every group past it it placed; so a pulled effect carries
 (`learned`, each effect self-contained) only the facts and contexts of groups its witnesses name
 at or below the cut that their actor placed another after, which a stale author's witness names.
@@ -1075,9 +1090,9 @@ having learned what that group's witness names from its own clock, at the cost o
 those groups, never the history it held. A checkpoint holds no history: it is the arena, the clock,
 its cut in the log and how much log it has applied, beside the newest image. A field before its first
 image stands on the empty image, so a pull is always an image and the tail past it: a replica
-starts empty and reads the log, which is kept whole until an image stands on it, and a push that
-would leave that log past `IMAGE_FLOOR_BYTES` writes the first image in its own transaction, so no
-pull reads more than the floor of history past the image it stands on. A device reads a
+starts empty and reads the log, which is kept whole until an image stands on it. Its first push
+starts its first image like any other: a push already spends its share of the transaction, and one
+push can carry far more than the floor, so no image is written inside one. A device reads a
 field's history whole however long it grows: hydration reads its effects a bounded page at a
 time, and a pulled checkpoint arrives in hash-verified chunks up to the size it declares, so
 neither is refused for its length.

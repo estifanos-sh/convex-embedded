@@ -3,6 +3,7 @@ import type { Infer } from "convex/values";
 import { hostedError } from "../lib/error";
 import type { internal } from "./_generated/api";
 import { Reference } from "../lib/reference";
+import { CHUNK_SLICE } from "./blob";
 import { Fields } from "./merge/field";
 import type { collectedValidator, retentionReasonValidator, sweptValidator } from "./model";
 import type { Doc, Id, MutationCtx } from "./server";
@@ -114,8 +115,8 @@ export class Retention {
   }
 
   /**
-   * Delete blobs no checkpoint or other blob names, then chunks whose blob row is gone, at most
-   * `limit` rows a call. A blob a hold protects is named by the checkpoint the hold names, so it is
+   * Delete blobs no checkpoint names and no image is being written to, then chunks whose blob row
+   * is gone, at most `limit` rows a call and {@link CHUNK_SLICE} chunks. A blob a hold protects is named by the checkpoint the hold names, so it is
    * never an orphan. The cursor names the phase and the creation time swept through; a blob whose
    * chunks outlast one call is revisited, since its row goes first and its chunks are then found by
    * the chunk phase.
@@ -142,7 +143,11 @@ export class Retention {
           .query("checkpoints")
           .withIndex("by_imageblobid", (q) => q.eq("imageBlobId", blob._id))
           .first();
-        if (image === null) {
+        const building = await this.ctx.db
+          .query("images")
+          .withIndex("by_blobid", (q) => q.eq("blobId", blob._id))
+          .first();
+        if (image === null && building === null) {
           await this.ctx.db.delete("blobs", blob._id);
           budget -= 1;
         }
@@ -153,10 +158,11 @@ export class Retention {
       }
       return { deleted: limit - budget, isDone: false, cursor: "chunks:0" };
     }
+    const take = Math.min(budget, CHUNK_SLICE);
     const page = await this.ctx.db
       .query("chunks")
       .withIndex("by_creation_time", (q) => q.gt("_creationTime", after))
-      .take(budget);
+      .take(take);
     let through = after;
     for (const chunk of page) {
       if ((await this.ctx.db.get("blobs", chunk.blobId)) === null) {
@@ -165,7 +171,7 @@ export class Retention {
       }
       through = chunk._creationTime;
     }
-    return page.length < limit
+    return page.length < take
       ? { deleted: limit - budget, isDone: true, cursor: null }
       : { deleted: limit - budget, isDone: false, cursor: `chunks:${through}` };
   }
