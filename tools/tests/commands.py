@@ -190,13 +190,11 @@ WORKFLOWS = (
     "test bun",
     "test demo --require-deployment",
     "test expo",
-    "test mobile android",
-    "test mobile ios",
     "test rust",
     "test rust -- --release --run-ignored only -E 'package(storage) & binary(cost)'",
     "test rust -- -E 'package(storage) & binary(store) & test(/^migration::/)'",
     "test unit --file tests/unit/expo.ts",
-    "validate --no-deploy --only install generate contract fmt check shape py dead",
+    "validate --only contract fmt check shape py dead",
 )
 
 

@@ -14,7 +14,6 @@ from tool.core.error import InvalidError, MissingError
 from tool.core.outcome import Outcome
 from tool.core.tally import Tally
 from tool.suite.bun import Bun
-from tool.suite.expo import Expo
 from tool.suite.hosted import Hosted
 from tool.suite.rust import Rust
 from tool.suite.vitest import Vitest
@@ -39,14 +38,8 @@ class Lane(StrEnum):
     BUN = "bun"
     SMOKE = "smoke"
     STRESS = "stress"
-    MOBILE = "mobile"
     EXPO = "expo"
     RUST = "rust"
-
-
-class Platform(StrEnum):
-    IOS = "ios"
-    ANDROID = "android"
 
 
 class Test(Command):
@@ -60,7 +53,6 @@ class Test(Command):
         ("tool test server --name inbox", "tests named like `inbox`"),
         ("tool test rust --changed", "the crates the change reaches"),
         ("tool test rust -- -p merge", "`--` hands the rest to nextest"),
-        ("tool test mobile ios", "compile the Expo app for iOS"),
         ("tool test browser --built", "test the dist a CI job downloaded"),
     )
     DEFAULT = (Lane.UNIT, Lane.DEMO_UNIT, Lane.STORAGE, Lane.RUNTIME, Lane.SERVER, Lane.SURFACE)
@@ -68,7 +60,7 @@ class Test(Command):
     # fails unless it runs at least one test and fails and skips none.
     PLAIN = frozenset({Lane.GAUNTLET, Lane.WAL_FENCE})
     SPECIAL = frozenset(
-        {Lane.BROWSER, Lane.BUN, Lane.SMOKE, Lane.STRESS, Lane.MOBILE, Lane.EXPO, Lane.RUST},
+        {Lane.BROWSER, Lane.BUN, Lane.SMOKE, Lane.STRESS, Lane.EXPO, Lane.RUST},
     )
     BROWSER = ("browser", "webkit")
     # Lanes whose files are each minutes of single-threaded work take more of the budget, so they
@@ -80,14 +72,13 @@ class Test(Command):
     DEPLOYED = frozenset({"remote", "demo", "gauntlet"})
     # The vitest lanes that load the Node addon. `dist/native` holds whatever the last native build
     # left there, a bench's or a package's shipped profile without the testkit hooks or one behind
-    # the binding contract, so each of these builds its own first (`validate` builds it once, as
-    # its `native` step, and calls the lanes directly).
+    # the binding contract, so each of these builds its own first.
     ADDON = frozenset(
         {Lane.UNIT, Lane.STORAGE, Lane.RUNTIME, Lane.SURFACE, Lane.REMOTE, Lane.WAL_FENCE},
     )
     LANES = (
         "A vitest project (unit, demo-unit, storage, runtime, server, surface, cost, remote, demo, "
-        "gauntlet, wal-fence), or browser, bun, smoke, stress, mobile, expo (the Expo "
+        "gauntlet, wal-fence), or browser, bun, smoke, stress, expo (the Expo "
         "demo's node tests), rust. None runs "
         "unit, demo-unit, storage, runtime, server and surface after `vp pack`."
     )
@@ -103,10 +94,6 @@ class Test(Command):
                 help=LANES,
                 show_default=False,
             ),
-        ] = None,
-        platform: Annotated[
-            Platform | None,
-            typer.Argument(metavar="PLATFORM", help="mobile: ios or android.", show_default=False),
         ] = None,
         *,
         file: Annotated[
@@ -171,11 +158,6 @@ class Test(Command):
                 what="a Convex deployment URL for the hosted tests",
                 fix="set VITE_CONVEX_URL (in CI, the CONVEX_DEMO_URL secret)",
             )
-        if lane is Lane.MOBILE and platform is None:
-            raise MissingError(
-                what="`tool test mobile` platform",
-                fix="name one: `tool test mobile ios` or `tool test mobile android`",
-            )
         filters = (*(file or ()), *(("-t", name) if name else ()))
         if not built and (lane is None or lane in self.ADDON):
             # The build takes its own `dist` lock and jobserver tokens, never a slot.
@@ -183,8 +165,8 @@ class Test(Command):
         match lane:
             case None:
                 return self.default()
-            case Lane.RUST | Lane.MOBILE:
-                return self.compiled(lane, platform, changed=changed, cost=cost)
+            case Lane.RUST:
+                return self.compiled(changed=changed, cost=cost)
             case lane if lane in self.SPECIAL:
                 return self.special(lane, filters=filters, built=built)
             case Lane.DEMO:
@@ -194,25 +176,14 @@ class Test(Command):
             case lane:
                 return self.lane(lane, filters=filters)
 
-    def compiled(
-        self,
-        lane: Lane,
-        platform: Platform | None,
-        *,
-        changed: bool,
-        cost: bool,
-    ) -> Outcome | None:
-        """Run the rust lane, or compile the Expo app, holding a slot and a jobserver token."""
+    def compiled(self, *, changed: bool, cost: bool) -> Outcome | None:
+        """Run the rust lane, holding a slot and a jobserver token."""
         with (
-            Budget.open(self.shell.env).acquire(self.shell, f"test {lane}") as leased,
+            Budget.open(self.shell.env).acquire(self.shell, "test rust") as leased,
             Budget.open(leased.env).jobserver.acquire(leased) as building,
         ):
-            if lane is Lane.RUST:
-                test = Test(self.workspace, building, self.output)
-                return test.rust(changed=changed, cost=cost, extra=list(self.extra))
-            if platform is not None:
-                Expo(self.workspace, building).compile(platform)
-            return None
+            test = Test(self.workspace, building, self.output)
+            return test.rust(changed=changed, cost=cost, extra=list(self.extra))
 
     def addon(self) -> None:
         Build(self.workspace, self.shell, self.output).native("testkit")
