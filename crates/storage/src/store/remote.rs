@@ -1812,7 +1812,8 @@ impl Txn<'_> {
         }
         let merge = self.remote_pull_merge(&pull.merge, pull.received_time)?;
 
-        let (files, downloads) = self.remote_files_write(&pull.files, pull.received_time)?;
+        let (files, downloads) =
+            self.remote_files_write(&pull.subscription, &pull.files, pull.received_time)?;
 
         let result_changed = match &owning {
             Some(entry) if self.result_write(entry)? => Some(entry.key.clone()),

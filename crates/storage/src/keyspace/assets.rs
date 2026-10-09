@@ -1,5 +1,7 @@
 //! Stored files, pending uploads and pending downloads, each `[table][identity][storage id]` → its
-//! metadata.
+//! metadata; and the hosted files each held page names, `[FileHolders][identity][subscription]
+//! [server storage id]` → empty, with `[FileHoldersByFile][identity][server storage id]
+//! [subscription]` → empty, so a file finds the pages holding it.
 
 use super::counts::Count;
 use super::record::{Record, Values};
@@ -349,5 +351,54 @@ impl Keys<'_> {
             },
         )?;
         Ok(downloads)
+    }
+
+    /// The deployment's ids of the files `subscription` names.
+    pub(crate) fn file_holdings(
+        &mut self,
+        identity: &str,
+        subscription: &str,
+    ) -> Result<Vec<String>, StorageError> {
+        let prefix = self.key(Table::FileHolders, &[identity, subscription]);
+        let mut out = Vec::new();
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                out.push(fields.text()?);
+                Ok(true)
+            },
+        )?;
+        Ok(out)
+    }
+
+    pub(crate) fn file_holder_write(&mut self, identity: &str, subscription: &str, file: &str) {
+        let key = self
+            .key(Table::FileHolders, &[identity, subscription, file])
+            .into_bytes();
+        self.write(key, Vec::new());
+        let key = self
+            .key(Table::FileHoldersByFile, &[identity, file, subscription])
+            .into_bytes();
+        self.write(key, Vec::new());
+    }
+
+    pub(crate) fn file_holder_delete(&mut self, identity: &str, subscription: &str, file: &str) {
+        let key = self
+            .key(Table::FileHolders, &[identity, subscription, file])
+            .into_bytes();
+        self.delete(key);
+        let key = self
+            .key(Table::FileHoldersByFile, &[identity, file, subscription])
+            .into_bytes();
+        self.delete(key);
+    }
+
+    /// Whether any page names the deployment's file `file`.
+    pub(crate) fn file_held(&mut self, identity: &str, file: &str) -> Result<bool, StorageError> {
+        let prefix = self.key(Table::FileHoldersByFile, &[identity, file]);
+        self.held(&prefix)
     }
 }

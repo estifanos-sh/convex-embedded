@@ -1,6 +1,6 @@
 use super::{
-    FileMetadata, HostedFile, IdMapping, IdMappingContent, OriginKind, PendingDownload, RemoteFile,
-    StorageError, Txn,
+    FileMetadata, FxHashSet, HostedFile, IdMapping, IdMappingContent, OriginKind, PendingDownload,
+    RemoteFile, StorageError, Txn,
 };
 
 impl Txn<'_> {
@@ -12,16 +12,19 @@ impl Txn<'_> {
         })
     }
 
-    /// Records what the rows of a page name of the deployment's files: one whose bytes the device
-    /// does not hold waits as a download, and one the deployment no longer holds leaves the device
-    /// with its bytes. Answers the device's ids of the files that left, and whether any waits.
+    /// Records what the rows of `subscription`'s page name of the deployment's files: one whose
+    /// bytes the device does not hold waits as a download, one the deployment no longer holds
+    /// leaves the device with its bytes, and one no held page names any longer leaves the device
+    /// while its id stays mapped. Answers the device's ids of the files that left, and whether any
+    /// waits.
     pub(super) fn remote_files_write(
         &self,
+        subscription: &str,
         files: &[RemoteFile],
         now: i64,
     ) -> Result<(Vec<String>, bool), StorageError> {
         let storage = ["_storage".to_owned()];
-        let mut left = Vec::new();
+        let mut left = self.file_holdings_write(subscription, files)?;
         let mut waiting = false;
         for remote in files {
             // A file this device deleted, or saw the deployment delete, never comes back: ids are
@@ -67,6 +70,67 @@ impl Txn<'_> {
             }
         }
         Ok((left, waiting))
+    }
+
+    /// Writes the files `subscription` names as `files`, and drops the device's copy of each file
+    /// it no longer names that no other held page names. Answers the device's ids of the files
+    /// that left.
+    fn file_holdings_write(
+        &self,
+        subscription: &str,
+        files: &[RemoteFile],
+    ) -> Result<Vec<String>, StorageError> {
+        let identity = self.identity_key.read();
+        let previous = self
+            .driver
+            .keys(&mut |keys| keys.file_holdings(&identity, subscription))?
+            .into_iter()
+            .collect::<FxHashSet<_>>();
+        let current = files
+            .iter()
+            .map(|file| file.storage_id.as_str())
+            .collect::<FxHashSet<_>>();
+        let mut released = Vec::new();
+        self.driver.keys(&mut |keys| {
+            for file in &current {
+                if !previous.contains(*file) {
+                    keys.file_holder_write(&identity, subscription, file);
+                }
+            }
+            for file in &previous {
+                if !current.contains(file.as_str()) {
+                    keys.file_holder_delete(&identity, subscription, file);
+                    if !keys.file_held(&identity, file)? {
+                        released.push(file.clone());
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        released.sort();
+        let mut left = Vec::new();
+        for file in &released {
+            let Some(local) = self.local_id_for_server("_storage", file)? else {
+                continue;
+            };
+            let held = self.driver.keys(&mut |keys| {
+                if keys.upload_read(&identity, &local)?.is_some() {
+                    return Ok(false);
+                }
+                keys.download_delete(&identity, &local);
+                let held = keys.file_read(&identity, &local)?.is_some();
+                if held {
+                    keys.file_delete(&identity, &local);
+                    keys.blob_delete(&identity, &local);
+                }
+                Ok(held)
+            })?;
+            if held {
+                self.origin_delete(OriginKind::Blob, local.as_bytes())?;
+                left.push(local);
+            }
+        }
+        Ok(left)
     }
 
     /// Forgets a file the deployment no longer holds: its bytes, its metadata and any download of

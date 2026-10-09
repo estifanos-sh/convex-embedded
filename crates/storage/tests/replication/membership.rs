@@ -1735,3 +1735,43 @@ fn a_settled_row_no_held_query_lists_leaves_once_every_page_answered_after_it() 
     .settings(support::settings(16))
     .run();
 }
+
+const FILE_ID: &str = "kg2575pnjjhzf95ze91djp5v26b188xr";
+
+fn hosted_file(storage_id: &str) -> RemoteFile {
+    RemoteFile {
+        storage_id: storage_id.into(),
+        file: Some(HostedFile {
+            sha256: "00".repeat(32),
+            size: 1,
+            content_type: None,
+            created_time: 1,
+            url: format!("https://files.test/{storage_id}"),
+        }),
+    }
+}
+
+/// A device holds a hosted file only while a held page names it: a page that stops naming it
+/// keeps it while another page does, and the last page to drop it takes its bytes off the device.
+#[test]
+fn a_hosted_file_leaves_once_no_held_page_names_it() {
+    let path = storage::testkit::Scratch::path("remote-file-holders.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema()).unwrap();
+    let named = |subscription: &str, files: Vec<RemoteFile>, time| {
+        let mut page = snapshot(subscription, Vec::new(), Vec::new(), time);
+        page.files = files;
+        store.remote().page().write(page).unwrap()
+    };
+    named("a", vec![hosted_file(FILE_ID)], 1);
+    named("b", vec![hosted_file(FILE_ID)], 1);
+    let download = store.download().page(None, 1).unwrap().remove(0);
+    assert!(store.download().install(&download, vec![7]).unwrap());
+    let local = download.local_storage_id;
+
+    assert_eq!(named("a", Vec::new(), 2).files, Vec::<String>::new());
+    assert!(store.file().read(&local).unwrap().is_some());
+    let dropped = store.remote().subscription().delete("b", 3).unwrap();
+    assert_eq!(dropped.files, vec![local.clone()]);
+    assert_eq!(store.file().read(&local).unwrap(), None);
+}

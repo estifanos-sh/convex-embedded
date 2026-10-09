@@ -73,6 +73,8 @@ pub(crate) enum Table {
     Downloads = 57,
     SchedulesLocalByState = 58,
     MergeRendered = 59,
+    FileHolders = 60,
+    FileHoldersByFile = 61,
 }
 
 impl Table {
@@ -85,7 +87,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    const GENERATION: [Self; 44] = [
+    const GENERATION: [Self; 46] = [
         Self::Meta,
         Self::Commits,
         Self::CommitsByMutation,
@@ -130,6 +132,8 @@ impl Table {
         Self::Downloads,
         Self::SchedulesLocalByState,
         Self::MergeRendered,
+        Self::FileHolders,
+        Self::FileHoldersByFile,
     ];
 
     /// Each of `tables` by name and tag, and the encodings every table shares.

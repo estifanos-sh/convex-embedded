@@ -80,6 +80,7 @@ impl Subscription<'_> {
                     now_ms,
                     &mut projection,
                 )?;
+                let (files, _) = txn.remote_files_write(subscription, &[], now_ms)?;
                 txn.page_forget(subscription)?;
                 let identity = txn.identity_key.read();
                 txn.driver.keys(&mut |keys| {
@@ -92,7 +93,7 @@ impl Subscription<'_> {
                     merge: Vec::new(),
                     result_changed: None,
                     stale: false,
-                    files: Vec::new(),
+                    files,
                     downloads: false,
                 })
             })?;
