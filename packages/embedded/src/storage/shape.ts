@@ -29,11 +29,9 @@ import type {
   StorageRowChange,
   StoreSchema,
   StoredDoc,
-  TableDef,
   WriteBatch,
 } from "./types";
 import { Rows } from "./rows";
-import { decodeShape } from "../merge/shape";
 import { pendingColumn } from "./types";
 
 /*
@@ -105,10 +103,6 @@ function fieldsOf(value: ConvexValue, what: string): Record<string, unknown> {
 }
 
 /** JSON the artifact wrote from its own typed value; the binding contract pins its shape. */
-export function decodeJson<T>(text: string): T {
-  return JSON.parse(text);
-}
-
 /** The Convex user identity a store or deployment holds, `null` for none. */
 export function decodeIdentity(value: ConvexValue | undefined): UserIdentity | null {
   if (value === undefined || value === null) return null;
@@ -358,7 +352,7 @@ function encodeField(field: MergeFieldDef): Call.MergeFieldDef {
         kind: "text",
         field: field.field,
         ...optional,
-        ...(field.marks === true ? { shape: JSON.stringify({ kind: "text", marks: true }) } : {}),
+        ...(field.marks === true ? { shape: { kind: "text", marks: true } } : {}),
       };
     case "count":
       return { kind: field.kind, field: field.field, ...optional };
@@ -366,37 +360,12 @@ function encodeField(field: MergeFieldDef): Call.MergeFieldDef {
       return {
         kind: "doc",
         field: field.field,
-        projection: JSON.stringify(field.projection),
+        projection: field.projection,
         ...optional,
-        ...(field.shape === undefined ? {} : { shape: JSON.stringify(field.shape) }),
+        ...(field.shape === undefined ? {} : { shape: RuntimeValue.check(field.shape) }),
       };
     case "set":
-      return { kind: "set", field: field.field, member: JSON.stringify(field.member), ...optional };
-  }
-}
-
-function decodeField(field: Call.MergeFieldDef): MergeFieldDef {
-  const optional = field.optional === true ? { optional: true as const } : {};
-  switch (field.kind) {
-    case "text":
-      return {
-        kind: "text",
-        field: field.field,
-        ...optional,
-        ...(field.shape === undefined ? {} : { marks: true as const }),
-      };
-    case "count":
-      return { kind: field.kind, field: field.field, ...optional };
-    case "doc":
-      return {
-        kind: "doc",
-        field: field.field,
-        projection: decodeJson(field.projection),
-        ...optional,
-        ...(field.shape === undefined ? {} : { shape: decodeShape(decodeJson(field.shape)) }),
-      };
-    case "set":
-      return { kind: "set", field: field.field, member: decodeJson(field.member), ...optional };
+      return { kind: "set", field: field.field, member: field.member, ...optional };
   }
 }
 
@@ -415,32 +384,11 @@ export function encodeSchema(schema: StoreSchema): Call.Schema {
         encodedTable.searchIndexes = table.searchIndexes.map(({ name }) => name);
       if (table.mergeFields !== undefined)
         encodedTable.mergeFields = table.mergeFields.map((field) => encodeField(field));
-      if (table.document !== undefined) encodedTable.document = JSON.stringify(table.document);
+      if (table.document !== undefined) encodedTable.document = table.document;
       return encodedTable;
     }),
   };
   return encoded;
-}
-
-export function decodeSchema(schema: Call.Schema): StoreSchema {
-  return {
-    hash: schema.hash,
-    tables: schema.tables.map((table): TableDef => ({
-      name: table.name,
-      placement: table.placement,
-      columns: table.columns,
-      indexes: table.indexes.filter(({ name }) => table.searchIndexes?.includes(name) !== true),
-      ...(table.searchIndexes === undefined
-        ? {}
-        : {
-            searchIndexes: table.indexes.filter(({ name }) => table.searchIndexes?.includes(name)),
-          }),
-      ...(table.mergeFields === undefined
-        ? {}
-        : { mergeFields: table.mergeFields.map((field) => decodeField(field)) }),
-      ...(table.document === undefined ? {} : { document: decodeJson(table.document) }),
-    })),
-  };
 }
 
 export function decodeCandidate(candidate: Call.MigrationCandidate): StoreSetupCandidate {
@@ -452,7 +400,6 @@ export function decodeCandidate(candidate: Call.MigrationCandidate): StoreSetupC
       : { cleanupGeneration: candidate.cleanupGeneration }),
     required: candidate.required,
     resumed: candidate.resumed,
-    sourceSchema: decodeSchema(candidate.sourceSchema),
     deletedGenerations: candidate.deletedGenerations,
   };
 }

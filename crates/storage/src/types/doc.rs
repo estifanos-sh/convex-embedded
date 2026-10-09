@@ -233,8 +233,8 @@ pub struct TableDef {
     /// The table's document validator, as the `ValidatorJSON` the application declared. The store
     /// never reads it, but it is part of the schema the candidate reports back, and a table the
     /// target no longer declares has no other copy of its validator to fall back on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub document: Option<serde_json::Value>,
+    #[serde(skip)]
+    pub document: Option<value::Value>,
     pub indexes: Vec<IndexDef>,
     /// Full-text indexes, each an [`IndexDef`] whose first field is the string field it tokenizes
     /// and whose other fields an equality filter may name.
@@ -250,7 +250,7 @@ pub enum TablePlacement {
     Device,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeFieldDef {
     pub field: String,
@@ -262,15 +262,15 @@ pub struct MergeFieldDef {
     pub optional: bool,
     /// A `doc` field's projection validator, carried for the same reason as
     /// [`TableDef::document`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub projection: Option<serde_json::Value>,
+    #[serde(skip)]
+    pub projection: Option<value::Value>,
     /// A `doc` field's nested kinds, key by key, as `e.doc` reads them off its projection: where
     /// a nested text reads rich.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shape: Option<serde_json::Value>,
+    #[serde(skip)]
+    pub shape: Option<value::Value>,
     /// A `set` field's member validator, carried for the same reason as [`TableDef::document`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub member: Option<serde_json::Value>,
+    #[serde(skip)]
+    pub member: Option<value::Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]

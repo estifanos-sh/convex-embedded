@@ -200,10 +200,10 @@ export const BINDING_DECLARATION = {
     MergeFieldDef: {
       tag: "kind",
       variants: {
-        text: { field: "str", optional: "flag", shape: "json?" },
+        text: { field: "str", optional: "flag", shape: "value?" },
         count: { field: "str", optional: "flag" },
-        doc: { field: "str", optional: "flag", projection: "json", shape: "json?" },
-        set: { field: "str", optional: "flag", member: "json" },
+        doc: { field: "str", optional: "flag", projection: "value", shape: "value?" },
+        set: { field: "str", optional: "flag", member: "value" },
       },
     },
     TableDef: {
@@ -212,7 +212,7 @@ export const BINDING_DECLARATION = {
         placement: "Placement",
         columns: "ColumnDef[]",
         mergeFields: "MergeFieldDef[]?",
-        document: "json?",
+        document: "value?",
         indexes: "IndexDef[]",
         searchIndexes: "str[]?",
       },
@@ -225,7 +225,6 @@ export const BINDING_DECLARATION = {
         activeGeneration: "i64",
         candidateGeneration: "i64",
         cleanupGeneration: "i64?",
-        sourceSchema: "Schema",
         deletedGenerations: "i64[]",
         required: "bool",
         resumed: "bool",

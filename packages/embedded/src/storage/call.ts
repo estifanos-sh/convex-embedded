@@ -189,16 +189,16 @@ export interface IndexDef {
 }
 export type Placement = "replicated" | "device";
 export type MergeFieldDef =
-  | { kind: "text"; field: string; optional?: boolean; shape?: string }
+  | { kind: "text"; field: string; optional?: boolean; shape?: ConvexValue }
   | { kind: "count"; field: string; optional?: boolean }
-  | { kind: "doc"; field: string; optional?: boolean; projection: string; shape?: string }
-  | { kind: "set"; field: string; optional?: boolean; member: string };
+  | { kind: "doc"; field: string; optional?: boolean; projection: ConvexValue; shape?: ConvexValue }
+  | { kind: "set"; field: string; optional?: boolean; member: ConvexValue };
 export interface TableDef {
   name: string;
   placement: Placement;
   columns: ColumnDef[];
   mergeFields?: MergeFieldDef[];
-  document?: string;
+  document?: ConvexValue;
   indexes: IndexDef[];
   searchIndexes?: string[];
 }
@@ -219,7 +219,6 @@ export interface MigrationCandidate {
   activeGeneration: number;
   candidateGeneration: number;
   cleanupGeneration?: number;
-  sourceSchema: Schema;
   deletedGenerations: number[];
   required: boolean;
   resumed: boolean;
@@ -1504,10 +1503,10 @@ function writeMergeFieldDef(out: Writer, value: MergeFieldDef): void {
       out.u32(0);
       out.str(value.field);
       out.bool(value.optional === true);
-      if (value.shape === undefined || value.shape === null) out.byte(0);
+      if (value.shape === undefined) out.byte(0);
       else {
         out.byte(1);
-        out.str(value.shape);
+        out.value(value.shape);
       }
       return;
     case "count":
@@ -1519,18 +1518,18 @@ function writeMergeFieldDef(out: Writer, value: MergeFieldDef): void {
       out.u32(2);
       out.str(value.field);
       out.bool(value.optional === true);
-      out.str(value.projection);
-      if (value.shape === undefined || value.shape === null) out.byte(0);
+      out.value(value.projection);
+      if (value.shape === undefined) out.byte(0);
       else {
         out.byte(1);
-        out.str(value.shape);
+        out.value(value.shape);
       }
       return;
     case "set":
       out.u32(3);
       out.str(value.field);
       out.bool(value.optional === true);
-      out.str(value.member);
+      out.value(value.member);
       return;
   }
 }
@@ -1539,7 +1538,7 @@ function readMergeFieldDef(input: Reader): MergeFieldDef {
     case 0: {
       const $field = input.str();
       const $optional = input.bool();
-      const $shape = input.bool() ? input.str() : undefined;
+      const $shape = input.bool() ? input.value() : undefined;
       const result: Extract<MergeFieldDef, { kind: "text" }> = { kind: "text", field: $field };
       if ($shape !== undefined) result.shape = $shape;
       if ($optional) result.optional = true;
@@ -1555,8 +1554,8 @@ function readMergeFieldDef(input: Reader): MergeFieldDef {
     case 2: {
       const $field = input.str();
       const $optional = input.bool();
-      const $projection = input.str();
-      const $shape = input.bool() ? input.str() : undefined;
+      const $projection = input.value();
+      const $shape = input.bool() ? input.value() : undefined;
       const result: Extract<MergeFieldDef, { kind: "doc" }> = {
         kind: "doc",
         field: $field,
@@ -1569,7 +1568,7 @@ function readMergeFieldDef(input: Reader): MergeFieldDef {
     default: {
       const $field = input.str();
       const $optional = input.bool();
-      const $member = input.str();
+      const $member = input.value();
       const result: Extract<MergeFieldDef, { kind: "set" }> = {
         kind: "set",
         field: $field,
@@ -1595,10 +1594,10 @@ function writeTableDef(out: Writer, value: TableDef): void {
       writeMergeFieldDef(out, v0);
     }
   }
-  if (value.document === undefined || value.document === null) out.byte(0);
+  if (value.document === undefined) out.byte(0);
   else {
     out.byte(1);
-    out.str(value.document);
+    out.value(value.document);
   }
   out.count(value.indexes.length);
   for (const v0 of value.indexes) {
@@ -1618,7 +1617,7 @@ function readTableDef(input: Reader): TableDef {
   const $placement = readPlacement(input);
   const $columns = input.list(() => readColumnDef(input));
   const $mergeFields = input.bool() ? input.list(() => readMergeFieldDef(input)) : undefined;
-  const $document = input.bool() ? input.str() : undefined;
+  const $document = input.bool() ? input.value() : undefined;
   const $indexes = input.list(() => readIndexDef(input));
   const $searchIndexes = input.bool() ? input.list(() => input.str()) : undefined;
   const result: TableDef = {
@@ -1685,7 +1684,6 @@ function writeMigrationCandidate(out: Writer, value: MigrationCandidate): void {
     out.byte(1);
     out.i64(value.cleanupGeneration);
   }
-  writeSchema(out, value.sourceSchema);
   out.count(value.deletedGenerations.length);
   for (const v0 of value.deletedGenerations) {
     out.i64(v0);
@@ -1697,14 +1695,12 @@ function readMigrationCandidate(input: Reader): MigrationCandidate {
   const $activeGeneration = input.i64();
   const $candidateGeneration = input.i64();
   const $cleanupGeneration = input.bool() ? input.i64() : undefined;
-  const $sourceSchema = readSchema(input);
   const $deletedGenerations = input.list(() => input.i64());
   const $required = input.bool();
   const $resumed = input.bool();
   const result: MigrationCandidate = {
     activeGeneration: $activeGeneration,
     candidateGeneration: $candidateGeneration,
-    sourceSchema: $sourceSchema,
     deletedGenerations: $deletedGenerations,
     required: $required,
     resumed: $resumed,

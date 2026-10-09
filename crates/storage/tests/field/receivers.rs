@@ -22,7 +22,7 @@ fn field(name: &str, kind: MergeFieldKind, member: Option<Value>) -> MergeFieldD
         kind,
         optional: false,
         projection: None,
-        member: member.map(|member| serde_json::from_value(member).expect("member validator")),
+        member: member.map(storage::testkit::validator),
         shape: None,
     }
 }

@@ -914,14 +914,17 @@ fn a_merge_field_keeps_its_validators_across_the_stored_schema() {
     let path = storage::testkit::Scratch::path("merge_field_validators.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let mut schema = merge_note_schema('1', false, MergeFieldKind::Doc);
-    schema.tables[0].merge_fields[0].projection =
-        Some(serde_json::json!({ "type": "object", "value": {} }));
+    schema.tables[0].merge_fields[0].projection = Some(storage::testkit::validator(
+        serde_json::json!({ "type": "object", "value": {} }),
+    ));
     schema.tables[0].merge_fields.push(MergeFieldDef {
         field: "tags".into(),
         kind: MergeFieldKind::Set,
         optional: true,
         projection: None,
-        member: Some(serde_json::json!({ "type": "string" })),
+        member: Some(storage::testkit::validator(
+            serde_json::json!({ "type": "string" }),
+        )),
         shape: None,
     });
     store.setup(&schema).unwrap();
@@ -1109,7 +1112,7 @@ fn tag_store(name: &str, member: Option<serde_json::Value>) -> EmbeddedStore {
     )
     .unwrap();
     let mut schema = merge_note_schema('1', false, MergeFieldKind::Set);
-    schema.tables[0].merge_fields[0].member = member;
+    schema.tables[0].merge_fields[0].member = member.map(storage::testkit::validator);
     store.setup(&schema).unwrap();
     commit(&store, note_write(&store, r#"{"title":"draft"}"#));
     store
@@ -1267,11 +1270,13 @@ fn a_row_reads_back_as_written_under_its_shape() {
                 placement: TablePlacement::Device,
                 columns: vec![],
                 merge_fields: vec![],
-                document: Some(serde_json::json!({"type": "object", "value": {
-                    "count": {"fieldType": {"type": "int64"}, "optional": false},
-                    "missing": {"fieldType": {"type": "string"}, "optional": true},
-                    "nested": {"fieldType": {"type": "any"}, "optional": false},
-                }})),
+                document: Some(storage::testkit::validator(
+                    serde_json::json!({"type": "object", "value": {
+                        "count": {"fieldType": {"type": "int64"}, "optional": false},
+                        "missing": {"fieldType": {"type": "string"}, "optional": true},
+                        "nested": {"fieldType": {"type": "any"}, "optional": false},
+                    }}),
+                )),
                 indexes: vec![],
             }],
         })

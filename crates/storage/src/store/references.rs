@@ -2,7 +2,7 @@
 //! references sit in, so localizing a row walks only them. A union's members fold into one shape,
 //! as the TypeScript id seam (`schema/id.ts`) reads every member's ids at the same value.
 
-use serde_json::Value;
+use value::Value;
 
 use crate::error::StorageError;
 

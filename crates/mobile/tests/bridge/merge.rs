@@ -107,7 +107,7 @@ fn a_materialized_read_of_an_unheld_row_is_target_not_live_and_a_malformed_reque
                     merge_fields: Some(vec![MergeFieldDef::Doc {
                         field: "body".to_owned(),
                         optional: false,
-                        projection: "null".to_owned(),
+                        projection: binding::Value::Null,
                         shape: None,
                     }]),
                     document: None,

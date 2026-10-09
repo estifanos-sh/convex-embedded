@@ -569,7 +569,7 @@ export function drawMergeFieldDef(tc: TestCase): MergeFieldDef {
     case 0: {
       const $field = tc.draw(TEXT);
       const $optional = tc.draw(gs.booleans());
-      const $shape = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
+      const $shape = tc.draw(gs.booleans()) ? drawValue(tc, 2) : undefined;
       const result: Extract<MergeFieldDef, { kind: "text" }> = { kind: "text", field: $field };
       if ($shape !== undefined) result.shape = $shape;
       if ($optional) result.optional = true;
@@ -585,8 +585,8 @@ export function drawMergeFieldDef(tc: TestCase): MergeFieldDef {
     case 2: {
       const $field = tc.draw(TEXT);
       const $optional = tc.draw(gs.booleans());
-      const $projection = tc.draw(TEXT);
-      const $shape = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
+      const $projection = drawValue(tc, 2);
+      const $shape = tc.draw(gs.booleans()) ? drawValue(tc, 2) : undefined;
       const result: Extract<MergeFieldDef, { kind: "doc" }> = {
         kind: "doc",
         field: $field,
@@ -599,7 +599,7 @@ export function drawMergeFieldDef(tc: TestCase): MergeFieldDef {
     default: {
       const $field = tc.draw(TEXT);
       const $optional = tc.draw(gs.booleans());
-      const $member = tc.draw(TEXT);
+      const $member = drawValue(tc, 2);
       const result: Extract<MergeFieldDef, { kind: "set" }> = {
         kind: "set",
         field: $field,
@@ -617,7 +617,7 @@ export function drawTableDef(tc: TestCase): TableDef {
   const $mergeFields = tc.draw(gs.booleans())
     ? Array.from({ length: tc.draw(COUNT) }, () => drawMergeFieldDef(tc))
     : undefined;
-  const $document = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
+  const $document = tc.draw(gs.booleans()) ? drawValue(tc, 2) : undefined;
   const $indexes = Array.from({ length: tc.draw(COUNT) }, () => drawIndexDef(tc));
   const $searchIndexes = tc.draw(gs.booleans())
     ? Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT))
@@ -658,14 +658,12 @@ export function drawMigrationCandidate(tc: TestCase): MigrationCandidate {
   const $activeGeneration = tc.draw(SAFE);
   const $candidateGeneration = tc.draw(SAFE);
   const $cleanupGeneration = tc.draw(gs.booleans()) ? tc.draw(SAFE) : undefined;
-  const $sourceSchema = drawSchema(tc);
   const $deletedGenerations = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(SAFE));
   const $required = tc.draw(gs.booleans());
   const $resumed = tc.draw(gs.booleans());
   const result: MigrationCandidate = {
     activeGeneration: $activeGeneration,
     candidateGeneration: $candidateGeneration,
-    sourceSchema: $sourceSchema,
     deletedGenerations: $deletedGenerations,
     required: $required,
     resumed: $resumed,

@@ -469,15 +469,15 @@ fn device_schema(hash: char, indexed: bool) -> StoreSchema {
         // The two generations' validators name different fields, so each keeps its rows under
         // another shape and migration re-encodes every row it copies.
         document: Some(if indexed {
-            serde_json::json!({"type": "object", "value": {
+            storage::testkit::validator(serde_json::json!({"type": "object", "value": {
                 "kind": {"fieldType": {"type": "string"}, "optional": false},
                 "theme": {"fieldType": {"type": "string"}, "optional": true},
-            }})
+            }}))
         } else {
-            serde_json::json!({"type": "object", "value": {
+            storage::testkit::validator(serde_json::json!({"type": "object", "value": {
                 "row": {"fieldType": {"type": "number"}, "optional": false},
                 "zone": {"fieldType": {"type": "string"}, "optional": true},
-            }})
+            }}))
         }),
         indexes: if indexed {
             vec![storage::IndexDef {

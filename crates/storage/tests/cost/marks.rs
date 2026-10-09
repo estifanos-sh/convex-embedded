@@ -36,7 +36,9 @@ fn store(name: &str) -> EmbeddedStore {
                     optional: false,
                     projection: None,
                     member: None,
-                    shape: Some(json!({"kind": "text", "marks": true})),
+                    shape: Some(storage::testkit::validator(
+                        json!({"kind": "text", "marks": true}),
+                    )),
                 }],
                 document: None,
                 indexes: Vec::new(),

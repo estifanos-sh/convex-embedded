@@ -12,7 +12,6 @@ export interface StoreSetupCandidate {
   readonly cleanupGeneration?: number;
   readonly required: boolean;
   readonly resumed: boolean;
-  readonly sourceSchema: StoreSchema;
   readonly deletedGenerations: readonly number[];
 }
 

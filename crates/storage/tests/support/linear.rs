@@ -73,7 +73,9 @@ fn table(name: &str, fields: &[&str], columns: &[&str], indexes: Vec<IndexDef>) 
         placement: TablePlacement::Device,
         columns: columns.iter().map(|name| column(name)).collect(),
         merge_fields: vec![],
-        document: Some(serde_json::json!({ "type": "object", "value": value })),
+        document: Some(storage::testkit::validator(
+            serde_json::json!({ "type": "object", "value": value }),
+        )),
         indexes,
     }
 }

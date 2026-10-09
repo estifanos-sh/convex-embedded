@@ -1,6 +1,5 @@
 //! The schema a generation was laid out for, as its meta keeps it: the store's record codec, with
-//! each declared validator kept as the `ValidatorJSON` text the application gave, which the store
-//! never reads.
+//! each declared validator kept as the value of the `ValidatorJSON` the application gave.
 
 use super::{
     ColumnDef, IndexDef, MergeFieldDef, MergeFieldKind, StoreSchema, TableDef, TablePlacement,
@@ -18,15 +17,12 @@ fn corrupt(what: &'static str) -> StorageError {
     }
 }
 
-fn validator(record: Record, value: Option<&serde_json::Value>) -> Record {
-    record.opt_text(value.map(serde_json::Value::to_string).as_deref())
+fn validator(record: Record, value: Option<&value::Value>) -> Record {
+    record.opt_value(value)
 }
 
-fn read_validator(values: &mut Values<'_>) -> Result<Option<serde_json::Value>, StorageError> {
-    values
-        .opt_text()?
-        .map(|text| serde_json::from_str(&text).map_err(|_| corrupt("schema validator")))
-        .transpose()
+fn read_validator(values: &mut Values<'_>) -> Result<Option<value::Value>, StorageError> {
+    values.opt_value()
 }
 
 fn texts(mut record: Record, texts: &[String]) -> Record {

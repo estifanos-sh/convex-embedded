@@ -23,7 +23,6 @@ use merge::{
     protocol::{Group, Operation as ProtocolOperation},
     AuthoredOperation, Engine, GroupHeader, Refusal,
 };
-use serde_json::Value as JsonValue;
 
 use crate::error::StorageError;
 use crate::field::materialized::Materialized;
@@ -960,7 +959,10 @@ impl MergeField {
     }
 
     #[cfg(feature = "testkit")]
-    pub(crate) fn value_json(&self, kind: MergeFieldKind) -> Result<JsonValue, StorageError> {
+    pub(crate) fn value_json(
+        &self,
+        kind: MergeFieldKind,
+    ) -> Result<serde_json::Value, StorageError> {
         self.value_shaped(kind, None)
             .map(|value| crate::json::encode(&value))
     }
@@ -970,7 +972,7 @@ impl MergeField {
     pub(crate) fn value_shaped(
         &self,
         kind: MergeFieldKind,
-        shape: Option<&JsonValue>,
+        shape: Option<&value::Value>,
     ) -> Result<Value, StorageError> {
         if self.is_empty() {
             return Ok(empty_shaped(kind, shape));
@@ -1034,10 +1036,10 @@ const fn codec(error: &merge::WireError) -> StorageError {
 
 /// The value a field of each kind reads as while it holds nothing.
 /// A field's empty value as its shape declares it: a rich text's is `{ text: "", marks: [] }`.
-pub(crate) fn empty_shaped(kind: MergeFieldKind, shape: Option<&JsonValue>) -> Value {
+pub(crate) fn empty_shaped(kind: MergeFieldKind, shape: Option<&value::Value>) -> Value {
     let rich = shape
         .and_then(|shape| shape.get("marks"))
-        .and_then(JsonValue::as_bool)
+        .and_then(value::Value::as_bool)
         == Some(true);
     if kind == MergeFieldKind::Text && rich {
         return Value::Object(std::collections::BTreeMap::from([

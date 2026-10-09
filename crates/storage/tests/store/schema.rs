@@ -29,12 +29,12 @@ fn texts(tc: &TestCase) -> Vec<String> {
 }
 
 /// A validator as the application declares one: JSON the store carries without reading.
-fn validator(tc: &TestCase) -> Option<serde_json::Value> {
+fn validator(tc: &TestCase) -> Option<storage::Value> {
     tc.draw(gs::booleans()).then(|| {
-        serde_json::json!({
+        storage::testkit::validator(serde_json::json!({
             "type": text(tc),
             "value": { text(tc): { "optional": tc.draw(gs::booleans()), "n": tc.draw(gs::integers::<i32>()) } },
-        })
+        }))
     })
 }
 
@@ -118,7 +118,9 @@ fn a_stored_validator_text_spelled_another_way_is_refused() {
             placement: TablePlacement::Replicated,
             columns: Vec::new(),
             merge_fields: Vec::new(),
-            document: Some(serde_json::json!({ "type": "any" })),
+            document: Some(storage::testkit::validator(
+                serde_json::json!({ "type": "any" }),
+            )),
             indexes: Vec::new(),
             search_indexes: Vec::new(),
         }],

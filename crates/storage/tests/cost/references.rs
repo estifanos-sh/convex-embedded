@@ -21,7 +21,7 @@ fn schema() -> StoreSchema {
         placement: TablePlacement::Replicated,
         columns: Vec::new(),
         merge_fields: Vec::new(),
-        document: Some(document),
+        document: Some(storage::testkit::validator(document)),
         indexes: Vec::new(),
     };
     StoreSchema {

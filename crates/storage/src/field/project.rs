@@ -19,7 +19,6 @@ use merge::hash::{HashMap, HashSet};
 use merge::protocol::{Address, CanonicalValue};
 use merge::Engine;
 use rustc_hash::FxHashSet;
-use serde_json::Value as JsonValue;
 use value::Value;
 
 use crate::error::StorageError;
@@ -104,7 +103,7 @@ pub(crate) fn project(engine: &Engine, id: Address) -> Result<Projection, Storag
 pub(crate) fn project_shaped(
     engine: &Engine,
     id: Address,
-    shape: Option<&JsonValue>,
+    shape: Option<&value::Value>,
 ) -> Result<Projection, StorageError> {
     let mut projector = Projector {
         engine,
@@ -157,7 +156,7 @@ impl Projector<'_> {
 
     /// Every text container the shape declares rich, found by walking from `root` beside the
     /// shape: a map's keys, a list's elements and a tree's nodes each carry their own.
-    fn rich_texts(&mut self, root: Address, shape: &JsonValue) -> HashSet<Address> {
+    fn rich_texts(&mut self, root: Address, shape: &value::Value) -> HashSet<Address> {
         let mut rich = HashSet::default();
         let mut pending = vec![(root, shape)];
         while let Some((id, shape)) = pending.pop() {
@@ -166,8 +165,8 @@ impl Projector<'_> {
             };
             match &*observed {
                 Observed::Text(_) => {
-                    if shape.get("kind").and_then(JsonValue::as_str) == Some("text")
-                        && shape.get("marks").and_then(JsonValue::as_bool) == Some(true)
+                    if shape.get("kind").and_then(value::Value::as_str) == Some("text")
+                        && shape.get("marks").and_then(value::Value::as_bool) == Some(true)
                     {
                         rich.insert(id);
                     }

@@ -158,6 +158,30 @@ impl Value {
         }
     }
 
+    #[must_use]
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Boolean(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_array(&self) -> Option<&[Self]> {
+        match self {
+            Self::Array(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_object(&self) -> Option<&BTreeMap<String, Self>> {
+        match self {
+            Self::Object(fields) => Some(fields),
+            _ => None,
+        }
+    }
+
     /// The value an RFC 6901 JSON Pointer names: `""` the whole value, else `/`-separated
     /// tokens, `~1` spelling `/` and `~0` spelling `~`, an array token a decimal index with no
     /// leading zero.

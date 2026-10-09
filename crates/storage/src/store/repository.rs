@@ -486,7 +486,7 @@ impl Txn<'_> {
         &self,
         manifest: &crate::types::MergeFieldManifest,
         kind: crate::types::MergeFieldKind,
-        shape: Option<&serde_json::Value>,
+        shape: Option<&value::Value>,
     ) -> Result<Option<value::Value>, StorageError> {
         if manifest.kind != kind {
             return Err(StorageError::Unsatisfiable(

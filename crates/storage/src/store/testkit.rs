@@ -81,6 +81,29 @@ pub(crate) fn actor() -> Option<[u8; 16]> {
     Some(actor)
 }
 
+/// A `ValidatorJSON` as the value the binding carries it as: the JSON's own structure, every number
+/// a double, and no Convex JSON tag read.
+#[must_use]
+pub fn validator(json: serde_json::Value) -> value::Value {
+    match json {
+        serde_json::Value::Null => value::Value::Null,
+        serde_json::Value::Bool(flag) => value::Value::Boolean(flag),
+        serde_json::Value::Number(number) => {
+            value::Value::Float64(number.as_f64().unwrap_or(f64::NAN))
+        }
+        serde_json::Value::String(text) => value::Value::String(text),
+        serde_json::Value::Array(items) => {
+            value::Value::Array(items.into_iter().map(validator).collect())
+        }
+        serde_json::Value::Object(fields) => value::Value::Object(
+            fields
+                .into_iter()
+                .map(|(name, field)| (name, validator(field)))
+                .collect(),
+        ),
+    }
+}
+
 /// The bytes a generation's meta keeps `schema` as.
 #[must_use]
 pub fn schema_encode(schema: &StoreSchema) -> Vec<u8> {

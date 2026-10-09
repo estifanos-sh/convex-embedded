@@ -35,10 +35,6 @@ fn invalid(what: &str) -> Failure {
     StorageError::InvalidArgument(format!("invalid {what}")).into()
 }
 
-fn json(text: &str, what: &str) -> Result<serde_json::Value, Failure> {
-    serde_json::from_str(text).map_err(|_| invalid(what))
-}
-
 /// The largest document the store keeps, measured as its Convex JSON text.
 const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
 
@@ -463,11 +459,6 @@ impl TryFrom<Schema> for storage::StoreSchema {
     type Error = Failure;
 
     fn try_from(schema: Schema) -> Result<Self, Failure> {
-        let value = |text: Option<String>| {
-            text.as_deref()
-                .map(|text| json(text, "validator JSON"))
-                .transpose()
-        };
         let mut tables = Vec::with_capacity(schema.tables.len());
         for table in schema.tables {
             let searched = table.search_indexes.unwrap_or_default();
@@ -500,7 +491,7 @@ impl TryFrom<Schema> for storage::StoreSchema {
                         optional,
                         shape,
                     } => storage::MergeFieldDef {
-                        shape: value(shape)?,
+                        shape,
                         ..merge_field(field, storage::MergeFieldKind::Text, optional)
                     },
                     crate::MergeFieldDef::Count { field, optional } => {
@@ -512,8 +503,8 @@ impl TryFrom<Schema> for storage::StoreSchema {
                         projection,
                         shape,
                     } => storage::MergeFieldDef {
-                        projection: value(Some(projection))?,
-                        shape: value(shape)?,
+                        projection: Some(projection),
+                        shape,
                         ..merge_field(field, storage::MergeFieldKind::Doc, optional)
                     },
                     crate::MergeFieldDef::Set {
@@ -521,7 +512,7 @@ impl TryFrom<Schema> for storage::StoreSchema {
                         optional,
                         member,
                     } => storage::MergeFieldDef {
-                        member: value(Some(member))?,
+                        member: Some(member),
                         ..merge_field(field, storage::MergeFieldKind::Set, optional)
                     },
                 });
@@ -542,7 +533,7 @@ impl TryFrom<Schema> for storage::StoreSchema {
                     })
                     .collect(),
                 merge_fields,
-                document: value(table.document)?,
+                document: table.document,
                 indexes,
             });
         }
@@ -565,81 +556,6 @@ fn merge_field(
         projection: None,
         member: None,
         shape: None,
-    }
-}
-
-impl From<storage::StoreSchema> for Schema {
-    fn from(schema: storage::StoreSchema) -> Self {
-        let text = |value: Option<serde_json::Value>| value.map(|value| value.to_string());
-        Self {
-            hash: schema.hash,
-            tables: schema
-                .tables
-                .into_iter()
-                .map(|table| crate::TableDef {
-                    name: table.name,
-                    placement: match table.placement {
-                        storage::TablePlacement::Replicated => crate::Placement::Replicated,
-                        storage::TablePlacement::Device => crate::Placement::Device,
-                    },
-                    columns: table
-                        .columns
-                        .into_iter()
-                        .map(|column| crate::ColumnDef {
-                            name: column.name,
-                            field: column.field,
-                        })
-                        .collect(),
-                    merge_fields: Some(
-                        table
-                            .merge_fields
-                            .into_iter()
-                            .map(|field| match field.kind {
-                                storage::MergeFieldKind::Text => crate::MergeFieldDef::Text {
-                                    field: field.field,
-                                    optional: field.optional,
-                                    shape: text(field.shape),
-                                },
-                                storage::MergeFieldKind::Count => crate::MergeFieldDef::Count {
-                                    field: field.field,
-                                    optional: field.optional,
-                                },
-                                storage::MergeFieldKind::Doc => crate::MergeFieldDef::Doc {
-                                    field: field.field,
-                                    optional: field.optional,
-                                    projection: text(field.projection)
-                                        .unwrap_or_else(|| "null".to_owned()),
-                                    shape: text(field.shape),
-                                },
-                                storage::MergeFieldKind::Set => crate::MergeFieldDef::Set {
-                                    field: field.field,
-                                    optional: field.optional,
-                                    member: text(field.member).unwrap_or_else(|| "null".to_owned()),
-                                },
-                            })
-                            .collect(),
-                    ),
-                    document: text(table.document),
-                    search_indexes: (!table.search_indexes.is_empty()).then(|| {
-                        table
-                            .search_indexes
-                            .iter()
-                            .map(|index| index.name.clone())
-                            .collect()
-                    }),
-                    indexes: table
-                        .indexes
-                        .into_iter()
-                        .chain(table.search_indexes)
-                        .map(|index| crate::IndexDef {
-                            name: index.name,
-                            fields: index.fields,
-                            columns: index.columns,
-                        })
-                        .collect(),
-                })
-                .collect(),
-        }
     }
 }
 
@@ -835,7 +751,6 @@ impl Handler for EmbeddedStore {
             active_generation: candidate.active_generation,
             candidate_generation: candidate.candidate_generation,
             cleanup_generation: candidate.cleanup_generation,
-            source_schema: candidate.source_schema.into(),
             deleted_generations: candidate.deleted_generations,
             required: candidate.required,
             resumed: candidate.resumed,

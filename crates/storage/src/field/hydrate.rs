@@ -5,8 +5,6 @@
 //! what it received: there is one encoding of a group, and the bytes a device hashed are the bytes
 //! every other device merges.
 
-use serde_json::Value as JsonValue;
-
 use crate::error::StorageError;
 use crate::field::state::{empty_shaped, MergeField, SEED_ACTOR};
 use crate::field::MergeAuthorPlan;
@@ -249,7 +247,7 @@ pub(crate) fn update_frames(update: &[u8]) -> Result<Vec<&[u8]>, StorageError> {
 pub(crate) fn merge_doc_value(
     field: &MergeField,
     kind: MergeFieldKind,
-    shape: Option<&JsonValue>,
+    shape: Option<&value::Value>,
 ) -> Result<value::Value, StorageError> {
     if field.is_empty() {
         return Ok(empty_shaped(kind, shape));
@@ -281,6 +279,8 @@ fn whole(value: f64, what: &str) -> Result<i64, StorageError> {
 
 #[cfg(test)]
 mod field_tests {
+    use serde_json::Value as JsonValue;
+
     use super::*;
     use crate::types::MergeRepositoryIntentKind;
     use merge::bytes::hex;

@@ -197,7 +197,7 @@ fn schema(nested: &Shape) -> StoreSchema {
             Vec::new()
         },
         merge_fields: Vec::new(),
-        document: Some(document),
+        document: Some(storage::testkit::validator(document)),
         indexes: if indexed {
             vec![IndexDef {
                 name: "by_ref".into(),

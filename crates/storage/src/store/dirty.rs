@@ -291,10 +291,7 @@ impl Txn<'_> {
 }
 
 /// The validator of `field`, a dotted path, inside a table's document validator.
-fn field_validator<'a>(
-    document: &'a serde_json::Value,
-    field: &str,
-) -> Option<&'a serde_json::Value> {
+fn field_validator<'a>(document: &'a value::Value, field: &str) -> Option<&'a value::Value> {
     let mut validator = document;
     for segment in field.split('.') {
         validator = validator.get("value")?.get(segment)?.get("fieldType")?;
@@ -304,25 +301,19 @@ fn field_validator<'a>(
 
 /// Each string `value` holds where `validator` declares a `v.id`, with the table it names.
 fn collect_ids<'v>(
-    validator: &'v serde_json::Value,
+    validator: &'v value::Value,
     value: &'v mut value::Value,
     ids: &mut Vec<(&'v str, &'v mut String)>,
 ) {
-    let kind = validator.get("type").and_then(serde_json::Value::as_str);
+    let kind = validator.get("type").and_then(value::Value::as_str);
     match (kind, value) {
         (Some("id"), value::Value::String(id)) => {
-            if let Some(owner) = validator
-                .get("tableName")
-                .and_then(serde_json::Value::as_str)
-            {
+            if let Some(owner) = validator.get("tableName").and_then(value::Value::as_str) {
                 ids.push((owner, id));
             }
         }
         (Some("object"), value::Value::Object(object)) => {
-            let Some(fields) = validator
-                .get("value")
-                .and_then(serde_json::Value::as_object)
-            else {
+            let Some(fields) = validator.get("value").and_then(value::Value::as_object) else {
                 return;
             };
             for (name, child) in object.iter_mut() {
@@ -358,11 +349,11 @@ fn collect_ids<'v>(
         }
         (Some("union"), value) => {
             // A union names an id when one member does; the first such member decides.
-            let members = validator.get("value").and_then(serde_json::Value::as_array);
+            let members = validator.get("value").and_then(value::Value::as_array);
             if let Some(member) = members
                 .into_iter()
                 .flatten()
-                .find(|member| member.get("type").and_then(serde_json::Value::as_str) == Some("id"))
+                .find(|member| member.get("type").and_then(value::Value::as_str) == Some("id"))
             {
                 collect_ids(member, value, ids);
             }

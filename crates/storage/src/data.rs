@@ -40,11 +40,9 @@ impl Data {
         let names = table
             .document
             .as_ref()
-            .filter(|document| {
-                document.get("type").and_then(serde_json::Value::as_str) == Some("object")
-            })
+            .filter(|document| document.get("type").and_then(Value::as_str) == Some("object"))
             .and_then(|document| document.get("value"))
-            .and_then(serde_json::Value::as_object)
+            .and_then(Value::as_object)
             .map_or_default(|fields| fields.keys().cloned().collect::<Vec<_>>());
         Self {
             shape: Shape::new(names),

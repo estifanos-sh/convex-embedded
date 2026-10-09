@@ -1640,7 +1640,7 @@ pub enum MergeFieldDef {
     Text {
         field: String,
         optional: bool,
-        shape: Option<String>,
+        shape: Option<Value>,
     },
     Count {
         field: String,
@@ -1649,13 +1649,13 @@ pub enum MergeFieldDef {
     Doc {
         field: String,
         optional: bool,
-        projection: String,
-        shape: Option<String>,
+        projection: Value,
+        shape: Option<Value>,
     },
     Set {
         field: String,
         optional: bool,
-        member: String,
+        member: Value,
     },
 }
 
@@ -1671,7 +1671,7 @@ impl MergeFieldDef {
                 out.str(field);
                 out.bool(*optional);
                 out.option(shape.as_ref(), &mut |out, v0| {
-                    out.str(v0);
+                    Value::write(v0, out);
                 });
             }
             Self::Count { field, optional } => {
@@ -1688,9 +1688,9 @@ impl MergeFieldDef {
                 out.u64(2);
                 out.str(field);
                 out.bool(*optional);
-                out.str(projection);
+                Value::write(projection, out);
                 out.option(shape.as_ref(), &mut |out, v0| {
-                    out.str(v0);
+                    Value::write(v0, out);
                 });
             }
             Self::Set {
@@ -1701,7 +1701,7 @@ impl MergeFieldDef {
                 out.u64(3);
                 out.str(field);
                 out.bool(*optional);
-                out.str(member);
+                Value::write(member, out);
             }
         }
     }
@@ -1711,7 +1711,7 @@ impl MergeFieldDef {
             0 => Self::Text {
                 field: input.str()?,
                 optional: input.bool()?,
-                shape: input.option(&mut |input| input.str())?,
+                shape: input.option(&mut |input| Value::read(input))?,
             },
             1 => Self::Count {
                 field: input.str()?,
@@ -1720,13 +1720,13 @@ impl MergeFieldDef {
             2 => Self::Doc {
                 field: input.str()?,
                 optional: input.bool()?,
-                projection: input.str()?,
-                shape: input.option(&mut |input| input.str())?,
+                projection: Value::read(input)?,
+                shape: input.option(&mut |input| Value::read(input))?,
             },
             _ => Self::Set {
                 field: input.str()?,
                 optional: input.bool()?,
-                member: input.str()?,
+                member: Value::read(input)?,
             },
         })
     }
@@ -1737,9 +1737,7 @@ impl MergeFieldDef {
             0 => Self::Text {
                 field: tc.draw(gs::text().max_size(12)),
                 optional: tc.draw(gs::booleans()),
-                shape: tc
-                    .draw(gs::booleans())
-                    .then(|| tc.draw(gs::text().max_size(12))),
+                shape: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
             },
             1 => Self::Count {
                 field: tc.draw(gs::text().max_size(12)),
@@ -1748,15 +1746,13 @@ impl MergeFieldDef {
             2 => Self::Doc {
                 field: tc.draw(gs::text().max_size(12)),
                 optional: tc.draw(gs::booleans()),
-                projection: tc.draw(gs::text().max_size(12)),
-                shape: tc
-                    .draw(gs::booleans())
-                    .then(|| tc.draw(gs::text().max_size(12))),
+                projection: Value::draw(tc, 2),
+                shape: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
             },
             _ => Self::Set {
                 field: tc.draw(gs::text().max_size(12)),
                 optional: tc.draw(gs::booleans()),
-                member: tc.draw(gs::text().max_size(12)),
+                member: Value::draw(tc, 2),
             },
         }
     }
@@ -1768,7 +1764,7 @@ pub struct TableDef {
     pub placement: Placement,
     pub columns: Vec<ColumnDef>,
     pub merge_fields: Option<Vec<MergeFieldDef>>,
-    pub document: Option<String>,
+    pub document: Option<Value>,
     pub indexes: Vec<IndexDef>,
     pub search_indexes: Option<Vec<String>>,
 }
@@ -1786,7 +1782,7 @@ impl TableDef {
             });
         });
         out.option(self.document.as_ref(), &mut |out, v0| {
-            out.str(v0);
+            Value::write(v0, out);
         });
         out.list(&self.indexes, &mut |out, v0| {
             v0.encode(out);
@@ -1805,7 +1801,7 @@ impl TableDef {
             columns: input.list(&mut |input| ColumnDef::decode(input))?,
             merge_fields: input
                 .option(&mut |input| input.list(&mut |input| MergeFieldDef::decode(input)))?,
-            document: input.option(&mut |input| input.str())?,
+            document: input.option(&mut |input| Value::read(input))?,
             indexes: input.list(&mut |input| IndexDef::decode(input))?,
             search_indexes: input.option(&mut |input| input.list(&mut |input| input.str()))?,
         })
@@ -1822,9 +1818,7 @@ impl TableDef {
                     .map(|_| MergeFieldDef::draw(tc))
                     .collect()
             }),
-            document: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
+            document: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
             indexes: (0..tc.draw(count())).map(|_| IndexDef::draw(tc)).collect(),
             search_indexes: tc.draw(gs::booleans()).then(|| {
                 (0..tc.draw(count()))
@@ -1934,7 +1928,6 @@ pub struct MigrationCandidate {
     pub active_generation: i64,
     pub candidate_generation: i64,
     pub cleanup_generation: Option<i64>,
-    pub source_schema: Schema,
     pub deleted_generations: Vec<i64>,
     pub required: bool,
     pub resumed: bool,
@@ -1947,7 +1940,6 @@ impl MigrationCandidate {
         out.option(self.cleanup_generation.as_ref(), &mut |out, v0| {
             out.i64(*v0);
         });
-        self.source_schema.encode(out);
         out.list(&self.deleted_generations, &mut |out, v0| {
             out.i64(*v0);
         });
@@ -1960,7 +1952,6 @@ impl MigrationCandidate {
             active_generation: input.i64()?,
             candidate_generation: input.i64()?,
             cleanup_generation: input.option(&mut |input| input.i64())?,
-            source_schema: Schema::decode(input)?,
             deleted_generations: input.list(&mut |input| input.i64())?,
             required: input.bool()?,
             resumed: input.bool()?,
@@ -1975,7 +1966,6 @@ impl MigrationCandidate {
             cleanup_generation: tc
                 .draw(gs::booleans())
                 .then(|| tc.draw(gs::integers::<i64>())),
-            source_schema: Schema::draw(tc),
             deleted_generations: (0..tc.draw(count()))
                 .map(|_| tc.draw(gs::integers::<i64>()))
                 .collect(),
