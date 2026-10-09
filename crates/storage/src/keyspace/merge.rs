@@ -301,11 +301,6 @@ impl Keys<'_> {
         self.write(key, record.into_bytes());
     }
 
-    pub(crate) fn manifest_delete(&mut self, place: Place<'_>) {
-        let key = self.field_key(Table::MergeManifest, place).into_bytes();
-        self.delete(key);
-    }
-
     /// Up to `limit` of `identity`'s manifests in key order, strictly after `after`.
     pub(crate) fn manifests_after(
         &mut self,
@@ -718,23 +713,5 @@ impl Keys<'_> {
             out.push(effect_decode(place, created_time, effect_id, &bytes)?);
         }
         Ok(out)
-    }
-
-    /// Drops the field's checkpoint, every effect it holds and its text projection.
-    pub(crate) fn history_clear(&mut self, place: Place<'_>) {
-        for table in [
-            Table::MergeCheckpoint,
-            Table::MergeLearned,
-            Table::MergeEffects,
-            Table::MergeEffectsById,
-            Table::MergeEffectsUnplaced,
-            Table::MergeEffectsApplied,
-            Table::MergeRendered,
-            Table::ProjectionRoots,
-            Table::ProjectionPages,
-        ] {
-            let prefix = self.field_key(table, place);
-            self.clear(&prefix);
-        }
     }
 }

@@ -12,17 +12,6 @@ pub struct RemotePending {
     pub uploads: usize,
 }
 
-impl RemotePending {
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.inflight == 0
-            && self.mutations == 0
-            && self.scope == 0
-            && self.settlements == 0
-            && self.uploads == 0
-    }
-}
-
 /// A terminal replay meaning that is safe to surface outside the remote driver.
 ///
 /// `Rebase` is intentionally absent: it leaves the durable envelope pending and is not a

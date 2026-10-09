@@ -389,17 +389,6 @@ impl Engine {
         Ok(seeks)
     }
 
-    /// Up to `limit` live entries within the bounds, in `order`.
-    pub fn scan(
-        &self,
-        lower: Bound<&[u8]>,
-        upper: Bound<&[u8]>,
-        order: Order,
-        limit: usize,
-    ) -> Result<Vec<Row>, Error> {
-        self.scan_over(&Layer::default(), lower, upper, order, limit)
-    }
-
     /// A scan with `overlay`'s writes and deletions over what the engine holds.
     pub(crate) fn scan_over(
         &self,

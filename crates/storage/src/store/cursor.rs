@@ -7,12 +7,6 @@ use crate::types::{Bound, ColValue, Order, ReadSpec};
 /// Columns every document table keeps, which no declared column may take.
 pub(crate) const RESERVED: [&str; 4] = ["id", "identity_key", "creation_time_ms", "data"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Projection {
-    Docs,
-    Keys,
-}
-
 fn bounds_values(bounds: Option<&[Bound]>) -> String {
     let Some(bounds) = bounds else {
         return String::new();

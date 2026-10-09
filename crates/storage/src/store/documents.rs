@@ -4,8 +4,8 @@ use super::batch::BatchRows;
 use super::references::References;
 use super::{
     millis, origin_key, resolve_pending_commit_ts, wall_ns, Arc, ColValue, CommitOptions,
-    CommitResult, DeleteIn, DocWrite, EmbeddedStore, FieldAt, FxHashMap, Ident, Page, Projection,
-    ReadSpec, StorageError, TableDef, TablePlacement, Txn, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
+    CommitResult, DeleteIn, DocWrite, EmbeddedStore, FieldAt, FxHashMap, Ident, Page, ReadSpec,
+    StorageError, TableDef, TablePlacement, Txn, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
 use crate::data::Data;
 use crate::keyspace::documents::{Doc, Documents, Hit, Layout, Path, Scan};
@@ -267,11 +267,7 @@ pub(super) fn doc_scan_run(
 }
 
 impl Txn<'_> {
-    pub(super) fn read_page(
-        &self,
-        spec: &ReadSpec,
-        projection: Projection,
-    ) -> Result<Page, StorageError> {
+    pub(super) fn read_page(&self, spec: &ReadSpec) -> Result<Page, StorageError> {
         let runtime = self.store().runtime(&spec.table)?;
         let page_size = spec.page_size.unwrap_or(DEFAULT_READ_PAGE);
         if page_size == 0 || page_size > READ_CAP {
@@ -306,11 +302,7 @@ impl Txn<'_> {
             scan,
             filter.as_deref(),
             page_size + 1,
-            if projection == Projection::Docs {
-                page_size
-            } else {
-                0
-            },
+            page_size,
         )?;
         let more = hits.len() > page_size;
         let cursor = if more {
@@ -323,7 +315,7 @@ impl Txn<'_> {
             None
         };
         let kept = &hits[..hits.len().min(page_size)];
-        self.page_of(&runtime, spec.merge.as_deref(), kept, projection, cursor)
+        self.page_of(&runtime, spec.merge.as_deref(), kept, cursor)
     }
 
     /// The page `kept` makes: its rows, with the merge fields `merge` discloses rendered.
@@ -332,7 +324,6 @@ impl Txn<'_> {
         runtime: &TableRuntime,
         merge: Option<&[String]>,
         kept: &[(Hit, Option<Doc>)],
-        projection: Projection,
         cursor: Option<String>,
     ) -> Result<Page, StorageError> {
         let table = &runtime.def;
@@ -346,32 +337,20 @@ impl Txn<'_> {
                 .sum(),
         );
         let replicated = table.placement == TablePlacement::Replicated;
-        let ids = match projection {
-            Projection::Docs => {
-                let ids = if replicated {
-                    kept.iter().map(|(hit, _)| hit.id()).collect()
-                } else {
-                    Vec::new()
-                };
-                let fields = page_merge_fields(table, merge);
-                if fields.is_empty() {
-                    for (hit, doc) in kept {
-                        let doc = doc.as_ref().ok_or_else(unread)?;
-                        Data::row(&mut rows, hit.id(), hit.creation_time, &doc.data);
-                    }
-                } else {
-                    self.merged_rows(table, &fields, kept, data, &mut rows)?;
-                }
-                ids
-            }
-            Projection::Keys => {
-                let empty = data.encode(&crate::data::Fields::new());
-                for (hit, _) in kept {
-                    Data::row(&mut rows, hit.id(), hit.creation_time, &empty);
-                }
-                Vec::new()
-            }
+        let ids = if replicated {
+            kept.iter().map(|(hit, _)| hit.id()).collect()
+        } else {
+            Vec::new()
         };
+        let fields = page_merge_fields(table, merge);
+        if fields.is_empty() {
+            for (hit, doc) in kept {
+                let doc = doc.as_ref().ok_or_else(unread)?;
+                Data::row(&mut rows, hit.id(), hit.creation_time, &doc.data);
+            }
+        } else {
+            self.merged_rows(table, &fields, kept, data, &mut rows)?;
+        }
         Ok(Page {
             shape: data.names().to_vec(),
             rows: rows.finish(),
@@ -623,75 +602,6 @@ impl Txn<'_> {
                 },
             )?;
         }
-        Ok(())
-    }
-
-    /// Reclaim the fields of rows this store deleted, examining at most `limit` manifests after
-    /// `after`. A field whose row is gone and which holds no unsettled local group is cleared;
-    /// revisions keep their own values, so nothing a restore needs goes with it.
-    pub(super) fn merge_manifests_clear(
-        &self,
-        after: Option<&crate::types::MergeManifestCursor>,
-        limit: usize,
-    ) -> Result<crate::types::MergeManifestClear, StorageError> {
-        let limit = limit.clamp(1, 256);
-        let identity = self.identity_key.read();
-        let keys: Vec<crate::types::MergeManifestCursor> = self
-            .driver
-            .keys(&mut |keys| {
-                keys.manifests_after(
-                    &identity,
-                    after.map(|cursor| {
-                        (
-                            cursor.table.as_str(),
-                            cursor.row_id.as_str(),
-                            cursor.field.as_str(),
-                        )
-                    }),
-                    limit,
-                )
-            })?
-            .into_iter()
-            .map(|manifest| crate::types::MergeManifestCursor {
-                table: manifest.table,
-                row_id: manifest.row_id,
-                field: manifest.field,
-            })
-            .collect();
-        let mut cleared = 0;
-        for key in &keys {
-            let at = FieldAt::new(&key.table, &key.row_id, &key.field);
-            if !self.merge_row_deleted(&at)? {
-                continue;
-            }
-            let Some(manifest) = self.merge_manifest_read(&at)? else {
-                continue;
-            };
-            if self.merge_repository_has_pending(&manifest)? {
-                continue;
-            }
-            self.merge_field_end(&at)?;
-            cleared += 1;
-        }
-        let is_done = keys.len() < limit;
-        Ok(crate::types::MergeManifestClear {
-            cleared,
-            next: if is_done { None } else { keys.last().cloned() },
-            is_done,
-        })
-    }
-
-    // Clearing a field drops its history and manifest; the lineage stays, so the field names the
-    // same scope if its row comes back.
-    fn merge_field_end(&self, at: &FieldAt<'_>) -> Result<(), StorageError> {
-        let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            keys.history_clear(crate::keyspace::merge::Place::new(&identity, at));
-            Ok(())
-        })?;
-        self.merge_lineage_clear(at)?;
-        self.merge_manifest_delete(at)?;
-        self.store().hydrated_field_cache.lock().clear();
         Ok(())
     }
 

@@ -10,23 +10,22 @@ use crate::clock::{millis, wall_ms, wall_ns, Clock};
 use crate::driver::Driver;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
-use cursor::Projection;
 
 pub(crate) const READ_CAP: usize = 32_768;
 
 pub(crate) const DEFAULT_READ_PAGE: usize = 1_024;
 use crate::types::{
     ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, ColValue, CommitMutation,
-    CommitOptions, CommitResult, CommitSource, CountSpec, DeleteIn, DeleteResult, DirtyHeadDebug,
-    Disposition, DocWrite, FileMetadata, FileStore, HostedFile, IdMapping, IdMappingContent,
-    MergeOp, MergeOperation, MigrationCandidate, MigrationStep, MutationCall, MutationRecord,
-    MutationStatus, OriginCursor, OriginKind, OriginPage, OriginRecord, Page, PendingDownload,
-    PendingUpload, ReadSpec, RemoteFile, RemoteHeldPage, RemoteMember, RemotePageAttempt,
-    RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
-    RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
-    ResultEntry, RevKey, RevState, RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind,
-    ScheduledJob, ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement,
-    UploadLease, UploadLeaseWrite, WriteBatch, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    CommitOptions, CommitResult, CommitSource, CountSpec, DeleteIn, DeleteResult, DocWrite,
+    FileMetadata, FileStore, HostedFile, IdMapping, IdMappingContent, MergeOp, MergeOperation,
+    MigrationCandidate, MigrationStep, MutationCall, MutationRecord, MutationStatus, OriginCursor,
+    OriginKind, OriginPage, OriginRecord, Page, PendingDownload, PendingUpload, ReadSpec,
+    RemoteFile, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
+    RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemotePending,
+    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
+    RevKey, RevState, RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob,
+    ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement, UploadLease,
+    UploadLeaseWrite, WriteBatch, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 
 mod author;
@@ -145,12 +144,8 @@ struct InitialMergeValue {
 struct DirtyHead {
     row: RowKey,
     change: RowChange,
-    first_commit_seq: i64,
     updated_commit_seq: i64,
-    created_time: i64,
     updated_time: i64,
-    server_document_id: Option<String>,
-    base_projection_hash: Option<String>,
     base_root_id: Option<String>,
     base_node_id: Option<String>,
     logical_clock: f64,
@@ -166,12 +161,8 @@ impl DirtyHead {
                 row: None,
             },
             row: dirty.row,
-            first_commit_seq: dirty.first_commit_seq,
             updated_commit_seq: dirty.updated_commit_seq,
-            created_time: dirty.created_time,
             updated_time: dirty.updated_time,
-            server_document_id: dirty.server_document_id,
-            base_projection_hash: dirty.base_projection_hash,
             base_root_id: dirty.base_root_id,
             base_node_id: dirty.base_node_id,
             logical_clock: dirty.logical_clock,

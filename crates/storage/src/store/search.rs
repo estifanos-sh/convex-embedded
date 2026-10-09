@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 
 use super::documents::TableRuntime;
-use super::{FxHashMap, Projection, StorageError, Txn};
+use super::{FxHashMap, StorageError, Txn};
 use crate::keyspace::search::{
     self, sort, Chosen, Entry, Hit, Ranked, Terms, Tiebreak, Totals, RESULTS, UNIQUE_TERMS,
 };
@@ -140,7 +140,7 @@ impl Txn<'_> {
             })?;
         }
         kept.retain(|(_, doc)| doc.is_some());
-        self.page_of(runtime, merge, &kept, Projection::Docs, None)
+        self.page_of(runtime, merge, &kept, None)
     }
 
     /// Every row the query matches, with its score: the index's postings of the terms it chooses

@@ -228,34 +228,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Every pending change of `identity`, by the sequence that last touched it, then table and
-    /// row.
-    pub(crate) fn dirty_list(&mut self, identity: &str) -> Result<Vec<Dirty>, StorageError> {
-        let prefix = self.key(Table::DirtyHeadsBySeq, &[identity]);
-        let mut rows = Vec::new();
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                fields.int()?;
-                rows.push(RowKey {
-                    table: fields.text()?,
-                    document_id: fields.text()?,
-                });
-                Ok(true)
-            },
-        )?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in &rows {
-            if let Some(dirty) = self.dirty_read(identity, row)? {
-                out.push(dirty);
-            }
-        }
-        Ok(out)
-    }
-
     /// The rows whose pending change `commit_seq` last touched.
     pub(crate) fn dirty_at(
         &mut self,

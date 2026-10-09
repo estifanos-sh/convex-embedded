@@ -35,27 +35,9 @@ pub fn read(text: &str) -> Result<Json, StorageError> {
     serde_json::from_str(text).map_err(|_| invalid("not JSON"))
 }
 
-/// The settled value Convex JSON text encodes; a pending commit timestamp is refused.
-pub fn parse(text: &str) -> Result<Value, StorageError> {
-    decode(serde_json::from_str(text).map_err(|_| invalid("not JSON"))?)
-}
-
-/// The value Convex JSON text encodes, which may hold a pending commit timestamp.
-pub fn parse_pending(text: &str) -> Result<Value, StorageError> {
-    convert(
-        serde_json::from_str(text).map_err(|_| invalid("not JSON"))?,
-        true,
-    )
-}
-
 /// The settled value `json` holds.
 pub fn decode(json: Json) -> Result<Value, StorageError> {
     convert(json, false)
-}
-
-/// The value `json` holds, which may hold a pending commit timestamp.
-pub fn decode_pending(json: Json) -> Result<Value, StorageError> {
-    convert(json, true)
 }
 
 fn convert(json: Json, pending: bool) -> Result<Value, StorageError> {
@@ -113,12 +95,6 @@ fn object(fields: Map<String, Json>, pending: bool, depth: usize) -> Result<Valu
             .map(|(key, field)| Ok((key, nested(field, pending, depth + 1)?)))
             .collect::<Result<_, StorageError>>()?,
     ))
-}
-
-/// The Convex JSON text of `value`.
-#[must_use]
-pub fn text(value: &Value) -> String {
-    encode(value).to_string()
 }
 
 /// The Convex JSON of `value`.

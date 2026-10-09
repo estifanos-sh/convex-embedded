@@ -56,21 +56,6 @@ pub struct Materialized<'a> {
 }
 
 impl<'a> Materialized<'a> {
-    /// Every active text container a create published: the texts a paged field projects.
-    #[must_use]
-    pub fn texts(self) -> Vec<crate::ContainerId> {
-        let engine = self.engine;
-        engine
-            .creates
-            .iter()
-            .filter(|(id, record)| {
-                record.kind == ContainerKind::Text
-                    && engine.active.contains(&Address::Created(**id))
-            })
-            .map(|(id, _)| crate::ContainerId::from_operation(*id))
-            .collect()
-    }
-
     #[must_use]
     pub fn count(self, container_id: Address) -> Option<String> {
         let slot = self.slot(container_id, ContainerKind::Count)?;

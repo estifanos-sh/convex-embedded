@@ -54,8 +54,6 @@ impl GroupPosition {
 }
 
 pub struct AuthoredGroup {
-    pub group_id: GroupId,
-    pub operation_ids: Vec<OperationId>,
     frame: Vec<u8>,
 }
 
@@ -184,7 +182,6 @@ pub struct Author {
     group_id: GroupId,
     root_kind: ContainerKind,
     operations: Vec<AuthoredOperation>,
-    operation_ids: Vec<OperationId>,
     /// Every container the group has touched, read from the source the first time.
     containers: HashMap<Scope, Container>,
     /// Containers this group created, with how many values have published each.
@@ -206,7 +203,6 @@ impl Author {
             group_id,
             root_kind,
             operations: Vec::new(),
-            operation_ids: Vec::new(),
             containers: HashMap::default(),
             publications: HashMap::default(),
             owners: HashMap::default(),
@@ -245,7 +241,6 @@ impl Author {
             u16::try_from(self.operations.len()).map_err(|_| EncodeError::TooManyOperations)?;
         let id = OperationId::of(self.group_id, ordinal);
         self.operations.push(operation);
-        self.operation_ids.push(id);
         Ok(id)
     }
 
@@ -710,11 +705,7 @@ impl Author {
             }
         }
         let frame = encode_group(&self.header, &self.operations)?;
-        Ok(AuthoredGroup {
-            group_id: self.group_id,
-            operation_ids: self.operation_ids,
-            frame,
-        })
+        Ok(AuthoredGroup { frame })
     }
 
     pub fn position_capture(

@@ -168,14 +168,6 @@ impl SyncClient {
         });
     }
 
-    pub fn mutation(
-        &mut self,
-        path: UdfPath,
-        args: BTreeMap<String, Value>,
-    ) -> oneshot::Receiver<FunctionResult> {
-        self.mutation_with_request_id(path, args).1
-    }
-
     /// Queue a mutation, handing back the request id its response will carry.
     pub fn mutation_with_request_id(
         &mut self,

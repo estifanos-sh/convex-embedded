@@ -38,5 +38,5 @@ pub use error::Error;
 pub use fs::FsIo;
 pub use io::{File, Io};
 pub use maintenance::{Load, Maintenance, Next, Phase, Pressure, Wake};
-pub use memory::{Cut, MemoryIo};
+pub use memory::MemoryIo;
 pub use pool::PoolIo;

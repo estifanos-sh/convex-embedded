@@ -117,14 +117,6 @@ impl Txn<'_> {
         Ok(manifests)
     }
 
-    pub(super) fn merge_manifest_delete(&self, at: &FieldAt<'_>) -> Result<(), StorageError> {
-        let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            keys.manifest_delete(Place::new(&identity, at));
-            Ok(())
-        })
-    }
-
     pub(super) fn merge_checkpoint_write(
         &self,
         checkpoint: &crate::types::MergeCheckpoint,

@@ -391,16 +391,6 @@ impl Txn<'_> {
         )
     }
 
-    /// Mark the field cleared: it names no scope until it is written or pulled again, and then
-    /// under the same lineage.
-    pub(super) fn merge_lineage_clear(&self, at: &FieldAt<'_>) -> Result<(), StorageError> {
-        let Some(mut record) = self.lineage_record_read(at)? else {
-            return Ok(());
-        };
-        record.cleared = true;
-        self.lineage_record_write(at, &record)
-    }
-
     pub(super) fn merge_provenance_write(
         &self,
         prefix: &str,

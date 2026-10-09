@@ -5,7 +5,6 @@ use crate::store::{MergeOp, StorageError};
 scoped! {
     Merge,
     Manifest,
-    Checkpoint,
     Effect,
     Author,
     ProjectedValue,
@@ -14,7 +13,6 @@ scoped! {
 
 subviews!(Merge {
     manifest: Manifest,
-    checkpoint: Checkpoint,
     effect: Effect,
     author: Author,
     value: ProjectedValue,
@@ -32,30 +30,11 @@ impl<'a> Merge<'a> {
 }
 
 impl Manifest<'_> {
-    /// Reclaim deleted rows' fields, one bounded slice per call; see `merge_manifests_clear`.
-    pub fn clear(
-        &self,
-        after: Option<&crate::types::MergeManifestCursor>,
-        limit: usize,
-    ) -> Result<crate::types::MergeManifestClear, StorageError> {
-        self.store
-            .read(|txn| txn.atomic(|| txn.merge_manifests_clear(after, limit)))
-    }
-
     pub fn read(
         &self,
         at: &FieldAt<'_>,
     ) -> Result<Option<crate::types::MergeFieldManifest>, StorageError> {
         self.store.read(|txn| txn.merge_manifest_read(at))
-    }
-}
-
-impl Checkpoint<'_> {
-    pub fn read(
-        &self,
-        at: &FieldAt<'_>,
-    ) -> Result<Option<crate::types::MergeCheckpoint>, StorageError> {
-        self.store.read(|txn| txn.merge_checkpoint_read(at))
     }
 }
 
@@ -151,20 +130,6 @@ impl ProjectedValue<'_> {
 }
 
 impl Materialized<'_> {
-    pub fn read(
-        &self,
-        at: &FieldAt<'_>,
-        request: crate::MergeRead,
-    ) -> Result<crate::MergeReadAnswer, StorageError> {
-        self.read_batch(at, vec![request])?
-            .pop()
-            .unwrap_or_else(|| {
-                Err(StorageError::Unsatisfiable(
-                    "read answered nothing".to_owned(),
-                ))
-            })
-    }
-
     /// Reads of one field answered together: the field is resolved and its engine found once,
     /// and each request then answers or fails on its own. A document is read a block at a time,
     /// and the resolution costs more than a block's read.

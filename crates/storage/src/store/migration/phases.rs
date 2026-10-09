@@ -18,7 +18,6 @@ use crate::store::{
 /// The active generation as every prepared candidate reports it.
 pub(crate) struct MigrationSource {
     pub(crate) active_generation: i64,
-    pub(crate) schema: StoreSchema,
     pub(crate) deleted_generations: Vec<i64>,
 }
 
@@ -29,7 +28,6 @@ impl MigrationSource {
             active_generation: self.active_generation,
             candidate_generation: generation,
             cleanup_generation: None,
-            source_schema: self.schema,
             deleted_generations: self.deleted_generations,
             required: false,
             resumed: false,
@@ -40,7 +38,6 @@ impl MigrationSource {
 pub(crate) struct ActiveStore {
     pub(crate) contract: StoreContract,
     pub(crate) generation: i64,
-    pub(crate) schema: StoreSchema,
     pub(crate) deleted_generations: Vec<i64>,
 }
 
@@ -90,7 +87,6 @@ impl Txn<'_> {
         Ok(ActiveStore {
             contract,
             generation,
-            schema,
             deleted_generations,
         })
     }

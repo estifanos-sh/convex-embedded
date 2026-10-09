@@ -14,7 +14,6 @@ pub(crate) mod merge;
 pub(crate) mod migration;
 pub(crate) mod mutation;
 pub(crate) mod origin;
-pub(crate) mod probe;
 pub(crate) mod remote;
 pub(crate) mod replica;
 pub(crate) mod result;
@@ -86,7 +85,6 @@ receivers! {
     wal: wal::Wal,
     maintenance: maintenance::Maintenance,
     replica: replica::Replica,
-    probe: probe::Probe,
 }
 
 /// Views over one store, each a borrowing handle with no state of its own.

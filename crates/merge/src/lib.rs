@@ -42,11 +42,3 @@ pub use encode::{encode_group, AuthoredOperation, EncodeError, GroupHeader, Prel
 pub use engine::{Engine, Refusal};
 pub use update::Update;
 pub use wire::{canonical_bytes, decode_group, WireError};
-
-/// The group a frame names, read off its prelude: the frame was decoded whole when it was held.
-pub fn decode_group_id(bytes: &[u8]) -> Result<GroupId, String> {
-    if bytes.len() < wire::PRELUDE_BYTES {
-        return Err("a group frame is shorter than its prelude".to_owned());
-    }
-    GroupId::decode(&bytes[4..28]).map_err(|error| error.to_string())
-}

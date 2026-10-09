@@ -249,41 +249,6 @@ pub(crate) fn branch_hash(
     ])
 }
 
-/// `leaves` sorted, distinct, and all sharing their first `depth` bits.
-fn clock_trie_hash(leaves: &[ActorClockLeaf], depth: usize) -> ([u8; 32], u64) {
-    match leaves {
-        [] => (empty_clock(), 0),
-        [leaf] => (leaf_hash(leaf), leaf.terminal_height),
-        _ => {
-            let split = leaves.partition_point(|leaf| actor_bit(&leaf.actor, depth) == 0);
-            if split == 0 || split == leaves.len() {
-                return clock_trie_hash(leaves, depth + 1);
-            }
-            let (left, left_height) = clock_trie_hash(&leaves[..split], depth + 1);
-            let (right, right_height) = clock_trie_hash(&leaves[split..], depth + 1);
-            let maximum = left_height.max(right_height);
-            (branch_hash(depth, &left, &right, maximum), maximum)
-        }
-    }
-}
-
-/// Derives the canonical sparse actor-clock root over one set of leaves.
-///
-/// Insertion order does not matter: leaves are sorted by actor bytes before hashing, so the same
-/// clock produces the same root however its leaves were gathered. A duplicated actor is an error.
-pub fn actor_clock_root(leaves: &[ActorClockLeaf]) -> Result<ClockRoot, CheckpointError> {
-    let mut sorted = leaves.to_vec();
-    sorted.sort_by_key(|leaf| leaf.actor);
-    if sorted.windows(2).any(|pair| pair[0].actor == pair[1].actor) {
-        return Err(CheckpointError("context actor key is duplicated"));
-    }
-    let (hash, maximum_height) = clock_trie_hash(&sorted, 0);
-    Ok(ClockRoot {
-        hash,
-        maximum_height,
-    })
-}
-
 /// The scope-bound context digest over one clock root.
 #[must_use]
 pub fn context_digest(scope: &CausalScope, clock: &ClockRoot) -> [u8; 32] {

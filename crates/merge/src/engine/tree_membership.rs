@@ -260,14 +260,6 @@ impl Siblings {
             },
         );
     }
-
-    /// How many rendered placements precede `id`, and whether it renders itself.
-    pub(super) fn before(&self, id: OperationId) -> Option<(usize, bool)> {
-        let (label, at, placed) = self.locate(id)?;
-        let chunk = self.order.find(label)?;
-        let within = chunk.entries[..at].iter().map(Item::weight).sum::<usize>();
-        Some((self.order.prefix(label) + within, placed.visible))
-    }
 }
 
 impl Membership {
@@ -950,18 +942,6 @@ impl Membership {
             self.records[node].insert.as_ref()?;
         }
         self.siblings.get(&parent)
-    }
-
-    /// Whether a retraction on the selected chain from `parent` up hides every placement under
-    /// it: positions count nothing there, even where the walk never reaches.
-    pub(super) fn retracted(&self, mut parent: Parent) -> bool {
-        while let Parent::Node(node) = parent {
-            if self.records[node].removed() {
-                return true;
-            }
-            parent = self.records[node].parent;
-        }
-        false
     }
 
     /// Whether `parent`'s children cannot render: it is not itself rendered, whether a

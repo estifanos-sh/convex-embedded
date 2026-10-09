@@ -334,10 +334,6 @@ pub struct PullPage {
 }
 
 impl PullPage {
-    pub fn decode(value: Value) -> RemoteResult<Self> {
-        Self::fields(Fields::open(value, "pull page")?)
-    }
-
     /// The page the result fields `fields` hold, none of them past a page's own.
     pub(crate) fn fields(mut fields: Fields) -> RemoteResult<Self> {
         fields.only(&[

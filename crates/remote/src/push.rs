@@ -546,15 +546,6 @@ impl PushOutcome {
             _ => return None,
         })
     }
-
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Applied => "applied",
-            Self::Rejected => "rejected",
-            Self::Rebase => "rebase",
-        }
-    }
 }
 
 /// The only public codes a terminal rejected replay may carry.

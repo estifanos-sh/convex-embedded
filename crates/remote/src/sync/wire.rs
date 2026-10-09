@@ -18,13 +18,6 @@ impl Timestamp {
     pub const MIN: Self = Self(0);
     pub const MAX: Self = Self(i64::MAX.unsigned_abs());
 
-    /// The next timestamp, or a refusal at [`Self::MAX`].
-    pub fn succ(self) -> RemoteResult<Self> {
-        (self < Self::MAX)
-            .then_some(Self(self.0 + 1))
-            .ok_or_else(|| RemoteError::protocol("timestamp already at its maximum"))
-    }
-
     pub fn decode(nanos: u64) -> RemoteResult<Self> {
         (nanos <= Self::MAX.0)
             .then_some(Self(nanos))

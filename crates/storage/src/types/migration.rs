@@ -224,7 +224,6 @@ impl StoreContract {
 #[derive(Debug, Clone)]
 pub struct MigrationCandidate {
     pub active_generation: i64,
-    pub source_schema: super::StoreSchema,
     pub candidate_generation: i64,
     /// A stale unpublished generation must be deleted before preparation can be retried.
     pub cleanup_generation: Option<i64>,

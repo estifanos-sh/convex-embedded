@@ -1,7 +1,7 @@
 use super::{scoped, subviews};
 use crate::store::{
-    millis, CommitOptions, CommitResult, CountSpec, Ident, Page, Projection, ReadSpec,
-    StorageError, Txn, WriteBatch,
+    millis, CommitOptions, CommitResult, CountSpec, Ident, Page, ReadSpec, StorageError, Txn,
+    WriteBatch,
 };
 use crate::{DocAnswer, DocRead, Row};
 
@@ -9,7 +9,6 @@ scoped! {
     Doc,
     Version,
     DocPage,
-    Keys,
     Count,
     Search,
 }
@@ -17,7 +16,6 @@ scoped! {
 subviews!(Doc {
     version: Version,
     page: DocPage,
-    keys: Keys,
     count: Count,
     search: Search,
 });
@@ -33,10 +31,6 @@ impl Doc<'_> {
             result.maintenance = txn.maintenance_wake()?;
             Ok(result)
         })
-    }
-
-    pub fn read(&self, table: &str, id: &str) -> Result<Option<Row>, StorageError> {
-        self.store.read(|txn| txn.doc_row(table, id, None))
     }
 
     /// Reads one document, materialising only the merge `fields` the caller discloses (`None` keeps
@@ -63,9 +57,7 @@ impl Doc<'_> {
                         DocRead::Doc { table, id, fields } => txn
                             .doc_row(table, id, fields.as_deref())
                             .map(DocAnswer::Doc),
-                        DocRead::Page(spec) => {
-                            txn.read_page(spec, Projection::Docs).map(DocAnswer::Page)
-                        }
+                        DocRead::Page(spec) => txn.read_page(spec).map(DocAnswer::Page),
                         DocRead::Version { table, id } => {
                             version(txn, table, id).map(DocAnswer::Version)
                         }
@@ -94,13 +86,7 @@ impl Version<'_> {
 
 impl DocPage<'_> {
     pub fn read(&self, spec: &ReadSpec) -> Result<Page, StorageError> {
-        self.store.read(|txn| txn.read_page(spec, Projection::Docs))
-    }
-}
-
-impl Keys<'_> {
-    pub fn read(&self, spec: &ReadSpec) -> Result<Page, StorageError> {
-        self.store.read(|txn| txn.read_page(spec, Projection::Keys))
+        self.store.read(|txn| txn.read_page(spec))
     }
 }
 

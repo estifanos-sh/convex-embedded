@@ -10,7 +10,6 @@ use std::borrow::Cow;
 use super::super::order::{Cursor, Order};
 use super::membership::Fallen;
 use super::{MaterializedTreeEntry, Parent, Placed, Siblings, TreeState};
-use crate::token::PositionAffinity;
 
 /// What a reader of one tree container may ask it.
 #[derive(Clone, Copy)]
@@ -19,14 +18,6 @@ pub struct TreeView<'a> {
 }
 
 impl<'a> TreeView<'a> {
-    #[must_use]
-    pub fn get(self, node: &crate::NodeId) -> Option<Cow<'a, MaterializedTreeEntry>> {
-        let membership = &self.state.membership;
-        let node = *membership.nodes.get(node.operation())?;
-        let entry = membership.records[node].entry.as_ref().map(Cow::Borrowed);
-        entry
-    }
-
     #[must_use]
     pub fn list(self, parent: Option<crate::NodeId>, start: usize) -> TreeList<'a> {
         let membership = &self.state.membership;
@@ -60,23 +51,6 @@ impl<'a> TreeView<'a> {
             },
             next: start,
         }
-    }
-
-    #[must_use]
-    pub fn position(
-        self,
-        parent: Option<crate::NodeId>,
-        anchor: crate::PositionId,
-        affinity: PositionAffinity,
-    ) -> Option<usize> {
-        let membership = &self.state.membership;
-        let parent = membership.parent(parent.map(|parent| *parent.operation()))?;
-        let siblings = membership.siblings_of(parent)?;
-        let (before, visible) = siblings.before(*anchor.operation())?;
-        if membership.retracted(parent) {
-            return Some(0);
-        }
-        Some(before + usize::from(affinity == PositionAffinity::Left && visible))
     }
 }
 

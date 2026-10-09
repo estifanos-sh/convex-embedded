@@ -150,13 +150,6 @@ impl<T> Sender<T> {
         })
         .await;
     }
-
-    /// Room left before a send waits.
-    #[must_use]
-    pub fn capacity(&self) -> usize {
-        let state = self.shared.lock();
-        state.capacity.saturating_sub(state.items.len())
-    }
 }
 
 impl<T> Clone for Sender<T> {

@@ -20,25 +20,10 @@ impl AuthorSequence {
         &self.order
     }
 
-    /// Whether this sequence ever placed `element`.
-    #[must_use]
-    pub fn places(&self, element: &RawPosition) -> bool {
-        self.elements.contains(element)
-    }
-
     /// The placement that currently holds `element`.
     #[must_use]
     pub fn current(&self, element: &RawPosition) -> Option<&RawPosition> {
         self.current.get(element)
-    }
-
-    /// Whether `placement` is the one currently holding its element.
-    #[must_use]
-    pub fn holding(&self, placement: &RawPosition) -> bool {
-        self.placements
-            .get(placement)
-            .and_then(|element| self.current.get(element))
-            == Some(placement)
     }
 
     /// Place `element` at `placement`, right after `after`, or first when `after` is `None` or

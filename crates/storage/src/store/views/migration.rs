@@ -456,7 +456,6 @@ impl Txn<'_> {
         Ok(Some(
             MigrationSource {
                 active_generation: generation,
-                schema: schema.clone(),
                 deleted_generations,
             }
             .candidate(generation),
@@ -474,7 +473,6 @@ impl Txn<'_> {
             let generation = self.driver.generation();
             return Ok(MigrationSource {
                 active_generation: generation,
-                schema: schema.clone(),
                 deleted_generations: Vec::new(),
             }
             .candidate(generation));
@@ -485,13 +483,12 @@ impl Txn<'_> {
         let ActiveStore {
             contract: active,
             generation: active_generation,
-            schema: source_schema,
             deleted_generations,
+            ..
         } = self.active_store(layout)?;
         self.leader_fence_read()?;
         let source = MigrationSource {
             active_generation,
-            schema: source_schema,
             deleted_generations,
         };
         if active.bootstrap_layout_hash != target.bootstrap_layout_hash {

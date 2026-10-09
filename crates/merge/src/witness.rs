@@ -57,15 +57,6 @@ pub struct Witness {
     pub changes: Vec<Change>,
 }
 
-/// Why witness bytes are not a witness.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WitnessError {
-    Truncated,
-    NonCanonical,
-    LimitExceeded,
-    ZeroActor,
-}
-
 impl Witness {
     /// The empty context.
     #[must_use]
@@ -73,17 +64,6 @@ impl Witness {
         Self {
             base: Base::Empty,
             changes: Vec::new(),
-        }
-    }
-
-    /// `leaves` as a self-contained witness: the empty base and every leaf a change.
-    #[must_use]
-    pub fn full(leaves: &[ActorClockLeaf]) -> Self {
-        let mut changes: Vec<Change> = leaves.iter().map(Change::of).collect();
-        changes.sort();
-        Self {
-            base: Base::Empty,
-            changes,
         }
     }
 

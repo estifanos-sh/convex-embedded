@@ -1,5 +1,5 @@
 use super::{scoped, subviews};
-use crate::store::{origin_key, IdMapping, Ident, OriginKind, StorageError};
+use crate::store::{IdMapping, Ident, StorageError};
 
 scoped! { Id, Local, Hosted }
 
@@ -41,22 +41,6 @@ impl Id<'_> {
             let identity = txn.identity_key.read();
             txn.driver
                 .keys(&mut |keys| keys.id_mappings_page(&identity, table, after, limit))
-        })
-    }
-
-    pub fn delete(&self, table: &str, local_id: &str) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            Ident::decode(table)?;
-            txn.store().validate_id_mapping_table(table)?;
-            txn.atomic(|| {
-                let identity = txn.identity_key.read();
-                txn.driver
-                    .keys(&mut |keys| keys.id_mapping_delete(&identity, table, local_id))?;
-                txn.origin_delete(
-                    OriginKind::IdMapping,
-                    &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
-                )
-            })
         })
     }
 }

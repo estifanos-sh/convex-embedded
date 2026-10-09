@@ -38,15 +38,6 @@ impl AuthorTree {
         self.current.get(node)
     }
 
-    /// Whether `placement` is the one currently holding its node.
-    #[must_use]
-    pub fn holding(&self, placement: &RawPosition) -> bool {
-        self.placements
-            .get(placement)
-            .and_then(|node| self.current.get(node))
-            == Some(placement)
-    }
-
     /// Whether `node` is `parent` or one of its ancestors, so a move of `node` under `parent`
     /// closes a loop the author can see.
     #[must_use]

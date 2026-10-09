@@ -1,24 +1,21 @@
 use super::{scoped, subviews};
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
-    AuthoritativeApplyResult, Ident, RemoteHeldPage, RemoteMember, RemotePageAttempt,
+    AuthoritativeApplyResult, Ident, RemoteHeldPage, RemotePageAttempt,
     RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
     RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
     RowHead, StorageError, Txn, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
-use crate::types::HeldRow;
 
-scoped! { Remote, Subscription, Member, Envelope, Replay, Pending, Settlement, RemoteDoc, ProjectionHead, RemotePage, PageReceipt, PageAttempt, UnresolvedAttempt, HeldPage, Retired, Settled }
+scoped! { Remote, Subscription, Envelope, Replay, Pending, Settlement, RemoteDoc, RemotePage, PageAttempt, HeldPage, Retired, Settled }
 
 subviews!(Remote {
     subscription: Subscription,
-    member: Member,
     envelope: Envelope,
     replay: Replay,
     pending: Pending,
     settlement: Settlement,
     doc: RemoteDoc,
-    projection: ProjectionHead,
     page: RemotePage,
     held: HeldPage,
     retired: Retired,
@@ -26,13 +23,10 @@ subviews!(Remote {
 });
 
 subviews!(RemotePage {
-    receipt: PageReceipt,
     attempt: PageAttempt,
 });
 
-subviews!(PageAttempt {
-    unresolved: UnresolvedAttempt,
-});
+subviews!(PageAttempt {});
 
 impl Remote<'_> {
     #[doc(hidden)]
@@ -125,18 +119,6 @@ impl HeldPage<'_> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
             txn.driver.keys(&mut |keys| keys.held_pages(&identity))
-        })
-    }
-}
-
-impl Member<'_> {
-    pub fn list(&self, subscription: &str) -> Result<Vec<RemoteMember>, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            let members = txn
-                .driver
-                .keys(&mut |keys| keys.memberships(&identity, subscription))?;
-            Ok(members)
         })
     }
 }
@@ -309,30 +291,6 @@ impl RemoteDoc<'_> {
     }
 }
 
-impl ProjectionHead<'_> {
-    pub fn read(
-        &self,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Option<RowHead>, StorageError> {
-        self.store.read(|txn| {
-            Ident::decode(table)?;
-            txn.remote_projection_read(table, server_document_id)
-        })
-    }
-
-    /// Whether the store already holds each delivered row as delivered, answered from one
-    /// snapshot: its adopted hash is the delivered one, no local edit is rooted on it, and a live
-    /// row still has its document (a membership exit keeps the projection and drops the document).
-    pub fn has(&self, rows: &[HeldRow<'_>]) -> Result<Vec<bool>, StorageError> {
-        self.store.read(|txn| {
-            rows.iter()
-                .map(|row| txn.remote_projection_held(row))
-                .collect()
-        })
-    }
-}
-
 impl RemotePage<'_> {
     pub fn write(&self, pull: RemotePageWrite) -> Result<RemotePageWriteResult, StorageError> {
         self.apply(pull, None, None)
@@ -421,25 +379,7 @@ impl RemotePage<'_> {
     }
 }
 
-impl PageReceipt<'_> {
-    pub fn read(&self, subscription: &str) -> Result<Option<RemotePageReceipt>, StorageError> {
-        self.store.read(|txn| txn.page_receipt_read(subscription))
-    }
-
-    pub fn write(
-        &self,
-        pull: RemotePageWrite,
-        receipt: &RemotePageReceipt,
-    ) -> Result<RemotePageWriteResult, StorageError> {
-        RemotePage { store: self.store }.apply(pull, Some(receipt), None)
-    }
-}
-
 impl PageAttempt<'_> {
-    pub fn read(&self, subscription: &str) -> Result<Option<RemotePageAttempt>, StorageError> {
-        self.store.read(|txn| txn.page_attempt_read(subscription))
-    }
-
     pub fn list(
         &self,
         after: &str,
@@ -571,16 +511,6 @@ impl PageAttempt<'_> {
                 })?;
                 Ok(Some(resolution))
             })
-        })
-    }
-}
-
-impl UnresolvedAttempt<'_> {
-    pub fn read(&self) -> Result<Option<RemotePageAttempt>, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            txn.driver
-                .keys(&mut |keys| keys.page_attempt_unresolved(&identity))
         })
     }
 }

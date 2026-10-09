@@ -220,17 +220,7 @@ fn unframed(refusal: value::Refusal) -> StorageError {
     }
 }
 
-impl Page {
-    /// Each document's id, creation time and stored fields, borrowed from the page.
-    pub fn rows(&self) -> impl Iterator<Item = Result<(&str, f64, &[u8]), StorageError>> {
-        framed(&self.rows)
-    }
-
-    /// Each document as the value a reader is handed: its fields beside `_id` and `_creationTime`.
-    pub fn documents(&self) -> Result<Vec<value::Value>, StorageError> {
-        documents(&self.shape, &self.rows)
-    }
-}
+impl Page {}
 
 /// One document as the row its table stores, framed as one of [`Page::rows`]: its id, its
 /// creation time, then its fields as its table's [`value::Shape`] of `shape` writes them.
@@ -539,22 +529,6 @@ pub struct RowKey {
 pub struct FieldKey {
     pub row: RowKey,
     pub field: String,
-}
-
-/// Internal dirty-head diagnostic row exposed to devtools and benchmarks.
-#[derive(Debug, Clone, PartialEq)]
-pub struct DirtyHeadDebug {
-    pub row: RowKey,
-    pub op: RowChangeOp,
-    pub first_commit_seq: i64,
-    pub updated_commit_seq: i64,
-    pub created_time: i64,
-    pub updated_time: i64,
-    pub server_document_id: Option<String>,
-    pub base_projection_hash: Option<String>,
-    pub base_root_id: Option<String>,
-    pub base_node_id: Option<String>,
-    pub logical_clock: f64,
 }
 
 /// A per-column bound for a scan/count. Mirrors the TS `Bound` union.
@@ -921,21 +895,3 @@ const KEYWORDS: [&str; 30] = [
     "index", "insert", "into", "is", "key", "limit", "not", "null", "on", "or", "order", "primary",
     "select", "table", "unique", "update", "values", "where",
 ];
-
-/// Where a manifest sweep resumes: the last field it examined, in `(table, row, field)` order.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MergeManifestCursor {
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-}
-
-/// One bounded slice of reclaiming deleted rows' fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MergeManifestClear {
-    /// Fields this slice cleared and whose manifest it dropped.
-    pub cleared: usize,
-    /// The cursor the next slice resumes from; `None` when the sweep is done.
-    pub next: Option<MergeManifestCursor>,
-    pub is_done: bool,
-}

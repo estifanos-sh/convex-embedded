@@ -92,8 +92,6 @@ pub struct Image<'a> {
     /// Each count's sum by container, the root as `""`.
     pub counts: Vec<(crate::protocol::Address, String)>,
     pub learned: Vec<Fact>,
-    /// The groups and counts as they were spelled, which re-encoding carries over verbatim.
-    body: &'a [u8],
 }
 
 struct Cursor<'a>(Reader<'a>);
@@ -205,7 +203,6 @@ impl<'a> Image<'a> {
         }
         let contexts = cursor.contexts()?;
         let nodes = cursor.nodes()?;
-        let body = cursor.0.rest();
         let mut groups: Vec<Kept> = Vec::new();
         let mut last: Option<(u64, [u8; 24])> = None;
         for _ in 0..cursor.count()? {
@@ -244,7 +241,6 @@ impl<'a> Image<'a> {
             let sum = std::str::from_utf8(cursor.framed()?).map_err(|_| WireError::InvalidUtf8)?;
             counts.push((container, sum.to_owned()));
         }
-        let body = &body[..body.len() - cursor.0.rest().len()];
         let learned = cursor.facts()?;
         if !cursor.0.rest().is_empty() {
             return Err(WireError::TrailingBytes);
@@ -257,45 +253,7 @@ impl<'a> Image<'a> {
             groups,
             counts,
             learned,
-            body,
         })
-    }
-
-    /// This image with `facts`, the contexts they stand on and those contexts' nodes learned
-    /// beside it, re-encoded: its groups and counts carried over as they were spelled.
-    #[must_use]
-    pub fn with_learned(
-        &self,
-        facts: &[Fact],
-        contexts: &[([u8; 32], &[u8])],
-        nodes: &[&[u8]],
-    ) -> Vec<u8> {
-        let mut learned = self.learned.clone();
-        for fact in facts {
-            if !learned.contains(fact) && !self.clock.contains(fact) {
-                learned.push(*fact);
-            }
-        }
-        let mut held_contexts = self.contexts.clone();
-        for context in contexts {
-            if !held_contexts.iter().any(|(root, _)| *root == context.0) {
-                held_contexts.push(*context);
-            }
-        }
-        let mut held_nodes = self.nodes.clone();
-        for node in nodes {
-            if !held_nodes.contains(node) {
-                held_nodes.push(node);
-            }
-        }
-        let mut out = vec![IMAGE_TAG];
-        out.extend_from_slice(&self.lineage);
-        write_facts(&mut out, &self.clock);
-        write_contexts(&mut out, &held_contexts);
-        write_nodes(&mut out, &held_nodes);
-        out.extend_from_slice(self.body);
-        write_facts(&mut out, &learned);
-        out
     }
 }
 

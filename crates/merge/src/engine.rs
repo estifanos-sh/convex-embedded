@@ -44,8 +44,6 @@ mod text_marks;
 mod text_order;
 mod text_scalars;
 mod text_walk;
-mod transaction;
-pub use transaction::EngineTxn;
 mod tree;
 pub use tree::{TreeList, TreeView};
 mod view;
@@ -508,11 +506,6 @@ impl Engine {
     #[must_use]
     pub const fn lineage(&self) -> [u8; 32] {
         self.lineage
-    }
-
-    #[must_use]
-    pub fn transaction(&self) -> EngineTxn<'_> {
-        EngineTxn::new(self)
     }
 
     /// The causal-context root a group authored against this engine's state commits to, bound to

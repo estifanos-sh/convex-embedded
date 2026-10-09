@@ -279,23 +279,6 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// The first attempt, by subscription, whose page no receipt records.
-    pub(crate) fn page_attempt_unresolved(
-        &mut self,
-        identity: &str,
-    ) -> Result<Option<RemotePageAttempt>, StorageError> {
-        for attempt in self.page_attempts(identity, None, usize::MAX)? {
-            if self
-                .page_receipt_read(identity, &attempt.subscription)?
-                .as_deref()
-                != Some(attempt.page_id.as_str())
-            {
-                return Ok(Some(attempt));
-            }
-        }
-        Ok(None)
-    }
-
     fn held_key(&self, identity: &str, subscription: &str) -> Key {
         self.key(Table::RemoteHeldPages, &[identity, subscription])
     }

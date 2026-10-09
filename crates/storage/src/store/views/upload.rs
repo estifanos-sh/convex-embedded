@@ -8,15 +8,6 @@ scoped! { Upload, Lease }
 subviews!(Upload { lease: Lease });
 
 impl Upload<'_> {
-    pub fn write(&self, upload: &PendingUpload) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                txn.upload_write(upload)?;
-                txn.origin_upload_write(upload)
-            })
-        })
-    }
-
     /// Up to `limit` uploads past the upload `after`, by local storage id.
     pub fn page(
         &self,

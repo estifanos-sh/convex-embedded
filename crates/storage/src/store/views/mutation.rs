@@ -1,9 +1,6 @@
 use super::{scoped, subviews};
 use crate::keyspace::ledger::{MutationRow, Outcome, Seq};
-use crate::store::{
-    Disposition, MutationCall, MutationRecord, MutationStatus, OriginKind, StorageError,
-    REMOTE_PUSH_ENVELOPE_PREFIX,
-};
+use crate::store::{MutationCall, MutationRecord, MutationStatus, OriginKind, StorageError};
 
 scoped! { Mutation, Cache }
 
@@ -57,58 +54,6 @@ impl Mutation<'_> {
     }
 }
 
-impl Mutation<'_> {
-    pub fn disposition(&self, mutation_id: &str) -> Result<Disposition, StorageError> {
-        self.store.read(|txn| {
-            let envelope = txn
-                .watermark_read(&format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"))?
-                .map(|row| (row.commit_seq, row.envelope))
-                .map(|(commit_seq, stored)| {
-                    let stored = stored.ok_or_else(|| {
-                        StorageError::IncompatibleStore(format!(
-                            "push envelope {mutation_id} has no payload"
-                        ))
-                    })?;
-                    let replay_id = super::super::push_decode(&stored)?.replay_id;
-                    Ok::<_, StorageError>((commit_seq, replay_id))
-                })
-                .transpose()?;
-            let record = txn.mutation_record(mutation_id)?;
-            Ok(match (record, envelope) {
-                (None, None) => Disposition::Absent,
-                (Some(record), None) => match record.status {
-                    MutationStatus::Accepted => Disposition::Absent,
-                    MutationStatus::Failed => Disposition::Failed {
-                        error: record.error.unwrap_or_default(),
-                    },
-                    MutationStatus::Committed => Disposition::Committed {
-                        commit_seq: committed_seq(&record)?,
-                        result: record.result,
-                    },
-                    MutationStatus::Rejected => Disposition::Rejected {
-                        commit_seq: committed_seq(&record)?,
-                        error: record.error.unwrap_or_default(),
-                    },
-                },
-                (record, Some((commit_seq, replay_id))) => {
-                    if record.is_some_and(|record| {
-                        record.status != MutationStatus::Committed
-                            || record.commit_seq != Some(commit_seq)
-                    }) {
-                        return Err(StorageError::IncompatibleStore(format!(
-                            "queued push envelope {mutation_id} disagrees with its mutation record"
-                        )));
-                    }
-                    Disposition::Queued {
-                        commit_seq,
-                        replay_id,
-                    }
-                }
-            })
-        })
-    }
-}
-
 impl Cache<'_> {
     pub fn read(&self, call: &MutationCall) -> Result<MutationRecord, StorageError> {
         self.store.read(|txn| {
@@ -140,13 +85,4 @@ impl Cache<'_> {
             })
         })
     }
-}
-
-fn committed_seq(record: &MutationRecord) -> Result<i64, StorageError> {
-    record.commit_seq.ok_or_else(|| {
-        StorageError::IncompatibleStore(format!(
-            "committed mutation {} has no commit sequence",
-            record.mutation_id
-        ))
-    })
 }

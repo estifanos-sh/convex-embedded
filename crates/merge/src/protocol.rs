@@ -62,20 +62,6 @@ pub enum ContainerKind {
 }
 
 impl ContainerKind {
-    /// The kind's camel-case name.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Cell => "cell",
-            Self::Count => "count",
-            Self::Set => "set",
-            Self::Map => "map",
-            Self::Sequence => "sequence",
-            Self::Text => "text",
-            Self::Tree => "tree",
-        }
-    }
-
     /// The kind its camel-case name spells.
     #[must_use]
     pub fn decode(name: &str) -> Option<Self> {
@@ -284,27 +270,6 @@ impl Operation {
             | Self::TreeInsert { container_id, .. }
             | Self::TreeMove { container_id, .. }
             | Self::TreeRetract { container_id, .. } => Some(*container_id),
-            Self::ContainerCreate { .. } | Self::Elided { .. } => None,
-        }
-    }
-
-    #[must_use]
-    pub fn target_kind(&self) -> Option<ContainerKind> {
-        match self {
-            Self::CellAssign { .. } => Some(ContainerKind::Cell),
-            Self::CountAdd { .. } => Some(ContainerKind::Count),
-            Self::SetAdd { .. } | Self::SetRetract { .. } => Some(ContainerKind::Set),
-            Self::MapAssign { .. } | Self::MapRetract { .. } => Some(ContainerKind::Map),
-            Self::SequenceInsert { .. }
-            | Self::SequenceMove { .. }
-            | Self::SequenceRetract { .. } => Some(ContainerKind::Sequence),
-            Self::TextInsert { .. }
-            | Self::TextRetract { .. }
-            | Self::TextMarkAssign { .. }
-            | Self::TextMarkRetract { .. } => Some(ContainerKind::Text),
-            Self::TreeInsert { .. } | Self::TreeMove { .. } | Self::TreeRetract { .. } => {
-                Some(ContainerKind::Tree)
-            }
             Self::ContainerCreate { .. } | Self::Elided { .. } => None,
         }
     }

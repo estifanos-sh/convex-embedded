@@ -385,14 +385,6 @@ pub struct Prelude {
 
 impl Prelude {
     pub const BYTES: usize = crate::wire::PRELUDE_BYTES;
-    /// Each part's name and width, in wire order.
-    pub const SECTIONS: [(&'static str, usize); 5] = [
-        ("declaredBytes", 4),
-        ("groupId", 24),
-        ("contextRoot", 32),
-        ("fieldLineage", 32),
-        ("operationCount", 2),
-    ];
 
     #[must_use]
     pub fn encode(&self) -> [u8; Self::BYTES] {
@@ -403,19 +395,6 @@ impl Prelude {
         out[60..92].copy_from_slice(&self.field_lineage);
         out[92..].copy_from_slice(&self.operation_count.to_be_bytes());
         out
-    }
-
-    /// The byte offset `section` starts at, or `None` for a name the layout does not have.
-    #[must_use]
-    pub fn offset(section: &str) -> Option<usize> {
-        let mut offset = 0;
-        for (name, width) in Self::SECTIONS {
-            if name == section {
-                return Some(offset);
-            }
-            offset += width;
-        }
-        None
     }
 }
 

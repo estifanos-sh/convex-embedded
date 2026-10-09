@@ -1,12 +1,8 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
-use crate::{
-    identity::EncodedScalarId, ContainerId, GroupId, NodeId, OperationId, PositionId, ScalarId,
-};
+use crate::{identity::EncodedScalarId, ContainerId, NodeId, OperationId, PositionId, ScalarId};
 
 const MAX_POSITION_TOKEN_BYTES: usize = 160;
-const GROUP_TOKEN_MAGIC: &[u8; 4] = b"CCGI";
-const GROUP_TOKEN_BYTES: usize = 60;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IdentityKind {
@@ -64,56 +60,6 @@ impl TokenRefusal {
             Self::ScopeMismatch => "scopeMismatch",
             Self::WrongIdentityKind => "wrongIdentityKind",
         }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GroupTokenValue {
-    pub field_lineage_key: [u8; 32],
-    pub raw_group_id: [u8; 24],
-}
-
-impl GroupTokenValue {
-    #[must_use]
-    pub const fn new(field_lineage_key: [u8; 32], group_id: &GroupId) -> Self {
-        Self {
-            field_lineage_key,
-            raw_group_id: *group_id.as_bytes(),
-        }
-    }
-
-    pub fn group_id(&self) -> Result<GroupId, String> {
-        GroupId::decode(&self.raw_group_id).map_err(|error| error.to_string())
-    }
-
-    pub fn encode(&self) -> Result<[u8; GROUP_TOKEN_BYTES], String> {
-        let group = self.group_id()?;
-        let mut output = [0_u8; GROUP_TOKEN_BYTES];
-        output[..4].copy_from_slice(GROUP_TOKEN_MAGIC);
-        output[4..36].copy_from_slice(&self.field_lineage_key);
-        output[36..].copy_from_slice(group.as_bytes());
-        Ok(output)
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() != GROUP_TOKEN_BYTES {
-            return Err("group token has invalid width".to_owned());
-        }
-        if &bytes[..4] != GROUP_TOKEN_MAGIC {
-            return Err("group token has invalid magic".to_owned());
-        }
-        let value = Self {
-            field_lineage_key: bytes[4..36].try_into().map_err(|_| "lineage key")?,
-            raw_group_id: bytes[36..].try_into().map_err(|_| "group id")?,
-        };
-        value.encode()?;
-        Ok(value)
-    }
-
-    /// The opaque key an encoded group token is addressed by.
-    #[must_use]
-    pub fn key(bytes: &[u8]) -> String {
-        token_key("cg", bytes)
     }
 }
 

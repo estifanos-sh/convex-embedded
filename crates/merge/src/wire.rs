@@ -64,12 +64,6 @@ impl WireError {
             Self::TrailingBytes => crate::Refusal::TrailingBytes,
         }
     }
-
-    /// The code every decoder spells this refusal with.
-    #[must_use]
-    pub const fn code(&self) -> &'static str {
-        self.refusal().code()
-    }
 }
 
 /// The shared cursor speaking this decoder's vocabulary. A short read here is always truncation;
