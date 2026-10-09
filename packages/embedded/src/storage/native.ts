@@ -72,17 +72,15 @@ export class AddonTransport {
     return new CallBinding(new AddonTransport(addon));
   }
 
-  // An addon answers with a Node `Buffer`; the reply is viewed as a plain `Uint8Array` without a
-  // copy, so the byte fields decoded from it are plain views too.
   async call(request: Uint8Array): Promise<Uint8Array> {
-    return plain(await this.addon.call(request));
+    return this.addon.call(request);
   }
 
   callSync(request: Uint8Array): Uint8Array {
     const reply = this.addon.call(request);
     if (reply instanceof Promise)
       throw new EmbeddedInvariantError("a synchronous store call was answered later");
-    return plain(reply);
+    return reply;
   }
 
   async close(): Promise<void> {
@@ -91,9 +89,6 @@ export class AddonTransport {
 }
 
 const maybe = <T>(value: T | null): T | undefined => value ?? undefined;
-
-const plain = (bytes: Uint8Array): Uint8Array =>
-  new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
 /** The port over any artifact: the nested receiver tree composed once over the call table. */
 export class NativeStore implements StoreBinding {

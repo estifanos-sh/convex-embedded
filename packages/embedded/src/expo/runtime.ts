@@ -51,12 +51,6 @@ export class ExpoRuntime {
         );
       }
     }
-    if (typeof native.open !== "function") {
-      throw new EmbeddedError(
-        "EMBEDDED_RUNTIME",
-        "Convex Embedded native module is missing open(). Rebuild the native application after installing this package.",
-      );
-    }
     return new ExpoRuntime(native);
   }
 
@@ -88,12 +82,5 @@ function contractId(native: NativeModule, name: (typeof CONTRACTS)[number][0]): 
       `Convex Embedded native module is missing ${name}(). Rebuild the native application after installing this package.`,
     );
   }
-  const value = read.call(native);
-  if (typeof value !== "string" || !/^sha256:[0-9a-f]{64}$/.test(value)) {
-    throw new EmbeddedError(
-      "EMBEDDED_RUNTIME",
-      `Convex Embedded native module returned an invalid ${name}(). Rebuild the native application after installing this package.`,
-    );
-  }
-  return value;
+  return read.call(native);
 }

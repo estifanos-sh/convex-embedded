@@ -147,13 +147,16 @@ impl StoreHost {
     }
 
     fn lane(&self, request: Vec<u8>) -> Vec<u8> {
-        let Some(jobs) = lock(&self.jobs).as_ref().cloned() else {
-            return Reply::failed(Failure("[convex-embedded:closed] store is closed".into()));
-        };
         let (tx, rx) = mpsc::sync_channel(1);
-        let sent = jobs.send(Box::new(move |store| {
+        let job: Job = Box::new(move |store| {
             tx.send(binding::run(store, &request)).ok();
-        }));
+        });
+        let sent = match lock(&self.jobs).as_ref() {
+            Some(jobs) => jobs.send(job),
+            None => {
+                return Reply::failed(Failure("[convex-embedded:closed] store is closed".into()))
+            }
+        };
         match sent.ok().and_then(|()| rx.recv().ok()) {
             Some(reply) => reply,
             None => Reply::failed(Failure(

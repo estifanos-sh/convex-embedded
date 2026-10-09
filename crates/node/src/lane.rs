@@ -54,11 +54,8 @@ impl Lane {
 
     /// Post the call to the storage thread and hand JavaScript the promise its reply settles.
     pub(crate) fn run<'env>(&self, env: &'env Env, request: Vec<u8>) -> napi::Result<Object<'env>> {
-        let jobs = self
-            .lock()
-            .as_ref()
-            .map(|inner| inner.jobs.clone())
-            .ok_or_else(store_closed)?;
+        let inner = self.lock();
+        let jobs = &inner.as_ref().ok_or_else(store_closed)?.jobs;
         let (deferred, promise) = env.create_deferred::<Uint8Array, _>()?;
         jobs.send(Box::new(move |store| {
             let reply = binding::run(store, &request);
