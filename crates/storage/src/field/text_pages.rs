@@ -46,9 +46,8 @@ pub(crate) trait PageStore {
 /// go, and where each run of an insertion starts in a rebuilt chunk.
 #[derive(Default)]
 pub(crate) struct Located {
-    /// On an update, each stretch of chunks it regrouped: what a search index rereads. Collected
-    /// only when the caller sets it to `Some` before the update.
-    pub(crate) windows: Option<Vec<Window>>,
+    /// On an update, each stretch of chunks it regrouped: what a search index rereads.
+    pub(crate) windows: Vec<Window>,
     /// On an update, the pages the superseded root named and this one does not.
     pub(crate) released: Vec<PageDigest>,
     /// Whether the text was built whole, every chunk written and every word to read again.
@@ -748,7 +747,7 @@ impl TextRoot {
         let mut pages = Pages { written: fresh };
         let (remove, insert, leaves) = previous.chunks(&store, changes, &scalars, &mut pages)?;
         let mut released = Vec::new();
-        let mut windows = located.windows.take();
+        let mut windows = std::mem::take(&mut located.windows);
         let (mut replaced, mut written, removed) = previous.edit(
             &store,
             0,
@@ -756,7 +755,7 @@ impl TextRoot {
             &insert,
             &mut pages,
             &mut released,
-            windows.as_mut(),
+            Some(&mut windows),
         )?;
         Self::release(&store, removed, &insert, &leaves, &mut released)?;
         for level in 1..previous.height {

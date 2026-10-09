@@ -773,9 +773,8 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         // The projection is written in the same transaction as the manifest it describes, so a
         // rollback drops both.
-        let searched = self.searched(manifest)?;
-        let changed = self.merge_projection_write(manifest, &doc, searched)?;
-        if searched {
+        if self.searched(manifest)? {
+            let changed = self.merge_projection_write(manifest, &doc)?;
             self.search_text(manifest, &doc, changed.as_deref())?;
         }
         self.merge_rendered_write(manifest, &doc)?;

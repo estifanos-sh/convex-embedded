@@ -1,4 +1,5 @@
-//! A root text field's paged projection, persisted beside its history.
+//! A searched root text field's paged projection, persisted beside its history. Only its search
+//! index reads it, for what an edit changed, so a text no search index names keeps none.
 //!
 //! The projection is written through in the transaction that stages the field at a new manifest
 //! version, so a rollback drops it together with the manifest. Its root names the scope it was
@@ -155,35 +156,26 @@ impl Txn<'_> {
         manifest: &MergeFieldManifest,
         doc: &MergeField,
     ) -> Result<(), StorageError> {
-        if self
-            .merge_projection_root(manifest, Projected::Root)?
-            .is_some()
+        if self.searched(manifest)?
+            && self
+                .merge_projection_root(manifest, Projected::Root)?
+                .is_some()
         {
             doc.text_projected(manifest.kind, &[Address::Root], manifest.version)?;
         }
         Ok(())
     }
 
-    /// Write the projection of `doc` at `manifest`'s version: a root text field's text.
-    ///
-    /// With `searched`, a root text's update also answers what it changed ([`changes`]); `None`
-    /// is a text built whole, whose every word a search index must read again.
+    /// Write the projection of a searched root text `doc` at `manifest`'s version, answering what
+    /// its update changed ([`changes`]); `None` is a text built whole, whose every word a search
+    /// index must read again.
     pub(super) fn merge_projection_write(
         &self,
         manifest: &MergeFieldManifest,
         doc: &MergeField,
-        searched: bool,
     ) -> Result<Option<Vec<(String, String)>>, StorageError> {
-        let texts = match manifest.kind {
-            MergeFieldKind::Text => vec![(Address::Root, Projected::Root)],
-            _ => return Ok(None),
-        };
-        let mut changed = None;
-        for (container, text) in &texts {
-            changed = self.merge_projection_text(manifest, doc, *container, *text, searched)?;
-        }
-        let names = texts.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
-        doc.text_projected(manifest.kind, &names, manifest.version)?;
+        let changed = self.merge_projection_text(manifest, doc, Address::Root, Projected::Root)?;
+        doc.text_projected(manifest.kind, &[Address::Root], manifest.version)?;
         Ok(changed)
     }
 
@@ -196,7 +188,6 @@ impl Txn<'_> {
         doc: &MergeField,
         container: Address,
         text: Projected,
-        searched: bool,
     ) -> Result<Option<Vec<(String, String)>>, StorageError> {
         let stored = self.merge_projection_stored(manifest, text)?;
         let superseded = stored
@@ -207,10 +198,7 @@ impl Txn<'_> {
         });
         let store = StoredPages::new(self, manifest, text);
         let mut pages = HashMap::default();
-        let mut located = Located {
-            windows: searched.then(Vec::new),
-            ..Located::default()
-        };
+        let mut located = Located::default();
         let mut full = true;
         let mut changed = None;
         let root = doc.with_materialized_engine(manifest.kind, |engine| {
@@ -240,8 +228,8 @@ impl Txn<'_> {
                         &mut located,
                     )?;
                     full = located.whole;
-                    if let Some(windows) = located.windows.as_deref().filter(|_| !full) {
-                        changed = Some(changes(windows, &store, &scalars)?);
+                    if !full {
+                        changed = Some(changes(&located.windows, &store, &scalars)?);
                     }
                     Ok(root)
                 }

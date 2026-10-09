@@ -230,21 +230,19 @@ impl TextState {
     /// showing nothing. `None` when every chunk must be taken as written: a mark or an order
     /// rebuild changed what any of them renders.
     pub(super) fn projection_changes(&self) -> Option<super::TextProjectionChanges> {
-        if !self.chunked {
-            return None;
-        }
+        let unprojected = self.order.unprojected().filter(|_| self.chunked)?;
         let mut changes = super::TextProjectionChanges::default();
-        for &label in self.order.written() {
+        for &label in &unprojected.written {
             match self.order.chunk(label) {
                 Some((rank, count)) if count > 0 => changes.written.push((label, rank, count)),
                 _ => changes.dropped.push(label),
             }
         }
         changes.dropped.extend(
-            self.order
-                .dropped()
+            unprojected
+                .dropped
                 .iter()
-                .filter(|label| !self.order.written().contains(*label)),
+                .filter(|label| !unprojected.written.contains(*label)),
         );
         changes.dropped.sort_unstable();
         Some(changes)

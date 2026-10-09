@@ -45,11 +45,9 @@ pub(super) type TextOrderPosition<'a> = Cursor<'a, OrderEntry>;
 pub(super) struct TextOrder {
     pub(super) order: Order<OrderEntry>,
     locations: PersistentMap<OperationId, PersistentOrdMap<u16, u128>>,
-    /// The labels of every chunk written since a projection of this order was last recorded: a
-    /// projection's leaves under any other chunk still hold.
-    written: imbl::OrdSet<u128>,
-    /// The labels taken out since then: a chunk emptied, or relabelled to a label of its own.
-    dropped: imbl::OrdSet<u128>,
+    /// What changed since a projection of this order was last recorded; `None` until one is, so
+    /// a text no projection reads records nothing.
+    unprojected: Option<Unprojected>,
     #[cfg(any(test, feature = "testkit"))]
     pub(super) work: Arc<super::text_work::TextWork>,
 }
@@ -76,14 +74,12 @@ impl TextOrder {
         let Self {
             order,
             locations,
-            written,
-            dropped,
+            unprojected,
             ..
         } = self;
         let mut index = Indexed {
             locations,
-            written,
-            dropped,
+            unprojected: unprojected.as_mut(),
         };
         if order.is_empty() {
             order.seed(entry, &mut index);
@@ -133,8 +129,7 @@ impl TextOrder {
         let Self {
             order,
             locations,
-            written,
-            dropped,
+            unprojected,
             ..
         } = self;
         for label in labels {
@@ -150,8 +145,7 @@ impl TextOrder {
                 },
                 &mut Indexed {
                     locations,
-                    written,
-                    dropped,
+                    unprojected: unprojected.as_mut(),
                 },
             );
         }
@@ -288,8 +282,7 @@ impl TextOrder {
         let Self {
             order,
             locations,
-            written,
-            dropped,
+            unprojected,
             ..
         } = self;
         for label in labels {
@@ -305,8 +298,7 @@ impl TextOrder {
                 },
                 &mut Indexed {
                     locations,
-                    written,
-                    dropped,
+                    unprojected: unprojected.as_mut(),
                 },
             );
         }
@@ -338,8 +330,7 @@ impl TextOrder {
         let Self {
             order,
             locations,
-            written,
-            dropped,
+            unprojected,
             ..
         } = self;
         order.edit(
@@ -347,8 +338,7 @@ impl TextOrder {
             |entries| Self::cut_entry(entries, at, offset, visible_inserts, retracted),
             &mut Indexed {
                 locations,
-                written,
-                dropped,
+                unprojected: unprojected.as_mut(),
             },
         );
     }
@@ -432,14 +422,9 @@ impl TextOrder {
         }
     }
 
-    /// The chunks written since the last recorded projection, by label.
-    pub(super) fn written(&self) -> &imbl::OrdSet<u128> {
-        &self.written
-    }
-
-    /// The labels taken out since the last recorded projection.
-    pub(super) fn dropped(&self) -> &imbl::OrdSet<u128> {
-        &self.dropped
+    /// What changed since the last recorded projection; `None` before the first.
+    pub(super) fn unprojected(&self) -> Option<&Unprojected> {
+        self.unprojected.as_ref()
     }
 
     /// Where chunk `label` starts among the visible scalars, and how many it holds; `None` for a
@@ -452,6 +437,9 @@ impl TextOrder {
     /// Records every chunk from the one holding `from` through the one holding `to` as written;
     /// `None` reaches the text's first chunk, or its last.
     pub(super) fn touch(&mut self, from: Option<&ScalarKey>, to: Option<&ScalarKey>) {
+        let Some(unprojected) = self.unprojected.as_mut() else {
+            return;
+        };
         let first = match from {
             Some(key) => Self::label(&self.locations, key),
             None => self.order.first().map(|chunk| chunk.label),
@@ -459,7 +447,7 @@ impl TextOrder {
         let Some(mut label) = first else { return };
         let last = to.and_then(|key| Self::label(&self.locations, key));
         loop {
-            self.written.insert(label);
+            unprojected.written.insert(label);
             if last == Some(label) {
                 return;
             }
@@ -472,8 +460,7 @@ impl TextOrder {
 
     /// Record that a projection of this order as it stands has been written.
     pub(super) fn projected(&mut self) {
-        self.written = imbl::OrdSet::new();
-        self.dropped = imbl::OrdSet::new();
+        self.unprojected = Some(Unprojected::default());
     }
 
     /// Every chunk holding a visible scalar, in order: its label and its visible count.
@@ -488,10 +475,12 @@ impl TextOrder {
 
     fn index(
         locations: &mut PersistentMap<OperationId, PersistentOrdMap<u16, u128>>,
-        written: &mut imbl::OrdSet<u128>,
+        unprojected: Option<&mut Unprojected>,
         chunk: &Chunk<OrderEntry>,
     ) {
-        written.insert(chunk.label);
+        if let Some(unprojected) = unprojected {
+            unprojected.written.insert(chunk.label);
+        }
         for entry in &chunk.entries {
             if locations
                 .get(&entry.segment.insert)
@@ -508,21 +497,31 @@ impl TextOrder {
     }
 }
 
-/// The order's writes as a text records them: each chunk written indexes its segments and marks
-/// its label written, and each label taken out is marked dropped.
+/// The chunks written and the labels taken out since a projection was last recorded.
+#[derive(Clone, Default)]
+pub(super) struct Unprojected {
+    /// The labels of every chunk written: a projection's leaves under any other chunk still hold.
+    pub(super) written: imbl::OrdSet<u128>,
+    /// The labels taken out: a chunk emptied, or relabelled to a label of its own.
+    pub(super) dropped: imbl::OrdSet<u128>,
+}
+
+/// The order's writes as a text records them: each chunk written indexes its segments and, once
+/// a projection is recorded, marks its label written, and each label taken out dropped.
 struct Indexed<'a> {
     locations: &'a mut PersistentMap<OperationId, PersistentOrdMap<u16, u128>>,
-    written: &'a mut imbl::OrdSet<u128>,
-    dropped: &'a mut imbl::OrdSet<u128>,
+    unprojected: Option<&'a mut Unprojected>,
 }
 
 impl Index<OrderEntry> for Indexed<'_> {
     fn written(&mut self, chunk: &Chunk<OrderEntry>) {
-        TextOrder::index(self.locations, self.written, chunk);
+        TextOrder::index(self.locations, self.unprojected.as_deref_mut(), chunk);
     }
 
     fn removed(&mut self, label: u128) {
-        self.dropped.insert(label);
+        if let Some(unprojected) = self.unprojected.as_deref_mut() {
+            unprojected.dropped.insert(label);
+        }
     }
 }
 
@@ -584,8 +583,7 @@ mod tests {
             &entries,
             &mut Indexed {
                 locations: &mut locations,
-                written: &mut order.written,
-                dropped: &mut order.dropped,
+                unprojected: order.unprojected.as_mut(),
             },
         );
         order.locations = locations;
