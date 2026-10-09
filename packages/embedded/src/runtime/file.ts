@@ -126,8 +126,8 @@ export class FileReader {
 
 /**
  * `ctx.storage` as a mutation sees it: upload URLs it mints are recorded in `effects`, for its push
- * envelope, and a delete waits there for the outermost commit, so a handler that throws deletes
- * nothing.
+ * envelope, and a delete rides the outermost commit, so a handler that throws deletes nothing and
+ * the rest of the transaction reads the file as gone.
  */
 export class FileWriter extends FileReader {
   constructor(
@@ -137,21 +137,36 @@ export class FileWriter extends FileReader {
     super(core);
   }
 
+  override async getMetadata(storageId: string): Promise<ReturnType<typeof fileMetadata> | null> {
+    return (await this.deleted(storageId)) ? null : super.getMetadata(storageId);
+  }
+
+  override async getUrl(storageId: string): Promise<string | null> {
+    return (await this.deleted(storageId)) ? null : super.getUrl(storageId);
+  }
+
   async delete(storageId: string): Promise<void> {
     if (!this.service.file) throw new EmbeddedUnsupportedError(NO_FILES);
     const local = await this.local(storageId);
-    if ((await this.service.file.read(local)) === undefined) {
+    if ((await this.deleted(local)) || (await this.service.file.read(local)) === undefined) {
       throw new EmbeddedInvalidArgumentError(`File ${storageId} not found`);
     }
-    const apply = async (): Promise<void> => {
-      if (!this.service.file) throw new EmbeddedUnsupportedError(NO_FILES);
+    const gone = (): void => {
       const url = this.core.objects.get(local);
       if (url !== undefined) this.revoke(local, url);
-      await this.service.file.delete(local);
       this.core.trace.change("local", STORAGE_TABLES, { deletes: 2 });
     };
-    if (this.effects) this.effects.after(apply);
-    else await apply();
+    if (this.effects) {
+      this.effects.delete(local);
+      this.effects.after(gone);
+    } else {
+      await this.service.file.delete(local);
+      gone();
+    }
+  }
+
+  private async deleted(storageId: string): Promise<boolean> {
+    return this.effects?.deletes.has(await this.local(storageId)) === true;
   }
 
   async generateUploadUrl(): Promise<string> {

@@ -363,6 +363,7 @@ impl TryFrom<WriteBatch> for storage::WriteBatch {
                     now_ms: cancel.now_ms,
                 })
                 .collect(),
+            file_deletes: batch.file_deletes,
             commit_ts_doc_writes,
         })
     }

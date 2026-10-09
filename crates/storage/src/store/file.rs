@@ -1,9 +1,49 @@
 use super::{
-    FileMetadata, FxHashSet, HostedFile, IdMapping, IdMappingContent, OriginKind, PendingDownload,
-    RemoteFile, StorageError, Txn,
+    millis, wall_ms, FileMetadata, FxHashSet, HostedFile, IdMapping, IdMappingContent, OriginKind,
+    PendingDownload, RemoteFile, StorageError, Txn,
 };
 
 impl Txn<'_> {
+    /// Deletes a file. One whose upload is still held keeps its bytes and its upload: the
+    /// mutations queued before this delete replay against the hosted file, and the delete's own
+    /// replay removes it there. The upload's completion drops the bytes.
+    pub(super) fn file_delete(&self, storage_id: &str) -> Result<(), StorageError> {
+        let now = millis(wall_ms()?);
+        let existing = self.id_read("_storage", storage_id)?;
+        let deleted = IdMapping {
+            table: "_storage".to_owned(),
+            local_id: storage_id.to_owned(),
+            mapping: IdMappingContent::Deleted {
+                convex_id: existing
+                    .as_ref()
+                    .and_then(|mapping| mapping.convex_id().map(str::to_owned)),
+            },
+            created_time: existing
+                .as_ref()
+                .map_or(now, |mapping| mapping.created_time),
+            updated_time: now,
+        };
+        let identity = self.identity_key.read();
+        let uploading = self
+            .driver
+            .keys(&mut |keys| keys.upload_read(&identity, storage_id))?
+            .is_some();
+        self.driver.keys(&mut |keys| {
+            keys.file_delete(&identity, storage_id);
+            if !uploading {
+                keys.blob_delete(&identity, storage_id);
+            }
+            Ok(())
+        })?;
+        self.id_write(&deleted)?;
+        if uploading {
+            self.origin_blob_retire(storage_id)?;
+        } else {
+            self.origin_delete(OriginKind::Blob, storage_id.as_bytes())?;
+        }
+        self.origin_id_mapping_write(&deleted)
+    }
+
     pub(super) fn file_meta_write(&self, metadata: &FileMetadata) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {

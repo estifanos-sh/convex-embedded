@@ -266,7 +266,6 @@ export class Mutations {
             local: device,
             wake: wake.scheduler,
             effects,
-            carried: device || !core.remoteEnabled,
           },
         ));
       const runHandler = () =>
@@ -383,7 +382,7 @@ export class Mutations {
           idPaths: fn.idPaths(checked),
           mutationTime: pushEnvelopeNowMs,
           randomSeed: pushCall.rngSeed,
-          localSchedules: effects.scheduled,
+          localSchedules: effects.schedules.map((job) => job.jobId),
           inserts: (batchInfo.rootBatch.freshIds ?? []).map((fresh) => ({
             table: fresh.table,
             localId: fresh.id,
@@ -445,6 +444,7 @@ export class Mutations {
                 };
       if (effects.schedules.length > 0) batchInfo.batch.schedules = effects.schedules;
       if (effects.cancels.length > 0) batchInfo.batch.cancels = effects.cancels;
+      if (effects.deletes.size > 0) batchInfo.batch.fileDeletes = [...effects.deletes];
       if (options.job !== undefined)
         batchInfo.batch.completes = { jobId: options.job, nowMs: core.now() };
       const commit = await core.trace.commit(
@@ -465,7 +465,7 @@ export class Mutations {
       if (pushRecord !== undefined) wake.remote();
       if (batchInfo.change) watch.invalidate(batchInfo.change);
       phase("notify_ms");
-      for (const apply of effects.committed) await apply().catch(() => undefined);
+      for (const notify of effects.committed) notify();
       return resolvedResult;
     } catch (error) {
       if (mark !== undefined) root.rewind(mark);

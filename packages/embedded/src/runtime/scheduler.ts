@@ -31,10 +31,8 @@ interface SchedulerOptions {
   /** A device-only function's scheduler, which schedules and cancels only device-only jobs. */
   local?: boolean;
   wake?: (delayMs: number) => void;
-  /** A mutation's: its jobs and cancels wait for its outermost commit. */
+  /** A mutation's: its jobs and cancels ride its outermost commit. */
   effects?: Effects;
-  /** Whether that commit writes the jobs' rows, rather than writing them once it lands. */
-  carried?: boolean;
 }
 
 const MAX_SCHEDULER_TIMER_MS = 2_147_483_647;
@@ -48,8 +46,7 @@ function scheduleArgs(args: Record<string, unknown>): Record<string, ConvexValue
 
 /**
  * `ctx.scheduler`. Inside a mutation its jobs and cancels wait in `options.effects` for the
- * outermost commit, which carries the job rows when `options.carried` and a device-only
- * function's cancels.
+ * outermost commit, which writes them with the mutation's rows.
  */
 export class Scheduler {
   constructor(
@@ -91,21 +88,17 @@ export class Scheduler {
     const schedule = this.host.store.schedule;
     if (!schedule) throw new EmbeddedUnsupportedError(NO_SCHEDULER);
     const { effects, local } = this.options;
-    if (effects && local) {
+    if (effects) {
       effects.cancel({ jobId, nowMs: this.host.now() });
-      effects.after(async () => {
+      effects.after(() => {
         jobSpan(this.host.trace);
         this.options.wake?.(0);
       });
       return;
     }
-    const apply = async () => {
-      const job = await schedule.cancel(jobId, this.host.now(), local === true);
-      if (job) jobSpan(this.host.trace);
-      this.options.wake?.(0);
-    };
-    if (effects) effects.after(apply);
-    else await apply();
+    const job = await schedule.cancel(jobId, this.host.now(), local === true);
+    if (job) jobSpan(this.host.trace);
+    this.options.wake?.(0);
   }
 
   private async insert(
@@ -115,7 +108,7 @@ export class Scheduler {
     absolute: boolean,
   ): Promise<string> {
     const { host, calls } = this;
-    const { effects, carried = false } = this.options;
+    const { effects } = this.options;
     const schedule = host.store.schedule;
     if (!schedule) throw new EmbeddedUnsupportedError(NO_SCHEDULER);
     const now = host.now();
@@ -130,19 +123,16 @@ export class Scheduler {
       createdTime: now,
       updatedTime: now,
     };
-    const armed = async () => {
+    const armed = () => {
       jobSpan(host.trace);
       this.options.wake?.(Math.max(0, job.dueTime - host.now()));
     };
-    const write = async () => {
-      await schedule.write(job);
-      await armed();
-    };
     if (effects) {
-      effects.schedule(job, carried);
-      effects.after(carried ? armed : write);
+      effects.schedule(job);
+      effects.after(armed);
     } else {
-      await write();
+      await schedule.write(job);
+      armed();
     }
     return job.jobId;
   }

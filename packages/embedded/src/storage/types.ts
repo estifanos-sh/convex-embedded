@@ -105,8 +105,10 @@ export interface WriteBatch {
   schedules?: ScheduledJob[];
   /** The scheduled job this batch is the mutation of, completed in the batch's own commit. */
   completes?: JobCompletion;
-  /** Jobs of device-only functions this batch cancels before they run. */
+  /** Jobs this batch cancels; a device commit cancels only device-only jobs. */
   cancels?: JobCompletion[];
+  /** Files this batch deletes, by the device's own storage id. */
+  fileDeletes?: string[];
   pendingCommitTs?: boolean;
 }
 

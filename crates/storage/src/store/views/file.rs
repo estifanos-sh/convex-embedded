@@ -1,7 +1,6 @@
 use super::scoped;
 use crate::store::{
-    millis, wall_ms, FileMetadata, FileStore, IdMapping, IdMappingContent, OriginKind,
-    PendingUpload, StorageError, UploadLease,
+    FileMetadata, FileStore, IdMapping, IdMappingContent, PendingUpload, StorageError, UploadLease,
 };
 
 scoped! { File }
@@ -16,47 +15,8 @@ impl File<'_> {
     }
 
     pub fn delete(&self, storage_id: &str) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            let now = millis(wall_ms()?);
-            let existing = txn.id_read("_storage", storage_id)?;
-            let deleted = IdMapping {
-                table: "_storage".to_owned(),
-                local_id: storage_id.to_owned(),
-                mapping: IdMappingContent::Deleted {
-                    convex_id: existing
-                        .as_ref()
-                        .and_then(|mapping| mapping.convex_id().map(str::to_owned)),
-                },
-                created_time: existing
-                    .as_ref()
-                    .map_or(now, |mapping| mapping.created_time),
-                updated_time: now,
-            };
-            // A file whose upload is still held keeps its bytes and its upload: the mutations
-            // queued before this delete replay against the hosted file, and the delete's own
-            // replay removes it there. The upload's completion drops the bytes.
-            txn.atomic(|| {
-                let identity = txn.identity_key.read();
-                let uploading = txn
-                    .driver
-                    .keys(&mut |keys| keys.upload_read(&identity, storage_id))?
-                    .is_some();
-                txn.driver.keys(&mut |keys| {
-                    keys.file_delete(&identity, storage_id);
-                    if !uploading {
-                        keys.blob_delete(&identity, storage_id);
-                    }
-                    Ok(())
-                })?;
-                txn.id_write(&deleted)?;
-                if uploading {
-                    txn.origin_blob_retire(storage_id)?;
-                } else {
-                    txn.origin_delete(OriginKind::Blob, storage_id.as_bytes())?;
-                }
-                txn.origin_id_mapping_write(&deleted)
-            })
-        })
+        self.store
+            .read(|txn| txn.atomic(|| txn.file_delete(storage_id)))
     }
 
     /// Stores a file; its bytes move into the store, so the caller's buffer is the only copy

@@ -93,29 +93,10 @@ impl Schedule<'_> {
     ) -> Result<Option<ScheduledJob>, StorageError> {
         self.store.read(|txn| {
             if local {
-                return txn.schedule_cancel_local(job_id, now_ms);
+                txn.schedule_cancel_local(job_id, now_ms)
+            } else {
+                txn.schedule_cancel(job_id, now_ms)
             }
-            if let Some(job) = txn.schedule_transition(
-                job_id,
-                ScheduledState::PENDING,
-                ScheduledState::Canceled,
-                now_ms,
-            )? {
-                return Ok(Some(job));
-            }
-            if txn
-                .id_read("_scheduled_functions", job_id)?
-                .and_then(|mapping| mapping.convex_id().map(str::to_owned))
-                .is_some()
-            {
-                return txn.schedule_transition(
-                    job_id,
-                    ScheduledState::COMPLETE,
-                    ScheduledState::Canceled,
-                    now_ms,
-                );
-            }
-            Ok(None)
         })
     }
 }

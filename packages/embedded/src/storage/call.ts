@@ -118,6 +118,7 @@ export interface WriteBatch {
   schedules: ScheduledJob[];
   completes?: JobCompletion;
   cancels: JobCompletion[];
+  fileDeletes: string[];
 }
 export interface JobCompletion {
   jobId: string;
@@ -904,6 +905,10 @@ function writeWriteBatch(out: Writer, value: WriteBatch): void {
   out.count(value.cancels.length);
   for (const v0 of value.cancels) {
     writeJobCompletion(out, v0);
+  }
+  out.count(value.fileDeletes.length);
+  for (const v0 of value.fileDeletes) {
+    out.str(v0);
   }
 }
 function writeJobCompletion(out: Writer, value: JobCompletion): void {

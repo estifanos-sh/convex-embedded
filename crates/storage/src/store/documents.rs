@@ -94,6 +94,7 @@ impl EmbeddedStore {
                 || !batch.fresh_ids.is_empty()
                 || !batch.data_only_ids.is_empty()
                 || !batch.id_mappings.is_empty()
+                || !batch.file_deletes.is_empty()
                 || batch.schedules.iter().any(|job| !job.local()))
         {
             return Err(StorageError::Unsatisfiable(
@@ -753,7 +754,14 @@ impl Txn<'_> {
             self.schedule_complete_held(completion)?;
         }
         for cancel in &batch.cancels {
-            self.schedule_cancel_local(&cancel.job_id, cancel.now_ms)?;
+            if options.is_device() {
+                self.schedule_cancel_local(&cancel.job_id, cancel.now_ms)?;
+            } else {
+                self.schedule_cancel(&cancel.job_id, cancel.now_ms)?;
+            }
+        }
+        for storage_id in &batch.file_deletes {
+            self.file_delete(storage_id)?;
         }
         let written = batch
             .doc_writes

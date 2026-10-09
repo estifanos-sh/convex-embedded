@@ -651,6 +651,7 @@ pub struct WriteBatch {
     pub schedules: Vec<ScheduledJob>,
     pub completes: Option<JobCompletion>,
     pub cancels: Vec<JobCompletion>,
+    pub file_deletes: Vec<String>,
 }
 
 impl WriteBatch {
@@ -685,6 +686,9 @@ impl WriteBatch {
         out.list(&self.cancels, &mut |out, v0| {
             v0.encode(out);
         });
+        out.list(&self.file_deletes, &mut |out, v0| {
+            out.str(v0);
+        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -699,6 +703,7 @@ impl WriteBatch {
             schedules: input.list(&mut |input| ScheduledJob::decode(input))?,
             completes: input.option(&mut |input| JobCompletion::decode(input))?,
             cancels: input.list(&mut |input| JobCompletion::decode(input))?,
+            file_deletes: input.list(&mut |input| input.str())?,
         })
     }
 }

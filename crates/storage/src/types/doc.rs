@@ -316,8 +316,10 @@ pub struct WriteBatch {
     pub schedules: Vec<super::ScheduledJob>,
     /// The scheduled job this batch is the mutation of, completed in the batch's own commit.
     pub completes: Option<super::JobCompletion>,
-    /// Jobs of device-only functions cancelled in the batch's own commit.
+    /// Jobs cancelled in the batch's own commit; a device commit cancels only device-only jobs.
     pub cancels: Vec<super::JobCompletion>,
+    /// Files the batch deletes in its own commit, by the device's own storage id.
+    pub file_deletes: Vec<String>,
     /// Payload ordinals whose encoded document/column values require commit timestamp resolution.
     pub commit_ts_doc_writes: Vec<usize>,
 }

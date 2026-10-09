@@ -38,6 +38,35 @@ impl Txn<'_> {
         )
     }
 
+    /// Cancels a job before it runs, or a hosted one the device holds complete: the deployment
+    /// runs it, and the cancel's replay cancels it there. Any other job is left as it is.
+    pub(super) fn schedule_cancel(
+        &self,
+        job_id: &str,
+        now_ms: i64,
+    ) -> Result<Option<ScheduledJob>, StorageError> {
+        if let Some(job) = self.schedule_transition(
+            job_id,
+            ScheduledState::PENDING,
+            ScheduledState::Canceled,
+            now_ms,
+        )? {
+            return Ok(Some(job));
+        }
+        if self
+            .id_read("_scheduled_functions", job_id)?
+            .is_some_and(|mapping| mapping.convex_id().is_some())
+        {
+            return self.schedule_transition(
+                job_id,
+                ScheduledState::COMPLETE,
+                ScheduledState::Canceled,
+                now_ms,
+            );
+        }
+        Ok(None)
+    }
+
     /// Completes the job a commit is the mutation of. It must be running under this store
     /// instance: a job another instance took is not this commit's to complete, and running it
     /// would run it twice.

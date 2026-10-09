@@ -134,6 +134,7 @@ export const BINDING_DECLARATION = {
         schedules: "ScheduledJob[]",
         completes: "JobCompletion?",
         cancels: "JobCompletion[]",
+        fileDeletes: "str[]",
       },
     },
     JobCompletion: { fields: { jobId: "str", nowMs: "i64" } },
