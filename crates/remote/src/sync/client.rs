@@ -125,25 +125,37 @@ impl SyncClient {
     /// Drop one subscriber, removing its query from the set with the last one. An unknown
     /// subscriber is already gone.
     pub fn unsubscribe(&mut self, subscriber: SubscriberId) {
+        self.release(subscriber);
+    }
+
+    /// Drop a subscriber that holds a result, handing the result over: moved out with the
+    /// query's last subscriber, copied while another still reads it. Nothing changes while the
+    /// subscriber holds none.
+    pub fn take(&mut self, subscriber: SubscriberId) -> Option<FunctionResult> {
+        let result = self.results.get(&subscriber)?;
+        let query = self.queries.get(self.keys.get(&subscriber.0)?)?;
+        let copy = (query.subscribers > 1).then(|| result.clone());
+        let removed = self.release(subscriber);
+        copy.or(removed)
+    }
+
+    /// Drops one subscriber; the query's result when it was the last.
+    fn release(&mut self, subscriber: SubscriberId) -> Option<FunctionResult> {
         if !self.results.subscribers.remove(&subscriber) {
-            return;
+            return None;
         }
         let id = subscriber.0;
-        let Some(key) = self.keys.get(&id) else {
-            return;
-        };
-        let Some(query) = self.queries.get_mut(key) else {
-            return;
-        };
+        let query = self.queries.get_mut(self.keys.get(&id)?)?;
         if query.subscribers > 1 {
             query.subscribers -= 1;
-            return;
+            return None;
         }
         if let Some(key) = self.keys.remove(&id) {
             self.queries.remove(&key);
         }
-        self.results.results.remove(&id);
+        let removed = self.results.results.remove(&id);
         self.modify(QuerySetModification::Remove { query_id: id });
+        removed.map(|(_, result)| result)
     }
 
     fn modify(&mut self, modification: QuerySetModification) {
@@ -327,7 +339,7 @@ impl SyncClient {
             StateModification::QueryRemoved { .. } => return,
         };
         if self.keys.contains_key(&query_id) {
-            self.results.results.insert(query_id, result);
+            self.results.write(query_id, result);
         }
     }
 

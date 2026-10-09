@@ -28,8 +28,9 @@ const PAGE_ENDPOINT: &str = "embedded:page";
 
 /// A lane step's future, boxed where it leaves the lane so no caller's state machine inlines it.
 pub type Step<'a, T> = Pin<Box<dyn Future<Output = RemoteResult<T>> + Send + 'a>>;
-/// The page answers held pages' watches gave, and the result each came from, by page.
-type Answers = (Vec<(PageAnswer, HeldPage)>, Vec<(usize, FunctionResult)>);
+/// The page answers held pages' watches gave, and the stamp of the result each came from, by
+/// page.
+type Answers = (Vec<(PageAnswer, HeldPage)>, Vec<(usize, u64)>);
 /// The merge history a request's answers need, or the answer whose history failed and why.
 type Merges<'a> = Pin<
     Box<dyn Future<Output = Result<Vec<Vec<PreparedMerge>>, (usize, RemoteError)>> + Send + 'a>,
@@ -49,7 +50,8 @@ const RETIRED_BATCH: usize = 8;
 struct PageWatch {
     page_id: String,
     subscriber_id: SubscriberId,
-    taken: Option<FunctionResult>,
+    /// The stamp of the answer taken up.
+    taken: Option<u64>,
 }
 
 /// The query a held page runs, as the replica opened it.
@@ -74,6 +76,18 @@ impl HeldPage {
     #[must_use]
     pub fn primary(&self) -> bool {
         self.position.is_empty()
+    }
+
+    /// The page as its query asks it, without the answer it holds: what a new answer replaces.
+    fn asked(&self) -> Self {
+        Self {
+            function: self.function.clone(),
+            args: self.args.clone(),
+            scope: self.scope.clone(),
+            position: self.position.clone(),
+            result: None,
+            result_key: self.result_key.clone(),
+        }
     }
 
     /// Where a later page can continue this one: its continue cursor while it is not done, and
@@ -135,10 +149,10 @@ pub enum InboxState {
     Closed,
     Open {
         subscriber_id: SubscriberId,
-        /// The inbox result whose pages this lane last took up, forgotten by each page mutation:
-        /// Convex sends no result that equals the last, so a page dirtied again after its re-run
-        /// read it is listed by a result equal to this one.
-        observed: Option<FunctionResult>,
+        /// The stamp of the inbox result whose pages this lane last took up, forgotten by each
+        /// page mutation: Convex sends no result that equals the last, so a page dirtied again
+        /// after its re-run read it is listed by a result equal to this one.
+        observed: Option<u64>,
         /// The newest commit this lane's own page mutations answered at. An inbox result from
         /// before it may still list the pages they cleaned, so none is acted on until the results
         /// reach it.
@@ -635,9 +649,14 @@ impl RowsLane {
                 },
             );
         }
+        let superseded = self
+            .superseded
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
         for key in keys {
             if Self::page_id(&key).is_none_or(|page_id| !self.pages.contains_key(page_id))
-                && !self.superseded.contains(&key)
+                && !superseded.contains(key.as_str())
             {
                 Self::release(session, pulls, key)?;
             }
@@ -837,12 +856,12 @@ impl RowsLane {
         !self.backlog.is_empty()
             || !self.rereads.is_empty()
             || results
-                .get(subscriber_id)
-                .is_some_and(|latest| current && Some(latest) != observed.as_ref())
+                .stamp(subscriber_id)
+                .is_some_and(|latest| current && Some(latest) != *observed)
             || self.watches.iter().any(|watch| {
                 results
-                    .get(&watch.subscriber_id)
-                    .is_some_and(|latest| Some(latest) != watch.taken.as_ref())
+                    .stamp(&watch.subscriber_id)
+                    .is_some_and(|latest| Some(latest) != watch.taken)
             })
     }
 
@@ -861,12 +880,16 @@ impl RowsLane {
     /// watch may not have answered the effect that moved the field yet, and a re-read issued now
     /// does.
     pub fn reread(&mut self, rows: &[(String, String)]) {
+        let rows = rows
+            .iter()
+            .map(|(table, id)| (table.as_str(), id.as_str()))
+            .collect::<BTreeSet<_>>();
         for (page_id, held) in &self.pages {
             let holds = held.result.as_ref().is_some_and(|result| {
-                result.rows.iter().any(|row| {
-                    rows.iter()
-                        .any(|(table, id)| row.table == *table && row.row_id == *id)
-                })
+                result
+                    .rows
+                    .iter()
+                    .any(|row| rows.contains(&(row.table.as_str(), row.row_id.as_str())))
             });
             if holds {
                 if !self.backlog.contains(page_id) {
@@ -1250,17 +1273,19 @@ impl RowsLane {
         let mut rebase = None;
         for (at, watch) in self.watches.iter_mut().enumerate() {
             let page_id = &watch.page_id;
-            let Some(latest) = session
-                .base
-                .latest_results()
-                .get(&watch.subscriber_id)
-                .filter(|latest| Some(*latest) != watch.taken.as_ref())
-                .cloned()
+            let held = session.base.latest_results();
+            let Some(latest) = held
+                .stamp(&watch.subscriber_id)
+                .filter(|latest| Some(*latest) != watch.taken)
             else {
                 continue;
             };
-            let FunctionResult::Value(value) = &latest else {
-                return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, &latest));
+            let value = match held.get(&watch.subscriber_id) {
+                Some(FunctionResult::Value(value)) => value,
+                Some(result) => {
+                    return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, result))
+                }
+                None => continue,
             };
             let watched = Watch::decode(value.clone())?;
             match watched {
@@ -1279,7 +1304,7 @@ impl RowsLane {
                     if let Some(held) = self.pages.get(page_id) {
                         // A watch answers as of the newest transition, which nothing has moved
                         // since: the merge history read before staging may move it.
-                        owned.push((answer.at(session.results_ts), held.clone()));
+                        owned.push((answer.at(session.results_ts), held.asked()));
                         results.push((at, latest));
                         continue;
                     }
@@ -1296,7 +1321,7 @@ impl RowsLane {
 
     /// Records each watch result as taken up, by its place among the watches, which a turn's
     /// take-up leaves as they were.
-    fn took(&mut self, results: Vec<(usize, FunctionResult)>) {
+    fn took(&mut self, results: Vec<(usize, u64)>) {
         for (at, result) in results {
             if let Some(watch) = self.watches.get_mut(at) {
                 watch.taken = Some(result);
@@ -1620,17 +1645,19 @@ impl RowsLane {
                 return Ok(tick);
             };
             let current = fence.is_none_or(|fence| session.base.version().ts >= fence);
-            let Some(latest) = session
-                .base
-                .latest_results()
-                .get(subscriber_id)
-                .filter(|latest| current && Some(*latest) != observed.as_ref())
-                .cloned()
+            let results = session.base.latest_results();
+            let Some(latest) = results
+                .stamp(subscriber_id)
+                .filter(|latest| current && Some(*latest) != *observed)
             else {
                 return Ok(tick);
             };
-            let FunctionResult::Value(value) = &latest else {
-                return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, &latest));
+            let value = match results.get(subscriber_id) {
+                Some(FunctionResult::Value(value)) => value,
+                Some(result) => {
+                    return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, result))
+                }
+                None => return Ok(tick),
             };
             let inbox = Inbox::decode(value.clone())?;
             *observed = Some(latest);
@@ -1694,7 +1721,7 @@ impl RowsLane {
         let mut owned = Vec::with_capacity(answers.len());
         for answer in answers {
             if batch.iter().any(|id| id == answer.page_id()) {
-                held = self.pages.get(answer.page_id()).cloned();
+                held = self.pages.get(answer.page_id()).map(HeldPage::asked);
                 parent = held
                     .as_ref()
                     .map_or_else(String::new, |page| page.position.clone());
@@ -1934,13 +1961,16 @@ impl RowsLane {
         let mut pages = Vec::with_capacity(answers.len());
         for ((answer, mut held), merge) in answers.into_iter().zip(merges) {
             let page = match answer {
-                PageAnswer::Rows { page_id, page, .. } => {
+                PageAnswer::Rows {
+                    page_id, mut page, ..
+                } => {
                     self.retried(Retry::Page(page_id.clone()));
                     if held.primary() {
                         self.mark(&held.scope, Mark::Refused, false);
                         self.stale.remove(&held.scope);
                     }
-                    held.result.clone_from(&page.result);
+                    // `stage` writes the entry's composed result in its place.
+                    held.result = page.result.take();
                     Some((page_id, page, merge))
                 }
                 PageAnswer::Refused {
@@ -2014,15 +2044,14 @@ impl RowsLane {
         let mut pages = self
             .entry_pages(scope)
             .filter_map(|(_, page_id)| self.pages.get(page_id));
-        let first = pages.next()?.result.clone()?;
-        let mut skeleton = first.skeleton.clone();
+        let pull::PullResult { mut skeleton, rows } = pages.next()?.result.clone()?;
         let Some(mut items) = skeleton
             .get_mut("page")
             .and_then(|page| page.as_array_mut().map(std::mem::take))
         else {
-            return Some(first);
+            return Some(pull::PullResult { skeleton, rows });
         };
-        let mut rows = first.rows;
+        let mut rows = rows;
         let mut last = None;
         for page in pages {
             let Some(result) = &page.result else {

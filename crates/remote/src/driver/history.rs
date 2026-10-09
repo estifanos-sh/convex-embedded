@@ -252,7 +252,7 @@ impl History {
             .filter(|subscriber_id| session.base.latest_results().get(subscriber_id).is_some())
             .collect::<Vec<_>>();
         for subscriber_id in &ready {
-            let Some(result) = session.base.latest_results().get(subscriber_id).cloned() else {
+            let Some(result) = session.base.take(*subscriber_id) else {
                 continue;
             };
             let (open, _) = window
@@ -260,7 +260,6 @@ impl History {
                 .remove(subscriber_id)
                 .expect("harvested ids come from the window");
             self.inflight.remove(subscriber_id);
-            session.base.unsubscribe(*subscriber_id);
             let answered = match open {
                 Open::Checkpoint(index) => {
                     let fetch = fetches.get_mut(&index).ok_or_else(|| {

@@ -542,8 +542,8 @@ impl Session {
         }
     }
 
-    /// Pump the socket until the subscription holds a result; what arrived meanwhile rides on
-    /// the returned tick, or is carried when the wait fails.
+    /// Pump the socket until the subscription holds a result, which ends the subscription; what
+    /// arrived meanwhile rides on the returned tick, or is carried when the wait fails.
     pub async fn wait_for_query_result(
         &mut self,
         pushes: &mut PushLane,
@@ -552,8 +552,8 @@ impl Session {
     ) -> RemoteResult<(FunctionResult, RemoteTick)> {
         let mut tick = RemoteTick::default();
         loop {
-            if let Some(result) = self.base.latest_results().get(&subscriber_id) {
-                return Ok((result.clone(), tick));
+            if let Some(result) = self.base.take(subscriber_id) {
+                return Ok((result, tick));
             }
             match self.wait_once_for_query(pushes, deadline).await {
                 Ok(received) => tick.merge(received),

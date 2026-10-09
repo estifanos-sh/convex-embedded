@@ -39,19 +39,46 @@ impl SubscriberId {
     }
 }
 
-/// The latest result of each subscribed query, read by subscriber.
+/// The latest result of each subscribed query, read by subscriber, each stamped when it changed.
 #[derive(Debug, Default)]
 pub struct QueryResults {
-    pub(crate) results: BTreeMap<QueryId, FunctionResult>,
+    pub(crate) results: BTreeMap<QueryId, (u64, FunctionResult)>,
     pub(crate) subscribers: BTreeSet<SubscriberId>,
+    stamps: u64,
 }
 
 impl QueryResults {
     #[must_use]
     pub fn get(&self, subscriber: &SubscriberId) -> Option<&FunctionResult> {
+        self.held(subscriber).map(|(_, result)| result)
+    }
+
+    /// The stamp of the subscriber's latest result: a reader that kept the stamp it took up knows
+    /// a new result by it, never by comparing results.
+    #[must_use]
+    pub fn stamp(&self, subscriber: &SubscriberId) -> Option<u64> {
+        self.held(subscriber).map(|(stamp, _)| *stamp)
+    }
+
+    fn held(&self, subscriber: &SubscriberId) -> Option<&(u64, FunctionResult)> {
         if !self.subscribers.contains(subscriber) {
             return None;
         }
         self.results.get(&subscriber.0)
+    }
+
+    /// Holds `result` as the query's latest. A result equal to the one held keeps its stamp: a
+    /// new connection's query set is answered again from scratch, and an unchanged answer is no
+    /// new result.
+    pub(crate) fn write(&mut self, query: QueryId, result: FunctionResult) {
+        if self
+            .results
+            .get(&query)
+            .is_some_and(|(_, held)| *held == result)
+        {
+            return;
+        }
+        self.stamps += 1;
+        self.results.insert(query, (self.stamps, result));
     }
 }
