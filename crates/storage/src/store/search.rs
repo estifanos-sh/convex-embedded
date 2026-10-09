@@ -5,7 +5,8 @@ use super::{FxHashMap, Projection, StorageError, Txn};
 use crate::keyspace::search::{
     self, sort, Chosen, Entry, Hit, Ranked, Terms, Tiebreak, Totals, RESULTS, UNIQUE_TERMS,
 };
-use crate::types::{SearchPage, SearchRow, SearchSpec};
+use crate::store::Page;
+use crate::types::{SearchRanked, SearchRow, SearchSpec};
 
 /// The rows a mutation staged over the table, each in id order as the caller sends them: the rows
 /// it wrote with their entries, and the ids it deleted.
@@ -44,11 +45,11 @@ fn unsatisfiable(what: &str, name: &str) -> StorageError {
 }
 
 impl Txn<'_> {
-    /// The page of `spec`'s results: the rows its terms match and its filters admit, ranked by
-    /// BM25 over the index's rows with the mutation's staged rows laid over them, the first
-    /// [`RESULTS`] of that order past `spec.after`.
+    /// `spec`'s results: the rows its terms match and its filters admit, ranked by BM25 over the
+    /// index's rows with the mutation's staged rows laid over them, the first [`RESULTS`] of that
+    /// order past `spec.after`.
     #[inline(never)]
-    pub(super) fn search_read(&self, spec: &SearchSpec) -> Result<SearchPage, StorageError> {
+    pub(super) fn search_read(&self, spec: &SearchSpec) -> Result<SearchRanked, StorageError> {
         let runtime = self.store().runtime(&spec.table)?;
         let layout = runtime
             .layout
@@ -94,35 +95,35 @@ impl Txn<'_> {
             let after: Ranked = (after.id.clone(), after.score as f32, after.creation_time);
             ranked.partition_point(|held| rank(held, &after) != Ordering::Greater)
         });
-        let end = start.saturating_add(spec.limit).min(ranked.len());
-        let page = &ranked[start..end];
-        let mut stored = Vec::with_capacity(page.len());
-        for (id, _, creation_time) in page {
-            if !staged.holds(id) {
-                stored.push((id.clone(), *creation_time));
-            }
-        }
+        let page = &ranked[start..];
+        Ok(SearchRanked {
+            scores: page.iter().map(|(_, score, _)| f64::from(*score)).collect(),
+            times: page.iter().map(|(_, _, time)| *time).collect(),
+            ids: ranked.drain(start..).map(|(id, _, _)| id).collect(),
+            capped,
+        })
+    }
+
+    /// The stored rows `rows` names by id and creation time, in that order, with the merge fields
+    /// `merge` discloses rendered; a row deleted since its id was read is left out.
+    #[inline(never)]
+    pub(super) fn rows_read(
+        &self,
+        table: &str,
+        rows: &[(String, f64)],
+        merge: Option<&[String]>,
+    ) -> Result<Page, StorageError> {
+        let runtime = self.store().runtime(table)?;
         let mut kept = Vec::new();
-        if !stored.is_empty() {
+        if !rows.is_empty() {
             let identity = self.identity_key.read();
             self.documents_run(&runtime, &identity, &mut |documents| {
-                kept = documents.found(&stored)?;
+                kept = documents.found(rows)?;
                 Ok(())
             })?;
         }
-        Ok(SearchPage {
-            page: self.page_of(
-                &runtime,
-                spec.merge.as_deref(),
-                &kept,
-                Projection::Docs,
-                None,
-            )?,
-            ids: page.iter().map(|(id, _, _)| id.clone()).collect(),
-            scores: page.iter().map(|(_, score, _)| f64::from(*score)).collect(),
-            more: end < ranked.len(),
-            capped,
-        })
+        kept.retain(|(_, doc)| doc.is_some());
+        self.page_of(&runtime, merge, &kept, Projection::Docs, None)
     }
 
     /// Every row the query matches, with its score: the index's postings of the terms it chooses

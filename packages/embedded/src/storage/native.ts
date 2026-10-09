@@ -18,7 +18,6 @@ import {
   decodeIdentity,
   decodeMapping,
   decodePage,
-  decodeSearchPage,
   decodeTick,
   encodeBatch,
   encodeCountSpec,
@@ -176,7 +175,11 @@ export class NativeStore implements StoreBinding {
       page: { read: async (spec) => decodePage(await doc.pageRead(encodeSpec(spec))) },
       count: { read: async (spec) => doc.countRead(encodeCountSpec(spec)) },
       search: {
-        read: async (spec) => decodeSearchPage(await doc.searchRead(encodeSearchSpec(spec))),
+        read: async (spec) => doc.searchRead(encodeSearchSpec(spec)),
+        rows: {
+          read: async (table, ids, times, merge) =>
+            decodePage(await doc.rowsRead(table, ids, times, merge)),
+        },
       },
       base: { read: async (table, id) => decodeDoc(await doc.baseRead(table, id)) },
     };

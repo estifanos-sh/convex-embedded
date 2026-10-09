@@ -11,7 +11,7 @@ use crate::{
     Manifest, MapEntry, MergeEntry, MergeOp, MergePagination, MergeRead, MergeRef, MergeValue,
     MigrationCandidate, MigrationStep, MutationCall, MutationRecord, OriginCursor, OriginPage,
     Page, PendingUpload, QueuePolicy, QueuePolicyState, ReadAnswer, ReadSpec, ResultEntry,
-    ResultMember, ResultRow, Row, Scalar, ScalarId, ScheduledJob, Schema, SearchPage, SearchSpec,
+    ResultMember, ResultRow, Row, Scalar, ScalarId, ScheduledJob, Schema, SearchRanked, SearchSpec,
     SequenceEntry, TextScalar, Token, TreeEntry, WriteBatch,
 };
 use storage::json;
@@ -159,7 +159,6 @@ impl TryFrom<SearchSpec> for storage::SearchSpec {
             table: spec.table,
             index: spec.index,
             query: spec.query,
-            limit: usize::try_from(spec.limit).unwrap_or(usize::MAX),
             ..Self::default()
         }
         .overlaid(spec.overlay)
@@ -896,15 +895,27 @@ impl Handler for EmbeddedStore {
         Ok(self.doc().count().read(&spec.into())?)
     }
 
-    fn doc_search_read(&self, spec: SearchSpec) -> Result<SearchPage, Failure> {
+    fn doc_search_read(&self, spec: SearchSpec) -> Result<SearchRanked, Failure> {
         let read = self.doc().search().read(&spec.try_into()?)?;
-        Ok(SearchPage {
-            page: read.page.try_into()?,
+        Ok(SearchRanked {
             ids: read.ids,
             scores: read.scores,
-            more: read.more,
+            times: read.times,
             capped: read.capped,
         })
+    }
+
+    fn doc_rows_read(
+        &self,
+        table: String,
+        ids: Vec<String>,
+        times: Vec<f64>,
+        merge: Option<Vec<String>>,
+    ) -> Result<Page, Failure> {
+        let rows = ids.into_iter().zip(times).collect::<Vec<_>>();
+        self.doc()
+            .read_rows(&table, &rows, merge.as_deref())?
+            .try_into()
     }
 
     fn doc_read_batch(&self, requests: Vec<DocReadRequest>) -> Result<Vec<DocReadAnswer>, Failure> {

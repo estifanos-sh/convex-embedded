@@ -64,7 +64,6 @@ export const BINDING_DECLARATION = {
         table: "str",
         index: "str",
         query: "str",
-        limit: "u32",
         overlay: "value",
       },
     },
@@ -175,8 +174,8 @@ export const BINDING_DECLARATION = {
       },
     },
     Row: { fields: { shape: "str[]", row: "bytes" } },
-    SearchPage: {
-      fields: { page: "Page", ids: "str[]", scores: "f64[]", more: "bool", capped: "bool" },
+    SearchRanked: {
+      fields: { ids: "str[]", scores: "f64[]", times: "f64[]", capped: "bool" },
     },
     DocReadRequest: {
       tag: "kind",
@@ -511,7 +510,11 @@ export const BINDING_DECLARATION = {
     "doc.versionRead": { args: { table: "str", id: "str" }, returns: "i64?" },
     "doc.pageRead": { args: { spec: "ReadSpec" }, returns: "Page" },
     "doc.countRead": { args: { spec: "CountSpec" }, returns: "i64?" },
-    "doc.searchRead": { args: { spec: "SearchSpec" }, returns: "SearchPage" },
+    "doc.searchRead": { args: { spec: "SearchSpec" }, returns: "SearchRanked" },
+    "doc.rowsRead": {
+      args: { table: "str", ids: "str[]", times: "f64[]", merge: "str[]?" },
+      returns: "Page",
+    },
     "doc.readBatch": { args: { requests: "DocReadRequest[]" }, returns: "DocReadAnswer[]" },
     "doc.baseRead": { args: { table: "str", id: "str" }, returns: "value?" },
     "merge.manifestRead": { args: { field: "FieldRef" }, returns: "Manifest?" },

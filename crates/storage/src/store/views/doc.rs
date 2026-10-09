@@ -50,6 +50,17 @@ impl Doc<'_> {
         self.store.read(|txn| txn.doc_row(table, id, fields))
     }
 
+    /// Reads the rows a search ranked, by id and creation time, in that order: one batched read
+    /// for a page of ranked results, with the merge `fields` the caller discloses.
+    pub fn read_rows(
+        &self,
+        table: &str,
+        rows: &[(String, f64)],
+        fields: Option<&[String]>,
+    ) -> Result<Page, StorageError> {
+        self.store.read(|txn| txn.rows_read(table, rows, fields))
+    }
+
     /// Answers every read in order from one snapshot; each read fails on its own.
     pub fn read_batch(
         &self,
@@ -128,7 +139,7 @@ impl Search<'_> {
     pub fn read(
         &self,
         spec: &crate::types::SearchSpec,
-    ) -> Result<crate::types::SearchPage, StorageError> {
+    ) -> Result<crate::types::SearchRanked, StorageError> {
         self.store.read(|txn| txn.search_read(spec))
     }
 }

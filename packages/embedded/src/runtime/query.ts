@@ -1,8 +1,4 @@
-import {
-  EmbeddedInvalidArgumentError,
-  EmbeddedInvariantError,
-  EmbeddedUnsupportedError,
-} from "../lib/error";
+import { EmbeddedInvalidArgumentError, EmbeddedUnsupportedError } from "../lib/error";
 import type {
   DocumentByName as Doc,
   FilterBuilder as ConvexFilterBuilder,
@@ -30,7 +26,6 @@ import {
   type IndexDef,
   PENDING_COMMIT_TS,
   type RuntimeStorageReader,
-  type SearchKey,
   type StoredDoc,
   type TableDef,
 } from "../storage/types";
@@ -697,10 +692,10 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   }
 
   /**
-   * A search's rows in relevance order past `after`, a page of ranked results at a time, with the
-   * mutation's staged rows of the table laid over the store's. A read from the start (`capped`)
-   * that asks past the 1024th ranked result fails, as Convex's does; a page past a cursor ends at
-   * the last of them.
+   * A search's rows in relevance order past `after`, ranked once and read a page of ranked
+   * results at a time, with the mutation's staged rows of the table laid over the store's. A read
+   * from the start (`capped`) that asks past the 1024th ranked result fails, as Convex's does; a
+   * page past a cursor ends at the last of them.
    */
   private async *searchBatches(
     after: KeyTuple | undefined,
@@ -725,35 +720,46 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const watch = this.watcher();
     const merge = watch ? this.disclosure?.fields(this.def.name) : undefined;
     const limit = this.limitCount;
+    const ranked = await reader.read({
+      table: this.def.name,
+      index: search.index,
+      query: search.query,
+      filters: search.filters,
+      staged,
+      deleted,
+      ...(after === undefined
+        ? {}
+        : {
+            after: {
+              score: Number(after[0]),
+              creationTime: Number(after[1]),
+              id: String(after[2]),
+            },
+          }),
+    });
     let emitted = 0;
-    let at: SearchKey | undefined =
-      after === undefined
-        ? undefined
-        : { score: Number(after[0]), creationTime: Number(after[1]), id: String(after[2]) };
     let pageSize = Math.min(limitHint ?? 1, limit ?? Infinity, SEARCH_RESULTS);
-    for (;;) {
-      const read = await reader.read({
-        table: this.def.name,
-        index: search.index,
-        query: search.query,
-        filters: search.filters,
-        limit: pageSize,
-        staged,
-        deleted,
-        ...(at === undefined ? {} : { after: at }),
-        ...(merge === undefined ? {} : { merge }),
-      });
+    for (let start = 0; start < ranked.ids.length;) {
+      const end = Math.min(start + pageSize, ranked.ids.length);
+      const ids: string[] = [];
+      const times: number[] = [];
+      for (let at = start; at < end; at++) {
+        const id = ranked.ids[at] ?? "";
+        if (staging.has(id)) continue;
+        ids.push(id);
+        times.push(ranked.times[at] ?? 0);
+      }
+      const read =
+        ids.length === 0 ? [] : (await reader.rows.read(this.def.name, ids, times, merge)).docs;
+      const bodies = new Map(read.map((doc) => [doc._id, doc]));
       const out: StoredDoc[] = [];
-      const docs = read.page.docs.values();
-      for (const [index, id] of read.ids.entries()) {
-        const stored = staging.get(id) ?? docs.next().value;
-        if (stored === undefined)
-          throw new EmbeddedInvariantError(`search result ${id} has no document`);
+      for (let at = start; at < end; at++) {
+        const id = ranked.ids[at] ?? "";
+        const stored = staging.get(id) ?? bodies.get(id);
+        if (stored === undefined) continue;
         this.tracker?.doc?.(this.def.name, stored._id);
         const doc = watch ? watch(stored) : stored;
-        const score = read.scores[index] ?? 0;
-        this.scores.set(doc._id, score);
-        at = { score, creationTime: doc._creationTime, id: doc._id };
+        this.scores.set(doc._id, ranked.scores[at] ?? 0);
         if (!this.predicates.every((predicate) => predicate(doc))) continue;
         out.push(doc);
         if (limit !== undefined && ++emitted >= limit) {
@@ -762,15 +768,13 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         }
       }
       if (out.length) yield out;
-      if (!read.more) {
-        if (capped && read.capped) {
-          throw new EmbeddedInvalidArgumentError(
-            `Search query scanned too many documents (fetched ${SEARCH_RESULTS}). Consider using a smaller limit, paginating the query, or using a filter field to limit the number of documents pulled from the search index.`,
-          );
-        }
-        return;
-      }
+      start = end;
       pageSize = Math.min(pageSize * 2, SEARCH_RESULTS);
+    }
+    if (capped && ranked.capped) {
+      throw new EmbeddedInvalidArgumentError(
+        `Search query scanned too many documents (fetched ${SEARCH_RESULTS}). Consider using a smaller limit, paginating the query, or using a filter field to limit the number of documents pulled from the search index.`,
+      );
     }
   }
 

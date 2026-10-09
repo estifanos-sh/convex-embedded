@@ -619,8 +619,6 @@ pub struct SearchSpec {
     /// An object holding the `n`th filter's value under `f<n>`, absent for a missing field.
     pub filter_values: Option<value::Value>,
     pub after: Option<SearchKey>,
-    pub limit: usize,
-    pub merge: Option<Vec<String>>,
     /// The mutation's staged rows of the table, and the ids it staged deletes of.
     pub staged: Vec<SearchRow>,
     pub deleted: Vec<String>,
@@ -644,9 +642,8 @@ pub struct SearchKey {
 
 impl SearchSpec {
     /// Reads a search's `overlay` as the binding carries it — `{ filters, filterValues, after?,
-    /// merge?, staged, deleted }`: the filter fields and their values, the cursor, the disclosed
-    /// merge fields, and the mutation's staged rows (`{ id, creationTime, fields }`) and deleted
-    /// ids; `None` for any other shape.
+    /// staged, deleted }`: the filter fields and their values, the cursor, and the mutation's
+    /// staged rows (`{ id, creationTime, fields }`) and deleted ids; `None` for any other shape.
     #[must_use]
     #[inline(never)]
     pub fn overlaid(mut self, overlay: value::Value) -> Option<Self> {
@@ -690,22 +687,17 @@ impl SearchSpec {
         self.deleted = texts(overlay.remove("deleted"))?;
         self.filters = texts(overlay.remove("filters"))?;
         self.filter_values = overlay.remove("filterValues");
-        if let Some(merge) = overlay.remove("merge") {
-            self.merge = Some(texts(Some(merge))?);
-        }
         Some(self)
     }
 }
 
-/// A search read's answer: the ranked ids and each one's score, the page of the stored rows among
-/// them in that order (a staged row is the caller's own), and whether more ranked rows follow.
+/// A search read's answer: every ranked id past the cursor, each with its score and creation
+/// time, ranked once for however many pages the caller reads its rows in.
 #[derive(Debug, Clone)]
-pub struct SearchPage {
-    pub page: Page,
+pub struct SearchRanked {
     pub ids: Vec<String>,
     pub scores: Vec<f64>,
-    /// Whether ranked rows follow this page.
-    pub more: bool,
+    pub times: Vec<f64>,
     /// Whether rows past the ranked cap match too.
     pub capped: bool,
 }

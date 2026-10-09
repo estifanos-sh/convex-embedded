@@ -292,7 +292,7 @@ export interface SearchKey {
 
 /**
  * A search read: `index`'s rows matching `query` and every equality filter, in relevance order,
- * strictly past `after`, at most `limit`, with a mutation's staged rows laid over the store's.
+ * strictly past `after`, with a mutation's staged rows laid over the store's.
  */
 export interface SearchSpec {
   table: string;
@@ -300,23 +300,19 @@ export interface SearchSpec {
   query: string;
   filters: ReadonlyArray<{ field: string; value: ColValue }>;
   after?: SearchKey;
-  limit: number;
-  merge?: readonly string[];
   /** The mutation's staged rows of the table, and the ids it staged deletes of. */
   staged: readonly StoredDoc[];
   deleted: readonly string[];
 }
 
 /**
- * A search read's ranked ids with each one's score, the page of the stored rows among them in that
- * order (a staged row is the caller's own), whether ranked rows follow, and whether a read from
- * the start reached the cap.
+ * A search read's ranked ids past its cursor, each with its score and creation time, and whether
+ * a read from the start reached the cap.
  */
-export interface SearchPage {
-  page: DocPage;
-  ids: string[];
-  scores: number[];
-  more: boolean;
+export interface SearchRanked {
+  ids: readonly string[];
+  scores: readonly number[];
+  times: readonly number[];
   capped: boolean;
 }
 
@@ -340,7 +336,18 @@ export interface DocSurface {
   version: { read(table: string, id: string): Promise<number | undefined> };
   page: { read(spec: ReadSpec): Promise<DocPage> };
   count: { read(spec: CountSpec): Promise<number | null> };
-  search?: { read(spec: SearchSpec): Promise<SearchPage> };
+  search?: {
+    read(spec: SearchSpec): Promise<SearchRanked>;
+    /** The stored rows ranked ids name, in their order, past any deleted since they were ranked. */
+    rows: {
+      read(
+        table: string,
+        ids: readonly string[],
+        times: readonly number[],
+        merge?: readonly string[],
+      ): Promise<DocPage>;
+    };
+  };
   base?: { read(table: string, id: string): Promise<StoredDoc | undefined> };
 }
 

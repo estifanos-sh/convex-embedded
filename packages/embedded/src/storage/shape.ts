@@ -24,7 +24,6 @@ import type {
   RemoteScope,
   RemoteSubscription,
   RemoteTick,
-  SearchPage,
   SearchSpec,
   StorageRowChange,
   StoreSchema,
@@ -201,23 +200,11 @@ export function encodeSearchSpec(spec: SearchSpec): Call.SearchSpec {
     filterValues: values,
   };
   if (spec.after !== undefined) overlay.after = { ...spec.after };
-  if (spec.merge !== undefined) overlay.merge = [...spec.merge];
   return {
     table: spec.table,
     index: spec.index,
     query: spec.query,
-    limit: spec.limit,
     overlay: encodeDocData(overlay),
-  };
-}
-
-export function decodeSearchPage(page: Call.SearchPage): SearchPage {
-  return {
-    page: decodePage(page.page),
-    ids: page.ids,
-    scores: page.scores,
-    more: page.more,
-    capped: page.capped,
   };
 }
 
