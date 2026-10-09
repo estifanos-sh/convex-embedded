@@ -1,6 +1,7 @@
 import type { Frame } from "../../merge/frame";
 import type { Operation } from "../../merge/model";
 import { MAX_ARRAY_ITEMS, MAX_OBJECT_FIELDS, MAX_PROJECTION_BYTES } from "../../merge/limits";
+import { buffer } from "../../merge/identity";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type { ArenaTallies } from "./arena";
 import { Measure, type Tally } from "./measure";
@@ -34,7 +35,7 @@ export class Tallies<Ctx extends QueryCtx = QueryCtx> {
       row = this.ctx.db
         .query("tallies")
         .withIndex("by_fieldid_and_container", (q) =>
-          q.eq("fieldId", this.field._id).eq("container", container),
+          q.eq("fieldId", this.field._id).eq("container", buffer(container)),
         )
         .unique();
       this.#rows.set(container, row);
@@ -148,7 +149,11 @@ export class Tallies<Ctx extends QueryCtx = QueryCtx> {
       const row = await this.#row(container);
       bytes += tally.bytes - (row?.bytes ?? 0);
       if (row === null) {
-        await this.ctx.db.insert("tallies", { fieldId: this.field._id, container, ...tally });
+        await this.ctx.db.insert("tallies", {
+          fieldId: this.field._id,
+          container: buffer(container),
+          ...tally,
+        });
       } else if (
         row.keys !== tally.keys ||
         row.items !== tally.items ||

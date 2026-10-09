@@ -3,7 +3,7 @@ import { hostedError } from "../../lib/error";
 import { Reference } from "../../lib/reference";
 import { Sha256 } from "../../lib/sha";
 import { ClockTrie, type ContextLeaf } from "../../merge/clock";
-import { groupAt, hex, unhex } from "../../merge/identity";
+import { binary, buffer, groupAt, hex, unbinary, unbuffer } from "../../merge/identity";
 import type { internal } from "../_generated/api";
 import { Blobs, CHUNK_SLICE } from "../blob";
 import { IMAGE_FLOOR_BYTES, IMAGE_SLICE_BYTES, IMAGE_SLICE_PAGES } from "../bounds";
@@ -11,7 +11,6 @@ import { Retention } from "../retention";
 import type { Doc, Id, MutationCtx } from "../server";
 import { Arena } from "./arena";
 import { Image, type Resume } from "./image";
-import { Key } from "./key";
 import { Lookup } from "./lookup";
 import { Tree, type TreeRead } from "./tree";
 
@@ -69,11 +68,11 @@ export class Images {
       through: pin.through,
       logBytes: pin.logBytes,
       clock: pin.clock,
-      values: pin.values,
+      values: buffer(pin.values),
       blobId: await new Blobs(this.ctx).create(),
       phase: "clock",
       // The head first, then the clock from its root.
-      stack: ["r", "h"],
+      stack: ["r", "h"].map(buffer),
       digest: new Sha256().state.slice().buffer,
       chunks: 0,
       tail: new ArrayBuffer(0),
@@ -98,8 +97,12 @@ export class Images {
     }
     const spent: Spent = { bytes: 0, pages: 0, taken: 0 };
     const out: Uint8Array[] = [];
-    let { phase, after, within } = build;
-    const stack = [...build.stack];
+    let { phase, within } = build;
+    let after =
+      build.after === undefined
+        ? undefined
+        : { leaf: unbuffer(build.after.leaf), key: unbuffer(build.after.key) };
+    const stack = build.stack.map(unbuffer);
     if (phase === "clock") {
       for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
         out.push(...(await this.#open(build, item, stack, spent)));
@@ -111,12 +114,11 @@ export class Images {
     let done = false;
     if (phase === "values" && !Images.#full(spent)) {
       const read = Images.#counted(new Arena(this.ctx).pinned(fieldId, "values", through), spent);
-      const pieces = new Lookup(build.values, read);
+      const values = unbuffer(build.values);
+      const pieces = new Lookup(values, read);
       const walked = await Tree.walk(
-        build.values,
-        after === undefined
-          ? undefined
-          : { leaf: after.leaf, key: Key.of(new Uint8Array(after.key)) },
+        values,
+        after,
         async (key, payload) => {
           const from = within ?? { held: 0, piece: 0 };
           within = undefined;
@@ -139,8 +141,7 @@ export class Images {
         },
         read,
       );
-      if (walked.at !== undefined)
-        after = { leaf: walked.at.leaf, key: Key.bytes(walked.at.key).slice().buffer };
+      if (walked.at !== undefined) after = walked.at;
       if (walked.done) {
         out.push(Image.end);
         done = true;
@@ -153,8 +154,10 @@ export class Images {
     }
     await this.ctx.db.patch("images", build._id, {
       phase,
-      stack,
-      ...(after === undefined ? {} : { after }),
+      stack: stack.map(buffer),
+      ...(after === undefined
+        ? {}
+        : { after: { leaf: buffer(after.leaf), key: buffer(after.key) } }),
       within,
       digest: written.hash.state.slice().buffer,
       chunks: written.chunks,
@@ -246,12 +249,14 @@ export class Images {
         spent.pages += 1;
         const row = await this.ctx.db
           .query("contexts")
-          .withIndex("by_fieldid_and_root", (q) => q.eq("fieldId", build.fieldId).eq("root", key))
+          .withIndex("by_fieldid_and_root", (q) =>
+            q.eq("fieldId", build.fieldId).eq("root", buffer(key)),
+          )
           .unique();
         if (row === null)
           throw hostedError("EMBEDDED_INVARIANT", "A placed group's context is not stored.");
         const summary = new Uint8Array(row.trie);
-        encoded.push(Image.context(unhex(key), summary));
+        encoded.push(Image.context(unbinary(key), summary));
         const head = ClockTrie.head(summary);
         if (head.page !== undefined) await this.#mark(build, `n${head.page}`, stack, spent);
         break;
@@ -274,7 +279,7 @@ export class Images {
     spent.pages += 1;
     const row = await this.ctx.db
       .query("clockNodes")
-      .withIndex("by_fieldid_and_key", (q) => q.eq("fieldId", build.fieldId).eq("key", key))
+      .withIndex("by_fieldid_and_key", (q) => q.eq("fieldId", build.fieldId).eq("key", buffer(key)))
       .first();
     if (row === null)
       throw hostedError("EMBEDDED_INVARIANT", "A field's clock page is not stored.");
@@ -287,14 +292,16 @@ export class Images {
     const group = await this.ctx.db
       .query("groups")
       .withIndex("by_fieldid_and_groupid", (q) =>
-        q.eq("fieldId", build.fieldId).eq("groupId", groupAt(hex(leaf.actor), leaf.counter)),
+        q
+          .eq("fieldId", build.fieldId)
+          .eq("groupId", buffer(groupAt(binary(leaf.actor), leaf.counter))),
       )
       .unique();
     const root = group?.root;
     if (root === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "A placed group's row names no context root.");
-    await this.#mark(build, `x${root}`, stack, spent);
-    return Image.fact({ ...leaf, cut: unhex(root) });
+    await this.#mark(build, `x${unbuffer(root)}`, stack, spent);
+    return Image.fact({ ...leaf, cut: new Uint8Array(root) });
   }
 
   /**
@@ -305,10 +312,10 @@ export class Images {
     spent.pages += 1;
     const marked = await this.ctx.db
       .query("imageMarks")
-      .withIndex("by_imageid_and_key", (q) => q.eq("imageId", build._id).eq("key", item))
+      .withIndex("by_imageid_and_key", (q) => q.eq("imageId", build._id).eq("key", buffer(item)))
       .first();
     if (marked !== null) return;
-    await this.ctx.db.insert("imageMarks", { imageId: build._id, key: item });
+    await this.ctx.db.insert("imageMarks", { imageId: build._id, key: buffer(item) });
     stack.push(item);
   }
 

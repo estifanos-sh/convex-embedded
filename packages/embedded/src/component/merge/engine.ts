@@ -1,5 +1,5 @@
 import { record } from "../../lib/record";
-import { SEED_ACTOR, hex, compareBytes, unhex } from "../../merge/identity.js";
+import { SEED_ACTOR, binary, compareBytes, hex, unbinary } from "../../merge/identity.js";
 import { compareText } from "../../merge/priority.js";
 import { hostedError } from "../../lib/error";
 
@@ -34,7 +34,7 @@ export { Update } from "../../merge/frame.js";
 
 export type MergeKind = "text" | "count" | "doc" | "set";
 
-const SEED = unhex(SEED_ACTOR);
+const SEED = unbinary(SEED_ACTOR);
 const EMPTY_SHAPE = Object.freeze({ kind: "map" as const, keys: {} });
 const ACTOR_BYTES = 16;
 const MAX_I64 = 9_223_372_036_854_775_807n;
@@ -46,8 +46,8 @@ const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => compareBytes
 
 /** The sixteen bytes a client declares as its actor; a zero actor is reserved. */
 const actor = (actorId: string): Uint8Array | undefined => {
-  if (!/^[0-9a-f]{32}$/.test(actorId)) return undefined;
-  const bytes = unhex(actorId);
+  if (actorId.length !== ACTOR_BYTES) return undefined;
+  const bytes = unbinary(actorId);
   return bytes.some((byte) => byte !== 0) ? bytes : undefined;
 };
 
@@ -446,7 +446,7 @@ export class FieldEngine implements History {
     actor: Uint8Array,
     counter: bigint,
     operations: readonly AuthoredOperation[],
-    witness: Witness = clock.witness(hex(actor)),
+    witness: Witness = clock.witness(binary(actor)),
   ): Frame {
     // One witness names at most `MAX_CHANGES` actors past its base; a context with more heads
     // past every base the writer can name cannot be authored on (AGENTS.md, "Admission laws").
@@ -454,7 +454,7 @@ export class FieldEngine implements History {
     return new Frame(
       {
         groupId: groupId(actor, counter),
-        authorContextRoot: unhex(clock.root),
+        authorContextRoot: unbinary(clock.root),
         lineage,
         witness,
       },
@@ -466,7 +466,7 @@ export class FieldEngine implements History {
   #authored(actor: Uint8Array, operations: readonly AuthoredOperation[], frame: Frame): boolean {
     const authored =
       sameBytes(actor, frame.actor) &&
-      frame.counter === this.#nextCounter(hex(actor)) &&
+      frame.counter === this.#nextCounter(binary(actor)) &&
       FieldEngine.carries(operations, frame);
     if (!authored) return false;
     const context = this.#clock.resolve(frame.root, frame.witness);

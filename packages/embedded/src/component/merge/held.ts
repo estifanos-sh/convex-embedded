@@ -1,3 +1,4 @@
+import { idText } from "../../merge/frame";
 import { ByteReader } from "../../merge/bytes";
 import { concat, IdentityError } from "../../merge/identity";
 import { type AuthoredOperation, decodeAuthored } from "../../merge/operation";
@@ -112,7 +113,7 @@ export class Held {
     const pieces = await Promise.all(this.kept.map(read));
     const found = pieces.flatMap((piece) => (piece === undefined ? [] : [piece]));
     if (found.length !== pieces.length)
-      throw new Finding(`arena operation ${this.id} is missing a piece`);
+      throw new Finding(`arena operation ${idText(this.id)} is missing a piece`);
     return new Held(this.height, this.id, concat(...found), 0, this.place, this.window);
   }
 
@@ -135,6 +136,6 @@ export class Held {
     } catch (error) {
       if (!(error instanceof Refusal || error instanceof IdentityError)) throw error;
     }
-    throw new Finding(`arena operation ${this.id} is malformed`);
+    throw new Finding(`arena operation ${idText(this.id)} is malformed`);
   }
 }

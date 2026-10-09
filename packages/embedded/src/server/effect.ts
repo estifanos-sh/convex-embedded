@@ -3,7 +3,7 @@ import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
 import type { cutValidator, mergeEffectValidator } from "../component/model";
 import { bytesHash, canonicalJson } from "../lib/hash";
-import { SEED_ACTOR } from "../merge/identity";
+import { SEED_ACTOR, hex, unbinary } from "../merge/identity";
 import { Editor, type LocatedScalar } from "../merge/editor";
 import type { Diff } from "../merge/diff";
 import { Patch } from "../merge/patch";
@@ -130,7 +130,7 @@ export class EffectCursor {
         !kind ||
         !fields.has(effect.field) ||
         effect.kind !== kind ||
-        effect.actorId !== SEED_ACTOR ||
+        effect.actorId !== hex(unbinary(SEED_ACTOR)) ||
         canonicalJson("value" in effect.intent ? effect.intent.value : undefined) !==
           canonicalJson(fields.get(effect.field)) ||
         !this.bindRow(effect, effect.table, rowId)

@@ -1,5 +1,6 @@
 import { vu32, vu64 } from "../../merge/bytes";
-import { decodeOperationText, operationOrdinal } from "../../merge/frame";
+import { decodeOperationText, idText, operationOrdinal } from "../../merge/frame";
+import { unbinary } from "../../merge/identity";
 import { Held } from "./held";
 import { Key, TAG } from "./key";
 import { Order } from "./order";
@@ -71,7 +72,7 @@ export class Image {
   /** An operation id as its twenty-six bytes. */
   static operation(this: void, id: string): Uint8Array {
     const bytes = decodeOperationText(id);
-    if (bytes === undefined) throw new Finding(`arena operation ${id} is malformed`);
+    if (bytes === undefined) throw new Finding(`arena operation ${idText(id)} is malformed`);
     return bytes;
   }
 
@@ -150,7 +151,9 @@ export class Image {
       const container = Key.container(key);
       const bytes = Image.join([
         Uint8Array.of(RECORD.count),
-        ...(container === null ? [Uint8Array.of(0x00)] : [Uint8Array.of(0x01), container]),
+        ...(container === null
+          ? [Uint8Array.of(0x00)]
+          : [Uint8Array.of(0x01), unbinary(container)]),
         ...Image.#framed(payload),
       ]);
       yield { bytes, next: undefined };

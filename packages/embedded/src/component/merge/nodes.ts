@@ -8,7 +8,7 @@ import {
   type Paths,
   Witness,
 } from "../../merge/clock.js";
-import { concat, hex } from "../../merge/identity.js";
+import { binary, buffer, concat } from "../../merge/identity.js";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Unanswerable } from "./history.js";
 import { groupAt } from "../../merge/identity.js";
@@ -36,7 +36,9 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
   async #row(key: string) {
     return await this.#ctx.db
       .query("clockNodes")
-      .withIndex("by_fieldid_and_key", (q) => q.eq("fieldId", this.#field._id).eq("key", key))
+      .withIndex("by_fieldid_and_key", (q) =>
+        q.eq("fieldId", this.#field._id).eq("key", buffer(key)),
+      )
       .first();
   }
 
@@ -122,7 +124,7 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
 
   /** The downset of the group `leaf` names: the context its row stands on, and the group itself. */
   async #base(leaf: ContextLeaf): Promise<ClockTrie | undefined> {
-    const id = groupAt(hex(leaf.actor), leaf.counter);
+    const id = buffer(groupAt(binary(leaf.actor), leaf.counter));
     const group = await this.#ctx.db
       .query("groups")
       .withIndex("by_fieldid_and_groupid", (q) =>
@@ -156,7 +158,7 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
     for (const { key, body } of bodies) {
       this.#stored.add(key);
       if ((await this.#row(key)) !== null) continue;
-      await this.#ctx.db.insert("clockNodes", { fieldId: this.#field._id, key, body });
+      await this.#ctx.db.insert("clockNodes", { fieldId: this.#field._id, key: buffer(key), body });
     }
   }
 
@@ -170,7 +172,7 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
     for (const { key, body } of await this.fresh(trie)) {
       this.#stored.add(key);
       if ((await this.#row(key)) !== null) continue;
-      await this.#ctx.db.insert("clockNodes", { fieldId: this.#field._id, key, body });
+      await this.#ctx.db.insert("clockNodes", { fieldId: this.#field._id, key: buffer(key), body });
       written += 1;
     }
     return written;

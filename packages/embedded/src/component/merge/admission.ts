@@ -1,6 +1,6 @@
 import { type Context, resolveWitness } from "../../merge/clock.js";
 import { ROOT, type Frame } from "../../merge/frame.js";
-import { hex, unhex } from "../../merge/identity.js";
+import { binary, hex, unbinary } from "../../merge/identity.js";
 import type {
   ContainerKind,
   Group,
@@ -133,7 +133,7 @@ const scalars = (operation: Operation): readonly string[] =>
 /** Whether `author` had seen `group`: its clock reaches the group's counter for that actor. */
 const seen = (author: Author, group: Named): boolean =>
   group.id !== author.group.id &&
-  (author.clock.trie().get(unhex(group.actorId))?.counter ?? -1n) >= BigInt(group.counter);
+  (author.clock.trie().get(unbinary(group.actorId))?.counter ?? -1n) >= BigInt(group.counter);
 
 /**
  * The laws one update must meet, each answered by looking up the groups and operations it names:
@@ -273,11 +273,11 @@ export class Admission {
     // Judged on the frame alone, never on what the field holds, so the code is the same whatever
     // order the context's other groups arrive in.
     const counters = [
-      ...(witness.base !== null && hex(witness.base.subarray(0, 16)) === group.actorId
+      ...(witness.base !== null && binary(witness.base.subarray(0, 16)) === group.actorId
         ? [new DataView(witness.base.buffer, witness.base.byteOffset + 16, 8).getBigUint64(0)]
         : []),
       ...witness.changes
-        .filter((change) => hex(change.actor) === group.actorId)
+        .filter((change) => binary(change.actor) === group.actorId)
         .map((change) => change.counter),
     ];
     const own = counters.reduce<bigint | undefined>(

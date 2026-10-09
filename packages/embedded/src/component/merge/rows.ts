@@ -4,7 +4,7 @@ import type { Doc, QueryCtx } from "../server";
 import { Admission } from "./admission.js";
 import { Unanswerable, type Held, type History, storedFact } from "./history.js";
 import { Nodes } from "./nodes.js";
-import { groupActor, groupCounter } from "../../merge/identity.js";
+import { buffer, groupActor, groupCounter, unbuffer } from "../../merge/identity.js";
 
 type Field = Doc<"fields">;
 
@@ -14,13 +14,14 @@ const known = (row: Doc<"groups">): Held | undefined => {
   const operations = row.operations.map((operation) => storedFact(operation));
   const facts = operations.flatMap((fact) => (fact === undefined ? [] : [fact]));
   if (facts.length !== operations.length) return undefined;
+  const id = unbuffer(row.groupId);
   return {
     known: {
-      id: row.groupId,
-      actorId: groupActor(row.groupId),
-      counter: groupCounter(row.groupId).toString(10),
+      id,
+      actorId: groupActor(id),
+      counter: groupCounter(id).toString(10),
       operations: facts,
-      digest: row.digest,
+      digest: unbuffer(row.digest),
     },
     withheld: false,
   };
@@ -79,7 +80,7 @@ export class Rows implements History {
       ctx.db
         .query("groups")
         .withIndex("by_fieldid_and_groupid", (q) =>
-          q.eq("fieldId", field._id).eq("groupId", groupId),
+          q.eq("fieldId", field._id).eq("groupId", buffer(groupId)),
         )
         .unique();
     const heights = new Map<string, bigint | undefined>();
@@ -89,12 +90,12 @@ export class Rows implements History {
       ...[...placed].map(async (id) => {
         const found = await row(id);
         heights.set(id, found?.height);
-        roots.set(id, found?.root);
+        roots.set(id, found?.root === undefined ? undefined : unbuffer(found.root));
       }),
       ...[...read].map(async (id) => {
         const found = await row(id);
         heights.set(id, found?.height);
-        roots.set(id, found?.root);
+        roots.set(id, found?.root === undefined ? undefined : unbuffer(found.root));
         if (found === null) {
           held.set(id, undefined);
           return;
@@ -135,7 +136,9 @@ export class Rows implements History {
         if (root !== undefined && !byRoot.has(root)) {
           const row = await ctx.db
             .query("contexts")
-            .withIndex("by_fieldid_and_root", (q) => q.eq("fieldId", field._id).eq("root", root))
+            .withIndex("by_fieldid_and_root", (q) =>
+              q.eq("fieldId", field._id).eq("root", buffer(root)),
+            )
             .unique();
           byRoot.set(
             root,

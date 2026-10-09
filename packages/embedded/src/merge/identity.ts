@@ -27,6 +27,30 @@ export const unhex = (text: string): Uint8Array => {
   return Uint8Array.from(text.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
 };
 
+/**
+ * Bytes as a byte string, each character one byte: how an id or digest is held inside the system,
+ * so a map can key by it and it compares as its bytes do.
+ */
+export const binary = (bytes: Uint8Array): string => {
+  let out = "";
+  for (let at = 0; at < bytes.length; at += 4096)
+    out += String.fromCharCode(...bytes.subarray(at, at + 4096));
+  return out;
+};
+
+/** A byte string's bytes. */
+export const unbinary = (text: string): Uint8Array<ArrayBuffer> => {
+  const out = new Uint8Array(text.length);
+  for (let at = 0; at < text.length; at += 1) out[at] = text.charCodeAt(at);
+  return out;
+};
+
+/** A byte string as the `ArrayBuffer` a Convex `v.bytes()` field holds. */
+export const buffer = (text: string): ArrayBuffer => unbinary(text).buffer;
+
+/** The byte string an `ArrayBuffer` holds. */
+export const unbuffer = (bytes: ArrayBuffer): string => binary(new Uint8Array(bytes));
+
 export const concat = (...parts: readonly Uint8Array[]): Uint8Array<ArrayBuffer> => {
   const output = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
   let at = 0;
@@ -106,15 +130,15 @@ export async function lineageKey(
 }
 
 /**
- * The reserved actor for the deterministic seed group.
+ * The reserved actor for the deterministic seed group, as a byte string.
  *
  * A field can hold a plain value written before it became collaborative. The first edit seeds that
  * value under this fixed actor so every device produces byte-identical seed bytes and the merge
  * dedups them; a per-device actor would make one seed per device.
  */
-export const SEED_ACTOR = "73656564000000000000000000000001";
+export const SEED_ACTOR = binary(unhex("73656564000000000000000000000001"));
 
-const HOSTED_ACTOR_PREFIX = "686f7374";
+const HOSTED_ACTOR_PREFIX = "host";
 
 /**
  * The hosted writer of one field: the actor a job or bot authors under, since it has no device.
@@ -130,25 +154,28 @@ export async function hostedWriter(at: {
   const digest = await sha256(
     concat(domain.HOSTED_WRITER, framedText(at.table), framedText(at.rowId), framedText(at.field)),
   );
-  const actor = concat(unhex(HOSTED_ACTOR_PREFIX), digest.subarray(0, ACTOR_BYTES - 4));
+  const actor = concat(unbinary(HOSTED_ACTOR_PREFIX), digest.subarray(0, ACTOR_BYTES - 4));
   actor[6] = 0;
-  return hex(actor);
+  return binary(actor);
 }
 
 /** The actor when it lies in the hosted writer namespace, else `undefined`. */
 export function hostedActor(actorId: string): string | undefined {
-  return actorId.startsWith(HOSTED_ACTOR_PREFIX) && actorId.slice(12, 13) === "0"
+  return actorId.startsWith(HOSTED_ACTOR_PREFIX) && actorId.charCodeAt(6) >> 4 === 0
     ? actorId
     : undefined;
 }
 
-/** The group `actor` (hex) wrote at `counter`. */
-export const groupAt = (actor: string, counter: bigint): string =>
-  `${actor}${counter.toString(16).padStart(16, "0")}`;
+/** The group `actor` wrote at `counter`: the actor's bytes and the counter's eight. */
+export const groupAt = (actor: string, counter: bigint): string => {
+  const bytes = new Uint8Array(8);
+  new DataView(bytes.buffer).setBigUint64(0, counter, false);
+  return actor + binary(bytes);
+};
 
-/** The actor a group's id names, in hex. */
-export const groupActor = (group: string): string => group.slice(0, 2 * ACTOR_BYTES);
+/** The actor a group's id names. */
+export const groupActor = (group: string): string => group.slice(0, ACTOR_BYTES);
 
 /** The counter a group's id names. */
 export const groupCounter = (group: string): bigint =>
-  BigInt(`0x${group.slice(2 * ACTOR_BYTES, 48)}`);
+  new DataView(unbinary(group.slice(ACTOR_BYTES, ACTOR_BYTES + 8)).buffer).getBigUint64(0, false);

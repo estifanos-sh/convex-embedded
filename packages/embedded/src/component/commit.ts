@@ -9,7 +9,7 @@ import { Arena } from "./merge/arena";
 import { bytesHash } from "../lib/hash";
 import { Ledger } from "./ledger";
 import { Effects } from "./merge/effect";
-import { SEED_ACTOR, hex, hostedActor, unhex } from "../merge/identity";
+import { SEED_ACTOR, binary, hex, hostedActor, unhex } from "../merge/identity";
 import { inadmissible } from "../merge/inadmissible";
 import { ADMISSION_CODES, Refusal } from "../merge/refusal";
 import { Admission, type Following, type Placed } from "./merge/admission";
@@ -19,7 +19,7 @@ import { Materialize } from "./materialize";
 import { fits } from "../merge/limits";
 import { Writer } from "./merge/writer";
 import { FieldEngine, Update, groupId, rootKind } from "./merge/engine";
-import { Frame } from "../merge/frame";
+import { Frame, idText } from "../merge/frame";
 import { Fields } from "./merge/field";
 import type {
   commitRequestValidator,
@@ -44,6 +44,12 @@ type Written = Infer<typeof writtenValidator>;
 
 type Target = { table: string; rowId: string };
 type Witnesses = Extract<Request, { kind: "apply" }>["witnesses"];
+
+/** The actor a wire effect names, as the system holds it; `undefined` for one it spells none. */
+const actorOf = (effect: MergeEffect): string | undefined =>
+  /^[0-9a-f]{32}$/.test(effect.actorId) && !/^0+$/.test(effect.actorId)
+    ? binary(unhex(effect.actorId))
+    : undefined;
 
 /** An effect is stored as one Convex document, which holds at most 1 MiB. */
 const MAX_MERGE_PAYLOAD_BYTES = 1_048_576;
@@ -160,7 +166,8 @@ export class Commit {
         if (Array.isArray(frames)) for (const { group } of frames) groups.set(group.id, index);
       }
       for (const [index, effect] of request.merge.entries()) {
-        if (hostedActor(effect.actorId) !== undefined) {
+        const actor = actorOf(effect);
+        if (actor !== undefined && hostedActor(actor) !== undefined) {
           throw inadmissible("actorMismatch");
         }
         // Empty bytes are refused `truncated` by `#write`, as every other ingest path answers.
@@ -224,7 +231,7 @@ export class Commit {
     const hash = await bytesHash(payload);
     await this.#write(
       {
-        effectId: `hosted:${frame.group.id}`,
+        effectId: `hosted:${idText(frame.group.id)}`,
         actorId: hex(next.actor),
         table: request.table,
         rowId: request.rowId,
@@ -425,17 +432,15 @@ export class Commit {
         `merge payload must contain 1-${MAX_MERGE_PAYLOAD_BYTES} bytes.`,
       );
     }
-    if (
-      !/^[0-9a-f]{32}$/.test(effect.actorId) ||
-      effect.actorId === "00000000000000000000000000000000"
-    ) {
+    const actor = actorOf(effect);
+    if (actor === undefined) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         "merge actor ID must be a nonzero lowercase 32-hex string.",
       );
     }
     const { intent } = effect;
-    if (intent.op === "initialize" && effect.actorId !== SEED_ACTOR) {
+    if (intent.op === "initialize" && actor !== SEED_ACTOR) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         "merge initialization must use the reserved seed actor.",
@@ -460,16 +465,16 @@ export class Commit {
     const [, prior, placement] = await Promise.all([
       lineage,
       this.#effects.read(field, effect.effectId),
-      this.#place(field, effect, frames, lineage, targets, following).then(
+      this.#place(field, effect, actor, frames, lineage, targets, following).then(
         (groups) => ({ groups }),
         (error: unknown) => ({ error }),
       ),
     ]);
-    if (effect.actorId !== SEED_ACTOR && (await this.#effects.foreign(field, effect.actorId))) {
+    if (actor !== SEED_ACTOR && (await this.#effects.foreign(field, actor))) {
       throw inadmissible("foreignField");
     }
     if (prior) {
-      if (!Effects.same(prior, effect)) {
+      if (!Effects.same(prior, effect, actor)) {
         throw hostedError(
           "EMBEDDED_INVALID_ARGUMENT",
           "merge effect ID was reused with different causal bytes.",
@@ -502,7 +507,7 @@ export class Commit {
       if (!fits(value)) throw inadmissible("limitExceeded");
     }
     this.#pending.set(field._id, pending);
-    await this.#effects.write(field, effect, ordinal, placement.groups, replicaId);
+    await this.#effects.write(field, effect, actor, ordinal, placement.groups, replicaId);
     return field;
   }
 
@@ -514,6 +519,7 @@ export class Commit {
   async #place(
     field: Field,
     effect: MergeEffect,
+    actor: string,
     decoded: readonly Frame[] | Refusal,
     lineage: Promise<string>,
     targets: readonly Target[],
@@ -524,7 +530,7 @@ export class Commit {
       if (await this.#fields.occupied(field)) throw inadmissible("intentMismatch");
       const engine = new FieldEngine(unhex(await lineage));
       const verdict = await engine.verify(
-        { kind: effect.kind, actorId: effect.actorId, intent: effect.intent },
+        { kind: effect.kind, actorId: actor, intent: effect.intent },
         effect.payload,
       );
       if (verdict === "refused") throw inadmissible("intentMismatch");
@@ -539,7 +545,7 @@ export class Commit {
       return [placed];
     }
     if (effect.intent.updateHash !== effect.hash) throw inadmissible("intentMismatch");
-    if (effect.actorId === SEED_ACTOR) throw inadmissible("actorMismatch");
+    if (actor === SEED_ACTOR) throw inadmissible("actorMismatch");
     if (decoded instanceof Refusal) {
       const code = ADMISSION_CODES.find((known) => known === decoded.code);
       if (code === undefined) throw decoded;
@@ -547,7 +553,7 @@ export class Commit {
     }
     const frames = decoded;
     if (frames.length === 0) throw inadmissible("emptyGroup");
-    if (frames.some((frame) => frame.group.actorId !== effect.actorId)) {
+    if (frames.some((frame) => frame.group.actorId !== actor)) {
       throw inadmissible("actorMismatch");
     }
     return await this.#admit(field, effect.kind, frames, await lineage, targets, following);

@@ -16,10 +16,11 @@ import {
   ACTOR_BYTES,
   compareBytes,
   concat,
+  binary,
   groupAt,
   hex,
   IdentityError,
-  unhex,
+  unbinary,
 } from "./identity.js";
 import { sha256Sync } from "./hash.js";
 import { refuse } from "./refusal.js";
@@ -66,7 +67,7 @@ export class MissingNode extends Error {
   readonly keys: readonly string[];
 
   constructor(keys: readonly string[]) {
-    super(`clock nodes ${keys.join(", ")} are not loaded`);
+    super(`clock nodes ${keys.map((key) => hex(unbinary(key))).join(", ")} are not loaded`);
     this.keys = keys;
   }
 }
@@ -218,7 +219,7 @@ export class Paths {
 
   /** The subtree that holds `leaf` alone. */
   at(leaf: ContextLeaf): Node {
-    const key = `${hex(leaf.actor)}:${leaf.counter}`;
+    const key = `${binary(leaf.actor)}:${leaf.counter}`;
     const held = this.#paths.get(key);
     if (held?.sole !== undefined && same(held.sole, leaf)) return held;
     const node = leafNode(leaf);
@@ -229,7 +230,7 @@ export class Paths {
   /** `node` with its children held: itself, or the body this store loaded for it. */
   open(node: Node): Node {
     if (node.body) return node;
-    const key = hex(node.hash);
+    const key = binary(node.hash);
     const body = this.#bodies.get(key);
     if (body === undefined) throw new MissingNode([key]);
     return body;
@@ -279,9 +280,11 @@ export class Paths {
       const left = decodeSummary(body);
       const right = decodeSummary(body);
       const node = branch(at, left, right);
-      const held = hex(node.hash);
+      const held = binary(node.hash);
       if (index === 0 && held !== key)
-        throw new EmbeddedInvariantError(`stored clock page ${key} does not digest to its key`);
+        throw new EmbeddedInvariantError(
+          `stored clock page ${hex(unbinary(key))} does not digest to its key`,
+        );
       this.#bodies.set(held, node);
     }
   }
@@ -345,7 +348,7 @@ export class ClockTrie {
     // its whole subtree's pages already.
     const stack = this.#root === null || this.#root.sole !== undefined ? [] : [this.#root];
     for (let top = stack.pop(); top !== undefined; top = stack.pop()) {
-      const key = hex(top.hash);
+      const key = binary(top.hash);
       // A branch known only by its summary was read from a stored page, so its own is stored.
       if (stored(key) || !top.body) continue;
       yield [key, this.#paths.page(top)];
@@ -372,7 +375,7 @@ export class ClockTrie {
   static head(this: void, summary: Uint8Array): { leaf?: ContextLeaf; page?: string } {
     if (summary.length === 0) return {};
     const root = decodeSummary(new ByteReader(summary));
-    return root.sole === undefined ? { page: hex(root.hash) } : { leaf: root.sole };
+    return root.sole === undefined ? { page: binary(root.hash) } : { leaf: root.sole };
   }
 
   /**
@@ -400,7 +403,7 @@ export class ClockTrie {
         if (child === null) continue;
         if (child.sole !== undefined) leaves.push(child.sole);
         else if (span(child) === span(head)) stack.push(child);
-        else pages.push(hex(child.hash));
+        else pages.push(binary(child.hash));
       }
     }
     return { bodies, leaves, pages };
@@ -613,8 +616,8 @@ export class ClockTrie {
     const pending: (Node | null)[] = [this.#root];
     for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
       if (node === null || node.sole !== undefined) continue;
-      if (!node.body && !this.#paths.has(hex(node.hash))) {
-        keys.add(hex(node.hash));
+      if (!node.body && !this.#paths.has(binary(node.hash))) {
+        keys.add(binary(node.hash));
         continue;
       }
       const open = this.#open(node);
@@ -629,7 +632,7 @@ export class ClockTrie {
     for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
       if (node.sole !== undefined) continue;
       const open = this.#open(node);
-      yield [hex(node.hash), Paths.encode(open)];
+      yield [binary(node.hash), Paths.encode(open)];
       if (open.left !== null) stack.push(open.left);
       if (open.right !== null) stack.push(open.right);
     }
@@ -640,8 +643,8 @@ export class ClockTrie {
     for (const actor of actors) {
       let node = this.#root;
       while (node !== null && node.sole === undefined) {
-        if (!node.body && !this.#paths.has(hex(node.hash))) {
-          keys.add(hex(node.hash));
+        if (!node.body && !this.#paths.has(binary(node.hash))) {
+          keys.add(binary(node.hash));
           break;
         }
         const open = this.#open(node);
@@ -661,8 +664,8 @@ export class ClockTrie {
     const keys = new Set<string>();
     const pending: [Node | null, Node | null][] = [[this.#root, other.#root]];
     const opened = (node: Node, paths: Paths): Node | undefined => {
-      if (node.body || paths.has(hex(node.hash))) return paths.open(node);
-      keys.add(hex(node.hash));
+      if (node.body || paths.has(binary(node.hash))) return paths.open(node);
+      keys.add(binary(node.hash));
       return undefined;
     };
     for (let pair = pending.pop(); pair !== undefined; pair = pending.pop()) {
@@ -711,10 +714,9 @@ export class ClockTrie {
    */
   root(lineageKey: Uint8Array): string {
     const hash = this.#root?.hash ?? EMPTY;
-    const root = sha256Sync(
-      concat(Uint8Array.of(3), domain.CONTEXT, lineageKey, hash, u64be(this.max)),
+    return binary(
+      sha256Sync(concat(Uint8Array.of(3), domain.CONTEXT, lineageKey, hash, u64be(this.max))),
     );
-    return `cc_${hex(root)}`;
   }
 }
 
@@ -729,8 +731,8 @@ export type Change = { readonly actor: Uint8Array; readonly counter: bigint };
 export const MAX_CHANGES = 1024;
 const GROUP_BYTES = 24;
 
-/** A group's id: its actor and counter's twenty-four bytes, in hex, as `frame.ts` spells it. */
-const groupText = (actor: Uint8Array, counter: bigint): string => groupAt(hex(actor), counter);
+/** A group's id: its actor and counter's twenty-four bytes, as `frame.ts` holds it. */
+const groupText = (actor: Uint8Array, counter: bigint): string => groupAt(binary(actor), counter);
 
 /**
  * How a receiver rebuilds the context a frame's root commits to: a base it already holds — nothing,
@@ -862,7 +864,7 @@ export type Resolution = ResolvedContext | { readonly refused: "contextMismatch"
 /**
  * Rebuild the context `witness` describes and resolve it: every group it names placed (the
  * caller has checked), each change past its base, the result downward closed, and digesting to
- * `rootHex`. The base is closed by construction — a resolved cut with its own group added — so
+ * `root`. The base is closed by construction — a resolved cut with its own group added — so
  * only each change's own cut is checked, by comparing tries and skipping what they share.
  * `crates/merge/src/engine/context.rs` is the same law. A group's height is one past the greatest
  * height of the groups the witness names: the base's own height is above everything in its cut.
@@ -870,7 +872,7 @@ export type Resolution = ResolvedContext | { readonly refused: "contextMismatch"
 export function resolveWitness(
   witness: Witness,
   scope: { readonly lineage: Uint8Array },
-  rootHex: string,
+  root: string,
   heightOf: (groupId: string) => bigint | undefined,
   cutOf: (groupId: string) => Context | undefined,
   paths: Paths,
@@ -916,12 +918,12 @@ export function resolveWitness(
     joined.add(cut);
     if (!cut.trie(paths).within(trie)) return mismatch;
   }
-  if (trie.root(scope.lineage).slice(3) !== rootHex) return mismatch;
+  if (trie.root(scope.lineage) !== root) return mismatch;
   return { height: height + 1n, context: Context.of(trie) };
 }
 
 const actorBytes = (actor: string): Uint8Array | null =>
-  actor.length !== ACTOR_BYTES * 2 || !/^[0-9a-f]+$/.test(actor) ? null : unhex(actor);
+  actor.length !== ACTOR_BYTES ? null : unbinary(actor);
 
 /**
  * This field's causal clock, advanced in delivery order.
@@ -952,7 +954,7 @@ export class Clock {
   /** Every root this clock digests is bound to `lineage`, the field it is the clock of. */
   constructor(lineage: Uint8Array) {
     this.#lineage = lineage;
-    this.#root = this.#trie.root(lineage).slice(3);
+    this.#root = this.#trie.root(lineage);
   }
 
   /**
@@ -963,7 +965,7 @@ export class Clock {
     const clock = new Clock(lineage);
     clock.#trie = trie;
     clock.#paths = paths;
-    clock.#root = trie.root(lineage).slice(3);
+    clock.#root = trie.root(lineage);
     return clock;
   }
 
@@ -977,7 +979,7 @@ export class Clock {
   get root(): string {
     if (this.#root !== undefined) return this.#root;
     this.#settle();
-    const root = this.#trie.root(this.#lineage).slice(3);
+    const root = this.#trie.root(this.#lineage);
     this.#root = root;
     return root;
   }
@@ -1031,21 +1033,21 @@ export class Clock {
     return this.#cuts.get(groupId);
   }
 
-  #cut(groupId: string, rootHex: string, context: Context): void {
-    let cut = this.#interned.get(rootHex);
+  #cut(groupId: string, root: string, context: Context): void {
+    let cut = this.#interned.get(root);
     if (cut === undefined) {
       cut = context;
-      this.#interned.set(rootHex, cut);
+      this.#interned.set(root, cut);
     }
     this.#cuts.set(groupId, cut);
   }
 
-  #resolve(rootHex: string, witness: Witness): Resolution | undefined {
+  #resolve(root: string, witness: Witness): Resolution | undefined {
     if (!this.#usable || this.missing(witness)) return undefined;
     return resolveWitness(
       witness,
       { lineage: this.#lineage },
-      rootHex,
+      root,
       (id) => this.#heights.get(id),
       (id) => this.#cuts.get(id),
       this.#paths,
@@ -1056,8 +1058,8 @@ export class Clock {
    * Resolve the context a group claims from its witness; `undefined` while it names a group this
    * clock has not placed.
    */
-  resolve(rootHex: string, witness: Witness): Resolution | undefined {
-    return this.#resolve(rootHex, witness);
+  resolve(root: string, witness: Witness): Resolution | undefined {
+    return this.#resolve(root, witness);
   }
 
   /**
@@ -1086,17 +1088,17 @@ export class Clock {
     }
   }
 
-  /** Place one group whose witness resolved to `context`, digesting to `rootHex`. */
-  apply(group: ClockGroup, context: ResolvedContext, rootHex: string): void {
+  /** Place one group whose witness resolved to `context`, digesting to `root`. */
+  apply(group: ClockGroup, context: ResolvedContext, root: string): void {
     if (!this.#usable) return;
-    this.#cut(group.id, rootHex, context.context);
+    this.#cut(group.id, root, context.context);
     this.#place(group, context.height);
   }
 
   /** Resolve and, when it resolves, apply in one step. */
-  advance(group: ClockGroup, rootHex: string, witness: Witness): Resolution | undefined {
-    const resolved = this.#resolve(rootHex, witness);
-    if (resolved !== undefined && !("refused" in resolved)) this.apply(group, resolved, rootHex);
+  advance(group: ClockGroup, root: string, witness: Witness): Resolution | undefined {
+    const resolved = this.#resolve(root, witness);
+    if (resolved !== undefined && !("refused" in resolved)) this.apply(group, resolved, root);
     return resolved;
   }
 

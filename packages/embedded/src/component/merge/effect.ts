@@ -7,9 +7,10 @@ import { read as readTime } from "../time";
 import type { Placed } from "./admission";
 import { ClockTrie, Paths } from "../../merge/clock.js";
 import { Update } from "../../merge/frame.js";
-import { SEED_ACTOR, hex, unhex } from "../../merge/identity.js";
+import { SEED_ACTOR, binary, buffer, compareBytes, unbinary } from "../../merge/identity.js";
 import { Refusal } from "../../merge/refusal.js";
 import { Image, type Fact, type Filed } from "./image.js";
+import { storableFact } from "./history.js";
 import { Nodes } from "./nodes.js";
 import { groupActor, groupAt, groupCounter } from "../../merge/identity.js";
 
@@ -91,7 +92,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
   #bound(actorId: string) {
     return this.ctx.db
       .query("actors")
-      .withIndex("by_actorid", (q) => q.eq("actorId", actorId))
+      .withIndex("by_actorid", (q) => q.eq("actorId", buffer(actorId)))
       .first();
   }
 
@@ -171,8 +172,8 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
       const contexts = new Map<string, Filed>();
       const bodies = new Map<string, Uint8Array>();
       for (const { context, bodies: each } of shipped) {
-        if (context !== undefined) contexts.set(hex(context[0]), context);
-        for (const body of each) bodies.set(hex(body), body);
+        if (context !== undefined) contexts.set(binary(context[0]), context);
+        for (const body of each) bodies.set(binary(body), body);
       }
       const learned = Image.learned({
         facts: shipped.map(({ fact }) => fact),
@@ -218,7 +219,9 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
   ): Promise<Known | null> {
     const group = await this.ctx.db
       .query("groups")
-      .withIndex("by_fieldid_and_groupid", (q) => q.eq("fieldId", field._id).eq("groupId", id))
+      .withIndex("by_fieldid_and_groupid", (q) =>
+        q.eq("fieldId", field._id).eq("groupId", buffer(id)),
+      )
       .unique();
     const root = group?.root;
     if (group === null || !Effects.#below(group.appendCursor, through) || root === undefined)
@@ -231,7 +234,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
         q
           .eq("fieldId", field._id)
 
-          .eq("groupId", groupAt(groupActor(id), groupCounter(id) + 1n)),
+          .eq("groupId", buffer(groupAt(groupActor(id), groupCounter(id) + 1n))),
       )
       .unique();
     if (next === null || !Effects.#below(next.appendCursor, through)) return null;
@@ -246,21 +249,21 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     await nodes.whole(trie);
     return {
       fact: {
-        actor: unhex(groupActor(id)),
+        actor: unbinary(groupActor(id)),
         counter: groupCounter(id),
         height: group.height,
-        cut: unhex(root),
+        cut: new Uint8Array(root),
       },
-      context: [unhex(root), summary],
+      context: [new Uint8Array(root), summary],
       bodies: [...trie.bodies()].map(([, body]) => body),
     };
   }
 
   /** Whether an applied row is the replayed effect: same digest over the bytes, author, row, and intent. */
-  static same(this: void, row: Effect, effect: MergeEffect): boolean {
+  static same(this: void, row: Effect, effect: MergeEffect, actor: string): boolean {
     return (
       row.hash === effect.hash &&
-      row.actorId === effect.actorId &&
+      compareBytes(new Uint8Array(row.actorId), unbinary(actor)) === 0 &&
       row.rowId === effect.rowId &&
       JSON.stringify(row.intent) === JSON.stringify(effect.intent)
     );
@@ -274,6 +277,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     this: Effects<MutationCtx>,
     field: Field,
     effect: MergeEffect,
+    actor: string,
     ordinal: number,
     groups: readonly Placed[],
     replicaId: string | undefined,
@@ -284,7 +288,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
       rowId: effect.rowId,
       field: effect.field,
       kind: effect.kind,
-      actorId: effect.actorId,
+      actorId: buffer(actor),
       intent: effect.intent,
       bytes: effect.payload,
       hash: effect.hash,
@@ -294,12 +298,12 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
       ordinal,
     });
     // The seed actor authors every field's first group, so it binds to none.
-    if (effect.actorId !== SEED_ACTOR) {
-      const bound = await this.#bound(effect.actorId);
+    if (actor !== SEED_ACTOR) {
+      const bound = await this.#bound(actor);
       const head = this.ctx.db.vars.commitTs;
       if (bound === null) {
         await this.ctx.db.insert("actors", {
-          actorId: effect.actorId,
+          actorId: buffer(actor),
           fieldId: field._id,
           head,
           ...(replicaId === undefined ? {} : { replicaId }),
@@ -324,19 +328,21 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     for (const { groupId, height, known, root, context } of groups) {
       await this.ctx.db.insert("groups", {
         fieldId: field._id,
-        groupId,
+        groupId: buffer(groupId),
         effectId,
         height,
-        operations: [...known.operations],
-        digest: known.digest,
-        root,
+        operations: known.operations.map(storableFact),
+        digest: buffer(known.digest),
+        root: buffer(root),
         appendCursor,
       });
       if (written.has(root)) continue;
       written.add(root);
       const held = await this.ctx.db
         .query("contexts")
-        .withIndex("by_fieldid_and_root", (q) => q.eq("fieldId", field._id).eq("root", root))
+        .withIndex("by_fieldid_and_root", (q) =>
+          q.eq("fieldId", field._id).eq("root", buffer(root)),
+        )
         .first();
       if (held === null) {
         // The trie's branches first, so a row naming the context always reads back whole.
@@ -344,7 +350,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
         await new Nodes(this.ctx, field, new Paths()).write(trie);
         await this.ctx.db.insert("contexts", {
           fieldId: field._id,
-          root,
+          root: buffer(root),
           trie: trie.summary.slice().buffer,
           appendCursor,
         });

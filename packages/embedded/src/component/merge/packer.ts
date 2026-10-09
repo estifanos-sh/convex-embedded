@@ -1,12 +1,12 @@
-import { concat, unhex } from "../../merge/identity";
+import { ACTOR_BYTES, concat, groupCounter, unbinary } from "../../merge/identity";
 import { vu32, vu64 } from "../../merge/bytes";
+import { operationOrdinal, scalarOffset } from "../../merge/frame";
 
 const encoder = new TextEncoder();
 
-/** Hex characters of an actor, a group and an operation. */
-export const ACTOR_HEX = 32;
-const GROUP_HEX = 48;
-const OPERATION_HEX = 52;
+/** Bytes of a group and an operation id. */
+const GROUP = 24;
+const OPERATION = 26;
 
 /**
  * An arena page or entry as it is written: counts and counters as LEB128, text and bytes framed,
@@ -49,17 +49,17 @@ export class Packer {
     return this;
   }
 
-  /** A group, operation or scalar id in hex, by its actor's index and its parts. */
+  /** A group, operation or scalar id, by its actor's index and its parts. */
   id(id: string): this {
-    const actor = id.slice(0, ACTOR_HEX);
+    const actor = id.slice(0, ACTOR_BYTES);
     let index = this.#actors.get(actor);
     if (index === undefined) {
       index = this.#actors.size;
       this.#actors.set(actor, index);
     }
-    this.count(index).counter(BigInt(`0x${id.slice(ACTOR_HEX, GROUP_HEX)}`));
-    if (id.length > GROUP_HEX) this.count(Number.parseInt(id.slice(GROUP_HEX, OPERATION_HEX), 16));
-    if (id.length > OPERATION_HEX) this.count(Number.parseInt(id.slice(OPERATION_HEX), 16));
+    this.count(index).counter(groupCounter(id));
+    if (id.length > GROUP) this.count(operationOrdinal(id));
+    if (id.length > OPERATION) this.count(scalarOffset(id));
     return this;
   }
 
@@ -67,7 +67,7 @@ export class Packer {
   get bytes(): Uint8Array<ArrayBuffer> {
     return concat(
       vu32(this.#actors.size),
-      ...[...this.#actors.keys()].map((actor) => unhex(actor)),
+      ...[...this.#actors.keys()].map((actor) => unbinary(actor)),
       ...this.#parts,
     );
   }

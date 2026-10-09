@@ -176,8 +176,8 @@ export const locatedValidator = v.object({ scalar: v.bytes(), value: v.string() 
 
 /** The arena a checkpoint names: the digest of each tree and the groups it holds. */
 export const arenaValidator = v.object({
-  values: v.string(),
-  causal: v.string(),
+  values: v.bytes(),
+  causal: v.bytes(),
   count: v.number(),
 });
 

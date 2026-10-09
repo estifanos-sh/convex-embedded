@@ -1,4 +1,4 @@
-import { ROOT } from "../../merge/frame";
+import { idText, ROOT } from "../../merge/frame";
 import type { Doc, QueryCtx } from "../server";
 import { Arena } from "./arena";
 import { Fields, type Tail } from "./field";
@@ -26,14 +26,17 @@ export class Projection {
     arenas = new Arena(ctx),
   ): Promise<Projection | undefined> {
     const tail = read ?? (await new Fields(ctx, arenas).tail(field));
-    const stood = tail.stood?.root ?? tail.checkpoint?.arena;
+    const stood =
+      tail.stood?.root ??
+      (tail.checkpoint === undefined ? undefined : Arena.root(tail.checkpoint.arena));
     const values = arenas.lookup(field._id, stood?.values ?? Tree.empty, tail.stood?.cursor);
     await values.load(tail.frames.flatMap(({ group }) => group.operations.flatMap(Order.reads)));
     const order = arenas.order(field._id, values, tail.stood?.cursor);
     const applied = await Projection.#read(async () => {
       for (const { group } of tail.frames) {
         const height = tail.heights.get(group.id);
-        if (height === undefined) throw new Unindexable(`tail group ${group.id} is not placed`);
+        if (height === undefined)
+          throw new Unindexable(`tail group ${idText(group.id)} is not placed`);
         for (const operation of group.operations) {
           if (Order.ordering(operation)) await order.apply(operation, height);
         }
@@ -66,7 +69,8 @@ export class Projection {
   preceding(container: string, anchor: string, text: boolean): Promise<string | null | undefined> {
     return Projection.#read(async () => {
       const found = await this.order.preceding(container, anchor, text);
-      if (found === undefined) throw new Unindexable(`order of ${container} holds no ${anchor}`);
+      if (found === undefined)
+        throw new Unindexable(`order of ${idText(container)} holds no ${idText(anchor)}`);
       return found;
     });
   }

@@ -171,7 +171,8 @@ export default defineSchema({
    */
   tallies: defineTable({
     fieldId: v.id("fields"),
-    container: v.string(),
+    /** The container's operation id; empty for the field's root. */
+    container: v.bytes(),
     keys: v.number(),
     items: v.number(),
     bytes: v.number(),
@@ -184,7 +185,7 @@ export default defineSchema({
     rowId: v.string(),
     field: v.string(),
     kind: mergeKindValidator,
-    actorId: v.string(),
+    actorId: v.bytes(),
     intent: mergeEffectValidator.fields.intent,
     /**
      * The effect's place in the field's log: the commit timestamp of the mutation that applied
@@ -208,7 +209,7 @@ export default defineSchema({
    * (none for the deployment's hosted writer): what a merge witness judges a field's movement by.
    */
   actors: defineTable({
-    actorId: v.string(),
+    actorId: v.bytes(),
     fieldId: v.id("fields"),
     head: v.commitTs(),
     replicaId: v.optional(v.string()),
@@ -227,7 +228,7 @@ export default defineSchema({
   /** The field's causal clock, one row per applied group, written once and never changed. */
   groups: defineTable({
     fieldId: v.id("fields"),
-    groupId: v.string(),
+    groupId: v.bytes(),
     effectId: v.string(),
     height: v.int64(),
     /** Its effect's place in the log. */
@@ -240,24 +241,24 @@ export default defineSchema({
       .array(
         v.object({
           type: v.string(),
-          containerId: v.string().optional(),
+          containerId: v.bytes().optional(),
           kind: v.string().optional(),
-          parentNodeId: v.union(v.string(), v.null()).optional(),
+          parentNodeId: v.union(v.bytes(), v.null()).optional(),
           scalars: v.number().optional(),
           depth: v.number().optional(),
         }),
       )
       .optional(),
     /**
-     * The hex SHA-256 of the group's identity (its frame without the witness), so a replay
-     * compares groups without reading them.
+     * The SHA-256 of the group's identity (its frame without the witness), so a replay compares
+     * groups without reading them.
      */
-    digest: v.string().optional(),
+    digest: v.bytes().optional(),
     /**
      * The root of the causal context the group was authored against: its cut is the `contexts`
      * row of that root.
      */
-    root: v.string().optional(),
+    root: v.bytes().optional(),
   })
     .index("by_fieldid_and_groupid", ["fieldId", "groupId"])
     .index("by_fieldid_and_appendcursor", ["fieldId", "appendCursor"]),
@@ -270,7 +271,7 @@ export default defineSchema({
    */
   contexts: defineTable({
     fieldId: v.id("fields"),
-    root: v.string(),
+    root: v.bytes(),
     /** The summary of the trie's root node; empty for the empty context. */
     trie: v.bytes(),
     /**
@@ -289,7 +290,7 @@ export default defineSchema({
    */
   clockNodes: defineTable({
     fieldId: v.id("fields"),
-    key: v.string(),
+    key: v.bytes(),
     body: v.bytes(),
   }).index("by_fieldid_and_key", ["fieldId", "key"]),
 
@@ -353,7 +354,7 @@ export default defineSchema({
   arenaPages: defineTable({
     fieldId: v.id("fields"),
     tree: v.union(v.literal("values"), v.literal("order"), v.literal("root")),
-    position: v.string(),
+    position: v.bytes(),
     bytes: v.bytes(),
     since: v.commitTs(),
     until: v.optional(v.commitTs()),
@@ -384,14 +385,14 @@ export default defineSchema({
     through: v.commitTs(),
     logBytes: v.number(),
     clock: v.bytes(),
-    values: v.string(),
+    values: v.bytes(),
     blobId: v.id("blobs"),
     /** Walking the clock, then the values index; clearing once published or abandoned. */
     phase: v.union(v.literal("clock"), v.literal("values"), v.literal("clear")),
     /** What the clock walk has yet to open, the next last. */
-    stack: v.array(v.string()),
+    stack: v.array(v.bytes()),
     /** The values entry the walk took last: the leaf it sits in, and its key. */
-    after: v.object({ leaf: v.string(), key: v.bytes() }).optional(),
+    after: v.object({ leaf: v.bytes(), key: v.bytes() }).optional(),
     /** How far the entry after `after` is written, when a step stopped inside it. */
     within: v.object({ held: v.number(), piece: v.number() }).optional(),
     /** The SHA-256 state over the chunks written, each whole, and the bytes written past them. */
@@ -405,10 +406,10 @@ export default defineSchema({
     .index("by_blobid", ["blobId"]),
 
   /** What an image's clock walk has filed once: a context root, or a page of a context's trie. */
-  imageMarks: defineTable({ imageId: v.id("images"), key: v.string() }).index(
-    "by_imageid_and_key",
-    ["imageId", "key"],
-  ),
+  imageMarks: defineTable({ imageId: v.id("images"), key: v.bytes() }).index("by_imageid_and_key", [
+    "imageId",
+    "key",
+  ]),
 
   /** A content-addressed blob; one an image is still being written to has no hash yet (`""`). */
   blobs: defineTable({

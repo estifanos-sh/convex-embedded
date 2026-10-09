@@ -1,7 +1,11 @@
 import type { ContainerRef, ScalarSelector } from "./binding";
-import { decodeOperationText, decodeScalarText, itemId, operationText, ROOT } from "./frame";
+import { itemId, ROOT } from "./frame";
+import { binary, hex, unbinary, unhex } from "./identity";
+import type { TreeNode } from "./materialize";
+import type { MergeScalar } from "./model";
 import type { Base, BaseElement, BaseNode } from "./nested";
 import type { ContainerKind } from "./operation";
+import type { Observation } from "./state";
 import { record } from "../lib/record";
 import { Token, type Scope } from "./token";
 
@@ -21,6 +25,83 @@ export class Structure implements Base {
     private readonly scope: Scope,
     private readonly keys: Json = {},
   ) {}
+
+  /**
+   * A cut's structure as the Convex wire carries it to the application: every id in hex, since a
+   * Convex object key holds only printable ASCII.
+   */
+  static wire(
+    this: void,
+    table: Readonly<Record<string, Observation>>,
+    placements: Readonly<Record<string, string>>,
+    carried: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>>,
+  ): { table: Json; placements: Json; carried: Json } {
+    const id = (named: string): string => hex(unbinary(named));
+    const value = (scalar: MergeScalar): MergeScalar => {
+      switch (scalar.type) {
+        case "container":
+          return { ...scalar, containerId: id(scalar.containerId) };
+        case "array":
+          return { ...scalar, items: scalar.items.map(value) };
+        case "object":
+          return {
+            ...scalar,
+            entries: scalar.entries.map((entry) => ({ ...entry, value: value(entry.value) })),
+          };
+        default:
+          return scalar;
+      }
+    };
+    const node = (each: TreeNode<MergeScalar>): TreeNode<MergeScalar> => ({
+      id: id(each.id),
+      value: value(each.value),
+      children: each.children.map(node),
+    });
+    const observed = (observation: Observation): Observation => {
+      switch (observation.kind) {
+        case "cell":
+          return observation.assigned
+            ? { ...observation, value: value(observation.value) }
+            : observation;
+        case "map":
+          return {
+            ...observation,
+            entries: observation.entries.map((entry) => ({ ...entry, value: value(entry.value) })),
+          };
+        case "set":
+          return { ...observation, values: observation.values.map(value) };
+        case "sequence":
+          return {
+            ...observation,
+            elements: observation.elements.map((element) => ({
+              id: id(element.id),
+              value: value(element.value),
+            })),
+          };
+        case "text":
+          return {
+            ...observation,
+            scalars: observation.scalars.map(id),
+            marks: observation.marks.map((mark) => ({
+              ...mark,
+              item: id(mark.item),
+              value: value(mark.value),
+            })),
+          };
+        case "tree":
+          return { ...observation, roots: observation.roots.map(node) };
+        default:
+          return observation;
+      }
+    };
+    const keyed = <T, U>(entries: Readonly<Record<string, T>>, each: (entry: T) => U) =>
+      Object.fromEntries(Object.entries(entries).map(([key, entry]) => [id(key), each(entry)]));
+    return {
+      table: keyed(table, observed),
+      placements: keyed(placements, id),
+      carried: keyed(carried, (keys) => keys),
+    };
+  }
 
   /**
    * The structure a field's cut carries, under `scope`: its table, each element's placement, and
@@ -56,7 +137,7 @@ export class Structure implements Base {
       const placement = typeof id === "string" ? this.placements[id] : undefined;
       if (typeof id !== "string" || placement === undefined) continue;
       const item = this.#ref(entry["value"]);
-      found.set(itemId(id), {
+      found.set(itemId(binary(raw(id))), {
         element: Token.identity("element", this.scope, raw(id)),
         position: Token.identity("position", this.scope, raw(placement)),
         item: item?.kind === "map" ? (item as Ref<"map">) : undefined,
@@ -78,13 +159,13 @@ export class Structure implements Base {
         const placement = typeof id === "string" ? this.placements[id] : undefined;
         if (typeof id !== "string" || placement === undefined) continue;
         const item = this.#ref(value);
-        found.set(itemId(id), {
+        found.set(itemId(binary(raw(id))), {
           node: Token.identity("node", this.scope, raw(id)),
           parent: level.parent,
           position: Token.identity("position", this.scope, raw(placement)),
           item: item?.kind === "map" ? (item as Ref<"map">) : undefined,
         });
-        pending.push({ entries: children, parent: itemId(id) });
+        pending.push({ entries: children, parent: itemId(binary(raw(id))) });
       }
     }
     return Promise.resolve(found);
@@ -98,7 +179,7 @@ export class Structure implements Base {
     const found = new Map<number, ScalarSelector<unknown>>();
     for (const index of indexes) {
       const text = Array.isArray(scalars) ? (scalars[index] as unknown) : undefined;
-      const scalar = typeof text === "string" ? decodeScalarText(text) : undefined;
+      const scalar = typeof text === "string" ? spelled(text, 28) : undefined;
       if (scalar === undefined) continue;
       const operationId = Token.identity("operation", this.scope, scalar.subarray(0, 26));
       const scalarOffset = new DataView(scalar.buffer, scalar.byteOffset).getUint16(26);
@@ -151,12 +232,18 @@ export class Structure implements Base {
   }
 }
 
-/** An operation's twenty-six bytes from its id. */
-function raw(id: string): Uint8Array {
-  return decodeOperationText(id) ?? new Uint8Array(26);
+/** The bytes `width` long a hex id on the wire spells, or `undefined` for text that spells none. */
+function spelled(text: string, width: number): Uint8Array | undefined {
+  return text.length === 2 * width && /^[0-9a-f]*$/.test(text) ? unhex(text) : undefined;
 }
 
+/** An operation's twenty-six bytes from its id. */
+function raw(id: string): Uint8Array {
+  return spelled(id, 26) ?? new Uint8Array(26);
+}
+
+/** The hex id a token's operation is keyed by on the wire. */
 function text(token: { readonly bytes: ArrayBuffer; readonly key: string }): string {
   const named = Token.decode(token);
-  return named === undefined ? "" : operationText(named.raw);
+  return named === undefined ? "" : hex(named.raw);
 }

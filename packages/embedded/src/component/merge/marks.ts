@@ -2,7 +2,7 @@ import type { MergeScalar, Priority } from "../../merge/model";
 import { comparePriority, compareText } from "../../merge/priority";
 import type { Order, Unit } from "./order";
 import { Finding } from "./tree";
-import { decodeScalarText, encodeScalarText, scalarInsertion } from "../../merge/frame.js";
+import { decodeScalarText, encodeScalarText, idText, scalarInsertion } from "../../merge/frame.js";
 import { ByteReader } from "../../merge/bytes";
 import { concat } from "../../merge/identity";
 import { Refusal } from "../../merge/refusal";
@@ -69,7 +69,7 @@ export class Window {
   static #bound(this: void, [anchor, inclusive]: Bound): Uint8Array {
     if (anchor === null) return Uint8Array.of(0x00);
     const scalar = decodeScalarText(anchor);
-    if (scalar === undefined) throw new Finding(`arena mark anchor ${anchor} is malformed`);
+    if (scalar === undefined) throw new Finding(`arena mark anchor ${idText(anchor)} is malformed`);
     return concat(Uint8Array.of(inclusive ? 0x02 : 0x01), scalar);
   }
 
@@ -201,7 +201,8 @@ export class Window {
     const rank = async ([anchor, inclusive]: Bound, edge: number, after: boolean) => {
       if (anchor === null) return edge;
       const at = await order.rank(container, anchor);
-      if (at === undefined) throw new Finding(`mark anchor ${anchor} is not in ${container}`);
+      if (at === undefined)
+        throw new Finding(`mark anchor ${idText(anchor)} is not in ${idText(container)}`);
       return inclusive === after ? at + 1 : at;
     };
     if (this.kind !== "span") return undefined;
@@ -225,7 +226,7 @@ export class Window {
       const winners = new Map<string, Placed>();
       for (const id of held) {
         const mark = marks.get(id);
-        if (mark === undefined) throw new Finding(`arena mark ${id} is not held`);
+        if (mark === undefined) throw new Finding(`arena mark ${idText(id)} is not held`);
         const [end, through] = mark.window.end;
         if (mark.window.kind !== "span" || (through && end === scalar)) continue;
         const best = winners.get(mark.key);
@@ -252,7 +253,7 @@ export class Window {
       const winners = new Map<string, Placed>();
       for (const id of held) {
         const mark = marks.get(id);
-        if (mark === undefined) throw new Finding(`arena mark ${id} is not held`);
+        if (mark === undefined) throw new Finding(`arena mark ${idText(id)} is not held`);
         const best = winners.get(mark.key);
         if (best === undefined || comparePriority(best.priority, mark.priority) < 0) {
           winners.set(mark.key, mark);

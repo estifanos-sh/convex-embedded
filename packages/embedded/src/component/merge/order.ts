@@ -1,5 +1,5 @@
 import { sha256Digest } from "../../lib/sha";
-import { hex, IdentityError } from "../../merge/identity";
+import { binary, concat, IdentityError, unbinary } from "../../merge/identity";
 import type { MergeScalar, Operation, Priority } from "../../merge/model";
 import { ByteReader } from "../../merge/bytes";
 import { Refusal } from "../../merge/refusal";
@@ -14,14 +14,16 @@ import { Window } from "./marks";
 import { Measure } from "./measure";
 import {
   decodeScalarText,
+  idText,
   operationGroup,
   scalar,
+  operationAt,
   operationOrdinal,
   scalarInsertion,
   scalarOffset,
   scalarText,
 } from "../../merge/frame.js";
-import { groupActor, groupAt, groupCounter, unhex } from "../../merge/identity.js";
+import { groupActor, groupAt, groupCounter } from "../../merge/identity.js";
 import { Packer } from "./packer";
 import { Unpacker } from "./unpacker";
 
@@ -47,9 +49,10 @@ const CHUNK = 256;
  * its insert's values entry instead.
  */
 const INLINE = 512;
-/** Hex characters of an operation's id and a scalar's id. */
-const OPERATION_HEX = 52;
-const SCALAR_HEX = 56;
+/** Bytes of an operation's id and a scalar's id. */
+const OPERATION = 26;
+const SCALAR = 28;
+const ORDER = encoder.encode("order\0");
 /** The sides a mark is bounded at an anchor by: starting beside it, at it, or ending through it. */
 const SIDES = ["s", "a", "e"] as const;
 type Side = (typeof SIDES)[number];
@@ -217,7 +220,7 @@ const stampOf = (item: Item): Stamp => [item.height, item.run?.op ?? item.id];
 
 /** A scalar as its insertion and offset. */
 const scalarOf = (scalar: string): { op: string; offset: number } => {
-  if (decodeScalarText(scalar) === undefined) throw new Unindexable(`scalar ${scalar}`);
+  if (decodeScalarText(scalar) === undefined) throw new Unindexable(`scalar ${idText(scalar)}`);
   return { op: scalarInsertion(scalar), offset: scalarOffset(scalar) };
 };
 
@@ -420,13 +423,13 @@ export class Order {
   #name(id: string): { level: number; name: string } {
     const held = this.#names.get(id);
     if (held !== undefined) return held;
-    const digest = sha256Digest(encoder.encode(`order\0${id}`));
+    const digest = sha256Digest(concat(ORDER, unbinary(id)));
     let zeros = 0;
     for (const byte of digest) {
       zeros += byte === 0 ? 8 : Math.clz32(byte) - 24;
       if (byte !== 0) break;
     }
-    const named = { level: Math.floor(zeros / FANOUT), name: hex(digest.subarray(0, NAME)) };
+    const named = { level: Math.floor(zeros / FANOUT), name: binary(digest.subarray(0, NAME)) };
     this.#names.set(id, named);
     return named;
   }
@@ -465,14 +468,13 @@ export class Order {
 
   /** The operation after `operation` in its group. */
   static #next(this: void, operation: string): string {
-    const ordinal = operationOrdinal(operation) + 1;
-    return `${operationGroup(operation)}${ordinal.toString(16).padStart(4, "0")}`;
+    return operationAt(operationGroup(operation), operationOrdinal(operation) + 1);
   }
 
   /** The first operation of the group its actor wrote after `operation`'s. */
   static #step(this: void, operation: string): string {
     const group = operationGroup(operation);
-    return `${groupAt(groupActor(group), groupCounter(group) + 1n)}0000`;
+    return operationAt(groupAt(groupActor(group), groupCounter(group) + 1n), 0);
   }
 
   /**
@@ -482,13 +484,13 @@ export class Order {
   static #packKey(page: Packer, key: string): void {
     if (key === START) page.byte(0);
     else if (key === "") page.byte(3);
-    else if (key.length === 2 * NAME && /^[0-9a-f]+$/.test(key)) page.byte(1).raw(unhex(key));
-    else throw new Finding(`order key ${key} is malformed`);
+    else if (key.length === NAME) page.byte(1).raw(unbinary(key));
+    else throw new Finding("order key is malformed");
   }
 
   static #unpackKey(page: Unpacker, malformed: () => Finding, tag = page.byte()): string {
     if (tag === 0) return START;
-    if (tag === 1) return hex(page.raw(NAME));
+    if (tag === 1) return binary(page.raw(NAME));
     if (tag === 3) return "";
     throw malformed();
   }
@@ -509,9 +511,8 @@ export class Order {
    */
   static #encode(page: Page): Uint8Array {
     const body = new Packer();
-    const id = (named: string, width = OPERATION_HEX) => {
-      if (named.length !== width || !/^[0-9a-f]+$/.test(named))
-        throw new Finding(`order id ${named} is malformed`);
+    const id = (named: string, width = OPERATION) => {
+      if (named.length !== width) throw new Finding("order id is malformed");
       body.id(named);
     };
     const ids = (named: readonly string[]) => {
@@ -541,7 +542,7 @@ export class Order {
           (item.size === undefined ? 0 : SIZE) |
           (item.home === undefined ? 0 : HOMED);
         body.count(flags);
-        if (follows === 0) id(item.id, run === undefined ? OPERATION_HEX : SCALAR_HEX);
+        if (follows === 0) id(item.id, run === undefined ? OPERATION : SCALAR);
         if ((flags & LEVEL) === 0) body.counter(rise < 0n ? -2n * rise - 1n : 2n * rise);
         if (run === undefined) {
           if (item.element !== undefined) id(item.element);
@@ -566,9 +567,9 @@ export class Order {
     } else {
       body.count(page.children.length);
       for (const { key, digest, total, shown, bytes, lowest } of page.children) {
-        if (!/^[0-9a-f]{64}$/.test(digest)) throw new Finding(`order child ${key} has no digest`);
+        if (digest.length !== 32) throw new Finding("order child has no digest");
         Order.#packKey(body, key);
-        body.raw(unhex(digest)).count(total).count(shown).count(bytes);
+        body.raw(unbinary(digest)).count(total).count(shown).count(bytes);
         if (lowest === null) body.byte(0);
         else {
           body.byte(1).counter(BigInt(lowest[0]));
@@ -598,7 +599,8 @@ export class Order {
   }
 
   static #decode(container: string, level: number, key: string, bytes: ArrayBuffer): Page {
-    const malformed = () => new Finding(`order page ${Order.#position(container, level, key)}`);
+    const malformed = () =>
+      new Finding(`order page ${idText(Order.#position(container, level, key))}`);
     const view = new Uint8Array(bytes);
     const read = new Unpacker(view, malformed);
     const tag = read.byte();
@@ -620,7 +622,7 @@ export class Order {
     if (level > 0) {
       for (let length = read.count(); length > 0; length -= 1) {
         const child = Order.#unpackKey(read, malformed);
-        const digest = hex(read.raw(32));
+        const digest = binary(read.raw(32));
         const total = read.count();
         const shown = read.count();
         const size = read.count();
@@ -725,10 +727,10 @@ export class Order {
     const payload = await this.#place(Key.top(container));
     let top: Top | null = null;
     if (payload !== undefined) {
-      const malformed = () => new Finding(`order top of ${container} is malformed`);
+      const malformed = () => new Finding(`order top of ${idText(container)} is malformed`);
       top = Order.#entry(payload, malformed, (entry): Top => {
         const level = entry.count();
-        const stored = hex(entry.raw(32));
+        const stored = binary(entry.raw(32));
         const marked = entry.byte();
         if (marked > 1) throw malformed();
         return { level, stored, ...(marked === 1 ? { marked: true } : {}) };
@@ -753,7 +755,7 @@ export class Order {
   async #page(container: string, level: number, key: string): Promise<Page> {
     const page = await this.#held(container, level, key);
     if (page === undefined) {
-      throw new Finding(`order page ${Order.#position(container, level, key)} is missing`);
+      throw new Finding(`order page ${idText(Order.#position(container, level, key))} is missing`);
     }
     return page;
   }
@@ -769,13 +771,13 @@ export class Order {
     this.#pages.set(position, page);
     const check = (named: string | undefined, digest: string | undefined) => {
       if (named !== undefined && named !== "" && digest !== undefined && named !== digest) {
-        throw new Finding(`order page ${position} is corrupt`);
+        throw new Finding(`order page ${idText(position)} is corrupt`);
       }
     };
     if (page.up === null) {
       const top = await this.#top(container);
       if (top?.level !== level || key !== START)
-        throw new Finding(`order page ${position} is loose`);
+        throw new Finding(`order page ${idText(position)} is loose`);
       check(top.stored, page.stored);
     } else {
       const parent = this.#pages.get(Order.#position(container, level + 1, page.up));
@@ -792,7 +794,8 @@ export class Order {
 
   async #child(page: Page, child: Child): Promise<Page> {
     const below = await this.#page(page.container, page.level - 1, child.key);
-    if (below.up !== page.key) throw new Finding(`order page ${child.key} names another parent`);
+    if (below.up !== page.key)
+      throw new Finding(`order page ${idText(child.key)} names another parent`);
     return below;
   }
 
@@ -800,7 +803,7 @@ export class Order {
     if (page.up === null) return undefined;
     const parent = await this.#page(page.container, page.level + 1, page.up);
     const at = parent.children.findIndex(({ key }) => key === page.key);
-    if (at < 0) throw new Finding(`order page ${page.key} is not its parent's`);
+    if (at < 0) throw new Finding(`order page ${idText(page.key)} is not its parent's`);
     return { parent, at };
   }
 
@@ -902,8 +905,9 @@ export class Order {
     if (moved !== undefined) return moved.leaf;
     if ((await this.#found(container, home, id)) !== undefined) return home;
     const spot = await this.#place(Key.spot(container, home, id));
-    if (spot === undefined) throw new Finding(`order item ${id} left ${home} without a spot`);
-    const malformed = () => new Finding(`order spot of ${id} is malformed`);
+    if (spot === undefined)
+      throw new Finding(`order item ${idText(id)} left ${idText(home)} without a spot`);
+    const malformed = () => new Finding(`order spot of ${idText(id)} is malformed`);
     return Order.#entry(spot, malformed, (entry) => Order.#unpackKey(entry, malformed));
   }
 
@@ -912,7 +916,7 @@ export class Order {
    * placements once a move or retraction touches it (`1`), or a text insertion's runs (`2`).
    */
   static #placed(this: void, place: Uint8Array, id: string): Place {
-    const malformed = () => new Finding(`order place of ${id} is malformed`);
+    const malformed = () => new Finding(`order place of ${idText(id)} is malformed`);
     return Order.#entry(place, malformed, (entry): Place => {
       const kind = entry.byte();
       if (kind === 2) {
@@ -958,7 +962,7 @@ export class Order {
     Order.#packKey(place, home);
     if (element !== undefined) {
       if (element.best === null || element.height === null)
-        throw new Finding(`order element of ${id} has no placement`);
+        throw new Finding(`order element of ${idText(id)} has no placement`);
       place
         .id(element.best)
         .counter(BigInt(element.height))
@@ -985,7 +989,7 @@ export class Order {
     const payload = await this.#placeOf(op);
     if (payload === undefined) return undefined;
     const placed = Order.#placed(payload, op);
-    if (placed.kind !== "runs") throw new Finding(`order runs of ${op} are malformed`);
+    if (placed.kind !== "runs") throw new Finding(`order runs of ${idText(op)} are malformed`);
     return { length: placed.length, starts: placed.starts };
   }
 
@@ -1017,7 +1021,7 @@ export class Order {
    */
   async #leafAt(container: string, rank: number): Promise<{ page: Page; at: number }> {
     let page = await this.#topPage(container);
-    if (page === undefined) throw new Unindexable(`order of ${container} is empty`);
+    if (page === undefined) throw new Unindexable(`order of ${idText(container)} is empty`);
     // The last unit of the item the new one follows.
     let remaining = rank - 1;
     while (page.level > 0) {
@@ -1029,7 +1033,8 @@ export class Order {
               remaining -= each.total;
               return false;
             });
-      if (child === undefined) throw new Unindexable(`order rank ${rank} is past ${container}`);
+      if (child === undefined)
+        throw new Unindexable(`order rank ${rank} is past ${idText(container)}`);
       page = await this.#child(page, child);
     }
     if (remaining < 0) return { page, at: 0 };
@@ -1043,7 +1048,7 @@ export class Order {
       }
       return { page, at: at + 1 };
     }
-    throw new Unindexable(`order rank ${rank} is past ${container}`);
+    throw new Unindexable(`order rank ${rank} is past ${idText(container)}`);
   }
 
   /** Insert `item` so that `rank` items precede it, splitting a page at each level it starts one. */
@@ -1061,7 +1066,9 @@ export class Order {
     for (let depth = 0; depth < level; depth += 1) {
       // Two items of one container whose names collide would key one page: never trusted.
       if ((await this.#held(container, depth, name)) !== undefined) {
-        throw new Finding(`order page ${Order.#position(container, depth, name)} is ended twice`);
+        throw new Finding(
+          `order page ${idText(Order.#position(container, depth, name))} is ended twice`,
+        );
       }
       const right = this.#made(container, depth, name, page.up);
       // A mark holding a page whole holds each half of it.
@@ -1202,7 +1209,8 @@ export class Order {
     };
     const top = await this.#topPage(container);
     if (count > 0 && top !== undefined) await visit(top);
-    if (left > 0) throw new Unindexable(`order of ${container} renders fewer than ${from + count}`);
+    if (left > 0)
+      throw new Unindexable(`order of ${idText(container)} renders fewer than ${from + count}`);
     return out;
   }
 
@@ -1247,7 +1255,7 @@ export class Order {
     if ((await this.#top(container))?.marked !== true) return [];
     const payload = await this.#place(Key.bound(container, anchor));
     if (payload === undefined) return [];
-    const malformed = () => new Finding(`order bounds of ${anchor} are malformed`);
+    const malformed = () => new Finding(`order bounds of ${idText(anchor)} are malformed`);
     return Order.#entry(payload, malformed, (entry) =>
       Array.from({ length: entry.count() }, (): [string, Side] => {
         const mark = entry.operation();
@@ -1400,7 +1408,7 @@ export class Order {
     if (placed !== undefined) return placed;
     const payload = await this.values.get(Key.mark(container, mark));
     const held = payload === undefined ? undefined : Held.decode(payload)[0];
-    if (held?.window === undefined) throw new Finding(`order mark ${mark} is not held`);
+    if (held?.window === undefined) throw new Finding(`order mark ${idText(mark)} is not held`);
     return Window.decode(held.window);
   }
 
@@ -1461,7 +1469,8 @@ export class Order {
     };
     const top = await this.#topPage(container);
     if (count > 0 && top !== undefined) await visit(top, []);
-    if (left > 0) throw new Unindexable(`order of ${container} renders fewer than ${from + count}`);
+    if (left > 0)
+      throw new Unindexable(`order of ${idText(container)} renders fewer than ${from + count}`);
     return out;
   }
 
@@ -1615,7 +1624,7 @@ export class Order {
       }
       return item.run === undefined ? item.id : scalarText(item.run.op, item.run.start + remaining);
     }
-    throw new Unindexable(`order rank ${rank} is past ${container}`);
+    throw new Unindexable(`order rank ${rank} is past ${idText(container)}`);
   }
 
   /** The identities of the rendered items `from` onward, `count` of them. */
@@ -1672,7 +1681,7 @@ export class Order {
     const payload = await this.#place(Key.element(container, id));
     if (payload === undefined)
       return { best: null, height: null, inserted: false, retracted: false };
-    const malformed = () => new Finding(`order element ${id} is malformed`);
+    const malformed = () => new Finding(`order element ${idText(id)} is malformed`);
     return Order.#entry(payload, malformed, (entry): Element => {
       const flags = entry.byte();
       if (flags > (INSERTED | RETRACTED | PLACED)) throw malformed();
@@ -1737,7 +1746,7 @@ export class Order {
     if (runs === undefined || offset >= runs.length) return undefined;
     let home: [number, string] | undefined;
     for (const each of runs.starts) if (each[0] <= offset) home = each;
-    if (home === undefined) throw new Finding(`order runs of ${op} start past 0`);
+    if (home === undefined) throw new Finding(`order runs of ${idText(op)} start past 0`);
     const id = scalarText(op, home[0]);
     const found = await this.#found(container, await this.#leafOf(container, id, home[1]), id);
     const item = found?.page.items[found.at];
@@ -1770,7 +1779,7 @@ export class Order {
     this.#setRuns(op, runs.length, [...runs.starts, [cut, ""]]);
     await this.#insert(container, rank + item.items, tail);
     const moved = await this.#found(container, await this.#leafOf(container, id, home[1]), id);
-    if (moved === undefined) throw new Finding(`order run ${item.id} left its leaf`);
+    if (moved === undefined) throw new Finding(`order run ${idText(item.id)} left its leaf`);
     return { ...moved, offset };
   }
 
@@ -1784,7 +1793,8 @@ export class Order {
         let after = 0;
         if (operation.afterPositionId !== null) {
           const anchor = await this.#placement(container, operation.afterPositionId);
-          if (anchor === undefined) throw new Unindexable(`anchor ${operation.afterPositionId}`);
+          if (anchor === undefined)
+            throw new Unindexable(`anchor ${idText(operation.afterPositionId)}`);
           after = (await this.#before(anchor.page, anchor.at)).items + 1;
         }
         const at = await this.#firstBelow(container, after, stamp);
@@ -1839,7 +1849,8 @@ export class Order {
         let after = 0;
         if (operation.afterScalarId !== null) {
           const anchor = await this.#scalar(container, operation.afterScalarId, true);
-          if (anchor === undefined) throw new Unindexable(`anchor ${operation.afterScalarId}`);
+          if (anchor === undefined)
+            throw new Unindexable(`anchor ${idText(operation.afterScalarId)}`);
           const item = anchor.page.items[anchor.at];
           after = (await this.#before(anchor.page, anchor.at)).items + (item?.items ?? 0);
         }
@@ -1942,7 +1953,7 @@ export class Order {
           page.container,
           new Packer()
             .count(page.level)
-            .raw(unhex(digest))
+            .raw(unbinary(digest))
             .byte(marked ? 1 : 0).bytes,
         );
         continue;

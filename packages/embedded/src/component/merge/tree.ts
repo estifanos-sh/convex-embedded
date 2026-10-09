@@ -1,6 +1,6 @@
 import { sha256Digest } from "../../lib/sha";
 import { vu32 } from "../../merge/bytes";
-import { hex, unhex } from "../../merge/identity";
+import { binary, unbinary } from "../../merge/identity";
 import { Key } from "./key";
 import { Packer } from "./packer";
 import { Unpacker } from "./unpacker";
@@ -69,7 +69,7 @@ const digestOf = (bytes: Uint8Array): string => {
   const out = new Uint8Array(bytes.length + 11);
   out.set(encoder.encode("arena/page\0"));
   out.set(bytes, 11);
-  return hex(sha256Digest(out));
+  return binary(sha256Digest(out));
 };
 
 /**
@@ -79,7 +79,7 @@ const digestOf = (bytes: Uint8Array): string => {
 const SCOPE = 2 * STRIDE;
 
 const hashed = (key: string): string =>
-  Array.from(sha256Digest(Key.bytes(key)), (byte) => byte.toString(2).padStart(8, "0")).join("");
+  Array.from(sha256Digest(unbinary(key)), (byte) => byte.toString(2).padStart(8, "0")).join("");
 
 /**
  * A key's position bits, a leaf's position being a prefix of every key it holds: its hash, led by
@@ -201,7 +201,7 @@ export class Tree {
       const value = page.byte();
       if (width >= STRIDE + (branch ? 1 : 0) || value >= 1 << width) throw malformed();
       const position = prefix + (width === 0 ? "" : value.toString(2).padStart(width, "0"));
-      const held = hex(page.raw(DIGEST));
+      const held = binary(page.raw(DIGEST));
       const count = page.count();
       const size = page.count();
       if (count < 1) throw malformed();
@@ -224,7 +224,7 @@ export class Tree {
       page
         .byte(branch ? STRIDE + 1 : bits.length)
         .byte(bits.length === 0 ? 0 : Number.parseInt(bits, 2))
-        .raw(unhex(digest))
+        .raw(unbinary(digest))
         .count(count)
         .count(size);
     }
@@ -245,7 +245,7 @@ export class Tree {
     const page = new Unpacker(view, () => new Finding("arena leaf is malformed"));
     const entries: Entries = new Map();
     for (let length = page.count(); length > 0; length -= 1)
-      entries.set(Key.of(page.framed()), page.framed());
+      entries.set(binary(page.framed()), page.framed());
     page.end();
     return entries;
   }
@@ -253,7 +253,7 @@ export class Tree {
   static #made(position: string, entries: ReadonlyMap<string, Uint8Array>) {
     const page = new Packer().count(entries.size);
     for (const [key, payload] of [...entries].toSorted(byKey))
-      page.framed(Key.bytes(key)).framed(payload);
+      page.framed(unbinary(key)).framed(payload);
     const { bytes } = page;
     let size = 0;
     for (const [key, payload] of entries) size += sizeOf(key, payload);

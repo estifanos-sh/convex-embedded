@@ -1,7 +1,7 @@
 import type { Context, Paths } from "../../merge/clock.js";
 import type { Frame } from "../../merge/frame.js";
 import { sha256Sync } from "../../merge/hash.js";
-import { hex } from "../../merge/identity.js";
+import { binary, buffer, unbuffer } from "../../merge/identity.js";
 import type { ContainerKind, Operation } from "../../merge/model.js";
 import { CONTAINER_KINDS, OPERATION_TYPES } from "../../merge/operation.js";
 import { decodeOperationText, operationGroup, operationOrdinal } from "../../merge/frame.js";
@@ -36,9 +36,9 @@ export interface Known {
 /** The fact a stored row spells, or `undefined` when it names no operation type or kind. */
 export function storedFact(input: {
   readonly type: string;
-  readonly containerId?: string;
+  readonly containerId?: ArrayBuffer;
   readonly kind?: string;
-  readonly parentNodeId?: string | null;
+  readonly parentNodeId?: ArrayBuffer | null;
   readonly scalars?: number;
   readonly depth?: number;
 }): Fact | undefined {
@@ -47,11 +47,27 @@ export function storedFact(input: {
   if (type === undefined || (input.kind !== undefined && kind === undefined)) return undefined;
   return {
     type,
-    ...(input.containerId === undefined ? {} : { containerId: input.containerId }),
+    ...(input.containerId === undefined ? {} : { containerId: unbuffer(input.containerId) }),
     ...(kind === undefined ? {} : { kind }),
-    ...(input.parentNodeId === undefined ? {} : { parentNodeId: input.parentNodeId }),
+    ...(input.parentNodeId === undefined
+      ? {}
+      : { parentNodeId: input.parentNodeId === null ? null : unbuffer(input.parentNodeId) }),
     ...(input.scalars === undefined ? {} : { scalars: input.scalars }),
     ...(input.depth === undefined ? {} : { depth: input.depth }),
+  };
+}
+
+/** A fact as a group row stores it, its ids as bytes. */
+export function storableFact(fact: Fact) {
+  return {
+    type: fact.type,
+    ...(fact.containerId === undefined ? {} : { containerId: buffer(fact.containerId) }),
+    ...(fact.kind === undefined ? {} : { kind: fact.kind }),
+    ...(fact.parentNodeId === undefined
+      ? {}
+      : { parentNodeId: fact.parentNodeId === null ? null : buffer(fact.parentNodeId) }),
+    ...(fact.scalars === undefined ? {} : { scalars: fact.scalars }),
+    ...(fact.depth === undefined ? {} : { depth: fact.depth }),
   };
 }
 
@@ -89,7 +105,7 @@ export function knownOf(frame: Frame, depths: ReadonlyMap<string, number> = new 
       const depth = depths.get(operation.id);
       return depth === undefined ? fact : { ...fact, depth };
     }),
-    digest: hex(sha256Sync(frame.identity)),
+    digest: binary(sha256Sync(frame.identity)),
   };
 }
 
@@ -112,7 +128,6 @@ export interface Held {
  * that holds the whole field.
  */
 export interface History {
-  /** The field generation every group it holds names. */
   /** The canonical lineage key every group of the field names, as hex. */
   readonly lineage: string;
   /** A group this history holds, withheld or placed. */

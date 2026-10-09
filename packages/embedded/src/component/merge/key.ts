@@ -1,6 +1,6 @@
 import { vu32 } from "../../merge/bytes";
-import { decodeOperationText, decodeScalarText, ROOT } from "../../merge/frame";
-import { unhex } from "../../merge/identity";
+import { decodeOperationText, decodeScalarText, idText, ROOT } from "../../merge/frame";
+import { binary, unbinary } from "../../merge/identity";
 import type { MergeScalar } from "../../merge/model";
 import { scalarKeyBytes } from "../../merge/state";
 import { Finding } from "./tree";
@@ -15,7 +15,7 @@ const ROOT_NAME = "\0".repeat(OPERATION);
 const PAGE = 7;
 /** An order page's name: the first page at its level, or the hash prefix of the item starting it. */
 const START = "^";
-const NAME_HEX = 12;
+const NAME = 6;
 
 /** What a values-index key names, its leading byte. */
 export const TAG = {
@@ -52,33 +52,18 @@ const SCOPES: ReadonlyMap<number, number> = new Map([
  * sits under that scope's hash.
  */
 export class Key {
-  /** A byte string's bytes. */
-  static bytes(this: void, key: string): Uint8Array {
-    const out = new Uint8Array(key.length);
-    for (let at = 0; at < key.length; at += 1) out[at] = key.charCodeAt(at);
-    return out;
-  }
-
-  /** Bytes as a byte string. */
-  static of(this: void, bytes: Uint8Array): string {
-    let out = "";
-    for (let at = 0; at < bytes.length; at += 4096)
-      out += String.fromCharCode(...bytes.subarray(at, at + 4096));
-    return out;
-  }
-
   static #id(id: string): string {
-    const bytes = decodeOperationText(id) ?? decodeScalarText(id);
-    if (bytes === undefined) throw new Finding(`arena id ${id} is malformed`);
-    return Key.of(bytes);
+    if (decodeOperationText(id) === undefined && decodeScalarText(id) === undefined)
+      throw new Finding(`arena id ${idText(id)} is malformed`);
+    return id;
   }
 
   /** A container in its fixed width, so a scope's length is its tag's. */
   static #container(container: string): string {
     if (container === ROOT) return ROOT_NAME;
-    const bytes = decodeOperationText(container);
-    if (bytes === undefined) throw new Finding(`arena container ${container} is malformed`);
-    return Key.of(bytes);
+    if (decodeOperationText(container) === undefined)
+      throw new Finding(`arena container ${idText(container)} is malformed`);
+    return container;
   }
 
   static #tagged(tag: number, container: string): string {
@@ -89,9 +74,8 @@ export class Key {
   static #page(name: string): string {
     if (name === START) return "\0".repeat(PAGE);
     if (name === "") return `\x02${"\0".repeat(PAGE - 1)}`;
-    if (name.length !== NAME_HEX || !/^[0-9a-f]+$/.test(name))
-      throw new Finding(`order key ${name} is malformed`);
-    return `\x01${Key.of(unhex(name))}`;
+    if (name.length !== NAME) throw new Finding(`order key ${idText(name)} is malformed`);
+    return `\x01${name}`;
   }
 
   static cell(this: void, container: string): string {
@@ -113,11 +97,11 @@ export class Key {
   }
 
   static map(this: void, container: string, name: string): string {
-    return Key.#tagged(TAG.map, container) + Key.of(utf8.encode(name));
+    return Key.#tagged(TAG.map, container) + binary(utf8.encode(name));
   }
 
   static set(this: void, container: string, member: MergeScalar): string {
-    return Key.#tagged(TAG.set, container) + Key.of(scalarKeyBytes(member));
+    return Key.#tagged(TAG.set, container) + binary(scalarKeyBytes(member));
   }
 
   static tree(this: void, container: string, id: string): string {
@@ -130,7 +114,7 @@ export class Key {
 
   /** One piece of an operation's bytes, scoped under the operation. */
   static piece(this: void, id: string, index: number): string {
-    return String.fromCharCode(TAG.piece) + Key.#id(id) + Key.of(vu32(index));
+    return String.fromCharCode(TAG.piece) + Key.#id(id) + binary(vu32(index));
   }
 
   /** The placements of an element no insert in its container introduces. */
@@ -170,15 +154,15 @@ export class Key {
   /** The name a map key holds. */
   static name(this: void, key: string): string {
     try {
-      return decoder.decode(Key.bytes(key.slice(1 + OPERATION)));
+      return decoder.decode(unbinary(key.slice(1 + OPERATION)));
     } catch {
       throw new Finding("arena map key is malformed");
     }
   }
 
-  /** The container a key names, by its bytes; `null` for the root. */
-  static container(this: void, key: string): Uint8Array | null {
+  /** The container a key names; `null` for the root. */
+  static container(this: void, key: string): string | null {
     const name = key.slice(1, 1 + OPERATION);
-    return name === ROOT_NAME ? null : Key.bytes(name);
+    return name === ROOT_NAME ? null : name;
   }
 }

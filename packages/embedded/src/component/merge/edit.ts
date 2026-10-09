@@ -469,7 +469,8 @@ export class Edit {
 
 /** The order key of a container and, for a tree, a parent. */
 function key(container: Uint8Array | null, parent: Uint8Array | null): string {
-  const named = container === null ? ROOT : operationText(container);
+  // Tagged, so the root's key cannot read as a container's whatever bytes an id holds.
+  const named = container === null ? "r" : `c${operationText(container)}`;
   return `${named}|${parent === null ? "" : operationText(parent)}`;
 }
 

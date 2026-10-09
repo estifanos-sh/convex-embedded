@@ -1,7 +1,7 @@
 import { EmbeddedInvariantError } from "../lib/error";
 import { u64be } from "./bytes";
 import { Editor } from "./editor";
-import { SEED_ACTOR, concat, unhex } from "./identity";
+import { SEED_ACTOR, concat, unbinary } from "./identity";
 import { Nested } from "./nested";
 import type { Shape } from "./shape";
 import { Structure } from "./structure";
@@ -14,7 +14,7 @@ import type { Scope } from "./token";
  * it, so a document seeds with every nested kind it declares and both sides hold the same bytes.
  */
 export class Seed {
-  static readonly group: Uint8Array = concat(unhex(SEED_ACTOR), u64be(0n));
+  static readonly group: Uint8Array = concat(unbinary(SEED_ACTOR), u64be(0n));
 
   /** The plan seeding a document of `shape` with `value`, its identities named in `scope`. */
   static async plan(

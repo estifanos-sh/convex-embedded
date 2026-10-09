@@ -1,7 +1,6 @@
 import { ByteReader } from "../../merge/bytes";
-import { groupAt, hex } from "../../merge/identity";
+import { ACTOR_BYTES, binary, groupAt } from "../../merge/identity";
 import { Refusal } from "../../merge/refusal";
-import { ACTOR_HEX } from "./packer";
 import type { Finding } from "./tree";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -19,7 +18,7 @@ export class Unpacker {
     private readonly malformed: () => Finding,
   ) {
     this.#reader = new ByteReader(bytes);
-    this.#actors = Array.from({ length: this.count() }, () => hex(this.raw(ACTOR_HEX / 2)));
+    this.#actors = Array.from({ length: this.count() }, () => binary(this.raw(ACTOR_BYTES)));
   }
 
   #read<T>(read: () => T): T {
@@ -59,7 +58,7 @@ export class Unpacker {
   #part(): string {
     const part = this.count();
     if (part > 0xff_ff) throw this.malformed();
-    return part.toString(16).padStart(4, "0");
+    return String.fromCharCode(part >> 8, part & 0xff);
   }
 
   /** A group id as {@link Packer.id} wrote it. */

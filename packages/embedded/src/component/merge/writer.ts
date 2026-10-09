@@ -1,7 +1,7 @@
 import { hostedError } from "../../lib/error";
 import { Clock } from "../../merge/clock";
 import { ROOT, decodeScalarText, operationText } from "../../merge/frame";
-import { compareBytes, hostedWriter, unhex } from "../../merge/identity";
+import { compareBytes, hostedWriter, unbinary, unhex } from "../../merge/identity";
 import { inadmissible } from "../../merge/inadmissible";
 import { Token } from "../../merge/token";
 import type { Infer } from "convex/values";
@@ -17,6 +17,7 @@ import { Arena } from "./arena";
 import { View } from "./view";
 import { Materialized } from "../../merge/materialize";
 import { rich } from "../../merge/shape";
+import { Structure } from "../../merge/structure";
 import { Nodes } from "./nodes";
 
 type At = { table: string; rowId: string; field: string; kind: MergeKind };
@@ -140,7 +141,7 @@ export class Writer {
     const partial = new Frame(
       {
         groupId: carried.groupId,
-        authorContextRoot: unhex(carried.root),
+        authorContextRoot: unbinary(carried.root),
         lineage: carried.lineage,
         witness: carried.witness,
       },
@@ -207,9 +208,7 @@ export class Writer {
       ...(structured
         ? {
             structure: {
-              table: structure.table,
-              placements: structure.placements,
-              carried: structure.carried,
+              ...Structure.wire(structure.table, structure.placements, structure.carried),
               lineage: unhex(await this.#fields.canonical(found)).slice().buffer,
             },
           }
@@ -252,7 +251,7 @@ export class Writer {
       );
     }
     if (found?.detached) throw inadmissible("targetNotLive");
-    const actor = unhex(await hostedWriter(at));
+    const actor = unbinary(await hostedWriter(at));
     const lineage = unhex(await this.#fields.canonical(found ?? at));
     const tail = found === null ? undefined : await this.#fields.tail(found);
     const clock =

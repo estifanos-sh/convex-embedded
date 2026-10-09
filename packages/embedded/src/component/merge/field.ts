@@ -1,8 +1,15 @@
 import { Clock, ClockTrie, type Context, Paths } from "../../merge/clock";
 import type { Frame } from "../../merge/frame";
-import { identityKeyOf, lineageKey, provisionalKey, unhex } from "../../merge/identity";
+import {
+  identityKeyOf,
+  lineageKey,
+  provisionalKey,
+  unbinary,
+  unbuffer,
+  unhex,
+} from "../../merge/identity";
 import { Blobs } from "../blob";
-import { Arena, type ArenaFold } from "./arena";
+import { Arena, type ArenaFold, type ArenaRoot } from "./arena";
 import { Images } from "./images";
 import { Nodes } from "./nodes";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
@@ -30,7 +37,7 @@ export interface Tail {
   /** The context of a frame the tail carries but the field has not placed: a preview's. */
   readonly contexts?: ReadonlyMap<string, Context>;
   /** A kept root the frames stand on instead of the checkpoint's, read as it stood at `cursor`. */
-  readonly stood?: { readonly root: Checkpoint["arena"]; readonly cursor: bigint };
+  readonly stood?: { readonly root: ArenaRoot; readonly cursor: bigint };
 }
 
 /**
@@ -172,7 +179,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     // The arena's causal page names the clock's summary, so a summary altered beside it is found.
     if (
       checkpoint !== undefined &&
-      Arena.causal(checkpoint.clock).digest !== checkpoint.arena.causal
+      Arena.causal(checkpoint.clock).digest !== unbuffer(checkpoint.arena.causal)
     )
       throw hostedError("EMBEDDED_INVARIANT", "A field's stored clock is malformed.");
     let trie = ClockTrie.stored(
@@ -180,7 +187,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       nodes.paths,
     );
     for (const { group, height } of groups) {
-      const actor = unhex(group.actorId);
+      const actor = unbinary(group.actorId);
       if (actor.length !== 16 || !/^(0|[1-9][0-9]*)$/.test(group.counter))
         throw hostedError("EMBEDDED_INVARIANT", "A field's clock holds an actor that is not one.");
       const counter = BigInt(group.counter);
@@ -246,7 +253,11 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const arena = await this.arena.write(field, args.arena);
     // One root per commit: a later push of the same commit to the field supersedes its root.
     const published = this.#published.get(field._id);
-    const root = { cursor: this.ctx.db.vars.commitTs, through: args.throughCursor, root: arena };
+    const root = {
+      cursor: this.ctx.db.vars.commitTs,
+      through: args.throughCursor,
+      root: Arena.stored(arena),
+    };
     if (published === undefined)
       this.#published.set(
         field._id,
@@ -263,7 +274,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       throughCursor: args.throughCursor,
       bytes,
       clock: args.clock,
-      arena,
+      arena: Arena.stored(arena),
       ...image,
     });
     // An image is written in bounded steps from the checkpoint just written, pinned as it stands;

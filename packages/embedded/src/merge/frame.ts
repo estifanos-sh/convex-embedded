@@ -1,6 +1,6 @@
 import { ByteReader, u16be, u32be } from "./bytes.js";
 import { type ContextLeaf, Witness } from "./clock.js";
-import { concat, hex, unhex } from "./identity.js";
+import { binary, concat, hex, unbinary } from "./identity.js";
 import type { ContainerKind, Group, MergeScalar, Operation, OwnerPath } from "./model.js";
 import {
   CONTAINER_KINDS,
@@ -121,36 +121,43 @@ const u64 = (bytes: Uint8Array): bigint => {
 };
 
 /**
- * An id as the fold and the arena name it: its bytes in hex, which order as the bytes do. A group
- * is its twenty-four bytes, an operation (element, node, position, container) twenty-six, and a
- * text scalar twenty-eight, so each id is the prefix of the ids beneath it.
+ * An id as the fold and the arena name it: its bytes as a byte string (`binary`), which orders as
+ * the bytes do. A group is its twenty-four bytes, an operation (element, node, position,
+ * container) twenty-six, and a text scalar twenty-eight, so each id is the prefix of the ids
+ * beneath it.
  */
-const groupText = (bytes: Uint8Array): string => hex(bytes.subarray(0, GROUP_ID_BYTES));
+const groupText = (bytes: Uint8Array): string => binary(bytes.subarray(0, GROUP_ID_BYTES));
 
 export const operationText = (bytes: Uint8Array): string =>
-  hex(bytes.subarray(0, OPERATION_ID_BYTES));
+  binary(bytes.subarray(0, OPERATION_ID_BYTES));
 
 export function encodeScalarText(bytes: Uint8Array): string {
-  return hex(bytes.subarray(0, SCALAR_ID_BYTES));
+  return binary(bytes.subarray(0, SCALAR_ID_BYTES));
 }
 
+/** A 16-bit ordinal or offset as the two bytes an id ends with. */
+const u16 = (value: number): string => String.fromCharCode(value >> 8, value & 0xff);
+
+const readU16 = (id: string, at: number): number =>
+  (id.charCodeAt(at) << 8) | id.charCodeAt(at + 1);
+
 /** The group an operation belongs to. */
-export const operationGroup = (operation: string): string => operation.slice(0, 2 * GROUP_ID_BYTES);
+export const operationGroup = (operation: string): string => operation.slice(0, GROUP_ID_BYTES);
 
 /** An operation's ordinal in its group. */
-export const operationOrdinal = (operation: string): number =>
-  Number.parseInt(operation.slice(2 * GROUP_ID_BYTES), 16);
+export const operationOrdinal = (operation: string): number => readU16(operation, GROUP_ID_BYTES);
+
+/** The operation `ordinal` of group `group`. */
+export const operationAt = (group: string, ordinal: number): string => group + u16(ordinal);
 
 /** The scalar `offset` scalars into the insertion `operation`. */
-export const scalarText = (operation: string, offset: number): string =>
-  `${operation}${offset.toString(16).padStart(4, "0")}`;
+export const scalarText = (operation: string, offset: number): string => operation + u16(offset);
 
 /** The insertion a scalar belongs to. */
-export const scalarInsertion = (scalar: string): string => scalar.slice(0, 2 * OPERATION_ID_BYTES);
+export const scalarInsertion = (scalar: string): string => scalar.slice(0, OPERATION_ID_BYTES);
 
 /** A scalar's offset within its insertion. */
-export const scalarOffset = (scalar: string): number =>
-  Number.parseInt(scalar.slice(2 * OPERATION_ID_BYTES), 16);
+export const scalarOffset = (scalar: string): number => readU16(scalar, OPERATION_ID_BYTES);
 
 /**
  * The opaque `_id` a list item or tree node renders with, as a Convex document carries its own:
@@ -164,18 +171,21 @@ export function itemId(operation: string): string {
   return base64(bytes).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
-const spelled = (text: string, bytes: number): Uint8Array | undefined =>
-  text.length === 2 * bytes && /^[0-9a-f]*$/.test(text) ? unhex(text) : undefined;
+const spelled = (id: string, bytes: number): Uint8Array | undefined =>
+  id.length === bytes && /^[\0-\xff]*$/.test(id) ? unbinary(id) : undefined;
 
-/** The twenty-six bytes an operation id spells, or `undefined` for text that spells none. */
-export function decodeOperationText(text: string): Uint8Array | undefined {
-  return spelled(text, OPERATION_ID_BYTES);
+/** The twenty-six bytes an operation id holds, or `undefined` for a string that is none. */
+export function decodeOperationText(id: string): Uint8Array | undefined {
+  return spelled(id, OPERATION_ID_BYTES);
 }
 
-/** The twenty-eight bytes a scalar id spells, or `undefined` for text that spells none. */
-export function decodeScalarText(text: string): Uint8Array | undefined {
-  return spelled(text, SCALAR_ID_BYTES);
+/** The twenty-eight bytes a scalar id holds, or `undefined` for a string that is none. */
+export function decodeScalarText(id: string): Uint8Array | undefined {
+  return spelled(id, SCALAR_ID_BYTES);
 }
+
+/** An id's hex, for a message or a party outside the system that needs text. */
+export const idText = (id: string): string => hex(unbinary(id));
 
 const address = (container: Uint8Array | null): string =>
   container === null ? ROOT : operationText(container);
@@ -504,7 +514,7 @@ export class Frame {
   readonly groupId: Uint8Array;
   readonly actor: Uint8Array;
   readonly counter: bigint;
-  /** The context root digest, as the prelude carries it. */
+  /** The context root digest, as the prelude carries it, as a byte string. */
   readonly root: string;
   /** The canonical lineage key of the field the group was authored for. */
   readonly lineage: Uint8Array;
@@ -539,7 +549,7 @@ export class Frame {
     this.groupId = header.groupId;
     this.actor = header.groupId.slice(0, ACTOR_BYTES);
     this.counter = u64(header.groupId.subarray(ACTOR_BYTES));
-    this.root = hex(header.authorContextRoot);
+    this.root = binary(header.authorContextRoot);
     this.lineage = header.lineage ?? UNSCOPED_LINEAGE;
     this.operations = operations;
   }
@@ -550,7 +560,7 @@ export class Frame {
       const id = groupText(this.groupId);
       this.#group = {
         id,
-        actorId: hex(this.actor),
+        actorId: binary(this.actor),
         counter: this.counter.toString(10),
         operations: Frame.readable(
           id,
@@ -571,9 +581,7 @@ export class Frame {
     operations: readonly (readonly [number, AuthoredOperation])[],
   ): Operation[] {
     return withDerivedContainers(
-      operations.map(([ordinal, authored]) =>
-        readable(authored, `${id}${ordinal.toString(16).padStart(4, "0")}`),
-      ),
+      operations.map(([ordinal, authored]) => readable(authored, operationAt(id, ordinal))),
     );
   }
 

@@ -3,7 +3,7 @@ import type { Tail } from "./field";
 import { Unanswerable } from "./history";
 import { Rows } from "./rows";
 import { Nodes } from "./nodes";
-import { hex, unhex } from "../../merge/identity";
+import { buffer, hex, unbinary, unbuffer } from "../../merge/identity";
 import type { Operation } from "../../merge/model";
 import { encodeAuthored } from "../../merge/operation";
 import { Frame, Update } from "../../merge/frame";
@@ -21,7 +21,13 @@ import { Measure, type Tally } from "./measure";
 import { comparePriority } from "../../merge/priority";
 import type { Priority } from "../../merge/model";
 import { scalar } from "../../merge/frame";
-import { decodeOperationText, operationGroup, operationOrdinal } from "../../merge/frame.js";
+import {
+  decodeOperationText,
+  idText,
+  operationAt,
+  operationGroup,
+  operationOrdinal,
+} from "../../merge/frame.js";
 import { groupActor, groupCounter } from "../../merge/identity.js";
 
 /** One frame placed: the height its witness resolved to and the context it rebuilt. */
@@ -35,6 +41,13 @@ export interface Placement {
 export interface ArenaRoot {
   readonly values: string;
   readonly causal: string;
+  readonly count: number;
+}
+
+/** An arena root as a checkpoint or a `roots` row stores it, its digests as bytes. */
+export interface StoredRoot {
+  readonly values: ArrayBuffer;
+  readonly causal: ArrayBuffer;
   readonly count: number;
 }
 
@@ -99,7 +112,7 @@ export interface ArenaFold {
 /** An operation id, as the identity of the group it belongs to and its place there. */
 const identity = (id: string) => {
   if (decodeOperationText(id) === undefined)
-    throw new Finding(`arena operation ${id} is malformed`);
+    throw new Finding(`arena operation ${idText(id)} is malformed`);
   const group = operationGroup(id);
   return {
     group,
@@ -177,8 +190,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     });
     const holds = (groupId: string) =>
       rows.nodes.run(() => {
-        const { actor, counter } = identity(`${groupId}0000`);
-        return (counts.trie.get(unhex(actor))?.counter ?? -1n) >= counter;
+        const { actor, counter } = identity(operationAt(groupId, 0));
+        return (counts.trie.get(unbinary(actor))?.counter ?? -1n) >= counter;
       });
     const [checkpoint] = await this.ctx.db
       .query("checkpoints")
@@ -223,7 +236,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       if (floor !== undefined && cursor <= floor) return undefined;
       last = cursor;
       placed -= 1n;
-      if (await holds(group.groupId)) {
+      if (await holds(unbuffer(group.groupId))) {
         held -= 1n;
         after.push(group);
       }
@@ -255,17 +268,18 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         carried = effect && Update.decode(new Uint8Array(effect.bytes)).frames;
         decoded.set(group.effectId, carried);
       }
-      const placedFrame = carried?.find(({ group: { id } }) => id === group.groupId);
+      const groupId = unbuffer(group.groupId);
+      const placedFrame = carried?.find(({ group: { id } }) => id === groupId);
       if (placedFrame === undefined)
         throw hostedError("EMBEDDED_INVARIANT", "A placed group's effect does not carry it.");
       frames.push(placedFrame);
-      heights.set(group.groupId, group.height);
+      heights.set(groupId, group.height);
     }
     return {
       checkpoint,
       frames,
       heights,
-      stood: { root: root.root, cursor: root.cursor },
+      stood: "fieldId" in root ? { root: Arena.root(root.root), cursor: root.cursor } : root,
     };
   }
 
@@ -273,7 +287,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
   static #unanswerable(frame: Frame) {
     return hostedError(
       "EMBEDDED_INVARIANT",
-      `The rows of the groups ${frame.group.id} names cannot resolve it.`,
+      `The rows of the groups ${idText(frame.group.id)} names cannot resolve it.`,
     );
   }
 
@@ -312,23 +326,24 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
           await this.ctx.db
             .query("groups")
             .withIndex("by_fieldid_and_groupid", (q) =>
-              q.eq("fieldId", field._id).eq("groupId", frame.group.id),
+              q.eq("fieldId", field._id).eq("groupId", buffer(frame.group.id)),
             )
             .unique()
         )?.height;
       if (placedAt === undefined)
-        throw new Finding(`arena frame ${frame.group.id} has no group row`);
+        throw new Finding(`arena frame ${idText(frame.group.id)} has no group row`);
       let context = contexts.get(frame.root);
       if (context === undefined) {
         const trie = (
           await this.ctx.db
             .query("contexts")
             .withIndex("by_fieldid_and_root", (q) =>
-              q.eq("fieldId", field._id).eq("root", frame.root),
+              q.eq("fieldId", field._id).eq("root", buffer(frame.root)),
             )
             .unique()
         )?.trie;
-        if (trie === undefined) throw new Finding(`arena frame ${frame.group.id} has no context`);
+        if (trie === undefined)
+          throw new Finding(`arena frame ${idText(frame.group.id)} has no context`);
         context = Context.of(ClockTrie.stored(new Uint8Array(trie), nodes.paths));
         contexts.set(frame.root, context);
       }
@@ -412,7 +427,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       const seen = {
         get: (actor: string) => {
           try {
-            return context.trie().get(unhex(actor))?.counter;
+            return context.trie().get(unbinary(actor))?.counter;
           } catch (error) {
             if (!(error instanceof MissingNode)) throw error;
             for (const key of error.keys) wanted.add(key);
@@ -441,7 +456,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
           return next.length === 0 ? undefined : Held.encode(next);
         };
         const own = (entry: Held) => (payload: Uint8Array | undefined) => {
-          if (payload !== undefined) throw new Finding(`arena already holds ${operation.id}`);
+          if (payload !== undefined)
+            throw new Finding(`arena already holds ${idText(operation.id)}`);
           return Held.encode([entry]);
         };
         switch (operation.type) {
@@ -546,7 +562,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
           );
           step(Key.mark(mark.operation.containerId, mark.operation.id), (payload) => {
             if (payload !== undefined)
-              throw new Finding(`arena already holds ${mark.operation.id}`);
+              throw new Finding(`arena already holds ${idText(mark.operation.id)}`);
             return Held.encode([frozen]);
           });
         }
@@ -565,7 +581,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     const { pages, entries, places } = await order.flush();
     for (const [id, place] of places) {
       step(Key.operation(id), (payload) => {
-        if (payload === undefined) throw new Finding(`arena holds no ${id} to place`);
+        if (payload === undefined) throw new Finding(`arena holds no ${idText(id)} to place`);
         return Held.encode(
           Held.decode(payload).map((held) => (held.id === id ? held.at(place) : held)),
         );
@@ -610,6 +626,20 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       order: pages,
       ...(counting ? { tallies: { deltas, sizes } } : {}),
     };
+  }
+
+  /** A stored root as the arena reads it. */
+  static root(this: void, stored: StoredRoot): ArenaRoot {
+    return {
+      values: unbuffer(stored.values),
+      causal: unbuffer(stored.causal),
+      count: stored.count,
+    };
+  }
+
+  /** A root as a checkpoint or a `roots` row stores it. */
+  static stored(this: void, root: ArenaRoot): StoredRoot {
+    return { values: buffer(root.values), causal: buffer(root.causal), count: root.count };
   }
 
   /** A count's sum, as its entry spells it in decimal, as the image carries it. */
@@ -687,7 +717,9 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       .query("arenaPages")
       .withIndex("by_fieldid_and_tree_and_until_and_position", (q) => {
         const range = q.eq("fieldId", fieldId).eq("tree", tree).eq("until", undefined);
-        return span === undefined ? range : range.gte("position", span[0]).lte("position", span[1]);
+        return span === undefined
+          ? range
+          : range.gte("position", buffer(span[0])).lte("position", buffer(span[1]));
       });
   }
 
@@ -706,7 +738,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         .withIndex("by_fieldid_and_tree_and_until_and_position", (q) =>
           q.eq("fieldId", fieldId).eq("tree", tree).gt("until", cursor),
         )) {
-        if (Arena.#cursor(page.since) <= cursor) pages.set(page.position, page.bytes);
+        if (Arena.#cursor(page.since) <= cursor) pages.set(unbuffer(page.position), page.bytes);
       }
       return pages;
     };
@@ -716,7 +748,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       const pages = new Map<string, ArrayBuffer>();
       for (const span of ranges) {
         for (const page of await this.#range(fieldId, tree, span).collect()) {
-          if (Arena.#cursor(page.since) <= cursor) pages.set(page.position, page.bytes);
+          if (Arena.#cursor(page.since) <= cursor) pages.set(unbuffer(page.position), page.bytes);
         }
         for (const [position, bytes] of changed) {
           if (position >= span[0] && position <= span[1]) pages.set(position, bytes);
@@ -740,7 +772,11 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         for await (const version of this.ctx.db
           .query("arenaPages")
           .withIndex("by_fieldid_and_tree_and_position_and_since", (q) =>
-            q.eq("fieldId", fieldId).eq("tree", tree).eq("position", position).lte("since", cursor),
+            q
+              .eq("fieldId", fieldId)
+              .eq("tree", tree)
+              .eq("position", buffer(position))
+              .lte("since", cursor),
           )
           .order("desc")) {
           const until = version.until === undefined ? undefined : Arena.#cursor(version.until);
@@ -796,7 +832,10 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         let held = this.live.held(fieldId, tree, span);
         if (held === undefined) {
           held = (await this.#range(fieldId, tree, span).collect()).map(
-            (page): [string, LivePage] => [page.position, { bytes: page.bytes, id: page._id }],
+            (page): [string, LivePage] => [
+              unbuffer(page.position),
+              { bytes: page.bytes, id: page._id },
+            ],
           );
           this.live.read(fieldId, tree, span, held);
         }
@@ -866,7 +905,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     clock: ArrayBuffer,
     given?: Pick<Tail, "heights" | "contexts">,
   ): Promise<ArenaFold> {
-    const stood = checkpoint?.arena;
+    const stood = checkpoint === undefined ? undefined : Arena.root(checkpoint.arena);
     try {
       const nodes = new Nodes(this.ctx, field, new Paths());
       const placements = await this.placements(field, appended, nodes, given);
@@ -941,7 +980,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       const id = await this.ctx.db.insert("arenaPages", {
         fieldId: field._id,
         tree: page.tree,
-        position: page.position,
+        position: buffer(page.position),
         bytes: page.bytes,
         since: now,
       });

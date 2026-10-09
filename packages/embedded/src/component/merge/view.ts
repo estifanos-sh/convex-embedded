@@ -1,4 +1,4 @@
-import { Frame, ROOT, operationGroup, operationOrdinal } from "../../merge/frame";
+import { Frame, idText, ROOT, operationGroup, operationOrdinal } from "../../merge/frame";
 import { groupActor, groupCounter } from "../../merge/identity";
 import { Materialized, type TreeNode } from "../../merge/materialize";
 import type { ContainerKind, MergeScalar, Operation, Priority } from "../../merge/model";
@@ -61,13 +61,14 @@ const priorityOf = (held: Held): Priority => {
 const operationOf = (held: Held): Operation => {
   const { group, ordinal } = placeOf(held.id);
   const [operation] = Frame.readable(group, [[ordinal, held.operation]]);
-  if (operation === undefined) throw new Finding(`arena operation ${held.id} is malformed`);
+  if (operation === undefined) throw new Finding(`arena operation ${idText(held.id)} is malformed`);
   return operation;
 };
 
 const valueOf = (held: Held): MergeScalar => {
   const operation = operationOf(held);
-  if (!("value" in operation)) throw new Finding(`arena operation ${held.id} holds no value`);
+  if (!("value" in operation))
+    throw new Finding(`arena operation ${idText(held.id)} holds no value`);
   return operation.value;
 };
 
@@ -105,7 +106,9 @@ export class View {
     arenas = new Arena(ctx),
   ): Promise<View | undefined> {
     const tail = given ?? (await new Fields(ctx, arenas).tail(field));
-    const stood = tail.stood?.root ?? tail.checkpoint?.arena;
+    const stood =
+      tail.stood?.root ??
+      (tail.checkpoint === undefined ? undefined : Arena.root(tail.checkpoint.arena));
     const nodes = new Nodes(ctx, field, new Paths());
     const placed = await View.#answer(() => arenas.placements(field, tail.frames, nodes, tail));
     if (placed === undefined) return undefined;
@@ -387,7 +390,7 @@ export class View {
             held?.window === undefined ||
             (operation?.type !== "textMarkAssign" && operation?.type !== "textMarkRetract")
           ) {
-            throw new Finding(`arena mark ${id} is malformed`);
+            throw new Finding(`arena mark ${idText(id)} is malformed`);
           }
           marks.set(id, {
             id,

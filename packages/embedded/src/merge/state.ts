@@ -24,11 +24,11 @@ import type {
   Priority,
   Scenario,
 } from "./model.js";
-import { decodeOperationText, operationOrdinal, scalarText } from "./frame.js";
+import { decodeOperationText, idText, operationOrdinal, scalarText } from "./frame.js";
 import { type MergeValue, valueKey, valueKeyBytes } from "./value.js";
 import { unbase64 } from "../lib/base64";
 import { Context } from "./clock.js";
-import { hex } from "./identity.js";
+import { binary } from "./identity.js";
 import { EmbeddedInvariantError } from "../lib/error";
 
 /** The cut of a group no placement names. */
@@ -159,7 +159,9 @@ export const currency = (value: MergeScalar): MergeValue => {
     case "container": {
       const operationId = decodeOperationText(value.containerId);
       if (operationId === undefined)
-        throw new EmbeddedInvariantError(`container ${value.containerId} names no operation`);
+        throw new EmbeddedInvariantError(
+          `container ${idText(value.containerId)} names no operation`,
+        );
       return { kind: "container", operationId };
     }
     case "array":
@@ -405,7 +407,8 @@ const referencesAreActive = (operation: Operation, active: ReadonlySet<string>):
 /** A value a placement walk names is one its own insert recorded; anything else is a walk bug. */
 const inserted = (values: ReadonlyMap<string, MergeScalar>, id: string): MergeScalar => {
   const value = values.get(id);
-  if (value === undefined) throw new EmbeddedInvariantError(`no value was inserted for ${id}`);
+  if (value === undefined)
+    throw new EmbeddedInvariantError(`no value was inserted for ${idText(id)}`);
   return value;
 };
 
@@ -569,7 +572,7 @@ export class State {
   #countersOf(context: Context): ReadonlyMap<string, bigint> {
     let counters = this.#counters.get(context);
     if (counters === undefined) {
-      counters = new Map(context.leaves.map((leaf) => [hex(leaf.actor), leaf.counter]));
+      counters = new Map(context.leaves.map((leaf) => [binary(leaf.actor), leaf.counter]));
       this.#counters.set(context, counters);
     }
     return counters;
