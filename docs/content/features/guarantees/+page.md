@@ -175,6 +175,7 @@ claimed for a document's map and text alone.
 - A replicated query the deployment refuses, one whose page size no query can ask, and a later page whose cursor names nothing it could start from are refused on that query's own watchers, as `EMBEDDED_REPLICATION`, until it answers again. Replication stays `online`: only a transport or protocol failure moves it to `error`.
 - Store close fences deferred commits and reports a failed sync or shutdown checkpoint.
 - Fenced row writes survive OPFS worker termination and every OPFS crash image.
+- A page that freezes or hides ends its store worker without a close and keeps every acknowledged write: each commit's frame is in its OPFS file before the write resolves, and only a power cut before the next `flush` or `close` can drop it.
 
 ## Acknowledged writes are durable
 

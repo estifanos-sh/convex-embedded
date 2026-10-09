@@ -803,6 +803,15 @@ A browser leader's fence is visible to the origin's peers once written and need 
 power cut: only in-browser peers read it and a power cut ends every one of them, so its write
 syncs nothing.
 
+A page that freezes or hides terminates its store worker without a close, and loses no
+acknowledged write: a commit returns only once its log frame is written through the OPFS sync
+access handle, which sets the file's bytes (File System Standard, `write()`; Chromium's
+`base::File::Write`, WebKit's `FileHandle::write` and Firefox's file stream write them to the
+file, outside the worker), and `flush()` only makes written bytes survive a power cut. So a
+terminated worker's acknowledged commits are in the file, as a crashed tab's are, and a mutation
+it accepted and had not answered settles indeterminate. A store running in memory (`durable: false`) holds
+its bytes in the worker, so its worker is kept through a suspension.
+
 Field status (lifecycle, draft work, current error) is separate from connection status, one cell
 read by `connection.get` and observed by `connection.subscribe`. A `ready` local state carries
 `durable`: `false` only where the browser gives no durable storage and the store runs in memory,
