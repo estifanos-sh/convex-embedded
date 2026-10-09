@@ -136,10 +136,7 @@ export class Coordinator {
           });
           void runtime.start();
         } catch (error) {
-          answer(
-            request.id,
-            error instanceof Error ? error : new EmbeddedError("EMBEDDED_RUNTIME", String(error)),
-          );
+          answer(request.id, toError(error));
         }
         return;
       }
@@ -228,16 +225,14 @@ export class Coordinator {
     // A follower's page asks the leader it follows; the runner this worker leads with must
     // remember the answer, since a promotion attaches it to a leader that never heard it.
     if (request.op === "observe") this.runner.observed = request.spans;
+    // A reopen or failover hands the next leader every watch the page holds.
+    if (request.op === "watch.open") this.desired.set(request.watchId, request);
+    if (request.op === "watch.close") this.desired.delete(request.watchId);
     if (this.state.kind === "leader") {
-      // A reopen replaces this leader with one that knows none of the page's watches.
-      if (request.op === "watch.open") this.desired.set(request.watchId, request);
-      if (request.op === "watch.close") this.desired.delete(request.watchId);
       void this.state.leader.handle(this.runner, request);
       return;
     }
-    if (request.op === "watch.open") this.desired.set(request.watchId, request);
     if (request.op === "watch.close") {
-      this.desired.delete(request.watchId);
       for (const [id, entry] of this.inflight) {
         if (entry.request.op !== "watch.open" || entry.request.watchId !== request.watchId)
           continue;
@@ -691,11 +686,7 @@ export class Coordinator {
       });
       await this.promote();
     })()
-      .catch((error: unknown) =>
-        this.dead(
-          error instanceof Error ? error : new EmbeddedError("EMBEDDED_RUNTIME", String(error)),
-        ),
-      )
+      .catch((error: unknown) => this.dead(toError(error)))
       .finally(() => {
         this.reopening = undefined;
       });

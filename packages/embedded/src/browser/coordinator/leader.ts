@@ -142,6 +142,7 @@ export class Leader {
     }
     const post = (response: WorkerResponse) =>
       peer.send({ op: "response", response, term: this.term });
+    // A repeated attach arrives on the pair its first one opened (`Coordinator.attach`).
     const existing = this.runners.get(message.workerId);
     const runner: RunnerState = existing ?? {
       activeMutations: 0,
@@ -152,12 +153,7 @@ export class Leader {
       remoteConfigured: remote !== undefined,
       watches: new Map(),
     };
-    if (existing) {
-      if (existing.peer !== peer) existing.peer?.close();
-      existing.peer = peer;
-      existing.post = post;
-      this.configure(existing, remote !== undefined);
-    }
+    if (existing) this.configure(existing, remote !== undefined);
     this.runners.set(runner.id, runner);
     peer.send({
       localConfigured: this.runtime.runner.local.configured,
@@ -183,7 +179,7 @@ export class Leader {
             });
             return;
           }
-          const result = await this.call(runner, request);
+          const result = await this.call(request);
           runner.post({ id: request.id, op: "result", result });
           return;
         }
@@ -218,14 +214,14 @@ export class Leader {
   }
 
   /** The remote snapshot for a runner that configured replication. */
-  snapshot(runner: RunnerState): void {
+  private snapshot(runner: RunnerState): void {
     const frame = this.runtime.remote.frame;
     if (!runner.remoteConfigured || frame === undefined) return;
     runner.post({ frame, op: "connection" });
   }
 
   /** Whether the runner configured replication; its shared watches follow. */
-  configure(runner: RunnerState, remoteConfigured: boolean): void {
+  private configure(runner: RunnerState, remoteConfigured: boolean): void {
     if (runner.remoteConfigured === remoteConfigured) return;
     runner.remoteConfigured = remoteConfigured;
     let changed = false;
@@ -276,10 +272,7 @@ export class Leader {
    * path the transport says more about: its acceptance is an event, and one id runs once across
    * every runner that asks for it.
    */
-  private async call(
-    runner: RunnerState,
-    { args, id, path }: Extract<WorkerRequest, { op: "call" }>,
-  ): Promise<unknown> {
+  private async call({ args, path }: Extract<WorkerRequest, { op: "call" }>): Promise<unknown> {
     if (this.runtime.abandoned) {
       throw (
         this.deadError ??
@@ -289,7 +282,6 @@ export class Leader {
         )
       );
     }
-    if (path === "mutation") return (await this.mutation(runner, id, args)).result;
     try {
       return await walk(this.runtime.runner, path, args);
     } catch (error) {
@@ -405,7 +397,12 @@ export class Leader {
     runner.watches.set(request.watchId, key);
     runner.post({ id: request.id, op: "result" });
     if (watch.hasValue) {
-      queueWatchValue(subscriber, watch.value, { at: watch.at });
+      enqueueWatchUpdate(
+        subscriber,
+        watch.value,
+        Patch.between(subscriber.deliveredValue, watch.value),
+        watch.at,
+      );
     } else if (watch.error) {
       runner.post({ error: watch.error, op: "watch.error", watchId: request.watchId });
     }
@@ -505,7 +502,6 @@ export class Leader {
 function watchKey(name: string, args: Record<string, unknown>): string {
   return JSON.stringify({
     args: convexToJson(Value.object(args)),
-    context: "auth:null",
     name,
   });
 }
@@ -547,13 +543,6 @@ function fanoutWatchValue(
   }
 }
 
-function queueWatchValue(
-  subscriber: WatchSubscriber,
-  value: unknown,
-  info?: WatchUpdateInfo,
-): void {
-  enqueueWatchUpdate(subscriber, value, Patch.between(subscriber.deliveredValue, value), info?.at);
-}
 function enqueueWatchUpdate(
   subscriber: WatchSubscriber,
   value: unknown,

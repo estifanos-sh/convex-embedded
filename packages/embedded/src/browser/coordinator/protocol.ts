@@ -5,11 +5,8 @@ import type {
   WorkerRequest,
   WorkerResponse,
 } from "../protocol";
-import { CURRENT_BROWSER_COORDINATION_CONTRACT_ID } from "./contract";
 
 export type Timer = ReturnType<typeof globalThis.setTimeout>;
-
-export const BrowserCoordinationContractId = CURRENT_BROWSER_COORDINATION_CONTRACT_ID;
 
 /** One leader's term: its fence and the worker that holds it, which leads at most once. */
 export interface Term {

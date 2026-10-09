@@ -1,9 +1,5 @@
-import {
-  BrowserCoordinationContractId,
-  type BroadcastChannelLike,
-  type Frame,
-  type Message,
-} from "./protocol";
+import { CURRENT_BROWSER_COORDINATION_CONTRACT_ID } from "./contract";
+import type { BroadcastChannelLike, Frame, Message } from "./protocol";
 
 /**
  * One named channel to the other workers of the scope. A peer listens only when it is given a
@@ -21,7 +17,7 @@ export class Peer {
     if (listen === undefined) return;
     this.listener = ({ data }) => {
       if (this.closed) return;
-      if (data.coordinationId === BrowserCoordinationContractId) listen.message(data);
+      if (data.coordinationId === CURRENT_BROWSER_COORDINATION_CONTRACT_ID) listen.message(data);
       else listen.foreign();
     };
     channel.addEventListener("message", this.listener);
@@ -29,7 +25,10 @@ export class Peer {
 
   send(message: Message): void {
     if (!this.closed)
-      this.channel.postMessage({ ...message, coordinationId: BrowserCoordinationContractId });
+      this.channel.postMessage({
+        ...message,
+        coordinationId: CURRENT_BROWSER_COORDINATION_CONTRACT_ID,
+      });
   }
 
   close(): void {
