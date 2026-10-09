@@ -25,7 +25,7 @@ pub struct RowHead {
     /// server (locally-created and not yet round-tripped) — the DIRTY/CLEAN deletion guard key.
     pub server_base: Option<String>,
     /// Last server-accepted materialized row, used to restore an unverified rejection.
-    pub server_row: Option<String>,
+    pub server_row: Option<value::Value>,
     pub logical_clock: f64,
     pub updated_time: i64,
 }

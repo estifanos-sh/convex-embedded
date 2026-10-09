@@ -75,6 +75,20 @@ impl Record {
         }
     }
 
+    /// A Convex value in its canonical encoding.
+    #[must_use]
+    pub(crate) fn value(self, value: &value::Value) -> Self {
+        self.bytes(&value.encode())
+    }
+
+    #[must_use]
+    pub(crate) fn opt_value(self, value: Option<&value::Value>) -> Self {
+        match value {
+            Some(value) => self.flag(true).value(value),
+            None => self.flag(false),
+        }
+    }
+
     pub(crate) fn into_bytes(self) -> Vec<u8> {
         self.0
     }
@@ -163,6 +177,18 @@ impl<'a> Values<'a> {
     pub(crate) fn opt_bytes(&mut self) -> Result<Option<&'a [u8]>, StorageError> {
         if self.flag()? {
             self.bytes().map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(crate) fn value(&mut self) -> Result<value::Value, StorageError> {
+        value::Value::decode(self.bytes()?).map_err(|_| corrupt())
+    }
+
+    pub(crate) fn opt_value(&mut self) -> Result<Option<value::Value>, StorageError> {
+        if self.flag()? {
+            self.value().map(Some)
         } else {
             Ok(None)
         }

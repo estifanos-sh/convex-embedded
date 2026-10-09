@@ -122,12 +122,11 @@ fn checkpoint_decode(
 }
 
 fn effect_encode(effect: &MergeEffectRecord) -> Vec<u8> {
-    let intent = effect.intent.as_ref().map(value::Value::encode);
     Record::default()
         .opt_text(effect.actor_id.as_deref())
         .text(effect.kind.as_wire())
         .text(&effect.hash)
-        .opt_bytes(intent.as_deref())
+        .opt_value(effect.intent.as_ref())
         .text(effect.status.as_wire())
         .opt_text(effect.append_cursor.as_deref())
         .bytes(&effect.payload)
@@ -144,10 +143,7 @@ fn effect_decode(
     let actor_id = values.opt_text()?;
     let kind = kind(&mut values)?;
     let hash = values.text()?;
-    let intent = values
-        .opt_bytes()?
-        .map(|intent| value::Value::decode(intent).map_err(|_| invalid("merge effect intent")))
-        .transpose()?;
+    let intent = values.opt_value()?;
     let status = MergeEffectStatus::decode(values.text_ref()?)
         .ok_or_else(|| invalid("merge effect status"))?;
     Ok(MergeEffectRecord {

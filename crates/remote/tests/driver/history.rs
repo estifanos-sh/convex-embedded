@@ -908,9 +908,12 @@ fn a_page_s_rows_carry_the_snapshot_they_were_read_at() {
             .read("documents", "srv1")
             .unwrap()
             .expect("the device holds the row");
-        let row: serde_json::Value =
-            serde_json::from_str(head.server_row.as_deref().expect("the row was adopted")).unwrap();
-        let title = row["title"].as_str().unwrap().to_owned();
+        let row = head.server_row.expect("the row was adopted");
+        let title = row
+            .get("title")
+            .and_then(storage::Value::as_str)
+            .unwrap()
+            .to_owned();
         let read_at = device
             .model()
             .read_at

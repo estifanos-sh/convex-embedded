@@ -994,10 +994,7 @@ impl Handler for EmbeddedStore {
             .remote()
             .doc()
             .read(&table, &id)?
-            .and_then(|state| state.server_row)
-            .as_deref()
-            .map(json::parse)
-            .transpose()?)
+            .and_then(|state| state.server_row))
     }
 
     fn merge_manifest_read(&self, field: FieldRef) -> Result<Option<Manifest>, Failure> {

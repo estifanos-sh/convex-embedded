@@ -142,7 +142,7 @@ impl Txn<'_> {
                 let Some(row) = self.materialized_doc_row(&head.row)? else {
                     return Ok(());
                 };
-                Some(durable_doc_data(&table_def, &row, &[])?)
+                Some(durable_doc_data(&table_def, row, &[]))
             }
             RowChangeOp::Delete => None,
         };
@@ -156,7 +156,7 @@ impl Txn<'_> {
         let state = crate::field::projection_to_state(
             &head.row,
             Some(table_def.as_ref()),
-            projection.as_deref(),
+            projection.as_ref(),
             head.updated_time,
         )?;
         self.rev_checkpoint_write(&state, head.updated_time)?;
@@ -166,10 +166,8 @@ impl Txn<'_> {
     pub(super) fn materialized_doc_row(
         &self,
         row: &RowKey,
-    ) -> Result<Option<String>, StorageError> {
-        Ok(self
-            .doc_read(&row.table, &row.document_id)?
-            .map(|row| crate::json::text(&row)))
+    ) -> Result<Option<value::Value>, StorageError> {
+        self.doc_read(&row.table, &row.document_id)
     }
 
     /// The document's `fields` with the merge `fields` it declares rendered into them.

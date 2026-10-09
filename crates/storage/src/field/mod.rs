@@ -54,5 +54,5 @@ pub use read::{
 };
 
 pub(crate) use row::{
-    archive_rev_id, extract_cols, projection_to_state, refused_rev_id, rev_doc_read,
+    archive_rev_id, projection_to_state, refused_rev_id, rev_doc_read, rev_snapshot,
 };

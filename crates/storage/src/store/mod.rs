@@ -229,46 +229,16 @@ pub struct EmbeddedStore {
     closed: AtomicBool,
 }
 
-fn durable_doc_data(table: &TableDef, data: &str, keep: &[String]) -> Result<String, StorageError> {
-    if table.merge_fields.is_empty() {
-        return Ok(data.to_owned());
-    }
-    let mut fields = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(data)
-        .map_err(|error| StorageError::Decode {
-            expected: "replicated document JSON object",
-            index: 0,
-            got: error.to_string(),
-        })?;
-    for field in &table.merge_fields {
-        if keep.iter().any(|kept| kept == &field.field) {
-            continue;
-        }
-        remove_json_path(&mut fields, &field.field);
-    }
-    serde_json::to_string(&fields).map_err(|error| StorageError::Decode {
-        expected: "durable ordinary document JSON",
-        index: 0,
-        got: error.to_string(),
-    })
-}
-
-fn remove_json_path(object: &mut serde_json::Map<String, serde_json::Value>, path: &str) {
-    let mut segments = path.split('.').peekable();
-    let Some(first) = segments.next() else {
-        return;
+fn durable_doc_data(table: &TableDef, data: value::Value, keep: &[String]) -> value::Value {
+    let value::Value::Object(mut fields) = data else {
+        return data;
     };
-    let mut current = object;
-    while let Some(segment) = segments.next() {
-        if segments.peek().is_none() {
-            current.remove(segment);
-            return;
+    for field in &table.merge_fields {
+        if !keep.iter().any(|kept| kept == &field.field) {
+            crate::data::Data::remove(&mut fields, &field.field);
         }
-        let Some(serde_json::Value::Object(next)) = current.get_mut(segment) else {
-            return;
-        };
-        current = next;
     }
-    current.remove(first);
+    value::Value::Object(fields)
 }
 
 pub(crate) mod codec;

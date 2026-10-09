@@ -83,6 +83,14 @@ impl Data {
         Some(current)
     }
 
+    /// The fields of a document value.
+    pub(crate) fn fields(data: Value) -> Result<Fields, StorageError> {
+        match data {
+            Value::Object(fields) => Ok(fields),
+            _ => Err(not_object()),
+        }
+    }
+
     /// The value at a dotted `path` of a written document, as a merge seed reads it.
     pub(crate) fn value_at(data: &Value, path: &str) -> Result<Option<Value>, StorageError> {
         let Value::Object(fields) = data else {

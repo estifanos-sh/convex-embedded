@@ -454,9 +454,13 @@ impl Txn<'_> {
             .read_dirty_head(&head.table, &head.local_document_id)?
             .is_none()
         {
-            if let Some(row) = head.server_row.as_deref() {
-                let write =
-                    DocWrite::decode(&definition, &head.local_document_id, row, head.updated_time)?;
+            if let Some(row) = head.server_row.clone() {
+                let write = DocWrite::listed(
+                    &definition,
+                    &head.local_document_id,
+                    crate::data::Data::fields(row)?,
+                    head.updated_time,
+                )?;
                 self.doc_write(&write, &table, false)?;
             }
         }

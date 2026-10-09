@@ -121,7 +121,7 @@ fn head(tc: &TestCase) -> RowHead {
         current_root_id: opt_text(tc),
         current_node_id: opt_text(tc),
         server_base: opt_text(tc),
-        server_row: opt_text(tc),
+        server_row: opt_text(tc).map(storage::Value::String),
         logical_clock: real(tc),
         updated_time: int(tc),
     }

@@ -387,7 +387,7 @@ impl Txn<'_> {
         let head = RowHead {
             current_rev_id,
             server_base: Some(record.plain_hash.clone()),
-            server_row: record.row.as_ref().map(crate::json::text),
+            server_row: record.row.clone(),
             current_node_id: record.current_node_id.clone(),
             current_root_id: record.current_root_id.clone(),
             local_document_id: local_id.to_owned(),
@@ -1067,7 +1067,7 @@ impl Txn<'_> {
         } else {
             None
         };
-        let restored = self.adopt_accepted_row(table, local_id, accepted_row.as_deref(), now_ms)?;
+        let restored = self.adopt_accepted_row(table, local_id, accepted_row, now_ms)?;
         Ok((reroot, Some(restored)))
     }
 
@@ -1077,15 +1077,16 @@ impl Txn<'_> {
         &self,
         table: &str,
         local_id: &str,
-        accepted_row: Option<&str>,
+        accepted_row: Option<Value>,
         now_ms: i64,
     ) -> Result<CommitResult, StorageError> {
+        let accepted = accepted_row.is_some();
         let batch = match accepted_row {
             Some(row) => WriteBatch {
-                doc_writes: vec![DocWrite::decode(
+                doc_writes: vec![DocWrite::listed(
                     self.store().def(table)?.as_ref(),
                     local_id,
-                    row,
+                    crate::data::Data::fields(row)?,
                     now_ms,
                 )?],
                 ..WriteBatch::default()
@@ -1105,7 +1106,7 @@ impl Txn<'_> {
                 ..CommitOptions::default()
             },
         )?;
-        if accepted_row.is_some() {
+        if accepted {
             self.clear_current_rev(table, local_id)?;
         } else {
             self.rev_delete_current(table, local_id)?;
@@ -1154,7 +1155,7 @@ impl Txn<'_> {
             } => {
                 fields.insert("_id".to_owned(), Value::String(local_id.to_owned()));
                 fields.insert("_creationTime".to_owned(), Value::Float64(creation_time));
-                Some(crate::json::text(&Value::Object(fields)))
+                Some(Value::Object(fields))
             }
             _ => None,
         };
@@ -1164,7 +1165,7 @@ impl Txn<'_> {
         };
         let def = self.store().def(table)?;
         let state =
-            crate::field::projection_to_state(&key, Some(def.as_ref()), row.as_deref(), now_ms)?;
+            crate::field::projection_to_state(&key, Some(def.as_ref()), row.as_ref(), now_ms)?;
         let archived_rev_id = crate::field::refused_rev_id(mutation_id, table, local_id);
         self.rev_checkpoint_write(
             &crate::types::RevState {
@@ -1966,12 +1967,9 @@ impl Txn<'_> {
             let accepted = self
                 .remote_doc_read(&table, &local_id)?
                 .and_then(|head| head.server_row);
-            result.committed.push(self.adopt_accepted_row(
-                &table,
-                &local_id,
-                accepted.as_deref(),
-                now_ms,
-            )?);
+            result
+                .committed
+                .push(self.adopt_accepted_row(&table, &local_id, accepted, now_ms)?);
         }
         Ok(result)
     }
@@ -1999,7 +1997,7 @@ impl Txn<'_> {
             current_root_id: record.current_root_id.clone(),
             current_node_id: record.current_node_id.clone(),
             server_base: Some(record.plain_hash.clone()),
-            server_row: record.row.as_ref().map(crate::json::text),
+            server_row: record.row.clone(),
             logical_clock,
             updated_time: record.received_time,
         };

@@ -157,11 +157,7 @@ impl Txn<'_> {
                 projection_hash: head.projection_hash.clone(),
                 current_root_id: head.current_root_id.clone(),
                 current_node_id: head.current_node_id.clone(),
-                row: head
-                    .server_row
-                    .as_deref()
-                    .map(crate::json::parse)
-                    .transpose()?,
+                row: head.server_row.clone(),
                 logical_clock: Some(head.logical_clock),
                 received_time: now_ms,
             };
@@ -483,7 +479,7 @@ impl Txn<'_> {
         Ok(Some(crate::field::projection_to_state(
             &key.row,
             Some(table.as_ref()),
-            row.as_deref(),
+            row.as_ref(),
             projection.updated_time,
         )?))
     }

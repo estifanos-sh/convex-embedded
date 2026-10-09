@@ -526,43 +526,6 @@ impl DocWrite {
             table: table.name.clone(),
         })
     }
-
-    /// A server projection row as a local document write, keeping its creation time when the
-    /// projection carries one.
-    pub(crate) fn decode(
-        table: &TableDef,
-        local_id: &str,
-        row: &str,
-        now_ms: i64,
-    ) -> Result<Self, StorageError> {
-        let value: serde_json::Value =
-            serde_json::from_str(row).map_err(|e| StorageError::Decode {
-                expected: "remote projection json",
-                index: 0,
-                got: e.to_string(),
-            })?;
-        let serde_json::Value::Object(mut object) = value else {
-            return Err(StorageError::Decode {
-                expected: "remote projection object",
-                index: 0,
-                got: row.chars().take(16).collect(),
-            });
-        };
-        let creation_time = object
-            .remove("_creationTime")
-            .and_then(|value| value.as_f64())
-            .unwrap_or(crate::clock::float(now_ms));
-        object.remove("_id");
-        let cols = crate::field::extract_cols(table, &object)?;
-        let data = crate::json::decode(serde_json::Value::Object(object))?;
-        Ok(Self {
-            cols,
-            creation_time,
-            data,
-            id: local_id.to_owned(),
-            table: table.name.clone(),
-        })
-    }
 }
 
 /// The plan one inserted document seeds itself with.

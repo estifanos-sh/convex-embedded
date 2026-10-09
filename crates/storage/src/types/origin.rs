@@ -183,7 +183,7 @@ impl Origin {
                 .opt_text(head.current_root_id.as_deref())
                 .opt_text(head.current_node_id.as_deref())
                 .opt_text(head.server_base.as_deref())
-                .opt_text(head.server_row.as_deref())
+                .opt_value(head.server_row.as_ref())
                 .real(head.logical_clock)
                 .int(head.updated_time),
             Self::RemoteMembership {
@@ -319,7 +319,7 @@ impl Origin {
             current_root_id: values.opt_text()?,
             current_node_id: values.opt_text()?,
             server_base: values.opt_text()?,
-            server_row: values.opt_text()?,
+            server_row: values.opt_value()?,
             logical_clock: values.real()?,
             updated_time: values.int()?,
         })
