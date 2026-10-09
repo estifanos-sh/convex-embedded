@@ -55,8 +55,8 @@ class Feed(Screen):
         self.send(Event("status", (mark, (label, "label"), note, (seconds, "dim"))))
 
     @override
-    def result(self, text: object, end: str = "\n") -> None:
-        self.send(Event("result", text=f"{text}{end}"))
+    def result(self, text: object) -> None:
+        self.send(Event("result", text=f"{text}\n"))
 
     @override
     def table(self, table: Table, *, result: bool) -> None:

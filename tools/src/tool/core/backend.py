@@ -2,8 +2,7 @@
 
 It runs the `convex-local-backend` binary the Convex CLI caches on two free ports, with an instance
 secret and admin key of its own, so it never contends for a fixed port with another project's
-backend; an app is deployed to it by `convex deploy` as a self-hosted deployment. Nothing it holds
-outlives it.
+backend. Nothing it holds outlives it.
 """
 
 import contextlib
@@ -40,9 +39,8 @@ class Backend:
         workspace: Workspace,
         shell: Shell,
         name: str,
-        app: Path | None = None,
     ) -> Iterator[Backend]:
-        """Start a backend named `name`, deploy the app at `app` to it if any, stop it on exit."""
+        """Start a backend named `name`; stop it on exit."""
         binary = cls.binary(workspace, shell)
         secret = secrets.token_hex(32)
         key = shell.read(
@@ -74,18 +72,7 @@ class Backend:
             )
             try:
                 cls.ready(cloud, process)
-                backend = cls(f"http://127.0.0.1:{cloud}", key)
-                if app is not None:
-                    shell.run(
-                        workspace.bin("convex"),
-                        "deploy",
-                        "--typecheck",
-                        "disable",
-                        "--yes",
-                        cwd=app,
-                        env=backend.env,
-                    )
-                yield backend
+                yield cls(f"http://127.0.0.1:{cloud}", key)
             finally:
                 process.terminate()
                 process.wait()

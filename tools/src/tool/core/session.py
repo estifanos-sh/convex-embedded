@@ -6,7 +6,7 @@ import typer
 
 from tool.core.budget import COMMAND
 from tool.core.change import Change
-from tool.core.error import InvalidError, ToolError
+from tool.core.error import ToolError
 from tool.core.outcome import Outcome
 from tool.core.output import Output
 from tool.core.screen import Screen
@@ -36,7 +36,6 @@ class Session:
         command: type[Command],
         verb: str,
         values: Mapping[str, Any],
-        extra: tuple[str, ...],
     ) -> None:
         workspace = Workspace.open()
         output = Output(self.screen)
@@ -48,8 +47,7 @@ class Session:
         if Screen.terminal(output.screen.err):
             output.header(self.label, workspace.root.name, Change.open(shell))
         try:
-            self.refuse(command, extra)
-            done = getattr(command(workspace, shell, output, extra), verb)(**values)
+            done = getattr(command(workspace, shell, output), verb)(**values)
             if isinstance(done, Outcome):
                 done.raise_problems()
         except ToolError as error:
@@ -63,13 +61,3 @@ class Session:
         output.close()
         if command.verdict:
             output.closing(self.label, ok=True, seconds=time.monotonic() - started)
-
-    @staticmethod
-    def refuse(command: type[Command], extra: tuple[str, ...]) -> None:
-        """Refuse arguments a command that hands none on was given after `--`."""
-        if extra and not command.passthrough:
-            raise InvalidError(
-                what=f"`tool {command.name}` arguments",
-                expected="none after `--`",
-                received=" ".join(extra),
-            )

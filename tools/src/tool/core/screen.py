@@ -133,12 +133,12 @@ class Screen:
         )
         return grid
 
-    def result(self, text: object, end: str = "\n") -> None:
+    def result(self, text: object) -> None:
         with self.lock:
             if self.console is not None and self.live is not None and self.terminal(self.out):
-                self.console.print(Text(str(text)), end=end, soft_wrap=True)
+                self.console.print(Text(str(text)), soft_wrap=True)
             else:
-                print(text, end=end, file=self.out, flush=True)
+                print(text, file=self.out, flush=True)
 
     def table(self, table: Table, *, result: bool) -> None:
         """Draw `table` on stdout as a result, or on stderr as status."""

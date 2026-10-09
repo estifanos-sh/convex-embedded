@@ -22,9 +22,6 @@ class Command:
     panel: ClassVar[str]
     # `(command line, what it does)` pairs, shown at the foot of the command's help.
     examples: ClassVar[tuple[tuple[str, str], ...]] = ()
-    # A command that passes hands every argument it does not know, and all after `--`, to the tool
-    # it wraps, as `extra`.
-    passthrough: ClassVar[bool] = False
     # Methods registered as subcommands (`tool release pack`) in place of `run`.
     verbs: ClassVar[tuple[str, ...]] = ()
     # Options that take every word after them up to the next option (`--only a b`), as
@@ -38,12 +35,10 @@ class Command:
         workspace: Workspace,
         shell: Shell,
         output: Output,
-        extra: tuple[str, ...] = (),
     ) -> None:
         self.workspace = workspace
         self.shell = shell
         self.output = output
-        self.extra = extra
 
     @staticmethod
     def line[F: Callable[..., object]](method: F) -> F:

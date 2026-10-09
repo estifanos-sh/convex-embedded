@@ -61,9 +61,8 @@ class Stack(Command):
         workspace: Workspace,
         shell: Shell,
         output: Output,
-        extra: tuple[str, ...] = (),
     ) -> None:
-        super().__init__(workspace, shell, output, extra)
+        super().__init__(workspace, shell, output)
         # Each commit the stack touched: its change, its fate, a note, and its title.
         self.fates: list[tuple[str, str, str, str]] = []
         # Each revision stacked, the revset it named, and the change at the top of its commits.

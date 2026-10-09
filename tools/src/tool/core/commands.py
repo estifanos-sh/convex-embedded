@@ -1,7 +1,6 @@
 import contextlib
 import importlib
 import inspect
-from inspect import Parameter
 import signal
 import sys
 from types import MappingProxyType
@@ -35,11 +34,6 @@ class Commands:
     """
 
     SETTINGS: Mapping[str, object] = {"help_option_names": ["-h", "--help"]}
-    PASSTHROUGH: Mapping[str, object] = {
-        **SETTINGS,
-        "allow_extra_args": True,
-        "ignore_unknown_options": True,
-    }
 
     DESCRIPTION = "Builds, checks, validates and integrates convex-embedded."
     # Each command's class as `module:Class`, in the order `tool --help` lists them.
@@ -74,14 +68,13 @@ class Commands:
 
             Tool().run()
             return 0
-        split = argv.index("--") if "--" in argv else len(argv)
-        words, trailing = argv[:split], tuple(argv[split + 1 :])
+        words = argv
         chosen = [words[0]] if words and words[0] in self.COMMANDS else list(self.COMMANDS)
         app = self.app()
         session = Session(argv, screen)
         for name in chosen:
             command = self.load(name)
-            self.register(app, command, session, trailing)
+            self.register(app, command, session)
             if len(chosen) == 1:
                 words = self.spread(words, command.greedy)
         with self.interruptible():
@@ -133,7 +126,7 @@ class Commands:
         """Return the click command of every command, as Typer builds it: what the TUI reads."""
         app = self.app()
         for name in self.COMMANDS:
-            self.register(app, self.load(name), session, ())
+            self.register(app, self.load(name), session)
         return typer.main.get_command(app)
 
     @staticmethod
@@ -188,9 +181,8 @@ class Commands:
         app: typer.Typer,
         command: type[Command],
         session: Session,
-        trailing: tuple[str, ...],
     ) -> None:
-        settings = dict(self.PASSTHROUGH if command.passthrough else self.SETTINGS)
+        settings = dict(self.SETTINGS)
         if not command.verbs:
             app.command(
                 command.name,
@@ -199,7 +191,7 @@ class Commands:
                 rich_help_panel=command.panel,
                 context_settings=settings,
                 cls=Page,
-            )(self.entry(command, "run", session, trailing))
+            )(self.entry(command, "run", session))
             return
         verbs = typer.Typer(
             name=command.name,
@@ -216,7 +208,7 @@ class Commands:
                 help=escape(inspect.getdoc(getattr(command, verb)) or ""),
                 context_settings=settings,
                 cls=Page,
-            )(self.entry(command, verb, session, trailing))
+            )(self.entry(command, verb, session))
         app.add_typer(verbs, rich_help_panel=command.panel)
 
     @staticmethod
@@ -224,18 +216,16 @@ class Commands:
         command: type[Command],
         verb: str,
         session: Session,
-        trailing: tuple[str, ...],
     ) -> Callable[..., None]:
         """Return what Typer calls: `verb`'s signature without `self`, run in `session`."""
         signature = inspect.signature(getattr(command, verb), eval_str=True)
         parameters = list(signature.parameters.values())[1:]
-        context = Parameter("context", Parameter.KEYWORD_ONLY, annotation=typer.Context)
 
-        def invoke(context: typer.Context, **values: Any) -> None:  # noqa: ANN401 -- typed by the signature Typer reads
-            session.run(command, verb, values, (*context.args, *trailing))
+        def invoke(**values: Any) -> None:  # noqa: ANN401 -- typed by the signature Typer reads
+            session.run(command, verb, values)
 
         invoke.__signature__ = signature.replace(  # ty: ignore[unresolved-attribute]
-            parameters=[*parameters, context],
+            parameters=parameters,
             return_annotation=None,
         )
         return invoke

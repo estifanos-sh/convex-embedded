@@ -12,7 +12,6 @@ class Entry:
     name: str
     panel: str
     summary: str
-    passthrough: bool
     # Each verb's click command by its spelling; a command without verbs has one, named "".
     verbs: tuple[tuple[str, Click], ...]
     examples: tuple[tuple[str, str], ...] = ()

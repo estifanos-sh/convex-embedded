@@ -1,6 +1,6 @@
 from pathlib import Path
 import shlex
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 from typer._click.types import IntParamType
 
@@ -22,28 +22,16 @@ class Form:
     parser checks a command line against, so there is no second list of options to keep.
     """
 
-    # The field that takes the words a passthrough command hands on after `--`.
-    EXTRA: ClassVar[str] = "extra"
-
-    def __init__(self, path: tuple[str, ...], command: Click, *, passthrough: bool) -> None:
+    def __init__(self, path: tuple[str, ...], command: Click) -> None:
         self.path = path
         self.command = command
-        self.passthrough = passthrough
-        fields = [
-            self.field(param)
-            for param in command.params
-            if param.name not in {"help", "context"} and param.expose_value
-        ]
-        if passthrough:
-            fields.append(
-                Field(
-                    name=self.EXTRA,
-                    title="Passed on",
-                    help="Words handed to the tool this command wraps, after `--`.",
-                    kind="words",
-                ),
-            )
-        self.fields = tuple(fields)
+        self.fields = tuple(
+            [
+                self.field(param)
+                for param in command.params
+                if param.name not in {"help", "context"} and param.expose_value
+            ],
+        )
 
     @staticmethod
     def field(param: Parameter) -> Field:
@@ -105,7 +93,7 @@ class Form:
         if field.kind == "toggle":
             return list(field.flags[:1] if value else field.off[:1])
         items = list(value) if isinstance(value, tuple) else [str(value)]
-        if field.positional or field.name == self.EXTRA:
+        if field.positional:
             return items
         # A fixed-size value follows its flag whole; a repeatable option repeats its flag.
         if field.arity or not isinstance(value, tuple):
@@ -119,7 +107,7 @@ class Form:
         for field in self.fields:
             value = values.get(field.name, field.default)
             unset = value in {None, "", ()} or value is False
-            if field.positional and field.name != self.EXTRA:
+            if field.positional:
                 if missing and not unset:
                     found.append(f"{field.title} needs the arguments before it")
                 missing = missing or unset
@@ -133,7 +121,7 @@ class Form:
         if field.required and unset:
             found.append(f"{field.title} is required")
         items = value if isinstance(value, tuple) else (value,) if isinstance(value, str) else ()
-        if field.name != self.EXTRA and any(item.startswith("-") for item in items):
+        if any(item.startswith("-") for item in items):
             found.append(f"{field.title} cannot start with -")
         if field.arity and items and len(items) != field.arity:
             found.append(f"{field.title} takes {field.arity} words")
@@ -162,29 +150,26 @@ class Form:
         return []
 
     def argv(self, values: Mapping[str, Value]) -> list[str]:
-        """Return the command line `values` spell: arguments, then options, then `--`.
+        """Return the command line `values` spell: arguments, then options.
 
         Arguments come first because a greedy option (`--only a b`) takes every word after it.
         """
         options: list[str] = []
         arguments: list[str] = []
-        extra: list[str] = []
         # A positional at its default is left out only when none after it is spelled, or the
         # later one would take its place.
         later = False
         for field in reversed(self.fields):
             value = values.get(field.name, field.default)
             words = self.words(field, value)
-            if field.name == self.EXTRA:
-                extra = words
-            elif field.positional:
+            if field.positional:
                 if not words and later and field.default not in {None, ""}:
                     words = [str(field.default)]
                 later = later or bool(words)
                 arguments[:0] = words
             else:
                 options[:0] = words
-        return [*self.path, *arguments, *options, *(["--", *extra] if extra else [])]
+        return [*self.path, *arguments, *options]
 
     def line(self, values: Mapping[str, Value]) -> str:
         return shlex.join(["tool", *self.argv(values)])

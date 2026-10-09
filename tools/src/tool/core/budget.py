@@ -268,11 +268,9 @@ class Budget:
         self,
         shell: Shell,
         what: str = "this step",
-        *,
-        slots: int = 1,
     ) -> Iterator[Shell]:
-        """Hold up to `slots` slots, those free once one is; the shell it yields names its cores."""
-        with self._lease(shell, what, slots, every=False) as leased:
+        """Hold one slot; the shell it yields names its cores."""
+        with self._lease(shell, what, 1, every=False) as leased:
             yield leased
 
     @contextlib.contextmanager
@@ -333,14 +331,13 @@ class Budget:
         shell: Shell,
         what: str = "this measurement",
         *,
-        patience: float = PATIENCE,
         record: Path | None = None,
     ) -> Iterator[Shell]:
         """Hold every slot and every jobserver token, so nothing else the budget runs competes.
 
         A wall-clock measurement takes it after its builds: other lanes' gates and build jobs wait
         instead of skewing what it measures. It never yields on a partial drain: it
-        refuses once `patience` passes with a token still held. With `record`, it writes how quiet
+        refuses once `PATIENCE` passes with a token still held. With `record`, it writes how quiet
         the machine was.
         """
         if Lease.decode(shell.env) is not None:
@@ -348,7 +345,7 @@ class Budget:
             return
         with (
             self._lease(shell, what, self.slots, every=True) as leased,
-            self.jobserver.drain(leased, what, patience=patience, record=record) as quiet,
+            self.jobserver.drain(leased, what, patience=PATIENCE, record=record) as quiet,
         ):
             yield quiet
 

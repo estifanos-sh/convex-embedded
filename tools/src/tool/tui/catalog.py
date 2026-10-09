@@ -29,7 +29,6 @@ class Catalog:
                     name=name,
                     panel=command.panel,
                     summary=command.summary,
-                    passthrough=command.passthrough,
                     verbs=verbs,
                     examples=command.examples,
                 ),
@@ -55,4 +54,4 @@ class Catalog:
     def form(entry: Entry, verb: str) -> Form:
         command = dict(entry.verbs)[verb]
         path = (entry.name, verb) if verb else (entry.name,)
-        return Form(path, command, passthrough=entry.passthrough)
+        return Form(path, command)

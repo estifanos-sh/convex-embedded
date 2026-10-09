@@ -253,10 +253,9 @@ class Shell:
         self,
         *args: Arg,
         cwd: Path | None = None,
-        env: Env | None = None,
         check: bool = True,
     ) -> str:
-        result = self.capture(*args, cwd=cwd, env=env)
+        result = self.capture(*args, cwd=cwd)
         if check and result.returncode != 0:
             raise FailureError(
                 what=f"`{shlex.join(result.args)}`",
@@ -265,10 +264,10 @@ class Shell:
             )
         return result.stdout
 
-    def capture(self, *args: Arg, cwd: Path | None = None, env: Env | None = None) -> Captured:
+    def capture(self, *args: Arg, cwd: Path | None = None) -> Captured:
         """Run a command to completion; return its exit code and both streams, however it exits."""
         command = self.argv(args)
-        environment = self.merge(self.env, env or {})
+        environment = self.env
         pipe = subprocess.PIPE
         process = self.launch(command, cwd or self.cwd, environment, pipe, pipe)
         try:

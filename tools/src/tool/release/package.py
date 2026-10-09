@@ -206,17 +206,17 @@ class Package:
             )
         return created[0].rename(destination / stable)
 
-    def published(self, shell: Shell, specifier: str, *, attempts: int = ATTEMPTS) -> None:
+    def published(self, shell: Shell, specifier: str) -> None:
         """Require npm to render exactly the README of this verified directory.
 
         The registry stores a new version's README a few seconds after the publish returns, so a
-        miss is asked again, `PAUSE` apart, until `attempts` run out.
+        miss is asked again, `PAUSE` apart, until `ATTEMPTS` run out.
         """
-        for attempt in range(1, attempts + 1):
+        for attempt in range(1, self.ATTEMPTS + 1):
             try:
                 self.readme(shell, specifier)
             except ToolError:
-                if attempt == attempts:
+                if attempt == self.ATTEMPTS:
                     raise
                 time.sleep(self.PAUSE)
             else:

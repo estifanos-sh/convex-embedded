@@ -47,15 +47,12 @@ class Workspace:
     def env_path(self) -> Path:
         return self.root / ".env.local"
 
-    def value(self, name: str, file: Path | None = None) -> str | None:
-        """Return an environment variable, else its assignment in `file`.
-
-        `file` defaults to the workspace `.env.local`.
-        """
+    def value(self, name: str) -> str | None:
+        """Return an environment variable, else its assignment in the workspace `.env.local`."""
         override = os.environ.get(name, "").strip()
         if override:
             return override
-        return self.dotenv(file or self.env_path).get(name, "").strip() or None
+        return self.dotenv(self.env_path).get(name, "").strip() or None
 
     def deployment_url(self) -> str:
         names = ("VITE_CONVEX_URL", "CONVEX_URL")

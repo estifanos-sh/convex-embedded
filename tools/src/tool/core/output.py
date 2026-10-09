@@ -51,8 +51,8 @@ class Output:
             yield Output(self.screen, self.row, Group(task))
             task.update("")
 
-    def result(self, text: object = "", *, end: str = "\n") -> None:
-        self.screen.result(text, end)
+    def result(self, text: object = "") -> None:
+        self.screen.result(text)
 
     def table(self, table: Table, *, result: bool = True) -> None:
         self.screen.table(table, result=result)

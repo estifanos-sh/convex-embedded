@@ -1,5 +1,5 @@
 import os
-from typing import TYPE_CHECKING, ClassVar
+from typing import ClassVar
 
 from rich.theme import Theme as Styles
 from textual import work
@@ -21,10 +21,6 @@ from tool.tui.menu import Menu
 from tool.tui.notes import Notes
 from tool.tui.run import Run
 from tool.tui.runs import Runs
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
-    from pathlib import Path
 
 
 class Tool(App):
@@ -64,42 +60,31 @@ class Tool(App):
     # Seconds between readings of the machine budget.
     POLL: ClassVar[float] = 2.0
 
-    def __init__(
-        self,
-        env: Mapping[str, str] | None = None,
-        *,
-        catalog: Catalog | None = None,
-        poll: bool = True,
-        notes: Path | None = None,
-    ) -> None:
+    def __init__(self) -> None:
         super().__init__()
         Job.prepare()
-        env = os.environ if env is None else env
         self.palettes = {
             "dark": Theme(Theme.DARK),
             "light": Theme(Theme.LIGHT),
         }
-        self.look = Theme.open(env)
+        self.look = Theme.open(os.environ)
         for theme in self.palettes.values():
             self.register_theme(theme.textual)
         self.theme = self.look.textual.name
         self.console.push_theme(Styles(self.look.styles))
-        self.catalog = catalog or Catalog()
+        self.catalog = Catalog()
         self.jobs: list[Job] = []
         # Jobs whose end has been said.
         self.told: set[Job] = set()
         self.gauge = Gauge()
-        # Whether the budget is read: a test's app draws no machine state.
-        self.polling = poll
         # Where `tool update` writes its release notes, which the Notes screen shows after one.
-        self.notes = notes or Workspace.open().scratch / "update" / Report.MARKDOWN
+        self.notes = Workspace.open().scratch / "update" / Report.MARKDOWN
 
     def on_mount(self) -> None:
         self.push_screen(Menu(self.catalog))
         self.set_interval(1 / Glyph.RATE, self.watch_jobs)
-        if self.polling:
-            self.poll()
-            self.set_interval(self.POLL, self.poll)
+        self.poll()
+        self.set_interval(self.POLL, self.poll)
 
     @work(thread=True, exclusive=True, group="gauge")
     def poll(self) -> None:

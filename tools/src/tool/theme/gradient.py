@@ -26,10 +26,10 @@ class Gradient:
             low.blue + (high.blue - low.blue) * part,
         )
 
-    def text(self, text: str, *, bold: bool = False) -> Text:
+    def text(self, text: str) -> Text:
         """Paint `text` one character at a time along the gradient."""
         painted = Text()
         last = max(len(text) - 1, 1)
         for index, character in enumerate(text):
-            painted.append(character, Style(color=self.at(index / last), bold=bold))
+            painted.append(character, Style(color=self.at(index / last)))
         return painted
