@@ -128,11 +128,6 @@ export class Materialized {
     return id in this.table;
   }
 
-  text(id: string): Extract<Observation, { kind: "text" }> | undefined {
-    const view = this.table[id];
-    return view?.kind === "text" ? view : undefined;
-  }
-
   /**
    * One container's observation, resolved into the value an application reads: a text the
    * field's `shape` declares rich reads as `{ text, marks }`, every other one as its string.
@@ -224,13 +219,6 @@ export class Materialized {
     return runs.toSorted((left, right) =>
       left.from !== right.from ? left.from - right.from : left.key < right.key ? -1 : 1,
     );
-  }
-
-  /** Every reference `project(id)` renders as `null`, each once, in the order the walk meets it. */
-  inert(id: string): readonly InertReference[] {
-    const inert: Recorded = { list: [], seen: new Set() };
-    this.#container(id, [], 1, inert);
-    return inert.list;
   }
 
   /** `containerId` renders as `null` for `reason`, recorded once. */

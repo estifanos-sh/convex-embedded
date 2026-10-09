@@ -1,13 +1,11 @@
 import { base64 } from "../lib/base64";
-import { compareBytes, concat } from "./identity";
+import { concat } from "./identity";
 
 /** What an identity token names, as `crates/merge/src/token.rs` tags it. */
 export type TokenKind = "operation" | "container" | "element" | "node" | "position";
 
 const TAGS: readonly TokenKind[] = ["operation", "container", "element", "node", "position"];
 const IDENTITY_BYTES = 59;
-const GROUP_BYTES = 60;
-const GROUP_MAGIC = new TextEncoder().encode("CCGI");
 
 /** The one field a token is scoped to. */
 export interface Scope {
@@ -40,15 +38,6 @@ export class Token {
     return Object.freeze({ bytes: bytes.buffer, key: key("ci", bytes) });
   }
 
-  /** The token naming the group `raw` in `scope`. */
-  static group(
-    scope: Scope,
-    raw: Uint8Array,
-  ): { readonly bytes: ArrayBuffer; readonly key: string } {
-    const bytes = concat(GROUP_MAGIC, scope.lineage, raw);
-    return Object.freeze({ bytes: bytes.buffer, key: key("cg", bytes) });
-  }
-
   /** What an identity token names, or `undefined` when its bytes or key are not one. */
   static decode(token: { readonly bytes: ArrayBuffer; readonly key: string }): Named | undefined {
     const bytes = new Uint8Array(token.bytes);
@@ -59,24 +48,6 @@ export class Token {
       kind,
       scope: { lineage: bytes.slice(1, 33) },
       raw: bytes.slice(33),
-    };
-  }
-
-  /** The group a group token names, or `undefined` when its bytes or key are not one. */
-  static decodeGroup(token: {
-    readonly bytes: ArrayBuffer;
-    readonly key: string;
-  }): { readonly scope: Scope; readonly raw: Uint8Array } | undefined {
-    const bytes = new Uint8Array(token.bytes);
-    if (
-      bytes.length !== GROUP_BYTES ||
-      compareBytes(bytes.slice(0, 4), GROUP_MAGIC) !== 0 ||
-      key("cg", bytes) !== token.key
-    )
-      return undefined;
-    return {
-      scope: { lineage: bytes.slice(4, 36) },
-      raw: bytes.slice(36),
     };
   }
 }

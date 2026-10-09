@@ -106,12 +106,6 @@ export class Opfs {
     );
   }
 
-  async open(path: string): Promise<SyncAccessHandle> {
-    const opened = this.byPath.get(path);
-    if (opened !== undefined) return opened.sync;
-    return this.hold(path, await this.sync(path));
-  }
-
   /**
    * Opens every file the artifact's store keeps beside `path`, or holds none of them. The files
    * are acquired at once and numbered in `suffixes` order once every one is held.
@@ -132,10 +126,6 @@ export class Opfs {
     for (const result of acquired) {
       if (result.status === "fulfilled") this.hold(result.value.path, result.value.sync);
     }
-  }
-
-  file(path: string): SyncAccessHandle | undefined {
-    return this.byPath.get(path)?.sync;
   }
 
   close(): void {

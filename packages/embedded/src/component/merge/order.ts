@@ -1922,38 +1922,6 @@ export class Order {
   }
 
   /**
-   * Where `boundary` cuts `container`'s walk: the items before it, rendered or not, and the
-   * rendered ones, so `shown` is the index a position at the boundary reads. `undefined` when the
-   * boundary's anchor (a scalar `op/offset` of a text, or a placement) is not one of its items.
-   */
-  async cut(
-    container: string,
-    { affinity, anchor }: { readonly affinity: "left" | "right"; readonly anchor: string },
-    text: boolean,
-  ): Promise<{ items: number; shown: number } | undefined> {
-    if (anchor === "start") return { items: 0, shown: 0 };
-    if (anchor === "end") {
-      const top = await this.#topPage(container);
-      if (top === undefined) return { items: 0, shown: 0 };
-      const { total, shown } = Order.#sum(top);
-      return { items: total, shown };
-    }
-    const found = text
-      ? await this.#scalar(container, anchor, false)
-      : { offset: 0, ...(await this.#placement(container, anchor)) };
-    const item = found?.page?.items[found.at ?? -1];
-    if (found?.page === undefined || found.at === undefined || item === undefined) {
-      return undefined;
-    }
-    const offset = found.offset - (item.run?.start ?? 0);
-    const before = await this.#before(found.page, found.at);
-    const inside = affinity === "left" ? offset + 1 : offset;
-    const shown =
-      item.run === undefined ? (inside > 0 ? item.shown : 0) : shownBefore(item.run, inside);
-    return { items: before.items + inside, shown: before.shown + shown };
-  }
-
-  /**
    * Every page this order changed, with each digest carried to its parent and each container's
    * top, and every values entry it changed.
    */

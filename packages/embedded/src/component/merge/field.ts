@@ -495,11 +495,6 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     };
   }
 
-  /** The final key the field's address derives, which a replica can derive itself. */
-  final(at: Address): Promise<string> {
-    return lineageKey({ kind: "final", ...at });
-  }
-
   /** Record who inserted a row, once, so each of its fields derives its provisional key. */
   async insert(
     this: Fields<MutationCtx>,
@@ -638,11 +633,6 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       at.field,
     );
     return await lineageKey({ kind: "provisional", digest: unhex(provisional.slice(3)) });
-  }
-
-  /** Whether the field's lineage was ever recorded. */
-  async recorded(at: Address): Promise<boolean> {
-    return (await this.#lineage(at)).prior !== null;
   }
 
   /**

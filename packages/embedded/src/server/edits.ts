@@ -31,28 +31,6 @@ export class HostedField {
     private readonly at: At,
   ) {}
 
-  /** What a query reads of one document field: an editor that answers reads and edits nothing. */
-  static reader(
-    ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery">,
-    installation: Installation,
-    table: string,
-    rowId: string,
-    field: string,
-  ): Editor {
-    const kind = installation.mergeFields.get(table)?.get(field)?.kind;
-    if (kind === undefined)
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `${table}.${field} is not an embedded merge field`,
-      );
-    const hosted = new HostedField(ctx, installation, { table, rowId, field, kind });
-    return new Editor(kind, {
-      open: () =>
-        Promise.reject(hostedError("EMBEDDED_INVALID_ARGUMENT", "A query edits no field.")),
-      read: (request) => hosted.read(request),
-    });
-  }
-
   async open() {
     const writer = await this.ctx.runQuery(this.installation.component.protocol.writer, this.at);
     return {

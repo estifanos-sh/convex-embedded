@@ -118,11 +118,6 @@ export class WorkerRemote {
 
   constructor(private readonly host: Worker) {}
 
-  /** Whether a start retry is scheduled. */
-  get retrying(): boolean {
-    return this.startTimer !== undefined;
-  }
-
   /** Whether a start is scheduled, running, or looping. */
   get active(): boolean {
     return (

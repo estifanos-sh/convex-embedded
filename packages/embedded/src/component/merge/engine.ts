@@ -11,7 +11,7 @@ import { hostedError } from "../../lib/error";
 
 import { Clock, type Context, MAX_CHANGES, type Paths, type Witness } from "../../merge/clock.js";
 import { inadmissible } from "../../merge/inadmissible.js";
-import { Frame, ROOT, UNSCOPED_LINEAGE, Update, decodeScalarText } from "../../merge/frame.js";
+import { Frame, ROOT, UNSCOPED_LINEAGE, Update } from "../../merge/frame.js";
 import type { Materialized } from "../../merge/materialize.js";
 import type { InertReason } from "../../merge/binding.js";
 import type { ContainerKind, Group } from "../../merge/model.js";
@@ -172,24 +172,6 @@ export interface Inert {
   readonly reason: InertReason;
 }
 
-const INERT_ORDER: readonly InertReason[] = [
-  "unknownReference",
-  "ownershipCycle",
-  "limitExceeded",
-  "targetNotLive",
-  "structuralIdentityNotLive",
-  "treeCycle",
-  "invalidTextMarkRange",
-];
-
-/** By operation id, in identity-byte order, then the reason in the device's order. */
-const compareInert = (left: Inert | undefined, right: Inert): number => {
-  if (left === undefined) return -1;
-  const id = compareText(left.operationId, right.operationId);
-  if (id !== 0) return id;
-  return INERT_ORDER.indexOf(left.reason) - INERT_ORDER.indexOf(right.reason);
-};
-
 /**
  * A field at a cut: its value, its text root's scalars in render order, and for a document the
  * observation of every container with the placement each list element renders at.
@@ -241,11 +223,6 @@ export class FieldEngine implements History {
     return this.#held.get(groupId);
   }
 
-  /** Why this field turned a withheld group away once its context could be judged, if it did. */
-  refusal(groupId: string): AdmissionCode | undefined {
-    return this.#refused.get(groupId);
-  }
-
   height(groupId: string): bigint | undefined {
     return this.#clock.height(groupId);
   }
@@ -276,30 +253,6 @@ export class FieldEngine implements History {
     for (const frame of frames) this.#admit(frame);
   }
 
-  /**
-   * Place this field's own durable history without judging it again: every group in it was
-   * admitted when it was appended, and rendering holds inert whatever cannot apply.
-   */
-  replay(bytes: ArrayBuffer): void {
-    const frames = Update.decode(FieldEngine.#source(bytes)).frames;
-    for (const { group, lineage, bytes: carried } of frames) {
-      if (!sameBytes(lineage, this.#lineage)) refuse("foreignField");
-      const existing = this.#held.get(group.id);
-      if (existing !== undefined && !sameBytes(existing.frame.bytes, carried)) {
-        throw hostedError("EMBEDDED_INVARIANT", "merge group ID names different bytes.");
-      }
-    }
-    for (const frame of frames) this.#admit(frame);
-  }
-
-  /**
-   * Judge an update the way a push appends it, without holding it: whole or not at all, with a
-   * group standing on work this field has not placed deferred to its author's outstanding push.
-   */
-  admit(kind: MergeKind, frames: readonly Frame[]): Exclude<Judged, { unknown: true }> {
-    return this.#judged(new Admission(this, rootKind(kind)).judge(frames, new Set()));
-  }
-
   /** A judgement against this engine, which holds the whole field and so answers every question. */
   #judged(judged: Judged): Exclude<Judged, { unknown: true }> {
     if ("unknown" in judged)
@@ -312,57 +265,6 @@ export class FieldEngine implements History {
     const source = new Uint8Array(bytes.slice(0));
     if (source.length === 0) refuse("truncated");
     return source;
-  }
-
-  /** The clock over every group this field holds. */
-  exportClock(): ArrayBuffer {
-    if (this.#withheld.size > 0)
-      throw hostedError("EMBEDDED_INVARIANT", "A checkpoint's clock would withhold a group.");
-    return this.#clock.encode();
-  }
-
-  /** Every group this field holds with the height its context resolved to, in delivery order. */
-  groupHeights(): Placed[] {
-    return [...this.#held.values()].flatMap(({ group, frame, known, withheld }) => {
-      const height = withheld ? undefined : this.#clock.height(group.id);
-      const context = this.#clock.cut(group.id);
-      return height === undefined || context === undefined
-        ? []
-        : [{ groupId: group.id, height, known, root: frame.root, context }];
-    });
-  }
-
-  /**
-   * Every active container's observation, not only the root's.
-   *
-   * A `doc` field's nested containers sit beside the root in this table, so the projection needs
-   * the whole of it to resolve the references the root's own entries carry.
-   */
-  /**
-   * Every operation this field renders nothing for, and why, in the order the device lists it: by
-   * identity bytes, then reason.
-   */
-  inert(kind: MergeKind): readonly Inert[] {
-    const ids = this.#groups.map((group) => group.id);
-    const state = new State(
-      {
-        containers: [{ id: ROOT, kind: rootKind(kind) }],
-        groups: this.#groups,
-      },
-      this.#clock,
-    );
-    const entries: Inert[] = [
-      ...state.dormant(ids).map((operationId): Inert => ({ operationId, reason: "targetNotLive" })),
-      ...state.discarded(ids),
-      ...state
-        .materialize(ids)
-        .inert(ROOT)
-        .map(({ containerId, reason }): Inert => ({ operationId: containerId, reason })),
-    ];
-    return entries
-      .toSorted(compareInert)
-      .filter((entry, index, all) => index === 0 || compareInert(all[index - 1], entry) !== 0)
-      .map((entry) => Object.freeze(entry));
   }
 
   materialized(kind: MergeKind): Materialized {
@@ -534,21 +436,6 @@ export class FieldEngine implements History {
     return copy;
   }
 
-  /** Author one group into this working copy, so what follows stands on it. */
-  #author(actor: Uint8Array, operations: readonly AuthoredOperation[]): Frame {
-    // The seed commits to the clock this working copy holds — the same clock the client's own
-    // engine derived it against — so every group standing on the seed resolves here too.
-    const authored = FieldEngine.frame(
-      this.#clock,
-      this.#lineage,
-      actor,
-      this.#nextCounter(hex(actor)),
-      operations,
-    );
-    this.#admit(authored);
-    return authored;
-  }
-
   /**
    * The group `operations` author as `actor` at `counter`, standing on the whole of `clock`: what
    * this engine authors from its own clock, and a hosted job from the one its field stores.
@@ -573,93 +460,6 @@ export class FieldEngine implements History {
       },
       operations,
     );
-  }
-
-  /** The next counter `actor` authors at on this field. */
-  counter(actor: Uint8Array): bigint {
-    return this.#nextCounter(hex(actor));
-  }
-
-  /**
-   * The group `operations` author under `actor` at its next counter, standing on everything this
-   * field holds. This engine is left as it was, as {@link author} leaves it.
-   */
-  authored(actor: Uint8Array, operations: readonly AuthoredOperation[]): Frame {
-    return this.#fork().#author(actor, operations);
-  }
-
-  /**
-   * The field as `frame`'s author held it: the cut its context names, which admission proves the
-   * author stood in, with the text root's scalars in the order it renders them. `undefined` while
-   * the context names work this field has not placed.
-   */
-  at(kind: MergeKind, frame?: Frame, shape?: unknown): Cut | undefined {
-    const state = new State(
-      {
-        containers: [{ id: ROOT, kind: rootKind(kind) }],
-        groups: this.#groups,
-      },
-      this.#clock,
-    );
-    let delivery: readonly string[];
-    if (frame === undefined) delivery = this.#groups.map((group) => group.id);
-    else {
-      const context = this.#clock.resolve(frame.root, frame.witness);
-      if (context === undefined || "refused" in context) return undefined;
-      delivery = state.covered(context.context);
-    }
-    const materialized = state.materialize(delivery);
-    if (!materialized.has(ROOT))
-      return {
-        value: emptyValue(kind, shape),
-        scalars: [],
-        table: {},
-        placements: {},
-        carried: {},
-      };
-    const table = materialized.table;
-    // A document's diff anchors on the placement each list element renders at.
-    const placements: Record<string, string> = {};
-    if (kind === "doc")
-      for (const [container, observation] of Object.entries(table)) {
-        if (observation.kind !== "sequence" && observation.kind !== "tree") continue;
-        const rendered = new Set<string>();
-        if (observation.kind === "sequence")
-          for (const { id } of observation.elements) rendered.add(id);
-        else
-          for (
-            let pending = [...observation.roots], node = pending.pop();
-            node !== undefined;
-            node = pending.pop()
-          ) {
-            rendered.add(node.id);
-            pending.push(...node.children);
-          }
-        for (const [id, placement] of state.current(delivery, container))
-          if (rendered.has(id)) placements[id] = placement;
-      }
-    const carried: Record<string, Record<string, string[]>> = {};
-    if (kind === "doc" || shape !== undefined)
-      for (const [container, observation] of Object.entries(table)) {
-        if (observation.kind !== "text") continue;
-        const keys = state.carried(delivery, container);
-        if (Object.keys(keys).length > 0) carried[container] = keys;
-      }
-    return {
-      value: materialized.project(ROOT, shape),
-      scalars: kind === "text" ? (materialized.text(ROOT)?.scalars ?? []) : [],
-      table: kind === "doc" || shape !== undefined ? table : {},
-      placements,
-      carried,
-    };
-  }
-
-  /** The last scalar the text root renders, or `null` for an empty text. */
-  last(): Uint8Array | null {
-    const scalars =
-      this.#held.size === 0 ? [] : (this.materialized("text").text(ROOT)?.scalars ?? []);
-    const last = scalars.at(-1);
-    return last === undefined ? null : (decodeScalarText(last) ?? null);
   }
 
   /** Whether the frame is the group these operations, authored by this actor, would have been. */

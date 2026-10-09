@@ -664,19 +664,6 @@ export class Checkpoint {
     }
     return new Checkpoint(frames);
   }
-
-  encode(): Uint8Array<ArrayBuffer> {
-    const total = this.frames.reduce((sum, frame) => sum + frame.bytes.length + 4, 0);
-    const out = new Uint8Array(new ArrayBuffer(total));
-    const view = new DataView(out.buffer);
-    let at = 0;
-    for (const { bytes } of this.frames) {
-      view.setUint32(at, bytes.length, false);
-      out.set(bytes, at + 4);
-      at += bytes.length + 4;
-    }
-    return out;
-  }
 }
 
 /**

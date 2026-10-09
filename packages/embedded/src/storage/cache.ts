@@ -47,13 +47,6 @@ class CacheStore<T> {
 
   constructor(private readonly index?: CacheIndex<T>) {}
 
-  /** Counted through the per-table index, so an entry it kept after dropping counts too. */
-  get size(): number {
-    let size = 0;
-    for (const table of this.byTable.values()) size += table.size;
-    return size;
-  }
-
   add(key: string, entry: CachedValue<T>): void {
     this.entries.set(key, entry);
     this.index?.add(key, entry);

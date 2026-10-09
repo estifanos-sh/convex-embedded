@@ -21,13 +21,6 @@ export class Readers<T> {
   /** The id each window was filed under, so the reader leaves exactly what it entered. */
   private readonly filed = new WeakMap<Window, number>();
 
-  /** Whether no reader is filed anywhere. */
-  get empty(): boolean {
-    return [this.tables, this.whole, this.rows, this.points, this.windows].every(
-      (map) => map.size === 0,
-    );
-  }
-
   /**
    * An equality value's identity: equal keys exactly when `Value.compare` finds the values
    * equal. Only values whose equality is their primitive identity are keyed; a scan on any other

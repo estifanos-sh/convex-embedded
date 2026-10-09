@@ -110,14 +110,6 @@ export class PageIndex {
     if (groups.size === 0) this.points.delete(table);
   }
 
-  /** How many tables and index groups pages are filed under, beside the pages themselves. */
-  get filed(): number {
-    let count = this.open.size + this.ranges.size + this.points.size;
-    for (const groups of this.ranges.values()) count += groups.size;
-    for (const groups of this.points.values()) count += groups.size;
-    return count;
-  }
-
   clear(): void {
     this.entries.clear();
     this.held.clear();

@@ -68,14 +68,6 @@ export class Value {
    */
   static readonly stored = Symbol("value.stored");
 
-  static encode(value: unknown): string {
-    return JSON.stringify(Value.json(value));
-  }
-
-  static decode(text: string): ConvexValue {
-    return Value.convex(Value.parse(text));
-  }
-
   /** Parsed JSON text: without a reviver, `JSON.parse` yields nothing outside `JSONValue`. */
   static parse(text: string): JSONValue {
     const parsed: JSONValue = JSON.parse(text);

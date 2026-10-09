@@ -5,7 +5,7 @@ import { record, text } from "../lib/record";
 import { WasmAddon } from "./addon";
 import { WasmInstance } from "./instance";
 import { Threads, type ThreadWorker } from "./threads";
-import { Program, type WasmMetadata } from "./program";
+import { Program } from "./program";
 import { Wasi } from "./wasi";
 
 declare const Worker: new (url: URL, options: { name?: string; type: "module" }) => ThreadWorker;
@@ -43,11 +43,6 @@ export class WasmArtifact {
 
   get stderr(): string {
     return this.lines.join("\n");
-  }
-
-  /** The artifact's metadata sidecar, read before the artifact itself. */
-  static metadata(source: WasmSource = {}): Promise<WasmMetadata> {
-    return Program.metadata(source.memory);
   }
 
   static async open(source: WasmSource = {}, options: WasmOpenOptions = {}): Promise<WasmArtifact> {

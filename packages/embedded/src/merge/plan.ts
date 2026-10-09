@@ -513,11 +513,6 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     return this.#root as PlanContainer<Kind>;
   }
 
-  /** The operations the plan authors so far. */
-  get operations(): number {
-    return this.#commands.length;
-  }
-
   /** The staged commands, encoded as the engines execute them. */
   encode(): Uint8Array {
     return encodeCommands({ commands: this.#commands });

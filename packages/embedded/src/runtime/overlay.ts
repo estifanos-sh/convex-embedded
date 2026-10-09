@@ -17,10 +17,6 @@ export class Overlay {
   private readonly inserted = new Set<string>();
   private readonly orders = new Map<string, Ordered<StoredDoc>>();
 
-  get size(): number {
-    return this.rows.size;
-  }
-
   get empty(): boolean {
     return this.rows.size === 0 && this.deleted.size === 0;
   }

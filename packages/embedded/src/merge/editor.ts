@@ -289,11 +289,6 @@ export class Editor {
     return this.#plan.empty;
   }
 
-  /** The operations the edits so far author: a later read sees exactly these. */
-  get operations(): number {
-    return this.#plan.operations;
-  }
-
   /** The group the edits become, once the first edit fixed it. */
   get scope(): { readonly group: Uint8Array; readonly scope: Scope } | undefined {
     return this.#scope;

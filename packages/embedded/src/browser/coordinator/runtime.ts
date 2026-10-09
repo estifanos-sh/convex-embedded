@@ -296,10 +296,6 @@ export class Coordinator {
     }
   }
 
-  close(): Promise<void> {
-    return this.shutdown();
-  }
-
   private post(response: WorkerResponse): void {
     this.global.postMessage?.(response);
   }

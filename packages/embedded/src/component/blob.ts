@@ -2,24 +2,12 @@ import { WIRE_BLOB_CHUNK_BYTES } from "../contract/generated";
 import { bytesHash } from "../lib/hash";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { read as readTime } from "./time";
-import { hostedError } from "../lib/error";
 
 type Chunk = Doc<"chunks">;
 
 /** Content-addressed byte blobs, stored as ordered chunks; a checkpoint names its state image by one. */
 export class Blobs<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
-
-  /** The blob's chunks in order, or `undefined` when there are more than `bound`. */
-  async chunks(blobId: Id<"blobs">, bound: number): Promise<Chunk[] | undefined> {
-    const blob = await this.ctx.db.get("blobs", blobId);
-    if (blob === null) return [];
-    if (blob.chunks > bound) return undefined;
-    const chunks = await this.slice(blob, 0, blob.chunks);
-    if (chunks.length !== blob.chunks)
-      throw hostedError("EMBEDDED_INVARIANT", "merge checkpoint blob is incomplete.");
-    return chunks;
-  }
 
   /** The blob's chunks from ordinal `from` up to `to`. */
   async slice(blob: Doc<"blobs">, from: number, to: number): Promise<Chunk[]> {

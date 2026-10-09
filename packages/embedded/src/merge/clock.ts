@@ -26,11 +26,6 @@ import { refuse } from "./refusal.js";
 import { EmbeddedInvariantError } from "../lib/error";
 
 const DEPTH = ACTOR_BYTES * 8;
-/** The lineage a stored clock's check root is digested for: none. */
-const UNSCOPED = new Uint8Array(32);
-/** A stored cut's leaf: `actor 16 || throughCounter 8 || terminalHeight 8`. */
-const CONTEXT_LEAF_BYTES = 32;
-
 /** One actor's leaf of the clock a group was authored against. */
 export type ContextLeaf = {
   readonly actor: Uint8Array;
@@ -330,11 +325,6 @@ export class ClockTrie {
   /** The summary a store files this trie under; empty for the empty trie. */
   get summary(): Uint8Array {
     return this.#root === null ? new Uint8Array(0) : encodeSummary(this.#root);
-  }
-
-  /** The key of this trie's root body, when its root is a branch. */
-  get key(): string | undefined {
-    return this.#root === null || this.#root.sole !== undefined ? undefined : hex(this.#root.hash);
   }
 
   /**
@@ -801,32 +791,6 @@ export class Context {
     return context;
   }
 
-  /** The leaves a stored cut holds, as `actor 16 || counter 8 || height 8` each, ascending. */
-  static decode(bytes: Uint8Array): Context {
-    if (bytes.length % CONTEXT_LEAF_BYTES !== 0) refuse("trailingBytes");
-    const leaves: ContextLeaf[] = [];
-    for (let at = 0; at < bytes.length; at += CONTEXT_LEAF_BYTES) {
-      const actor = bytes.slice(at, at + ACTOR_BYTES);
-      const previous = leaves.at(-1);
-      if (previous !== undefined && compareBytes(previous.actor, actor) >= 0) {
-        refuse("nonCanonical");
-      }
-      const view = new DataView(bytes.buffer, bytes.byteOffset + at, CONTEXT_LEAF_BYTES);
-      leaves.push({
-        actor,
-        counter: view.getBigUint64(16, false),
-        height: view.getBigUint64(24, false),
-      });
-    }
-    return new Context(leaves);
-  }
-
-  encode(): Uint8Array {
-    return concat(
-      ...this.leaves.map((leaf) => concat(leaf.actor, u64be(leaf.counter), u64be(leaf.height))),
-    );
-  }
-
   get leaves(): readonly ContextLeaf[] {
     this.#leaves ??= [...this.trie().leaves()];
     return this.#leaves;
@@ -836,11 +800,6 @@ export class Context {
     if (this.#unread) throw new EmbeddedInvariantError("a context nothing was to read was read");
     this.#trie ??= ClockTrie.of(this.#leaves ?? [], paths);
     return this.#trie;
-  }
-
-  /** The published root is `cc_` plus the digest; the wire carries the digest alone. */
-  root(lineage: Uint8Array, paths = new Paths()): string {
-    return this.trie(paths).root(lineage).slice(3);
   }
 }
 
@@ -980,10 +939,6 @@ export class Clock {
     return this.#paths;
   }
 
-  get usable(): boolean {
-    return this.#usable;
-  }
-
   /** The context this clock stands on, for the next group authored here. */
   get context(): Context {
     this.#settle();
@@ -1112,26 +1067,5 @@ export class Clock {
     copy.#root = this.#root;
     copy.#usable = this.#usable;
     return copy;
-  }
-
-  /** This clock's root digested for no field, after folding in the leaves applied since. */
-  #unscoped(): string {
-    this.#settle();
-    return this.#trie.root(UNSCOPED).slice(3);
-  }
-
-  /** The clock at rest, as JSON bytes stored beside a checkpoint. */
-  encode(): ArrayBuffer {
-    return new TextEncoder().encode(
-      JSON.stringify({
-        usable: this.#usable,
-        root: this.#unscoped(),
-        leaves: [...this.#leaves.entries()].map(([actorId, leaf]) => [
-          actorId,
-          leaf.counter.toString(),
-          leaf.height.toString(),
-        ]),
-      }),
-    ).buffer;
   }
 }

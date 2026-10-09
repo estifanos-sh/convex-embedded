@@ -53,8 +53,6 @@ export interface WorkerCell {
   readonly acquired: Promise<void> | undefined;
 }
 
-export interface WorkerOptions extends WorkerStorage, WorkerBundle {}
-
 /** What the worker entry starts loading before this runtime's chunk is evaluated. */
 export interface WorkerPreload {
   readonly embedded: Promise<typeof import("virtual:convex-embedded")>;
@@ -165,10 +163,6 @@ export class Worker {
       moduleGraphHash: request.identity?.moduleGraphHash,
       storeSchema: embedded.embeddedSchema.runtimeStoreSchema,
     };
-  }
-
-  static open(options: WorkerOptions): Promise<Worker> {
-    return Worker.boot(options, Promise.resolve(options));
   }
 
   private static async boot(

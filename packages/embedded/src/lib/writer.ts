@@ -259,27 +259,6 @@ export class Writer {
       this.nested(Reflect.get(value, key), depth + 1);
     }
   }
-
-  /** A text-keyed map, its keys in the ascending byte order the decoder requires. */
-  map<T>(value: Record<string, T>, write: (item: T) => void): void {
-    const keys = Object.keys(value)
-      .map((key) => ({ key, bytes: encoder.encode(key) }))
-      .sort((left, right) => compareBytes(left.bytes, right.bytes));
-    this.count(keys.length);
-    for (const { key, bytes } of keys) {
-      this.bytes(bytes);
-      write(value[key]);
-    }
-  }
-}
-
-function compareBytes(left: Uint8Array, right: Uint8Array): number {
-  const length = Math.min(left.length, right.length);
-  for (let index = 0; index < length; index++) {
-    const difference = left[index] - right[index];
-    if (difference !== 0) return difference;
-  }
-  return left.length - right.length;
 }
 
 /**

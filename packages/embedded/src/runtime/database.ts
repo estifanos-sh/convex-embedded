@@ -773,32 +773,6 @@ export class Writer<DM extends GenericDataModel>
   }
 
   /**
-   * The ops this mutation's writes of a row's collaborative fields would author if it committed
-   * now, staging nothing: a savepoint taken in the mutation holds them, as a read there does.
-   * Each is the group the commit authors, unless the mutation writes the field again after.
-   */
-  async preview(table: string, id: string): Promise<MergeOp[]> {
-    const name = tableDef(this.schema, table, this.view).name;
-    const ops: MergeOp[] = [];
-    for (const write of this.writes.patches.values()) {
-      if (tableDef(this.schema, write.table, this.view).name !== name || write.id !== id) continue;
-      const compiled = await this.#compile(write, false);
-      const editor = compiled?.editor;
-      const group = editor?.scope?.group;
-      if (editor === undefined || editor.empty || group === undefined) continue;
-      ops.push({
-        table: name,
-        id,
-        field: write.field,
-        seed: compiled?.base,
-        plan: editor.plan(),
-        group,
-      });
-    }
-    return ops;
-  }
-
-  /**
    * Stages each edited field's plan as the op the commit authors, and the projection the row
    * carries. The group is authored against whatever the field holds when the mutation commits and
    * merges wherever it has moved since, so no read here is a witness of the mutation's outcome.
