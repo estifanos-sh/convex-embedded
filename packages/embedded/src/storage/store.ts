@@ -219,7 +219,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
 
 function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void {
   for (const write of batch.docWrites) {
-    if (write.pendingCommitTs !== true && !Value.pending(write.data)) continue;
+    if (write.pendingCommitTs !== true) continue;
     write.data = Value.resolve(write.data, timestamp);
     if (Array.isArray(write.cols)) {
       for (const entry of write.cols) {

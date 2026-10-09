@@ -120,6 +120,13 @@ export function decodeRow(row: Call.Row | null | undefined): StoredDoc | undefin
   return row === undefined || row === null ? undefined : Rows.decode(row.shape, row.row).docs[0];
 }
 
+// The writer stages only data `data()` checked as a Convex object, marking a pending commit
+// timestamp in it, so a staged write's data is one and is not walked again to commit it.
+function staged(data: Record<string, unknown>): ConvexValue;
+function staged(data: Record<string, unknown>): unknown {
+  return data;
+}
+
 /** Document data checked as a Convex object; the artifact bounds its size. */
 export function encodeDocData(data: unknown): ConvexValue {
   if (RuntimeValue.plain(data) === undefined) {
@@ -226,8 +233,7 @@ export function encodeBatch(batch: WriteBatch): {
   let pending = batch.pendingCommitTs === true;
   const shape: Call.WriteBatch = {
     docWrites: batch.docWrites.map((docWrite) => {
-      let pendingCommitTs =
-        docWrite.pendingCommitTs === true || RuntimeValue.pending(docWrite.data);
+      let pendingCommitTs = docWrite.pendingCommitTs === true;
       const cols = encodeColumns(docWrite.cols, () => {
         pendingCommitTs = true;
       });
@@ -235,7 +241,7 @@ export function encodeBatch(batch: WriteBatch): {
       const write: Call.DocWrite = {
         table: docWrite.table,
         id: docWrite.id,
-        data: encodeDocData(docWrite.data),
+        data: staged(docWrite.data),
         cols,
         creationTime: docWrite.creationTime,
       };
