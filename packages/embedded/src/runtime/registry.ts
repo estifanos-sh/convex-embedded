@@ -10,7 +10,7 @@ import {
 } from "../lib/error";
 import { Local, stampLocal } from "../local/internal";
 import { validatorIdReferences } from "../schema/id";
-import type { StoreSchema } from "../storage/types";
+import type { IdMapping, StoreSchema } from "../storage/types";
 import { Value } from "./value";
 import { Ids, owner } from "./doc";
 import { mapped, tables, type Schema } from "./database";
@@ -174,14 +174,27 @@ export class Registry {
   }
 
   /**
-   * The arguments as a hosted call carries them: every local id swapped for its hosted id, or
-   * `undefined` when one is still local-only and the call has to wait.
+   * The arguments as a hosted call carries them: every local id swapped for its hosted id;
+   * `pending` while a local-only id still has a write pending that may map it, and `unmapped`
+   * once one has none, so it never will. Mappings only ever appear, so an id that mapped between
+   * the reads is read again at once.
    */
   async hosted(
     store: StoreBinding,
     value: Record<string, unknown>,
-  ): Promise<Record<string, unknown> | undefined> {
-    return record(await hostedValue(store, value));
+  ): Promise<Record<string, unknown> | "pending" | "unmapped"> {
+    while (true) {
+      const blocked: Blocked[] = [];
+      const args = record(await hostedValue(store, value, blocked));
+      if (args !== undefined) return args;
+      let mapped = false;
+      for (const [table, id] of blocked) {
+        if (await store.id.pending(table, id)) continue;
+        if (hostedId(await store.id.read(table, id)) === undefined) return "unmapped";
+        mapped = true;
+      }
+      if (!mapped) return "pending";
+    }
   }
 
   /** The reference's name for a message; a reference that has none is shown whole. */
@@ -233,23 +246,36 @@ function split(fullName: string): [file: string, name: string] {
   return sep < 0 ? [fullName, "default"] : [fullName.slice(0, sep), fullName.slice(sep + 1)];
 }
 
-// A local-only id blocks the whole value; an absent field is dropped, which is what it means.
-async function hostedValue(store: StoreBinding, value: unknown): Promise<unknown> {
+type Blocked = readonly [table: string, id: string];
+
+function hostedId(mapping: IdMapping | undefined): string | undefined {
+  return mapping === undefined || mapping.mapping === "local" ? undefined : mapping.convexId;
+}
+
+// A local-only id blocks the whole value and is named in `blocked`; an absent field is dropped,
+// which is what it means.
+async function hostedValue(
+  store: StoreBinding,
+  value: unknown,
+  blocked: Blocked[],
+): Promise<unknown> {
   if (typeof value === "string") {
     const table = owner(value);
     const mapping = table === undefined ? undefined : await store.id.read(table, value);
-    if (mapping === undefined) return value;
-    return mapping.mapping === "local" ? undefined : mapping.convexId;
+    if (table === undefined || mapping === undefined) return value;
+    const hosted = hostedId(mapping);
+    if (hosted === undefined) blocked.push([table, value]);
+    return hosted;
   }
   if (Array.isArray(value)) {
-    const items = await Promise.all(value.map((item) => hostedValue(store, item)));
+    const items = await Promise.all(value.map((item) => hostedValue(store, item, blocked)));
     return items.includes(undefined) ? undefined : items;
   }
   if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return value;
   const entries = await Promise.all(
     Object.entries(value)
       .filter(([, child]) => child !== undefined)
-      .map(async ([key, child]) => [key, await hostedValue(store, child)] as const),
+      .map(async ([key, child]) => [key, await hostedValue(store, child, blocked)] as const),
   );
   if (entries.some(([, child]) => child === undefined)) return undefined;
   return Object.fromEntries(entries);

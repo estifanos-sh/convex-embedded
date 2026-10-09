@@ -2256,6 +2256,7 @@ pub trait Handler {
     fn result_delete(&self, key: String) -> Result<(), Failure>;
     fn id_write(&self, mapping: IdMapping) -> Result<(), Failure>;
     fn id_read(&self, table: String, local_id: String) -> Result<Option<IdMapping>, Failure>;
+    fn id_pending(&self, table: String, local_id: String) -> Result<bool, Failure>;
     fn id_hosted_read(
         &self,
         table: String,
@@ -2303,9 +2304,9 @@ pub trait Handler {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=2 | 4..=35 | 37..=55 => Mode::Lane,
+        0..=2 | 4..=35 | 37..=56 => Mode::Lane,
         3 | 36 => Mode::Sync,
-        56..=65 => Mode::Remote,
+        57..=66 => Mode::Remote,
         _ => return None,
     })
 }
@@ -2358,20 +2359,21 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Vec<u8> {
             39 => answer_result_delete(handler, &mut input),
             40 => answer_id_write(handler, &mut input),
             41 => answer_id_read(handler, &mut input),
-            42 => answer_id_hosted_read(handler, &mut input),
-            43 => answer_id_list(handler, &mut input),
-            44 => answer_file_write(handler, &mut input),
-            45 => answer_file_read(handler, &mut input),
-            46 => answer_file_delete(handler, &mut input),
-            47 => answer_upload_list(handler, &mut input),
-            48 => answer_schedule_write(handler, &mut input),
-            49 => answer_schedule_list(handler, &mut input),
-            50 => answer_schedule_wake_read(handler, &mut input),
-            51 => answer_schedule_lease_write(handler, &mut input),
-            52 => answer_schedule_complete(handler, &mut input),
-            53 => answer_schedule_fail(handler, &mut input),
-            54 => answer_schedule_cancel(handler, &mut input),
-            55 => answer_fence_write(handler, &mut input),
+            42 => answer_id_pending(handler, &mut input),
+            43 => answer_id_hosted_read(handler, &mut input),
+            44 => answer_id_list(handler, &mut input),
+            45 => answer_file_write(handler, &mut input),
+            46 => answer_file_read(handler, &mut input),
+            47 => answer_file_delete(handler, &mut input),
+            48 => answer_upload_list(handler, &mut input),
+            49 => answer_schedule_write(handler, &mut input),
+            50 => answer_schedule_list(handler, &mut input),
+            51 => answer_schedule_wake_read(handler, &mut input),
+            52 => answer_schedule_lease_write(handler, &mut input),
+            53 => answer_schedule_complete(handler, &mut input),
+            54 => answer_schedule_fail(handler, &mut input),
+            55 => answer_schedule_cancel(handler, &mut input),
+            56 => answer_fence_write(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -3048,6 +3050,22 @@ fn answer_id_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec
 }
 
 #[inline(never)]
+fn answer_id_pending<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+    let table = input.str()?;
+    let local_id = input.str()?;
+    input.finish()?;
+    Ok(match handler.id_pending(table, local_id) {
+        Ok(value) => {
+            let mut reply = Reply::ok();
+            let out = &mut reply;
+            out.bool(value);
+            reply.finish()
+        }
+        Err(failure) => Reply::failed(failure),
+    })
+}
+
+#[inline(never)]
 fn answer_id_hosted_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
@@ -3330,29 +3348,29 @@ impl RemoteCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            56 => Self::RemoteStart {
+            57 => Self::RemoteStart {
                 options: RemoteOptions::decode(input)?,
             },
-            57 => Self::RemoteClose,
-            58 => Self::RemotePull {
+            58 => Self::RemoteClose,
+            59 => Self::RemotePull {
                 local_progress: input.bool()?,
             },
-            59 => Self::RemoteIdentity,
-            60 => Self::RemoteScopeWrite {
+            60 => Self::RemoteIdentity,
+            61 => Self::RemoteScopeWrite {
                 scope: Scope::decode(input)?,
             },
-            61 => Self::RemoteNext,
-            62 => Self::RemoteAnswer {
+            62 => Self::RemoteNext,
+            63 => Self::RemoteAnswer {
                 id: input.u32()?,
                 reply: input.bytes()?,
             },
-            63 => Self::RemoteFrame {
+            64 => Self::RemoteFrame {
                 message: input.str()?,
             },
-            64 => Self::RemoteClosed {
+            65 => Self::RemoteClosed {
                 reason: input.str()?,
             },
-            65 => Self::RemoteWake,
+            66 => Self::RemoteWake,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;

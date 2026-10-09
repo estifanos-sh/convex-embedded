@@ -218,7 +218,7 @@ export class EmbeddedHostedDependencyError extends EmbeddedError {
   constructor() {
     super(
       "EMBEDDED_DEPENDENCY_FAILED",
-      "A local document ID was not mapped to Convex before the operation deadline.",
+      "A local ID will never map to Convex: no pending insert or upload names it.",
     );
     this.name = "ConvexEmbeddedHostedDependencyError";
   }

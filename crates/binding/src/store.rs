@@ -1060,6 +1060,10 @@ impl Handler for EmbeddedStore {
         Ok(self.id().read(&table, &local_id)?.map(Into::into))
     }
 
+    fn id_pending(&self, table: String, local_id: String) -> Result<bool, Failure> {
+        Ok(self.id().pending(&table, &local_id)?)
+    }
+
     fn id_hosted_read(
         &self,
         table: String,

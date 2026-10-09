@@ -431,6 +431,8 @@ export interface BlobSurface {
 export interface IdSurface {
   write(mapping: IdMapping): Promise<void>;
   read(table: string, localId: string): Promise<IdMapping | undefined>;
+  /** Whether a held upload or an unsettled local write may still map `localId`. */
+  pending(table: string, localId: string): Promise<boolean>;
   /** The mapping hosted id `convexId` names: its live mapping, else the deleted one created last. */
   hosted: { read(table: string, convexId: string): Promise<IdMapping | undefined> };
   /** Up to `limit` of `table`'s mappings past the local id `after`, by local id. */

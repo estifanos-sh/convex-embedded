@@ -28,6 +28,23 @@ impl Id<'_> {
         })
     }
 
+    /// Whether a write still pending may give `local_id` its hosted id: a file's held upload, or
+    /// a row's unsettled local write. Once neither stands, the id maps as it is now or never.
+    pub fn pending(&self, table: &str, local_id: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            Ident::decode(table)?;
+            txn.store().validate_id_mapping_table(table)?;
+            if table == "_storage" {
+                let identity = txn.identity_key.read();
+                return Ok(txn
+                    .driver
+                    .keys(&mut |keys| keys.upload_read(&identity, local_id))?
+                    .is_some());
+            }
+            txn.row_has_pending_edit(table, local_id)
+        })
+    }
+
     /// Up to `limit` of `table`'s mappings past the local id `after`, by local id.
     pub fn page(
         &self,

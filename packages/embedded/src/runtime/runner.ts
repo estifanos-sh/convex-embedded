@@ -42,7 +42,8 @@ import { randomId } from "../lib/random";
 export type RunnerRoute =
   | { execution: "local"; placement: "replicated" | "local" }
   | { execution: "hosted"; args: Record<string, unknown> }
-  | { execution: "blocked" };
+  | { execution: "blocked" }
+  | { execution: "unmapped" };
 
 /** The port a client drives: the local runtime below, or a page's proxy to a worker's. */
 export interface Runner {
@@ -313,10 +314,7 @@ export class LocalRunner implements Runner {
           );
         }
         if (declared.placement === "remote") {
-          const hosted = await core.registry.hosted(store, args);
-          return hosted === undefined
-            ? { execution: "blocked" }
-            : { execution: "hosted", args: hosted };
+          return LocalRunner.hosted(await core.registry.hosted(store, args));
         }
       }
       const fn = await core.registry.resolve(resolved.scope, resolved.name);
@@ -325,8 +323,15 @@ export class LocalRunner implements Runner {
         return { execution: "local", placement: fn.placement };
       }
     }
-    const hosted = await core.registry.hosted(store, args);
-    return hosted === undefined ? { execution: "blocked" } : { execution: "hosted", args: hosted };
+    return LocalRunner.hosted(await core.registry.hosted(store, args));
+  }
+
+  private static hosted(
+    hosted: Record<string, unknown> | "pending" | "unmapped",
+  ): Exclude<RunnerRoute, { execution: "local" }> {
+    if (hosted === "pending") return { execution: "blocked" };
+    if (hosted === "unmapped") return { execution: "unmapped" };
+    return { execution: "hosted", args: hosted };
   }
 
   async query(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {

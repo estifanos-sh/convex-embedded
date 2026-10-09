@@ -32,7 +32,6 @@ import { EMBEDDED_LOCAL_REFERENCE, Local } from "../local/internal";
 import { fieldPending, storeReopen, remoteDeploymentMismatch } from "../lib/error";
 import { Setup } from "../storage/setup";
 import type { StoreSchema } from "../storage/types";
-import { getTimerTime } from "../lib/time";
 import {
   EmbeddedClosedError,
   EmbeddedError,
@@ -984,46 +983,41 @@ export class EmbeddedClient {
     if (this.closed) throw new EmbeddedClosedError();
   }
 
-  // A route that resolved local once stays local: placement is a property of the function, and
-  // a blocked hosted route waits for the remote pull that can unblock it.
+  // A route that resolved local once stays local: placement is a property of the function. A
+  // hosted route blocked on a local id waits for the remote turn that maps it, however long that
+  // takes, and fails once no pending write can map it.
   private async route(
     runner: Runner,
     name: string,
     args: Record<string, unknown>,
     kind: FunctionKind,
-  ): Promise<Exclude<RunnerRoute, { execution: "blocked" }>> {
+  ): Promise<Extract<RunnerRoute, { execution: "local" | "hosted" }>> {
     // The runtime routes every `local/` name to the device registry, which runs it or refuses it.
     if (name.startsWith(LOCAL_FUNCTION_PREFIX)) return DEVICE_ROUTE;
     const key = `${kind}:${name}`;
     const cached = this.localRoutes.get(key);
     if (cached) return cached;
-    const deadline = getTimerTime() + HOSTED_TIMEOUT_MS;
     while (true) {
       let wake: (() => void) | undefined;
       const changed = new Promise<void>((resolve) => {
         wake = resolve;
       });
-      const unsubscribe = runner.changes.subscribe((commit) => {
-        if (commit.source === "remote") wake?.();
+      // A turn that settles a write or completes an upload may commit no row, so its closing
+      // `remote.tick` span is the event; a commit is one too.
+      const stopTicks = runner.trace.subscribe((span) => {
+        if (span.name === "remote.tick" && span.end !== undefined) wake?.();
       });
+      const stopChanges = runner.changes.subscribe(() => wake?.());
       try {
         const route = await runner.route(name, args, kind);
         if (route.execution === "local") this.localRoutes.set(key, route);
+        if (route.execution === "unmapped") throw new EmbeddedHostedDependencyError();
         if (route.execution !== "blocked") return route;
         if (!this.hosted) throw new EmbeddedOfflineError();
-        const remaining = deadline - getTimerTime();
-        if (remaining <= 0) throw new EmbeddedHostedDependencyError();
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([
-          changed,
-          new Promise<void>((_, reject) => {
-            timer = setTimeout(() => reject(new EmbeddedHostedDependencyError()), remaining);
-          }),
-        ]).finally(() => {
-          if (timer !== undefined) clearTimeout(timer);
-        });
+        await changed;
       } finally {
-        unsubscribe();
+        stopTicks();
+        stopChanges();
       }
     }
   }

@@ -518,6 +518,7 @@ export const BINDING_DECLARATION = {
     "result.delete": { args: { key: "str" } },
     "id.write": { args: { mapping: "IdMapping" } },
     "id.read": { args: { table: "str", localId: "str" }, returns: "IdMapping?" },
+    "id.pending": { args: { table: "str", localId: "str" }, returns: "bool" },
     "id.hostedRead": { args: { table: "str", convexId: "str" }, returns: "IdMapping?" },
     "id.list": { args: { table: "str", after: "str?", limit: "u32" }, returns: "IdMapping[]" },
     "file.write": { args: { input: "FileStore" } },
