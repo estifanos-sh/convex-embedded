@@ -360,7 +360,7 @@ impl TreeState {
             .filter(|node| selected(*node).is_none() && !hidden(*node))
             .collect();
         // The order both engines agree on is their names' text order.
-        fallback.sort_by_cached_key(ToString::to_string);
+        fallback.sort_unstable();
         roots.extend(fallback);
 
         Topology {

@@ -170,8 +170,8 @@ pub(super) struct Fallback {
 
 #[derive(Clone)]
 pub(super) struct Fallen {
-    /// The node's name, which the fallen nodes are ordered by in both engines.
-    name: String,
+    /// The node's id, which the fallen nodes are ordered by in both engines, as its bytes.
+    id: OperationId,
     pub(super) node: usize,
 }
 
@@ -190,18 +190,14 @@ impl Fallback {
         if !self.held.insert(node) {
             return;
         }
-        let name = id.to_string();
-        match self
-            .order
-            .seek(|held| held.name.as_str().cmp(name.as_str()))
-        {
+        match self.order.seek(|held| held.id.cmp(&id)) {
             None => self
                 .order
-                .seed(Fallen { name, node }, &mut |_: &Chunk<Fallen>| {}),
+                .seed(Fallen { id, node }, &mut |_: &Chunk<Fallen>| {}),
             Some((label, at)) => {
                 self.order.edit(
                     label,
-                    |entries| entries.insert(at, Fallen { name, node }),
+                    |entries| entries.insert(at, Fallen { id, node }),
                     &mut |_: &Chunk<Fallen>| {},
                 );
             }
@@ -212,11 +208,7 @@ impl Fallback {
         if !self.held.remove(&node) {
             return;
         }
-        let name = id.to_string();
-        if let Some((label, at)) = self
-            .order
-            .seek(|held| held.name.as_str().cmp(name.as_str()))
-        {
+        if let Some((label, at)) = self.order.seek(|held| held.id.cmp(&id)) {
             self.order.edit(
                 label,
                 |entries| {

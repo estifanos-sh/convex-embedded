@@ -1,5 +1,4 @@
 import { EmbeddedInvalidArgumentError } from "../lib/error";
-import { canonicalJson } from "../lib/hash";
 import { record } from "../lib/record";
 import { mergeValue, valueKey } from "./value.js";
 import type { FieldKind } from "./editor";
@@ -111,7 +110,7 @@ export class Diff {
         if (had) changes.push(Object.freeze({ type: "key", key }));
         continue;
       }
-      if (had && canonicalJson(before[key]) === canonicalJson(after[key])) continue;
+      if (had && valueKey(mergeValue(before[key])) === valueKey(mergeValue(after[key]))) continue;
       changes.push(Object.freeze({ type: "key", key, value: after[key] }));
     }
     return changes;

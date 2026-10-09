@@ -1,5 +1,4 @@
 import { EmbeddedInvalidArgumentError } from "../lib/error";
-import { canonicalJson } from "../lib/hash";
 import { record } from "../lib/record";
 import type { Shape } from "./shape";
 import type {
@@ -13,6 +12,7 @@ import type {
   ScalarSelector,
 } from "./binding";
 import { Diff } from "./diff";
+import { mergeValue, valueKey } from "./value.js";
 import { Patch } from "./patch";
 import type { Editor, PlacementAnchor, Target } from "./editor";
 import type { ContainerKind } from "./operation";
@@ -107,7 +107,7 @@ export class Nested {
         continue;
       }
       if (nested.kind === "value") {
-        if (!had || canonicalJson(before[key]) !== canonicalJson(value))
+        if (!had || convexKey(before[key]) !== convexKey(value))
           await editor.map.assign({ target: at, key, value: plain(value) });
         continue;
       }
@@ -168,7 +168,7 @@ export class Nested {
           }
         return;
       case "cell":
-        if (fresh || canonicalJson(before ?? null) !== canonicalJson(after ?? null))
+        if (fresh || convexKey(before) !== convexKey(after))
           await editor.cell.assign({ target: narrow(ref, "cell"), value: plain(after ?? null) });
         return;
       case "map":
@@ -298,7 +298,7 @@ export class Nested {
     const occurrences = (values: unknown[]) => {
       const seen = new Map<string, number>();
       return values.map((value) => {
-        const spelled = canonicalJson(value ?? null);
+        const spelled = convexKey(value);
         const count = seen.get(spelled) ?? 0;
         seen.set(spelled, count + 1);
         return `${count}:${spelled}`;
@@ -525,12 +525,11 @@ function rich(value: unknown): { text: string; marks: readonly Mark[] } {
   };
 }
 
-/** Each character's marks, key to its value spelled canonically. */
+/** Each character's marks, key to its value's Convex index key. */
 function marksAt(marks: readonly Mark[], length: number): Map<string, string>[] {
   const at = Array.from({ length }, () => new Map<string, string>());
   for (const { from, to, key, value } of marks)
-    for (let index = from; index < to; index += 1)
-      at[index]?.set(key, canonicalJson(value ?? null));
+    for (let index = from; index < to; index += 1) at[index]?.set(key, convexKey(value));
   return at;
 }
 
@@ -644,4 +643,9 @@ function narrow<K extends ContainerKind>(ref: Ref, kind: K): Ref<K> {
       `A ${kind} is written where the field holds a ${ref.kind}`,
     );
   return ref as Ref<K>;
+}
+
+/** A value's Convex index key: equal exactly when Convex holds the values equal. */
+function convexKey(value: unknown): string {
+  return valueKey(mergeValue(value ?? null));
 }
