@@ -52,3 +52,39 @@ test("a filtered page stops at maximumRowsRead, split required", async () => {
     expect(page).toMatchObject({ page: [], isDone: false, pageStatus: "SplitRequired" });
   }, settings(20));
 });
+
+/**
+ * Convex checks the byte limit before it finds a range exhausted, so a page whose last row
+ * reaches `maximumBytesRead` as the range runs out is cut, not done (`index_range.rs`).
+ */
+test("a page whose range runs out at maximumBytesRead is split required, not done", async () => {
+  await hegel.testAsync(async (tc) => {
+    const rows = tc.draw(gs.integers({ minValue: 1, maxValue: 4 }));
+    const store = new RetainedResultStore(runtime, false);
+    for (let row = 0; row < rows; row += 1) {
+      const id = localIdForIndex("members", row);
+      store.docs.set(id, { _id: id, _creationTime: row + 1, user: "z" });
+    }
+    const runner = new LocalRunner({ split }, store, runtime, {});
+    const page = await runner.query("split:enrolled", {
+      paginationOpts: { numItems: rows + 1, cursor: null, maximumBytesRead: 1 },
+      user: "z",
+    });
+    expect(page).toMatchObject({ isDone: false, pageStatus: "SplitRequired" });
+  }, settings(10));
+});
+
+/** Convex reads the limits as positive integers and refuses any other (`async_syscall.rs`). */
+test("a page with a limit that is no positive integer is refused", async () => {
+  await hegel.testAsync(async (tc) => {
+    const limit = tc.draw(gs.sampledFrom([0, -1, 1.5]));
+    const named = tc.draw(gs.sampledFrom(["maximumRowsRead", "maximumBytesRead"]));
+    const runner = new LocalRunner({ split }, new RetainedResultStore(runtime, false), runtime, {});
+    await expect(
+      runner.query("split:enrolled", {
+        paginationOpts: { numItems: 1, cursor: null, [named]: limit },
+        user: "z",
+      }),
+    ).rejects.toMatchObject({ code: "EMBEDDED_INVALID_ARGUMENT" });
+  }, settings(10));
+});

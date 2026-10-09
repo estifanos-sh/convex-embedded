@@ -114,6 +114,8 @@ export class ProjectedQuery implements HostedQuery {
   }
 
   async paginate(options: PaginationOptions): Promise<PaginationResult<GenericDocument>> {
+    const refusal = Scan.refusal(options);
+    if (refusal !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refusal);
     const boundary = this.capture.seek;
     this.capture.seek = undefined;
     const { index, range, order, predicates } = this.source;
@@ -281,6 +283,9 @@ export class ProjectedQuery implements HostedQuery {
           return page(false, key(row).encode());
       }
     if (end !== undefined) return page(false, end.encode());
+    scan.drained();
+    const read = scan.cut ? scan.last : undefined;
+    if (read !== undefined) return page(false, key(read).encode());
     const last = rows.at(-1);
     return page(true, (last === undefined ? seek.at : key(last)).encode());
   }

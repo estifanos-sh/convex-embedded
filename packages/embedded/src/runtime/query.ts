@@ -475,6 +475,8 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
 
   async paginate(options: PaginationOptions): Promise<PaginationResult<Doc<DM, T>>> {
     integer(options.numItems, "paginate", 1);
+    const refusal = Scan.refusal(options);
+    if (refusal !== undefined) throw new EmbeddedInvalidArgumentError(refusal);
     const query = this.use();
     const orderFields = query.orderFields();
     const signature = query.signature();
@@ -516,6 +518,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         }
       }
     }
+    if (exhausted) scan?.drained();
     // A page a limit cut ends after the last row it read, whether or not that row passed.
     const cut = scan?.cut === true ? scan.last : undefined;
     if (cut !== undefined) exhausted = false;

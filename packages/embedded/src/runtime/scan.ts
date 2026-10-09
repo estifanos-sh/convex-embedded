@@ -16,8 +16,10 @@ const SOFT_PAGE_ROWS = 6_144;
  * `split_cursor_position`, `crates/isolate/src/environment/udf/async_syscall.rs`
  * `read_page_from_query`; the `pageStatus` values are convex-js `src/server/pagination.ts`'s).
  * `maximumRowsRead` counts the rows the index yields before any filter, and `maximumBytesRead`
- * their bytes, each checked before the next row so a page reads at least one; a page pinned at
- * an end reads its whole range. A page cut by either ends after the last row it read and is
+ * their bytes, each checked before the next row so a page reads at least one; the byte limit is
+ * checked before the range is found exhausted and the row limit after, so a range that runs out
+ * as its last row reaches the byte limit is cut and one that runs out at the row limit is done
+ * (`index_range.rs` `start_next`). A page pinned at an end reads its whole range. A page cut by either ends after the last row it read and is
  * `"SplitRequired"`; one past three quarters of its limits, or of 8,192 rows, is
  * `"SplitRecommended"`; its split cursor stands after the middle row read, once it read more than
  * two.
@@ -42,6 +44,31 @@ export class Scan<Row extends object> {
       ((maximumRowsRead !== undefined && this.rows.length >= maximumRowsRead) ||
         (maximumBytesRead !== undefined && this.bytes >= maximumBytesRead));
     return this.cut;
+  }
+
+  /**
+   * The refusal of limits Convex refuses, `queryPage`'s own text, or `undefined`: each must be a
+   * positive integer (`async_syscall.rs` `query_page` reads them as `usize` and refuses zero).
+   */
+  static refusal(
+    options: Pick<PaginationOptions, "maximumRowsRead" | "maximumBytesRead">,
+  ): string | undefined {
+    const { maximumRowsRead, maximumBytesRead } = options;
+    return [maximumRowsRead, maximumBytesRead].every(
+      (limit) => limit === undefined || (Number.isSafeInteger(limit) && limit > 0),
+    )
+      ? undefined
+      : "maximumRowsRead and maximumBytesRead must be greater than 0";
+  }
+
+  /** Marks the range run out: cut when the rows read already reach the byte limit. */
+  drained(): void {
+    const { maximumBytesRead } = this.options;
+    this.cut ||=
+      !this.pinned &&
+      this.rows.length > 0 &&
+      maximumBytesRead !== undefined &&
+      this.bytes >= maximumBytesRead;
   }
 
   /** The last row read, which a cut page's cursor stands after. */
