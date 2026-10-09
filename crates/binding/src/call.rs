@@ -3824,19 +3824,19 @@ impl ChangedRow {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cursor {
     pub path: String,
-    pub boundary: String,
+    pub boundary: Value,
 }
 
 impl Cursor {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.path);
-        out.str(&self.boundary);
+        Value::write(&self.boundary, out);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             path: input.str()?,
-            boundary: input.str()?,
+            boundary: Value::read(input)?,
         })
     }
 
@@ -3844,7 +3844,7 @@ impl Cursor {
     pub fn draw(tc: &hegel::TestCase) -> Self {
         Self {
             path: tc.draw(gs::text().max_size(12)),
-            boundary: tc.draw(gs::text().max_size(12)),
+            boundary: Value::draw(tc, 2),
         }
     }
 }
@@ -3852,32 +3852,32 @@ impl Cursor {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Subscription {
     pub r#fn: String,
-    pub args: String,
+    pub args: Value,
     pub result_cache_key: String,
     pub cursor: Option<Cursor>,
-    pub end: Option<String>,
+    pub end: Option<Value>,
 }
 
 impl Subscription {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.r#fn);
-        out.str(&self.args);
+        Value::write(&self.args, out);
         out.str(&self.result_cache_key);
         out.option(self.cursor.as_ref(), &mut |out, v0| {
             v0.encode(out);
         });
         out.option(self.end.as_ref(), &mut |out, v0| {
-            out.str(v0);
+            Value::write(v0, out);
         });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             r#fn: input.str()?,
-            args: input.str()?,
+            args: Value::read(input)?,
             result_cache_key: input.str()?,
             cursor: input.option(&mut |input| Cursor::decode(input))?,
-            end: input.option(&mut |input| input.str())?,
+            end: input.option(&mut |input| Value::read(input))?,
         })
     }
 
@@ -3885,12 +3885,10 @@ impl Subscription {
     pub fn draw(tc: &hegel::TestCase) -> Self {
         Self {
             r#fn: tc.draw(gs::text().max_size(12)),
-            args: tc.draw(gs::text().max_size(12)),
+            args: Value::draw(tc, 2),
             result_cache_key: tc.draw(gs::text().max_size(12)),
             cursor: tc.draw(gs::booleans()).then(|| Cursor::draw(tc)),
-            end: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::text().max_size(12))),
+            end: tc.draw(gs::booleans()).then(|| Value::draw(tc, 2)),
         }
     }
 }

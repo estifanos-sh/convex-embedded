@@ -185,7 +185,7 @@ impl RemoteHost {
     }
 
     pub(crate) fn scope_write(&self, scope: binding::Scope) -> Result<(), Failure> {
-        let scope = RemoteScope::try_from(scope)?;
+        let scope = RemoteScope::from(scope);
         Ok(block_on(self.resident.scope_write(scope))?)
     }
 

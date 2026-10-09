@@ -390,14 +390,14 @@ export const BINDING_DECLARATION = {
     },
     Reroot: { fields: { table: "str", id: "str", revId: "str" } },
     ChangedRow: { fields: { table: "str", id: "str", fields: "str[]" } },
-    Cursor: { fields: { path: "str", boundary: "json" } },
+    Cursor: { fields: { path: "str", boundary: "value" } },
     Subscription: {
       fields: {
         fn: "str",
-        args: "json",
+        args: "value",
         resultCacheKey: "str",
         cursor: "Cursor?",
-        end: "json?",
+        end: "value?",
       },
     },
     Scope: { fields: { hold: "Subscription[]", release: "Subscription[]" } },

@@ -147,7 +147,7 @@ impl binding::Remote for Lane {
     ) -> impl Future<Output = Result<(), Failure>> + Send {
         let remote = self.resident();
         async move {
-            let scope = RemoteScope::try_from(scope)?;
+            let scope = RemoteScope::from(scope);
             Ok(remote?.scope_write(scope).await?)
         }
     }

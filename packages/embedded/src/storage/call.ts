@@ -440,14 +440,14 @@ export interface ChangedRow {
 }
 export interface Cursor {
   path: string;
-  boundary: string;
+  boundary: ConvexValue;
 }
 export interface Subscription {
   fn: string;
-  args: string;
+  args: ConvexValue;
   resultCacheKey: string;
   cursor?: Cursor;
-  end?: string;
+  end?: ConvexValue;
 }
 export interface Scope {
   hold: Subscription[];
@@ -2719,35 +2719,35 @@ function readChangedRow(input: Reader): ChangedRow {
 }
 function writeCursor(out: Writer, value: Cursor): void {
   out.str(value.path);
-  out.str(value.boundary);
+  out.value(value.boundary);
 }
 function readCursor(input: Reader): Cursor {
   const $path = input.str();
-  const $boundary = input.str();
+  const $boundary = input.value();
   const result: Cursor = { path: $path, boundary: $boundary };
   return result;
 }
 function writeSubscription(out: Writer, value: Subscription): void {
   out.str(value.fn);
-  out.str(value.args);
+  out.value(value.args);
   out.str(value.resultCacheKey);
   if (value.cursor === undefined || value.cursor === null) out.byte(0);
   else {
     out.byte(1);
     writeCursor(out, value.cursor);
   }
-  if (value.end === undefined || value.end === null) out.byte(0);
+  if (value.end === undefined) out.byte(0);
   else {
     out.byte(1);
-    out.str(value.end);
+    out.value(value.end);
   }
 }
 function readSubscription(input: Reader): Subscription {
   const $fn = input.str();
-  const $args = input.str();
+  const $args = input.value();
   const $resultCacheKey = input.str();
   const $cursor = input.bool() ? readCursor(input) : undefined;
-  const $end = input.bool() ? input.str() : undefined;
+  const $end = input.bool() ? input.value() : undefined;
   const result: Subscription = { fn: $fn, args: $args, resultCacheKey: $resultCacheKey };
   if ($cursor !== undefined) result.cursor = $cursor;
   if ($end !== undefined) result.end = $end;

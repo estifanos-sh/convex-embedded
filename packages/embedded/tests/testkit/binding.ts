@@ -1178,16 +1178,16 @@ export function drawChangedRow(tc: TestCase): ChangedRow {
 }
 export function drawCursor(tc: TestCase): Cursor {
   const $path = tc.draw(TEXT);
-  const $boundary = tc.draw(TEXT);
+  const $boundary = drawValue(tc, 2);
   const result: Cursor = { path: $path, boundary: $boundary };
   return result;
 }
 export function drawSubscription(tc: TestCase): Subscription {
   const $fn = tc.draw(TEXT);
-  const $args = tc.draw(TEXT);
+  const $args = drawValue(tc, 2);
   const $resultCacheKey = tc.draw(TEXT);
   const $cursor = tc.draw(gs.booleans()) ? drawCursor(tc) : undefined;
-  const $end = tc.draw(gs.booleans()) ? tc.draw(TEXT) : undefined;
+  const $end = tc.draw(gs.booleans()) ? drawValue(tc, 2) : undefined;
   const result: Subscription = { fn: $fn, args: $args, resultCacheKey: $resultCacheKey };
   if ($cursor !== undefined) result.cursor = $cursor;
   if ($end !== undefined) result.end = $end;

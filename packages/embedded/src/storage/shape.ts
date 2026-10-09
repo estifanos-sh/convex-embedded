@@ -454,16 +454,21 @@ function settlement(value: Call.Settlement): RemoteMutationSettlement {
   return { ...caused, outcome: "rejected", code };
 }
 
-/** The subscriptions a scope moves; each query's arguments, boundary and end stay JSON text. */
+/** The subscriptions a scope moves, each query's arguments, boundary and end as the values their Convex JSON spells. */
 export function encodeScope(scope: RemoteScope): Call.Scope {
   const subscription = (held: RemoteSubscription): Call.Subscription => ({
     fn: held.fn,
-    args: JSON.stringify(held.args),
+    args: RuntimeValue.convex(held.args),
     resultCacheKey: held.resultCacheKey,
     ...(held.cursor === undefined
       ? {}
-      : { cursor: { path: held.cursor.path, boundary: JSON.stringify(held.cursor.boundary) } }),
-    ...(held.end === undefined ? {} : { end: JSON.stringify(held.end) }),
+      : {
+          cursor: {
+            path: held.cursor.path,
+            boundary: RuntimeValue.convex(held.cursor.boundary),
+          },
+        }),
+    ...(held.end === undefined ? {} : { end: RuntimeValue.convex(held.end) }),
   });
   return { hold: scope.hold.map(subscription), release: scope.release.map(subscription) };
 }

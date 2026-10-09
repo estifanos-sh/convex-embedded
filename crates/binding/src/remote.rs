@@ -46,50 +46,29 @@ impl TryFrom<RemoteOptions> for RemoteConfig {
     }
 }
 
-impl TryFrom<Scope> for RemoteScope {
-    type Error = Failure;
-
-    /// The subscriptions a host took on and let go; each query's arguments, cursor boundary and
-    /// pinned end stay the JSON the deployment reads them as.
-    fn try_from(scope: Scope) -> Result<Self, Failure> {
+impl From<Scope> for RemoteScope {
+    /// The subscriptions a host took on and let go.
+    fn from(scope: Scope) -> Self {
         let subscriptions = |subscriptions: Vec<Subscription>| {
             subscriptions
                 .into_iter()
-                .map(|subscription| {
-                    Ok(RemoteSubscription {
-                        pull_fn: subscription.r#fn,
-                        pull_args: json(&subscription.args)?,
-                        result_cache_key: subscription.result_cache_key,
-                        cursor: subscription
-                            .cursor
-                            .map(|cursor| {
-                                Ok::<_, Failure>(RemoteCursor {
-                                    path: cursor.path,
-                                    boundary: json(&cursor.boundary)?,
-                                })
-                            })
-                            .transpose()?,
-                        end: subscription.end.as_deref().map(json).transpose()?,
-                    })
+                .map(|subscription| RemoteSubscription {
+                    pull_fn: subscription.r#fn,
+                    pull_args: subscription.args,
+                    result_cache_key: subscription.result_cache_key,
+                    cursor: subscription.cursor.map(|cursor| RemoteCursor {
+                        path: cursor.path,
+                        boundary: cursor.boundary,
+                    }),
+                    end: subscription.end,
                 })
-                .collect::<Result<Vec<_>, Failure>>()
+                .collect()
         };
-        Ok(Self {
-            hold: subscriptions(scope.hold)?,
-            release: subscriptions(scope.release)?,
-        })
+        Self {
+            hold: subscriptions(scope.hold),
+            release: subscriptions(scope.release),
+        }
     }
-}
-
-#[cold]
-#[inline(never)]
-fn unparsed(error: &storage::StorageError) -> Failure {
-    RemoteError::Command(format!("scope was not a scope: {error}")).into()
-}
-
-/// The Convex value the Convex JSON `text` spells.
-fn json(text: &str) -> Result<storage::Value, Failure> {
-    storage::json::parse(text).map_err(|error| unparsed(&error))
 }
 
 fn count(value: usize) -> u32 {

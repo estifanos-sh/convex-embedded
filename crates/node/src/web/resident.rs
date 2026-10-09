@@ -196,7 +196,7 @@ impl binding::Remote for Web {
     ) -> impl Future<Output = Result<(), Failure>> + Send {
         let handle = self.resident().map(|remote| remote.handle());
         async move {
-            let scope = RemoteScope::try_from(scope)?;
+            let scope = RemoteScope::from(scope);
             Ok(handle??.queue_scope_write(scope)?)
         }
     }
