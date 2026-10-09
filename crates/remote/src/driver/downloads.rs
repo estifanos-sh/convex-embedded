@@ -1,7 +1,5 @@
 //! Installing the hosted files held pages name, through the host downloader.
 
-use std::time::Duration;
-
 use storage::PendingDownload;
 
 use super::{rows::retry_wait, session::Session, DOWNLOAD_DRAIN_LIMIT};
@@ -14,9 +12,10 @@ pub(super) struct Downloads {
     /// The download a turn took last, so one whose transfer keeps failing never stands in front
     /// of those after it: the next turn starts past it, and wraps around.
     after: Option<String>,
-    /// Turns in a row whose every transfer failed, and when the next may run: each waits twice
-    /// the last, as a refused page does.
+    /// Turns in a row whose every transfer failed.
     failures: u32,
+    /// When the lane next owes a turn: at once while downloads wait behind the ones a turn took,
+    /// and after a turn whose every transfer failed, twice the last wait, as a refused page does.
     due: Option<u64>,
 }
 
@@ -31,10 +30,21 @@ impl Downloads {
         }
     }
 
+    /// When the lane next owes a turn, which the driver asks the host to wake the actor for.
+    #[must_use]
+    pub(super) fn due(&self) -> Option<u64> {
+        self.due
+    }
+
+    /// A page left a file waiting: the lane owes a turn now, unless it is backing off.
+    pub(super) fn owe(&mut self, now: u64) {
+        self.due.get_or_insert(now);
+    }
+
     /// Installs up to [`DOWNLOAD_DRAIN_LIMIT`] waiting downloads. A transfer that fails, or answers
-    /// bytes other than the file's, leaves its download waiting for a later turn: the host is
-    /// asked to wake the actor for the next at once after a turn that installed one, and after a
-    /// turn that installed none once its backoff falls due.
+    /// bytes other than the file's, leaves its download waiting for a later turn: the lane owes
+    /// the next at once after a turn that installed one, and after a turn that installed none
+    /// once its backoff falls due.
     pub(super) async fn drain(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let now = session.clock.monotonic_ms();
@@ -82,15 +92,11 @@ impl Downloads {
         }
         if installed_any || !failed {
             self.failures = 0;
-            self.due = None;
-            if installed_any && (more || failed) {
-                session.transport.arm_wake(Duration::ZERO);
-            }
+            self.due = (installed_any && (more || failed)).then_some(now);
         } else {
             let wait = retry_wait(self.failures);
             self.failures = self.failures.saturating_add(1);
             self.due = Some(now.saturating_add(wait));
-            session.transport.arm_wake(Duration::from_millis(wait));
         }
         Ok(tick)
     }

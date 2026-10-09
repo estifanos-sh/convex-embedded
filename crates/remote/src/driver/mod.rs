@@ -279,9 +279,6 @@ pub struct RemoteDriver {
     /// Set while a page write lost to a crash leaves replay fenced: until the scope is written
     /// and every held query's page has landed again.
     fenced: bool,
-    /// When the host was last asked to wake the actor for a refused page or failed entry due
-    /// again.
-    retry_wake: Option<u64>,
     /// Whether rows applied settlements wrote may still wait to leave the device: set by every
     /// settlement, and from the start, since a store reopened may hold some.
     settled_waiting: bool,
@@ -362,7 +359,6 @@ impl RemoteDriver {
             turn_started_at: None,
             attempts_checked: false,
             fenced: false,
-            retry_wake: None,
             settled_waiting: true,
             scope_written: false,
             indeterminate: false,
@@ -708,20 +704,23 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// A refused page or failed entry is asked again when it falls due, which no socket event
-    /// announces: the host is asked to wake the actor then.
-    fn arm_retry_wake(&mut self) {
-        let due = self.rows.next_retry();
-        if !self.session.connected || due.is_none() || self.retry_wake == due {
-            return;
+    /// Work that falls due later has no socket event to announce it, so the host is asked to wake
+    /// the actor at the earliest deadline any lane owes: a refused page or failed entry asked
+    /// again, a download, or, while disconnected, the next reconnect attempt. A host may keep
+    /// only its latest arm, so the one arm is always for that earliest deadline, recomputed after
+    /// every wake.
+    fn arm_wake(&mut self) {
+        let due = if self.session.connected {
+            [self.rows.next_retry(), self.downloads.due()]
+                .into_iter()
+                .flatten()
+                .min()
+        } else {
+            Some(self.session.deadline_after(RECONNECT_RETRY_DELAY))
+        };
+        if let Some(at) = due {
+            self.session.wake_at(at);
         }
-        let wait = due
-            .unwrap_or_default()
-            .saturating_sub(self.session.clock.monotonic_ms());
-        self.session
-            .transport
-            .arm_wake(std::time::Duration::from_millis(wait));
-        self.retry_wake = due;
     }
 
     /// Lets the rows applied settlements wrote that no held query lists leave the device, once
@@ -894,14 +893,9 @@ impl RemoteDriver {
                 self.turn_started_at = None;
             }
 
-            // A disconnected actor has no socket ingress to wake it, so it asks the host for a
-            // wake instead. `receive_wait` stays valid while the socket is down, so the wake
-            // arrives on the same channel as everything else.
-            if !self.session.connected && !self.session.reconnect_wake_armed {
-                self.session.transport.arm_wake(RECONNECT_RETRY_DELAY);
-                self.session.reconnect_wake_armed = true;
-            }
-            self.arm_retry_wake();
+            // `receive_wait` stays valid while the socket is down, so the wake arrives on the
+            // same channel as everything else.
+            self.arm_wake();
 
             let event = self.wait_for_actor_event(Some(commands)).await;
             match event {
@@ -926,9 +920,8 @@ impl RemoteDriver {
                 // A wake carries no protocol meaning; the actor re-derives what it owes, which is
                 // why a spurious or superseded one is free.
                 ActorEvent::Transport(Ok(TransportEvent::Wake)) => {
-                    self.session.reconnect_wake_armed = false;
+                    self.session.wake_armed = None;
                     if self.session.connected {
-                        self.retry_wake = None;
                         self.turn_begin();
                         let tick = self.complete_actor_turn(RemoteTick::default()).await?;
                         if self.should_observe(&tick) {
@@ -1019,7 +1012,8 @@ impl RemoteDriver {
             .complete_write(&mut self.pushes, applied)?;
         // A file the page left waiting is read on the next turn, which nothing else may announce.
         if downloads {
-            self.session.transport.arm_wake(Duration::ZERO);
+            let now = self.session.clock.monotonic_ms();
+            self.downloads.owe(now);
         }
         if let Some(subscription) = subscription {
             if committed {

@@ -90,10 +90,10 @@ pub(crate) struct Session {
     auth_configured: bool,
     pub connected: bool,
     connection_count: u32,
-    /// Whether a [`RemoteTransport::arm_wake`] is outstanding. Arms are advisory and cheap to
-    /// duplicate, but a disconnected actor that re-armed on every command would leave one host
-    /// timer behind per command in a storm.
-    pub reconnect_wake_armed: bool,
+    /// When the one outstanding [`RemoteTransport::arm_wake`] falls due. A host may keep only the
+    /// latest arm, so an arm is made only for a deadline earlier than this one, and a wake clears
+    /// it for the actor to arm its earliest deadline again.
+    pub wake_armed: Option<u64>,
     /// When a foreground wait may next retry a lost connection: a refused connect is retried at
     /// the idle actor's reconnect pace, never once per receive.
     reconnect_at: u64,
@@ -130,7 +130,7 @@ impl Session {
             auth_configured: false,
             connected: false,
             connection_count: 0,
-            reconnect_wake_armed: false,
+            wake_armed: None,
             reconnect_at: 0,
             last_close_reason: "InitialConnect".to_owned(),
             lifecycle: Lifecycle::Open,
@@ -491,7 +491,7 @@ impl Session {
                 }
             }
             TransportEvent::Timeout => {}
-            TransportEvent::Wake => self.reconnect_wake_armed = false,
+            TransportEvent::Wake => self.wake_armed = None,
             TransportEvent::Closed(reason) => self.reconnect_into(&mut tick, reason).await?,
         }
         Ok(tick)
@@ -505,6 +505,16 @@ impl Session {
             tick.sent += self.flush_outbound().await?;
         }
         Ok(())
+    }
+
+    /// Asks the host to wake the actor at `at`, unless an arm already falls due by then.
+    pub(crate) fn wake_at(&mut self, at: u64) {
+        if self.wake_armed.is_some_and(|armed| armed <= at) {
+            return;
+        }
+        let wait = at.saturating_sub(self.clock.monotonic_ms());
+        self.transport.arm_wake(Duration::from_millis(wait));
+        self.wake_armed = Some(at);
     }
 
     pub(crate) async fn reconnect(&mut self, reason: String) -> RemoteResult<bool> {

@@ -48,8 +48,9 @@ pub trait RemoteTransport {
     /// Ask the host to deliver a [`TransportEvent::Wake`] once `delay` has elapsed.
     ///
     /// Advisory and fire-and-forget. The actor re-derives its own state when it wakes, so a
-    /// spurious, duplicate, or late wake costs nothing, and a host may drop an arm that a later
-    /// one supersedes.
+    /// spurious, duplicate, or late wake costs nothing. It arms again only for a deadline earlier
+    /// than the one outstanding, and once more after each wake, so a host may drop an arm that a
+    /// later one supersedes.
     fn arm_wake(&mut self, delay: Duration);
     fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>>;
 }
