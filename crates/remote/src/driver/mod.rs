@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeSet, VecDeque},
     future::Future as _,
     task::Poll,
     time::Duration,
@@ -785,20 +785,19 @@ impl RemoteDriver {
             self.subscriptions.scope.remove(&key);
             released.insert(key);
         }
-        let mut held = BTreeMap::new();
+        let mut held = BTreeSet::new();
         for subscription in scope.hold {
             if subscription.pull_fn.is_empty() {
                 continue;
             }
             let key = remote_subscription_key(&subscription)?;
             released.remove(&key);
-            self.subscriptions
-                .scope
-                .insert(key.clone(), subscription.clone());
-            held.insert(key, subscription);
+            self.subscriptions.scope.insert(key.clone(), subscription);
+            held.insert(key);
         }
         self.scope_written = true;
-        self.rows.rescope(&released, &held);
+        self.rows
+            .rescope(&released, &held, &self.subscriptions.scope);
         Ok(())
     }
 

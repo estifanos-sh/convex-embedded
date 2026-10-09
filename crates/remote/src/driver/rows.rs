@@ -425,7 +425,8 @@ impl RowsLane {
     pub fn rescope(
         &mut self,
         released: &BTreeSet<String>,
-        held: &BTreeMap<String, RemoteSubscription>,
+        held: &BTreeSet<String>,
+        scope: &BTreeMap<String, RemoteSubscription>,
     ) {
         self.scoped = true;
         for key in released {
@@ -448,7 +449,10 @@ impl RowsLane {
                 self.closing.extend(pages);
             }
         }
-        for (key, subscription) in held {
+        for key in held {
+            let Some(subscription) = scope.get(key) else {
+                continue;
+            };
             self.visit();
             self.subscribed.insert(key.clone());
             if self.pins.get(key) != Some(&Self::pin(subscription)) {
@@ -2067,7 +2071,8 @@ impl RowsLane {
                 };
                 rows.push(pull::PullResultRow {
                     path,
-                    ..row.clone()
+                    table: row.table.clone(),
+                    row_id: row.row_id.clone(),
                 });
             }
             items.extend(more.iter().cloned());
@@ -2114,27 +2119,27 @@ impl RowsLane {
             .ok_or_else(|| RemoteError::protocol("a staged page is held"))?;
         // A page restored at open whose query no scope of this session names keeps its retained
         // result current from what the page itself records.
-        let first = self
-            .entry_pages(&held.scope)
-            .next()
-            .and_then(|(_, first)| self.pages.get(first))
-            .unwrap_or(held);
-        let restored = RemoteSubscription {
-            pull_fn: held.function.clone(),
-            pull_args: first.args.clone(),
-            result_cache_key: held.result_key.clone(),
-            cursor: None,
-            end: None,
+        let restored;
+        let descriptor = match pulls.scope.get(&held.scope) {
+            _ if result.is_none() => None,
+            Some(descriptor) => Some(descriptor),
+            None if held.result_key.is_empty() => None,
+            None => {
+                let first = self
+                    .entry_pages(&held.scope)
+                    .next()
+                    .and_then(|(_, first)| self.pages.get(first))
+                    .unwrap_or(held);
+                restored = RemoteSubscription {
+                    pull_fn: held.function.clone(),
+                    pull_args: first.args.clone(),
+                    result_cache_key: held.result_key.clone(),
+                    cursor: None,
+                    end: None,
+                };
+                Some(&restored)
+            }
         };
-        let descriptor = result
-            .is_some()
-            .then(|| {
-                pulls
-                    .scope
-                    .get(&held.scope)
-                    .or((!held.result_key.is_empty()).then_some(&restored))
-            })
-            .flatten();
         page.result = result.filter(|_| descriptor.is_some());
         let record = storage::RemoteHeldPage {
             subscription: key.clone(),
