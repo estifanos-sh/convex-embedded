@@ -611,13 +611,9 @@ class FakeStorage implements RuntimeStorage {
 
   constructor(readonly remote?: RemoteSurface) {}
 
-  /** This backend widens every bound, so no terminal may trust a scope it did not re-check. */
-  readonly capabilities = { hasExactBounds: false };
-
   /**
-   * A deliberately broad single-page backend: bounds are ignored (the runtime re-checks every
-   * doc) and everything comes back in one page. Rows ARE returned in exact Convex order by the
-   * index fields (then _creationTime, _id), mirroring the real order-key backend.
+   * A single-page backend: every row within the bounds comes back in one page, in exact Convex
+   * order by the index fields (then _creationTime, _id), as the real order-key backend answers.
    */
   readonly doc = {
     read: (_table: string, id: string): Promise<StoredDoc | undefined> =>

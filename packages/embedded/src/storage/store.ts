@@ -3,7 +3,7 @@ import { Change } from "../runtime/change";
 import { Value } from "../runtime/value";
 import { remoteTickTables } from "../runtime/rev";
 import { Batch } from "./batch";
-import type { StorageBackend, StoreBinding } from "./binding";
+import type { StoreBinding } from "./binding";
 import { ReadCache } from "./cache";
 import type {
   CommitOptions,
@@ -20,11 +20,10 @@ import { pendingColumn } from "./types";
  * reads until a commit, a replication tick, or a bound schema changes what they read, and a
  * commit resolves the batch's pending commit timestamp in place.
  */
-export class Store<B extends StoreBinding = StoreBinding> implements StorageBackend {
+export class Store<B extends StoreBinding = StoreBinding> implements StoreBinding {
   private readonly readCache = new ReadCache();
   private readonly batch: Batch;
   private remoteStoreChanged: (() => void) | undefined;
-  readonly capabilities = { hasExactBounds: true };
 
   readonly identity: StoreBinding["identity"];
   readonly doc: StoreBinding["doc"];

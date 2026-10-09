@@ -1,7 +1,7 @@
 import { Value as RuntimeValue } from "./value";
 import type { Value } from "convex/values";
 import { Reference } from "../lib/reference";
-import type { StorageBackend } from "../storage/binding";
+import type { StoreBinding } from "../storage/binding";
 import type {
   FunctionReference,
   FunctionReturnType,
@@ -145,7 +145,7 @@ export interface EmbeddedStore {
   manifest?: RuntimeFunctionManifest;
   modules: ConvexModules;
   schema: StoreSchema;
-  open(): Promise<StorageBackend>;
+  open(): Promise<StoreBinding>;
   /** Deletes the store `open` opens; called only while no store of it is open. */
   delete(): Promise<void>;
 }

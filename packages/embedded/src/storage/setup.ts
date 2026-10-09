@@ -3,7 +3,7 @@ import type { ValidatorJSON } from "convex/values";
 import { EmbeddedError, errorMessage, storageError } from "../lib/error";
 import { record } from "../lib/record";
 import { validateJson } from "../runtime/validate";
-import type { StorageBackend } from "./binding";
+import type { StoreBinding } from "./binding";
 import type { StoreSchema, StoredDoc, TableDef } from "./types";
 
 export interface StoreSetupCandidate {
@@ -41,7 +41,7 @@ export class Setup<R> {
   private readonly deleted = new Set<number>();
 
   constructor(
-    private readonly store: StorageBackend,
+    private readonly store: StoreBinding,
     private readonly options: SetupOptions<R>,
   ) {}
 

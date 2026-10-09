@@ -15,7 +15,6 @@ import type {
   MutationSurface,
   RemoteSurface,
   ResultSurface,
-  RuntimeStorageCapabilities,
   ScheduleSurface,
   StoreSchema,
   UploadSurface,
@@ -99,8 +98,3 @@ type Paths<T, P extends string = ""> = {
  * carries as `invoke(path, args)`. The nested port above is composed over this table once.
  */
 export type StorePath = Paths<NativeBinding>;
-
-/** The port the runtime consumes: the store plus what only a local process holds. */
-export interface StorageBackend extends StoreBinding {
-  readonly capabilities: RuntimeStorageCapabilities;
-}

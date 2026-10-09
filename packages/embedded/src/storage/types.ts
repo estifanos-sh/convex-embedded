@@ -680,12 +680,7 @@ export interface ClockSurface {
   read(): number;
 }
 
-export interface RuntimeStorageCapabilities {
-  hasExactBounds?: boolean;
-}
-
 export interface RuntimeStorage {
-  readonly capabilities?: RuntimeStorageCapabilities;
   readonly identity?: {
     read(): Promise<{ identity: UserIdentity | null; identityKey: string }>;
     write(identityKey: string): Promise<void>;
@@ -703,7 +698,7 @@ export interface RuntimeStorage {
 
 export type RuntimeStorageReader = Pick<
   RuntimeStorage,
-  "capabilities" | "doc" | "merge" | "id" | "result" | "remote"
+  "doc" | "merge" | "id" | "result" | "remote"
 >;
 
 export type RuntimeStorageWriter = RuntimeStorage;

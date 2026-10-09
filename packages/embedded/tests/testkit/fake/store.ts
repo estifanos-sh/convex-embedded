@@ -1,4 +1,4 @@
-import type { StorageBackend, StoreBinding } from "../../../src/storage/binding";
+import type { StoreBinding } from "../../../src/storage/binding";
 import { NativeStore } from "../../../src/storage/native";
 import { Store } from "../../../src/storage/store";
 import type { RemoteTransportIngress } from "../../../src/storage/types";
@@ -7,7 +7,7 @@ import { type Drawn, FakeBinding } from "./binding";
 type Receiver = Exclude<keyof StoreBinding, "setup" | "commit" | "clear" | "close">;
 
 /** The store-level members a test draws over the fake binding; the rest reach the binding. */
-export type StoreDrawn = Partial<Pick<StorageBackend, "setup" | "commit" | "clear" | "close">> & {
+export type StoreDrawn = Partial<Pick<StoreBinding, "setup" | "commit" | "clear" | "close">> & {
   [K in Receiver]?: Partial<StoreBinding[K]>;
 } & { binding?: Seam };
 

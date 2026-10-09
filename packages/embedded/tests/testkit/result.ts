@@ -76,8 +76,6 @@ export class RetainedResultStore implements RuntimeStorage {
     private readonly withRemote = true,
   ) {}
 
-  readonly capabilities = { hasExactBounds: false };
-
   readonly doc = {
     read: (_table: string, id: string): Promise<StoredDoc | undefined> =>
       Promise.resolve(this.docs.get(id)),

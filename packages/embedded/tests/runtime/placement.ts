@@ -374,7 +374,6 @@ async function localRunner(localModules: LocalModuleMap): Promise<Runner> {
 function fakeStore(): RuntimeStorageWriter {
   const id = "documents|00000000000040008000000000000001";
   return {
-    capabilities: { hasExactBounds: true },
     clock: { read: () => 10 },
     commit: async () => ({ changedTables: [], changes: [], commitSeq: 1 }),
     doc: {

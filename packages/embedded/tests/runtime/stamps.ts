@@ -30,7 +30,6 @@ const existing = "documents|00000000000040008000000000000001";
 
 function fractionalStore(): RuntimeStorageWriter {
   return {
-    capabilities: { hasExactBounds: true },
     clock: { read: () => 1_758_400_000_000.015_625 },
     commit: async () => ({ changedTables: [], changes: [], commitSeq: 1 }),
     doc: {

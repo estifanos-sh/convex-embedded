@@ -1,6 +1,6 @@
 import { temporaryPath as path } from "../testkit/runtime";
 import { nativeModule, openNativeStore } from "../testkit/native";
-import type { StorageBackend } from "../../src/storage/binding";
+import type { StoreBinding } from "../../src/storage/binding";
 
 import { describe, expect, test } from "vitest";
 
@@ -34,7 +34,7 @@ const boolSchema: StoreSchema = {
   ],
 };
 
-function open(path: string, identityKey = ""): Promise<StorageBackend> {
+function open(path: string, identityKey = ""): Promise<StoreBinding> {
   return openNativeStore(nativeModule().Store, path, { identityKey });
 }
 

@@ -1,4 +1,4 @@
-import type { StorageBackend } from "../storage/binding";
+import type { StoreBinding } from "../storage/binding";
 import type { RuntimeStorageWriter, ScheduledFunctionKind } from "../storage/types";
 import { Reference } from "../lib/reference";
 import { EMBEDDED_LOCAL_REFERENCE, Local } from "../local/internal";
@@ -18,7 +18,7 @@ export interface RuntimeCalls {
  * optionality is load-bearing and every read of one stays guarded.
  */
 export type ServiceStore = RuntimeStorageWriter &
-  Partial<Pick<StorageBackend, "blob" | "clear" | "file" | "schedule" | "upload">>;
+  Partial<Pick<StoreBinding, "blob" | "clear" | "file" | "schedule" | "upload">>;
 
 export function fullStore(store: RuntimeStorageWriter): ServiceStore {
   return store as ServiceStore;

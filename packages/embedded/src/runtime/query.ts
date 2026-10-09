@@ -442,7 +442,6 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     query.tracker?.authority?.readCount();
     if (
       query.searching === undefined &&
-      query.store.capabilities?.hasExactBounds === true &&
       !query.predicates.length &&
       query.activeOverlay() === undefined &&
       boundsExact(query.bounds)
@@ -611,10 +610,10 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
 
     const { bounds, def } = this;
     const resumeAfterKey = after?.map((value) => column(value, "index key"));
-    // A store with exact bounds answers only rows its index holds within them, so its own rows
-    // skip the check; a pending or undefined endpoint, and a row a draft or device field
-    // rewrote, are checked.
-    const exact = this.store.capabilities?.hasExactBounds === true && boundsExact(bounds);
+    // The store answers only rows its index holds within the bounds, so its own rows skip the
+    // check; a pending or undefined endpoint, and a row a draft or device field rewrote, are
+    // checked.
+    const exact = boundsExact(bounds);
     const watch = this.watcher();
     const merge = watch ? this.disclosure?.fields(def.name) : undefined;
     let cursor: string | undefined;

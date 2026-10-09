@@ -109,6 +109,7 @@ export function idStorage(mappings: Map<string, IdMapping>) {
   };
 }
 
+/** The table's rows within the read's bounds, in its index order, as the store answers them. */
 export function orderedRows(
   schema: StoreSchema,
   docs: Iterable<StoredDoc>,
@@ -122,8 +123,21 @@ export function orderedRows(
   const dir = spec.order === "desc" ? -1 : 1;
   const at = (doc: StoredDoc, field: string): unknown =>
     field.split(".").reduce<unknown>((cur, seg) => (cur as Record<string, unknown>)?.[seg], doc);
+  const holds = (doc: StoredDoc): boolean =>
+    (spec.bounds ?? []).every((bound, position) => {
+      const value = at(doc, fields[position] ?? "") as Value;
+      if (bound.kind === "eq") return compareValues(value, bound.value as Value) === 0;
+      const low =
+        bound.lowerInclusive === undefined ? 1 : compareValues(value, bound.lower as Value);
+      const high =
+        bound.upperInclusive === undefined ? -1 : compareValues(value, bound.upper as Value);
+      return (
+        (bound.lowerInclusive === true ? low >= 0 : low > 0) &&
+        (bound.upperInclusive === true ? high <= 0 : high < 0)
+      );
+    });
   return [...docs]
-    .filter((doc) => doc._id.startsWith(`${spec.table}|`))
+    .filter((doc) => doc._id.startsWith(`${spec.table}|`) && holds(doc))
     .sort((a, b) => {
       for (const field of fields) {
         const c = compareValues(at(a, field) as Value, at(b, field) as Value);
