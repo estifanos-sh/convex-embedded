@@ -23,6 +23,13 @@ interface Loaded {
   table: string;
 }
 
+/** The rows table as drawn: its columns, its body, and each row's line by id. */
+interface Grid {
+  fields: string[];
+  body: HTMLTableSectionElement;
+  lines: Map<string, HTMLTableRowElement>;
+}
+
 /** The store's tables, one page at a time, with one document open to read, edit, or erase. */
 export class DataTab implements Tab {
   readonly id = "data";
@@ -39,6 +46,9 @@ export class DataTab implements Tab {
   private stops: Array<() => void> = [];
   private readonly list = el("aside", { className: "ce-data-list" });
   private readonly main = el("main", { className: "ce-data-main" });
+  private readonly head = el("div", { className: "ce-data-head" });
+  private readonly sentinel = el("div", { className: "ce-sentinel" });
+  private grid: Grid | undefined;
   private readonly detail = el("aside", { className: "ce-admin-detail" });
   private readonly root = el("div", { className: "ce-data" }, this.list, this.main, this.detail);
   private readonly sentinels = new IntersectionObserver(
@@ -116,9 +126,11 @@ export class DataTab implements Tab {
     void this.load(loaded.table);
   }
 
+  /** A next page appends its rows to the table drawn; anything else draws the tab again. */
   private async load(table: string, cursor: string | null = null): Promise<void> {
     const generation = this.generation;
     const previous = this.loaded;
+    const appending = cursor !== null && previous?.table === table && this.grid !== undefined;
     const loaded: Loaded = {
       cursor,
       error: null,
@@ -133,11 +145,14 @@ export class DataTab implements Tab {
       this.editing = false;
       this.editError = "";
     }
-    this.render();
+    if (appending) this.renderHead();
+    else this.render();
+    let rows: Record<string, unknown>[] = [];
     try {
       const page = await this.client[handle].store.rows(table, cursor);
       if (generation !== this.generation || this.loaded !== loaded) return;
-      loaded.rows = loaded.rows.concat(page.rows);
+      rows = page.rows;
+      for (const row of rows) loaded.rows.push(row);
       loaded.cursor = page.cursor;
     } catch (error) {
       if (generation !== this.generation || this.loaded !== loaded) return;
@@ -145,8 +160,48 @@ export class DataTab implements Tab {
       loaded.cursor = null;
     }
     loaded.loading = false;
-    this.render();
+    if (appending && loaded.error === null) this.append(rows);
+    else this.render();
     if (loaded.stale) this.refresh();
+  }
+
+  /** Appends a page's rows to the table, drawing it again only when they bring a new column. */
+  private append(rows: Record<string, unknown>[]): void {
+    const { grid, loaded } = this;
+    if (grid === undefined || loaded === undefined) return;
+    if (rows.some((row) => Object.keys(row).some((key) => !grid.fields.includes(key)))) {
+      this.renderMain();
+      return;
+    }
+    this.renderHead();
+    grid.body.append(...rows.map((row) => this.line(grid, row)));
+    this.observe(loaded);
+  }
+
+  /**
+   * Watches the sentinel below the table while another page follows; a fresh observation reports
+   * at once, so a page too short to scroll still loads the next.
+   */
+  private observe(loaded: Loaded): void {
+    this.sentinels.disconnect();
+    if (loaded.cursor === null || loaded.error !== null) {
+      this.sentinel.remove();
+      return;
+    }
+    this.main.append(this.sentinel);
+    this.sentinels.observe(this.sentinel);
+  }
+
+  private select(id: string | null): void {
+    const lines = this.grid?.lines;
+    const previous = this.selected === null ? undefined : lines?.get(this.selected);
+    if (previous !== undefined) previous.dataset.active = "false";
+    const next = id === null ? undefined : lines?.get(id);
+    if (next !== undefined) next.dataset.active = "true";
+    this.selected = id;
+    this.editing = false;
+    this.editError = "";
+    this.renderDetail();
   }
 
   private render(): void {
@@ -178,6 +233,7 @@ export class DataTab implements Tab {
     const { loaded } = this;
     const { local } = this.client.connection.get();
     this.sentinels.disconnect();
+    this.grid = undefined;
     if (local.status === "failed") {
       replace(
         this.main,
@@ -208,23 +264,10 @@ export class DataTab implements Tab {
       return;
     }
     const schema = this.tables?.find((table) => table.name === loaded.table);
+    this.renderHead();
     replace(
       this.main,
-      el(
-        "div",
-        { className: "ce-data-head" },
-        el("strong", { text: loaded.table }),
-        el("span", { text: `${loaded.rows.length} loaded` }),
-        local.status === "ready" && !local.durable
-          ? el("span", {
-              className: "ce-status",
-              dataset: { tone: "error" },
-              text: "In memory: lost on reload (see runtime.open)",
-            })
-          : null,
-        loaded.loading ? el("span", { text: "loading" }) : null,
-        button("Clear local data", () => void this.clear(), "ce-button-danger"),
-      ),
+      this.head,
       schema?.indexes.length
         ? el(
             "div",
@@ -255,44 +298,54 @@ export class DataTab implements Tab {
           ? empty(loaded.loading ? "Loading rows..." : "No rows.")
           : this.table(loaded.rows),
     );
-    if (loaded.cursor !== null && loaded.error === null) {
-      const sentinel = el("div", { className: "ce-sentinel" });
-      this.main.append(sentinel);
-      this.sentinels.observe(sentinel);
-    }
+    this.observe(loaded);
+  }
+
+  private renderHead(): void {
+    const { loaded } = this;
+    const { local } = this.client.connection.get();
+    if (loaded === undefined) return;
+    replace(
+      this.head,
+      el("strong", { text: loaded.table }),
+      el("span", { text: `${loaded.rows.length} loaded` }),
+      local.status === "ready" && !local.durable
+        ? el("span", {
+            className: "ce-status",
+            dataset: { tone: "error" },
+            text: "In memory: lost on reload (see runtime.open)",
+          })
+        : null,
+      loaded.loading ? el("span", { text: "loading" }) : null,
+      button("Clear local data", () => void this.clear(), "ce-button-danger"),
+    );
   }
 
   private table(rows: Record<string, unknown>[]): HTMLElement {
-    const fields = columns(rows);
+    const grid: Grid = { fields: columns(rows), body: el("tbody"), lines: new Map() };
+    this.grid = grid;
+    grid.body.append(...rows.map((row) => this.line(grid, row)));
     return el(
       "table",
       { className: "ce-table" },
-      el("thead", {}, el("tr", {}, ...fields.map((column) => el("th", { text: column })))),
-      el(
-        "tbody",
-        {},
-        ...rows.map((row) => {
-          const id = rowId(row);
-          return el(
-            "tr",
-            {
-              className: "ce-row",
-              dataset: { active: id === this.selected },
-              on: {
-                click: () => {
-                  this.selected = id;
-                  this.editing = false;
-                  this.editError = "";
-                  this.renderMain();
-                  this.renderDetail();
-                },
-              },
-            },
-            ...fields.map((column) => el("td", {}, cell(row[column]))),
-          );
-        }),
-      ),
+      el("thead", {}, el("tr", {}, ...grid.fields.map((column) => el("th", { text: column })))),
+      grid.body,
     );
+  }
+
+  private line(grid: Grid, row: Record<string, unknown>): HTMLTableRowElement {
+    const id = rowId(row);
+    const line = el(
+      "tr",
+      {
+        className: "ce-row",
+        dataset: { active: id === this.selected },
+        on: { click: () => this.select(id) },
+      },
+      ...grid.fields.map((column) => el("td", {}, cell(row[column]))),
+    );
+    grid.lines.set(id, line);
+    return line;
   }
 
   private renderDetail(): void {
@@ -324,12 +377,7 @@ export class DataTab implements Tab {
               })
             : null,
           button("Copy ID", () => void navigator.clipboard?.writeText(selected)),
-          button("Close", () => {
-            this.selected = null;
-            this.editing = false;
-            this.renderMain();
-            this.renderDetail();
-          }),
+          button("Close", () => this.select(null)),
         ),
       ),
       this.editing && editable
