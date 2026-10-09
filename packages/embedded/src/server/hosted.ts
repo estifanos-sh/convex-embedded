@@ -9,10 +9,11 @@ import type {
 } from "convex/server";
 import { hostedError } from "../lib/error";
 
-import { getDocumentSize, jsonToConvex, type JSONValue } from "convex/values";
+import { jsonToConvex, type JSONValue } from "convex/values";
 
 import { canonicalJson } from "../lib/hash";
 import { Filter } from "../runtime/filter";
+import { Scan } from "../runtime/scan";
 import { assertReplicatedIndex } from "../schema/define";
 import { fieldValue } from "../schema/field";
 import type { Capture } from "./capture";
@@ -54,15 +55,6 @@ interface Source {
 
 /** Builds the query afresh over its index with `range` in place of the one it was given, unfiltered. */
 type Rebuild = (range: RangeCallback) => HostedQuery;
-
-/**
- * Convex's per-transaction read limits (32,000 documents scanned, 16 MiB read;
- * https://docs.convex.dev/production/state/limits), which bound a page that names no smaller ones.
- */
-const TRANSACTION_ROWS = 32_000;
-const TRANSACTION_BYTES = 16 * 1024 * 1024;
-/** A page longer than this is recommended split: 3/4 of a Convex array's 8,192 items. */
-const SOFT_PAGE_ROWS = 6_144;
 
 /**
  * The hosted query with every row it yields projected through the capture, and the range it
@@ -250,13 +242,8 @@ export class ProjectedQuery implements HostedQuery {
    * what it asks or, pinned at `end`, until a row passes it. A full page hands on its last row's
    * key; a pinned one its pin.
    *
-   * An unpinned page reads as Convex's `queryPage` reads one (convex-backend
-   * `crates/database/src/query/index_range.rs`, `crates/isolate/src/environment/udf/async_syscall.rs`
-   * `read_page_from_query`): `maximumRowsRead` counts the rows the index yields before any filter,
-   * and `maximumBytesRead` their bytes, checked before each row so a page reads at least one; a
-   * page cut by either ends at the last row it read, with `pageStatus` `"SplitRequired"`. A page
-   * past three quarters of its limits, or of 8,192 rows, is `"SplitRecommended"`. `splitCursor`
-   * stands after the middle row read, once it read more than two.
+   * An unpinned page stops where Convex's `queryPage` stops one (`Scan`): its rows are read
+   * unfiltered, so each is counted before the read's filters test it.
    */
   private async staged(
     seek: Seek,
@@ -266,7 +253,7 @@ export class ProjectedQuery implements HostedQuery {
     end: Position | undefined,
   ): Promise<PaginationResult<GenericDocument>> {
     const rows: GenericDocument[] = [];
-    const scanned: GenericDocument[] = [];
+    const scan = new Scan<GenericDocument>(options, end !== undefined);
     const { predicates } = this.source;
     const pin = end === undefined ? undefined : { end, near: end.near(this.source.order) };
     const key = (row: GenericDocument) =>
@@ -274,42 +261,20 @@ export class ProjectedQuery implements HostedQuery {
         fields.map((field) => fieldValue(row, field)),
         true,
       );
-    const maxRows = end === undefined ? options.maximumRowsRead : undefined;
-    const maxBytes = end === undefined ? options.maximumBytesRead : undefined;
-    let bytes = 0;
-    const page = (
-      isDone: boolean,
-      continueCursor: string,
-      required = false,
-    ): PaginationResult<GenericDocument> => {
-      const middle = scanned.length > 2 ? scanned[Math.floor(scanned.length / 2)] : undefined;
-      const recommended =
-        scanned.length >
-          (Math.min(options.maximumRowsRead ?? Infinity, TRANSACTION_ROWS) * 3) / 4 ||
-        bytes > (Math.min(options.maximumBytesRead ?? Infinity, TRANSACTION_BYTES) * 3) / 4 ||
-        rows.length > SOFT_PAGE_ROWS;
-      return {
-        page: rows,
-        isDone,
-        continueCursor,
-        splitCursor: middle === undefined ? null : key(middle).encode(),
-        pageStatus: required ? "SplitRequired" : recommended ? "SplitRecommended" : null,
-      };
-    };
+    const page = (isDone: boolean, continueCursor: string): PaginationResult<GenericDocument> => ({
+      page: rows,
+      isDone,
+      continueCursor,
+      ...scan.split(rows.length, (row) => key(row).encode()),
+    });
     for (const range of seek.stages())
       for await (const row of rebuild(range)) {
         if (!seek.past(row)) continue;
         if (pin !== undefined && this.past(row, fields, pin.near))
           return page(false, pin.end.encode());
-        const last = scanned.at(-1);
-        if (
-          last !== undefined &&
-          ((maxRows !== undefined && scanned.length >= maxRows) ||
-            (maxBytes !== undefined && bytes >= maxBytes))
-        )
-          return page(false, key(last).encode(), true);
-        scanned.push(row);
-        bytes += getDocumentSize(row);
+        const last = scan.last;
+        if (scan.spent && last !== undefined) return page(false, key(last).encode());
+        scan.read(row);
         if (!predicates.every((test) => test(row))) continue;
         rows.push(row);
         if (end === undefined && rows.length >= options.numItems)

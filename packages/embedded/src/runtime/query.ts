@@ -43,6 +43,7 @@ import { Value } from "./value";
 import { type End, type Interval, Intervals } from "./intervals";
 import { column } from "./doc";
 import { Filter } from "./filter";
+import { Scan } from "./scan";
 import type { Ordered } from "./ordered";
 
 /** A row a mutation read, and each collaborative field of it as the read saw it. */
@@ -493,9 +494,12 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const endKey =
       end === undefined || end.end ? undefined : await query.standing(end, orderFields);
     query.windowed = query.searching === undefined && query.bounds?.[0]?.kind !== "eq";
+    // Convex does not hold a search to `maximumRowsRead` or `maximumBytesRead`.
+    const scan =
+      query.searching === undefined ? new Scan<StoredDoc>(options, end !== undefined) : undefined;
     const batches =
-      query.searching === undefined
-        ? query.batches(after, options.numItems)
+      scan !== undefined
+        ? query.batches(after, options.numItems, scan)
         : query.searchBatches(after, options.numItems, after === undefined);
     const page: StoredDoc[] = [];
     let exhausted = true;
@@ -512,26 +516,30 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         }
       }
     }
-    const last = page.at(-1);
+    // A page a limit cut ends after the last row it read, whether or not that row passed.
+    const cut = scan?.cut === true ? scan.last : undefined;
+    if (cut !== undefined) exhausted = false;
+    const last = cut ?? page.at(-1);
     if (query.windowed)
       query.trackWindow(
         after,
         endKey ?? (exhausted || last === undefined ? undefined : query.key(last, orderFields)),
       );
+    const cursorAfter = (doc: StoredDoc): string =>
+      PageCursor.encode(query.key(doc, orderFields), orderFields, signature);
     const continueCursor =
       endCursor !== null
         ? endCursor
         : exhausted || last === undefined
           ? PageCursor.provisional(key)
-          : PageCursor.encode(query.key(last, orderFields), orderFields, signature);
+          : cursorAfter(last);
     const isDone = end === undefined ? exhausted : end.end && exhausted;
     query.tracker?.paged?.({ ...read, continueCursor, isDone });
     return {
       continueCursor,
       isDone,
       page: typed<DM, T>(page),
-      pageStatus: null,
-      splitCursor: null,
+      ...(scan?.split(page.length, cursorAfter) ?? { pageStatus: null, splitCursor: null }),
     };
   }
 
@@ -578,9 +586,11 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   }
 
   // Every stored row passed schema validation on write, so a raw row is the table's document.
+  /** `scan` counts each row in range before the filters test it, and ends the read once spent. */
   private async *batches(
     after?: KeyTuple,
     limitHint?: number,
+    scan?: Scan<StoredDoc>,
   ): AsyncGenerator<readonly StoredDoc[], void, undefined> {
     if (this.searching !== undefined) {
       yield* this.searchBatches(after, limitHint, true);
@@ -603,9 +613,9 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     let emitted = 0;
     const limit = this.limitCount;
     const beyond = (doc: StoredDoc): boolean =>
-      (after === undefined || this.compareKeys(this.key(doc, orderFields), after) > 0) &&
-      this.predicates.every((predicate) => predicate(doc));
-    const passes = (doc: StoredDoc): boolean => this.matchesBounds(doc) && beyond(doc);
+      after === undefined || this.compareKeys(this.key(doc, orderFields), after) > 0;
+    const inside = (doc: StoredDoc): boolean => this.matchesBounds(doc) && beyond(doc);
+    const kept = (doc: StoredDoc): boolean => this.predicates.every((predicate) => predicate(doc));
 
     const { bounds, def } = this;
     const resumeAfterKey = after?.map((value) => column(value, "index key"));
@@ -629,12 +639,15 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         merge,
       });
       this.recordPage(read);
-      const page = watch ? read.docs.map(watch) : read.docs;
-      const stored = exact && page === read.docs ? beyond : passes;
+      const stored = exact && watch === undefined ? beyond : inside;
       const out: StoredDoc[] = [];
-      for (const doc of page) {
+      for (const raw of read.docs) {
+        const doc = watch ? watch(raw) : raw;
         for (; next !== undefined && byOrder(next, doc) < 0; next = staged?.next().value) {
-          if (passes(next)) {
+          if (!inside(next)) continue;
+          if (scan?.spent) break;
+          scan?.read(next);
+          if (kept(next)) {
             out.push(Value.clone(next));
             if (limit !== undefined && ++emitted >= limit) {
               yield out;
@@ -642,8 +655,12 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
             }
           }
         }
+        if (scan?.cut) break;
         if (overlay?.deleted.has(doc._id) || overlay?.has(doc._id)) continue;
-        if (stored(doc)) {
+        if (!stored(doc)) continue;
+        if (scan?.spent) break;
+        scan?.read(raw);
+        if (kept(doc)) {
           out.push(doc);
           if (limit !== undefined && ++emitted >= limit) {
             yield out;
@@ -652,6 +669,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         }
       }
       if (out.length) yield out;
+      if (scan?.cut) return;
       if (read.cursor === null) break;
       cursor = read.cursor;
       pageSize = Math.min(pageSize * 2, DEFAULT_READ_PAGE);
@@ -659,7 +677,10 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
 
     const out: StoredDoc[] = [];
     for (; next !== undefined; next = staged?.next().value) {
-      if (passes(next)) {
+      if (!inside(next)) continue;
+      if (scan?.spent) break;
+      scan?.read(next);
+      if (kept(next)) {
         out.push(Value.clone(next));
         if (limit !== undefined && ++emitted >= limit) break;
       }
