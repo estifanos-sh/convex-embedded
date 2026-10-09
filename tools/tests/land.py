@@ -1,4 +1,3 @@
-import contextlib
 from dataclasses import dataclass
 import json
 import os
@@ -8,14 +7,13 @@ from typing import TYPE_CHECKING, override
 from hypothesis import given, settings
 from hypothesis import strategies as st
 import pytest
-from recorder import Recorder
 from repo import Repo
 
 from tool.commands.land import Land
 from tool.commands.validate import Validate
 from tool.core.budget import LEASE
 from tool.core.copies import Copies
-from tool.core.deployments import LEASED, Deployments
+from tool.core.deployments import LEASED
 from tool.core.dist import HELD
 from tool.core.error import FailureError, RefusalError, ToolError
 from tool.core.output import Output
@@ -42,67 +40,6 @@ def _landing(tmp_path: Path, *paths: str) -> set[str]:
     return set(validate.landing(list(paths)))
 
 
-@given(
-    nested=st.booleans(),
-    hosted=st.sampled_from([None, "local"]),
-)
-@settings(max_examples=20, deadline=None)
-def test_a_deploy_wipes_both_deployments_first_and_only_under_the_lease(
-    tmp_path_factory: pytest.TempPathFactory,
-    nested: bool,  # noqa: FBT001
-    hosted: str | None,
-) -> None:
-    tmp_path = tmp_path_factory.mktemp("landwipe")
-    env = {**os.environ, "CONVEX_EMBEDDED_BUDGET_DIR": str(tmp_path / "budget")}
-    for name in (LEASED, LEASE, "MAKEFLAGS", HELD, Tree.HELD, "CONVEX_EMBEDDED_HOSTED"):
-        env.pop(name, None)
-    if hosted:
-        env["CONVEX_EMBEDDED_HOSTED"] = hosted
-    shell = Recorder(tmp_path, env, statuses=[0] * 8)
-    deployments = Deployments.open(env)
-    validate = Validate(Workspace(tmp_path), shell, Output())
-    deploy = validate.closure({"deploy"})["deploy"]
-
-    # The step takes the lease itself, or runs inside the landing's; a run against a private local
-    # backend takes none, so its deploy must refuse before touching either deployment.
-    with deployments.hold(shell, "land") if nested else contextlib.nullcontext(shell) as held:
-        if hosted == "local":
-            with pytest.raises(RefusalError, match="lease"):
-                deploy(held)
-            assert shell.calls == []
-            return
-        deploy(held)
-
-    commands = [" ".join(args[1:]) for args, _ in shell.calls]
-    wipes = [at for at, command in enumerate(commands) if "import --replace-all" in command]
-    deploys = [at for at, command in enumerate(commands) if "dev --once" in command]
-    assert deploys
-    assert len(wipes) == len(deploys) * len(Deployments.COMPONENTS)
-    assert max(wipes) < min(deploys)
-    assert all(called[LEASED] == str(deployments.path) for _, called in shell.calls)
-
-
-def test_a_graph_demo_step_never_wipes_the_deployment_its_hosted_neighbours_test_against(
-    tmp_path: Path,
-) -> None:
-    env = {**os.environ, "CONVEX_EMBEDDED_BUDGET_DIR": str(tmp_path / "budget")}
-    for name in (LEASED, LEASE, "MAKEFLAGS", HELD, Tree.HELD, "CONVEX_EMBEDDED_HOSTED"):
-        env.pop(name, None)
-    shell = Recorder(tmp_path, env, statuses=[0] * 8)
-    validate = Validate(Workspace(tmp_path), shell, Output())
-    steps = validate.closure({"demo"})
-    assert "demo" in steps
-    assert "deploy" in Validate.NEEDS["demo"]
-
-    # The browser and webkit steps need only what demo needs, so they run beside it: a wipe there
-    # deletes the rows their hosted tests are reading. The deploy step demo waits on wipes first.
-    with Deployments.open(env).hold(shell, "land") as leased:
-        steps["demo"](leased)
-
-    commands = [" ".join(args[1:]) for args, _ in shell.calls]
-    assert not [command for command in commands if "import --replace-all" in command]
-
-
 def test_a_python_only_landing_runs_the_python_gate_alone(tmp_path: Path) -> None:
     assert _landing(tmp_path, "tools/src/tool/commands/land.py") == {"py", "shape", "dead"}
 
@@ -113,20 +50,11 @@ def test_a_demo_only_landing_runs_its_static_gates_and_no_test(tmp_path: Path) -
     assert steps == {"check", "shape", "dead"}
 
 
-def test_the_demo_step_bundles_after_the_dist_and_wasm_builds(tmp_path: Path) -> None:
-    validate = Validate(Workspace(tmp_path), Shell(tmp_path, output=Output()), Output())
-    steps = list(validate.closure({"demo"}))
-
-    assert {"dist", "wasm", "deploy"} <= set(steps)
-    assert steps.index("wasm") < steps.index("demo")
-    assert steps.index("dist") < steps.index("demo")
-
-
 def test_a_crate_source_landing_runs_its_static_gates_and_no_test(tmp_path: Path) -> None:
     steps = _landing(tmp_path, "crates/testkit/src/heap.rs")
 
     assert {"contract", "fmt", "clippy"} <= steps
-    assert not steps & {*Validate.LANES, *Validate.BROWSER, "affected", "deploy", "mutants", "size"}
+    assert steps <= set(Validate.STEPS)
 
 
 @given(

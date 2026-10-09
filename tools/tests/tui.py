@@ -481,7 +481,6 @@ def test_no_option_is_a_bare_string_whose_help_lists_fixed_values() -> None:
 def test_every_validate_step_is_a_choice() -> None:
     chosen = {step.value for step in Stage}
     assert chosen >= set(Validate.STEPS)
-    assert chosen >= {step for step in Validate.CHANGED if step != "affected"} | {"affected"}
 
 
 def _invalid(field: Field) -> st.SearchStrategy[str]:

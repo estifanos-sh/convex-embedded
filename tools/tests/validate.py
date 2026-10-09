@@ -9,16 +9,15 @@ from repo import Repo
 
 from tool.commands.validate import Step, Validate
 from tool.core.output import Output
-from tool.core.report import Report
 from tool.core.shell import Shell
 from tool.core.tree import Tree
 from tool.core.workspace import Workspace
 
 
-def test_a_lane_is_done_only_once_rustfmt_and_clippy_pass(tmp_path: Path) -> None:
+def test_a_rust_change_runs_rustfmt_and_clippy(tmp_path: Path) -> None:
     validate = Validate(Workspace(tmp_path), Shell(tmp_path, output=Output()), Output())
 
-    assert {"fmt", "clippy"} <= validate.changed().keys()
+    assert {"fmt", "clippy"} <= validate.landing(["crates/merge/src/a.rs"]).keys()
 
 
 @given(
@@ -42,13 +41,13 @@ def test_a_change_adding_a_typescript_file_runs_the_dead_code_gate(
     validate = Validate(Workspace(tmp_path), Shell(tmp_path, output=Output()), Output())
     added = "/".join((root, *words)) + ".ts"
 
-    assert "dead" in validate.changed((), [*others, added])
+    assert "dead" in validate.landing([*others, added])
 
 
 def test_a_rust_only_change_runs_no_dead_code_gate(tmp_path: Path) -> None:
     validate = Validate(Workspace(tmp_path), Shell(tmp_path, output=Output()), Output())
 
-    assert "dead" not in validate.changed((), ["crates/merge/src/a.rs"])
+    assert "dead" not in validate.landing(["crates/merge/src/a.rs"])
 
 
 def test_a_rust_test_change_rekeys_rustfmt(tmp_path: Path) -> None:
@@ -75,99 +74,6 @@ def test_a_rust_test_change_rekeys_the_shape_step(tmp_path: Path) -> None:
     assert validate.key("shape") != before
 
 
-def _planned(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    *changed: str,
-) -> dict[str, tuple[str, ...]]:
-    """Return the steps `validate --changed` plans for a change writing `changed`, with needs."""
-    repo = Repo(tmp_path)
-    for path in changed:
-        (repo.root / path).parent.mkdir(parents=True, exist_ok=True)
-        (repo.root / path).write_text("export {};\n")
-    planned: dict[str, tuple[str, ...]] = {}
-
-    def run(
-        _report: Report,
-        bodies: dict[str, object],
-        _shell: Shell,
-        graph: dict[str, tuple[str, ...]] | None = None,
-        *_: object,
-        **__: object,
-    ) -> None:
-        planned.update({step: tuple((graph or {}).get(step, ())) for step in bodies})
-
-    monkeypatch.setattr(Report, "run", run)
-    shell = Shell(repo.root, repo.env, output=Output())
-    Validate(Workspace(repo.root), shell, Output()).run(
-        "t",
-        changed=True,
-        no_cache=True,
-        out=tmp_path / "report",
-    )
-    return planned
-
-
-def test_a_runtime_change_runs_the_runtime_lane_on_the_native_build(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    planned = _planned(tmp_path, monkeypatch, "packages/embedded/src/runtime/client.ts")
-
-    assert {"runtime", "unit"} <= planned.keys()
-    assert planned["runtime"] == ("native",)
-    assert "native" in planned
-
-
-def test_a_rust_only_change_runs_no_typescript_lane(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    planned = _planned(tmp_path, monkeypatch, "crates/merge/src/a.rs", "crates/merge/tests/a.rs")
-
-    assert not planned.keys() & {*Validate.LANES, "native", "wasm"}
-
-
-def test_an_expo_demo_change_bundles_the_expo_demo(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    planned = _planned(tmp_path, monkeypatch, "demos/expo/metro.config.ts")
-
-    assert planned["expo-export"] == ("generate", "dist")
-
-
-def test_a_rust_only_change_bundles_no_expo_demo(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    assert "expo-export" not in _planned(tmp_path, monkeypatch, "crates/merge/src/a.rs")
-
-
-def test_a_test_file_change_runs_its_own_lane(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    planned = _planned(tmp_path, monkeypatch, "packages/embedded/tests/server/push.ts")
-
-    assert planned.keys() & set(Validate.LANES) == {"server"}
-
-
-def test_a_hosted_lane_never_runs_in_a_lanes_definition_of_done(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    planned = _planned(
-        tmp_path,
-        monkeypatch,
-        "packages/embedded/tests/remote/sync.ts",
-        "packages/embedded/tests/browser/store.ts",
-        "packages/embedded/src/lib/time.ts",
-    )
-
-    assert not planned.keys() & {"remote", "deploy", *Validate.BROWSER}
-
-
 def test_validate_waits_while_a_mutants_pass_rewrites_the_tree(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -178,14 +84,14 @@ def test_validate_waits_while_a_mutants_pass_rewrites_the_tree(
     def probe(shell: Shell) -> None:
         ran.append(shell.env[Tree.HELD])
 
-    monkeypatch.setattr(Validate, "full", lambda _: {"install": probe})
+    monkeypatch.setattr(Validate, "gates", lambda _: {"contract": probe})
     log = tmp_path / "validate.txt"
     log.write_text("")
     validate = Validate(Workspace(tmp_path), Shell(tmp_path, env, log), Output())
     mutants = Contender(env, "mutate", tmp_path / "mutate.jsonl").held()
 
     def body() -> None:
-        validate.run("t", only=[Step.INSTALL], no_deploy=True, no_cache=True, out=tmp_path / "t")
+        validate.run("t", only=[Step.CONTRACT], no_cache=True, out=tmp_path / "t")
 
     thread = Contender.thread(body)
     Contender.until(lambda: "waits" in log.read_text(), thread)
@@ -193,16 +99,6 @@ def test_validate_waits_while_a_mutants_pass_rewrites_the_tree(
     mutants.release()
     Contender.joined(thread)
     assert ran == [f"read:{Tree.open(Workspace(tmp_path)).path}"]
-
-
-def test_the_cost_lane_never_runs_in_a_lanes_definition_of_done(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    planned = _planned(tmp_path, monkeypatch, "packages/embedded/src/component/merge/order.ts")
-
-    assert "server" in planned
-    assert "cost" not in planned
 
 
 @given(
@@ -218,5 +114,5 @@ def test_a_change_to_the_tool_runs_the_python_gate(
     tmp_path = tmp_path_factory.mktemp("tool")
     validate = Validate(Workspace(tmp_path), Shell(tmp_path, output=Output()), Output())
 
-    assert "py" in validate.changed((), [*others, tool])
-    assert "py" not in validate.changed((), others)
+    assert "py" in validate.landing([*others, tool])
+    assert "py" not in validate.landing(others)

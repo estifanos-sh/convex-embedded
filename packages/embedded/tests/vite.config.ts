@@ -9,7 +9,6 @@ import {
   demoProject,
   gauntletProject,
   remoteProject,
-  soakProject,
   walFenceProject,
 } from "./config/projects.js";
 
@@ -24,7 +23,6 @@ export default defineConfig({
       remoteProject,
       demoProject,
       gauntletProject,
-      soakProject,
       browserProject,
       webkitProject,
       ...linearProjects,

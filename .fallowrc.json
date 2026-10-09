@@ -63,7 +63,7 @@
     "packages/embedded/tests/browser/{coordination,demo,details,field-author,gauntlet,handles,memory,offline,protocol,recovery,reset,runtime,scroll,search,signlater,stress,trap,webkit}.ts",
     "packages/embedded/tests/browser/handlesworker.ts",
     "packages/embedded/tests/browser/shell/*.ts",
-    "packages/embedded/tests/bench/{soak,idb}.ts",
+    "packages/embedded/tests/bench/idb.ts",
     "packages/embedded/tests/bench/linear/shipped.ts",
     "packages/embedded/tests/bench/linear/worker/*.ts",
     "packages/embedded/tests/bench/linear/convex/*.ts",

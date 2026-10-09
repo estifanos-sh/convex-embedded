@@ -3,7 +3,6 @@ from typing import Annotated
 
 import typer
 
-from tool.commands.validate import Validate
 from tool.core.checkout import Checkout
 from tool.core.command import Command
 from tool.core.deployments import Deployments
@@ -61,7 +60,9 @@ class Dev(Command):
             self.CHECKOUT,
             revision,
         )
-        Validate(checkout, shell, self.output).deploy()
+        with Deployments.open(shell.env).hold(shell, "deploy") as leased:
+            for cwd in (checkout.root, checkout.package / "tests/fixture"):
+                leased.run(checkout.vp, "exec", "convex", "dev", "--once", cwd=cwd)
         self.output.result(f"deployed {revision} from {checkout.root}")
 
     @Command.line

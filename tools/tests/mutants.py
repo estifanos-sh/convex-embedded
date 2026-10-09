@@ -189,12 +189,11 @@ def test_validation_holds_no_slot_between_its_steps(
     def probe(shell: Shell) -> None:
         held.append(len(Budget.open(shell.env).holders(shell)))
 
-    monkeypatch.setattr(Validate, "full", lambda _: {"install": probe})
+    monkeypatch.setattr(Validate, "gates", lambda _: {"contract": probe})
     shell = Shell(tmp_path, env)
     Validate(Workspace(tmp_path), shell, Output()).run(
         "t",
-        only=[Step.INSTALL],
-        no_deploy=True,
+        only=[Step.CONTRACT],
         no_cache=True,
         out=tmp_path,
     )

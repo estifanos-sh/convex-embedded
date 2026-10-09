@@ -23,8 +23,7 @@ class Vitest:
 
     CONFIG = ("--config", "tests/vite.config.ts")
     # The lanes a change's paths can break, first matching prefix wins; a path in the package no
-    # row names selects every node lane. These are the lanes a lane's definition of done and a
-    # landing run: the hosted, browser and counted lanes run against main's head (`tool main`).
+    # row names selects every node lane.
     NODE = ("unit", "storage", "runtime", "server", "surface")
     # The node lane that bundles the package, so it loads the WASM artifact too.
     SURFACE = "surface"

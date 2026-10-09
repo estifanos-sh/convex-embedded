@@ -31,13 +31,6 @@ class Setup(Command):
         ("tool setup --link", "provision a deployment and fixture"),
         ("tool setup --mobile", "also report the mobile toolchain"),
         ("tool setup --browsers chromium webkit", "a CI runner's browsers"),
-        ("tool setup --profilers", "only the size profilers"),
-    )
-    # What `tool size` attributes artifacts with, by program, and how each is installed: twiggy
-    # through cargo, nm with the platform's toolchain.
-    PROFILERS: ClassVar[tuple[tuple[str, str], ...]] = (
-        ("twiggy", "cargo install twiggy --locked"),
-        ("nm", "install the Xcode command line tools (macOS) or binutils (Linux)"),
     )
     NEXT: ClassVar[tuple[tuple[str, str], ...]] = (
         ("uv run tool test", "the default vitest lanes"),
@@ -56,13 +49,6 @@ class Setup(Command):
             typer.Option(help="Provision a Convex dev deployment, and the remote lane's fixture."),
         ] = False,
         yes: Annotated[bool, typer.Option("--yes", help="Never prompt.")] = False,
-        profilers: Annotated[
-            bool,
-            typer.Option(
-                "--profilers",
-                help="Only install what `tool size` profiles with, and prepare nothing else.",
-            ),
-        ] = False,
         browsers: Annotated[
             list[Browser] | None,
             typer.Option(
@@ -86,9 +72,6 @@ class Setup(Command):
                 cwd=self.workspace.package,
             )
             return
-        self.profile()
-        if profilers:
-            return
         self.env_file()
         self.browsers()
         if mobile:
@@ -110,18 +93,6 @@ class Setup(Command):
             ),
         )
         self.output.table(Table(("", ""), rows))
-
-    def profile(self) -> None:
-        """Install each missing profiler cargo can install; name how to get the rest."""
-        cargo = self.shell.env.get("CARGO_HOME") or str(Path.home() / ".cargo")
-        path = os.pathsep.join([self.shell.env.get("PATH", ""), str(Path(cargo) / "bin")])
-        for program, install in self.PROFILERS:
-            if shutil.which(program, path=path) is not None:
-                continue
-            if install.startswith("cargo "):
-                self.shell.run(*install.split())
-            else:
-                self.output.warning(f"{program} is missing, so `tool size` cannot run: {install}")
 
     def env_file(self) -> None:
         env_path = self.workspace.env_path

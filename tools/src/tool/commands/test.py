@@ -33,7 +33,6 @@ class Lane(StrEnum):
     COST = "cost"
     REMOTE = "remote"
     DEMO = "demo"
-    SOAK = "soak"
     GAUNTLET = "gauntlet"
     WAL_FENCE = "wal-fence"
     BROWSER = "browser"
@@ -67,7 +66,7 @@ class Test(Command):
     DEFAULT = (Lane.UNIT, Lane.DEMO_UNIT, Lane.STORAGE, Lane.RUNTIME, Lane.SERVER, Lane.SURFACE)
     # Long-running suites that report failures but hold no evidence rule; every other vitest lane
     # fails unless it runs at least one test and fails and skips none.
-    PLAIN = frozenset({Lane.SOAK, Lane.GAUNTLET, Lane.WAL_FENCE})
+    PLAIN = frozenset({Lane.GAUNTLET, Lane.WAL_FENCE})
     SPECIAL = frozenset(
         {Lane.BROWSER, Lane.BUN, Lane.SMOKE, Lane.STRESS, Lane.MOBILE, Lane.EXPO, Lane.RUST},
     )
@@ -88,7 +87,7 @@ class Test(Command):
     )
     LANES = (
         "A vitest project (unit, demo-unit, storage, runtime, server, surface, cost, remote, demo, "
-        "soak, gauntlet, wal-fence), or browser, bun, smoke, stress, mobile, expo (the Expo "
+        "gauntlet, wal-fence), or browser, bun, smoke, stress, mobile, expo (the Expo "
         "demo's node tests), rust. None runs "
         "unit, demo-unit, storage, runtime, server and surface after `vp pack`."
     )
