@@ -2,9 +2,13 @@ import { record } from "./record";
 import { Value } from "../runtime/value";
 
 import { sha256Bytes } from "./sha";
+import { Writer } from "./writer";
 
+/** The SHA-256 of a Convex value's one encoding, the bytes `crates/value` `Value::encode` writes. */
 export async function hashValue(value: unknown): Promise<string> {
-  return sha256Bytes(new TextEncoder().encode(canonicalJson(value)));
+  const out = new Writer();
+  out.value(value);
+  return sha256Bytes(out.finish());
 }
 
 export async function bytesHash(bytes: BufferSource): Promise<string> {

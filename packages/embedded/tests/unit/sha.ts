@@ -2,8 +2,9 @@ import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
 
-import { bytesHash, canonicalJson, hashValue } from "../../src/lib/hash";
-import { Sha256, sha256Digest, sha256Text } from "../../src/lib/sha";
+import { bytesHash, hashValue } from "../../src/lib/hash";
+import { Sha256, sha256Bytes, sha256Digest, sha256Text } from "../../src/lib/sha";
+import { Writer } from "../../src/lib/writer";
 import { settings } from "../testkit/merge/history";
 
 describe("synchronous SHA-256", () => {
@@ -56,7 +57,9 @@ describe("one SHA-256", () => {
       expect(await bytesHash(bytes)).toBe(platform);
       expect(await bytesHash(bytes.buffer)).toBe(platform);
       const text = "x".repeat(length);
-      expect(await hashValue(text)).toBe(sha256Text(canonicalJson(text)));
+      const out = new Writer();
+      out.value(text);
+      expect(await hashValue(text)).toBe(sha256Bytes(out.finish()));
     }, settings(30));
   });
 });

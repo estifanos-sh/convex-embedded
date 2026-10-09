@@ -625,11 +625,10 @@ export class Watch {
               ...subscription,
               resultCacheKey: await hashValue({
                 functionPath: fn,
-                argsKey: canonicalJson(subscription.args),
+                args: subscription.args,
                 // A page past the first is sent with its cursor nulled in `args`; its start keeps
                 // its result apart from every other page of the chain.
-                start:
-                  subscription.cursor === undefined ? null : canonicalJson(subscription.cursor),
+                start: subscription.cursor ?? null,
                 identity,
                 schemaHash: core.schema.hash ?? "local",
                 moduleGraphHash: core.moduleGraphHash,
