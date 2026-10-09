@@ -10,6 +10,7 @@ import {
   type Value as ConvexValue,
 } from "convex/values";
 import { pendingColumn } from "../storage/types";
+import { Size } from "../merge/limits";
 
 const MAX_FIELD_NAME_LENGTH = 1024;
 const MIN_INT64 = -(1n << 63n);
@@ -17,6 +18,16 @@ const MAX_INT64 = (1n << 63n) - 1n;
 const MAX_ARRAY_LENGTH = 8192;
 const MAX_OBJECT_FIELDS = 1024;
 const MAX_NESTING_DEPTH = 16;
+
+/**
+ * A document's data as a write stages it: checked and copied, whether it holds a pending commit
+ * timestamp, and whether it fits a document's bounds.
+ */
+export interface RowData {
+  readonly value: Record<string, unknown>;
+  readonly pending: boolean;
+  readonly fits: boolean;
+}
 
 export interface Frozen {
   bytes: number;
@@ -136,6 +147,15 @@ export class Value {
     if (copied === value) return copied;
     if (walk.aliasable) Value.freeze(copied);
     return copied;
+  }
+
+  /** A write's document data, checked, copied and measured in one walk; see {@link RowData}. */
+  static data(fields: Record<string, unknown>): RowData {
+    const size = new Size();
+    const walk: Walk = new Walk(size);
+    const value = Value.plain(walk.visit(fields, "value", 0, true));
+    if (value === undefined) throw new EmbeddedInvalidArgumentError("expected a Convex object");
+    return { value, pending: walk.pending, fits: size.fits };
   }
 
   static object(value: unknown): Record<string, ConvexValue | undefined> {
@@ -300,6 +320,9 @@ class Walk {
   views = false;
   deepest = 0;
 
+  /** Measures every node the walk visits, when given; a stored document is then walked too. */
+  constructor(private readonly size?: Size) {}
+
   verify(value: unknown, path: string, depth: number): asserts value is ConvexValue {
     this.visit(value, path, depth, false);
   }
@@ -310,6 +333,7 @@ class Walk {
    * the rest. Sharing is what keeps a result of stored rows from costing a copy of every row.
    */
   visit(value: unknown, path: string, depth: number, copy: boolean): unknown {
+    this.size?.node(value);
     if (value === null) return value;
     if (value === commitTsPlaceholder) {
       this.pending = true;
@@ -353,7 +377,7 @@ class Walk {
     if (view) this.views = true;
     // An observed view reads through to the document it wraps, marker and all, but is not it.
     const stored: unknown = view ? undefined : Reflect.get(value, Value.stored);
-    if (stored instanceof StoredMark) {
+    if (stored instanceof StoredMark && this.size === undefined) {
       if (depth + stored.depth > MAX_NESTING_DEPTH) {
         throw new EmbeddedInvalidArgumentError(
           `${path}: value nests deeper than the maximum ${MAX_NESTING_DEPTH} levels.`,
@@ -392,6 +416,7 @@ class Walk {
       const entry = fields[key];
       if (entry === undefined) continue;
       fieldName(key, path);
+      this.size?.key(key);
       if ((count += 1) > MAX_OBJECT_FIELDS) {
         throw new EmbeddedInvalidArgumentError(
           `${path}: object has more than the maximum ${MAX_OBJECT_FIELDS} fields.`,

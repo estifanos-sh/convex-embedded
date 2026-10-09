@@ -10,7 +10,7 @@ import {
   type TableDef,
 } from "../storage/types";
 import { commitTsPlaceholder } from "../lib/commit";
-import { Value } from "./value";
+import { Value, type RowData } from "./value";
 
 const ID_SEP = "|";
 const LOCAL_ID_SHAPE = /^[^|]+\|[0-9a-f]{32}$/;
@@ -93,9 +93,9 @@ export function assertNoSystemFieldConflict(
   }
 }
 
-export function data(value: Record<string, unknown>): Record<string, unknown> {
+export function data(value: Record<string, unknown>): RowData {
   const { _id, _creationTime, ...fields } = value;
-  return Value.object(fields);
+  return Value.data(fields);
 }
 
 /** A value as a column holds it; `what` names the value in the refusal. */

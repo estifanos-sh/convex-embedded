@@ -56,7 +56,7 @@ import { Seed } from "../merge/seed";
 import type { ContainerKind } from "../merge/operation";
 import { commitTsPlaceholder } from "../lib/commit";
 import type { ContainerRef, ScalarSelector } from "../merge/binding";
-import { Value } from "./value";
+import { Value, type RowData } from "./value";
 
 export type Schema = Map<string, TableDef>;
 
@@ -480,7 +480,7 @@ export class Writer<DM extends GenericDataModel>
       });
       return;
     }
-    const mergedCols = extractColEntries(def, mergedData);
+    const mergedCols = extractColEntries(def, mergedData.value);
     const currentCols = extractColEntries(def, current);
     this.stage(def, id, mergedData, current._creationTime, {
       cols: mergedCols,
@@ -557,18 +557,17 @@ export class Writer<DM extends GenericDataModel>
   private stage(
     def: TableDef,
     id: string,
-    visible: Record<string, unknown>,
+    visible: RowData,
     creationTime: number,
     options: { cols?: ColEntries; mergeOnly?: boolean; dataOnly?: boolean } = {},
   ): void {
+    const { value: data, pending: pendingCommitTs } = visible;
     if (def.document)
-      validateJson(visible, ordinaryDocument(def.document, mergeFields(def)), def.name);
-    const data = Value.clone(visible);
-    if (!fits(data)) throw new EmbeddedInadmissibleError("limitExceeded");
+      validateJson(data, ordinaryDocument(def.document, mergeFields(def)), def.name);
+    if (!visible.fits) throw new EmbeddedInadmissibleError("limitExceeded");
     const { writes } = this;
     writes.remove(def.name, id, false);
     const previous = writes.docWrites.get(def.name)?.get(id);
-    const pendingCommitTs = Value.pending(data);
     // A data-only write is replication metadata, which a device commit refuses.
     const dataOnly = options.dataOnly === true && def.placement !== "device";
     writes.write(def.name, id, {
