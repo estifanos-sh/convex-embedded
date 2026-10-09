@@ -179,6 +179,7 @@ class Deployment {
             structure: {
               table: at.table,
               placements: at.placements,
+              carried: at.carried,
               lineage: frame.lineage.slice().buffer,
             },
             value: at.value,

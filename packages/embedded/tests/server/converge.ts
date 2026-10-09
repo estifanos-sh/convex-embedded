@@ -69,7 +69,7 @@ async function patch(field: FieldEngine, actor: Uint8Array, before: unknown, aft
     open: () => Promise.resolve({ group, scope }),
     read: () => Promise.reject(new Error("the structure answers every read")),
   });
-  await new Nested(editor, new Structure(cut.table, cut.placements, scope)).write(
+  await new Nested(editor, new Structure(cut.table, cut.placements, scope, cut.carried)).write(
     shape as Extract<Shape, { kind: "map" }>,
     before,
     after,
@@ -218,7 +218,7 @@ test("a nested write's operations stay flat and its base reads linear in the doc
       const cut = field.at("doc", undefined, shape);
       if (cut === undefined) throw new Error("the field holds no cut");
       const scope = { lineage: LINEAGE };
-      const structure = new Structure(cut.table, cut.placements, scope);
+      const structure = new Structure(cut.table, cut.placements, scope, cut.carried);
       let reads = 0;
       const counted = {
         containers: (target: Parameters<Structure["containers"]>[0]) => {
@@ -234,6 +234,10 @@ test("a nested write's operations stay flat and its base reads linear in the doc
         locate: (target: Parameters<Structure["locate"]>[0], indexes: readonly number[]) => {
           reads += indexes.length;
           return structure.locate(target, indexes);
+        },
+        carried: (target: Parameters<Structure["carried"]>[0], indexes: readonly number[]) => {
+          reads += indexes.length;
+          return structure.carried(target, indexes);
         },
       };
       const editor = new Editor("doc", {

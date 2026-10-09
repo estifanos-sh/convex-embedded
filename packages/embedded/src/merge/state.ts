@@ -698,6 +698,48 @@ export class State {
   }
 
   /**
+   * The mark keys a window carries over a scalar inserted after each rendered scalar of the text
+   * `container`, by insertion index, where any: per key the highest mark whose window covers the
+   * rendered scalar and ends past it, when it assigns.
+   */
+  carried(delivery: readonly string[], container: string): Record<string, string[]> {
+    const reachable = this.reachable(delivery);
+    const reached = this.reachedFrom(reachable);
+    const active = this.active(reached);
+    const own = scoped(
+      reached.filter((item) => referencesAreActive(item.operation, active)),
+      container,
+    );
+    const layout = State.#layout(scoped(reached, container), this.#marking(reachable, reached));
+    const { topology } = layout;
+    const shown = new Map(State.#shown(topology, own).map(({ id }, at) => [id, at]));
+    const winners = new Map<number, Map<string, TextMark>>();
+    for (const mark of ofType(own, "textMarkAssign", "textMarkRetract")) {
+      const run = this.#run(mark, layout);
+      if (run.skips || run.first < 0) continue;
+      const { start, end } = run.span();
+      const fixed = mark.operation.affinity.end === "fixed";
+      for (let at = start; at < end; at += 1) {
+        const rendered = shown.get(topology[at]?.id ?? "");
+        if (rendered === undefined || (fixed && run.last <= at)) continue;
+        const keys = winners.get(rendered) ?? new Map<string, TextMark>();
+        const previous = keys.get(mark.operation.key);
+        if (previous === undefined || comparePriority(previous.priority, mark.priority) < 0)
+          keys.set(mark.operation.key, mark);
+        winners.set(rendered, keys);
+      }
+    }
+    const carried: Record<string, string[]> = {};
+    for (const [rendered, keys] of winners) {
+      const assigned = [...keys]
+        .flatMap(([key, { operation }]) => (operation.type === "textMarkAssign" ? [key] : []))
+        .toSorted(byBytes);
+      if (assigned.length > 0) carried[String(rendered + 1)] = assigned;
+    }
+    return carried;
+  }
+
+  /**
    * The operations holding one slot in a delivery: the winning assignment of a cell or of one map
    * key, every live add of one set member, or the placement positioning one tree node or sequence
    * element. `undefined` when the container is inactive, the slot does not fit its kind, the slot

@@ -91,6 +91,22 @@ export class Reads implements Base {
     return found;
   }
 
+  async carried(
+    target: Ref<"text"> | null,
+    indexes: readonly number[],
+  ): Promise<ReadonlyMap<number, ReadonlySet<string>>> {
+    const keys = await Promise.all(
+      indexes.map((index) =>
+        this.editor.read({
+          address: { kind: "text", ref: target },
+          method: "carried",
+          args: { index: BigInt(index) },
+        }),
+      ),
+    );
+    return new Map(indexes.map((index, at) => [index, new Set(keys[at])]));
+  }
+
   /** The `_id` a list item renders: its element's operation, spelled as the projection spells it. */
   static id(entry: { readonly id: { readonly bytes: ArrayBuffer; readonly key: string } }): string {
     const named = Token.decode(entry.id);

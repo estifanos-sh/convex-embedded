@@ -164,7 +164,9 @@ export const scalarsRequestValidator = v.object({
 
 export const cutValidator = v.object({
   value: v.any(),
-  structure: v.optional(v.object({ table: v.any(), placements: v.any(), lineage: v.bytes() })),
+  structure: v.optional(
+    v.object({ table: v.any(), placements: v.any(), carried: v.any(), lineage: v.bytes() }),
+  ),
   /** The group's context predates the checkpoint: `value` is the field as it stands. */
   stale: v.optional(v.boolean()),
 });

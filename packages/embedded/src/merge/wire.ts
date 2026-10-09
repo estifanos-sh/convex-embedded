@@ -29,7 +29,10 @@ type Locate = { index: bigint };
 type TextScalar<S> = { id: ScalarId<S>; value: string };
 type Value<S> = FieldValue<S>;
 
-/** The reads an edit makes of its device's field: the base a document diff reads, and a locate. */
+/**
+ * The reads an edit makes of its device's field: the base a document diff reads, a locate, and
+ * the mark keys a window carries over an insertion.
+ */
 interface Kinds<S> {
   cell: Empty;
   count: Empty;
@@ -45,6 +48,7 @@ interface Kinds<S> {
   };
   text: {
     locate: Read<Locate, TextScalar<S> | null>;
+    carried: Read<Locate, readonly string[]>;
   };
 }
 type Methods<S, K extends ContainerKind> = Kinds<S>[K];

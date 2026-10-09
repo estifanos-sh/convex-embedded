@@ -190,6 +190,35 @@ export class Window {
   }
 
   /**
+   * The mark keys a window carries over a scalar inserted after each of `scalars`, by insertion
+   * index, where any: per key the highest mark held on the scalar's path whose window spans it and
+   * ends past it, when it assigns.
+   */
+  static carried(
+    scalars: readonly { readonly scalar: string; readonly marks: readonly string[] }[],
+    marks: ReadonlyMap<string, Placed>,
+  ): Record<string, string[]> {
+    const carried: Record<string, string[]> = {};
+    for (const [at, { scalar, marks: held }] of scalars.entries()) {
+      const winners = new Map<string, Placed>();
+      for (const id of held) {
+        const mark = marks.get(id);
+        if (mark === undefined) throw new Finding(`arena mark ${id} is not held`);
+        const [end, through] = mark.window.end;
+        if (mark.window.kind !== "span" || (through && end === scalar)) continue;
+        const best = winners.get(mark.key);
+        if (best === undefined || comparePriority(best.priority, mark.priority) < 0)
+          winners.set(mark.key, mark);
+      }
+      const keys = [...winners]
+        .flatMap(([key, { value }]) => (value === undefined ? [] : [key]))
+        .toSorted(compareText);
+      if (keys.length > 0) carried[String(at + 1)] = keys;
+    }
+    return carried;
+  }
+
+  /**
    * The marks that render on each of `scalars`, given the marks held on its path: per key the
    * highest, a retraction rendering nothing, in walk order and by key.
    */

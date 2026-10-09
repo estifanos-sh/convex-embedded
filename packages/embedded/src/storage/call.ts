@@ -312,6 +312,7 @@ export type MergeRead =
   | { method: "list"; kind: ContainerKind; ref?: MergeRef; pagination: MergePagination }
   | { method: "treeList"; ref?: MergeRef; parentNodeId?: Token; pagination: MergePagination }
   | { method: "locate"; ref?: MergeRef; index: string }
+  | { method: "carried"; ref?: MergeRef; index: string }
   | { method: "inertList"; kind: ContainerKind; ref?: MergeRef; pagination: MergePagination };
 export type MergeValue =
   | { type: "null" }
@@ -362,6 +363,7 @@ export type ReadAnswer =
   | { kind: "sequence"; page: SequenceEntry[]; isDone: boolean; continueCursor: string }
   | { kind: "tree"; page: TreeEntry[]; isDone: boolean; continueCursor: string }
   | { kind: "scalar"; scalar?: TextScalar }
+  | { kind: "keys"; keys: string[] }
   | { kind: "inert"; page: InertEntry[]; isDone: boolean; continueCursor: string }
   | { kind: "error"; error: string };
 export interface AuthorRequest {
@@ -2093,8 +2095,17 @@ function writeMergeRead(out: Writer, value: MergeRead): void {
       }
       out.str(value.index);
       return;
-    case "inertList":
+    case "carried":
       out.u32(3);
+      if (value.ref === undefined || value.ref === null) out.byte(0);
+      else {
+        out.byte(1);
+        writeMergeRef(out, value.ref);
+      }
+      out.str(value.index);
+      return;
+    case "inertList":
+      out.u32(4);
       writeContainerKind(out, value.kind);
       if (value.ref === undefined || value.ref === null) out.byte(0);
       else {
@@ -2106,7 +2117,7 @@ function writeMergeRead(out: Writer, value: MergeRead): void {
   }
 }
 function readMergeRead(input: Reader): MergeRead {
-  switch (input.tag(4)) {
+  switch (input.tag(5)) {
     case 0: {
       const $kind = readContainerKind(input);
       const $ref = input.bool() ? readMergeRef(input) : undefined;
@@ -2135,6 +2146,16 @@ function readMergeRead(input: Reader): MergeRead {
       const $ref = input.bool() ? readMergeRef(input) : undefined;
       const $index = input.str();
       const result: Extract<MergeRead, { method: "locate" }> = { method: "locate", index: $index };
+      if ($ref !== undefined) result.ref = $ref;
+      return result;
+    }
+    case 3: {
+      const $ref = input.bool() ? readMergeRef(input) : undefined;
+      const $index = input.str();
+      const result: Extract<MergeRead, { method: "carried" }> = {
+        method: "carried",
+        index: $index,
+      };
       if ($ref !== undefined) result.ref = $ref;
       return result;
     }
@@ -2381,8 +2402,15 @@ function writeReadAnswer(out: Writer, value: ReadAnswer): void {
         writeTextScalar(out, value.scalar);
       }
       return;
-    case "inert":
+    case "keys":
       out.u32(4);
+      out.count(value.keys.length);
+      for (const v0 of value.keys) {
+        out.str(v0);
+      }
+      return;
+    case "inert":
+      out.u32(5);
       out.count(value.page.length);
       for (const v0 of value.page) {
         writeInertEntry(out, v0);
@@ -2391,13 +2419,13 @@ function writeReadAnswer(out: Writer, value: ReadAnswer): void {
       out.str(value.continueCursor);
       return;
     case "error":
-      out.u32(5);
+      out.u32(6);
       out.str(value.error);
       return;
   }
 }
 function readReadAnswer(input: Reader): ReadAnswer {
-  switch (input.tag(6)) {
+  switch (input.tag(7)) {
     case 0: {
       const $page = input.list(() => readMapEntry(input));
       const $isDone = input.bool();
@@ -2441,6 +2469,11 @@ function readReadAnswer(input: Reader): ReadAnswer {
       return result;
     }
     case 4: {
+      const $keys = input.list(() => input.str());
+      const result: Extract<ReadAnswer, { kind: "keys" }> = { kind: "keys", keys: $keys };
+      return result;
+    }
+    case 5: {
       const $page = input.list(() => readInertEntry(input));
       const $isDone = input.bool();
       const $continueCursor = input.str();

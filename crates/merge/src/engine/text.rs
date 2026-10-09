@@ -889,6 +889,20 @@ impl TextState {
         self.order.length()
     }
 
+    /// The keys a scalar inserted after the one rendered at `index - 1` renders: per key the
+    /// highest window covering that scalar and ending past it, when it assigns. No such window
+    /// covers an insertion at the start, or past the text's end.
+    pub(super) fn carried(&self, index: usize) -> Vec<String> {
+        let Some(key) = index.checked_sub(1).and_then(|at| self.scalar_key(at)) else {
+            return Vec::new();
+        };
+        let past = self.mark_tree().past(&Point::At(key, 0), self.order());
+        MarkIndex::render(&self.marks.winners(past.into_iter()))
+            .into_iter()
+            .map(|mark| mark.key)
+            .collect()
+    }
+
     pub(super) fn scalar_at(&self, index: usize) -> Option<MaterializedTextScalar> {
         let key = self.scalar_key(index)?;
         Some(self.materialized_plain(&key))

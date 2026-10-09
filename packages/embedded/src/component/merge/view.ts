@@ -148,10 +148,13 @@ export class View {
    * Every container the field's root reaches, observed, with the placement each list element and
    * tree node renders at; `undefined` where the arena cannot answer.
    */
-  structured(
-    kind: ContainerKind,
-  ): Promise<
-    { table: Record<string, Observation>; placements: Record<string, string> } | undefined
+  structured(kind: ContainerKind): Promise<
+    | {
+        table: Record<string, Observation>;
+        placements: Record<string, string>;
+        carried: Record<string, Record<string, string[]>>;
+      }
+    | undefined
   > {
     return View.#answer(async () => await this.structure(kind));
   }
@@ -166,18 +169,22 @@ export class View {
    * tree node renders at, which a document's diff anchors on; it throws where the arena cannot
    * answer.
    */
-  async structure(
-    kind: ContainerKind,
-  ): Promise<{ table: Record<string, Observation>; placements: Record<string, string> }> {
+  async structure(kind: ContainerKind): Promise<{
+    table: Record<string, Observation>;
+    placements: Record<string, string>;
+    carried: Record<string, Record<string, string[]>>;
+  }> {
     const table: Record<string, Observation> = {};
     const placements: Record<string, string> = {};
+    const carried: Record<string, Record<string, string[]>> = {};
     const kinds = new Map<string, ContainerKind>();
     const pending: [string, ContainerKind][] = [[ROOT, kind]];
     for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
       const [container, of] = next;
       if (container in table) continue;
-      const { observation, owners, placed } = await this.#observe(container, of);
+      const { observation, owners, placed, keys } = await this.#observe(container, of);
       table[container] = observation;
+      if (keys !== undefined && Object.keys(keys).length > 0) carried[container] = keys;
       for (const [item, placement] of placed ?? []) placements[item] = placement;
       for (const [owner, value] of owners) {
         for (const reference of references(value)) {
@@ -246,6 +253,7 @@ export class View {
         Object.entries(table).map(([container, observation]) => [container, observed(observation)]),
       ),
       placements,
+      carried,
     };
   }
 
@@ -299,6 +307,7 @@ export class View {
     observation: Observation;
     owners: [string, MergeScalar][];
     placed?: [string, string][];
+    keys?: Record<string, string[]>;
   }> {
     switch (kind) {
       case "cell": {
@@ -394,6 +403,7 @@ export class View {
             marks: Window.render(rendered, marks),
           },
           owners: [],
+          keys: Window.carried(rendered, marks),
         };
       }
       case "tree": {

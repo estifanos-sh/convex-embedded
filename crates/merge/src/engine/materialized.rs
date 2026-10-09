@@ -247,6 +247,13 @@ impl<'a> Materialized<'a> {
         Some(self.text_state(container_id)?.scalar_at(index))
     }
 
+    /// The mark keys a scalar inserted at `index` of `container_id` renders before any mark
+    /// names it.
+    #[must_use]
+    pub fn text_carried(self, container_id: Address, index: usize) -> Option<Vec<String>> {
+        Some(self.text_state(container_id)?.carried(index))
+    }
+
     /// The visible scalars from rank `start` onward with their marks; a page reads what it takes.
     #[must_use]
     pub fn text_scalars(

@@ -10,23 +10,33 @@ type Json = Readonly<Record<string, unknown>>;
 
 /**
  * The base a deployment's document diff reads: the observation of every container at the carried
- * group's cut, and the placement each list element renders at, named by the identities the
- * device's own reads name them by, so both sides compile the same group.
+ * group's cut, the placement each list element renders at, and the mark keys a window carries
+ * over an insertion after each scalar of a text, named by the identities the device's own reads
+ * name them by, so both sides compile the same group.
  */
 export class Structure implements Base {
   constructor(
     private readonly table: Json,
     private readonly placements: Readonly<Record<string, string>>,
     private readonly scope: Scope,
+    private readonly keys: Json = {},
   ) {}
 
-  /** The structure a field's cut carries, under `scope`: its table and each element's placement. */
+  /**
+   * The structure a field's cut carries, under `scope`: its table, each element's placement, and
+   * each text's carried mark keys.
+   */
   static decode(this: void, structure: unknown, scope: Scope): Structure {
     const carried = record(structure);
     const placements: Record<string, string> = {};
     for (const [element, placement] of Object.entries(record(carried?.["placements"]) ?? {}))
       if (typeof placement === "string") placements[element] = placement;
-    return new Structure(record(carried?.["table"]) ?? {}, placements, scope);
+    return new Structure(
+      record(carried?.["table"]) ?? {},
+      placements,
+      scope,
+      record(carried?.["carried"]) ?? {},
+    );
   }
 
   containers(target: Ref<"map"> | null): Promise<ReadonlyMap<string, Ref>> {
@@ -93,6 +103,22 @@ export class Structure implements Base {
       const operationId = Token.identity("operation", this.scope, scalar.subarray(0, 26));
       const scalarOffset = new DataView(scalar.buffer, scalar.byteOffset).getUint16(26);
       found.set(index, Object.freeze({ operationId, scalarOffset }));
+    }
+    return Promise.resolve(found);
+  }
+
+  carried(
+    target: Ref<"text"> | null,
+    indexes: readonly number[],
+  ): Promise<ReadonlyMap<number, ReadonlySet<string>>> {
+    const held = record(this.keys[target === null ? ROOT : text(target.id)]);
+    const found = new Map<number, ReadonlySet<string>>();
+    for (const index of indexes) {
+      const keys = held?.[String(index)];
+      found.set(
+        index,
+        new Set(Array.isArray(keys) ? keys.filter((key) => typeof key === "string") : []),
+      );
     }
     return Promise.resolve(found);
   }

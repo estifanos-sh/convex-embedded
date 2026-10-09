@@ -84,6 +84,18 @@ impl MarkIndex {
         winners
     }
 
+    /// Per key, the highest of `covering`, whatever its author saw.
+    pub(super) fn winners<'a, 's>(
+        &'a self,
+        covering: impl Iterator<Item = &'s Priority>,
+    ) -> Winners<'a> {
+        let mut winners = Winners::new();
+        for priority in covering {
+            Self::offer(&mut winners, &self.marks[priority]);
+        }
+        winners
+    }
+
     /// The marks naming `key` itself, which win their key over any lower mark.
     pub(super) fn named(&self, key: &ScalarKey) -> impl Iterator<Item = &MarkEntry> {
         self.named

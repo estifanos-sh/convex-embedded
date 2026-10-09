@@ -199,6 +199,7 @@ export type Cut = {
   readonly scalars: readonly string[];
   readonly table: Readonly<Record<string, unknown>>;
   readonly placements: Readonly<Record<string, string>>;
+  readonly carried: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>>;
 };
 
 export class FieldEngine implements History {
@@ -609,7 +610,13 @@ export class FieldEngine implements History {
     }
     const materialized = state.materialize(delivery);
     if (!materialized.has(ROOT))
-      return { value: emptyValue(kind, shape), scalars: [], table: {}, placements: {} };
+      return {
+        value: emptyValue(kind, shape),
+        scalars: [],
+        table: {},
+        placements: {},
+        carried: {},
+      };
     const table = materialized.table;
     // A document's diff anchors on the placement each list element renders at.
     const placements: Record<string, string> = {};
@@ -631,11 +638,19 @@ export class FieldEngine implements History {
         for (const [id, placement] of state.current(delivery, container))
           if (rendered.has(id)) placements[id] = placement;
       }
+    const carried: Record<string, Record<string, string[]>> = {};
+    if (kind === "doc" || shape !== undefined)
+      for (const [container, observation] of Object.entries(table)) {
+        if (observation.kind !== "text") continue;
+        const keys = state.carried(delivery, container);
+        if (Object.keys(keys).length > 0) carried[container] = keys;
+      }
     return {
       value: materialized.project(ROOT, shape),
       scalars: kind === "text" ? (materialized.text(ROOT)?.scalars ?? []) : [],
       table: kind === "doc" || shape !== undefined ? table : {},
       placements,
+      carried,
     };
   }
 

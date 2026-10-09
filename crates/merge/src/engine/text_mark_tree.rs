@@ -95,6 +95,17 @@ impl MarkTree {
         (found, visited)
     }
 
+    /// Every window covering `at` that ends past it: those a scalar inserted just after `at`
+    /// lies inside.
+    pub(super) fn past<'a>(&'a self, at: &Point, order: &TextOrder) -> Vec<&'a Priority> {
+        self.covering(at, order)
+            .0
+            .into_iter()
+            .filter(|(_, end)| end.cmp(at, order) == Ordering::Greater)
+            .map(|(mark, _)| mark)
+            .collect()
+    }
+
     /// The windows starting after `at`, in the order they start.
     pub(super) fn after<'a>(&'a self, at: &Point, order: &TextOrder) -> After<'a> {
         let mut stack = Vec::new();

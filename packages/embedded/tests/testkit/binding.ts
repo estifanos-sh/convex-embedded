@@ -826,7 +826,7 @@ export function drawMergePagination(tc: TestCase): MergePagination {
   return result;
 }
 export function drawMergeRead(tc: TestCase): MergeRead {
-  switch (tc.draw(gs.integers({ minValue: 0, maxValue: 3 }))) {
+  switch (tc.draw(gs.integers({ minValue: 0, maxValue: 4 }))) {
     case 0: {
       const $kind = drawContainerKind(tc);
       const $ref = tc.draw(gs.booleans()) ? drawMergeRef(tc) : undefined;
@@ -855,6 +855,16 @@ export function drawMergeRead(tc: TestCase): MergeRead {
       const $ref = tc.draw(gs.booleans()) ? drawMergeRef(tc) : undefined;
       const $index = tc.draw(TEXT);
       const result: Extract<MergeRead, { method: "locate" }> = { method: "locate", index: $index };
+      if ($ref !== undefined) result.ref = $ref;
+      return result;
+    }
+    case 3: {
+      const $ref = tc.draw(gs.booleans()) ? drawMergeRef(tc) : undefined;
+      const $index = tc.draw(TEXT);
+      const result: Extract<MergeRead, { method: "carried" }> = {
+        method: "carried",
+        index: $index,
+      };
       if ($ref !== undefined) result.ref = $ref;
       return result;
     }
@@ -980,7 +990,7 @@ export function drawInertEntry(tc: TestCase): InertEntry {
   return result;
 }
 export function drawReadAnswer(tc: TestCase): ReadAnswer {
-  switch (tc.draw(gs.integers({ minValue: 0, maxValue: 5 }))) {
+  switch (tc.draw(gs.integers({ minValue: 0, maxValue: 6 }))) {
     case 0: {
       const $page = Array.from({ length: tc.draw(COUNT) }, () => drawMapEntry(tc));
       const $isDone = tc.draw(gs.booleans());
@@ -1024,6 +1034,11 @@ export function drawReadAnswer(tc: TestCase): ReadAnswer {
       return result;
     }
     case 4: {
+      const $keys = Array.from({ length: tc.draw(COUNT) }, () => tc.draw(TEXT));
+      const result: Extract<ReadAnswer, { kind: "keys" }> = { kind: "keys", keys: $keys };
+      return result;
+    }
+    case 5: {
       const $page = Array.from({ length: tc.draw(COUNT) }, () => drawInertEntry(tc));
       const $isDone = tc.draw(gs.booleans());
       const $continueCursor = tc.draw(TEXT);

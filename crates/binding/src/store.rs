@@ -1289,6 +1289,11 @@ fn merge_read(read: MergeRead) -> storage::MergeRead {
             reference: reference(r#ref),
             method: storage::MergeReadMethod::Locate(index),
         },
+        MergeRead::Carried { r#ref, index } => storage::MergeRead {
+            kind: storage::ContainerKind::Text,
+            reference: reference(r#ref),
+            method: storage::MergeReadMethod::Carried(index),
+        },
         MergeRead::InertList {
             kind,
             r#ref,
@@ -1381,6 +1386,7 @@ fn read_answer(answer: storage::MergeReadAnswer) -> ReadAnswer {
                 value: scalar.value,
             }),
         },
+        storage::MergeReadAnswer::Keys(keys) => ReadAnswer::Keys { keys },
         #[cfg(feature = "testkit")]
         storage::MergeReadAnswer::Inert(page) => ReadAnswer::Inert {
             page: page

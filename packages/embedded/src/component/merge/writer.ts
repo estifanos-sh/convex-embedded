@@ -174,6 +174,7 @@ export class Writer {
               structure: {
                 table: {},
                 placements: {},
+                carried: {},
                 lineage: unhex(engine.lineage).slice().buffer,
               },
             }
@@ -208,6 +209,7 @@ export class Writer {
             structure: {
               table: structure.table,
               placements: structure.placements,
+              carried: structure.carried,
               lineage: unhex(await this.#fields.canonical(found)).slice().buffer,
             },
           }

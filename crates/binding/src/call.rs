@@ -2658,6 +2658,10 @@ pub enum MergeRead {
         r#ref: Option<MergeRef>,
         index: String,
     },
+    Carried {
+        r#ref: Option<MergeRef>,
+        index: String,
+    },
     InertList {
         kind: ContainerKind,
         r#ref: Option<MergeRef>,
@@ -2701,12 +2705,19 @@ impl MergeRead {
                 });
                 out.str(index);
             }
+            Self::Carried { r#ref, index } => {
+                out.u64(3);
+                out.option(r#ref.as_ref(), &mut |out, v0| {
+                    v0.encode(out);
+                });
+                out.str(index);
+            }
             Self::InertList {
                 kind,
                 r#ref,
                 pagination,
             } => {
-                out.u64(3);
+                out.u64(4);
                 kind.encode(out);
                 out.option(r#ref.as_ref(), &mut |out, v0| {
                     v0.encode(out);
@@ -2717,7 +2728,7 @@ impl MergeRead {
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(4)? {
+        Ok(match input.tag(5)? {
             0 => Self::List {
                 kind: ContainerKind::decode(input)?,
                 r#ref: input.option(&mut |input| MergeRef::decode(input))?,
@@ -2732,6 +2743,10 @@ impl MergeRead {
                 r#ref: input.option(&mut |input| MergeRef::decode(input))?,
                 index: input.str()?,
             },
+            3 => Self::Carried {
+                r#ref: input.option(&mut |input| MergeRef::decode(input))?,
+                index: input.str()?,
+            },
             _ => Self::InertList {
                 kind: ContainerKind::decode(input)?,
                 r#ref: input.option(&mut |input| MergeRef::decode(input))?,
@@ -2742,7 +2757,7 @@ impl MergeRead {
 
     #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
     pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(3)) {
+        match tc.draw(gs::integers::<u64>().max_value(4)) {
             0 => Self::List {
                 kind: ContainerKind::draw(tc),
                 r#ref: tc.draw(gs::booleans()).then(|| MergeRef::draw(tc)),
@@ -2754,6 +2769,10 @@ impl MergeRead {
                 pagination: MergePagination::draw(tc),
             },
             2 => Self::Locate {
+                r#ref: tc.draw(gs::booleans()).then(|| MergeRef::draw(tc)),
+                index: tc.draw(gs::text().max_size(12)),
+            },
+            3 => Self::Carried {
                 r#ref: tc.draw(gs::booleans()).then(|| MergeRef::draw(tc)),
                 index: tc.draw(gs::text().max_size(12)),
             },
@@ -3133,6 +3152,9 @@ pub enum ReadAnswer {
     Scalar {
         scalar: Option<TextScalar>,
     },
+    Keys {
+        keys: Vec<String>,
+    },
     Inert {
         page: Vec<InertEntry>,
         is_done: bool,
@@ -3188,12 +3210,18 @@ impl ReadAnswer {
                     v0.encode(out);
                 });
             }
+            Self::Keys { keys } => {
+                out.u64(4);
+                out.list(keys, &mut |out, v0| {
+                    out.str(v0);
+                });
+            }
             Self::Inert {
                 page,
                 is_done,
                 continue_cursor,
             } => {
-                out.u64(4);
+                out.u64(5);
                 out.list(page, &mut |out, v0| {
                     v0.encode(out);
                 });
@@ -3201,14 +3229,14 @@ impl ReadAnswer {
                 out.str(continue_cursor);
             }
             Self::Error { error } => {
-                out.u64(5);
+                out.u64(6);
                 out.str(error);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(6)? {
+        Ok(match input.tag(7)? {
             0 => Self::Map {
                 page: input.list(&mut |input| MapEntry::decode(input))?,
                 is_done: input.bool()?,
@@ -3227,7 +3255,10 @@ impl ReadAnswer {
             3 => Self::Scalar {
                 scalar: input.option(&mut |input| TextScalar::decode(input))?,
             },
-            4 => Self::Inert {
+            4 => Self::Keys {
+                keys: input.list(&mut |input| input.str())?,
+            },
+            5 => Self::Inert {
                 page: input.list(&mut |input| InertEntry::decode(input))?,
                 is_done: input.bool()?,
                 continue_cursor: input.str()?,
@@ -3240,7 +3271,7 @@ impl ReadAnswer {
 
     #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
     pub fn draw(tc: &hegel::TestCase) -> Self {
-        match tc.draw(gs::integers::<u64>().max_value(5)) {
+        match tc.draw(gs::integers::<u64>().max_value(6)) {
             0 => Self::Map {
                 page: (0..tc.draw(count())).map(|_| MapEntry::draw(tc)).collect(),
                 is_done: tc.draw(gs::booleans()),
@@ -3261,7 +3292,12 @@ impl ReadAnswer {
             3 => Self::Scalar {
                 scalar: tc.draw(gs::booleans()).then(|| TextScalar::draw(tc)),
             },
-            4 => Self::Inert {
+            4 => Self::Keys {
+                keys: (0..tc.draw(count()))
+                    .map(|_| tc.draw(gs::text().max_size(12)))
+                    .collect(),
+            },
+            5 => Self::Inert {
                 page: (0..tc.draw(count()))
                     .map(|_| InertEntry::draw(tc))
                     .collect(),

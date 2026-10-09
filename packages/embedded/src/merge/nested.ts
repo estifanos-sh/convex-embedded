@@ -53,6 +53,15 @@ export interface Base {
     target: Ref<"text"> | null,
     indexes: readonly number[],
   ): Promise<ReadonlyMap<number, ScalarSelector<unknown>>>;
+  /**
+   * The mark keys a scalar inserted at each of `indexes` renders before any mark names it: per
+   * key, the highest window covering the scalar before the insertion and ending past it, when it
+   * assigns. An insertion at the start has none.
+   */
+  carried(
+    target: Ref<"text"> | null,
+    indexes: readonly number[],
+  ): Promise<ReadonlyMap<number, ReadonlySet<string>>>;
 }
 
 const EMPTY: Readonly<Record<string, ContainerKind | undefined>> = {
@@ -185,7 +194,9 @@ export class Nested {
   /**
    * A text's characters by the text law, then, for a rich text, each mark whose value on a
    * character changed: assigned where the written marks hold a value the base's did not, and
-   * retracted where they hold none, over the runs of characters that changed alike.
+   * retracted where they hold none, over the runs of characters that changed alike. An inserted
+   * character is assigned every mark it is written with, and retracted every key a window over
+   * its place would render on it but it is written without, so it reads back as written.
    */
   async #text(
     ref: Ref<"text"> | null,
@@ -199,7 +210,10 @@ export class Nested {
     const written = marked ? rich(after) : { text: after, marks: [] };
     // Where each written character came from: a base character, or one this write inserted. Only
     // a rich text's marks read it.
-    const origin: ({ base: number } | { operationId: OperationId<unknown>; offset: number })[] = [];
+    const origin: (
+      | { base: number }
+      | { operationId: OperationId<unknown>; offset: number; at: number }
+    )[] = [];
     let kept = 0;
     const diff = new Diff("text", base.text, written.text);
     const located = await this.base.locate(ref, Patch.indexes(diff));
@@ -223,7 +237,7 @@ export class Nested {
       if (!marked) continue;
       const length = Array.from(change.insert).length;
       for (let offset = 0; offset < length; offset += 1)
-        origin.push({ operationId: inserted.id, offset });
+        origin.push({ operationId: inserted.id, offset, at: change.index });
     }
     if (!marked) return;
     const length = Array.from(String(base.text)).length;
@@ -231,8 +245,16 @@ export class Nested {
     const had = marksAt(base.marks, length);
     const has = marksAt(written.marks, origin.length);
     const valued = new Map(written.marks.map(({ value }) => [convexKey(value), value]));
+    const insertions = [
+      ...new Set(origin.flatMap((from) => ("at" in from && from.at > 0 ? [from.at] : []))),
+    ];
+    const carried = await this.base.carried(ref, insertions);
     const keys = [
-      ...new Set([...had.flatMap((at) => [...at.keys()]), ...has.flatMap((at) => [...at.keys()])]),
+      ...new Set([
+        ...had.flatMap((at) => [...at.keys()]),
+        ...has.flatMap((at) => [...at.keys()]),
+        ...[...carried.values()].flatMap((at) => [...at]),
+      ]),
     ].toSorted();
     // Every base scalar whose marks change is located in one read, before any is marked.
     const changed = new Set<number>();
@@ -260,8 +282,11 @@ export class Nested {
       };
       for (const [index, from] of origin.entries()) {
         const wanted = has[index]?.get(key);
-        const prior = "base" in from ? had[from.base]?.get(key) : undefined;
-        if (wanted === prior) {
+        const differs =
+          "base" in from
+            ? wanted !== had[from.base]?.get(key)
+            : wanted !== undefined || carried.get(from.at)?.has(key) === true;
+        if (!differs) {
           await flush();
           continue;
         }

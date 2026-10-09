@@ -275,6 +275,7 @@ class History {
             structure: {
               table: at.table,
               placements: at.placements,
+              carried: at.carried,
               lineage: lineage.slice().buffer,
             },
           }

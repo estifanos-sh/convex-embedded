@@ -104,14 +104,14 @@ export function request<S, K extends ContainerKind, M extends Method<K>>(
     if (Object.entries(args).some(([name, value]) => value !== undefined && !names.includes(name)))
       invalid("read argument");
   };
-  if (method === "locate") {
+  if (method === "locate" || method === "carried") {
     named(["index"]);
     const index = args.index;
     if (typeof index !== "bigint" || index < 0n || index > 0xffff_ffff_ffff_ffffn)
       throw new EmbeddedInvalidArgumentError(
         "Position requires a bigint gap and explicit affinity",
       );
-    return { method: "locate", ...ref, index: index.toString() };
+    return { method: method === "locate" ? "locate" : "carried", ...ref, index: index.toString() };
   }
   if (address.kind === "tree") {
     named(["parentNodeId", "paginationOpts"]);
@@ -178,6 +178,8 @@ const results = <S>(): {
         : answer.scalar === undefined
           ? null
           : Object.freeze({ id: scalar<S>(answer.scalar.id), value: answer.scalar.value }),
+    carried: (answer) =>
+      answer.kind === "keys" ? Object.freeze([...answer.keys]) : invalid("read answer"),
   },
 });
 

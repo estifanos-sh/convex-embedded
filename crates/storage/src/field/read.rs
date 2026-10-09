@@ -126,6 +126,8 @@ pub enum MergeReadMethod {
     },
     /// The text scalar at a rank, spelled as unsigned decimal text.
     Locate(String),
+    /// The mark keys a scalar inserted at a rank renders before any mark names it.
+    Carried(String),
     /// A page of the operations the field renders nothing for: the parity oracle's listing, which
     /// only a testkit store answers.
     InertList(MergeReadPagination),
@@ -138,6 +140,7 @@ pub enum MergeReadAnswer {
     Sequence(MergeReadPage<MergeReadSequenceEntry>),
     Tree(MergeReadPage<MergeReadTreeEntry>),
     Scalar(Option<MergeReadTextScalar>),
+    Keys(Vec<String>),
     #[cfg(feature = "testkit")]
     Inert(MergeReadPage<MergeReadInertEntry>),
 }
@@ -261,6 +264,11 @@ impl<'a> MergeMaterializedReader<'a> {
                     .map_err(|_| read_error("locate index is invalid"))?;
                 MergeReadAnswer::Scalar(self.text_locate(&address, index)?)
             }
+            (ContainerKind::Text, MergeReadMethod::Carried(index)) => {
+                let index = usize::try_from(capture_index(&index)?)
+                    .map_err(|_| read_error("carried index is invalid"))?;
+                MergeReadAnswer::Keys(self.text_carried(&address, index)?)
+            }
             (kind, method) => {
                 return Err(read_error(format!("unsupported read {kind:?}.{method:?}")))
             }
@@ -374,6 +382,20 @@ impl<'a> MergeMaterializedReader<'a> {
                 .ok_or_else(|| read_error("text is not active"))
         })?;
         scalar.map(|scalar| self.text_scalar(&scalar)).transpose()
+    }
+
+    fn text_carried(
+        &self,
+        address: &MergeReadContainer,
+        index: usize,
+    ) -> Result<Vec<String>, StorageError> {
+        self.with_engine(|engine| {
+            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
+            engine
+                .materialized()
+                .text_carried(container, index)
+                .ok_or_else(|| read_error("text is not active"))
+        })
     }
 
     fn with_engine<T>(

@@ -242,6 +242,7 @@ pub fn read_request(json: &str) -> Result<super::MergeRead, StorageError> {
         },
         (_, "list") => MergeReadMethod::List(pagination(&mut args)?),
         (_, "locate") => MergeReadMethod::Locate(args.string("index")?),
+        (_, "carried") => MergeReadMethod::Carried(args.string("index")?),
         _ => return Err(read_refused("unknown method")),
     };
     Ok(super::MergeRead {
@@ -322,6 +323,7 @@ pub fn read_json(answer: &super::MergeReadAnswer) -> String {
                 "value": scalar.value,
             })
         }),
+        MergeReadAnswer::Keys(keys) => json!(keys),
         MergeReadAnswer::Inert(entries) => page(entries, |entry| {
             json!({
                 "operationId": token(&entry.operation_id),
