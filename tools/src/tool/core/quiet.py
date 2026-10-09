@@ -14,7 +14,7 @@ class Quiet:
 
     `start` and `end` are the jobserver tokens the hold held as it began and ended, of `tokens`;
     `others` are the processes, as `pid command`, that look like another lane's heavy work outside
-    the budget (a cargo, rustc or test runner `tool` did not start), seen at either end.
+    the budget (a cargo, rustc or vitest `tool` did not start), seen at either end.
     """
 
     tokens: int
@@ -23,7 +23,7 @@ class Quiet:
     others: tuple[str, ...]
 
     HEAVY: ClassVar[re.Pattern[str]] = re.compile(
-        r"(^|/)(cargo|rustc|cargo-mutants|cargo-nextest|wasm-opt)( |$)|vitest|playwright",
+        r"(^|/)(cargo|rustc|wasm-opt)( |$)|vitest|playwright",
     )
 
     WIDTH: ClassVar[int] = 160

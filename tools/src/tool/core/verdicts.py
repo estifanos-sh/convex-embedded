@@ -2,8 +2,6 @@ from dataclasses import dataclass
 import json
 from typing import TYPE_CHECKING
 
-from tool.core.tally import Tally
-
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -14,7 +12,6 @@ class Verdict:
 
     key: str
     seconds: float
-    tally: Tally | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,33 +28,9 @@ class Verdicts:
             return None
         if stored.get("key") != key:
             return None
-        tally = stored.get("tally")
-        return Verdict(
-            key,
-            float(stored.get("seconds", 0.0)),
-            None
-            if tally is None
-            else Tally(
-                int(tally["executed"]),
-                int(tally["failed"]),
-                int(tally["skipped"]),
-                tuple(str(failure) for failure in tally["failures"]),
-            ),
-        )
+        return Verdict(key, float(stored.get("seconds", 0.0)))
 
     def write(self, step: str, verdict: Verdict) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)
-        tally = verdict.tally
-        document = {
-            "key": verdict.key,
-            "seconds": verdict.seconds,
-            "tally": None
-            if tally is None
-            else {
-                "executed": tally.executed,
-                "failed": tally.failed,
-                "skipped": tally.skipped,
-                "failures": list(tally.failures),
-            },
-        }
+        document = {"key": verdict.key, "seconds": verdict.seconds}
         (self.directory / f"{step}.json").write_text(json.dumps(document) + "\n")

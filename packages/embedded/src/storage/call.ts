@@ -540,13 +540,6 @@ function writeFieldRef(out: Writer, value: FieldRef): void {
   out.str(value.rowId);
   out.str(value.field);
 }
-function readFieldRef(input: Reader): FieldRef {
-  const $table = input.str();
-  const $rowId = input.str();
-  const $field = input.str();
-  const result: FieldRef = { table: $table, rowId: $rowId, field: $field };
-  return result;
-}
 function writeScalar(out: Writer, value: Scalar): void {
   switch (value.kind) {
     case "null":
@@ -579,51 +572,9 @@ function writeScalar(out: Writer, value: Scalar): void {
       return;
   }
 }
-function readScalar(input: Reader): Scalar {
-  switch (input.tag(7)) {
-    case 0: {
-      const result: Extract<Scalar, { kind: "null" }> = { kind: "null" };
-      return result;
-    }
-    case 1: {
-      const result: Extract<Scalar, { kind: "undefined" }> = { kind: "undefined" };
-      return result;
-    }
-    case 2: {
-      const $value = input.str();
-      const result: Extract<Scalar, { kind: "text" }> = { kind: "text", value: $value };
-      return result;
-    }
-    case 3: {
-      const $value = input.f64();
-      const result: Extract<Scalar, { kind: "real" }> = { kind: "real", value: $value };
-      return result;
-    }
-    case 4: {
-      const $value = input.bigint();
-      const result: Extract<Scalar, { kind: "int" }> = { kind: "int", value: $value };
-      return result;
-    }
-    case 5: {
-      const $value = input.bool();
-      const result: Extract<Scalar, { kind: "bool" }> = { kind: "bool", value: $value };
-      return result;
-    }
-    default: {
-      const result: Extract<Scalar, { kind: "commitTs" }> = { kind: "commitTs" };
-      return result;
-    }
-  }
-}
 function writeColumn(out: Writer, value: Column): void {
   out.str(value.name);
   writeScalar(out, value.value);
-}
-function readColumn(input: Reader): Column {
-  const $name = input.str();
-  const $value = readScalar(input);
-  const result: Column = { name: $name, value: $value };
-  return result;
 }
 function writeBound(out: Writer, value: Bound): void {
   switch (value.kind) {
@@ -648,27 +599,6 @@ function writeBound(out: Writer, value: Bound): void {
       return;
   }
 }
-function readBound(input: Reader): Bound {
-  switch (input.tag(2)) {
-    case 0: {
-      const $value = readScalar(input);
-      const result: Extract<Bound, { kind: "eq" }> = { kind: "eq", value: $value };
-      return result;
-    }
-    default: {
-      const $lower = input.bool() ? readScalar(input) : undefined;
-      const $lowerInclusive = input.bool();
-      const $upper = input.bool() ? readScalar(input) : undefined;
-      const $upperInclusive = input.bool();
-      const result: Extract<Bound, { kind: "range" }> = { kind: "range" };
-      if ($lower !== undefined) result.lower = $lower;
-      if ($upper !== undefined) result.upper = $upper;
-      if ($lowerInclusive) result.lowerInclusive = true;
-      if ($upperInclusive) result.upperInclusive = true;
-      return result;
-    }
-  }
-}
 function writeOrder(out: Writer, value: Order): void {
   switch (value) {
     case "asc":
@@ -677,14 +607,6 @@ function writeOrder(out: Writer, value: Order): void {
     case "desc":
       out.u32(1);
       return;
-  }
-}
-function readOrder(input: Reader): Order {
-  switch (input.tag(2)) {
-    case 0:
-      return "asc";
-    default:
-      return "desc";
   }
 }
 function writeReadSpec(out: Writer, value: ReadSpec): void {
@@ -730,24 +652,6 @@ function writeReadSpec(out: Writer, value: ReadSpec): void {
     }
   }
 }
-function readReadSpec(input: Reader): ReadSpec {
-  const $table = input.str();
-  const $index = input.bool() ? input.str() : undefined;
-  const $bounds = input.bool() ? input.list(() => readBound(input)) : undefined;
-  const $order = readOrder(input);
-  const $pageSize = input.bool() ? input.u32() : undefined;
-  const $cursor = input.bool() ? input.str() : undefined;
-  const $resumeAfterKey = input.bool() ? input.list(() => readScalar(input)) : undefined;
-  const $merge = input.bool() ? input.list(() => input.str()) : undefined;
-  const result: ReadSpec = { table: $table, order: $order };
-  if ($index !== undefined) result.index = $index;
-  if ($bounds !== undefined) result.bounds = $bounds;
-  if ($pageSize !== undefined) result.pageSize = $pageSize;
-  if ($cursor !== undefined) result.cursor = $cursor;
-  if ($resumeAfterKey !== undefined) result.resumeAfterKey = $resumeAfterKey;
-  if ($merge !== undefined) result.merge = $merge;
-  return result;
-}
 function writeCountSpec(out: Writer, value: CountSpec): void {
   out.str(value.table);
   if (value.index === undefined || value.index === null) out.byte(0);
@@ -764,15 +668,6 @@ function writeCountSpec(out: Writer, value: CountSpec): void {
     }
   }
 }
-function readCountSpec(input: Reader): CountSpec {
-  const $table = input.str();
-  const $index = input.bool() ? input.str() : undefined;
-  const $bounds = input.bool() ? input.list(() => readBound(input)) : undefined;
-  const result: CountSpec = { table: $table };
-  if ($index !== undefined) result.index = $index;
-  if ($bounds !== undefined) result.bounds = $bounds;
-  return result;
-}
 function writeSearchSpec(out: Writer, value: SearchSpec): void {
   out.str(value.table);
   out.str(value.index);
@@ -780,30 +675,9 @@ function writeSearchSpec(out: Writer, value: SearchSpec): void {
   out.u32(value.limit);
   out.value(value.overlay);
 }
-function readSearchSpec(input: Reader): SearchSpec {
-  const $table = input.str();
-  const $index = input.str();
-  const $query = input.str();
-  const $limit = input.u32();
-  const $overlay = input.value();
-  const result: SearchSpec = {
-    table: $table,
-    index: $index,
-    query: $query,
-    limit: $limit,
-    overlay: $overlay,
-  };
-  return result;
-}
 function writeRowRef(out: Writer, value: RowRef): void {
   out.str(value.table);
   out.str(value.id);
-}
-function readRowRef(input: Reader): RowRef {
-  const $table = input.str();
-  const $id = input.str();
-  const result: RowRef = { table: $table, id: $id };
-  return result;
 }
 function writeDocWrite(out: Writer, value: DocWrite): void {
   out.str(value.table);
@@ -815,23 +689,6 @@ function writeDocWrite(out: Writer, value: DocWrite): void {
   }
   out.f64(value.creationTime);
   out.bool(value.pendingCommitTs === true);
-}
-function readDocWrite(input: Reader): DocWrite {
-  const $table = input.str();
-  const $id = input.str();
-  const $data = input.value();
-  const $cols = input.list(() => readColumn(input));
-  const $creationTime = input.f64();
-  const $pendingCommitTs = input.bool();
-  const result: DocWrite = {
-    table: $table,
-    id: $id,
-    data: $data,
-    cols: $cols,
-    creationTime: $creationTime,
-  };
-  if ($pendingCommitTs) result.pendingCommitTs = true;
-  return result;
 }
 function writeMergeFieldKind(out: Writer, value: MergeFieldKind): void {
   switch (value) {
@@ -869,36 +726,11 @@ function writeMergeOp(out: Writer, value: MergeOp): void {
   out.bytes(value.plan);
   out.bytes(value.group);
 }
-function readMergeOp(input: Reader): MergeOp {
-  const $table = input.str();
-  const $id = input.str();
-  const $field = input.str();
-  const $seed = input.value();
-  const $plan = input.bytes();
-  const $group = input.bytes();
-  const result: MergeOp = {
-    table: $table,
-    id: $id,
-    field: $field,
-    seed: $seed,
-    plan: $plan,
-    group: $group,
-  };
-  return result;
-}
 function writeMergeSeed(out: Writer, value: MergeSeed): void {
   out.str(value.table);
   out.str(value.id);
   out.str(value.field);
   out.bytes(value.plan);
-}
-function readMergeSeed(input: Reader): MergeSeed {
-  const $table = input.str();
-  const $id = input.str();
-  const $field = input.str();
-  const $plan = input.bytes();
-  const result: MergeSeed = { table: $table, id: $id, field: $field, plan: $plan };
-  return result;
 }
 function writeIdState(out: Writer, value: IdState): void {
   switch (value) {
@@ -1077,40 +909,9 @@ function writeWriteBatch(out: Writer, value: WriteBatch): void {
     writeJobCompletion(out, v0);
   }
 }
-function readWriteBatch(input: Reader): WriteBatch {
-  const $docWrites = input.list(() => readDocWrite(input));
-  const $deletes = input.list(() => readRowRef(input));
-  const $mergeOps = input.list(() => readMergeOp(input));
-  const $mergeSeeds = input.list(() => readMergeSeed(input));
-  const $freshIds = input.list(() => readRowRef(input));
-  const $dataOnlyIds = input.list(() => readRowRef(input));
-  const $idMappings = input.list(() => readIdMapping(input));
-  const $schedules = input.list(() => readScheduledJob(input));
-  const $completes = input.bool() ? readJobCompletion(input) : undefined;
-  const $cancels = input.list(() => readJobCompletion(input));
-  const result: WriteBatch = {
-    docWrites: $docWrites,
-    deletes: $deletes,
-    mergeOps: $mergeOps,
-    mergeSeeds: $mergeSeeds,
-    freshIds: $freshIds,
-    dataOnlyIds: $dataOnlyIds,
-    idMappings: $idMappings,
-    schedules: $schedules,
-    cancels: $cancels,
-  };
-  if ($completes !== undefined) result.completes = $completes;
-  return result;
-}
 function writeJobCompletion(out: Writer, value: JobCompletion): void {
   out.str(value.jobId);
   out.i64(value.nowMs);
-}
-function readJobCompletion(input: Reader): JobCompletion {
-  const $jobId = input.str();
-  const $nowMs = input.i64();
-  const result: JobCompletion = { jobId: $jobId, nowMs: $nowMs };
-  return result;
 }
 function writeSource(out: Writer, value: Source): void {
   switch (value) {
@@ -1123,16 +924,6 @@ function writeSource(out: Writer, value: Source): void {
     case "device":
       out.u32(2);
       return;
-  }
-}
-function readSource(input: Reader): Source {
-  switch (input.tag(3)) {
-    case 0:
-      return "local";
-    case 1:
-      return "remote";
-    default:
-      return "device";
   }
 }
 function writeCommitOptions(out: Writer, value: CommitOptions): void {
@@ -1177,60 +968,12 @@ function writeCommitOptions(out: Writer, value: CommitOptions): void {
   }
   out.bool(value.pushAfterImagesCommitTs === true);
 }
-function readCommitOptions(input: Reader): CommitOptions {
-  const $commitTs = input.bool();
-  const $includeChanges = input.bool();
-  const $source = input.bool() ? readSource(input) : undefined;
-  const $mutationId = input.bool() ? input.str() : undefined;
-  const $mutationName = input.bool() ? input.str() : undefined;
-  const $mutationArgs = input.bool() ? input.value() : undefined;
-  const $mutationResult = input.bool() ? input.value() : undefined;
-  const $mutationIsFresh = input.bool();
-  const $mutationResultCommitTs = input.bool();
-  const $pushEnvelope = input.bool() ? input.bytes() : undefined;
-  const $pushEnvelopeNowMs = input.bool() ? input.i64() : undefined;
-  const $pushAfterImagesCommitTs = input.bool();
-  const result: CommitOptions = {};
-  if ($source !== undefined) result.source = $source;
-  if ($mutationId !== undefined) result.mutationId = $mutationId;
-  if ($mutationName !== undefined) result.mutationName = $mutationName;
-  if ($mutationArgs !== undefined) result.mutationArgs = $mutationArgs;
-  if ($mutationResult !== undefined) result.mutationResult = $mutationResult;
-  if ($pushEnvelope !== undefined) result.pushEnvelope = $pushEnvelope;
-  if ($pushEnvelopeNowMs !== undefined) result.pushEnvelopeNowMs = $pushEnvelopeNowMs;
-  if ($commitTs) result.commitTs = true;
-  if ($includeChanges) result.includeChanges = true;
-  if ($mutationIsFresh) result.mutationIsFresh = true;
-  if ($mutationResultCommitTs) result.mutationResultCommitTs = true;
-  if ($pushAfterImagesCommitTs) result.pushAfterImagesCommitTs = true;
-  return result;
-}
-function writeChangeOp(out: Writer, value: ChangeOp): void {
-  switch (value) {
-    case "write":
-      out.u32(0);
-      return;
-    case "delete":
-      out.u32(1);
-      return;
-  }
-}
 function readChangeOp(input: Reader): ChangeOp {
   switch (input.tag(2)) {
     case 0:
       return "write";
     default:
       return "delete";
-  }
-}
-function writeRowChange(out: Writer, value: RowChange): void {
-  writeChangeOp(out, value.op);
-  out.str(value.table);
-  out.str(value.id);
-  if (value.row === undefined) out.byte(0);
-  else {
-    out.byte(1);
-    out.value(value.row);
   }
 }
 function readRowChange(input: Reader): RowChange {
@@ -1241,23 +984,6 @@ function readRowChange(input: Reader): RowChange {
   const result: RowChange = { op: $op, table: $table, id: $id };
   if ($row !== undefined) result.row = $row;
   return result;
-}
-function writeCommitResult(out: Writer, value: CommitResult): void {
-  out.count(value.changedTables.length);
-  for (const v0 of value.changedTables) {
-    out.str(v0);
-  }
-  out.count(value.changes.length);
-  for (const v0 of value.changes) {
-    writeRowChange(out, v0);
-  }
-  out.i64(value.commitSeq);
-  out.u32(value.maintenance);
-  if (value.commitTs === undefined || value.commitTs === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.bigint(value.commitTs);
-  }
 }
 function readCommitResult(input: Reader): CommitResult {
   const $changedTables = input.list(() => input.str());
@@ -1274,21 +1000,6 @@ function readCommitResult(input: Reader): CommitResult {
   if ($commitTs !== undefined) result.commitTs = $commitTs;
   return result;
 }
-function writePage(out: Writer, value: Page): void {
-  out.count(value.shape.length);
-  for (const v0 of value.shape) {
-    out.str(v0);
-  }
-  out.bytes(value.rows);
-  if (value.cursor === undefined || value.cursor === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.cursor);
-  }
-  out.map(value.versions, (v0) => {
-    out.i64(v0);
-  });
-}
 function readPage(input: Reader): Page {
   const $shape = input.list(() => input.str());
   const $rows = input.bytes();
@@ -1298,31 +1009,11 @@ function readPage(input: Reader): Page {
   if ($cursor !== undefined) result.cursor = $cursor;
   return result;
 }
-function writeRow(out: Writer, value: Row): void {
-  out.count(value.shape.length);
-  for (const v0 of value.shape) {
-    out.str(v0);
-  }
-  out.bytes(value.row);
-}
 function readRow(input: Reader): Row {
   const $shape = input.list(() => input.str());
   const $row = input.bytes();
   const result: Row = { shape: $shape, row: $row };
   return result;
-}
-function writeSearchPage(out: Writer, value: SearchPage): void {
-  writePage(out, value.page);
-  out.count(value.ids.length);
-  for (const v0 of value.ids) {
-    out.str(v0);
-  }
-  out.count(value.scores.length);
-  for (const v0 of value.scores) {
-    out.f64(v0);
-  }
-  out.bool(value.more);
-  out.bool(value.capped);
 }
 function readSearchPage(input: Reader): SearchPage {
   const $page = readPage(input);
@@ -1365,65 +1056,6 @@ function writeDocReadRequest(out: Writer, value: DocReadRequest): void {
       return;
   }
 }
-function readDocReadRequest(input: Reader): DocReadRequest {
-  switch (input.tag(3)) {
-    case 0: {
-      const $table = input.str();
-      const $id = input.str();
-      const $merge = input.bool() ? input.list(() => input.str()) : undefined;
-      const result: Extract<DocReadRequest, { kind: "doc" }> = {
-        kind: "doc",
-        table: $table,
-        id: $id,
-      };
-      if ($merge !== undefined) result.merge = $merge;
-      return result;
-    }
-    case 1: {
-      const $spec = readReadSpec(input);
-      const result: Extract<DocReadRequest, { kind: "page" }> = { kind: "page", spec: $spec };
-      return result;
-    }
-    default: {
-      const $table = input.str();
-      const $id = input.str();
-      const result: Extract<DocReadRequest, { kind: "version" }> = {
-        kind: "version",
-        table: $table,
-        id: $id,
-      };
-      return result;
-    }
-  }
-}
-function writeDocReadAnswer(out: Writer, value: DocReadAnswer): void {
-  switch (value.kind) {
-    case "doc":
-      out.u32(0);
-      if (value.doc === undefined || value.doc === null) out.byte(0);
-      else {
-        out.byte(1);
-        writeRow(out, value.doc);
-      }
-      return;
-    case "page":
-      out.u32(1);
-      writePage(out, value.page);
-      return;
-    case "version":
-      out.u32(2);
-      if (value.version === undefined || value.version === null) out.byte(0);
-      else {
-        out.byte(1);
-        out.i64(value.version);
-      }
-      return;
-    case "error":
-      out.u32(3);
-      out.str(value.error);
-      return;
-  }
-}
 function readDocReadAnswer(input: Reader): DocReadAnswer {
   switch (input.tag(4)) {
     case 0: {
@@ -1458,13 +1090,6 @@ function writeColumnDef(out: Writer, value: ColumnDef): void {
     out.str(value.field);
   }
 }
-function readColumnDef(input: Reader): ColumnDef {
-  const $name = input.str();
-  const $field = input.bool() ? input.str() : undefined;
-  const result: ColumnDef = { name: $name };
-  if ($field !== undefined) result.field = $field;
-  return result;
-}
 function writeIndexDef(out: Writer, value: IndexDef): void {
   out.str(value.name);
   out.count(value.fields.length);
@@ -1480,14 +1105,6 @@ function writeIndexDef(out: Writer, value: IndexDef): void {
     }
   }
 }
-function readIndexDef(input: Reader): IndexDef {
-  const $name = input.str();
-  const $fields = input.list(() => input.str());
-  const $columns = input.bool() ? input.list(() => input.str()) : undefined;
-  const result: IndexDef = { name: $name, fields: $fields };
-  if ($columns !== undefined) result.columns = $columns;
-  return result;
-}
 function writePlacement(out: Writer, value: Placement): void {
   switch (value) {
     case "replicated":
@@ -1496,14 +1113,6 @@ function writePlacement(out: Writer, value: Placement): void {
     case "device":
       out.u32(1);
       return;
-  }
-}
-function readPlacement(input: Reader): Placement {
-  switch (input.tag(2)) {
-    case 0:
-      return "replicated";
-    default:
-      return "device";
   }
 }
 function writeMergeFieldDef(out: Writer, value: MergeFieldDef): void {
@@ -1542,52 +1151,6 @@ function writeMergeFieldDef(out: Writer, value: MergeFieldDef): void {
       return;
   }
 }
-function readMergeFieldDef(input: Reader): MergeFieldDef {
-  switch (input.tag(4)) {
-    case 0: {
-      const $field = input.str();
-      const $optional = input.bool();
-      const $shape = input.bool() ? input.value() : undefined;
-      const result: Extract<MergeFieldDef, { kind: "text" }> = { kind: "text", field: $field };
-      if ($shape !== undefined) result.shape = $shape;
-      if ($optional) result.optional = true;
-      return result;
-    }
-    case 1: {
-      const $field = input.str();
-      const $optional = input.bool();
-      const result: Extract<MergeFieldDef, { kind: "count" }> = { kind: "count", field: $field };
-      if ($optional) result.optional = true;
-      return result;
-    }
-    case 2: {
-      const $field = input.str();
-      const $optional = input.bool();
-      const $projection = input.value();
-      const $shape = input.bool() ? input.value() : undefined;
-      const result: Extract<MergeFieldDef, { kind: "doc" }> = {
-        kind: "doc",
-        field: $field,
-        projection: $projection,
-      };
-      if ($shape !== undefined) result.shape = $shape;
-      if ($optional) result.optional = true;
-      return result;
-    }
-    default: {
-      const $field = input.str();
-      const $optional = input.bool();
-      const $member = input.value();
-      const result: Extract<MergeFieldDef, { kind: "set" }> = {
-        kind: "set",
-        field: $field,
-        member: $member,
-      };
-      if ($optional) result.optional = true;
-      return result;
-    }
-  }
-}
 function writeTableDef(out: Writer, value: TableDef): void {
   out.str(value.name);
   writePlacement(out, value.placement);
@@ -1621,44 +1184,11 @@ function writeTableDef(out: Writer, value: TableDef): void {
     }
   }
 }
-function readTableDef(input: Reader): TableDef {
-  const $name = input.str();
-  const $placement = readPlacement(input);
-  const $columns = input.list(() => readColumnDef(input));
-  const $mergeFields = input.bool() ? input.list(() => readMergeFieldDef(input)) : undefined;
-  const $document = input.bool() ? input.value() : undefined;
-  const $indexes = input.list(() => readIndexDef(input));
-  const $searchIndexes = input.bool() ? input.list(() => input.str()) : undefined;
-  const result: TableDef = {
-    name: $name,
-    placement: $placement,
-    columns: $columns,
-    indexes: $indexes,
-  };
-  if ($mergeFields !== undefined) result.mergeFields = $mergeFields;
-  if ($document !== undefined) result.document = $document;
-  if ($searchIndexes !== undefined) result.searchIndexes = $searchIndexes;
-  return result;
-}
 function writeSchema(out: Writer, value: Schema): void {
   out.str(value.hash);
   out.count(value.tables.length);
   for (const v0 of value.tables) {
     writeTableDef(out, v0);
-  }
-}
-function readSchema(input: Reader): Schema {
-  const $hash = input.str();
-  const $tables = input.list(() => readTableDef(input));
-  const result: Schema = { hash: $hash, tables: $tables };
-  return result;
-}
-function writeIdentityState(out: Writer, value: IdentityState): void {
-  out.str(value.identityKey);
-  if (value.identity === undefined) out.byte(0);
-  else {
-    out.byte(1);
-    out.value(value.identity);
   }
 }
 function readIdentityState(input: Reader): IdentityState {
@@ -1668,15 +1198,6 @@ function readIdentityState(input: Reader): IdentityState {
   if ($identity !== undefined) result.identity = $identity;
   return result;
 }
-function writeRemoteIdentity(out: Writer, value: RemoteIdentity): void {
-  if (value.identity === undefined) out.byte(0);
-  else {
-    out.byte(1);
-    out.value(value.identity);
-  }
-  out.str(value.identityKey);
-  out.str(value.contractId);
-}
 function readRemoteIdentity(input: Reader): RemoteIdentity {
   const $identity = input.bool() ? input.value() : undefined;
   const $identityKey = input.str();
@@ -1684,21 +1205,6 @@ function readRemoteIdentity(input: Reader): RemoteIdentity {
   const result: RemoteIdentity = { identityKey: $identityKey, contractId: $contractId };
   if ($identity !== undefined) result.identity = $identity;
   return result;
-}
-function writeMigrationCandidate(out: Writer, value: MigrationCandidate): void {
-  out.i64(value.activeGeneration);
-  out.i64(value.candidateGeneration);
-  if (value.cleanupGeneration === undefined || value.cleanupGeneration === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.i64(value.cleanupGeneration);
-  }
-  out.count(value.deletedGenerations.length);
-  for (const v0 of value.deletedGenerations) {
-    out.i64(v0);
-  }
-  out.bool(value.required);
-  out.bool(value.resumed);
 }
 function readMigrationCandidate(input: Reader): MigrationCandidate {
   const $activeGeneration = input.i64();
@@ -1717,10 +1223,6 @@ function readMigrationCandidate(input: Reader): MigrationCandidate {
   if ($cleanupGeneration !== undefined) result.cleanupGeneration = $cleanupGeneration;
   return result;
 }
-function writeMigrationStep(out: Writer, value: MigrationStep): void {
-  out.bool(value.done);
-  out.i64(value.records);
-}
 function readMigrationStep(input: Reader): MigrationStep {
   const $done = input.bool();
   const $records = input.i64();
@@ -1736,25 +1238,6 @@ function writeDispositionWrite(out: Writer, value: DispositionWrite): void {
   out.str(value.reason);
   out.bool(value.discard);
 }
-function readDispositionWrite(input: Reader): DispositionWrite {
-  const $generation = input.i64();
-  const $identityKey = input.str();
-  const $kind = input.i64();
-  const $recordKey = input.bytes();
-  const $migrationId = input.str();
-  const $reason = input.str();
-  const $discard = input.bool();
-  const result: DispositionWrite = {
-    generation: $generation,
-    identityKey: $identityKey,
-    kind: $kind,
-    recordKey: $recordKey,
-    migrationId: $migrationId,
-    reason: $reason,
-    discard: $discard,
-  };
-  return result;
-}
 function writeOriginCursor(out: Writer, value: OriginCursor): void {
   out.str(value.identityKey);
   out.i64(value.kind);
@@ -1766,14 +1249,6 @@ function readOriginCursor(input: Reader): OriginCursor {
   const $recordKey = input.bytes();
   const result: OriginCursor = { identityKey: $identityKey, kind: $kind, recordKey: $recordKey };
   return result;
-}
-function writeOriginRecord(out: Writer, value: OriginRecord): void {
-  out.str(value.identityKey);
-  out.i64(value.kind);
-  out.bytes(value.recordKey);
-  out.i64(value.flags);
-  out.bytes(value.payload);
-  out.bytes(value.payloadHash);
 }
 function readOriginRecord(input: Reader): OriginRecord {
   const $identityKey = input.str();
@@ -1792,17 +1267,6 @@ function readOriginRecord(input: Reader): OriginRecord {
   };
   return result;
 }
-function writeOriginPage(out: Writer, value: OriginPage): void {
-  out.count(value.records.length);
-  for (const v0 of value.records) {
-    writeOriginRecord(out, v0);
-  }
-  if (value.cursor === undefined || value.cursor === null) out.byte(0);
-  else {
-    out.byte(1);
-    writeOriginCursor(out, value.cursor);
-  }
-}
 function readOriginPage(input: Reader): OriginPage {
   const $records = input.list(() => readOriginRecord(input));
   const $cursor = input.bool() ? readOriginCursor(input) : undefined;
@@ -1814,12 +1278,6 @@ function writeQueueThreshold(out: Writer, value: QueueThreshold): void {
   out.str(value.identityKey);
   out.i64(value.commitSeq);
 }
-function readQueueThreshold(input: Reader): QueueThreshold {
-  const $identityKey = input.str();
-  const $commitSeq = input.i64();
-  const result: QueueThreshold = { identityKey: $identityKey, commitSeq: $commitSeq };
-  return result;
-}
 function writeQueuePolicy(out: Writer, value: QueuePolicy): void {
   out.bool(value.collectComplete);
   if (value.cursor === undefined || value.cursor === null) out.byte(0);
@@ -1830,23 +1288,6 @@ function writeQueuePolicy(out: Writer, value: QueuePolicy): void {
   out.count(value.thresholds.length);
   for (const v0 of value.thresholds) {
     writeQueueThreshold(out, v0);
-  }
-}
-function readQueuePolicy(input: Reader): QueuePolicy {
-  const $collectComplete = input.bool();
-  const $cursor = input.bool() ? readOriginCursor(input) : undefined;
-  const $thresholds = input.list(() => readQueueThreshold(input));
-  const result: QueuePolicy = { collectComplete: $collectComplete, thresholds: $thresholds };
-  if ($cursor !== undefined) result.cursor = $cursor;
-  return result;
-}
-function writeQueuePolicyState(out: Writer, value: QueuePolicyState): void {
-  out.bool(value.done);
-  out.str(value.state);
-  if (value.cursor === undefined || value.cursor === null) out.byte(0);
-  else {
-    out.byte(1);
-    writeOriginCursor(out, value.cursor);
   }
 }
 function readQueuePolicyState(input: Reader): QueuePolicyState {
@@ -1862,29 +1303,6 @@ function writeMutationCall(out: Writer, value: MutationCall): void {
   out.str(value.mutationId);
   out.str(value.name);
 }
-function readMutationCall(input: Reader): MutationCall {
-  const $args = input.value();
-  const $mutationId = input.str();
-  const $name = input.str();
-  const result: MutationCall = { args: $args, mutationId: $mutationId, name: $name };
-  return result;
-}
-function writeMutationStatus(out: Writer, value: MutationStatus): void {
-  switch (value) {
-    case "accepted":
-      out.u32(0);
-      return;
-    case "committed":
-      out.u32(1);
-      return;
-    case "failed":
-      out.u32(2);
-      return;
-    case "rejected":
-      out.u32(3);
-      return;
-  }
-}
 function readMutationStatus(input: Reader): MutationStatus {
   switch (input.tag(4)) {
     case 0:
@@ -1896,25 +1314,6 @@ function readMutationStatus(input: Reader): MutationStatus {
     default:
       return "rejected";
   }
-}
-function writeMutationRecord(out: Writer, value: MutationRecord): void {
-  if (value.commitSeq === undefined || value.commitSeq === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.i64(value.commitSeq);
-  }
-  if (value.error === undefined || value.error === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.error);
-  }
-  out.str(value.mutationId);
-  if (value.result === undefined) out.byte(0);
-  else {
-    out.byte(1);
-    out.value(value.result);
-  }
-  writeMutationStatus(out, value.status);
 }
 function readMutationRecord(input: Reader): MutationRecord {
   const $commitSeq = input.bool() ? input.i64() : undefined;
@@ -1928,38 +1327,12 @@ function readMutationRecord(input: Reader): MutationRecord {
   if ($result !== undefined) result.result = $result;
   return result;
 }
-function writeCheckpoint(out: Writer, value: Checkpoint): void {
-  out.str(value.hash);
-  if (value.throughCursor === undefined || value.throughCursor === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.throughCursor);
-  }
-}
 function readCheckpoint(input: Reader): Checkpoint {
   const $hash = input.str();
   const $throughCursor = input.bool() ? input.str() : undefined;
   const result: Checkpoint = { hash: $hash };
   if ($throughCursor !== undefined) result.throughCursor = $throughCursor;
   return result;
-}
-function writeManifest(out: Writer, value: Manifest): void {
-  out.str(value.table);
-  out.str(value.rowId);
-  out.str(value.field);
-  writeMergeFieldKind(out, value.kind);
-  out.i64(value.version);
-  if (value.acceptedCursor === undefined || value.acceptedCursor === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.acceptedCursor);
-  }
-  if (value.checkpoint === undefined || value.checkpoint === null) out.byte(0);
-  else {
-    out.byte(1);
-    writeCheckpoint(out, value.checkpoint);
-  }
-  out.bool(value.held);
 }
 function readManifest(input: Reader): Manifest {
   const $table = input.str();
@@ -2039,12 +1412,6 @@ function writeMergeRef(out: Writer, value: MergeRef): void {
   writeToken(out, value.id);
   writeContainerKind(out, value.kind);
 }
-function readMergeRef(input: Reader): MergeRef {
-  const $id = readToken(input);
-  const $kind = readContainerKind(input);
-  const result: MergeRef = { id: $id, kind: $kind };
-  return result;
-}
 function writeMergePagination(out: Writer, value: MergePagination): void {
   out.u32(value.numItems);
   if (value.cursor === undefined || value.cursor === null) out.byte(0);
@@ -2052,13 +1419,6 @@ function writeMergePagination(out: Writer, value: MergePagination): void {
     out.byte(1);
     out.str(value.cursor);
   }
-}
-function readMergePagination(input: Reader): MergePagination {
-  const $numItems = input.u32();
-  const $cursor = input.bool() ? input.str() : undefined;
-  const result: MergePagination = { numItems: $numItems };
-  if ($cursor !== undefined) result.cursor = $cursor;
-  return result;
 }
 function writeMergeRead(out: Writer, value: MergeRead): void {
   switch (value.method) {
@@ -2116,110 +1476,6 @@ function writeMergeRead(out: Writer, value: MergeRead): void {
       return;
   }
 }
-function readMergeRead(input: Reader): MergeRead {
-  switch (input.tag(5)) {
-    case 0: {
-      const $kind = readContainerKind(input);
-      const $ref = input.bool() ? readMergeRef(input) : undefined;
-      const $pagination = readMergePagination(input);
-      const result: Extract<MergeRead, { method: "list" }> = {
-        method: "list",
-        kind: $kind,
-        pagination: $pagination,
-      };
-      if ($ref !== undefined) result.ref = $ref;
-      return result;
-    }
-    case 1: {
-      const $ref = input.bool() ? readMergeRef(input) : undefined;
-      const $parentNodeId = input.bool() ? readToken(input) : undefined;
-      const $pagination = readMergePagination(input);
-      const result: Extract<MergeRead, { method: "treeList" }> = {
-        method: "treeList",
-        pagination: $pagination,
-      };
-      if ($ref !== undefined) result.ref = $ref;
-      if ($parentNodeId !== undefined) result.parentNodeId = $parentNodeId;
-      return result;
-    }
-    case 2: {
-      const $ref = input.bool() ? readMergeRef(input) : undefined;
-      const $index = input.str();
-      const result: Extract<MergeRead, { method: "locate" }> = { method: "locate", index: $index };
-      if ($ref !== undefined) result.ref = $ref;
-      return result;
-    }
-    case 3: {
-      const $ref = input.bool() ? readMergeRef(input) : undefined;
-      const $index = input.str();
-      const result: Extract<MergeRead, { method: "carried" }> = {
-        method: "carried",
-        index: $index,
-      };
-      if ($ref !== undefined) result.ref = $ref;
-      return result;
-    }
-    default: {
-      const $kind = readContainerKind(input);
-      const $ref = input.bool() ? readMergeRef(input) : undefined;
-      const $pagination = readMergePagination(input);
-      const result: Extract<MergeRead, { method: "inertList" }> = {
-        method: "inertList",
-        kind: $kind,
-        pagination: $pagination,
-      };
-      if ($ref !== undefined) result.ref = $ref;
-      return result;
-    }
-  }
-}
-function writeMergeValue(out: Writer, value: MergeValue): void {
-  switch (value.type) {
-    case "null":
-      out.u32(0);
-
-      return;
-    case "boolean":
-      out.u32(1);
-      out.bool(value.value);
-      return;
-    case "string":
-      out.u32(2);
-      out.str(value.value);
-      return;
-    case "integer":
-      out.u32(3);
-      out.str(value.value);
-      return;
-    case "float":
-      out.u32(4);
-      out.str(value.bits);
-      return;
-    case "bytes":
-      out.u32(5);
-      out.str(value.base64);
-      return;
-    case "container":
-      out.u32(6);
-      writeToken(out, value.id);
-      writeContainerKind(out, value.kind);
-      return;
-    case "array":
-      out.u32(7);
-      out.count(value.items.length);
-      for (const v0 of value.items) {
-        writeMergeValue(out, v0);
-      }
-      return;
-    case "object":
-      out.u32(8);
-      out.count(value.entries.length);
-      for (const v0 of value.entries) {
-        writeMergeEntry(out, v0);
-      }
-      return;
-  }
-}
 function readMergeValue(input: Reader): MergeValue {
   switch (input.tag(9)) {
     case 0: {
@@ -2273,20 +1529,11 @@ function readMergeValue(input: Reader): MergeValue {
     }
   }
 }
-function writeMergeEntry(out: Writer, value: MergeEntry): void {
-  out.str(value.key);
-  writeMergeValue(out, value.value);
-}
 function readMergeEntry(input: Reader): MergeEntry {
   const $key = input.str();
   const $value = readMergeValue(input);
   const result: MergeEntry = { key: $key, value: $value };
   return result;
-}
-function writeMapEntry(out: Writer, value: MapEntry): void {
-  out.str(value.key);
-  writeToken(out, value.operationId);
-  writeMergeValue(out, value.value);
 }
 function readMapEntry(input: Reader): MapEntry {
   const $key = input.str();
@@ -2295,27 +1542,12 @@ function readMapEntry(input: Reader): MapEntry {
   const result: MapEntry = { key: $key, operationId: $operationId, value: $value };
   return result;
 }
-function writeSequenceEntry(out: Writer, value: SequenceEntry): void {
-  writeToken(out, value.id);
-  writeToken(out, value.positionId);
-  writeMergeValue(out, value.value);
-}
 function readSequenceEntry(input: Reader): SequenceEntry {
   const $id = readToken(input);
   const $positionId = readToken(input);
   const $value = readMergeValue(input);
   const result: SequenceEntry = { id: $id, positionId: $positionId, value: $value };
   return result;
-}
-function writeTreeEntry(out: Writer, value: TreeEntry): void {
-  writeToken(out, value.id);
-  if (value.parentNodeId === undefined || value.parentNodeId === null) out.byte(0);
-  else {
-    out.byte(1);
-    writeToken(out, value.parentNodeId);
-  }
-  writeToken(out, value.positionId);
-  writeMergeValue(out, value.value);
 }
 function readTreeEntry(input: Reader): TreeEntry {
   const $id = readToken(input);
@@ -2325,12 +1557,6 @@ function readTreeEntry(input: Reader): TreeEntry {
   const result: TreeEntry = { id: $id, positionId: $positionId, value: $value };
   if ($parentNodeId !== undefined) result.parentNodeId = $parentNodeId;
   return result;
-}
-function writeScalarId(out: Writer, value: ScalarId): void {
-  out.bytes(value.bytes);
-  out.str(value.key);
-  writeToken(out, value.operationId);
-  out.u32(value.scalarOffset);
 }
 function readScalarId(input: Reader): ScalarId {
   const $bytes = input.bytes();
@@ -2345,84 +1571,17 @@ function readScalarId(input: Reader): ScalarId {
   };
   return result;
 }
-function writeTextScalar(out: Writer, value: TextScalar): void {
-  writeScalarId(out, value.id);
-  out.str(value.value);
-}
 function readTextScalar(input: Reader): TextScalar {
   const $id = readScalarId(input);
   const $value = input.str();
   const result: TextScalar = { id: $id, value: $value };
   return result;
 }
-function writeInertEntry(out: Writer, value: InertEntry): void {
-  writeToken(out, value.operationId);
-  out.str(value.reason);
-}
 function readInertEntry(input: Reader): InertEntry {
   const $operationId = readToken(input);
   const $reason = input.str();
   const result: InertEntry = { operationId: $operationId, reason: $reason };
   return result;
-}
-function writeReadAnswer(out: Writer, value: ReadAnswer): void {
-  switch (value.kind) {
-    case "map":
-      out.u32(0);
-      out.count(value.page.length);
-      for (const v0 of value.page) {
-        writeMapEntry(out, v0);
-      }
-      out.bool(value.isDone);
-      out.str(value.continueCursor);
-      return;
-    case "sequence":
-      out.u32(1);
-      out.count(value.page.length);
-      for (const v0 of value.page) {
-        writeSequenceEntry(out, v0);
-      }
-      out.bool(value.isDone);
-      out.str(value.continueCursor);
-      return;
-    case "tree":
-      out.u32(2);
-      out.count(value.page.length);
-      for (const v0 of value.page) {
-        writeTreeEntry(out, v0);
-      }
-      out.bool(value.isDone);
-      out.str(value.continueCursor);
-      return;
-    case "scalar":
-      out.u32(3);
-      if (value.scalar === undefined || value.scalar === null) out.byte(0);
-      else {
-        out.byte(1);
-        writeTextScalar(out, value.scalar);
-      }
-      return;
-    case "keys":
-      out.u32(4);
-      out.count(value.keys.length);
-      for (const v0 of value.keys) {
-        out.str(v0);
-      }
-      return;
-    case "inert":
-      out.u32(5);
-      out.count(value.page.length);
-      for (const v0 of value.page) {
-        writeInertEntry(out, v0);
-      }
-      out.bool(value.isDone);
-      out.str(value.continueCursor);
-      return;
-    case "error":
-      out.u32(6);
-      out.str(value.error);
-      return;
-  }
 }
 function readReadAnswer(input: Reader): ReadAnswer {
   switch (input.tag(7)) {
@@ -2498,27 +1657,11 @@ function writeAuthorRequest(out: Writer, value: AuthorRequest): void {
   out.str(value.field);
   writeMergeFieldKind(out, value.kind);
 }
-function readAuthorRequest(input: Reader): AuthorRequest {
-  const $table = input.str();
-  const $rowId = input.str();
-  const $field = input.str();
-  const $kind = readMergeFieldKind(input);
-  const result: AuthorRequest = { table: $table, rowId: $rowId, field: $field, kind: $kind };
-  return result;
-}
-function writeFieldWriter(out: Writer, value: FieldWriter): void {
-  out.bytes(value.group);
-  out.bytes(value.lineage);
-}
 function readFieldWriter(input: Reader): FieldWriter {
   const $group = input.bytes();
   const $lineage = input.bytes();
   const result: FieldWriter = { group: $group, lineage: $lineage };
   return result;
-}
-function writeLedgerDelete(out: Writer, value: LedgerDelete): void {
-  out.i64(value.commitsDeleted);
-  out.i64(value.mutationsDeleted);
 }
 function readLedgerDelete(input: Reader): LedgerDelete {
   const $commitsDeleted = input.i64();
@@ -2539,30 +1682,12 @@ function writeMaintenanceWake(out: Writer, value: MaintenanceWake): void {
       return;
   }
 }
-function readMaintenanceWake(input: Reader): MaintenanceWake {
-  switch (input.tag(2)) {
-    case 0:
-      return "commit";
-    default:
-      return "idle";
-  }
-}
-function writeMaintenanceStep(out: Writer, value: MaintenanceStep): void {
-  out.u32(value.frames);
-  out.u32(value.remaining);
-  out.u32(value.next);
-}
 function readMaintenanceStep(input: Reader): MaintenanceStep {
   const $frames = input.u32();
   const $remaining = input.u32();
   const $next = input.u32();
   const result: MaintenanceStep = { frames: $frames, remaining: $remaining, next: $next };
   return result;
-}
-function writeResultRow(out: Writer, value: ResultRow): void {
-  out.str(value.path);
-  out.str(value.table);
-  out.str(value.rowId);
 }
 function readResultRow(input: Reader): ResultRow {
   const $path = input.str();
@@ -2571,28 +1696,11 @@ function readResultRow(input: Reader): ResultRow {
   const result: ResultRow = { path: $path, table: $table, rowId: $rowId };
   return result;
 }
-function writeResultMember(out: Writer, value: ResultMember): void {
-  out.str(value.table);
-  out.str(value.rowId);
-}
 function readResultMember(input: Reader): ResultMember {
   const $table = input.str();
   const $rowId = input.str();
   const result: ResultMember = { table: $table, rowId: $rowId };
   return result;
-}
-function writeResultEntry(out: Writer, value: ResultEntry): void {
-  out.str(value.key);
-  out.value(value.skeleton);
-  out.count(value.rows.length);
-  for (const v0 of value.rows) {
-    writeResultRow(out, v0);
-  }
-  out.count(value.members.length);
-  for (const v0 of value.members) {
-    writeResultMember(out, v0);
-  }
-  out.str(value.skeletonHash);
 }
 function readResultEntry(input: Reader): ResultEntry {
   const $key = input.str();
@@ -2649,22 +1757,6 @@ function writeFileStore(out: Writer, value: FileStore): void {
   out.bytes(value.bytes);
   writeFileMetadata(out, value.metadata);
 }
-function readFileStore(input: Reader): FileStore {
-  const $bytes = input.bytes();
-  const $metadata = readFileMetadata(input);
-  const result: FileStore = { bytes: $bytes, metadata: $metadata };
-  return result;
-}
-function writeUploadState(out: Writer, value: UploadState): void {
-  switch (value) {
-    case "pending":
-      out.u32(0);
-      return;
-    case "claimed":
-      out.u32(1);
-      return;
-  }
-}
 function readUploadState(input: Reader): UploadState {
   switch (input.tag(2)) {
     case 0:
@@ -2672,19 +1764,6 @@ function readUploadState(input: Reader): UploadState {
     default:
       return "claimed";
   }
-}
-function writePendingUpload(out: Writer, value: PendingUpload): void {
-  out.str(value.localStorageId);
-  out.str(value.sha256);
-  out.i64(value.size);
-  if (value.contentType === undefined || value.contentType === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.contentType);
-  }
-  writeUploadState(out, value.state);
-  out.i64(value.createdTime);
-  out.i64(value.updatedTime);
 }
 function readPendingUpload(input: Reader): PendingUpload {
   const $localStorageId = input.str();
@@ -2727,46 +1806,12 @@ function writeRemoteOptions(out: Writer, value: RemoteOptions): void {
   }
   out.bool(value.auth === true);
 }
-function readRemoteOptions(input: Reader): RemoteOptions {
-  const $url = input.str();
-  const $convexClientHeader = input.bool() ? input.str() : undefined;
-  const $schemaHash = input.str();
-  const $moduleGraphHash = input.str();
-  const $contractId = input.str();
-  const $receiveTimeoutMs = input.bool() ? input.u32() : undefined;
-  const $operationTimeoutMs = input.bool() ? input.u32() : undefined;
-  const $auth = input.bool();
-  const result: RemoteOptions = {
-    url: $url,
-    schemaHash: $schemaHash,
-    moduleGraphHash: $moduleGraphHash,
-    contractId: $contractId,
-  };
-  if ($convexClientHeader !== undefined) result.convexClientHeader = $convexClientHeader;
-  if ($receiveTimeoutMs !== undefined) result.receiveTimeoutMs = $receiveTimeoutMs;
-  if ($operationTimeoutMs !== undefined) result.operationTimeoutMs = $operationTimeoutMs;
-  if ($auth) result.auth = true;
-  return result;
-}
-function writeReroot(out: Writer, value: Reroot): void {
-  out.str(value.table);
-  out.str(value.id);
-  out.str(value.revId);
-}
 function readReroot(input: Reader): Reroot {
   const $table = input.str();
   const $id = input.str();
   const $revId = input.str();
   const result: Reroot = { table: $table, id: $id, revId: $revId };
   return result;
-}
-function writeChangedRow(out: Writer, value: ChangedRow): void {
-  out.str(value.table);
-  out.str(value.id);
-  out.count(value.fields.length);
-  for (const v0 of value.fields) {
-    out.str(v0);
-  }
 }
 function readChangedRow(input: Reader): ChangedRow {
   const $table = input.str();
@@ -2778,12 +1823,6 @@ function readChangedRow(input: Reader): ChangedRow {
 function writeCursor(out: Writer, value: Cursor): void {
   out.str(value.path);
   out.value(value.boundary);
-}
-function readCursor(input: Reader): Cursor {
-  const $path = input.str();
-  const $boundary = input.value();
-  const result: Cursor = { path: $path, boundary: $boundary };
-  return result;
 }
 function writeSubscription(out: Writer, value: Subscription): void {
   out.str(value.fn);
@@ -2800,17 +1839,6 @@ function writeSubscription(out: Writer, value: Subscription): void {
     out.value(value.end);
   }
 }
-function readSubscription(input: Reader): Subscription {
-  const $fn = input.str();
-  const $args = input.value();
-  const $resultCacheKey = input.str();
-  const $cursor = input.bool() ? readCursor(input) : undefined;
-  const $end = input.bool() ? input.value() : undefined;
-  const result: Subscription = { fn: $fn, args: $args, resultCacheKey: $resultCacheKey };
-  if ($cursor !== undefined) result.cursor = $cursor;
-  if ($end !== undefined) result.end = $end;
-  return result;
-}
 function writeScope(out: Writer, value: Scope): void {
   out.count(value.hold.length);
   for (const v0 of value.hold) {
@@ -2821,34 +1849,12 @@ function writeScope(out: Writer, value: Scope): void {
     writeSubscription(out, v0);
   }
 }
-function readScope(input: Reader): Scope {
-  const $hold = input.list(() => readSubscription(input));
-  const $release = input.list(() => readSubscription(input));
-  const result: Scope = { hold: $hold, release: $release };
-  return result;
-}
-function writeQueryRefusal(out: Writer, value: QueryRefusal): void {
-  out.str(value.resultCacheKey);
-  if (value.message === undefined || value.message === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.message);
-  }
-}
 function readQueryRefusal(input: Reader): QueryRefusal {
   const $resultCacheKey = input.str();
   const $message = input.bool() ? input.str() : undefined;
   const result: QueryRefusal = { resultCacheKey: $resultCacheKey };
   if ($message !== undefined) result.message = $message;
   return result;
-}
-function writeCause(out: Writer, value: Cause): void {
-  if (value.code === undefined || value.code === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.code);
-  }
-  out.str(value.message);
 }
 function readCause(input: Reader): Cause {
   const $code = input.bool() ? input.str() : undefined;
@@ -2857,16 +1863,6 @@ function readCause(input: Reader): Cause {
   if ($code !== undefined) result.code = $code;
   return result;
 }
-function writeOutcome(out: Writer, value: Outcome): void {
-  switch (value) {
-    case "applied":
-      out.u32(0);
-      return;
-    case "rejected":
-      out.u32(1);
-      return;
-  }
-}
 function readOutcome(input: Reader): Outcome {
   switch (input.tag(2)) {
     case 0:
@@ -2874,31 +1870,6 @@ function readOutcome(input: Reader): Outcome {
     default:
       return "rejected";
   }
-}
-function writeSettlement(out: Writer, value: Settlement): void {
-  out.str(value.mutationId);
-  out.str(value.functionName);
-  writeOutcome(out, value.outcome);
-  if (value.code === undefined || value.code === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.code);
-  }
-  if (value.refusal === undefined || value.refusal === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.refusal);
-  }
-  if (value.cause === undefined || value.cause === null) out.byte(0);
-  else {
-    out.byte(1);
-    writeCause(out, value.cause);
-  }
-  out.count(value.retainedRevisions.length);
-  for (const v0 of value.retainedRevisions) {
-    writeReroot(out, v0);
-  }
-  out.f64(value.hostedMs);
 }
 function readSettlement(input: Reader): Settlement {
   const $mutationId = input.str();
@@ -2921,14 +1892,6 @@ function readSettlement(input: Reader): Settlement {
   if ($cause !== undefined) result.cause = $cause;
   return result;
 }
-function writePending(out: Writer, value: Pending): void {
-  out.u32(value.inflight);
-  out.u32(value.mutations);
-  out.u32(value.refused);
-  out.u32(value.scope);
-  out.u32(value.settlements);
-  out.u32(value.uploads);
-}
 function readPending(input: Reader): Pending {
   const $inflight = input.u32();
   const $mutations = input.u32();
@@ -2945,72 +1908,6 @@ function readPending(input: Reader): Pending {
     uploads: $uploads,
   };
   return result;
-}
-function writeTick(out: Writer, value: Tick): void {
-  if (value.connected === undefined || value.connected === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.bool(value.connected);
-  }
-  out.count(value.changedRows.length);
-  for (const v0 of value.changedRows) {
-    writeChangedRow(out, v0);
-  }
-  out.u32(value.rowsApplied);
-  out.u32(value.pullAttempted);
-  out.u32(value.pullChangesApplied);
-  out.u32(value.pullSnapshots);
-  out.u32(value.pullDiagnostics);
-  out.u32(value.pushAccepted);
-  out.u32(value.pushAttempted);
-  out.u32(value.pushRebases);
-  out.u32(value.pushFailed);
-  out.u32(value.pushed);
-  out.u32(value.received);
-  out.bool(value.reconnected);
-  out.u32(value.sent);
-  out.count(value.retainedRevisions.length);
-  for (const v0 of value.retainedRevisions) {
-    writeReroot(out, v0);
-  }
-  out.count(value.settlements.length);
-  for (const v0 of value.settlements) {
-    writeSettlement(out, v0);
-  }
-  out.u32(value.storeJobs);
-  out.u32(value.storeWrites);
-  out.f64(value.storeWaitMs);
-  out.f64(value.turnMs);
-  out.f64(value.pushHostedMsMax);
-  out.f64(value.receiveMs);
-  out.f64(value.settleMs);
-  out.f64(value.dispatchMs);
-  out.f64(value.planMs);
-  out.f64(value.pageWriteMs);
-  out.f64(value.hostedWaitMs);
-  if (value.pullError === undefined || value.pullError === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.pullError);
-  }
-  if (value.pushError === undefined || value.pushError === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.pushError);
-  }
-  out.count(value.changedResults.length);
-  for (const v0 of value.changedResults) {
-    out.str(v0);
-  }
-  out.count(value.refusals.length);
-  for (const v0 of value.refusals) {
-    writeQueryRefusal(out, v0);
-  }
-  if (value.pending === undefined || value.pending === null) out.byte(0);
-  else {
-    out.byte(1);
-    writePending(out, value.pending);
-  }
 }
 function readTick(input: Reader): Tick {
   const $connected = input.bool() ? input.bool() : undefined;
@@ -3083,32 +1980,12 @@ function readTick(input: Reader): Tick {
   if ($pending !== undefined) result.pending = $pending;
   return result;
 }
-function writeHostRequest(out: Writer, value: HostRequest): void {
-  if (value.id === undefined || value.id === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.u32(value.id);
-  }
-  out.bytes(value.call);
-}
 function readHostRequest(input: Reader): HostRequest {
   const $id = input.bool() ? input.u32() : undefined;
   const $call = input.bytes();
   const result: HostRequest = { call: $call };
   if ($id !== undefined) result.id = $id;
   return result;
-}
-function writeUpload(out: Writer, value: Upload): void {
-  out.bytes(value.bytes);
-  if (value.contentType === undefined || value.contentType === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.contentType);
-  }
-  out.str(value.localStorageId);
-  out.str(value.sha256);
-  out.i64(value.size);
-  out.str(value.uploadUrl);
 }
 function readUpload(input: Reader): Upload {
   const $bytes = input.bytes();
@@ -3456,42 +2333,6 @@ function requestRemoteClosed(out: Writer, reason: string): void {
 }
 function requestRemoteWake(out: Writer): void {
   out.u32(66);
-}
-function hostAuth(out: Writer, forceRefreshToken: boolean): void {
-  out.u32(0);
-  out.bool(forceRefreshToken);
-}
-function hostNotify(out: Writer, tick: Tick): void {
-  out.u32(1);
-  writeTick(out, tick);
-}
-function hostConnect(out: Writer, url: string, convexClientHeader: string): void {
-  out.u32(2);
-  out.str(url);
-  out.str(convexClientHeader);
-}
-function hostSend(out: Writer, message: string): void {
-  out.u32(3);
-  out.str(message);
-}
-function hostSleep(out: Writer, timeoutMs: number): void {
-  out.u32(4);
-  out.u32(timeoutMs);
-}
-function hostArmWake(out: Writer, delayMs: number): void {
-  out.u32(5);
-  out.u32(delayMs);
-}
-function hostClose(out: Writer): void {
-  out.u32(6);
-}
-function hostUpload(out: Writer, upload: Upload): void {
-  out.u32(7);
-  writeUpload(out, upload);
-}
-function hostDownload(out: Writer, url: string): void {
-  out.u32(8);
-  out.str(url);
 }
 
 export interface NativeClock {
@@ -4277,473 +3118,5 @@ export class HostCalls {
       default:
         return input.refuse("a declared host operation");
     }
-  }
-}
-
-export interface Types {
-  FieldRef: FieldRef;
-  Scalar: Scalar;
-  Column: Column;
-  Bound: Bound;
-  Order: Order;
-  ReadSpec: ReadSpec;
-  CountSpec: CountSpec;
-  SearchSpec: SearchSpec;
-  RowRef: RowRef;
-  DocWrite: DocWrite;
-  MergeFieldKind: MergeFieldKind;
-  MergeOp: MergeOp;
-  MergeSeed: MergeSeed;
-  IdState: IdState;
-  IdMapping: IdMapping;
-  FunctionKind: FunctionKind;
-  ScheduledState: ScheduledState;
-  ScheduledJob: ScheduledJob;
-  WriteBatch: WriteBatch;
-  JobCompletion: JobCompletion;
-  Source: Source;
-  CommitOptions: CommitOptions;
-  ChangeOp: ChangeOp;
-  RowChange: RowChange;
-  CommitResult: CommitResult;
-  Page: Page;
-  Row: Row;
-  SearchPage: SearchPage;
-  DocReadRequest: DocReadRequest;
-  DocReadAnswer: DocReadAnswer;
-  ColumnDef: ColumnDef;
-  IndexDef: IndexDef;
-  Placement: Placement;
-  MergeFieldDef: MergeFieldDef;
-  TableDef: TableDef;
-  Schema: Schema;
-  IdentityState: IdentityState;
-  RemoteIdentity: RemoteIdentity;
-  MigrationCandidate: MigrationCandidate;
-  MigrationStep: MigrationStep;
-  DispositionWrite: DispositionWrite;
-  OriginCursor: OriginCursor;
-  OriginRecord: OriginRecord;
-  OriginPage: OriginPage;
-  QueueThreshold: QueueThreshold;
-  QueuePolicy: QueuePolicy;
-  QueuePolicyState: QueuePolicyState;
-  MutationCall: MutationCall;
-  MutationStatus: MutationStatus;
-  MutationRecord: MutationRecord;
-  Checkpoint: Checkpoint;
-  Manifest: Manifest;
-  Token: Token;
-  ContainerKind: ContainerKind;
-  MergeRef: MergeRef;
-  MergePagination: MergePagination;
-  MergeRead: MergeRead;
-  MergeValue: MergeValue;
-  MergeEntry: MergeEntry;
-  MapEntry: MapEntry;
-  SequenceEntry: SequenceEntry;
-  TreeEntry: TreeEntry;
-  ScalarId: ScalarId;
-  TextScalar: TextScalar;
-  InertEntry: InertEntry;
-  ReadAnswer: ReadAnswer;
-  AuthorRequest: AuthorRequest;
-  FieldWriter: FieldWriter;
-  LedgerDelete: LedgerDelete;
-  MaintenanceWake: MaintenanceWake;
-  MaintenanceStep: MaintenanceStep;
-  ResultRow: ResultRow;
-  ResultMember: ResultMember;
-  ResultEntry: ResultEntry;
-  FileMetadata: FileMetadata;
-  FileStore: FileStore;
-  UploadState: UploadState;
-  PendingUpload: PendingUpload;
-  RemoteOptions: RemoteOptions;
-  Reroot: Reroot;
-  ChangedRow: ChangedRow;
-  Cursor: Cursor;
-  Subscription: Subscription;
-  Scope: Scope;
-  QueryRefusal: QueryRefusal;
-  Cause: Cause;
-  Outcome: Outcome;
-  Settlement: Settlement;
-  Pending: Pending;
-  Tick: Tick;
-  HostRequest: HostRequest;
-  Upload: Upload;
-}
-
-export interface Operations {
-  setup: [schema: Schema];
-  commit: [batch: WriteBatch, options: CommitOptions];
-  clear: [];
-  "clock.read": [];
-  "identity.read": [];
-  "identity.write": [identityKey: string, identity?: ConvexValue];
-  "migration.prepare": [schema: Schema];
-  "migration.copy": [generation: number];
-  "migration.bind": [schema: Schema, generation: number];
-  "migration.materialize": [generation: number];
-  "migration.unbind": [];
-  "migration.finalize": [schema: Schema, generation: number];
-  "migration.cutover": [schema: Schema, generation: number];
-  "migration.delete": [generation: number];
-  "migration.policyRead": [generation: number];
-  "migration.policyWrite": [generation: number, policy: QueuePolicy];
-  "migration.dispositionWrite": [write: DispositionWrite];
-  "origin.pageRead": [generation: number, cursor: OriginCursor | undefined, pageSize: number];
-  "mutation.cacheRead": [call: MutationCall];
-  "mutation.cacheWrite": [call: MutationCall];
-  "mutation.fail": [mutationId: string, error: string];
-  "doc.read": [table: string, id: string, merge?: readonly string[]];
-  "doc.versionRead": [table: string, id: string];
-  "doc.pageRead": [spec: ReadSpec];
-  "doc.countRead": [spec: CountSpec];
-  "doc.searchRead": [spec: SearchSpec];
-  "doc.readBatch": [requests: readonly DocReadRequest[]];
-  "doc.baseRead": [table: string, id: string];
-  "merge.manifestRead": [field: FieldRef];
-  "merge.valueRead": [field: FieldRef, ops: readonly MergeOp[]];
-  "merge.fieldHas": [field: FieldRef];
-  "merge.fieldReadBatch": [field: FieldRef, requests: readonly MergeRead[]];
-  "merge.fieldWriter": [request: AuthorRequest];
-  "ledger.delete": [upToSeq: number];
-  "wal.fenceWrite": [];
-  "maintenance.wake": [reason: MaintenanceWake];
-  "maintenance.step": [frames: number];
-  "maintenance.due": [];
-  "blob.read": [key: string];
-  "result.read": [key: string];
-  "result.delete": [key: string];
-  "id.write": [mapping: IdMapping];
-  "id.read": [table: string, localId: string];
-  "id.hostedRead": [table: string, convexId: string];
-  "id.list": [table: string, after: string | undefined, limit: number];
-  "file.write": [input: FileStore];
-  "file.read": [storageId: string];
-  "file.delete": [storageId: string];
-  "upload.list": [after: string | undefined, limit: number];
-  "schedule.write": [job: ScheduledJob];
-  "schedule.list": [after: string | undefined, limit: number];
-  "schedule.wakeRead": [local: boolean];
-  "schedule.leaseWrite": [nowMs: number, local: boolean];
-  "schedule.complete": [jobId: string, nowMs: number];
-  "schedule.fail": [jobId: string, nowMs: number];
-  "schedule.cancel": [jobId: string, nowMs: number, local: boolean];
-  "fence.write": [];
-  "remote.start": [options: RemoteOptions];
-  "remote.close": [];
-  "remote.pull": [localProgress: boolean];
-  "remote.identity": [];
-  "remote.scopeWrite": [scope: Scope];
-  "remote.next": [];
-  "remote.answer": [id: number, reply: Uint8Array];
-  "remote.frame": [message: string];
-  "remote.closed": [reason: string];
-  "remote.wake": [];
-}
-
-export interface HostOperations {
-  auth: [forceRefreshToken: boolean];
-  notify: [tick: Tick];
-  connect: [url: string, convexClientHeader: string];
-  send: [message: string];
-  sleep: [timeoutMs: number];
-  armWake: [delayMs: number];
-  close: [];
-  upload: [upload: Upload];
-  download: [url: string];
-}
-
-const CODECS: Codecs = {
-  FieldRef: [writeFieldRef, readFieldRef],
-  Scalar: [writeScalar, readScalar],
-  Column: [writeColumn, readColumn],
-  Bound: [writeBound, readBound],
-  Order: [writeOrder, readOrder],
-  ReadSpec: [writeReadSpec, readReadSpec],
-  CountSpec: [writeCountSpec, readCountSpec],
-  SearchSpec: [writeSearchSpec, readSearchSpec],
-  RowRef: [writeRowRef, readRowRef],
-  DocWrite: [writeDocWrite, readDocWrite],
-  MergeFieldKind: [writeMergeFieldKind, readMergeFieldKind],
-  MergeOp: [writeMergeOp, readMergeOp],
-  MergeSeed: [writeMergeSeed, readMergeSeed],
-  IdState: [writeIdState, readIdState],
-  IdMapping: [writeIdMapping, readIdMapping],
-  FunctionKind: [writeFunctionKind, readFunctionKind],
-  ScheduledState: [writeScheduledState, readScheduledState],
-  ScheduledJob: [writeScheduledJob, readScheduledJob],
-  WriteBatch: [writeWriteBatch, readWriteBatch],
-  JobCompletion: [writeJobCompletion, readJobCompletion],
-  Source: [writeSource, readSource],
-  CommitOptions: [writeCommitOptions, readCommitOptions],
-  ChangeOp: [writeChangeOp, readChangeOp],
-  RowChange: [writeRowChange, readRowChange],
-  CommitResult: [writeCommitResult, readCommitResult],
-  Page: [writePage, readPage],
-  Row: [writeRow, readRow],
-  SearchPage: [writeSearchPage, readSearchPage],
-  DocReadRequest: [writeDocReadRequest, readDocReadRequest],
-  DocReadAnswer: [writeDocReadAnswer, readDocReadAnswer],
-  ColumnDef: [writeColumnDef, readColumnDef],
-  IndexDef: [writeIndexDef, readIndexDef],
-  Placement: [writePlacement, readPlacement],
-  MergeFieldDef: [writeMergeFieldDef, readMergeFieldDef],
-  TableDef: [writeTableDef, readTableDef],
-  Schema: [writeSchema, readSchema],
-  IdentityState: [writeIdentityState, readIdentityState],
-  RemoteIdentity: [writeRemoteIdentity, readRemoteIdentity],
-  MigrationCandidate: [writeMigrationCandidate, readMigrationCandidate],
-  MigrationStep: [writeMigrationStep, readMigrationStep],
-  DispositionWrite: [writeDispositionWrite, readDispositionWrite],
-  OriginCursor: [writeOriginCursor, readOriginCursor],
-  OriginRecord: [writeOriginRecord, readOriginRecord],
-  OriginPage: [writeOriginPage, readOriginPage],
-  QueueThreshold: [writeQueueThreshold, readQueueThreshold],
-  QueuePolicy: [writeQueuePolicy, readQueuePolicy],
-  QueuePolicyState: [writeQueuePolicyState, readQueuePolicyState],
-  MutationCall: [writeMutationCall, readMutationCall],
-  MutationStatus: [writeMutationStatus, readMutationStatus],
-  MutationRecord: [writeMutationRecord, readMutationRecord],
-  Checkpoint: [writeCheckpoint, readCheckpoint],
-  Manifest: [writeManifest, readManifest],
-  Token: [writeToken, readToken],
-  ContainerKind: [writeContainerKind, readContainerKind],
-  MergeRef: [writeMergeRef, readMergeRef],
-  MergePagination: [writeMergePagination, readMergePagination],
-  MergeRead: [writeMergeRead, readMergeRead],
-  MergeValue: [writeMergeValue, readMergeValue],
-  MergeEntry: [writeMergeEntry, readMergeEntry],
-  MapEntry: [writeMapEntry, readMapEntry],
-  SequenceEntry: [writeSequenceEntry, readSequenceEntry],
-  TreeEntry: [writeTreeEntry, readTreeEntry],
-  ScalarId: [writeScalarId, readScalarId],
-  TextScalar: [writeTextScalar, readTextScalar],
-  InertEntry: [writeInertEntry, readInertEntry],
-  ReadAnswer: [writeReadAnswer, readReadAnswer],
-  AuthorRequest: [writeAuthorRequest, readAuthorRequest],
-  FieldWriter: [writeFieldWriter, readFieldWriter],
-  LedgerDelete: [writeLedgerDelete, readLedgerDelete],
-  MaintenanceWake: [writeMaintenanceWake, readMaintenanceWake],
-  MaintenanceStep: [writeMaintenanceStep, readMaintenanceStep],
-  ResultRow: [writeResultRow, readResultRow],
-  ResultMember: [writeResultMember, readResultMember],
-  ResultEntry: [writeResultEntry, readResultEntry],
-  FileMetadata: [writeFileMetadata, readFileMetadata],
-  FileStore: [writeFileStore, readFileStore],
-  UploadState: [writeUploadState, readUploadState],
-  PendingUpload: [writePendingUpload, readPendingUpload],
-  RemoteOptions: [writeRemoteOptions, readRemoteOptions],
-  Reroot: [writeReroot, readReroot],
-  ChangedRow: [writeChangedRow, readChangedRow],
-  Cursor: [writeCursor, readCursor],
-  Subscription: [writeSubscription, readSubscription],
-  Scope: [writeScope, readScope],
-  QueryRefusal: [writeQueryRefusal, readQueryRefusal],
-  Cause: [writeCause, readCause],
-  Outcome: [writeOutcome, readOutcome],
-  Settlement: [writeSettlement, readSettlement],
-  Pending: [writePending, readPending],
-  Tick: [writeTick, readTick],
-  HostRequest: [writeHostRequest, readHostRequest],
-  Upload: [writeUpload, readUpload],
-};
-
-const REQUESTS: Requests = {
-  setup: requestSetup,
-  commit: requestCommit,
-  clear: requestClear,
-  "clock.read": requestClockRead,
-  "identity.read": requestIdentityRead,
-  "identity.write": requestIdentityWrite,
-  "migration.prepare": requestMigrationPrepare,
-  "migration.copy": requestMigrationCopy,
-  "migration.bind": requestMigrationBind,
-  "migration.materialize": requestMigrationMaterialize,
-  "migration.unbind": requestMigrationUnbind,
-  "migration.finalize": requestMigrationFinalize,
-  "migration.cutover": requestMigrationCutover,
-  "migration.delete": requestMigrationDelete,
-  "migration.policyRead": requestMigrationPolicyRead,
-  "migration.policyWrite": requestMigrationPolicyWrite,
-  "migration.dispositionWrite": requestMigrationDispositionWrite,
-  "origin.pageRead": requestOriginPageRead,
-  "mutation.cacheRead": requestMutationCacheRead,
-  "mutation.cacheWrite": requestMutationCacheWrite,
-  "mutation.fail": requestMutationFail,
-  "doc.read": requestDocRead,
-  "doc.versionRead": requestDocVersionRead,
-  "doc.pageRead": requestDocPageRead,
-  "doc.countRead": requestDocCountRead,
-  "doc.searchRead": requestDocSearchRead,
-  "doc.readBatch": requestDocReadBatch,
-  "doc.baseRead": requestDocBaseRead,
-  "merge.manifestRead": requestMergeManifestRead,
-  "merge.valueRead": requestMergeValueRead,
-  "merge.fieldHas": requestMergeFieldHas,
-  "merge.fieldReadBatch": requestMergeFieldReadBatch,
-  "merge.fieldWriter": requestMergeFieldWriter,
-  "ledger.delete": requestLedgerDelete,
-  "wal.fenceWrite": requestWalFenceWrite,
-  "maintenance.wake": requestMaintenanceWake,
-  "maintenance.step": requestMaintenanceStep,
-  "maintenance.due": requestMaintenanceDue,
-  "blob.read": requestBlobRead,
-  "result.read": requestResultRead,
-  "result.delete": requestResultDelete,
-  "id.write": requestIdWrite,
-  "id.read": requestIdRead,
-  "id.hostedRead": requestIdHostedRead,
-  "id.list": requestIdList,
-  "file.write": requestFileWrite,
-  "file.read": requestFileRead,
-  "file.delete": requestFileDelete,
-  "upload.list": requestUploadList,
-  "schedule.write": requestScheduleWrite,
-  "schedule.list": requestScheduleList,
-  "schedule.wakeRead": requestScheduleWakeRead,
-  "schedule.leaseWrite": requestScheduleLeaseWrite,
-  "schedule.complete": requestScheduleComplete,
-  "schedule.fail": requestScheduleFail,
-  "schedule.cancel": requestScheduleCancel,
-  "fence.write": requestFenceWrite,
-  "remote.start": requestRemoteStart,
-  "remote.close": requestRemoteClose,
-  "remote.pull": requestRemotePull,
-  "remote.identity": requestRemoteIdentity,
-  "remote.scopeWrite": requestRemoteScopeWrite,
-  "remote.next": requestRemoteNext,
-  "remote.answer": requestRemoteAnswer,
-  "remote.frame": requestRemoteFrame,
-  "remote.closed": requestRemoteClosed,
-  "remote.wake": requestRemoteWake,
-};
-
-const HOSTS: Hosts = {
-  auth: hostAuth,
-  notify: hostNotify,
-  connect: hostConnect,
-  send: hostSend,
-  sleep: hostSleep,
-  armWake: hostArmWake,
-  close: hostClose,
-  upload: hostUpload,
-  download: hostDownload,
-};
-
-const PATHS: (keyof Operations)[] = [
-  "setup",
-  "commit",
-  "clear",
-  "clock.read",
-  "identity.read",
-  "identity.write",
-  "migration.prepare",
-  "migration.copy",
-  "migration.bind",
-  "migration.materialize",
-  "migration.unbind",
-  "migration.finalize",
-  "migration.cutover",
-  "migration.delete",
-  "migration.policyRead",
-  "migration.policyWrite",
-  "migration.dispositionWrite",
-  "origin.pageRead",
-  "mutation.cacheRead",
-  "mutation.cacheWrite",
-  "mutation.fail",
-  "doc.read",
-  "doc.versionRead",
-  "doc.pageRead",
-  "doc.countRead",
-  "doc.searchRead",
-  "doc.readBatch",
-  "doc.baseRead",
-  "merge.manifestRead",
-  "merge.valueRead",
-  "merge.fieldHas",
-  "merge.fieldReadBatch",
-  "merge.fieldWriter",
-  "ledger.delete",
-  "wal.fenceWrite",
-  "maintenance.wake",
-  "maintenance.step",
-  "maintenance.due",
-  "blob.read",
-  "result.read",
-  "result.delete",
-  "id.write",
-  "id.read",
-  "id.hostedRead",
-  "id.list",
-  "file.write",
-  "file.read",
-  "file.delete",
-  "upload.list",
-  "schedule.write",
-  "schedule.list",
-  "schedule.wakeRead",
-  "schedule.leaseWrite",
-  "schedule.complete",
-  "schedule.fail",
-  "schedule.cancel",
-  "fence.write",
-  "remote.start",
-  "remote.close",
-  "remote.pull",
-  "remote.identity",
-  "remote.scopeWrite",
-  "remote.next",
-  "remote.answer",
-  "remote.frame",
-  "remote.closed",
-  "remote.wake",
-];
-
-type Codecs = {
-  [K in keyof Types]: readonly [
-    (out: Writer, value: Types[K]) => void,
-    (input: Reader) => Types[K],
-  ];
-};
-type Requests = { [P in keyof Operations]: (out: Writer, ...args: Operations[P]) => void };
-type Hosts = { [P in keyof HostOperations]: (out: Writer, ...args: HostOperations[P]) => void };
-
-/** Any declared type or call, encoded and decoded by its name. */
-// fallow-ignore-next-line unused-export -- the binding laws drive every declared type through it.
-export class Codec {
-  static encode<K extends keyof Types>(name: K, value: Types[K]): Uint8Array {
-    const out = new Writer();
-    CODECS[name][0](out, value);
-    return out.finish();
-  }
-
-  static decode<K extends keyof Types>(name: K, bytes: Uint8Array): Types[K] {
-    const input = new Reader(bytes);
-    const value = CODECS[name][1](input);
-    input.finish();
-    return value;
-  }
-
-  /** The path of the operation a call names; `undefined` when it names none. */
-  static path(request: Uint8Array): keyof Operations | undefined {
-    const op = new Reader(request).u32();
-    return op < PATHS.length ? PATHS[op] : undefined;
-  }
-
-  static call<P extends keyof Operations>(path: P, args: Operations[P]): Uint8Array {
-    const out = new Writer();
-    REQUESTS[path](out, ...args);
-    return out.finish();
-  }
-
-  static host<P extends keyof HostOperations>(path: P, args: HostOperations[P]): Uint8Array {
-    const out = new Writer();
-    HOSTS[path](out, ...args);
-    return out.finish();
   }
 }

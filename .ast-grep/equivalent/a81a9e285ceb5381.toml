@@ -1,4 +1,0 @@
-file = "packages/embedded/src/browser/recovery.ts"
-rule = "false-true"
-line = "private changedSince = false;"
-reason = "a run clears it before every idle wake, the only place it is read"

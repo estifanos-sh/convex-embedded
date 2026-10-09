@@ -1,5 +1,0 @@
-file = "packages/embedded/src/component/revision.ts"
-rule = "lt-le"
-line = "return a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.revId < b.revId);"
-match = "a.revId < b.revId"
-reason = "the two revisions compared are distinct and a revId names one revision, so their ids are never equal and < and <= agree"

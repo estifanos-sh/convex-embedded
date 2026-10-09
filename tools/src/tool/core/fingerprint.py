@@ -16,7 +16,7 @@ class Fingerprint:
     root: Path
     files: tuple[str, ...]
     # Generated contract IDs rotate whenever a declaration anywhere changes, and the contract step
-    # checks them; masked, a TypeScript-only change leaves every Rust test step's key alone. An
+    # checks them; masked, a TypeScript-only change leaves every Rust step's key alone. An
     # artifact compiles the ID in, so its key reads them unmasked.
     MASKED: ClassVar[dict[str, re.Pattern[bytes]]] = {
         "crates/storage/src/contract.rs": re.compile(rb"sha256:[0-9a-f]+"),

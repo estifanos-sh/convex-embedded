@@ -1,4 +1,0 @@
-file = "packages/embedded/src/server/budget.ts"
-rule = "number-up"
-line = "documentsRead: 256,"
-reason = "the reserve bounds what settling a refused replay reads (tests/server/budget.ts); one more or less still bounds it, and only moves by one read where a replay at the edge of Convex's limit is refused rather than applied"

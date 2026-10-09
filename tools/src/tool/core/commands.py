@@ -41,7 +41,7 @@ class Commands:
         "ignore_unknown_options": True,
     }
 
-    DESCRIPTION = "Builds, tests, validates and integrates convex-embedded."
+    DESCRIPTION = "Builds, checks, validates and integrates convex-embedded."
     # Each command's class as `module:Class`, in the order `tool --help` lists them.
     COMMANDS: Mapping[str, str] = MappingProxyType(
         {
@@ -52,9 +52,7 @@ class Commands:
             "contract": "tool.commands.contract:Contracts",
             "build": "tool.commands.build:Build",
             "check": "tool.commands.check:Check",
-            "test": "tool.commands.test:Test",
             "validate": "tool.commands.validate:Validate",
-            "mutants": "tool.commands.mutants:Mutants",
             "bench": "tool.commands.bench:Bench",
             "budget": "tool.commands.budget:Status",
             "stack": "tool.commands.stack:Stack",

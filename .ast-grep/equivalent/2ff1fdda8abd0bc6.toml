@@ -1,4 +1,0 @@
-file = "packages/embedded/src/runtime/watch.ts"
-rule = "if-true"
-line = "else if (watcher.pending) this.rerun(watcher);"
-reason = "running every other watcher again on a move between connected and offline answers what each reads, as it already answered"

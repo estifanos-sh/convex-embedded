@@ -16,7 +16,6 @@ if TYPE_CHECKING:
 
     from tool.core.row import Row
     from tool.core.table import Cell, Table
-    from tool.core.tally import Tally
 
 
 class Output:
@@ -27,9 +26,6 @@ class Output:
     closing line. Inside a validate step (`within`) a step's work and waits show on its board row
     instead.
     """
-
-    # Failing tests a lane's tally names before it counts the rest.
-    FAILURES = 12
 
     def __init__(
         self,
@@ -112,24 +108,6 @@ class Output:
 
     def warning(self, text: object) -> None:
         self.screen.line((f"{Glyph.WARN} ", "warn"), (str(text), "warn"))
-
-    def tally(self, name: str, tally: Tally | None) -> None:
-        """Say what a test lane ran, once it is done."""
-        if self.row is not None or tally is None:
-            return
-        bad = tally.failed or tally.errors
-        self.screen.line(
-            (f"{Glyph.FAIL} " if bad else f"{Glyph.OK} ", "fail" if bad else "ok"),
-            (name, "label"),
-            (f"  {tally.executed} run", "subtle"),
-            (f", {tally.failed} failed", "fail" if tally.failed else "dim"),
-            (f", {tally.skipped} skipped", "warn" if tally.skipped else "dim"),
-        )
-        for failure in tally.failures[: self.FAILURES]:
-            self.screen.line((f"  {Glyph.GUTTER} {Glyph.FAIL} ", "fail"), (failure, ""))
-        if len(tally.failures) > self.FAILURES:
-            more = len(tally.failures) - self.FAILURES
-            self.screen.line((f"  {Glyph.GUTTER} … ", "dim"), (f"{more} more in the report", "dim"))
 
     def failure(
         self,

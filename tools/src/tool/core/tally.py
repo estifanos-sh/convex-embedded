@@ -1,17 +1,7 @@
 from dataclasses import dataclass
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
-from xml.etree.ElementTree import ParseError
-
-from defusedxml import ElementTree
-
-from tool.core.table import Table
-
-if TYPE_CHECKING:
-    from xml.etree.ElementTree import Element
-
-    from tool.core.table import Cell
+from typing import Any
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,47 +25,12 @@ class Tally:
             self.errors + other.errors,
         )
 
-    @staticmethod
-    def table(tallies: list[tuple[str, Tally | None]]) -> Table:
-        """Each lane's counts, and their total: what `tool test` answers."""
-        rows = []
-        total = Tally()
-        for name, tally in tallies:
-            if tally is None:
-                rows.append(((name, "fail"), ("no report", "fail"), ("", ""), ("", "")))
-                continue
-            total += tally
-            rows.append(tally.row(name))
-        if len(rows) > 1:
-            rows.append(total.row("total"))
-        return Table(
-            ("lane", "tests", "failed", "skipped"),
-            tuple(rows),
-            right=frozenset({1, 2, 3}),
-        )
-
-    def row(self, name: str) -> tuple[Cell, ...]:
-        bad = self.failed or self.errors
-        return (
-            (name, "fail" if bad else "label"),
-            (f"{self.executed:,}", ""),
-            (str(self.failed), "fail" if self.failed else "dim"),
-            (str(self.skipped), "warn" if self.skipped else "dim"),
-        )
-
     @classmethod
     def open(cls, report: Path) -> Tally | None:
-        """Read a vitest `--reporter=json` or nextest JUnit report.
-
-        Return `None` when the run wrote none.
-        """
+        """Read a vitest `--reporter=json` report; `None` when the run wrote none."""
         try:
-            match report.suffix:
-                case ".json":
-                    return cls.vitest(json.loads(report.read_text()))
-                case _:
-                    return cls.junit(ElementTree.parse(report).getroot())
-        except OSError, ValueError, ParseError:
+            return cls.vitest(json.loads(report.read_text()))
+        except OSError, ValueError:
             return None
 
     @classmethod
@@ -93,16 +48,3 @@ class Tally:
             skipped=report.get("numPendingTests", 0) + report.get("numTodoTests", 0),
             failures=failures,
         )
-
-    @classmethod
-    def junit(cls, root: Element) -> Tally:
-        executed = skipped = 0
-        failures: list[str] = []
-        for case in root.iter("testcase"):
-            if case.find("skipped") is not None:
-                skipped += 1
-                continue
-            executed += 1
-            if case.find("failure") is not None or case.find("error") is not None:
-                failures.append(f"{case.get('classname', '')} {case.get('name', '')}".strip())
-        return cls(executed, len(failures), skipped, tuple(failures))

@@ -1,4 +1,0 @@
-file = "packages/embedded/src/storage/window.ts"
-rule = "ternary-else"
-line = "first.lower === undefined"
-reason = "with no lower bound the alternative is an inclusive end at undefined, the least index value, which holds every key as an unbounded end does"

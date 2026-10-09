@@ -1,4 +1,0 @@
-file = "packages/embedded/src/runtime/validate.ts"
-rule = "lt-le"
-line = "for (let i = 0; i < key.length; i += 1) {"
-reason = "the extra step past the end reads charCodeAt(key.length), which is NaN, and NaN is neither below 32 nor at least 127, so it refuses nothing"

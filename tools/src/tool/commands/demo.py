@@ -158,7 +158,7 @@ class Demo(Command):
 
         Metro reads the package's `dist`, so a rebuild waits for it, and its workers take a slot.
         A graph that built `dist` already passes `build=False`: a rebuild takes `dist` alone, so
-        it would wait for every test run reading it.
+        it would wait for every run reading it.
         """
         if build:
             self.package()

@@ -1,4 +1,0 @@
-file = "packages/embedded/src/storage/cache.ts"
-rule = "eq-ne"
-line = "let key = ReadCache.scan(spec) + (spec.order === \"asc\" ? \"a\" : \"d\");"
-reason = "swapping the two order tags maps keys one to one, so reads still share a key exactly when they agree"

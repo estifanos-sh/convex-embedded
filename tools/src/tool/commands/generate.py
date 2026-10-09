@@ -124,8 +124,8 @@ class Generate(Command):
     def applications(self, shell: Shell) -> list[Path]:
         """Write every application's embedded contract through the built bundler; say which moved.
 
-        Each is written as its own build writes it, so no contract waits on a test, bench or demo
-        build to stay current.
+        Each is written as its own build writes it, so no contract waits on a bench or demo build to
+        stay current.
         """
         root = self.workspace.root
         contracts = [

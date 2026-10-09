@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 class Choice(TyperChoice):
     """A choice among an enum's values that help names by one word, not by every value.
 
-    A long list (the test lanes, the fuzz targets) belongs in the argument's help, grouped; the
+    A long list (the release steps, the mobile targets) belongs in the argument's help, grouped; the
     type column would wrap it one value a line.
     """
 

@@ -8,13 +8,12 @@ from typing import TYPE_CHECKING, Annotated, ClassVar
 import typer
 
 from tool.commands.check import Check
-from tool.commands.mutants import Mutants
 from tool.core.command import Command
 from tool.core.error import InvalidError
 from tool.core.fingerprint import Fingerprint
 from tool.core.outcome import Outcome
+from tool.core.patch import Patch
 from tool.core.report import Report
-from tool.core.tree import Tree
 from tool.core.verdicts import Verdicts
 
 if TYPE_CHECKING:
@@ -35,7 +34,6 @@ class Step(StrEnum):
 
 class Validate(Command):
     name = "validate"
-    reads = False
     STEPS = ("contract", "fmt", "check", "shape", "py", "dead", "clippy")
     # The tracked files a step's verdict depends on. Rust-only steps key on the Rust sources and the
     # tool; every other step keys on the whole tree.
@@ -51,16 +49,10 @@ class Validate(Command):
         **dict.fromkeys(("fmt", "clippy"), RUST),
         **dict.fromkeys(("contract", "check", "shape", "py", "dead"), ()),
     }
-    # What a whole-tree step never reads: Rust tests and benches reach no artifact.
-    UNREAD: ClassVar[re.Pattern[str]] = re.compile(r"crates/[^/]+/(tests|benches)/")
-    # Whole-tree steps that read those too: the ast-grep rules, the test layout and the docs'
-    # cited tests.
-    WHOLE: ClassVar[frozenset[str]] = frozenset({"shape"})
     # The gates a change's touched paths select, first match wins; any other path (docs,
     # configuration) is formatting `vp check` owns.
     GATES: ClassVar[tuple[tuple[re.Pattern[str], tuple[str, ...]], ...]] = (
         (re.compile(r"tools/"), ("py", "shape", "dead")),
-        (re.compile(r"crates/[^/]+/(tests|benches)/"), ("fmt", "clippy", "shape")),
         (
             re.compile(r"crates/|Cargo\.(toml|lock)$|rust-toolchain|\.config/"),
             ("contract", "fmt", "clippy", "shape"),
@@ -75,7 +67,7 @@ class Validate(Command):
         (re.compile(r""), ("check",)),
     )
     summary = "Run the static gates as one report; skip gates whose inputs passed."
-    panel = "Check and test"
+    panel = "Check"
     greedy = ("--only", "--skip")
     examples = (
         ("tool validate", "every static gate"),
@@ -135,8 +127,7 @@ class Validate(Command):
         picked = [step.value for step in only or ()]
         dropped = [step.value for step in skip or ()]
         if changed:
-            patch = Mutants(self.workspace, self.shell, self.output).patch()
-            bodies = self.landing(re.findall(r"^diff --git a/\S+ b/(\S+)$", patch, re.MULTILINE))
+            bodies = self.landing(Patch(self.workspace, self.shell, self.output).paths())
         elif landing is not None:
             bodies = self.landing(
                 self.shell.read("jj", "diff", "--name-only", "--from", landing).split(),
@@ -175,8 +166,7 @@ class Validate(Command):
         directory = out or self.workspace.scratch / "validate" / name
         report = Report.open(f"{scope} {name}", directory)
         cache = (Verdicts(self.workspace.scratch / "validate/cache"), self.key)
-        with Tree.open(self.workspace).read(self.shell, scope) as shell:
-            report.run(chosen, shell, {}, cache, refresh=refresh, stop=stop)
+        report.run(chosen, self.shell, {}, cache, refresh=refresh, stop=stop)
         self.show(report)
         self.output.result(f"report: {directory / 'report.json'}")
         return report
@@ -202,12 +192,7 @@ class Validate(Command):
         if step not in self.INPUTS:
             return None
         fingerprint = Fingerprint.open(self.shell, self.workspace.root)
-        inputs = self.INPUTS[step]
-        return fingerprint.of(
-            *inputs,
-            masked=True,
-            without=None if inputs or step in self.WHOLE else self.UNREAD,
-        )
+        return fingerprint.of(*self.INPUTS[step], masked=True)
 
     def gates(self) -> dict[str, Body]:
         workspace = self.workspace

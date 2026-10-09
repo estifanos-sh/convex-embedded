@@ -1,5 +1,0 @@
-file = "packages/embedded/src/browser/remote.ts"
-rule = "number-down"
-line = "const delayMs = immediate ? 0 : START_BACKOFF.wait(attempt - 1);"
-match = "0"
-reason = "a timer's delay below zero is clamped to zero, so an immediate retry is scheduled the same"

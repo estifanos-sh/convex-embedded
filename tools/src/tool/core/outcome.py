@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class Outcome:
-    """A step's result: the tests it ran, if it ran any, and why it failed, if it did."""
+    """A step's result: the bench tests it ran, if it ran any, and why it failed, if it did."""
 
     tally: Tally | None = None
     problems: tuple[str, ...] = ()

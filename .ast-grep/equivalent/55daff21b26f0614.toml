@@ -1,4 +1,0 @@
-file = "packages/embedded/src/storage/cache.ts"
-rule = "number-up"
-line = "this.cleared += 1;"
-reason = "any step keeps every count a clear leaves behind different from the new one"

@@ -1,4 +1,0 @@
-file = "packages/embedded/src/storage/cache.ts"
-rule = "plus-minus"
-line = "this.epochs.set(table, this.epoch(table) + 1);"
-reason = "epochs are only compared for equality, and stepping down moves them apart as stepping up does"

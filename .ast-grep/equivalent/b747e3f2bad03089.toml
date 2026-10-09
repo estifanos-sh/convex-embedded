@@ -1,4 +1,0 @@
-file = "packages/embedded/src/runtime/intervals.ts"
-rule = "lt-le"
-line = "return compared === 0 ? id < node.id : compared === -1;"
-reason = "ids are distinct, so no node's id equals another's"

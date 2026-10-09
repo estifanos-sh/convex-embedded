@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 class Checkout:
     """A scratch jj workspace that is moved from revision to revision, never a lane's own work.
 
-    `tool dev deploy` and `tool bisect` build and run what a revision holds there, so the
+    `tool dev deploy` builds and deploys what a revision holds there, so the
     integration checkout and the lanes keep their working copies. Its working copy is a fresh
     change on the revision each time: what a deploy regenerates there is abandoned with it.
     """

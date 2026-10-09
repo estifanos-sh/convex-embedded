@@ -66,17 +66,8 @@ class Workspace:
         return next((file[name].strip() for name in names if file.get(name, "").strip()), "")
 
     def environment(self) -> dict[str, str]:
-        """Return what the TypeScript tests read from their environment.
-
-        That is the workspace `.env.local`, and the fixture deployment's URL and admin key. A
-        variable already set wins.
-        """
+        """Return the workspace `.env.local` as an environment; a variable already set wins."""
         values = self.dotenv(self.env_path)
-        fixture = self.dotenv(self.package / "tests/fixture/.env.local")
-        if url := fixture.get("VITE_CONVEX_URL") or fixture.get("CONVEX_URL"):
-            values["CONVEX_EMBEDDED_FIXTURE_URL"] = url
-        if key := fixture.get("CONVEX_EMBEDDED_FIXTURE_ADMIN_KEY"):
-            values["CONVEX_EMBEDDED_FIXTURE_ADMIN_KEY"] = key
         return {
             name: value for name, value in values.items() if not os.environ.get(name, "").strip()
         }

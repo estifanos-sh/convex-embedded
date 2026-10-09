@@ -49,7 +49,6 @@ class Row:
                 (self.name, "dim"),
                 ("waiting", "dim"),
                 ("", ""),
-                ("", ""),
                 (waiting, "dim"),
             )
         seconds = Screen.span(time.monotonic() - self.started)
@@ -60,7 +59,6 @@ class Row:
                 (self.name, "label"),
                 ("waiting", "wait"),
                 (seconds, "dim"),
-                ("", ""),
                 (task.text, "wait"),
             )
         note = "" if task is None else task.text
@@ -69,6 +67,5 @@ class Row:
             (self.name, "label"),
             ("running", "run"),
             (seconds, "dim"),
-            ("", ""),
             (note, "dim"),
         )

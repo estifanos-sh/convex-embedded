@@ -1,8 +1,8 @@
-"""The lease on the shared dev and fixture deployments.
+"""The lease on the shared dev deployment.
 
-A deploy rotates the wire contract under every hosted test running against them, so a deploy and
-the hosted tests that must see it hold one `flock` (`dev.lock` in the budget directory) for as long
-as they run; the kernel drops it when its holder exits, crashes or is killed.
+A deploy rotates the wire contract under everything running against it, so a deploy and a wipe
+hold one `flock` (`dev.lock` in the budget directory) for as long as they run; the kernel drops it
+when its holder exits, crashes or is killed.
 """
 
 import contextlib
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from tool.core.workspace import Workspace
 
 # Set in the environment of whatever runs under the lease, child `tool` processes included, so a
-# step nested in a leased run (a landing's deploy, a bisect's lane) runs inside it.
+# step nested in a leased run runs inside it.
 LEASED = "CONVEX_EMBEDDED_DEV_LEASE"
 
 
@@ -34,17 +34,12 @@ LEASED = "CONVEX_EMBEDDED_DEV_LEASE"
 class Deployments:
     path: Path
     # What a wipe clears: the app's own tables, and the embedded component's. Static hosting keeps
-    # the uploaded demo, and the fixture's migrations component its state.
+    # the uploaded demo.
     COMPONENTS: ClassVar[tuple[str | None, ...]] = (None, "embedded")
 
     @classmethod
     def open(cls, env: Mapping[str, str]) -> Deployments:
         return cls(Budget.open(env).directory / "dev.lock")
-
-    @staticmethod
-    def local(shell: Shell) -> bool:
-        """Whether this run's hosted tests target a lane's private local backend instead."""
-        return shell.env.get("CONVEX_EMBEDDED_HOSTED") == "local"
 
     def held(self, shell: Shell) -> bool:
         return shell.env.get(LEASED) == str(self.path)
@@ -52,7 +47,7 @@ class Deployments:
     @contextlib.contextmanager
     def hold(self, shell: Shell, what: str) -> Iterator[Shell]:
         """Hold the lease while `what` runs; wait, naming the holder, while another has it."""
-        if self.held(shell) or self.local(shell):
+        if self.held(shell):
             yield shell
             return
         Budget.open(shell.env).ordered(shell.env, f"take the dev lease for {what}")
@@ -74,38 +69,35 @@ class Deployments:
         finally:
             lock.close()
 
-    def wipe(self, shell: Shell, workspace: Workspace, *, fixture: bool = True) -> None:
-        """Clear every document of the dev deployment, and of the fixture unless told not to.
+    def wipe(self, shell: Shell, workspace: Workspace) -> None:
+        """Clear every document of the dev deployment.
 
         An import of an empty snapshot with `--replace-all` empties each table the schema names
-        and drops the rest. It is refused outside the lease: a run against a private local backend
-        takes none, and the import goes to the deployment `.env.local` names, which is the shared
-        one, under whatever run holds it.
+        and drops the rest. It is refused outside the lease: the import goes to the deployment
+        `.env.local` names, which is the shared one, under whatever run holds it.
         """
         if not self.held(shell):
             raise RefusalError(
-                action="wipe the dev deployments",
+                action="wipe the dev deployment",
                 reason="this run does not hold the dev lease",
-                fix="wipe through `tool dev wipe`, or a hosted run that takes the lease",
+                fix="wipe through `tool dev wipe`",
             )
-        roots = [workspace.root, *([workspace.package / "tests/fixture"] if fixture else [])]
         with workspace.temporary("wipe-") as scratch:
             empty = Path(scratch) / "empty.zip"
             zipfile.ZipFile(empty, "w").close()
-            for root in roots:
-                for component in self.COMPONENTS:
-                    scope = ("--component", component) if component else ()
-                    shell.run(
-                        workspace.vp,
-                        "exec",
-                        "convex",
-                        "import",
-                        "--replace-all",
-                        "--yes",
-                        *scope,
-                        empty,
-                        cwd=root,
-                    )
+            for component in self.COMPONENTS:
+                scope = ("--component", component) if component else ()
+                shell.run(
+                    workspace.vp,
+                    "exec",
+                    "convex",
+                    "import",
+                    "--replace-all",
+                    "--yes",
+                    *scope,
+                    empty,
+                    cwd=workspace.root,
+                )
 
     def holder(self, shell: Shell) -> Holder | None:
         """Return who holds the lease now, as the processes with it open confirm, or `None`."""

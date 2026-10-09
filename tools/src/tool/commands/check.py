@@ -25,7 +25,7 @@ class Gate(StrEnum):
 class Check(Command):
     name = "check"
     summary = "Run the static gates: contract, shape, ts, py, dead, rust."
-    panel = "Check and test"
+    panel = "Check"
     examples = (
         ("tool check", "every gate, in order"),
         ("tool check dead rust", "only fallow, and rustfmt with clippy"),
@@ -119,7 +119,7 @@ class Check(Command):
 
     def vp(self) -> None:
         # The type check resolves the package's own entrypoints through dist/, so it reads it under
-        # the same shared lock a test lane holds while a build rewrites it.
+        # the same shared lock the bench holds while a build rewrites it.
         with Dist.open(self.workspace).read(self.shell, "vp check") as reading:
             reading.run(self.workspace.vp, "check")
 
@@ -150,7 +150,7 @@ class Check(Command):
         self.shell.run("cargo", "fmt", "--check")
 
     def clippy(self) -> None:
-        # Its own target directory, so clippy never waits on cargo's lock behind a test build.
+        # Its own target directory, so clippy never waits on cargo's lock behind an artifact build.
         shell = self.shell.with_env({"CARGO_TARGET_DIR": str(self.workspace.target_dir / "clippy")})
         with Budget.open(shell.env).jobserver.acquire(shell, "clippy") as built:
             for features in (("--all-features",), ()):

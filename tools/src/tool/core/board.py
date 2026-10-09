@@ -22,7 +22,7 @@ class Board:
     when it ends.
     """
 
-    COLUMNS: ClassVar[tuple[str, ...]] = ("", "step", "state", "time", "tests", "detail")
+    COLUMNS: ClassVar[tuple[str, ...]] = ("", "step", "state", "time", "detail")
     RIGHT: ClassVar[frozenset[int]] = frozenset({3})
 
     def __init__(self, output: Output, needs: Mapping[str, tuple[str, ...]]) -> None:

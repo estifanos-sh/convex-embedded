@@ -1,7 +1,0 @@
-id: lt-le
-language: typescript
-severity: hint
-message: replace < with <=
-rule:
-  pattern: $A < $B
-fix: $A <= $B

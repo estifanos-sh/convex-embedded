@@ -48,7 +48,7 @@ class Build(Command):
     examples = (
         ("tool build ts", "the package's JavaScript into dist"),
         ("tool build native", "the Node addon into dist/native"),
-        ("tool build wasm --testkit", "the memory gates' browser module"),
+        ("tool build wasm", "the browser module into dist/wasm"),
         ("tool build mobile ios --prepare", "the iOS library, toolchain first"),
         ("tool build all", "everything npm pack ships"),
     )
@@ -61,8 +61,8 @@ class Build(Command):
     )
     PROBE: ClassVar[Path] = Path(__file__).parents[1] / "node/probe.mts"
     MOBILE: ClassVar[frozenset[str]] = frozenset({Target.IOS, Target.ANDROID})
-    # `cargo rustc` builds the library as this one crate type: beside the `rlib` the crates' own
-    # tests link, cargo would drop the profile's LTO.
+    # `cargo rustc` builds the library as this one crate type: beside an `rlib`, cargo would drop
+    # the profile's LTO.
     LIBRARY: ClassVar[tuple[str, ...]] = ("--lib", "--verbose", "--crate-type")
     # OPFS files the engine's store keeps: its manifest, both logs, a fold's segment, and four
     # segments and merge outputs per level of the store, so the engine's file bound covers a
@@ -70,7 +70,7 @@ class Build(Command):
     POOL: ClassVar[int] = 48
 
     @Command.line
-    def run(  # noqa: PLR0913 -- Typer reads the command line from this signature
+    def run(
         self,
         artifact: Annotated[
             Artifact,
@@ -93,18 +93,6 @@ class Build(Command):
             ),
         ] = Target.VERIFY,
         *,
-        features: Annotated[
-            str | None,
-            typer.Option(
-                help="Cargo features.",
-                show_default="$CONVEX_EMBEDDED_NATIVE_FEATURES",
-                rich_help_panel="native",
-            ),
-        ] = None,
-        testkit: Annotated[
-            bool,
-            typer.Option("--testkit", help="The memory gates' artifact.", rich_help_panel="wasm"),
-        ] = False,
         names: Annotated[
             bool,
             typer.Option(
@@ -134,9 +122,9 @@ class Build(Command):
             case Artifact.TS:
                 self.ts()
             case Artifact.NATIVE:
-                self.built(self.native(features))
+                self.built(self.native())
             case Artifact.WASM:
-                self.built(self.wasm(testkit=testkit, names=names))
+                self.built(self.wasm(names=names))
             case Artifact.MOBILE:
                 self.mobile(platform, prepare=prepare, dry_run=dry_run)
             case Artifact.ALL:
@@ -168,15 +156,9 @@ class Build(Command):
         with Dist.open(self.workspace).write(self.shell, "build:ts") as writing:
             writing.run(self.workspace.vp, "run", "build:ts", cwd=self.workspace.package)
 
-    def native(self, features: str | None = None) -> Path:
+    def native(self) -> Path:
         """Build the Node addon and copy it into `dist/native/<target>`."""
-        # Test lanes build with `testkit` for the equivalence harness's hooks; a shipped artifact
-        # never does. The contract leaves testkit sources out, so both speak the same binding.
-        features = features or self.workspace.value("CONVEX_EMBEDDED_NATIVE_FEATURES")
-        # A testkit addon only runs tests, so it takes the test profile: its dependencies are the
-        # ones nextest already built, where the shipped profile's single codegen unit rebuilds
-        # every dependency from scratch for minutes.
-        profile = "dev" if features and "testkit" in features.split(",") else "release-native"
+        profile = "release-native"
         target_dir = self.workspace.target_dir
         log = self.log("native")
         with Budget.open(self.shell.env).jobserver.acquire(self.shell, "native build") as built:
@@ -190,14 +172,11 @@ class Build(Command):
                 "--profile",
                 profile,
                 "--locked",
-                *(["--features", features] if features else []),
                 env={"CARGO_TARGET_DIR": str(target_dir)},
             )
-        if profile != "dev":
-            manifest = self.workspace.root / "Cargo.toml"
-            Flags(log, "node", "node").verify(Flags.profile(manifest, profile, self.shell.env))
-        output = "debug" if profile == "dev" else profile
-        source = target_dir / output / self.LIBRARIES.get(sys.platform, "libnode.so")
+        manifest = self.workspace.root / "Cargo.toml"
+        Flags(log, "node", "node").verify(Flags.profile(manifest, profile, self.shell.env))
+        source = target_dir / profile / self.LIBRARIES.get(sys.platform, "libnode.so")
         if not source.exists():
             raise FailureError(
                 what="native build",
@@ -234,24 +213,21 @@ class Build(Command):
         self.shell.say(f"Copied native artifact: {destination}")
         return destination
 
-    def wasm(self, *, testkit: bool = False, names: bool = False) -> Path:
+    def wasm(self, *, names: bool = False) -> Path:
         """Build the browser WASM artifact.
 
-        `testkit` adds the counting allocator, and its artifact is never packed. `names` keeps the
-        function names a profiler shows, so that artifact is for profiling and is never packed.
+        `names` keeps the function names a profiler shows, so that artifact is for profiling and
+        is never packed.
         """
-        dist = self.workspace.package / ("dist/wasm-testkit" if testkit else "dist/wasm")
+        dist = self.workspace.package / "dist/wasm"
         output = self.workspace.scratch / "size/wasm" if names else dist
-        profile = (
-            "release-wasm-names" if names else "release-wasm-testkit" if testkit else "release-wasm"
-        )
+        profile = "release-wasm-names" if names else "release-wasm"
         artifact = output / "index.wasm"
         rustc = self.shell.read("rustup", "which", "rustc").strip()
-        # One target directory and log per profile, so the shipped, testkit and names builds run at
-        # once.
+        # One target directory and log per profile, so the shipped and names builds run at once.
         target_dir = self.workspace.target_dir / profile
         log = self.log(f"wasm-{profile}")
-        # The names build writes outside `dist`, so it takes no lock the test lanes wait on.
+        # The names build writes outside `dist`, so it takes no lock the bench waits on.
         with (
             (
                 nullcontext(self.shell)
@@ -272,7 +248,6 @@ class Build(Command):
                 "--target",
                 "wasm32-wasip1-threads",
                 "--locked",
-                *(["--features", "testkit"] if testkit else []),
                 env={
                     "CARGO_TARGET_DIR": str(target_dir),
                     "RUSTC": rustc,

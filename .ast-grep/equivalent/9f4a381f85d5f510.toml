@@ -1,4 +1,0 @@
-file = "packages/embedded/src/runtime/intervals.ts"
-rule = "gt-ge"
-line = "if (left.priority > right.priority) {"
-reason = "priorities mix distinct ids through a bijection on 32 bits, so no two are equal"

@@ -1,5 +1,0 @@
-file = "packages/embedded/src/runtime/validate.ts"
-rule = "number-down"
-line = "for (let i = 0; i < key.length; i += 1) {"
-match = "0"
-reason = "starting the scan at -1 first reads charCodeAt(-1), which is NaN, and NaN is neither below 32 nor at least 127, so the extra step refuses nothing and the scan goes on to index 0"

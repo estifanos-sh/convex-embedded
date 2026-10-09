@@ -1,4 +1,0 @@
-file = "packages/embedded/src/storage/cache.ts"
-rule = "number-down"
-line = "return this.epochs.get(table) ?? 0;"
-reason = "a table's first epoch is only compared with later reads of the same default"

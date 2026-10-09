@@ -1,7 +1,0 @@
-id: false-true
-language: typescript
-severity: hint
-message: replace false with true
-rule:
-  kind: "false"
-fix: "true"

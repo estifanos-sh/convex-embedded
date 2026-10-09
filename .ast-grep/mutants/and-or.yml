@@ -1,7 +1,0 @@
-id: and-or
-language: typescript
-severity: hint
-message: replace && with ||
-rule:
-  pattern: $A && $B
-fix: $A || $B

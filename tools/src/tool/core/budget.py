@@ -1,7 +1,7 @@
 """The machine budget, which every `tool` process on this machine, from any lane, shares.
 
-Builds draw their jobs from its `Jobserver`. Work that does not speak the jobserver (nextest's test
-threads, vitest's workers, cargo-mutants' copies, fuzzing) takes a slot instead: a `Lock` on
+Builds draw their jobs from its `Jobserver`. Work that does not speak the jobserver (a static
+gate, the bench's vitest workers) takes a slot instead: a `Lock` on
 `slot-<n>.lock` sized `cores`, which the kernel drops when its holder exits, crashes or is killed.
 A step asking for several slots takes those free when it asks, at least one, and runs narrower
 when fewer are free: a step waiting to collect slots others hold would hold back every step behind
@@ -37,7 +37,7 @@ COMMAND = "CONVEX_EMBEDDED_BUDGET_COMMAND"
 LANDING = "CONVEX_EMBEDDED_LANDING"
 POLL = 0.25
 # How long an exclusive hold waits for tokens builds still hold before it refuses to measure: a
-# release build or a mutant's rebuild ends well within it.
+# release build ends well within it.
 PATIENCE = 1200.0
 
 
@@ -271,7 +271,7 @@ class Budget:
         *,
         slots: int = 1,
     ) -> Iterator[Shell]:
-        """Hold up to `slots` slots, those free once one is; the shell it yields sizes nextest."""
+        """Hold up to `slots` slots, those free once one is; the shell it yields names its cores."""
         with self._lease(shell, what, slots, every=False) as leased:
             yield leased
 
@@ -296,7 +296,7 @@ class Budget:
             )
         try:
             cores = str(self.cores * len(locks))
-            yield shell.with_env({LEASE: cores, "NEXTEST_TEST_THREADS": cores})
+            yield shell.with_env({LEASE: cores})
         finally:
             for lock in locks.values():
                 lock.close()
@@ -338,8 +338,8 @@ class Budget:
     ) -> Iterator[Shell]:
         """Hold every slot and every jobserver token, so nothing else the budget runs competes.
 
-        A wall-clock measurement takes it after its builds: other lanes' tests, mutants and build
-        jobs wait instead of skewing what it measures. It never yields on a partial drain: it
+        A wall-clock measurement takes it after its builds: other lanes' gates and build jobs wait
+        instead of skewing what it measures. It never yields on a partial drain: it
         refuses once `patience` passes with a token still held. With `record`, it writes how quiet
         the machine was.
         """

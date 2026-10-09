@@ -17,7 +17,6 @@ class Status(Command):
     """`tool budget`: the jobserver builds draw from, and who holds each slot and lock now."""
 
     name = "budget"
-    reads = False
     summary = "Show who holds the machine budget: tokens, slots, locks."
     panel = "Measure"
     verdict = False

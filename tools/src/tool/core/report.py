@@ -22,7 +22,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from tool.core.table import Cell
-    from tool.core.tally import Tally
     from tool.core.verdicts import Verdicts
 
 type Body = Callable[[Shell], Outcome | None]
@@ -34,7 +33,6 @@ class Step:
     ok: bool
     seconds: float
     log: str | None
-    tally: Tally | None
     problems: tuple[str, ...]
     # Skipped because its inputs are unchanged since it last passed; `seconds` is that run's.
     cached: bool = False
@@ -45,11 +43,7 @@ class Step:
         status = (
             "hit " if self.cached else "ok  " if self.ok else "STOP" if self.cancelled else "FAIL"
         )
-        tests = ""
-        if self.tally is not None:
-            tally = self.tally
-            tests = f"  {tally.executed} run, {tally.failed} failed, {tally.skipped} skipped"
-        return f"{status} {self.name:<12} {self.seconds:7.1f}s{tests}"
+        return f"{status} {self.name:<12} {self.seconds:7.1f}s"
 
     @property
     def state(self) -> str:
@@ -69,16 +63,8 @@ class Step:
         "cancelled": (Glyph.QUEUED, "skip"),
     }
 
-    @property
-    def tests(self) -> Cell:
-        tally = self.tally
-        if tally is None:
-            return ("", "")
-        text = f"{tally.executed} run, {tally.failed} failed, {tally.skipped} skipped"
-        return (text, "fail" if tally.failed or tally.errors else "dim" if self.cached else "")
-
     def cells(self) -> tuple[Cell, ...]:
-        """Return the step as a board or summary row: mark, name, state, time, tests, detail."""
+        """Return the step as a board or summary row: mark, name, state, time, detail."""
         state = self.state
         mark, style = self.MARKS[state]
         detail = self.problems[0].splitlines()[0] if self.problems else ""
@@ -87,7 +73,6 @@ class Step:
             (self.name, "skip" if state in {"needs", "cancelled"} else ""),
             (state, style),
             ("" if state == "needs" else Screen.span(self.seconds), "dim"),
-            self.tests,
             (detail if len(detail) <= self.DETAIL else f"{detail[: self.DETAIL - 1]}…", style),
         )
 
@@ -97,16 +82,12 @@ class Step:
         """Return the step as one status line, for a screen that redraws nothing.
 
         It reads like any task's line: the mark, the name padded to `width`, what the step found,
-        and its time last; a passed step says nothing more than its tests.
+        and its time last; a passed step says nothing more.
         """
-        mark, name, _, seconds, tests, detail = self.cells()
+        mark, name, _, seconds, detail = self.cells()
         notes = [
             cell
-            for cell in (
-                ("unchanged since it passed", "hit") if self.cached else ("", ""),
-                tests,
-                detail,
-            )
+            for cell in (("unchanged since it passed", "hit") if self.cached else ("", ""), detail)
             if cell[0]
         ]
         return (
@@ -193,7 +174,6 @@ class Report:
             ok=True,
             seconds=verdict.seconds,
             log=None,
-            tally=verdict.tally,
             problems=(),
             cached=True,
         )
@@ -204,7 +184,7 @@ class Report:
 
     def remember(self, step: Step, verdicts: Verdicts, key: str | None) -> None:
         if step.ok and key is not None:
-            verdicts.write(step.name, Verdict(key, step.seconds, step.tally))
+            verdicts.write(step.name, Verdict(key, step.seconds))
 
     def passed(self, name: str) -> bool:
         return any(step.name == name and step.ok for step in self.steps)
@@ -229,7 +209,7 @@ class Report:
                 out.write("".join(traceback.format_exception(crash)))
         cancelled = cancel is not None and cancel.cancelled and not outcome.ok
         if cancelled:
-            outcome = Outcome(outcome.tally, Graph.CANCELLED)
+            outcome = Outcome(problems=Graph.CANCELLED)
         seconds = round(time.monotonic() - started, 1)
         return self.record(name, seconds, str(log), outcome, cancelled=cancelled)
 
@@ -248,7 +228,6 @@ class Report:
             outcome.ok,
             seconds,
             log,
-            outcome.tally,
             outcome.problems,
             cancelled=cancelled,
         )
@@ -271,12 +250,10 @@ class Report:
         for step in self.steps:
             lines.append(step.line())
             lines.extend(f"     {problem}" for problem in self.clip(step.problems, 5))
-            if step.tally is not None:
-                lines.extend(f"     - {failure}" for failure in self.clip(step.tally.failures, 20))
         return "\n".join(lines) + "\n"
 
     def table(self) -> Table:
-        """Return the run as a table: each step's state, time, tests and first problem."""
+        """Return the run as a table: each step's state, time and first problem."""
         verdict = ("passed", "ok") if self.ok else ("failed", "fail")
         return Table(
             Board.COLUMNS,
@@ -290,10 +267,7 @@ class Report:
         counts = dict.fromkeys(Step.MARKS, 0)
         for step in self.steps:
             counts[step.state] += 1
-        tally = [step.tally for step in self.steps if step.tally is not None]
-        tests = sum(t.executed for t in tally)
-        parts = [f"{count} {state}" for state, count in counts.items() if count]
-        return " · ".join([*parts, f"{tests} tests"] if tally else parts)
+        return " · ".join(f"{count} {state}" for state, count in counts.items() if count)
 
     @staticmethod
     def clip(items: Iterable[str], limit: int) -> list[str]:

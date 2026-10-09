@@ -1,4 +1,3 @@
-from contextlib import nullcontext
 import os
 import time
 from typing import TYPE_CHECKING, Any
@@ -12,7 +11,6 @@ from tool.core.outcome import Outcome
 from tool.core.output import Output
 from tool.core.screen import Screen
 from tool.core.shell import Shell
-from tool.core.tree import Tree
 from tool.core.workspace import Workspace
 
 if TYPE_CHECKING:
@@ -51,9 +49,7 @@ class Session:
             output.header(self.label, workspace.root.name, Change.open(shell))
         try:
             self.refuse(command, extra)
-            tree = Tree.open(workspace)
-            with tree.read(shell, command.name) if command.reads else nullcontext(shell) as held:
-                done = getattr(command(workspace, held, output, extra), verb)(**values)
+            done = getattr(command(workspace, shell, output, extra), verb)(**values)
             if isinstance(done, Outcome):
                 done.raise_problems()
         except ToolError as error:

@@ -1,4 +1,0 @@
-file = "packages/embedded/src/component/commit.ts"
-rule = "if-true"
-line = "if (error instanceof Refusal) return [];"
-reason = "Update.decode throws nothing but a Refusal for any bytes (tests/unit/update.ts), so catching every error catches exactly what this does"

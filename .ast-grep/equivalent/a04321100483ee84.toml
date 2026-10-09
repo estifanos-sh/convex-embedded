@@ -1,4 +1,0 @@
-file = "packages/embedded/src/runtime/intervals.ts"
-rule = "number-up"
-line = "this.#next += 1;"
-reason = "ids only tell nodes apart and order equal ends: any start or step keeps every id distinct and in the order nodes were filed"

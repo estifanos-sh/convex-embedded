@@ -10,7 +10,6 @@ class Rustdoc:
 
     Docs, spans, source order and rustdoc's numeric ids are dropped, and every type names the
     canonical path of what it resolves to, so only an edit to the API itself changes the result.
-    `cfg(test)` and `testkit` items are absent because rustdoc builds without them.
     """
 
     SKIP = frozenset({"id", "span", "docs", "links", "crate_id", "has_body", "visibility"})

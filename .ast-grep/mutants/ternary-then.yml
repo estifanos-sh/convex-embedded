@@ -1,7 +1,0 @@
-id: ternary-then
-language: typescript
-severity: hint
-message: replace a conditional with its consequent
-rule:
-  pattern: "$C ? $A : $B"
-fix: ($A)
