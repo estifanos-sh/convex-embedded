@@ -1,6 +1,7 @@
 //! The bootstrap table, which outlives every generation: `[bootstrap][key]` → the value's bytes.
 
 use super::key::Key;
+use super::record::Record;
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
@@ -26,6 +27,124 @@ pub(crate) const PAYLOAD_CLEANUP_CURSOR_KEY: &str = "payload_cleanup_cursor";
 pub(crate) const COMMIT_TS_FLOOR_KEY: &str = "commit_ts_floor_ns";
 pub(crate) const LEADER_FENCE_KEY: &str = "leader_fence";
 pub(crate) const CREATION_TIME_FLOOR_PREFIX: &str = "creation_time_floor_ms:";
+
+/// Declares the plain-text states one bootstrap key holds: each is written and compared only as
+/// its enum's text, and `ALL` names every variant, so the layout samples (`store::records`) write
+/// each one a store can hold.
+macro_rules! states {
+    ($(#[$doc:meta])* $name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum $name {
+            $($variant),+
+        }
+
+        impl $name {
+            pub(crate) const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            pub(crate) const fn text(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text),+
+                }
+            }
+
+            pub(crate) const fn bytes(self) -> &'static [u8] {
+                self.text().as_bytes()
+            }
+
+            pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+                Self::ALL.iter().copied().find(|state| state.bytes() == bytes)
+            }
+        }
+    };
+}
+
+states! {
+    /// Where a candidate's copy stands: its merge state phase by phase, then its origin records.
+    CopyState {
+        Pending = "pending",
+        Checkpoints = "checkpoints",
+        Manifests = "manifests",
+        Effects = "effects",
+        Replicas = "replicas",
+        Origins = "origins",
+        Complete = "complete",
+    }
+}
+
+states! {
+    /// Where a candidate's materialization stands: its origin records, then its device rows.
+    MaterializeState {
+        Pending = "pending",
+        Running = "running",
+        Devices = "devices",
+        Complete = "complete",
+    }
+}
+
+states! {
+    /// Whether a candidate's cutover has started.
+    FinalizeState {
+        Pending = "pending",
+        Running = "running",
+    }
+}
+
+states! {
+    /// Where a candidate's queued-mutation policy stands.
+    PolicyState {
+        Collecting = "collecting",
+        Associate = "associate",
+        Apply = "apply",
+        Cleanup = "cleanup",
+        Complete = "complete",
+    }
+}
+
+states! {
+    /// Whether a stale candidate's deletion was authorized.
+    DeleteState {
+        Authorized = "authorized",
+    }
+}
+
+states! {
+    /// Where the cleanup of a generation's unreachable origin payloads stands.
+    CleanupState {
+        Mark = "mark",
+        Delete = "delete",
+        Complete = "complete",
+    }
+}
+
+/// A bootstrap number (a generation, the leader fence, a timestamp floor), as its decimal text.
+pub(crate) fn number(value: i64) -> Vec<u8> {
+    value.to_string().into_bytes()
+}
+
+/// A bootstrap real (a creation-time floor), as its shortest decimal text.
+pub(crate) fn real(value: f64) -> Vec<u8> {
+    value.to_string().into_bytes()
+}
+
+/// The generations a store deleted: their count, then each.
+pub(crate) fn generations(generations: &[i64]) -> Vec<u8> {
+    let count = i64::try_from(generations.len()).unwrap_or(i64::MAX);
+    generations
+        .iter()
+        .fold(Record::default().int(count), |record, generation| {
+            record.int(*generation)
+        })
+        .into_bytes()
+}
+
+/// Where a payload cleanup's mark pass resumes: the offset into the origin record `key` names, as
+/// eight little-endian bytes, then the key.
+pub(crate) fn cleanup_cursor(offset: u64, key: &[u8]) -> Vec<u8> {
+    let mut encoded = offset.to_le_bytes().to_vec();
+    encoded.extend_from_slice(key);
+    encoded
+}
 
 /// What a store's keyspace holds before it is opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

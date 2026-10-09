@@ -14,12 +14,11 @@ impl Fence<'_> {
                         "leader fence overflow; the store was preserved".to_owned(),
                     )
                 })?;
-                let encoded = next.to_string();
                 txn.write_bootstrap(
                     crate::keyspace::bootstrap::LEADER_FENCE_KEY,
-                    encoded.as_bytes(),
+                    &crate::keyspace::bootstrap::number(next),
                 )?;
-                Ok(encoded)
+                Ok(next.to_string())
             })
         })
     }

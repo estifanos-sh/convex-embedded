@@ -1110,9 +1110,14 @@ type by its canonical path. Declarations are emitted with comments removed. A ge
 in its own surface (a public constant, a literal type) is masked, so the derivation is a fixed
 point. The generated Rust dispatch and `MobileOperation` hold both sides of the mobile bridge to the declared
 operations. A store's physical layout is not a contract: the store derives its layout identity at
-runtime from the DDL it creates and the bytes its record codecs write (`StoreContract`): one
-record codec's bytes are named by a pinned digest (`PINNED` in
-`crates/storage/src/keyspace/record.rs`), which a codec change moves with it. It refuses a store written under
+runtime from the DDL it creates and the bytes its record codecs write (`StoreContract`): a
+record of every kind, and of every enum variant, optional branch and bootstrap state a codec
+writes differently, is written from fixed values by the product's own writers
+(`storage::Samples`, `crates/storage/src/store/records.rs`; each enum's samples a chain through a
+match over its variants, each bootstrap state key's values an enum, so a new one does not compile
+unsampled). `tool generate` writes their bytes to `crates/storage/src/keyspace/records.txt`, which
+`PINNED` digests at compile time, so a codec change moves the identity at the next generate and
+`tool check contract` refuses a stale file. It refuses a store written under
 another as `incompatible`: `EMBEDDED_STORE_INCOMPATIBLE`, with the store preserved until the application resets
 it. Writes the old store never sent cannot be offered across a layout change.
 

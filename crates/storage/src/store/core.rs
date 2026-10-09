@@ -351,12 +351,21 @@ impl Txn<'_> {
                 keys.tables_drop_all();
                 Ok(())
             })?;
-            self.write_bootstrap(crate::keyspace::bootstrap::NEXT_GENERATION_KEY, b"2")?;
+            self.write_bootstrap(
+                crate::keyspace::bootstrap::NEXT_GENERATION_KEY,
+                &crate::keyspace::bootstrap::number(2),
+            )?;
             self.driver.generation_write(1);
             self.write_meta(SCHEMA_SIGNATURE_KEY, schema_signature.as_bytes())?;
             self.write_meta(SCHEMA_MANIFEST_KEY, schema_manifest)?;
-            self.write_bootstrap(crate::keyspace::bootstrap::ACTIVE_GENERATION_KEY, b"1")?;
-            self.write_bootstrap(crate::keyspace::bootstrap::LEADER_FENCE_KEY, b"0")?;
+            self.write_bootstrap(
+                crate::keyspace::bootstrap::ACTIVE_GENERATION_KEY,
+                &crate::keyspace::bootstrap::number(1),
+            )?;
+            self.write_bootstrap(
+                crate::keyspace::bootstrap::LEADER_FENCE_KEY,
+                &crate::keyspace::bootstrap::number(0),
+            )?;
             let contract = StoreContract::for_schema(schema).encode();
             self.write_bootstrap(crate::keyspace::bootstrap::ACTIVE_CONTRACT_KEY, &contract)?;
             Ok(())
@@ -559,12 +568,12 @@ impl Txn<'_> {
         self.write_meta(SCHEMA_MANIFEST_KEY, &schema.encode())?;
         self.write_bootstrap(
             crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY,
-            b"pending",
+            crate::keyspace::bootstrap::CopyState::Pending.bytes(),
         )?;
         self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?;
         self.write_bootstrap(
             crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
-            b"pending",
+            crate::keyspace::bootstrap::MaterializeState::Pending.bytes(),
         )?;
         self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)
     }
@@ -652,7 +661,7 @@ impl Txn<'_> {
         }
         self.write_bootstrap(
             &self.store().creation_time_floor_key(),
-            value.to_string().as_bytes(),
+            &crate::keyspace::bootstrap::real(value),
         )
     }
 

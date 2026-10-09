@@ -1,5 +1,7 @@
 use super::{scoped, subviews};
-use crate::keyspace::bootstrap::Layout;
+use crate::keyspace::bootstrap::{
+    DeleteState, FinalizeState, Layout, MaterializeState, PolicyState,
+};
 use crate::keyspace::bootstrap::{
     ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, CANDIDATE_CONTRACT_KEY, CANDIDATE_DELETE_STATE_KEY,
     CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY, CANDIDATE_MATERIALIZE_STATE_KEY,
@@ -98,19 +100,20 @@ impl Migration<'_> {
             if txn
                 .bootstrap_read(CANDIDATE_QUEUE_POLICY_STATE_KEY)?
                 .as_deref()
-                != Some(b"complete")
+                != Some(PolicyState::Complete.bytes())
             {
                 return Err(StorageError::Unsatisfiable(
                     "candidate queued-mutation policy has not completed".to_owned(),
                 ));
             }
-            let finalize_state = txn
-                .bootstrap_read(CANDIDATE_FINALIZE_STATE_KEY)?
-                .unwrap_or_else(|| b"pending".to_vec());
-            if finalize_state.as_slice() == b"running" {
+            let finalize_state = match txn.bootstrap_read(CANDIDATE_FINALIZE_STATE_KEY)? {
+                None => Some(FinalizeState::Pending),
+                Some(bytes) => FinalizeState::decode(&bytes),
+            };
+            if finalize_state == Some(FinalizeState::Running) {
                 return Ok(());
             }
-            if finalize_state.as_slice() != b"pending" {
+            if finalize_state != Some(FinalizeState::Pending) {
                 return Err(StorageError::IncompatibleStore(
                     "candidate finalization state is invalid; the active store was preserved"
                         .to_owned(),
@@ -131,7 +134,7 @@ impl Migration<'_> {
             txn.driver.generation_write(generation);
             let reset = txn.atomic(|| {
                 txn.reset_candidate_projection(schema, generation)?;
-                txn.write_bootstrap(CANDIDATE_FINALIZE_STATE_KEY, b"running")
+                txn.write_bootstrap(CANDIDATE_FINALIZE_STATE_KEY, FinalizeState::Running.bytes())
             });
             txn.driver.generation_write(previous_generation);
             *txn.store().tables.lock() = previous_tables;
@@ -156,11 +159,12 @@ impl Migration<'_> {
                     "candidate must be unbound before cutover".to_owned(),
                 ));
             }
-            if txn.bootstrap_read(CANDIDATE_FINALIZE_STATE_KEY)?.as_deref() != Some(b"running")
+            if txn.bootstrap_read(CANDIDATE_FINALIZE_STATE_KEY)?.as_deref()
+                != Some(FinalizeState::Running.bytes())
                 || txn
                     .bootstrap_read(CANDIDATE_MATERIALIZE_STATE_KEY)?
                     .as_deref()
-                    != Some(b"complete")
+                    != Some(MaterializeState::Complete.bytes())
             {
                 return Err(StorageError::Unsatisfiable(
                     "candidate target materialization has not completed".to_owned(),
@@ -245,7 +249,8 @@ impl DeletePhase<'_> {
                 ));
             }
             if stale_candidate
-                && txn.bootstrap_read(CANDIDATE_DELETE_STATE_KEY)?.as_deref() != Some(b"authorized")
+                && txn.bootstrap_read(CANDIDATE_DELETE_STATE_KEY)?.as_deref()
+                    != Some(DeleteState::Authorized.bytes())
             {
                 return Err(StorageError::Unsatisfiable(
                     "live candidate generation cannot be deleted".to_owned(),
@@ -352,14 +357,21 @@ impl Policy<'_> {
         let thresholds = policy.thresholds.iter().cloned().collect::<BTreeMap<_, _>>();
         let collect_complete = policy.collect_complete;
         let collection_cursor = &policy.cursor;
-        let state = txn
+        let state = match txn
             .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
-            .and_then(|value| String::from_utf8(value).ok())
-            .unwrap_or_else(|| "collecting".to_owned());
-        if state == "complete" {
+        {
+            None => PolicyState::Collecting,
+            Some(bytes) => PolicyState::decode(&bytes).ok_or_else(|| {
+                StorageError::IncompatibleStore(format!(
+                    "candidate queue policy phase is invalid: {}",
+                    String::from_utf8_lossy(&bytes)
+                ))
+            })?,
+        };
+        if state == PolicyState::Complete {
             return Ok(true);
         }
-        if state == "collecting" {
+        if state == PolicyState::Collecting {
             return txn.atomic(|| {
                 for (identity, commit_seq) in &thresholds {
                     txn.queue_policy_threshold_write(generation, identity, *commit_seq)?;
@@ -375,7 +387,12 @@ impl Policy<'_> {
                 })?;
                 txn.write_bootstrap(
                     crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY,
-                    if complete { b"complete" } else { b"associate" },
+                    if complete {
+                        PolicyState::Complete
+                    } else {
+                        PolicyState::Associate
+                    }
+                    .bytes(),
                 )?;
                 Ok(complete)
             });
@@ -387,13 +404,13 @@ impl Policy<'_> {
             ));
         }
 
-        match state.as_str() {
-            "associate" => txn.queue_policy_association_page(generation),
-            "apply" => txn.queue_policy_apply_page(generation),
-            "cleanup" => txn.queue_policy_cleanup_page(generation),
-            other => Err(StorageError::IncompatibleStore(format!(
-                "candidate queue policy phase is invalid: {other}"
-            ))),
+        match state {
+            PolicyState::Associate => txn.queue_policy_association_page(generation),
+            PolicyState::Apply => txn.queue_policy_apply_page(generation),
+            PolicyState::Cleanup => txn.queue_policy_cleanup_page(generation),
+            PolicyState::Collecting | PolicyState::Complete => {
+                unreachable!("collection and completion answered above")
+            }
         }
         })
     }
@@ -404,10 +421,10 @@ impl Policy<'_> {
             let state = txn
                 .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
                 .and_then(|value| String::from_utf8(value).ok())
-                .unwrap_or_else(|| "collecting".to_owned());
+                .unwrap_or_else(|| PolicyState::Collecting.text().to_owned());
             let cursor = txn.queue_policy_cursor_read()?;
             Ok(QueuePolicyState {
-                done: state == "complete",
+                done: state == PolicyState::Complete.text(),
                 cursor: (cursor.origin != OriginCursor::default()).then_some(cursor.origin),
                 state,
             })

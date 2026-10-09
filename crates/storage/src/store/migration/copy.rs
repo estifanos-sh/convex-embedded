@@ -1,3 +1,4 @@
+use crate::keyspace::bootstrap::CopyState;
 use crate::keyspace::record::{Record, Values};
 use crate::store::{
     origin_record_check, replica_id_decode, MigrationStep, OriginCursor, StorageError, StoreSchema,
@@ -5,16 +6,16 @@ use crate::store::{
 };
 
 #[derive(Debug, Default)]
-struct CandidateMergeCursor {
-    identity_key: String,
-    table: String,
-    row_id: String,
-    field: String,
-    effect_id: String,
+pub(in crate::store) struct CandidateMergeCursor {
+    pub(in crate::store) identity_key: String,
+    pub(in crate::store) table: String,
+    pub(in crate::store) row_id: String,
+    pub(in crate::store) field: String,
+    pub(in crate::store) effect_id: String,
 }
 
 impl CandidateMergeCursor {
-    fn encode(&self) -> Vec<u8> {
+    pub(in crate::store) fn encode(&self) -> Vec<u8> {
         Record::default()
             .text(&self.identity_key)
             .text(&self.table)
@@ -117,11 +118,8 @@ impl Txn<'_> {
         source_generation: i64,
         candidate_generation: i64,
     ) -> Result<MigrationStep, StorageError> {
-        match self
-            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY)?
-            .as_deref()
-        {
-            Some(b"origins" | b"complete") => {}
+        match self.candidate_copy_state_read()? {
+            Some(CopyState::Origins | CopyState::Complete) => {}
             _ => return self.candidate_merge_copy_step(source_generation, candidate_generation),
         }
         if self.candidate_origin_copy_complete()? {
@@ -136,7 +134,7 @@ impl Txn<'_> {
             self.atomic(|| {
                 self.write_bootstrap(
                     crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY,
-                    b"complete",
+                    CopyState::Complete.bytes(),
                 )?;
                 self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)
             })?;
@@ -189,11 +187,11 @@ impl Txn<'_> {
                 "candidate merge copy must read the active source generation".to_owned(),
             ));
         }
-        match phase.as_str() {
-            "checkpoints" => {
+        match phase {
+            CopyState::Checkpoints => {
                 let page = self.candidate_merge_checkpoints_read(&cursor)?;
                 let Some(last) = page.last() else {
-                    return self.candidate_merge_copy_phase_advance("manifests");
+                    return self.candidate_merge_copy_phase_advance(CopyState::Manifests);
                 };
                 let next = candidate_merge_checkpoint_cursor(last);
                 let learned = page
@@ -206,7 +204,7 @@ impl Txn<'_> {
                         self.merge_checkpoint_write(checkpoint)?;
                         self.merge_learned_write(&checkpoint.at(), learned.as_deref())?;
                     }
-                    self.candidate_merge_copy_cursor_write(&next, "checkpoints")
+                    self.candidate_merge_copy_cursor_write(&next, CopyState::Checkpoints)
                 });
                 self.driver.generation_write(source_generation);
                 written?;
@@ -215,15 +213,15 @@ impl Txn<'_> {
                     records: page.len(),
                 })
             }
-            "manifests" => self.candidate_merge_manifests_copy(
+            CopyState::Manifests => self.candidate_merge_manifests_copy(
                 &cursor,
                 source_generation,
                 candidate_generation,
             ),
-            "effects" => {
+            CopyState::Effects => {
                 let page = self.candidate_merge_effects_read(&cursor)?;
                 let Some(last) = page.last() else {
-                    return self.candidate_merge_copy_phase_advance("replicas");
+                    return self.candidate_merge_copy_phase_advance(CopyState::Replicas);
                 };
                 let next = candidate_merge_effect_cursor(last);
                 self.driver.generation_write(candidate_generation);
@@ -231,7 +229,7 @@ impl Txn<'_> {
                     for effect in &page {
                         self.merge_effect_copy(effect)?;
                     }
-                    self.candidate_merge_copy_cursor_write(&next, "effects")
+                    self.candidate_merge_copy_cursor_write(&next, CopyState::Effects)
                 });
                 self.driver.generation_write(source_generation);
                 written?;
@@ -240,10 +238,12 @@ impl Txn<'_> {
                     records: page.len(),
                 })
             }
-            "replicas" => {
+            CopyState::Replicas => {
                 self.candidate_replicas_copy_step(source_generation, candidate_generation, &cursor)
             }
-            _ => unreachable!("candidate merge copy phase was validated"),
+            CopyState::Pending | CopyState::Origins | CopyState::Complete => {
+                unreachable!("candidate merge copy phase was validated")
+            }
         }
     }
 
@@ -257,7 +257,7 @@ impl Txn<'_> {
     ) -> Result<MigrationStep, StorageError> {
         let page = self.candidate_merge_manifests_read(cursor)?;
         let Some(last) = page.last() else {
-            return self.candidate_merge_copy_phase_advance("effects");
+            return self.candidate_merge_copy_phase_advance(CopyState::Effects);
         };
         let next = candidate_merge_manifest_cursor(last);
         self.driver.generation_write(candidate_generation);
@@ -288,7 +288,7 @@ impl Txn<'_> {
                     self.merge_rendered_value_write(manifest, value)?;
                 }
             }
-            self.candidate_merge_copy_cursor_write(&next, "manifests")
+            self.candidate_merge_copy_cursor_write(&next, CopyState::Manifests)
         });
         self.driver.generation_write(source_generation);
         written?;
@@ -300,12 +300,12 @@ impl Txn<'_> {
 
     fn candidate_merge_copy_phase_advance(
         &self,
-        phase: &str,
+        phase: CopyState,
     ) -> Result<MigrationStep, StorageError> {
         self.atomic(|| {
             self.write_bootstrap(
                 crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY,
-                phase.as_bytes(),
+                phase.bytes(),
             )?;
             self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)
         })?;
@@ -315,21 +315,35 @@ impl Txn<'_> {
         })
     }
 
-    fn candidate_merge_copy_phase_read(&self) -> Result<String, StorageError> {
-        let bytes = self
-            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY)?
-            .unwrap_or_else(|| b"pending".to_vec());
-        let phase = std::str::from_utf8(&bytes).map_err(|error| {
-            StorageError::IncompatibleStore(format!(
-                "candidate merge copy state is invalid: {error}"
-            ))
-        })?;
-        match phase {
-            "pending" => Ok("checkpoints".to_owned()),
-            "checkpoints" | "manifests" | "effects" | "replicas" => Ok(phase.to_owned()),
-            other => Err(StorageError::IncompatibleStore(format!(
-                "candidate merge copy state is invalid: {other}"
-            ))),
+    /// The copy's state, or none before it starts; a value no state spells is refused.
+    fn candidate_copy_state_read(&self) -> Result<Option<CopyState>, StorageError> {
+        self.bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY)?
+            .map(|bytes| {
+                CopyState::decode(&bytes).ok_or_else(|| {
+                    StorageError::IncompatibleStore(format!(
+                        "candidate merge copy state is invalid: {}",
+                        String::from_utf8_lossy(&bytes)
+                    ))
+                })
+            })
+            .transpose()
+    }
+
+    fn candidate_merge_copy_phase_read(&self) -> Result<CopyState, StorageError> {
+        match self.candidate_copy_state_read()? {
+            None | Some(CopyState::Pending) => Ok(CopyState::Checkpoints),
+            Some(
+                phase @ (CopyState::Checkpoints
+                | CopyState::Manifests
+                | CopyState::Effects
+                | CopyState::Replicas),
+            ) => Ok(phase),
+            Some(phase @ (CopyState::Origins | CopyState::Complete)) => {
+                Err(StorageError::IncompatibleStore(format!(
+                    "candidate merge copy state is invalid: {}",
+                    phase.text()
+                )))
+            }
         }
     }
 
@@ -341,7 +355,7 @@ impl Txn<'_> {
     ) -> Result<MigrationStep, StorageError> {
         let page = self.candidate_replicas_read(&cursor.identity_key)?;
         let Some(last) = page.last() else {
-            return self.candidate_merge_copy_phase_advance("origins");
+            return self.candidate_merge_copy_phase_advance(CopyState::Origins);
         };
         let next = CandidateMergeCursor {
             identity_key: last.identity_key.clone(),
@@ -352,7 +366,7 @@ impl Txn<'_> {
             for replica in &page {
                 self.write_replica_for_identity(&replica.identity_key, replica.replica_id)?;
             }
-            self.candidate_merge_copy_cursor_write(&next, "replicas")
+            self.candidate_merge_copy_cursor_write(&next, CopyState::Replicas)
         });
         self.driver.generation_write(source_generation);
         written?;
@@ -378,12 +392,12 @@ impl Txn<'_> {
     fn candidate_merge_copy_cursor_write(
         &self,
         cursor: &CandidateMergeCursor,
-        phase: &str,
+        phase: CopyState,
     ) -> Result<(), StorageError> {
         let bytes = cursor.encode();
         self.write_bootstrap(
             crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY,
-            phase.as_bytes(),
+            phase.bytes(),
         )?;
         self.write_bootstrap(
             crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY,
@@ -467,10 +481,7 @@ impl Txn<'_> {
     }
 
     fn candidate_origin_copy_complete(&self) -> Result<bool, StorageError> {
-        Ok(self
-            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY)?
-            .as_deref()
-            == Some(b"complete"))
+        Ok(self.candidate_copy_state_read()? == Some(CopyState::Complete))
     }
 
     fn candidate_origin_copy_cursor_read(&self) -> Result<OriginCursor, StorageError> {

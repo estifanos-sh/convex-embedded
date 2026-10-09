@@ -1,3 +1,4 @@
+use crate::keyspace::bootstrap::{self, CleanupState};
 use crate::keyspace::origin::Reference;
 use crate::store::{origin_payload_references, MigrationStep, StorageError, Txn};
 
@@ -101,14 +102,14 @@ impl Txn<'_> {
                 records: 0,
             });
         };
-        match state.as_slice() {
-            b"complete" => Ok(MigrationStep {
+        match CleanupState::decode(&state) {
+            Some(CleanupState::Complete) => Ok(MigrationStep {
                 done: true,
                 records: 0,
             }),
-            b"mark" => self.origin_payload_cleanup_mark_step(),
-            b"delete" => self.origin_payload_cleanup_delete_step(),
-            _ => Err(StorageError::IncompatibleStore(
+            Some(CleanupState::Mark) => self.origin_payload_cleanup_mark_step(),
+            Some(CleanupState::Delete) => self.origin_payload_cleanup_delete_step(),
+            None => Err(StorageError::IncompatibleStore(
                 "payload cleanup state is invalid".to_owned(),
             )),
         }
@@ -136,15 +137,15 @@ impl Txn<'_> {
                 self.origin_reachable_reset(true)?;
                 self.write_bootstrap(
                     crate::keyspace::bootstrap::PAYLOAD_CLEANUP_GENERATION_KEY,
-                    generation.to_string().as_bytes(),
+                    &bootstrap::number(generation),
                 )?;
                 self.write_bootstrap(
                     crate::keyspace::bootstrap::PAYLOAD_CLEANUP_STATE_KEY,
-                    b"mark",
+                    CleanupState::Mark.bytes(),
                 )?;
                 self.write_bootstrap(
                     crate::keyspace::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY,
-                    &[0; 8],
+                    &bootstrap::cleanup_cursor(0, &[]),
                 )
             })?;
             return Ok(None);
@@ -155,7 +156,7 @@ impl Txn<'_> {
                 "payload cleanup generation has no state; the store was preserved".to_owned(),
             )
         })?;
-        if state.as_slice() == b"complete" {
+        if CleanupState::decode(&state) == Some(CleanupState::Complete) {
             return Ok(Some(state));
         }
         if !has_sentinel {
@@ -163,11 +164,11 @@ impl Txn<'_> {
                 self.origin_reachable_reset(true)?;
                 self.write_bootstrap(
                     crate::keyspace::bootstrap::PAYLOAD_CLEANUP_STATE_KEY,
-                    b"mark",
+                    CleanupState::Mark.bytes(),
                 )?;
                 self.write_bootstrap(
                     crate::keyspace::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY,
-                    &[0; 8],
+                    &bootstrap::cleanup_cursor(0, &[]),
                 )
             })?;
             return Ok(None);
@@ -182,7 +183,7 @@ impl Txn<'_> {
             self.atomic(|| {
                 self.write_bootstrap(
                     crate::keyspace::bootstrap::PAYLOAD_CLEANUP_STATE_KEY,
-                    b"delete",
+                    CleanupState::Delete.bytes(),
                 )?;
                 self.bootstrap_delete(crate::keyspace::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY)
             })?;
@@ -196,8 +197,7 @@ impl Txn<'_> {
             cursor: (key, offset),
             touched,
         } = Self::origin_payload_mark_page_collect(records, &cursor)?;
-        let mut encoded = (offset as u64).to_le_bytes().to_vec();
-        encoded.extend_from_slice(&key);
+        let encoded = bootstrap::cleanup_cursor(offset as u64, &key);
         self.atomic(|| {
             self.origin_reachable_mark(&hashes)?;
             self.write_bootstrap(
@@ -247,7 +247,7 @@ impl Txn<'_> {
             } else {
                 self.write_bootstrap(
                     crate::keyspace::bootstrap::PAYLOAD_CLEANUP_STATE_KEY,
-                    b"complete",
+                    CleanupState::Complete.bytes(),
                 )?;
                 self.bootstrap_delete(crate::keyspace::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY)?;
             }

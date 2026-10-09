@@ -1,3 +1,4 @@
+use crate::keyspace::bootstrap::{DeleteState, PolicyState};
 use crate::keyspace::record::{Record, Values};
 use crate::push::{Image, Push};
 use crate::store::{
@@ -199,11 +200,11 @@ impl Txn<'_> {
         )
     }
 
-    fn queue_policy_phase_write(&self, phase: &str) -> Result<(), StorageError> {
+    fn queue_policy_phase_write(&self, phase: PolicyState) -> Result<(), StorageError> {
         self.atomic(|| {
             self.write_bootstrap(
                 crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY,
-                phase.as_bytes(),
+                phase.bytes(),
             )?;
             self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY)
         })
@@ -235,7 +236,7 @@ impl Txn<'_> {
             kind: record.kind,
             record_key: record.record_key.clone(),
         }) else {
-            self.queue_policy_phase_write("apply")?;
+            self.queue_policy_phase_write(PolicyState::Apply)?;
             return Ok(false);
         };
         for record in page.iter().filter(|record| {
@@ -321,7 +322,7 @@ impl Txn<'_> {
             kind: record.kind,
             record_key: record.record_key.clone(),
         }) else {
-            self.queue_policy_phase_write("cleanup")?;
+            self.queue_policy_phase_write(PolicyState::Cleanup)?;
             return Ok(false);
         };
         self.atomic(|| {
@@ -383,7 +384,7 @@ impl Txn<'_> {
         if deleted != 0 {
             return Ok(false);
         }
-        self.queue_policy_phase_write("complete")?;
+        self.queue_policy_phase_write(PolicyState::Complete)?;
         Ok(true)
     }
 
@@ -398,7 +399,7 @@ impl Txn<'_> {
         if self
             .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_DELETE_STATE_KEY)?
             .as_deref()
-            == Some(b"authorized")
+            == Some(DeleteState::Authorized.bytes())
         {
             return Err(StorageError::Unsatisfiable(
                 "candidate generation is authorized only for deletion".to_owned(),

@@ -40,13 +40,13 @@ impl InsertProvenance {
 
 /// The lineage a field's groups name, and whether its field was cleared since: a cleared field
 /// names no scope until it is written or pulled again.
-struct LineageRecord {
-    scope: CausalScope,
-    cleared: bool,
+pub(super) struct LineageRecord {
+    pub(super) scope: CausalScope,
+    pub(super) cleared: bool,
 }
 
 impl LineageRecord {
-    fn encode(&self) -> [u8; 33] {
+    pub(super) fn encode(&self) -> [u8; 33] {
         let mut bytes = [0; 33];
         bytes[..32].copy_from_slice(&self.scope.lineage_key);
         bytes[32] = u8::from(self.cleared);

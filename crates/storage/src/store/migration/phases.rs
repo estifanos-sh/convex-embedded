@@ -1,4 +1,6 @@
-use crate::keyspace::bootstrap::Layout;
+use crate::keyspace::bootstrap::{
+    self, CopyState, DeleteState, FinalizeState, Layout, MaterializeState, PolicyState,
+};
 use crate::keyspace::bootstrap::{
     ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, CANDIDATE_CONTRACT_KEY, CANDIDATE_COPY_CURSOR_KEY,
     CANDIDATE_COPY_STATE_KEY, CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY,
@@ -6,7 +8,7 @@ use crate::keyspace::bootstrap::{
     CANDIDATE_QUEUE_POLICY_CURSOR_KEY, CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SOURCE_KEY,
     DELETED_GENERATIONS_KEY, NEXT_GENERATION_KEY,
 };
-use crate::keyspace::record::{Record, Values};
+use crate::keyspace::record::Values;
 use crate::store::documents::TableRuntime;
 use crate::store::{
     contract_matches_current_layout, Arc, MigrationCandidate, StorageError, StoreContract,
@@ -117,7 +119,8 @@ impl Txn<'_> {
                     .ok()
                     .flatten()
                     .as_deref()
-                    != Some(b"authorized")
+                    .and_then(DeleteState::decode)
+                    != Some(DeleteState::Authorized)
             });
         let Some((candidate_generation, _)) = resume else {
             return Ok(None);
@@ -125,14 +128,14 @@ impl Txn<'_> {
         if self
             .bootstrap_read(CANDIDATE_FINALIZE_STATE_KEY)?
             .as_deref()
-            == Some(b"running")
+            == Some(FinalizeState::Running.bytes())
         {
             let previous_generation = self.driver.generation();
             self.driver.generation_write(candidate_generation);
             let rebuilt = self.reset_candidate_projection(schema, candidate_generation);
             self.driver.generation_write(previous_generation);
             rebuilt?;
-            self.write_bootstrap(CANDIDATE_FINALIZE_STATE_KEY, b"pending")?;
+            self.write_bootstrap(CANDIDATE_FINALIZE_STATE_KEY, FinalizeState::Pending.bytes())?;
         }
         Ok(Some(candidate_generation))
     }
@@ -151,8 +154,9 @@ impl Txn<'_> {
                     .to_owned(),
             ));
         }
-        if self.bootstrap_read(CANDIDATE_DELETE_STATE_KEY)?.as_deref() != Some(b"authorized") {
-            self.atomic(|| self.write_bootstrap(CANDIDATE_DELETE_STATE_KEY, b"authorized"))?;
+        let authorized = DeleteState::Authorized.bytes();
+        if self.bootstrap_read(CANDIDATE_DELETE_STATE_KEY)?.as_deref() != Some(authorized) {
+            self.atomic(|| self.write_bootstrap(CANDIDATE_DELETE_STATE_KEY, authorized))?;
         }
         Ok(Some(stale))
     }
@@ -182,17 +186,20 @@ impl Txn<'_> {
             self.write_meta(SCHEMA_MANIFEST_KEY, &schema_manifest)?;
             self.write_bootstrap(
                 CANDIDATE_GENERATION_KEY,
-                candidate_generation.to_string().as_bytes(),
+                &bootstrap::number(candidate_generation),
             )?;
-            self.write_bootstrap(
-                CANDIDATE_SOURCE_KEY,
-                active_generation.to_string().as_bytes(),
-            )?;
+            self.write_bootstrap(CANDIDATE_SOURCE_KEY, &bootstrap::number(active_generation))?;
             self.write_bootstrap(CANDIDATE_CONTRACT_KEY, target_json)?;
-            self.write_bootstrap(CANDIDATE_COPY_STATE_KEY, b"pending")?;
-            self.write_bootstrap(CANDIDATE_MATERIALIZE_STATE_KEY, b"pending")?;
-            self.write_bootstrap(CANDIDATE_FINALIZE_STATE_KEY, b"pending")?;
-            self.write_bootstrap(CANDIDATE_QUEUE_POLICY_STATE_KEY, b"collecting")?;
+            self.write_bootstrap(CANDIDATE_COPY_STATE_KEY, CopyState::Pending.bytes())?;
+            self.write_bootstrap(
+                CANDIDATE_MATERIALIZE_STATE_KEY,
+                MaterializeState::Pending.bytes(),
+            )?;
+            self.write_bootstrap(CANDIDATE_FINALIZE_STATE_KEY, FinalizeState::Pending.bytes())?;
+            self.write_bootstrap(
+                CANDIDATE_QUEUE_POLICY_STATE_KEY,
+                PolicyState::Collecting.bytes(),
+            )?;
             for key in [
                 CANDIDATE_DELETE_STATE_KEY,
                 CANDIDATE_COPY_CURSOR_KEY,
@@ -203,10 +210,7 @@ impl Txn<'_> {
             }
             self.write_bootstrap(
                 NEXT_GENERATION_KEY,
-                candidate_generation
-                    .saturating_add(1)
-                    .to_string()
-                    .as_bytes(),
+                &bootstrap::number(candidate_generation.saturating_add(1)),
             )?;
             Ok(())
         })();
@@ -299,7 +303,7 @@ impl Txn<'_> {
                 "active generation changed during migration".to_owned(),
             ));
         }
-        self.write_bootstrap(ACTIVE_GENERATION_KEY, generation.to_string().as_bytes())?;
+        self.write_bootstrap(ACTIVE_GENERATION_KEY, &bootstrap::number(generation))?;
         self.write_bootstrap(ACTIVE_CONTRACT_KEY, contract)?;
         let mut deleted = self.deleted_generations_read()?;
         if !deleted.contains(&active_generation) {
@@ -369,13 +373,9 @@ impl Txn<'_> {
         &self,
         generations: &[i64],
     ) -> Result<(), StorageError> {
-        let count = i64::try_from(generations.len()).unwrap_or(i64::MAX);
-        let encoded = generations
-            .iter()
-            .fold(Record::default().int(count), |record, generation| {
-                record.int(*generation)
-            })
-            .into_bytes();
-        self.write_bootstrap(DELETED_GENERATIONS_KEY, &encoded)
+        self.write_bootstrap(
+            DELETED_GENERATIONS_KEY,
+            &bootstrap::generations(generations),
+        )
     }
 }

@@ -44,6 +44,7 @@ mod ledger;
 mod mutation;
 mod origin;
 pub(crate) mod projection;
+mod records;
 mod references;
 mod reject;
 mod remote;
@@ -58,6 +59,7 @@ pub(crate) mod views;
 pub(super) mod writer;
 pub(crate) mod writer_state;
 
+pub use records::Samples;
 pub(crate) use txn::Txn;
 pub use views::{
     maintenance::{MaintenanceStep, MaintenanceWake, StoreJob},

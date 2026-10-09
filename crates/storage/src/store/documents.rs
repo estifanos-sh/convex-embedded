@@ -542,7 +542,7 @@ impl Txn<'_> {
             })?);
         self.write_bootstrap(
             crate::keyspace::bootstrap::COMMIT_TS_FLOOR_KEY,
-            next.to_string().as_bytes(),
+            &crate::keyspace::bootstrap::number(next),
         )?;
         Ok(next)
     }

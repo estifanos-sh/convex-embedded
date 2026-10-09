@@ -28,7 +28,9 @@ pub use field::{
 };
 pub use merge::protocol::ContainerKind;
 pub use merge::Refusal;
-pub use store::{EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, MergeWriter, StoreJob};
+pub use store::{
+    EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, MergeWriter, Samples, StoreJob,
+};
 pub use types::push;
 pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Bound, ColValue, ColumnDef, CommitOptions,

@@ -1,4 +1,5 @@
 use crate::data::Data;
+use crate::keyspace::bootstrap::MaterializeState;
 use crate::keyspace::documents::{Doc, Stored};
 use crate::keyspace::ledger::MutationRow;
 use crate::keyspace::memberships::Range;
@@ -25,14 +26,15 @@ impl Txn<'_> {
         match self
             .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY)?
             .as_deref()
+            .and_then(MaterializeState::decode)
         {
-            Some(b"complete") => {
+            Some(MaterializeState::Complete) => {
                 return Ok(MigrationStep {
                     done: true,
                     records: 0,
                 })
             }
-            Some(b"devices") => return self.materialize_devices_step(),
+            Some(MaterializeState::Devices) => return self.materialize_devices_step(),
             _ => {}
         }
         let cursor = self
@@ -51,7 +53,7 @@ impl Txn<'_> {
             self.atomic(|| {
                 self.write_bootstrap(
                     crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
-                    b"devices",
+                    MaterializeState::Devices.bytes(),
                 )?;
                 self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)
             })?;
@@ -79,7 +81,7 @@ impl Txn<'_> {
             }
             self.write_bootstrap(
                 crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
-                b"running",
+                MaterializeState::Running.bytes(),
             )?;
             self.write_bootstrap(
                 crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY,
@@ -252,7 +254,7 @@ impl Txn<'_> {
             self.atomic(|| {
                 self.write_bootstrap(
                     crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
-                    b"complete",
+                    MaterializeState::Complete.bytes(),
                 )?;
                 self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)
             })?;
@@ -580,14 +582,14 @@ const DEVICE_PAGE: usize = 512;
 
 /// Where the device copy resumes: the table and identity partition it is in, and the key of the
 /// last document it copied there.
-struct DeviceCursor {
-    table: String,
-    identity: String,
-    after: Option<Vec<u8>>,
+pub(in crate::store) struct DeviceCursor {
+    pub(in crate::store) table: String,
+    pub(in crate::store) identity: String,
+    pub(in crate::store) after: Option<Vec<u8>>,
 }
 
 impl DeviceCursor {
-    fn encode(&self) -> Vec<u8> {
+    pub(in crate::store) fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         for field in [self.table.as_bytes(), self.identity.as_bytes()] {
             out.extend_from_slice(&u32::try_from(field.len()).unwrap_or(u32::MAX).to_le_bytes());

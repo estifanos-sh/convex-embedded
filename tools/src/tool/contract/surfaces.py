@@ -21,7 +21,8 @@ class Surfaces:
     """The compilers' view of every boundary.
 
     That is rustdoc JSON for its crates, the declarations tsc emits, comments removed, for each
-    TypeScript side's import closure.
+    TypeScript side's import closure, and the bytes the store's record codecs write for its
+    samples, which its layout identity digests.
     """
 
     # The merge crate's wire and frame vocabulary: what a device encodes and a deployment decodes.
@@ -92,6 +93,8 @@ class Surfaces:
     GENERATED: ClassVar[re.Pattern[str]] = re.compile(
         r"(^|/)(_generated/|contract/generated\.d\.ts$|contract\.d\.ts$)",
     )
+    # One stored record of each kind and branch, written by the store's own codecs.
+    RECORDS = ("run", "-q", "--locked", "-p", "storage", "--example", "records")
     # Dependencies are capped; the workspace's own crates build warning-free or the contract fails.
     RUSTDOC = (
         "-Z",
@@ -126,12 +129,14 @@ class Surfaces:
 
     rust: dict[str, object]
     typescript: dict[str, dict[str, str]]
+    records: str
 
     @classmethod
     def open(cls, workspace: Workspace, shell: Shell) -> Self:
         # Its own target directory, so rustdoc never waits on cargo's lock behind a test build.
         shell = shell.with_env({"CARGO_TARGET_DIR": str(workspace.target_dir / "contract")})
-        return cls(cls.crates(shell), cls.declarations(workspace, shell))
+        records = shell.read("cargo", *cls.RECORDS)
+        return cls(cls.crates(shell), cls.declarations(workspace, shell), records)
 
     @classmethod
     def crates(cls, shell: Shell) -> dict[str, object]:

@@ -4,9 +4,41 @@
 
 use crate::error::StorageError;
 
-/// The layout identity's name for the bytes every record codec writes: a codec that writes other
-/// bytes changes it, so a store an earlier codec wrote is refused.
-pub(crate) const PINNED: u64 = 0xfa22_a858_0d33_f387;
+/// The digest of the bytes every record codec writes for the store's samples
+/// (`crate::store::records`), as `tool generate` writes them to `records.txt`. The layout identity
+/// names it, so a codec that writes other bytes refuses a store an earlier one wrote.
+pub(crate) const PINNED: u64 = digest(include_str!("records.txt"));
+
+/// FNV-1a of a generated file's contents after its `---` line: computed at compile time, so the
+/// shipped artifact holds the digest and not the samples.
+const fn digest(generated: &str) -> u64 {
+    let bytes = generated.as_bytes();
+    let mut start = 0;
+    let mut at = 0;
+    while at + 5 <= bytes.len() {
+        if bytes[at] == b'\n'
+            && bytes[at + 1] == b'-'
+            && bytes[at + 2] == b'-'
+            && bytes[at + 3] == b'-'
+            && bytes[at + 4] == b'\n'
+        {
+            start = at + 5;
+            break;
+        }
+        at += 1;
+    }
+    let mut end = bytes.len();
+    while end > start && bytes[end - 1] == b'\n' {
+        end -= 1;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    while start < end {
+        hash ^= bytes[start] as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+        start += 1;
+    }
+    hash
+}
 
 /// A record being written, column by column.
 #[derive(Default)]
