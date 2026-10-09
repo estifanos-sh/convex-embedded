@@ -4522,8 +4522,12 @@ pub trait Handler {
         now_ms: i64,
     ) -> Result<Option<ScheduledJob>, Failure>;
     fn schedule_fail(&self, job_id: String, now_ms: i64) -> Result<Option<ScheduledJob>, Failure>;
-    fn schedule_cancel(&self, job_id: String, now_ms: i64)
-        -> Result<Option<ScheduledJob>, Failure>;
+    fn schedule_cancel(
+        &self,
+        job_id: String,
+        now_ms: i64,
+        local: bool,
+    ) -> Result<Option<ScheduledJob>, Failure>;
     fn fence_write(&self) -> Result<String, Failure>;
 }
 
@@ -5502,8 +5506,9 @@ fn answer_schedule_cancel<H: Handler>(
 ) -> Result<Vec<u8>, Refusal> {
     let job_id = input.str()?;
     let now_ms = input.i64()?;
+    let local = input.bool()?;
     input.finish()?;
-    Ok(match handler.schedule_cancel(job_id, now_ms) {
+    Ok(match handler.schedule_cancel(job_id, now_ms, local) {
         Ok(value) => {
             let mut reply = Reply::ok();
             let out = &mut reply;
@@ -6050,6 +6055,7 @@ mod calls {
         ScheduleCancel {
             job_id: String,
             now_ms: i64,
+            local: bool,
         },
         FenceWrite,
     }
@@ -6327,10 +6333,15 @@ mod calls {
                     out.str(job_id);
                     out.i64(*now_ms);
                 }
-                Self::ScheduleCancel { job_id, now_ms } => {
+                Self::ScheduleCancel {
+                    job_id,
+                    now_ms,
+                    local,
+                } => {
                     out.u64(55);
                     out.str(job_id);
                     out.i64(*now_ms);
+                    out.bool(*local);
                 }
                 Self::FenceWrite => {
                     out.u64(56);
@@ -6515,6 +6526,7 @@ mod calls {
                 55 => Self::ScheduleCancel {
                     job_id: input.str()?,
                     now_ms: input.i64()?,
+                    local: input.bool()?,
                 },
                 56 => Self::FenceWrite,
                 _ => return Ok(None),
@@ -6716,6 +6728,7 @@ mod calls {
                 55 => Self::ScheduleCancel {
                     job_id: tc.draw(gs::text().max_size(12)),
                     now_ms: tc.draw(gs::integers::<i64>()),
+                    local: tc.draw(gs::booleans()),
                 },
                 _ => Self::FenceWrite,
             }

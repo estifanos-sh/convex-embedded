@@ -64,7 +64,11 @@ fn schedule_cancel_returns_canceled_row() {
         })
         .unwrap();
 
-    let canceled = store.schedule().cancel("job:1", 110).unwrap().unwrap();
+    let canceled = store
+        .schedule()
+        .cancel("job:1", 110, false)
+        .unwrap()
+        .unwrap();
     assert_eq!(canceled.state, ScheduledState::Canceled);
     assert_eq!(canceled.updated_time, 110);
     assert_eq!(

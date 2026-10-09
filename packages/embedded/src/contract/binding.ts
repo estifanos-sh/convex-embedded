@@ -541,7 +541,10 @@ export const BINDING_DECLARATION = {
     "schedule.leaseWrite": { args: { nowMs: "i64", local: "bool" }, returns: "ScheduledJob?" },
     "schedule.complete": { args: { jobId: "str", nowMs: "i64" }, returns: "ScheduledJob?" },
     "schedule.fail": { args: { jobId: "str", nowMs: "i64" }, returns: "ScheduledJob?" },
-    "schedule.cancel": { args: { jobId: "str", nowMs: "i64" }, returns: "ScheduledJob?" },
+    "schedule.cancel": {
+      args: { jobId: "str", nowMs: "i64", local: "bool" },
+      returns: "ScheduledJob?",
+    },
     "fence.write": { returns: "str" },
     "remote.start": { mode: "remote", args: { options: "RemoteOptions" } },
     "remote.close": { mode: "remote" },

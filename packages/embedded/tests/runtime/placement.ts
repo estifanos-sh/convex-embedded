@@ -21,6 +21,7 @@ import { nativeModule, openNativeStore } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
 import { branded } from "../testkit/id";
 import { at } from "../testkit/value";
+import { scheduler } from "../testkit/context";
 
 const unsupported = (error: unknown): error is EmbeddedError =>
   error instanceof EmbeddedError && error.code === "EMBEDDED_UNSUPPORTED";
@@ -290,6 +291,23 @@ describe("device-only function modules", () => {
     }
   });
 
+  test("a local action cancelling a job of the deployment is refused", async () => {
+    const module = {
+      cancel: device.action({
+        args: { jobId: v.id("_scheduled_functions") },
+        handler: async (ctx, args) => {
+          await ctx.scheduler.cancel(args.jobId);
+        },
+      }),
+    };
+    const runner = await localRunner({ "local/jobs": () => Promise.resolve(module) });
+    const jobId = await runner.mutation("docs:later", { title: "later" });
+
+    await expect(runner.action(module.cancel, { jobId })).rejects.toThrow(
+      expect.objectContaining({ code: "EMBEDDED_INVALID_ARGUMENT" }),
+    );
+  });
+
   test("separates an unconfigured local directory from an unregistered name", async () => {
     const unconfigured = new LocalRunner({}, await deviceStore(), deviceStoreSchema);
     const empty = new LocalRunner({}, await deviceStore(), deviceStoreSchema, { localModules: {} });
@@ -315,6 +333,10 @@ const docs = {
   seed: defineFunctions<ReplicatedDataModel<typeof deviceSchema>>().replicated.mutation({
     args: { title: v.string() },
     handler: async (ctx, args) => await ctx.db.insert("documents", { title: args.title }),
+  }),
+  later: defineFunctions<ReplicatedDataModel<typeof deviceSchema>>().replicated.mutation({
+    args: { title: v.string() },
+    handler: async (ctx, args) => await scheduler(ctx).runAfter(60_000, "docs:seed", args),
   }),
 };
 

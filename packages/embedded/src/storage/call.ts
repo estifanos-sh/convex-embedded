@@ -3371,10 +3371,11 @@ function requestScheduleFail(out: Writer, jobId: string, nowMs: number): void {
   out.str(jobId);
   out.i64(nowMs);
 }
-function requestScheduleCancel(out: Writer, jobId: string, nowMs: number): void {
+function requestScheduleCancel(out: Writer, jobId: string, nowMs: number, local: boolean): void {
   out.u32(55);
   out.str(jobId);
   out.i64(nowMs);
+  out.bool(local);
 }
 function requestFenceWrite(out: Writer): void {
   out.u32(56);
@@ -3899,7 +3900,7 @@ export interface NativeSchedule {
   leaseWrite(nowMs: number, local: boolean): Promise<ScheduledJob | null>;
   complete(jobId: string, nowMs: number): Promise<ScheduledJob | null>;
   fail(jobId: string, nowMs: number): Promise<ScheduledJob | null>;
-  cancel(jobId: string, nowMs: number): Promise<ScheduledJob | null>;
+  cancel(jobId: string, nowMs: number, local: boolean): Promise<ScheduledJob | null>;
 }
 
 class ScheduleCalls implements NativeSchedule {
@@ -3944,9 +3945,9 @@ class ScheduleCalls implements NativeSchedule {
       input.bool() ? readScheduledJob(input) : null,
     );
   }
-  async cancel(jobId: string, nowMs: number): Promise<ScheduledJob | null> {
+  async cancel(jobId: string, nowMs: number, local: boolean): Promise<ScheduledJob | null> {
     const out = new Writer();
-    requestScheduleCancel(out, jobId, nowMs);
+    requestScheduleCancel(out, jobId, nowMs, local);
     return Reader.reply(await this.transport.call(out.finish()), (input) =>
       input.bool() ? readScheduledJob(input) : null,
     );
@@ -4390,7 +4391,7 @@ export interface Operations {
   "schedule.leaseWrite": [nowMs: number, local: boolean];
   "schedule.complete": [jobId: string, nowMs: number];
   "schedule.fail": [jobId: string, nowMs: number];
-  "schedule.cancel": [jobId: string, nowMs: number];
+  "schedule.cancel": [jobId: string, nowMs: number, local: boolean];
   "fence.write": [];
   "remote.start": [options: RemoteOptions];
   "remote.close": [];

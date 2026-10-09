@@ -469,7 +469,8 @@ export interface ScheduleSurface {
   lease: { write(nowMs: number, local: boolean): Promise<ScheduledJob | undefined> };
   complete(jobId: string, nowMs: number): Promise<ScheduledJob | undefined>;
   fail(jobId: string, nowMs: number): Promise<ScheduledJob | undefined>;
-  cancel(jobId: string, nowMs: number): Promise<ScheduledJob | undefined>;
+  /** With `local`, only a job of a device-only function, refused otherwise. */
+  cancel(jobId: string, nowMs: number, local: boolean): Promise<ScheduledJob | undefined>;
 }
 
 export interface RemoteSubscription {

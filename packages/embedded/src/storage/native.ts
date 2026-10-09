@@ -245,7 +245,7 @@ export class NativeStore implements StoreBinding {
       lease: { write: async (nowMs, local) => maybe(await schedule.leaseWrite(nowMs, local)) },
       complete: async (jobId, nowMs) => maybe(await schedule.complete(jobId, nowMs)),
       fail: async (jobId, nowMs) => maybe(await schedule.fail(jobId, nowMs)),
-      cancel: async (jobId, nowMs) => maybe(await schedule.cancel(jobId, nowMs)),
+      cancel: async (jobId, nowMs, local) => maybe(await schedule.cancel(jobId, nowMs, local)),
     };
     this.remote = {
       start: async (options) => {

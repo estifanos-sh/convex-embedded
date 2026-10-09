@@ -84,8 +84,21 @@ impl Schedule<'_> {
         })
     }
 
-    pub fn cancel(&self, job_id: &str, now_ms: i64) -> Result<Option<ScheduledJob>, StorageError> {
+    /// Cancels a job before it runs. With `local`, the caller is a device-only function, whose
+    /// scheduler holds only device-only jobs: a job of the deployment would still run there, so
+    /// cancelling it, or an id the device holds no job for, is refused.
+    pub fn cancel(
+        &self,
+        job_id: &str,
+        now_ms: i64,
+        local: bool,
+    ) -> Result<Option<ScheduledJob>, StorageError> {
         self.store.read(|txn| {
+            if local && !txn.schedule_read(job_id)?.is_some_and(|job| job.local()) {
+                return Err(StorageError::InvalidArgument(format!(
+                    "A local function's scheduler cancels only local jobs; {job_id} is not one."
+                )));
+            }
             if let Some(job) = txn.schedule_transition(
                 job_id,
                 ScheduledState::PENDING,

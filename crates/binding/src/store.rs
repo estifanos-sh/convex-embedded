@@ -1172,8 +1172,9 @@ impl Handler for EmbeddedStore {
         &self,
         job_id: String,
         now_ms: i64,
+        local: bool,
     ) -> Result<Option<ScheduledJob>, Failure> {
-        job(self.schedule().cancel(&job_id, now_ms)?)
+        job(self.schedule().cancel(&job_id, now_ms, local)?)
     }
 
     fn fence_write(&self) -> Result<String, Failure> {

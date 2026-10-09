@@ -1532,7 +1532,7 @@ export const OPERATIONS: {
   "schedule.leaseWrite": (tc) => [tc.draw(SAFE), tc.draw(gs.booleans())],
   "schedule.complete": (tc) => [tc.draw(TEXT), tc.draw(SAFE)],
   "schedule.fail": (tc) => [tc.draw(TEXT), tc.draw(SAFE)],
-  "schedule.cancel": (tc) => [tc.draw(TEXT), tc.draw(SAFE)],
+  "schedule.cancel": (tc) => [tc.draw(TEXT), tc.draw(SAFE), tc.draw(gs.booleans())],
   "fence.write": () => [],
   "remote.start": (tc) => [drawRemoteOptions(tc)],
   "remote.close": () => [],

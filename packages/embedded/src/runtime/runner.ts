@@ -530,7 +530,7 @@ export class LocalRunner implements Runner {
           return (scheduler ??= new Scheduler(
             core,
             { kind: (target) => runner.kind(target, "local") },
-            { wake: (delayMs) => runner.pump.wake(delayMs) },
+            { local: true, wake: (delayMs) => runner.pump.wake(delayMs) },
           ));
         },
         get storage(): FileActions {

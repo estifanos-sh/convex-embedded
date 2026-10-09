@@ -27,6 +27,8 @@ export interface SchedulerHost {
 }
 
 interface SchedulerOptions {
+  /** A device-only function's scheduler, which cancels only device-only jobs. */
+  local?: boolean;
   wake?: (delayMs: number) => void;
   pending?: Array<() => Promise<void>>;
   scheduled?: string[];
@@ -86,7 +88,7 @@ export class Scheduler {
     const schedule = this.host.store.schedule;
     if (!schedule) throw new EmbeddedUnsupportedError(NO_SCHEDULER);
     const apply = async () => {
-      const job = await schedule.cancel(jobId, this.host.now());
+      const job = await schedule.cancel(jobId, this.host.now(), this.options.local === true);
       if (job) jobSpan(this.host.trace);
       this.options.wake?.(0);
     };
