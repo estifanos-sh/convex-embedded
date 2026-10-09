@@ -135,14 +135,14 @@ impl Txn<'_> {
         crate::types::MergeCheckpoint::decode(checkpoint)?;
         if let Some(existing) = self.merge_checkpoint_read(&checkpoint.at())? {
             if existing.matches(checkpoint) {
-                return Ok(false);
-            }
-            if existing.kind != checkpoint.kind {
+                if existing.learned == checkpoint.learned {
+                    return Ok(false);
+                }
+            } else if existing.kind != checkpoint.kind {
                 return Err(StorageError::Unsatisfiable(
                     "merge checkpoint kind is immutable".to_owned(),
                 ));
-            }
-            if !fold_advances(
+            } else if !fold_advances(
                 existing.through_cursor.as_deref(),
                 checkpoint.through_cursor.as_deref(),
             ) {

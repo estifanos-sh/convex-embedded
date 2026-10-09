@@ -507,7 +507,8 @@ impl Txn<'_> {
         if manifest.checkpoint.as_ref() == Some(&reference) {
             return Ok(false);
         }
-        let checkpoint = crate::types::MergeCheckpoint {
+        materialized.admit_image(manifest.kind, &pulled.bytes)?;
+        self.merge_checkpoint_write(&crate::types::MergeCheckpoint {
             table: change.table.clone(),
             row_id: local_id.to_owned(),
             field: change.field.clone(),
@@ -515,12 +516,9 @@ impl Txn<'_> {
             hash: pulled.hash.clone(),
             through_cursor: pulled.through_cursor.clone(),
             bytes: pulled.bytes.clone(),
-            learned: Vec::new(),
+            learned: materialized.learned().unwrap_or_default(),
             created_time: now_ms,
-        };
-        self.merge_checkpoint_write(&checkpoint)?;
-        materialized.admit_image(manifest.kind, &checkpoint.bytes)?;
-        self.merge_checkpoint_learn(&checkpoint.at(), materialized)?;
+        })?;
         manifest.checkpoint = Some(reference);
         if !state.new {
             manifest.advance()?;
