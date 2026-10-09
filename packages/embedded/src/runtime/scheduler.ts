@@ -22,7 +22,6 @@ type SchedulerStore = Pick<RuntimeStorageWriter, "clock"> & {
 export interface SchedulerHost {
   readonly ids: Ids;
   readonly store: SchedulerStore;
-  readonly remoteEnabled: boolean;
   readonly trace: Trace;
   now(): number;
 }
@@ -50,7 +49,7 @@ function scheduleArgs(args: Record<string, unknown>): Record<string, ConvexValue
 export class Scheduler {
   constructor(
     private readonly host: SchedulerHost,
-    private readonly calls: RuntimeCalls,
+    private readonly calls: Pick<RuntimeCalls, "kind">,
     private readonly options: SchedulerOptions = {},
   ) {}
 
@@ -107,11 +106,6 @@ export class Scheduler {
     if (!schedule) throw new EmbeddedUnsupportedError(NO_SCHEDULER);
     const now = host.now();
     const kind = await calls.kind(ref);
-    if (kind === "action" && !host.remoteEnabled) {
-      throw new EmbeddedUnsupportedError(
-        "Scheduled actions are unsupported without a remote action runtime.",
-      );
-    }
     const job: ScheduledJob = {
       jobId: host.ids.fresh("_scheduled_functions"),
       kind,
@@ -143,19 +137,25 @@ export class Scheduler {
   }
 }
 
-/** Runs due jobs from the store's schedule; `idle` waits for the next due time, `run` drains. */
+/**
+ * Runs due jobs from the store's schedule; `idle` waits for the next due time, `run` drains. A
+ * replicating device runs only the jobs of its device-only functions: every other job is the
+ * deployment's, which runs it from the replay that scheduled it.
+ */
 export class Pump {
   state: "idle" | "run" | "stopped" = "idle";
   private dirty = false;
   private timer: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
   private timerAt = Number.POSITIVE_INFINITY;
   private readonly surface: ServiceStore["schedule"];
+  private readonly local: boolean;
 
   constructor(
     private readonly core: Core,
     private readonly calls: RuntimeCalls,
   ) {
     this.surface = fullStore(core.store).schedule;
+    this.local = core.remoteEnabled;
   }
 
   wake(delayMs = 0): void {
@@ -201,7 +201,7 @@ export class Pump {
         await this.due(schedule);
       } while (this.dirty && this.state === "run");
       if (this.state !== "run") return;
-      const nextAt = await schedule.wake.read();
+      const nextAt = await schedule.wake.read(this.local);
       if (nextAt !== undefined) this.schedule(Math.max(0, nextAt - this.core.now()));
     } catch (error) {
       // A failed read of the schedule waits for the next wake, which a written job or the store's
@@ -219,17 +219,22 @@ export class Pump {
     const { core, calls } = this;
     for (;;) {
       if (this.state !== "run") return;
-      const job = await schedule.lease.write(core.now());
+      const job = await schedule.lease.write(core.now(), this.local);
       if (!job) break;
       jobSpan(core.trace);
       try {
         const args = Value.plain(job.args);
         if (args === undefined)
           throw new EmbeddedInvariantError("scheduled job arguments must be an object");
-        if (job.kind !== "mutation")
-          throw new EmbeddedUnsupportedError("scheduled actions run on the deployment");
-        // The run's own commit completes the job, so a crash leaves it unrun or complete.
-        await calls.mutation(job.name, args, job.jobId);
+        if (job.kind === "mutation") {
+          // The run's own commit completes the job, so a crash leaves it unrun or complete.
+          await calls.mutation(job.name, args, job.jobId);
+        } else {
+          // An action commits nothing of its own; a crash before it completes fails it on the
+          // next lease, so it runs at most once.
+          await calls.action(job.name, args);
+          await schedule.complete(job.jobId, core.now());
+        }
         jobSpan(core.trace);
       } catch {
         const failed = await schedule.fail(job.jobId, core.now());

@@ -27,11 +27,12 @@ import {
   X,
 } from "lucide-react";
 
-import { UploadFetch, type EmbeddedConnectionState } from "@estifanos-sh/convex-embedded/browser";
+import type { EmbeddedConnectionState } from "@estifanos-sh/convex-embedded/browser";
 
 import { api } from "~convex/_generated/api";
 import type { DocumentSummary } from "~convex/documents";
 import type { Id } from "~convex/_generated/dataModel";
+import { attach as attachFile } from "~local/attachments";
 import { pinned as pinnedDocumentsQuery, toggle as togglePinMutation } from "~local/pins";
 import type { EditorPaneHandle } from "./editor-pane";
 import { DocumentRow } from "./document-row";
@@ -46,7 +47,6 @@ import { Title } from "../../../app/lib/title";
 import { Pages, type PagesSnapshot, type PagesStatus } from "../../../app/lib/pages";
 
 const embeddedFilePath = "/__convex_embedded/file/";
-const upload = new UploadFetch(client);
 type UploadNotice = {
   fileName: string;
   phase: "queued" | "local" | "syncing" | "synced" | "failed";
@@ -82,25 +82,12 @@ export function App(): ReactElement {
       if (file.size > 8 * 1024 * 1024) throw new Error("Choose a file smaller than 8 MB.");
       writeUploadNotice({ fileName: file.name, phase: "queued" });
       try {
-        const uploadUrl = await client.mutation(api.files.generateUploadUrl, {});
-        const response = await upload.fetch(uploadUrl, {
-          body: file,
-          headers: { "content-type": file.type || "application/octet-stream" },
-          method: "POST",
-        });
-        if (!response.ok) throw new Error(await uploadResponseError(response));
-        const { storageId } = (await response.json()) as { storageId: string };
-        if (selectedDocumentIdRef.current !== documentId) {
-          throw new Error("The active document changed before the file was attached.");
-        }
-        const token = crypto.randomUUID();
-        await client.mutation(api.files.attach, {
+        const token = await client.action(attachFile, {
+          bytes: await file.arrayBuffer(),
           contentType: file.type || "application/octet-stream",
           documentId,
           name: file.name,
-          size: file.size,
-          storageId: storageId as Id<"_storage">,
-          token,
+          token: crypto.randomUUID(),
         });
         writeUploadNotice({ fileName: file.name, phase: "local", token });
         return `${embeddedFilePath}${encodeURIComponent(token)}`;
@@ -1030,14 +1017,6 @@ function embeddedFileToken(url: string): string | null {
 
 function isLocalFileUrl(url: string): boolean {
   return url.startsWith("blob:") || url.startsWith("data:");
-}
-
-async function uploadResponseError(response: Response): Promise<string> {
-  try {
-    const body = (await response.json()) as { error?: unknown };
-    if (typeof body.error === "string") return body.error;
-  } catch {}
-  return `File upload failed with status ${response.status}.`;
 }
 
 function errorMessage(error: unknown): string {

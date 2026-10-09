@@ -58,11 +58,6 @@ export const embeddedManifest = {
       placement: "replicated",
       visibility: "public",
     },
-    generateUploadUrl: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
     resolve: {
       kind: "query",
       placement: "replicated",

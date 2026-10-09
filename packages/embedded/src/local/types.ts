@@ -26,11 +26,13 @@ export type LocalMutationCtx<DataModel extends GenericDataModel> = Omit<
   "scheduler" | "storage"
 >;
 
-/** Local-action context. @typeParam DataModel Application data model. */
-export type LocalActionCtx<DataModel extends GenericDataModel> = Omit<
-  RuntimeActionCtx<DataModel>,
-  "scheduler" | "storage" | "runAction"
->;
+/**
+ * Local-action context: Convex's action context on the device. Each `runQuery` and `runMutation`
+ * is its own transaction, and the scheduler schedules device-only functions.
+ *
+ * @typeParam DataModel Application data model.
+ */
+export type LocalActionCtx<DataModel extends GenericDataModel> = RuntimeActionCtx<DataModel>;
 
 declare const localFunction: unique symbol;
 
@@ -59,6 +61,8 @@ export type LocalFunction<
 export type PublicLocalQuery = LocalQuery<"public", any, any>;
 /** Any public local mutation, as a constraint. */
 export type PublicLocalMutation = LocalMutation<"public", any, any>;
+/** Any public local action, as a constraint. */
+export type PublicLocalAction = LocalAction<"public", any, any>;
 
 /** Local-only query declaration. @typeParam Visibility Function visibility. @typeParam Args Argument object. @typeParam Returns Query result. */
 export type LocalQuery<Visibility extends FunctionVisibility, Args, Returns> = LocalFunction<

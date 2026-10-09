@@ -260,14 +260,7 @@ export class Mutations {
       const scheduler = (): Scheduler =>
         (schedulerService ??= new Scheduler(
           core,
-          {
-            kind: deps.kind,
-            mutation: (childRef, childArgs = {}) =>
-              core.queue(() =>
-                this.run(childRef, childArgs, { ...child, tx: undefined, argsChecked: false }),
-              ),
-            query: runQuery,
-          },
+          { kind: deps.kind },
           {
             wake: wake.scheduler,
             pending: tx ? undefined : pendingEffects,

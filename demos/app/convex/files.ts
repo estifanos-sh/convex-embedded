@@ -2,12 +2,6 @@ import { v } from "convex/values";
 import { replicated } from "./embedded";
 import { attachmentUrl } from "./lib/attachments";
 
-export const generateUploadUrl = replicated.mutation({
-  args: {},
-  returns: v.string(),
-  handler: async (ctx) => await ctx.storage.generateUploadUrl(),
-});
-
 export const attach = replicated.mutation({
   args: {
     contentType: v.string(),

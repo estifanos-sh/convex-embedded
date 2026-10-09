@@ -179,13 +179,31 @@ export class FileWriter extends FileReader {
   }
 }
 
-/** `ctx.storage` as an action sees it: it also reads and stores blobs directly. */
+/**
+ * `ctx.storage` as a local action sees it: it also reads and stores blobs directly. An action is
+ * no transaction, so a store or delete commits at once, and `changed` tells the runtime's watches
+ * and the upload loop.
+ */
 export class FileActions extends FileWriter {
+  constructor(
+    core: Core,
+    private readonly changed: () => void,
+  ) {
+    super(core);
+  }
+
   get(storageId: string): Promise<Blob | null> {
     return this.blob(storageId);
   }
 
-  store(blob: Blob, options?: { sha256?: string }): Promise<string> {
-    return this.write(blob, undefined, options?.sha256);
+  async store(blob: Blob, options?: { sha256?: string }): Promise<string> {
+    const storageId = await this.write(blob, undefined, options?.sha256);
+    this.changed();
+    return storageId;
+  }
+
+  override async delete(storageId: string): Promise<void> {
+    await super.delete(storageId);
+    this.changed();
   }
 }

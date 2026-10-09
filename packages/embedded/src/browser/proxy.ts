@@ -369,6 +369,10 @@ export class WorkerRunner implements EmbeddedRunner {
     );
   }
 
+  action(ref: FunctionReference, args: Record<string, unknown> = {}, options: RunOptions = {}) {
+    return this.invoke("action", [functionName(ref), args, { auth: options.auth }]);
+  }
+
   upload(url: string, blob: Blob) {
     return this.invoke("upload", [url, blob]);
   }

@@ -241,8 +241,8 @@ export class NativeStore implements StoreBinding {
     this.schedule = {
       write: async (job) => schedule.write(job),
       read: async (after, limit) => schedule.list(after ?? undefined, limit),
-      wake: { read: async () => maybe(await schedule.wakeRead()) },
-      lease: { write: async (nowMs) => maybe(await schedule.leaseWrite(nowMs)) },
+      wake: { read: async (local) => maybe(await schedule.wakeRead(local)) },
+      lease: { write: async (nowMs, local) => maybe(await schedule.leaseWrite(nowMs, local)) },
       complete: async (jobId, nowMs) => maybe(await schedule.complete(jobId, nowMs)),
       fail: async (jobId, nowMs) => maybe(await schedule.fail(jobId, nowMs)),
       cancel: async (jobId, nowMs) => maybe(await schedule.cancel(jobId, nowMs)),

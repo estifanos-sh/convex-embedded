@@ -24,6 +24,7 @@ import type { StopOnUpdate } from "./watch";
 import type {
   LocalFunctionArgs,
   LocalFunctionReturns,
+  PublicLocalAction,
   PublicLocalMutation,
   PublicLocalQuery,
 } from "../local/types";
@@ -179,7 +180,7 @@ interface ClientState {
 }
 
 type FunctionKind = "query" | "mutation" | "action";
-type LocalFunction = PublicLocalQuery | PublicLocalMutation;
+type LocalFunction = PublicLocalQuery | PublicLocalMutation | PublicLocalAction;
 type LocalRoute = Extract<RunnerRoute, { execution: "local" }>;
 const DEVICE_ROUTE: LocalRoute = Object.freeze({ execution: "local", placement: "local" });
 type QueryReference = FunctionReference<"query"> | PublicLocalQuery;
@@ -473,30 +474,35 @@ export class EmbeddedClient {
   }
 
   /**
-   * Executes a hosted Convex action.
+   * Executes a local action on the device, otherwise a Convex action on the hosted deployment.
    *
-   * @typeParam Action Hosted action reference.
+   * @typeParam Action Hosted action reference or public local action declaration.
    * @param action Callable action reference.
    * @param args Action arguments when required by `action`.
    * @returns The action's result.
-   * @throws {@link EmbeddedOfflineError} when no hosted deployment is available.
+   * @throws {@link EmbeddedOfflineError} when a hosted action has no deployment to run on.
    */
   action<Action extends FunctionReference<"action">>(
     action: Action,
     ...args: OptionalRestArgs<Action>
   ): Promise<FunctionReturnType<Action>>;
+  action<Action extends PublicLocalAction>(
+    action: Action,
+    ...args: LocalArgs<Action>
+  ): LocalFunctionReturns<Action>;
   async action(
-    action: FunctionReference<"action">,
+    action: FunctionReference<"action"> | PublicLocalAction,
     ...args: [Record<string, Value>?]
   ): Promise<unknown> {
     const runner = await this.runner();
-    const name = functionName(action);
+    const target = reference(action, runner.local.configured);
+    const name = functionName(target);
     const checked = frozen(args[0]);
     return await this.record("action", name, checked, async (live) => {
       const route = await this.route(runner, name, checked, "action");
       live.set({ route: route.execution });
-      if (route.execution !== "hosted") {
-        throw new EmbeddedUnsupportedError("Actions must resolve to hosted execution.");
+      if (route.execution === "local") {
+        return runner.action(target, checked, { auth: await this.currentAuth() });
       }
       return this.runHosted(
         (client) => client.action(Reference.make<FunctionReference<"action">>(name), route.args),
@@ -987,7 +993,7 @@ export class EmbeddedClient {
     kind: FunctionKind,
   ): Promise<Exclude<RunnerRoute, { execution: "blocked" }>> {
     // The runtime routes every `local/` name to the device registry, which runs it or refuses it.
-    if (kind !== "action" && name.startsWith(LOCAL_FUNCTION_PREFIX)) return DEVICE_ROUTE;
+    if (name.startsWith(LOCAL_FUNCTION_PREFIX)) return DEVICE_ROUTE;
     const key = `${kind}:${name}`;
     const cached = this.localRoutes.get(key);
     if (cached) return cached;

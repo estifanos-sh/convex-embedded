@@ -61,7 +61,10 @@ fn a_batch_across_the_call_table_completes_the_job_it_runs() {
             updated_time: 1,
         })
         .unwrap();
-    let leased = store.schedule_lease_write(5).unwrap().expect("a due job");
+    let leased = store
+        .schedule_lease_write(5, false)
+        .unwrap()
+        .expect("a due job");
     assert_eq!(leased.job_id, "job:1");
     store
         .commit(

@@ -328,7 +328,7 @@ covers the kinds and the limits each write must respect.
 | ------------------------------------------------ | -------------------------------------------------------------------- |
 | `replicated.query`, `replicated.mutation`        | on the device, and on the deployment, which replays device mutations |
 | `replicated.internalMutation`                    | on the deployment, called by other functions or the scheduler        |
-| `local.query`, `local.mutation`                  | on the device only                                                   |
+| `local.query`, `local.mutation`, `local.action`  | on the device only                                                   |
 | `local.internalMutation`, `local.internalAction` | on the device only, as internal functions                            |
 | Convex's `query`, `mutation`, `action`           | on the deployment only                                               |
 
@@ -338,6 +338,12 @@ that run is the truth: the device's rows take what it wrote, so for plain fields
 wins unless the handler reads and decides. A replay the handler throws on settles
 `EMBEDDED_REJECTED`, and the device keeps its version as a revision. Collaborative fields merge and
 never conflict.
+
+A local action runs on the device with Convex's action context, for what only the device can do:
+`fetch` from it, its secrets, its network. As in Convex it is no transaction: each `runQuery` and
+`runMutation` is its own, and a replicated mutation it runs replicates as a client's does. Its
+`ctx.storage.store` and `get` work offline, and a file it stores uploads as any device file does.
+Its `ctx.scheduler` schedules local functions, which the device runs at most once for an action.
 
 ## Client
 

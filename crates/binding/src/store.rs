@@ -1144,12 +1144,16 @@ impl Handler for EmbeddedStore {
             .collect()
     }
 
-    fn schedule_wake_read(&self) -> Result<Option<i64>, Failure> {
-        Ok(self.schedule().wake()?)
+    fn schedule_wake_read(&self, local: bool) -> Result<Option<i64>, Failure> {
+        Ok(self.schedule().wake(local)?)
     }
 
-    fn schedule_lease_write(&self, now_ms: i64) -> Result<Option<ScheduledJob>, Failure> {
-        job(self.schedule().lease().write(now_ms)?)
+    fn schedule_lease_write(
+        &self,
+        now_ms: i64,
+        local: bool,
+    ) -> Result<Option<ScheduledJob>, Failure> {
+        job(self.schedule().lease().write(now_ms, local)?)
     }
 
     fn schedule_complete(

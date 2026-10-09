@@ -4510,8 +4510,12 @@ pub trait Handler {
         after: Option<String>,
         limit: u32,
     ) -> Result<Vec<ScheduledJob>, Failure>;
-    fn schedule_wake_read(&self) -> Result<Option<i64>, Failure>;
-    fn schedule_lease_write(&self, now_ms: i64) -> Result<Option<ScheduledJob>, Failure>;
+    fn schedule_wake_read(&self, local: bool) -> Result<Option<i64>, Failure>;
+    fn schedule_lease_write(
+        &self,
+        now_ms: i64,
+        local: bool,
+    ) -> Result<Option<ScheduledJob>, Failure>;
     fn schedule_complete(
         &self,
         job_id: String,
@@ -5413,8 +5417,9 @@ fn answer_schedule_wake_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
 ) -> Result<Vec<u8>, Refusal> {
+    let local = input.bool()?;
     input.finish()?;
-    Ok(match handler.schedule_wake_read() {
+    Ok(match handler.schedule_wake_read(local) {
         Ok(value) => {
             let mut reply = Reply::ok();
             let out = &mut reply;
@@ -5433,8 +5438,9 @@ fn answer_schedule_lease_write<H: Handler>(
     input: &mut Reader<'_>,
 ) -> Result<Vec<u8>, Refusal> {
     let now_ms = input.i64()?;
+    let local = input.bool()?;
     input.finish()?;
-    Ok(match handler.schedule_lease_write(now_ms) {
+    Ok(match handler.schedule_lease_write(now_ms, local) {
         Ok(value) => {
             let mut reply = Reply::ok();
             let out = &mut reply;
@@ -6026,9 +6032,12 @@ mod calls {
             after: Option<String>,
             limit: u32,
         },
-        ScheduleWakeRead,
+        ScheduleWakeRead {
+            local: bool,
+        },
         ScheduleLeaseWrite {
             now_ms: i64,
+            local: bool,
         },
         ScheduleComplete {
             job_id: String,
@@ -6299,12 +6308,14 @@ mod calls {
                     });
                     out.u32(*limit);
                 }
-                Self::ScheduleWakeRead => {
+                Self::ScheduleWakeRead { local } => {
                     out.u64(51);
+                    out.bool(*local);
                 }
-                Self::ScheduleLeaseWrite { now_ms } => {
+                Self::ScheduleLeaseWrite { now_ms, local } => {
                     out.u64(52);
                     out.i64(*now_ms);
+                    out.bool(*local);
                 }
                 Self::ScheduleComplete { job_id, now_ms } => {
                     out.u64(53);
@@ -6486,9 +6497,12 @@ mod calls {
                     after: input.option(&mut |input| input.str())?,
                     limit: input.u32()?,
                 },
-                51 => Self::ScheduleWakeRead,
+                51 => Self::ScheduleWakeRead {
+                    local: input.bool()?,
+                },
                 52 => Self::ScheduleLeaseWrite {
                     now_ms: input.i64()?,
+                    local: input.bool()?,
                 },
                 53 => Self::ScheduleComplete {
                     job_id: input.str()?,
@@ -6684,9 +6698,12 @@ mod calls {
                         .then(|| tc.draw(gs::text().max_size(12))),
                     limit: tc.draw(gs::integers::<u32>()),
                 },
-                51 => Self::ScheduleWakeRead,
+                51 => Self::ScheduleWakeRead {
+                    local: tc.draw(gs::booleans()),
+                },
                 52 => Self::ScheduleLeaseWrite {
                     now_ms: tc.draw(gs::integers::<i64>()),
+                    local: tc.draw(gs::booleans()),
                 },
                 53 => Self::ScheduleComplete {
                     job_id: tc.draw(gs::text().max_size(12)),

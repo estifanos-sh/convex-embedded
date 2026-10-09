@@ -2623,7 +2623,7 @@ describe("runtime", () => {
     const r = new LocalRunner({ messages }, store, runtimeSchema);
     const jobId = text(await r.mutation("messages:scheduleChild", { channel: "sched" }));
     expect(jobId.startsWith("_scheduled_functions|")).toBe(true);
-    expect(await store.schedule.lease.write(store.clock.read() + 20_000)).toMatchObject({
+    expect(await store.schedule.lease.write(store.clock.read() + 20_000, false)).toMatchObject({
       jobId,
       kind: "mutation",
       name: "messages:childInsert",
@@ -2651,7 +2651,7 @@ describe("runtime", () => {
     expect(await r.query("messages:list", { channel: "resume" })).toMatchObject([
       { body: "scheduled" },
     ]);
-    expect(await store.schedule.lease.write(store.clock.read() + 1_000)).toBeUndefined();
+    expect(await store.schedule.lease.write(store.clock.read() + 1_000, false)).toBeUndefined();
     await store.close();
   });
 

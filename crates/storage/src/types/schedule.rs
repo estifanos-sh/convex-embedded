@@ -18,6 +18,19 @@ pub struct ScheduledJob {
     pub updated_time: i64,
 }
 
+/// The namespace of the device-only functions, as the runtime names them (`LOCAL_FUNCTION_PREFIX`
+/// in `runtime/registry.ts`).
+const LOCAL_FUNCTION_PREFIX: &str = "local/";
+
+impl ScheduledJob {
+    /// Whether the job runs a device-only function: the device runs it whether or not it
+    /// replicates, while every other job belongs to the deployment once the device replicates.
+    #[must_use]
+    pub fn local(&self) -> bool {
+        self.name.starts_with(LOCAL_FUNCTION_PREFIX)
+    }
+}
+
 #[cfg(feature = "testkit")]
 impl<'de> Deserialize<'de> for ScheduledJob {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>

@@ -1,6 +1,5 @@
-import type { GenericDataModel } from "convex/server";
-import type { UserIdentity } from "convex/server";
-import type { GenericValidator, PropertyValidators } from "convex/values";
+import type { GenericDataModel, StorageActionWriter, UserIdentity } from "convex/server";
+import type { GenericId, GenericValidator, PropertyValidators } from "convex/values";
 import type { Reader, Writer } from "./database";
 
 export type FunctionPlacement = "replicated" | "remote" | "local";
@@ -23,14 +22,29 @@ export interface MutationCtx<DM extends GenericDataModel> {
   storage: Record<string, unknown>;
 }
 
+/** `ctx.scheduler` in an action: Convex's, over the runtime's references. */
+export interface ActionScheduler {
+  runAfter(
+    delayMs: number,
+    ref: FunctionReference,
+    args?: Record<string, unknown>,
+  ): Promise<GenericId<"_scheduled_functions">>;
+  runAt(
+    timestamp: number | Date,
+    ref: FunctionReference,
+    args?: Record<string, unknown>,
+  ): Promise<GenericId<"_scheduled_functions">>;
+  cancel(id: GenericId<"_scheduled_functions">): Promise<void>;
+}
+
 export interface ActionCtx<_DM extends GenericDataModel> {
   auth: { getUserIdentity(): Promise<UserIdentity | null> };
   meta: Record<string, never>;
   runAction: (ref: FunctionReference, args?: Record<string, unknown>) => Promise<unknown>;
   runMutation: (ref: FunctionReference, args?: Record<string, unknown>) => Promise<unknown>;
   runQuery: (ref: FunctionReference, args?: Record<string, unknown>) => Promise<unknown>;
-  scheduler: Record<string, unknown>;
-  storage: Record<string, unknown>;
+  scheduler: ActionScheduler;
+  storage: StorageActionWriter;
 }
 
 export type FunctionReference =

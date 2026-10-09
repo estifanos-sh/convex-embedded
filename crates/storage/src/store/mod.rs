@@ -24,9 +24,9 @@ use crate::types::{
     PendingUpload, ReadSpec, RemoteFile, RemoteHeldPage, RemoteMember, RemotePageAttempt,
     RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
     RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
-    ResultEntry, RevKey, RevState, RowChange, RowChangeOp, RowHead, RowKey, ScheduledJob,
-    ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement, UploadLease,
-    UploadLeaseWrite, WriteBatch, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    ResultEntry, RevKey, RevState, RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind,
+    ScheduledJob, ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement,
+    UploadLease, UploadLeaseWrite, WriteBatch, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 
 mod author;

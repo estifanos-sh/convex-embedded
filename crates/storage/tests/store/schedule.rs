@@ -104,7 +104,7 @@ fn the_next_due_instant_ignores_terminal_jobs() {
         updated_time: 80,
     };
 
-    assert_eq!(store.schedule().wake().unwrap(), None);
+    assert_eq!(store.schedule().wake(false).unwrap(), None);
 
     // A finished job never makes the pump wake, however early it was due.
     store
@@ -119,7 +119,7 @@ fn the_next_due_instant_ignores_terminal_jobs() {
         .schedule()
         .write(&job("job:canceled", 102, ScheduledState::Canceled))
         .unwrap();
-    assert_eq!(store.schedule().wake().unwrap(), None);
+    assert_eq!(store.schedule().wake(false).unwrap(), None);
 
     store
         .schedule()
@@ -129,7 +129,7 @@ fn the_next_due_instant_ignores_terminal_jobs() {
         .schedule()
         .write(&job("job:soon", 500, ScheduledState::Pending))
         .unwrap();
-    assert_eq!(store.schedule().wake().unwrap(), Some(500));
+    assert_eq!(store.schedule().wake(false).unwrap(), Some(500));
 
     // A running job no live instance leased is actionable from its due time; one this instance
     // leased wakes nothing.
@@ -141,18 +141,18 @@ fn the_next_due_instant_ignores_terminal_jobs() {
             ScheduledState::Running { owner: None },
         ))
         .unwrap();
-    assert_eq!(store.schedule().wake().unwrap(), Some(10));
-    let leased = store.schedule().lease().write(20).unwrap().unwrap();
+    assert_eq!(store.schedule().wake(false).unwrap(), Some(10));
+    let leased = store.schedule().lease().write(20, false).unwrap().unwrap();
     assert_eq!(leased.job_id, "job:running");
-    assert_eq!(store.schedule().wake().unwrap(), Some(500));
+    assert_eq!(store.schedule().wake(false).unwrap(), Some(500));
 
     // Finishing the pending jobs leaves only the one this instance runs, which wakes nothing.
     for job_id in ["job:soon", "job:later"] {
         store.schedule().complete(job_id, 600).unwrap();
     }
-    assert_eq!(store.schedule().wake().unwrap(), None);
+    assert_eq!(store.schedule().wake(false).unwrap(), None);
     store.schedule().complete("job:running", 600).unwrap();
-    assert_eq!(store.schedule().wake().unwrap(), None);
+    assert_eq!(store.schedule().wake(false).unwrap(), None);
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn the_next_due_instant_matches_the_row_scan_it_replaces() {
         })
         .min();
     assert_eq!(scanned, Some(403));
-    assert_eq!(store.schedule().wake().unwrap(), scanned);
+    assert_eq!(store.schedule().wake(false).unwrap(), scanned);
 }
 
 static CASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -250,7 +250,7 @@ fn an_instance_leases_each_job_once_whatever_time_passes() {
         let mut leased = std::collections::BTreeSet::new();
         for step in steps {
             if step >= 0 {
-                match store.schedule().lease().write(100 + step).unwrap() {
+                match store.schedule().lease().write(100 + step, false).unwrap() {
                     Some(job) => assert!(
                         leased.insert(job.job_id.clone()),
                         "{} leased twice by one instance",
@@ -314,7 +314,7 @@ fn a_job_commits_its_effects_once_wherever_the_process_dies() {
                 store = open();
                 continue;
             }
-            let Some(job) = store.schedule().lease().write(200).unwrap() else {
+            let Some(job) = store.schedule().lease().write(200, false).unwrap() else {
                 break;
             };
             if kill == 1 {

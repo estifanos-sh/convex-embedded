@@ -40,7 +40,7 @@ fn due(shape: &Shape) -> Work {
         let leased = store
             .schedule()
             .lease()
-            .write(now)
+            .write(now, false)
             .expect("lease")
             .expect("a due job");
         lease += store.work() - before;
@@ -50,7 +50,7 @@ fn due(shape: &Shape) -> Work {
     let leased = store
         .schedule()
         .lease()
-        .write(now)
+        .write(now, false)
         .expect("lease")
         .expect("the orphaned job");
     lease += store.work() - before;
@@ -63,7 +63,7 @@ fn due(shape: &Shape) -> Work {
         .expect("a running job");
     let complete = store.work() - before;
     let before = store.work();
-    assert_eq!(store.schedule().wake().expect("wake"), Some(4));
+    assert_eq!(store.schedule().wake(false).expect("wake"), Some(4));
     Work::new()
         .with("lease", lease)
         .with("complete", complete)

@@ -1387,6 +1387,7 @@ function prebuiltRunner(localConfigured: boolean): Runner {
     route: async () => ({ execution: "local", placement: "local" }),
     query: async () => undefined,
     mutation: async () => undefined,
+    action: async () => undefined,
     trace: new Trace("test"),
     changes: { subscribe: () => () => undefined },
     upload: async () => ({ storageId: "unused" }),
@@ -1421,7 +1422,7 @@ function leaseCountingNative(counts: { lease: number }): unknown {
     Store: {
       open: async (path: string, selectorKey?: string, defaultIdentityKey?: string) => {
         const addon = await native.Store.open(path, selectorKey, defaultIdentityKey);
-        const lease = Codec.call("schedule.leaseWrite", [0])[0];
+        const lease = Codec.call("schedule.leaseWrite", [0, false])[0];
         const call = addon.call.bind(addon);
         return Object.assign(addon, {
           call: (request: Uint8Array) => {

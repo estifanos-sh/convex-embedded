@@ -38,6 +38,7 @@ import {
   type StopOnUpdate,
 } from "./watch";
 import { EmbeddedInvalidArgumentError, EmbeddedUnsupportedError } from "../lib/error";
+import { randomId } from "../lib/random";
 
 export type RunnerRoute =
   | { execution: "local"; placement: "replicated" | "local" }
@@ -65,6 +66,12 @@ export interface Runner {
     ref: FunctionReference,
     args?: Record<string, unknown>,
     options?: RunMutationOptions,
+  ): Promise<unknown>;
+  /** Runs a local action on the device; an action is no transaction, so no new owner replays it. */
+  action(
+    ref: FunctionReference,
+    args?: Record<string, unknown>,
+    options?: RunOptions,
   ): Promise<unknown>;
   upload(url: string, blob: Blob): Promise<{ storageId: string }>;
   /** Devtools' window into the store: the app tables it may page, edit, erase, and wipe. */
@@ -204,7 +211,7 @@ export class LocalRunner implements Runner {
   private readonly queries: Queries;
   private readonly watches: Watch;
   private readonly mutations: Mutations;
-  private readonly pump: Pump | undefined;
+  private readonly pump: Pump;
   private readonly wakes = new Signal<void>(undefined);
   private readonly partitions = new Signal<string>("");
 
@@ -226,15 +233,15 @@ export class LocalRunner implements Runner {
     this.mutations = new Mutations(core, {
       query: this.queries,
       watch: this.watches,
-      kind: (ref) => this.kind(ref),
+      kind: (ref) => this.kind(ref, "replicated"),
       wake: {
-        scheduler: (delayMs) => this.pump?.wake(delayMs),
+        scheduler: (delayMs) => this.pump.wake(delayMs),
         remote: () => this.wakes.write(),
       },
     });
     const calls = this.calls(core.scope, { allowInternal: true, auth: null });
-    this.pump = core.remoteEnabled ? undefined : new Pump(core, calls);
-    this.pump?.wake(0);
+    this.pump = new Pump(core, calls);
+    this.pump.wake(0);
     const { manifest, field, wal } = store.merge;
     const port = field && wal ? { manifest, field, wal } : undefined;
     this.merge = port;
@@ -278,7 +285,7 @@ export class LocalRunner implements Runner {
   };
 
   close(): void {
-    this.pump?.stop();
+    this.pump.stop();
   }
 
   async route(
@@ -344,7 +351,6 @@ export class LocalRunner implements Runner {
     return result;
   }
 
-  /** Runs a local action. */
   async action(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
     return this.act(ref, args, this.core.scope, options);
   }
@@ -432,10 +438,18 @@ export class LocalRunner implements Runner {
     return identity;
   }
 
-  private async kind(ref: FunctionReference): Promise<ScheduledFunctionKind> {
+  /**
+   * What `ref` is as a job a `caller` function schedules. A replicated mutation's jobs replay on
+   * the deployment, which runs no device-only function; a local action's run on the device, whose
+   * scheduler runs only device-only functions once it replicates.
+   */
+  private async kind(
+    ref: FunctionReference,
+    caller: "replicated" | "local",
+  ): Promise<ScheduledFunctionKind> {
     const resolved = this.core.registry.address(ref, this.core.scope);
     const fn = await this.core.registry.resolve(resolved.scope, resolved.name);
-    if (fn.placement === "local") {
+    if (caller === "replicated" && fn.placement === "local") {
       throw new EmbeddedInvalidArgumentError(
         `${Registry.describe(ref)} is a local function and cannot be scheduled.`,
       );
@@ -445,13 +459,23 @@ export class LocalRunner implements Runner {
         `${Registry.describe(ref)} cannot be scheduled locally.`,
       );
     }
+    if (caller === "local" && fn.placement !== "local") {
+      throw new EmbeddedInvalidArgumentError(
+        `${Registry.describe(ref)} is not a local function: a local action schedules local functions.`,
+      );
+    }
+    if (fn.kind === "action" && fn.placement !== "local" && !this.core.remoteEnabled) {
+      throw new EmbeddedUnsupportedError(
+        "Scheduled actions are unsupported without a remote action runtime.",
+      );
+    }
     return fn.kind;
   }
 
   /** The runtime's own calls into functions of `scope`, as a scheduled job or an action makes them. */
   private calls(scope: RuntimeScope, options: RunOptions): RuntimeCalls {
     return {
-      kind: (ref) => this.kind(ref),
+      kind: (ref) => this.kind(ref, "replicated"),
       mutation: (ref, args = {}, job) =>
         this.core.queue(() =>
           this.mutations.run(ref, args, {
@@ -461,9 +485,16 @@ export class LocalRunner implements Runner {
           }),
         ),
       query: (ref, args = {}) => this.queries.run(ref, args, { ...options, scope }),
+      action: (ref, args = {}) => this.act(ref, args, scope, options),
     };
   }
 
+  /**
+   * Runs a local action with Convex's action context. An action is no transaction: each
+   * `runQuery` and `runMutation` is its own (docs.convex.dev/functions/actions), so it calls
+   * replicated and local functions alike, and a replicated mutation it runs replicates as a
+   * client's does.
+   */
   private async act(
     ref: FunctionReference,
     args: Record<string, unknown>,
@@ -475,40 +506,65 @@ export class LocalRunner implements Runner {
     const resolved = core.registry.address(ref, scope);
     const fn = await core.registry.resolve(resolved.scope, resolved.name);
     fn.callable(ref, "action", options);
+    if (fn.placement !== "local") {
+      throw new EmbeddedInvalidArgumentError(
+        `${Registry.describe(ref)} runs on the deployment; the device runs local actions.`,
+      );
+    }
     const checked = await fn.resolve(store, args);
-    const child: RunOptions = { ...options, allowInternal: true, callerPlacement: fn.placement };
+    const { auth = null } = options;
+    const child: RunOptions = { auth, allowInternal: true };
     const nested = this.calls(resolved.scope, child);
+    let scheduler: Scheduler | undefined;
+    let storage: FileActions | undefined;
     const result = await fn.handler(
       {
-        auth: { getUserIdentity: async () => options.auth ?? null },
+        auth: { getUserIdentity: async () => auth },
         meta: {},
         runAction: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
-          fn.placement === "local"
-            ? Promise.reject(
-                new EmbeddedUnsupportedError("Local actions cannot call nested actions."),
-              )
-            : this.act(childRef, childArgs, resolved.scope, child),
-        runMutation: nested.mutation,
+          this.act(childRef, childArgs, resolved.scope, child),
+        runMutation: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
+          this.write(childRef, childArgs, resolved.scope, child),
         runQuery: nested.query,
-        get scheduler() {
-          if (fn.placement === "local") {
-            throw new EmbeddedUnsupportedError("Local actions cannot schedule functions.");
-          }
-          return new Scheduler(
+        get scheduler(): Scheduler {
+          return (scheduler ??= new Scheduler(
             core,
-            runner.calls(resolved.scope, { ...options, allowInternal: true }),
-            { wake: (delayMs) => runner.pump?.wake(delayMs) },
-          );
+            { kind: (target) => runner.kind(target, "local") },
+            { wake: (delayMs) => runner.pump.wake(delayMs) },
+          ));
         },
-        get storage() {
-          if (fn.placement === "local") {
-            throw new EmbeddedUnsupportedError("Local actions cannot access file storage.");
-          }
-          return new FileActions(core);
+        get storage(): FileActions {
+          return (storage ??= new FileActions(core, () => runner.stored()));
         },
       },
       checked,
     );
     return fn.result(result);
+  }
+
+  /** An action's `runMutation`: a mutation of its own, committed, and pushed when replicated. */
+  private async write(
+    ref: FunctionReference,
+    args: Record<string, unknown>,
+    scope: RuntimeScope,
+    options: RunOptions,
+  ): Promise<unknown> {
+    const resolved = this.core.registry.address(ref, scope);
+    const fn = await this.core.registry.resolve(resolved.scope, resolved.name);
+    const run: RunMutationOptions = { ...options };
+    if (fn.placement === "replicated" && resolved.scope.instancePath === ROOT_INSTANCE) {
+      run.mutationIsFresh = true;
+      run.mutationId = randomId("action");
+      run.pushCall = { fn: resolved.name, rngSeed: randomId("rng") };
+    }
+    const result = await this.core.queue(() => this.mutations.run(ref, args, { ...run, scope }));
+    await this.watches.fresh();
+    return result;
+  }
+
+  /** A file an action stored or deleted: every read of a file sees it, and its upload is due. */
+  private stored(): void {
+    this.watches.invalidate(Change.wholesale(STORAGE_TABLES));
+    this.wakes.write();
   }
 }

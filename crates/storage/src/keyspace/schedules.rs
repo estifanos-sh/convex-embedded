@@ -1,5 +1,7 @@
 //! Scheduled jobs: `[schedules][identity][job]` → the job, and `[by state][identity][state]
-//! [due time][job]` → empty, so the earliest pending due time is the first entry of its state.
+//! [due time][job]` → empty, so the earliest pending due time is the first entry of its state. A
+//! job of a device-only function is also indexed under `[local by state]`, so a device that
+//! replicates finds the jobs it runs without passing the deployment's.
 
 use super::key::Key;
 use super::record::{Record, Values};
@@ -59,15 +61,35 @@ impl Keys<'_> {
         self.key(Table::Schedules, &[identity, job_id]).into_bytes()
     }
 
-    fn schedule_state_prefix(&self, identity: &str, state: &str) -> Key {
-        self.key(Table::SchedulesByState, &[identity, state])
+    /// The prefix of the jobs in `state`: every job's, or with `local` only the device's own.
+    fn schedule_state_prefix(&self, identity: &str, state: &str, local: bool) -> Key {
+        let table = if local {
+            Table::SchedulesLocalByState
+        } else {
+            Table::SchedulesByState
+        };
+        self.key(table, &[identity, state])
     }
 
-    fn schedule_index_key(&self, identity: &str, job: &ScheduledJob) -> Vec<u8> {
-        self.schedule_state_prefix(identity, job.state.as_str())
+    fn schedule_index_key(&self, identity: &str, job: &ScheduledJob, local: bool) -> Vec<u8> {
+        self.schedule_state_prefix(identity, job.state.as_str(), local)
             .int(job.due_time)
             .text(&job.job_id)
             .into_bytes()
+    }
+
+    fn schedule_index(&mut self, identity: &str, job: &ScheduledJob, write: bool) {
+        for local in [false, true] {
+            if local && !job.local() {
+                continue;
+            }
+            let key = self.schedule_index_key(identity, job, local);
+            if write {
+                self.write(key, Vec::new());
+            } else {
+                self.delete(key);
+            }
+        }
     }
 
     pub(crate) fn schedule_read(
@@ -86,11 +108,9 @@ impl Keys<'_> {
         job: &ScheduledJob,
     ) -> Result<(), StorageError> {
         if let Some(old) = self.schedule_read(identity, &job.job_id)? {
-            let old = self.schedule_index_key(identity, &old);
-            self.delete(old);
+            self.schedule_index(identity, &old, false);
         }
-        let index = self.schedule_index_key(identity, job);
-        self.write(index, Vec::new());
+        self.schedule_index(identity, job, true);
         let key = self.schedule_key(identity, &job.job_id);
         self.write(key, encode(job));
         Ok(())
@@ -121,9 +141,13 @@ impl Keys<'_> {
         Ok(Some(job))
     }
 
-    /// The earliest due time of a pending job.
-    pub(crate) fn schedule_next(&mut self, identity: &str) -> Result<Option<i64>, StorageError> {
-        let prefix = self.schedule_state_prefix(identity, ScheduledState::PENDING);
+    /// The earliest due time of a pending job, of the device's own with `local`.
+    pub(crate) fn schedule_next(
+        &mut self,
+        identity: &str,
+        local: bool,
+    ) -> Result<Option<i64>, StorageError> {
+        let prefix = self.schedule_state_prefix(identity, ScheduledState::PENDING, local);
         let mut next = None;
         self.range(&prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
             next = Some(fields.int()?);
@@ -156,14 +180,16 @@ impl Keys<'_> {
         Ok(jobs)
     }
 
-    /// The running jobs `owner` did not lease: each was leased by a store instance that ended
-    /// before it settled the job. A store runs one job at a time, so there are few.
+    /// The running jobs `owner` did not lease, of the device's own with `local`: each was leased
+    /// by a store instance that ended before it settled the job. A store runs one job at a time,
+    /// so there are few.
     pub(crate) fn schedule_orphaned(
         &mut self,
         identity: &str,
         owner: [u8; 16],
+        local: bool,
     ) -> Result<Vec<ScheduledJob>, StorageError> {
-        let prefix = self.schedule_state_prefix(identity, ScheduledState::RUNNING);
+        let prefix = self.schedule_state_prefix(identity, ScheduledState::RUNNING, local);
         let mut ids = Vec::new();
         self.range(
             &prefix,
@@ -187,15 +213,17 @@ impl Keys<'_> {
         Ok(orphaned)
     }
 
-    /// The job a lease by `owner` takes at `now_ms`: the least by due time and then id among the
-    /// pending jobs due by then and the running jobs an ended instance leased.
+    /// The job a lease by `owner` takes at `now_ms`, of the device's own with `local`: the least
+    /// by due time and then id among the pending jobs due by then and the running jobs an ended
+    /// instance leased.
     pub(crate) fn schedule_leasable(
         &mut self,
         identity: &str,
         now_ms: i64,
         owner: [u8; 16],
+        local: bool,
     ) -> Result<Option<ScheduledJob>, StorageError> {
-        let prefix = self.schedule_state_prefix(identity, ScheduledState::PENDING);
+        let prefix = self.schedule_state_prefix(identity, ScheduledState::PENDING, local);
         let mut due = None;
         self.range(&prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
             if fields.int()? <= now_ms {
@@ -203,7 +231,7 @@ impl Keys<'_> {
             }
             Ok(false)
         })?;
-        let mut candidates = self.schedule_orphaned(identity, owner)?;
+        let mut candidates = self.schedule_orphaned(identity, owner, local)?;
         if let Some(id) = due {
             candidates.extend(self.schedule_read(identity, &id)?);
         }

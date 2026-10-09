@@ -3352,12 +3352,14 @@ function requestScheduleList(out: Writer, after: string | undefined, limit: numb
   }
   out.u32(limit);
 }
-function requestScheduleWakeRead(out: Writer): void {
+function requestScheduleWakeRead(out: Writer, local: boolean): void {
   out.u32(51);
+  out.bool(local);
 }
-function requestScheduleLeaseWrite(out: Writer, nowMs: number): void {
+function requestScheduleLeaseWrite(out: Writer, nowMs: number, local: boolean): void {
   out.u32(52);
   out.i64(nowMs);
+  out.bool(local);
 }
 function requestScheduleComplete(out: Writer, jobId: string, nowMs: number): void {
   out.u32(53);
@@ -3893,8 +3895,8 @@ class UploadCalls implements NativeUpload {
 export interface NativeSchedule {
   write(job: ScheduledJob): Promise<void>;
   list(after: string | undefined, limit: number): Promise<ScheduledJob[]>;
-  wakeRead(): Promise<number | null>;
-  leaseWrite(nowMs: number): Promise<ScheduledJob | null>;
+  wakeRead(local: boolean): Promise<number | null>;
+  leaseWrite(nowMs: number, local: boolean): Promise<ScheduledJob | null>;
   complete(jobId: string, nowMs: number): Promise<ScheduledJob | null>;
   fail(jobId: string, nowMs: number): Promise<ScheduledJob | null>;
   cancel(jobId: string, nowMs: number): Promise<ScheduledJob | null>;
@@ -3914,16 +3916,16 @@ class ScheduleCalls implements NativeSchedule {
       input.list(() => readScheduledJob(input)),
     );
   }
-  async wakeRead(): Promise<number | null> {
+  async wakeRead(local: boolean): Promise<number | null> {
     const out = new Writer();
-    requestScheduleWakeRead(out);
+    requestScheduleWakeRead(out, local);
     return Reader.reply(await this.transport.call(out.finish()), (input) =>
       input.bool() ? input.i64() : null,
     );
   }
-  async leaseWrite(nowMs: number): Promise<ScheduledJob | null> {
+  async leaseWrite(nowMs: number, local: boolean): Promise<ScheduledJob | null> {
     const out = new Writer();
-    requestScheduleLeaseWrite(out, nowMs);
+    requestScheduleLeaseWrite(out, nowMs, local);
     return Reader.reply(await this.transport.call(out.finish()), (input) =>
       input.bool() ? readScheduledJob(input) : null,
     );
@@ -4384,8 +4386,8 @@ export interface Operations {
   "upload.list": [after: string | undefined, limit: number];
   "schedule.write": [job: ScheduledJob];
   "schedule.list": [after: string | undefined, limit: number];
-  "schedule.wakeRead": [];
-  "schedule.leaseWrite": [nowMs: number];
+  "schedule.wakeRead": [local: boolean];
+  "schedule.leaseWrite": [nowMs: number, local: boolean];
   "schedule.complete": [jobId: string, nowMs: number];
   "schedule.fail": [jobId: string, nowMs: number];
   "schedule.cancel": [jobId: string, nowMs: number];
