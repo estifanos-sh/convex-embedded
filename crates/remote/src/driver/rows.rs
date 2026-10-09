@@ -197,6 +197,13 @@ enum Retry {
 const RETRY_FIRST_MS: u64 = 250;
 const RETRY_LONGEST_MS: u64 = 30_000;
 
+/// The wait before asking again what failed `attempts` times in a row.
+pub(crate) fn retry_wait(attempts: u32) -> u64 {
+    RETRY_FIRST_MS
+        .saturating_mul(1 << attempts.min(16))
+        .min(RETRY_LONGEST_MS)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
     Landed,
@@ -787,10 +794,7 @@ impl RowsLane {
         if attempts > 0 {
             self.due.remove(&(before, retry.clone()));
         }
-        let wait = RETRY_FIRST_MS
-            .saturating_mul(1 << attempts.min(16))
-            .min(RETRY_LONGEST_MS);
-        let at = now.saturating_add(wait);
+        let at = now.saturating_add(retry_wait(attempts));
         match &retry {
             Retry::Page(page_id) => self.retries.insert(page_id.clone(), (attempts + 1, at)),
             Retry::Entry(scope) => self.reopens.insert(scope.clone(), (attempts + 1, at)),

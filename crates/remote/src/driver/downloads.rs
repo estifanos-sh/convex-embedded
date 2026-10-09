@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use storage::PendingDownload;
 
-use super::{session::Session, DOWNLOAD_DRAIN_LIMIT};
+use super::{rows::retry_wait, session::Session, DOWNLOAD_DRAIN_LIMIT};
 use crate::{codec, download::RemoteDownloader, ChangedRow, RemoteResult, RemoteTick};
 
 /// The download lane: the host's read of each waiting file's bytes, checked against what the
@@ -14,6 +14,10 @@ pub struct Downloads {
     /// The download a turn took last, so one whose transfer keeps failing never stands in front
     /// of those after it: the next turn starts past it, and wraps around.
     after: Option<String>,
+    /// Turns in a row whose every transfer failed, and when the next may run: each waits twice
+    /// the last, as a refused page does.
+    failures: u32,
+    due: Option<u64>,
 }
 
 impl Downloads {
@@ -22,14 +26,21 @@ impl Downloads {
         Self {
             downloader,
             after: None,
+            failures: 0,
+            due: None,
         }
     }
 
     /// Installs up to [`DOWNLOAD_DRAIN_LIMIT`] waiting downloads. A transfer that fails, or answers
-    /// bytes other than the file's, leaves its download waiting for a later turn; while some
-    /// wait past a turn that installed one, the host is asked to wake the actor for the next.
+    /// bytes other than the file's, leaves its download waiting for a later turn: the host is
+    /// asked to wake the actor for the next at once after a turn that installed one, and after a
+    /// turn that installed none once its backoff falls due.
     pub async fn drain(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
+        let now = session.clock.monotonic_ms();
+        if self.due.is_some_and(|due| now < due) {
+            return Ok(tick);
+        }
         let after = self.after.clone();
         let mut waiting = session.store.read(move |store| {
             Ok(store
@@ -45,12 +56,15 @@ impl Downloads {
         let more = waiting.len() > DOWNLOAD_DRAIN_LIMIT;
         waiting.truncate(DOWNLOAD_DRAIN_LIMIT);
         let mut installed_any = false;
+        let mut failed = false;
         for download in waiting {
             self.after = Some(download.local_storage_id.clone());
             let Ok(bytes) = self.downloader.download(download.file.url.clone()).await else {
+                failed = true;
                 continue;
             };
             if !Self::matches(&download, &bytes) {
+                failed = true;
                 continue;
             }
             let local = download.local_storage_id.clone();
@@ -66,10 +80,17 @@ impl Downloads {
                 });
             }
         }
-        // Only a turn that installed something asks for the next: one whose every transfer failed
-        // waits for an event, rather than retrying on a loop.
-        if more && installed_any {
-            session.transport.arm_wake(Duration::ZERO);
+        if installed_any || !failed {
+            self.failures = 0;
+            self.due = None;
+            if installed_any && (more || failed) {
+                session.transport.arm_wake(Duration::ZERO);
+            }
+        } else {
+            let wait = retry_wait(self.failures);
+            self.failures = self.failures.saturating_add(1);
+            self.due = Some(now.saturating_add(wait));
+            session.transport.arm_wake(Duration::from_millis(wait));
         }
         Ok(tick)
     }
