@@ -26,7 +26,8 @@ The edges are: accept (memory only), commit (one transaction holds the rows, the
 field groups, and the envelope), replay rotation, applied settlement, rejecting settlement,
 failure, and acknowledgement. A receipt is kept only for a call a worker may replay under its id:
 a browser follower's call, which crosses its pair to the leader, or a call a worker replays to the
-leader of a later term. It holds the answer the call got (its status and result, or its error),
+leader of a later term, whether the mutation is replicated or device-placement (which commits with
+no envelope, so its receipt alone answers a replay). It holds the answer the call got (its status and result, or its error),
 never the call, and goes when that worker acknowledges the answer, which it does once the answer
 is on its way to its page, or when the worker ends; a leader watches every worker the store keeps
 receipts for when it takes its term, so the receipts of a worker that ended unanswered go too. A

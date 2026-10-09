@@ -385,7 +385,12 @@ impl CommitOptions {
             }
             _ => return None,
         };
-        if source != CommitSource::Local && (mutation != CommitMutation::None || push.is_some()) {
+        // A device-placement mutation never pushes, and keeps a receipt like any other call a
+        // worker may replay; a remote commit is no mutation of this device's.
+        let mutates = mutation != CommitMutation::None;
+        if (push.is_some() && source != CommitSource::Local)
+            || (mutates && source == CommitSource::Remote)
+        {
             return None;
         }
         Some(Self {
@@ -546,8 +551,8 @@ pub enum Disposition {
     /// Committed locally with its push envelope queued. The deployment has not settled it; after
     /// a restart the driver replays the same bytes under `replay_id`.
     Queued { commit_seq: i64, replay_id: String },
-    /// Committed locally and no longer queued: applied by the deployment, or never replicated,
-    /// with its receipt kept.
+    /// Committed locally and no longer queued, with its receipt kept: applied by the deployment, or
+    /// never replicated, as a device-placement mutation never is.
     Committed {
         commit_seq: i64,
         result: Option<value::Value>,

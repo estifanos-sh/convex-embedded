@@ -137,8 +137,8 @@ export class Mutations {
         `${Registry.describe(ref)} is remote-only and cannot execute in the local runtime.`,
       );
     }
-    // A device-placement mutation never pushes and records nothing to answer a retry with, so it
-    // builds neither a push envelope nor a mutation record, whatever its caller sent.
+    // A device-placement mutation never pushes, whatever its caller sent; like any call, it keeps
+    // a receipt only for a worker that may replay it.
     const device = fn.placement === "local";
     const pushCall = device ? undefined : options.pushCall;
     const reads = !tx && pushCall ? new ReadSet() : undefined;
@@ -212,7 +212,7 @@ export class Mutations {
     phase("prepare_ms");
     // A recorded mutation carries its encoded arguments from here to its terminal commit.
     const recorded =
-      !tx && !device && options.mutationId !== undefined && options.receipt !== undefined
+      !tx && options.mutationId !== undefined && options.receipt !== undefined
         ? { mutationId: options.mutationId, args: Value.check(checked), owner: options.receipt }
         : undefined;
     phase("args_encode_ms");
@@ -405,20 +405,28 @@ export class Mutations {
               ...(afterImagesHaveCommitTs ? { afterImagesCommitTs: true as const } : {}),
             };
       const commitTs = requiresCommitTs;
+      const terminal =
+        recordedResult === undefined
+          ? undefined
+          : {
+              mutation: "terminal" as const,
+              mutationArgs: recordedResult.args,
+              mutationId: recordedResult.mutationId,
+              mutationName: resolved.name,
+              mutationResult: recordedResult.result,
+              ...(resultHasCommitTs ? { mutationResultCommitTs: true as const } : {}),
+            };
       const commitOptions: CommitOptions =
         fn.placement === "local"
-          ? { changes: "omit", source: "device", commitTs }
-          : recordedResult !== undefined
+          ? terminal === undefined
+            ? { changes: "omit", source: "device", commitTs }
+            : { changes: "omit", source: "device", commitTs, ...terminal }
+          : terminal !== undefined
             ? {
                 changes: "omit",
                 source: "local",
                 commitTs,
-                mutation: "terminal",
-                mutationArgs: recordedResult.args,
-                mutationId: recordedResult.mutationId,
-                mutationName: resolved.name,
-                mutationResult: recordedResult.result,
-                ...(resultHasCommitTs ? { mutationResultCommitTs: true as const } : {}),
+                ...terminal,
                 ...(push === undefined ? {} : { push }),
               }
             : options.mutationId !== undefined && push !== undefined

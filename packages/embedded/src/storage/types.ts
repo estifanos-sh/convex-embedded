@@ -123,6 +123,15 @@ type CommitTimestampOption = {
   mutationResultCommitTs?: true;
 };
 
+/** The answer a call commits with, kept as the receipt of the worker that may replay it. */
+type CommitTerminal = {
+  mutation: "terminal";
+  mutationId: string;
+  mutationName: string;
+  mutationArgs: ConvexValue;
+  mutationResult: ConvexValue;
+};
+
 type CommitPush = {
   /** The queued push, encoded as `PUSH_DECLARATION` declares it. */
   record: Uint8Array;
@@ -134,7 +143,8 @@ export type CommitOptions = CommitChanges &
   CommitTimestampOption &
   (
     | { source: "remote" }
-    | { source: "device" }
+    | { source: "device"; mutation?: "none" }
+    | ({ source: "device" } & CommitTerminal)
     | { source: "local"; mutation: "none" }
     | {
         source: "local";
@@ -142,15 +152,7 @@ export type CommitOptions = CommitChanges &
         mutationId: string;
         push: CommitPush;
       }
-    | {
-        source: "local";
-        mutation: "terminal";
-        mutationId: string;
-        mutationName: string;
-        mutationArgs: ConvexValue;
-        mutationResult: ConvexValue;
-        push?: CommitPush;
-      }
+    | ({ source: "local"; push?: CommitPush } & CommitTerminal)
   );
 
 export interface MutationCall {

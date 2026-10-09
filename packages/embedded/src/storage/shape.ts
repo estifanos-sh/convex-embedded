@@ -258,15 +258,16 @@ export function encodeBatch(batch: WriteBatch): {
   return { shape, pendingCommitTs: pending };
 }
 
-/** The mutation metadata a local commit carries, as the table declares it. */
+/** The mutation metadata a local or device commit carries, as the table declares it. */
 function mutationOptions(options?: CommitOptions): {
   mutationArgs?: ConvexValue;
   mutationId?: string;
   mutationName?: string;
   mutationResult?: ConvexValue;
 } {
-  if (!options || options.source !== "local" || options.mutation === "none") return {};
+  if (!options || options.source === "remote") return {};
   if (options.mutation === "push") return { mutationId: options.mutationId };
+  if (options.mutation !== "terminal") return {};
   return {
     mutationArgs: options.mutationArgs,
     mutationId: options.mutationId,
