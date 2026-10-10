@@ -1,3 +1,4 @@
+import type { Paths } from "./paths";
 import type { StoreBinding } from "../storage/binding";
 import { record } from "../lib/record";
 import { Pointer } from "../lib/pointer";
@@ -7,7 +8,7 @@ import { Value } from "./value";
 import { owner } from "./doc";
 import { EmbeddedInvariantError } from "../lib/error";
 
-export type MergeFieldsByTable = ReadonlyMap<string, ReadonlySet<string>>;
+export type MergeFieldsByTable = ReadonlyMap<string, Paths>;
 
 type LocalId = { localId: string; deleted: boolean } | undefined;
 
@@ -183,8 +184,7 @@ export class Retained {
     // The comparison omits every collaborative field, so none is built.
     const current = await store.doc.read(table, id, []);
     if (current === undefined) return true;
-    const omitted = [...(mergeFields.get(table) ?? [])].map((field) => field.split("."));
-    return !plainEqual(current, base, omitted, true);
+    return !plainEqual(current, base, mergeFields.get(table), true);
   }
 
   // The local row a hosted id names, read once per result: the mapping the store holds now.
@@ -209,20 +209,19 @@ export class Retained {
 function plainEqual(
   left: Record<string, unknown>,
   right: Record<string, unknown>,
-  omitted: readonly (readonly string[])[],
+  omitted: Paths | undefined,
   top: boolean,
 ): boolean {
   const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
   for (const key of keys) {
     if (top && (key === "_id" || key === "_creationTime")) continue;
-    const below = omitted.filter(([head]) => head === key);
-    if (below.some((path) => path.length === 1)) continue;
+    const below = omitted?.child(key);
+    if (below?.field !== undefined) continue;
     const [a, b] = [left[key], right[key]];
-    if (below.length > 0) {
+    if (below !== undefined) {
       const [nestedLeft, nestedRight] = [Value.plain(a), Value.plain(b)];
       if (nestedLeft !== undefined && nestedRight !== undefined) {
-        const tails = below.map(([, ...tail]) => tail);
-        if (!plainEqual(nestedLeft, nestedRight, tails, false)) return false;
+        if (!plainEqual(nestedLeft, nestedRight, below, false)) return false;
         continue;
       }
     }

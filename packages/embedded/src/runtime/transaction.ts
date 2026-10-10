@@ -79,6 +79,8 @@ export class Staged {
   private readonly rowOps = new Map<string, Set<number>>();
   private opSeq = 0;
   private readonly freshKeys = new Set<string>();
+  /** The rows `idMappings` names, so a mapping is looked up without scanning them. */
+  private readonly mapped = new Set<string>();
 
   constructor(private readonly journal = new Journal()) {}
 
@@ -137,9 +139,9 @@ export class Staged {
    * to a row the device does not hold yet: the row adopts it when it arrives, and a push binds it.
    */
   alias(table: string, localId: string, convexId: string, now: number): void {
-    if (this.idMappings.some((held) => held.table === table && held.localId === localId)) return;
+    if (this.mapped.has(rowKey(table, localId))) return;
     const time = Math.trunc(now);
-    this.push(this.idMappings, {
+    this.map({
       table,
       localId,
       mapping: "mapped",
@@ -147,6 +149,15 @@ export class Staged {
       createdTime: time,
       updatedTime: time,
     });
+  }
+
+  /** Records `mapping`, rolled back with the transaction. */
+  map(mapping: IdMapping): void {
+    this.push(this.idMappings, mapping);
+    const key = rowKey(mapping.table, mapping.localId);
+    if (this.mapped.has(key)) return;
+    this.mapped.add(key);
+    this.journal.record(() => this.mapped.delete(key));
   }
 
   /** Whether this mutation inserted the replicated row `id`. */

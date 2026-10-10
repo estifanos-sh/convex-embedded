@@ -19,7 +19,12 @@ interface Filed<T> {
 export class Readers<T> {
   private readonly tables = new Map<InvalidationKey, Set<T>>();
   private readonly whole = new Map<InvalidationKey, Set<T>>();
-  private readonly rows = new Map<InvalidationKey, Map<string, Map<T, Reads>>>();
+  private readonly rows = new Map<InvalidationKey, Map<string, Set<T>>>();
+  /**
+   * The readers of each row by each collaborative field they disclosed of its table, so a change
+   * to some of a row's collaborative fields reaches exactly the readers of those fields.
+   */
+  private readonly fields = new Map<InvalidationKey, Map<string, Map<string, Set<T>>>>();
   private readonly points = new Map<
     InvalidationKey,
     Map<string, Map<string, Map<Point, Filed<T>>>>
@@ -64,10 +69,22 @@ export class Readers<T> {
     for (const [table, ids] of reads.docs) {
       let rows = this.rows.get(table);
       if (rows === undefined) this.rows.set(table, (rows = new Map()));
+      const disclosed = reads.disclosed.get(table);
+      let byRow = this.fields.get(table);
+      if (disclosed !== undefined && byRow === undefined)
+        this.fields.set(table, (byRow = new Map()));
       for (const id of ids) {
         let held = rows.get(id);
-        if (held === undefined) rows.set(id, (held = new Map()));
-        held.set(reader, reads);
+        if (held === undefined) rows.set(id, (held = new Set()));
+        held.add(reader);
+        if (disclosed === undefined || byRow === undefined) continue;
+        let byField = byRow.get(id);
+        if (byField === undefined) byRow.set(id, (byField = new Map()));
+        for (const field of disclosed) {
+          let readers = byField.get(field);
+          if (readers === undefined) byField.set(field, (readers = new Set()));
+          readers.add(reader);
+        }
       }
     }
     for (const [table, points] of reads.points) {
@@ -102,12 +119,23 @@ export class Readers<T> {
     for (const [table, ids] of reads.docs) {
       const rows = this.rows.get(table);
       if (rows === undefined) continue;
+      const disclosed = reads.disclosed.get(table);
+      const byRow = this.fields.get(table);
       for (const id of ids) {
         const held = rows.get(id);
         held?.delete(reader);
         if (held?.size === 0) rows.delete(id);
+        const byField = byRow?.get(id);
+        if (disclosed === undefined || byField === undefined) continue;
+        for (const field of disclosed) {
+          const readers = byField.get(field);
+          readers?.delete(reader);
+          if (readers?.size === 0) byField.delete(field);
+        }
+        if (byField.size === 0) byRow?.delete(id);
       }
       if (rows.size === 0) this.rows.delete(table);
+      if (byRow?.size === 0) this.fields.delete(table);
     }
     for (const [table, points] of reads.points) {
       for (const point of points) {
@@ -147,22 +175,20 @@ export class Readers<T> {
       if (change.tables.has(key)) continue;
       for (const reader of this.whole.get(key) ?? []) into.add(reader);
       const held = this.rows.get(key);
+      const byRow = this.fields.get(key);
       const points = this.points.get(key);
       const windows = this.windows.get(key);
       const narrowed = change.fields.get(key);
       for (const [id, doc] of rows) {
-        const readers = held?.get(id);
         const fields = narrowed?.get(id);
         if (fields !== undefined) {
           // Its keys did not move, so only a reader of the row that read a changed field sees it.
-          for (const [reader, reads] of readers ?? []) {
-            const read = reads.disclosed.get(key);
-            if (read !== undefined && [...fields].some((field) => read.has(field)))
-              into.add(reader);
-          }
+          const byField = byRow?.get(id);
+          for (const field of fields)
+            for (const reader of byField?.get(field) ?? []) into.add(reader);
           continue;
         }
-        for (const reader of readers?.keys() ?? []) into.add(reader);
+        for (const reader of held?.get(id) ?? []) into.add(reader);
         if (doc === undefined) continue;
         stabbed.clear();
         for (const index of windows?.values() ?? [])

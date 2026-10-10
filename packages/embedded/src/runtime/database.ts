@@ -1,3 +1,4 @@
+import { Paths } from "./paths";
 import type { StoreBinding } from "../storage/binding";
 import {
   EmbeddedInadmissibleError,
@@ -399,6 +400,8 @@ export class Writer<DM extends GenericDataModel>
 {
   declare protected readonly store: StoreBinding;
   readonly vars = { commitTs: commitTsPlaceholder };
+  /** Each table's collaborative fields by path, compiled the first time the writer writes it. */
+  private readonly paths = new Map<string, Paths>();
   constructor(
     store: StoreBinding,
     schema: Schema,
@@ -466,7 +469,7 @@ export class Writer<DM extends GenericDataModel>
     const creationTime = this.store.clock.read();
     writes.insert(def.name, id, view === "replicated");
     if (view === "replicated") {
-      writes.push(writes.idMappings, {
+      writes.map({
         table: def.name,
         localId: id,
         mapping: "local",
@@ -594,7 +597,7 @@ export class Writer<DM extends GenericDataModel>
     writes.remove(def.name, id, true);
     writes.dropMergeOps(def.name, id);
     if (view === "replicated") {
-      writes.push(writes.idMappings, {
+      writes.map({
         table: def.name,
         localId: id,
         ...(convexId === undefined ? {} : { convexId }),
@@ -885,12 +888,15 @@ export class Writer<DM extends GenericDataModel>
    */
   private collaborative(def: TableDef, id: string, value: Record<string, unknown>): number {
     let written = 0;
+    let paths = this.paths.get(def.name);
+    if (paths === undefined) this.paths.set(def.name, (paths = Paths.compile(def.mergeFields)));
     for (const key of Object.keys(value)) {
-      const merge = def.mergeFields?.find(({ field }) => field === key || root(field) === key);
-      if (merge === undefined) continue;
-      if (merge.field !== key)
+      const node = paths.child(key);
+      if (node === undefined) continue;
+      const merge = node.field;
+      if (merge === undefined)
         throw new EmbeddedInvalidArgumentError(
-          `${def.name}.${merge.field} is written by its own path`,
+          `${def.name}.${node.first?.field ?? key} is written by its own path`,
         );
       written += 1;
       if (!fits(value[key])) throw new EmbeddedInadmissibleError("limitExceeded");

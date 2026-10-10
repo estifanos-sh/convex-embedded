@@ -1,3 +1,4 @@
+import { Paths } from "./paths";
 import { Objects } from "./objects";
 import type { StoreBinding } from "../storage/binding";
 import type { Ids } from "./doc";
@@ -70,10 +71,7 @@ export class Core {
       .filter((table) => table.placement === "replicated")
       .map((table) => table.name);
     this.mergeFields = new Map(
-      schema.tables.map((table) => [
-        table.name,
-        new Set((table.mergeFields ?? []).map((field) => field.field)),
-      ]),
+      schema.tables.map((table) => [table.name, Paths.compile(table.mergeFields)]),
     );
     this.trace = options.trace ?? new Trace("runner");
     this.objects = new Objects(store.blob.url);
