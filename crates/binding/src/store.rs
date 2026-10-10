@@ -1102,6 +1102,10 @@ impl Handler for EmbeddedStore {
         })
     }
 
+    fn doc_step(&self) -> Result<u32, Failure> {
+        Ok(u32::try_from(self.doc().step()).unwrap_or(u32::MAX))
+    }
+
     fn maintenance_due(&self) -> Result<u32, Failure> {
         Ok(frames(self.maintenance().due()))
     }

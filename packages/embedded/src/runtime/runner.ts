@@ -1,3 +1,4 @@
+import { DocumentSize } from "../lib/size";
 import type { StoreBinding } from "../storage/binding";
 import type { UserIdentity } from "convex/server";
 import type {
@@ -581,21 +582,38 @@ export class LocalRunner implements Runner {
     // or a table read whole is reached by the id alone.
     const imaged = whole.filter((row) => this.watches.stabs(row.table));
     const bare = whole.filter((row) => !this.watches.stabs(row.table));
-    const reads: DocRead[] = imaged.map((row) => ({
-      kind: "doc",
-      table: row.table,
-      id: row.id,
-      merge: [],
-    }));
     const { doc } = this.store;
-    const answers = reads.length === 0 ? [] : await doc.batch.read(reads);
+    // The after images are read a page at a time, each page about one store step of bytes (sized
+    // from the rows read so far), and handed to the watches before the next is read, so a tick
+    // holds a step of rows, never every row it changed.
+    const step = doc.step();
+    let bytes = 0;
+    let read = 0;
+    for (let at = 0; at < imaged.length;) {
+      const take =
+        read === 0 ? 1 : bytes === 0 ? step : Math.max(1, Math.floor((step * read) / bytes));
+      const page = imaged.slice(at, at + take);
+      const reads: DocRead[] = page.map((row) => ({
+        kind: "doc",
+        table: row.table,
+        id: row.id,
+        merge: [],
+      }));
+      const answers = await doc.batch.read(reads);
+      const imagedChange = new Change();
+      for (const [index, row] of page.entries()) {
+        const answer = answers[index];
+        if (answer?.kind === "doc") {
+          imagedChange.row(row.table, row.id, answer.doc);
+          if (answer.doc !== undefined) bytes += DocumentSize.measure(answer.doc, row.id.length);
+        } else imagedChange.add(Change.wholesale([row.table]));
+      }
+      read += page.length;
+      at += page.length;
+      this.watches.invalidate(imagedChange, source);
+    }
     const change = new Change();
     if (files) change.add(Change.wholesale(["_storage"]));
-    for (const [index, row] of imaged.entries()) {
-      const answer = answers[index];
-      if (answer?.kind === "doc") change.row(row.table, row.id, answer.doc);
-      else change.add(Change.wholesale([row.table]));
-    }
     for (const row of bare) change.row(row.table, row.id, undefined);
     for (const row of rows)
       if (row.fields.length > 0) change.row(row.table, row.id, undefined, new Set(row.fields));

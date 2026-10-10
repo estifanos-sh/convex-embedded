@@ -37,8 +37,10 @@ export class UploadFetch {
     }
     try {
       const contentType = request.headers.get("content-type") ?? "";
-      // A Blob built of a Blob shares its bytes, where one built of an ArrayBuffer copies them.
-      const blob = new Blob([await request.blob()], { type: contentType || undefined });
+      // A Blob body is taken as it is, never read into memory; a Blob built of a Blob shares its
+      // bytes, where one built of an ArrayBuffer copies them.
+      const body = init?.body instanceof Blob ? init.body : await request.blob();
+      const blob = new Blob([body], { type: contentType || undefined });
       return json(await this.client[handle].upload(request.url, blob), 200);
     } catch (error) {
       return json({ error: errorMessage(error) }, 404);

@@ -147,9 +147,11 @@ export class Diff {
     inserted: Uint32Array,
   ): { index: number; remove: number; insert: string }[] | undefined {
     if (removed.length === 0 || inserted.length === 0) return undefined;
-    const edits = new Myers(removed, inserted).script(
+    const edits = new Myers(
+      removed,
+      inserted,
       DIFF_WORK * (removed.length + inserted.length),
-    );
+    ).script();
     if (edits === undefined) return undefined;
     const hunks: { index: number; remove: number; insert: string }[] = [];
     for (const edit of edits) {

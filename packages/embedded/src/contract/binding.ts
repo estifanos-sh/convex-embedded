@@ -530,6 +530,7 @@ export const BINDING_DECLARATION = {
       returns: "Page?",
     },
     "doc.readBatch": { args: { requests: "DocReadRequest[]" }, returns: "DocReadAnswer[]" },
+    "doc.step": { mode: "sync", returns: "u32" },
     "doc.baseRead": { args: { table: "str", id: "str" }, returns: "value?" },
     "merge.manifestRead": { args: { field: "FieldRef" }, returns: "Manifest?" },
     "merge.valueRead": { args: { field: "FieldRef", ops: "MergeOp[]" }, returns: "value?" },

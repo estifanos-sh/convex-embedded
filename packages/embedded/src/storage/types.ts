@@ -367,6 +367,8 @@ export interface DocSurface {
   read(table: string, id: string, merge?: readonly string[]): Promise<StoredDoc | undefined>;
   /** Every read answered in order, from one snapshot, in one call. */
   batch: { read(requests: readonly DocRead[]): Promise<DocAnswer[]> };
+  /** Bytes one bounded step of store work moves, which a reader of many rows pages by. */
+  step(): number;
   version: { read(table: string, id: string): Promise<number | undefined> };
   page: { read(spec: ReadSpec): Promise<DocPage> };
   count: { read(spec: CountSpec): Promise<number | null> };

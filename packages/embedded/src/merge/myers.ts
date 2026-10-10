@@ -17,29 +17,40 @@ export interface Edit {
 export class Myers {
   readonly #removed: Uint32Array;
   readonly #inserted: Uint32Array;
+  readonly #rounds: number;
+  /** Where diagonal 0 sits in `#v`: past every diagonal a round within the budget reaches. */
   readonly #max: number;
   readonly #v: Int32Array;
+  readonly #budget: number;
 
-  constructor(removed: Uint32Array, inserted: Uint32Array) {
+  /**
+   * @param budget The comparisons the search may spend. Round `d` spends at least `d + 1`, and a
+   * round starts only while the rounds before it spent no more than the budget, so no round past
+   * `√(2·budget) + 1` runs: the array of furthest points is sized to that, not to the windows.
+   */
+  constructor(removed: Uint32Array, inserted: Uint32Array, budget: number) {
     this.#removed = removed;
     this.#inserted = inserted;
-    this.#max = removed.length + inserted.length;
+    this.#budget = budget;
+    this.#rounds = removed.length + inserted.length;
+    this.#max = Math.min(this.#rounds, Math.floor(Math.sqrt(2 * budget)) + 2) + 1;
     this.#v = new Int32Array(2 * this.#max + 1);
   }
 
   /**
-   * The edit script, or `undefined` once the search spends more than `budget` comparisons by the
+   * The edit script, or `undefined` once the search spends more than its budget in comparisons by the
    * end of a round that did not reach the end: the same rounds, comparisons and choices as a
    * backtrack through every round's band.
    */
-  script(budget: number): Edit[] | undefined {
+  script(): Edit[] | undefined {
     const n = this.#removed.length;
     const m = this.#inserted.length;
     const v = this.#v;
     const max = this.#max;
+    const budget = this.#budget;
     let first: Int32Array | undefined;
     let spent = 0;
-    for (let d = 0; d <= max; d += 1) {
+    for (let d = 0; d <= this.#rounds; d += 1) {
       for (let k = -d; k <= d; k += 2) {
         const down = k === -d || (k !== d && (v[k - 1 + max] ?? 0) < (v[k + 1 + max] ?? 0));
         let x = down ? (v[k + 1 + max] ?? 0) : (v[k - 1 + max] ?? 0) + 1;

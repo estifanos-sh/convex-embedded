@@ -37,6 +37,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
           ? binding.doc.read(table, id, merge)
           : this.batch.read({ kind: "doc", table, id }).then(Batch.doc),
       batch: binding.doc.batch,
+      step: () => binding.doc.step(),
       version: binding.doc.version,
       page: {
         read: (spec) => this.batch.read({ kind: "page", spec }).then(Batch.page),
