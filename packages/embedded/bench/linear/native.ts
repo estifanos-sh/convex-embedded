@@ -15,6 +15,7 @@ import { NativeStore } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
 import type { HeapCounter } from "./counter";
 import type { Dataset } from "./data";
+import { Footprint } from "./footprint";
 import * as files from "./local/files";
 import * as functions from "./local/linear";
 import type { IoCount, Memory } from "./probe";
@@ -202,14 +203,12 @@ export class NativeSubject implements Subject, Fields {
   }
 
   /**
-   * The process's memory as Node reads it, `maxRSS` (kibibytes) its peak since it started, and
-   * the addon's counted heap over the workload where it counts one.
+   * The process's physical footprint, V8's heap and its RSS, and the addon's counted heap over
+   * the workload where it counts one.
    */
   memory(): Promise<Memory> {
-    const { rss, external, arrayBuffers } = process.memoryUsage();
-    const maxRss = process.resourceUsage().maxRSS * 1024;
     return Promise.resolve({
-      process: { rss, external, arrayBuffers, maxRss },
+      process: Footprint.read(),
       ...(this.counter === undefined ? {} : { heap: this.counter.read() }),
     });
   }

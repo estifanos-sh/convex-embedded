@@ -12,6 +12,7 @@ import typer
 from tool.bench.linear import Linear
 from tool.bench.profile import Profile
 from tool.commands.build import Build
+from tool.core.backend import Backend
 from tool.core.command import Command
 from tool.core.error import FailureError
 
@@ -35,6 +36,18 @@ class Host(StrEnum):
     NODE = "node"
 
 
+class Venue(StrEnum):
+    """What a Node race runs beside: the store alone, or a private local Convex backend."""
+
+    DEVICE = "device"
+    BACKEND = "backend"
+
+    def check(self, host: Host) -> None:
+        """Refuse a backend venue anywhere but the Node addon."""
+        if self is Venue.BACKEND and host is not Host.NODE:
+            raise FailureError(what="tool bench --venue backend", detail="it runs on --host node")
+
+
 class Browser(StrEnum):
     CHROMIUM = "chromium"
     WEBKIT = "webkit"
@@ -54,6 +67,10 @@ class Bench(Command):
             "tool bench --host node --workloads load hydrate",
             "one Node process per workload, so each maxRSS is its own",
         ),
+        (
+            "tool bench --host node --venue backend --scales 200",
+            "replication against a private local backend",
+        ),
     )
     TRACE_TOP = 25
     # The workloads after load, in the order `Race.WORKLOADS` (bench/linear/measure.ts) runs them.
@@ -69,6 +86,8 @@ class Bench(Command):
         "items",
         "files",
     )
+    # The workloads of the backend venue, in the order it runs them (bench/replication.ts).
+    REPLICATION: ClassVar[tuple[str, ...]] = ("remote-edits", "catch-up", "push")
     # Work that skews a wall-clock race when another lane runs it beside the bench.
     HEAVY: ClassVar[re.Pattern[str]] = re.compile(
         r"(^|/)(cargo|rustc|wasm-opt)( |$)|vitest|playwright",
@@ -134,25 +153,36 @@ class Bench(Command):
                 metavar="WORKLOAD...",
                 help=(
                     "The workloads to measure after load: first-list, hydrate, list, filter, "
-                    "point, detail, write, text, items, files."
+                    "point, detail, write, text, items, files; with --venue backend, "
+                    "remote-edits, catch-up and push."
                 ),
                 show_default="all",
             ),
         ] = None,
+        venue: Annotated[
+            Venue,
+            typer.Option(
+                help=(
+                    "What a Node race runs beside: the store alone (device), or a private local "
+                    "Convex backend on free ports the bench's application is deployed to, which "
+                    "the replication workloads measure against and which is stopped when they end "
+                    "(backend; scales are notes, default 200)."
+                ),
+            ),
+        ] = Venue.DEVICE,
     ) -> None:
         """Race the stores on Linear-shaped data in each browser, then show the reports."""
         prefix = (out or self.workspace.scratch / "bench/linear").resolve()
+        venue.check(host)
         if host is Host.NODE:
             if trace is not None:
                 raise FailureError(what="tool bench --host node", detail="traces are Chromium's")
-            self.node(
-                self.flags(
-                    EMBEDDED_LINEAR_OPERATIONS=operations,
-                    EMBEDDED_LINEAR_BATCH=batch,
-                    EMBEDDED_LINEAR_OUT=str(prefix),
-                ),
+            self.native(
+                venue,
                 prefix,
-                scales=scales or [10_000, 100_000],
+                operations=operations,
+                batch=batch,
+                scales=scales,
                 workloads=workloads,
                 heap=Subject.EMBEDDED_HEAP in (subjects or ()),
             )
@@ -188,6 +218,39 @@ class Bench(Command):
         if trace is not None:
             for path in sorted(trace.glob("*.json")):
                 self.output.result(Profile.open(path).render(self.TRACE_TOP))
+
+    def native(  # noqa: PLR0913 -- the options a Node race reads
+        self,
+        venue: Venue,
+        prefix: Path,
+        *,
+        operations: int | None,
+        batch: int | None,
+        scales: list[int] | None,
+        workloads: list[str] | None,
+        heap: bool,
+    ) -> None:
+        """Race on the Node addon: the store alone, or replicating with a private backend."""
+        if venue is Venue.BACKEND:
+            self.backend(
+                self.flags(EMBEDDED_LINEAR_OPERATIONS=operations, EMBEDDED_LINEAR_OUT=str(prefix)),
+                prefix,
+                scales=scales or [200],
+                workloads=workloads,
+                heap=heap,
+            )
+            return
+        self.node(
+            self.flags(
+                EMBEDDED_LINEAR_OPERATIONS=operations,
+                EMBEDDED_LINEAR_BATCH=batch,
+                EMBEDDED_LINEAR_OUT=str(prefix),
+            ),
+            prefix,
+            scales=scales or [10_000, 100_000],
+            workloads=workloads,
+            heap=heap,
+        )
 
     def node(
         self,
@@ -250,6 +313,112 @@ class Bench(Command):
         )
         self.show(prefix, "node")
         self.quiet(before)
+
+    def backend(
+        self,
+        flags: dict[str, str],
+        prefix: Path,
+        *,
+        scales: list[int],
+        workloads: list[str] | None,
+        heap: bool,
+    ) -> None:
+        """Measure replication against a private local backend, then show the report.
+
+        The backend runs on free ports with a key of its own, never the shared dev deployment;
+        the bench's application is deployed to it, each workload runs in a Node process of its
+        own over notes of a run of its own, and the backend is stopped when they end.
+        """
+        names = workloads or list(self.REPLICATION)
+        unknown = [name for name in names if name not in self.REPLICATION]
+        if unknown:
+            raise FailureError(
+                what="tool bench --venue backend",
+                detail=(
+                    f"unknown workloads {', '.join(unknown)}; one of {', '.join(self.REPLICATION)}"
+                ),
+            )
+        workspace = self.workspace
+        self.shell.run(workspace.vp, "pack", cwd=workspace.package)
+        addon = Build(workspace, self.shell, self.output).native(heap=heap)
+        self.shell.run(
+            workspace.vp,
+            "build",
+            "--config",
+            "bench/node.config.ts",
+            cwd=workspace.package,
+        )
+        stores = workspace.scratch / "bench/replication"
+        shutil.rmtree(stores, ignore_errors=True)
+        stores.mkdir(parents=True)
+        runner = workspace.package / "node_modules/.cache/linear-node-build/replication.mjs"
+        before = self.others()
+        written: list[Path] = []
+        with Backend.open(workspace, self.shell, f"bench-{os.getpid()}") as backend:
+            self.deploy(backend)
+            env = {
+                **workspace.environment(),
+                **flags,
+                "CONVEX_EMBEDDED_NATIVE": str(addon),
+                "EMBEDDED_LINEAR_STORES": str(stores),
+                "EMBEDDED_BENCH_URL": backend.url,
+                **({"EMBEDDED_LINEAR_HEAP": "1"} if heap else {}),
+            }
+            for scale in scales:
+                for workload in names:
+                    self.shell.run(
+                        "node",
+                        str(runner),
+                        cwd=workspace.package,
+                        env={
+                            **env,
+                            "EMBEDDED_LINEAR_SCALES": str(scale),
+                            "EMBEDDED_LINEAR_PHASE": workload,
+                        },
+                    )
+                    written.append(
+                        prefix.with_name(f"{prefix.name}.backend.{scale}.{workload}.json"),
+                    )
+        shutil.rmtree(stores, ignore_errors=True)
+        rows = [row for path in written for row in self.rows(path)]
+        prefix.with_name(f"{prefix.name}.backend.json").write_text(
+            json.dumps({"browser": "node", "rows": rows}, indent=2),
+        )
+        self.show(prefix, "backend")
+        self.quiet(before)
+
+    def deploy(self, backend: Backend) -> None:
+        """Deploy the bench's application to `backend`, from a project of its own.
+
+        The bench's functions are no project's, so a throwaway one names their directory. It sits
+        in the package's build cache, as the bench's builds do, so the Convex CLI bundles them with
+        the package's own install, and it writes nothing into the checkout's tracked files.
+        """
+        workspace = self.workspace
+        project = workspace.package / "node_modules/.cache/linear-backend-app"
+        shutil.rmtree(project, ignore_errors=True)
+        project.mkdir(parents=True)
+        try:
+            (project / "package.json").write_text(
+                json.dumps({"private": True, "dependencies": {"convex": "*"}}),
+            )
+            functions = workspace.package / "bench/linear/convex"
+            (project / "convex.json").write_text(
+                json.dumps({"functions": str(functions.relative_to(project, walk_up=True))}),
+            )
+            self.shell.run(
+                workspace.bin("convex"),
+                "dev",
+                "--once",
+                "--typecheck",
+                "disable",
+                "--codegen",
+                "disable",
+                cwd=project,
+                env=backend.env,
+            )
+        finally:
+            shutil.rmtree(project, ignore_errors=True)
 
     @staticmethod
     def rows(path: Path) -> list[object]:

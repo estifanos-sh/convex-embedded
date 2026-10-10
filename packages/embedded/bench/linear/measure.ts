@@ -1,7 +1,7 @@
 import type { GenericId } from "convex/values";
 
 import type { Dataset, Plan } from "./data";
-import type { IoCount, Memory } from "./probe";
+import type { IoCount, Memory, ProcessMemory } from "./probe";
 import type { Subject } from "./subject";
 
 export interface Row {
@@ -268,9 +268,19 @@ function memoryText(memory: Memory | undefined): string {
       ? ""
       : `heap peak ${mib(memory.heap.peak)} live ${mib(memory.heap.live)} blocks ${memory.heap.blocks}`,
     memory.jsBytes === undefined ? "" : `js ${mib(memory.jsBytes)}`,
-    memory.process === undefined
-      ? ""
-      : `rss ${mib(memory.process.rss)} external ${mib(memory.process.external)} arrayBuffers ${mib(memory.process.arrayBuffers)} maxRSS ${mib(memory.process.maxRss)}`,
+    memory.process === undefined ? "" : processText(memory.process, mib),
+  ]
+    .filter((part) => part !== "")
+    .join(" ");
+}
+
+function processText(memory: ProcessMemory, mib: (bytes: number) => string): string {
+  const { footprint, footprintPeak, pss, uss } = memory;
+  return [
+    footprint === undefined ? "" : `footprint ${mib(footprint)} peak ${mib(footprintPeak ?? 0)}`,
+    pss === undefined ? "" : `pss ${mib(pss)} uss ${mib(uss ?? 0)}`,
+    `v8 ${mib(memory.heapUsed)}/${mib(memory.heapTotal)}`,
+    `rss ${mib(memory.rss)} external ${mib(memory.external)} arrayBuffers ${mib(memory.arrayBuffers)} maxRSS ${mib(memory.maxRss)}`,
   ]
     .filter((part) => part !== "")
     .join(" ");

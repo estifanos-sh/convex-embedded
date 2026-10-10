@@ -16,7 +16,22 @@ export const embeddedManifest = {
       placement: "replicated",
       visibility: "public",
     },
+    list: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    seed: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
     type: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    typeAll: {
       kind: "mutation",
       placement: "replicated",
       visibility: "public",

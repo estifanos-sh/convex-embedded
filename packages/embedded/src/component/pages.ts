@@ -235,7 +235,15 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
         .query("redemptions")
         .withIndex("by_grant", (q) => q.eq("grant", grant))
         .first();
-      if (redeemed !== null) return redeemed.pages;
+      if (redeemed !== null) {
+        // A registration read again after its pages closed (a reopen whose read came back the
+        // same) registers anew; one whose pages stand answers them, so a replay registers nothing.
+        const standing = await Promise.all(
+          redeemed.pages.map((id) => this.ctx.db.get("pages", id)),
+        );
+        if (standing.every((page) => page !== null)) return redeemed.pages;
+        await this.ctx.db.delete("redemptions", redeemed._id);
+      }
     }
     const ids: Id<"pages">[] = [];
     const allowance = new Allowance(this.ctx);

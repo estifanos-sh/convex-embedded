@@ -1,3 +1,4 @@
+import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
 import { replicated } from "./embedded";
@@ -26,6 +27,50 @@ export const append = replicated.mutation({
     const note = await ctx.db.get(id);
     if (note === null) throw new Error(`note ${id} not found`);
     await ctx.db.patch(id, { doc: { items: [...(note.doc.items ?? []), { n }] } });
+    return null;
+  },
+});
+
+/** `count` empty notes under `run`, the notes one replication workload works on. */
+export const seed = replicated.mutation({
+  args: { run: v.string(), count: v.number() },
+  handler: async (ctx, { run, count }) => {
+    const ids = [];
+    for (let at = 0; at < count; at += 1) {
+      ids.push(await ctx.db.insert("notes", { body: { text: "", marks: [] }, doc: {}, run }));
+    }
+    return ids;
+  },
+});
+
+/** The notes of `run`, each with the length of its text, a page at a time. */
+export const list = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) => {
+    const result = await ctx.db
+      .query("notes")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts);
+    return {
+      ...result,
+      page: result.page.map((note) => ({ _id: note._id, length: note.body.text.length })),
+    };
+  },
+});
+
+/** `text` typed at the end of every note of `run`, one keystroke each, in one mutation. */
+export const typeAll = replicated.mutation({
+  args: { run: v.string(), text: v.string() },
+  handler: async (ctx, { run, text }) => {
+    const notes = await ctx.db
+      .query("notes")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    for (const note of notes) {
+      await ctx.db.patch(note._id, {
+        body: { text: note.body.text + text, marks: note.body.marks },
+      });
+    }
     return null;
   },
 });

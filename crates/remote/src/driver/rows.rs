@@ -868,6 +868,7 @@ impl RowsLane {
                         && self.entry_pages(&scope).next().is_none()
                     {
                         self.opening.insert(scope);
+                        self.reopening = true;
                     }
                 }
             }
@@ -2191,6 +2192,13 @@ impl RowsLane {
                     drop(merge);
                     if self.forget(&page_id) {
                         Self::release(session, pulls, Self::key(&page_id))?;
+                    } else if held.primary() {
+                        // An open the deployment did not grant (its first, before it has a key)
+                        // holds nothing; the entry opens again and reads granted.
+                        self.retry(
+                            Retry::Entry(held.scope.clone()),
+                            session.clock.monotonic_ms(),
+                        );
                     }
                     None
                 }

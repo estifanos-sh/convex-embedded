@@ -59,6 +59,17 @@ export interface DeviceMemory {
 
 /** A Node process's memory after a workload, in bytes. */
 export interface ProcessMemory {
+  /** macOS: the kernel's `phys_footprint`, what the process itself holds. */
+  footprint?: number;
+  /** macOS: the most `phys_footprint` the process has held since it started. */
+  footprintPeak?: number;
+  /** Linux: the proportional set size, each shared page split among its sharers. */
+  pss?: number;
+  /** Linux: the unique set size, the pages no other process maps. */
+  uss?: number;
+  heapTotal: number;
+  heapUsed: number;
+  /** Counts every mapped shared library page, so it overstates what the process holds. */
   rss: number;
   /** Memory outside V8's heap that its objects hold: the addon's replies among it. */
   external: number;

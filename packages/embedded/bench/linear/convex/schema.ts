@@ -33,8 +33,10 @@ export default defineEmbeddedSchema({
   }).index("by_issue", ["issue", "createdAt"]),
   // The collaborative fields the `text` and `items` workloads write: device functions cannot
   // write one, so these are replicated, and with no deployment their writes stay on the device.
+  // The replication workloads seed their notes under a run of their own and list only those.
   notes: replicatedTable({
     body: e.text({ marks: true }),
     doc: e.doc(v.object({ items: v.optional(e.list(v.object({ n: v.number() }))) })),
-  }),
+    run: v.optional(v.string()),
+  }).index("by_run", ["run"]),
 });

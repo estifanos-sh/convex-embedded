@@ -17,8 +17,10 @@ class Linear:
     A row may carry `memory`: the store module's linear memory (`wasmBytes`, its high-water), the
     page's as Chromium measures it (`jsBytes`), and the counted heap of a module built with
     `tool build wasm --heap` (`heap`: allocated, blocks, live and peak bytes). A Node race
-    (`browser` `node`) carries the process's instead (`process`: rss, external, arrayBuffers and
-    maxRss bytes). Memory is reported, never gated.
+    (`browser` `node`) carries the process's instead (`process`: its physical footprint and peak
+    on macOS, `pss` and `uss` on Linux, V8's heapUsed and heapTotal, and rss, external,
+    arrayBuffers and maxRss bytes). RSS counts every shared library page the process maps, so a
+    Node cell leads with the footprint. Memory is reported, never gated.
     """
 
     # A floor measures the storage beneath every subject, so it is shown but never wins.
@@ -120,32 +122,44 @@ class Linear:
         if self.browser in {"ios", "android"}:
             return "MiB: the app's footprint (iOS) or resident set (Android), then its peak"
         if self.browser == "node":
-            return "MiB: rss / external / arrayBuffers / maxRSS, then the addon's heap peak"
+            return (
+                "MiB: physical footprint / its peak (Linux: PSS / USS), V8 heapUsed / heapTotal, "
+                "the addon's heap peak, rss / maxRSS"
+            )
         return "MiB: WASM linear memory, the module's heap peak, the page's JS (Chromium)"
 
     @classmethod
     def peak(cls, memory: object) -> str | None:
         """Return a row's memory in MiB as a cell's text, or `None` when it read none.
 
-        A Node row is its process's four readings; a browser row the module's linear memory,
-        `heap` and its counted peak where the module counts one, and `js` and the page's
-        JavaScript where Chromium measures it.
+        A mobile row is the app's memory and its peak; a Node row its process's footprint, V8's
+        heap, the addon's counted peak where it counts one, and its RSS; a browser row the module's
+        linear memory, `heap` and its counted peak where the module counts one, and `js` and the
+        page's JavaScript where Chromium measures it.
         """
         if not isinstance(memory, dict):
             return None
         parts: list[str] = []
         process = memory.get("process")
+        heap = memory.get("heap")
+        peak = heap.get("peak") if isinstance(heap, dict) else None
         device = memory.get("device")
         if isinstance(device, dict):
             parts.append(f"{cls.mib(device.get('current'))} / peak {cls.mib(device.get('peak'))}")
         elif isinstance(process, dict):
-            fields = ("rss", "external", "arrayBuffers", "maxRss")
-            parts.append(" / ".join(cls.mib(process.get(name)) for name in fields))
+            physical = ("pss", "uss") if "pss" in process else ("footprint", "footprintPeak")
+            parts.append(" / ".join(cls.mib(process.get(name)) for name in physical))
+            parts.append(
+                f"v8 {cls.mib(process.get('heapUsed'))} / {cls.mib(process.get('heapTotal'))}",
+            )
+            if isinstance(peak, int | float):
+                parts.append(f"heap {cls.mib(peak)}")
+            parts.append(f"rss {cls.mib(process.get('rss'))} / {cls.mib(process.get('maxRss'))}")
+            return " ".join(parts)
         elif isinstance(memory.get("wasmBytes"), int | float):
             parts.append(cls.mib(memory["wasmBytes"]))
-        heap = memory.get("heap")
-        if isinstance(heap, dict) and isinstance(heap.get("peak"), int | float):
-            parts.append(f"heap {cls.mib(heap['peak'])}")
+        if isinstance(peak, int | float):
+            parts.append(f"heap {cls.mib(peak)}")
         if isinstance(memory.get("jsBytes"), int | float):
             parts.append(f"js {cls.mib(memory['jsBytes'])}")
         return " ".join(parts) or None

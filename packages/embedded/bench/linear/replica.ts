@@ -1,0 +1,121 @@
+import { mkdir, readdir, rm } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+
+import type { FunctionReference } from "convex/server";
+import type { Value } from "convex/values";
+import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual:convex-embedded";
+import { embeddedIdentity } from "virtual:convex-embedded/identity";
+
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
+import { NativeHost } from "../../src/node/host";
+import { NodeTransfer } from "../../src/node/transfer";
+import { WsDialer } from "../../src/node/socket";
+import { EmbeddedClient, type Watch } from "../../src/runtime/client";
+import { NativeStore } from "../../src/storage/native";
+import { Store } from "../../src/storage/store";
+
+/**
+ * A device the replication workloads measure: the embedded store in this Node process, on the
+ * addon an application loads, replicating with the deployment at `url` while it is online and
+ * running on what it holds while it is not.
+ */
+export class Replica {
+  private readonly artifact = NativeHost.artifact();
+  private client: EmbeddedClient | undefined;
+
+  /** `path` is the store's file; its engine keeps its other files beside it. */
+  constructor(
+    private readonly path: string,
+    private readonly url: string,
+  ) {}
+
+  /** Opens the store, replicating when `online`. */
+  async open(online: boolean): Promise<void> {
+    await mkdir(dirname(this.path), { recursive: true });
+    const { artifact, path } = this;
+    const client = new EmbeddedClient({
+      ...(online ? { hosted: { url: this.url } } : {}),
+      localModules,
+      moduleGraphHash: embeddedIdentity.moduleGraphHash,
+      store: {
+        manifest: embeddedManifest,
+        modules,
+        schema: embeddedSchema.runtimeStoreSchema,
+        delete: () => this.delete(),
+        open: async () =>
+          new Store(
+            await NativeStore.open(
+              artifact.module.Store,
+              new NodeTransfer(),
+              new WsDialer(),
+              path,
+              path,
+              EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+            ),
+          ),
+      },
+    });
+    await client.open();
+    this.client = client;
+  }
+
+  mutation(
+    reference: FunctionReference<"mutation">,
+    args: Record<string, Value>,
+  ): Promise<unknown> {
+    return this.opened().mutation(reference, args);
+  }
+
+  /**
+   * Watches `reference` until an answer satisfies `settled`, which it then returns: the device
+   * holds what the query reads once it does.
+   */
+  until<T>(
+    reference: FunctionReference<"query">,
+    args: Record<string, Value>,
+    settled: (answer: T) => boolean,
+  ): Promise<T> {
+    const watch = this.opened().watch(reference, args) as Watch<T>;
+    return new Promise<T>((resolve) => {
+      const check = () => {
+        let answer: T | undefined;
+        try {
+          answer = watch.localQueryResult();
+        } catch {
+          // A refused page is reported to its watch and asked again until it lands.
+          return false;
+        }
+        if (answer === undefined || !settled(answer)) return false;
+        stop();
+        resolve(answer);
+        return true;
+      };
+      const stop = watch.onUpdate(() => void check());
+      check();
+    });
+  }
+
+  async close(): Promise<void> {
+    await this.client?.close();
+    this.client = undefined;
+  }
+
+  async destroy(): Promise<void> {
+    await this.close();
+    await this.delete();
+  }
+
+  private async delete(): Promise<void> {
+    await this.artifact.module.Store.delete?.(this.path);
+    const name = basename(this.path);
+    const entries = await readdir(dirname(this.path)).catch(() => []);
+    for (const entry of entries.filter((held) => held.startsWith(name))) {
+      await rm(join(dirname(this.path), entry), { force: true });
+    }
+  }
+
+  private opened(): EmbeddedClient {
+    if (this.client === undefined) throw new Error("replica is not open");
+    return this.client;
+  }
+}
