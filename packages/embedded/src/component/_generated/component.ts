@@ -168,7 +168,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replicaId: string;
                 replicaRoot: string;
                 runtime: {
-                  contractId: "sha256:a040005124d3612f0dc5000a970484feea4bf7f12589115ff032975e97c17e98";
+                  contractId: "sha256:33bef49798eb40eeb9538be056af55a554c40ed3389052834811e37fb1da7f6e";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -220,7 +220,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:a040005124d3612f0dc5000a970484feea4bf7f12589115ff032975e97c17e98";
+                  contractId: "sha256:33bef49798eb40eeb9538be056af55a554c40ed3389052834811e37fb1da7f6e";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };

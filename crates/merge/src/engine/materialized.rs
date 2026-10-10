@@ -57,7 +57,7 @@ pub struct Materialized<'a> {
 
 impl<'a> Materialized<'a> {
     #[must_use]
-    pub fn count(self, container_id: Address) -> Option<String> {
+    pub fn count(self, container_id: Address) -> Option<crate::integer::Integer> {
         let slot = self.slot(container_id, ContainerKind::Count)?;
         let KindState::Count(state) = &slot.out else {
             unreachable!("the slot kind was checked")

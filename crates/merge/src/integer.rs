@@ -103,6 +103,69 @@ impl Integer {
         bytes
     }
 
+    /// The nearest `f64`, ties to even, as JavaScript's `Number` of a `BigInt` gives it: the
+    /// number an application reads a count as.
+    #[must_use]
+    pub fn to_f64(&self) -> f64 {
+        let bits = self.bits();
+        let magnitude = if bits <= 64 {
+            #[expect(clippy::cast_precision_loss, reason = "rounded to nearest, as wanted")]
+            let rounded = self.window(0) as f64;
+            rounded
+        } else {
+            // The top 64 bits, with any bit below them folded into the last so rounding to 53
+            // bits sees it: the remaining bits only break a tie.
+            let shift = bits - 64;
+            let sticky = (0..shift).any(|bit| self.bit(bit));
+            #[expect(clippy::cast_precision_loss, reason = "rounded to nearest, as wanted")]
+            let top = (self.window(shift) | u64::from(sticky)) as f64;
+            i32::try_from(shift)
+                .ok()
+                .filter(|shift| *shift < 1100)
+                .map_or(f64::INFINITY, |shift| top * 2_f64.powi(shift))
+        };
+        if self.negative {
+            -magnitude
+        } else {
+            magnitude
+        }
+    }
+
+    /// The integer as an `i128`, when it fits.
+    #[must_use]
+    pub fn to_i128(&self) -> Option<i128> {
+        if self.bits() > 127 {
+            return None;
+        }
+        let magnitude = i128::try_from(
+            self.limbs
+                .iter()
+                .rev()
+                .fold(0_u128, |value, limb| (value << 32) | u128::from(*limb)),
+        )
+        .ok()?;
+        Some(if self.negative { -magnitude } else { magnitude })
+    }
+
+    fn bits(&self) -> usize {
+        self.limbs.last().map_or(0, |last| {
+            32 * (self.limbs.len() - 1) + 32 - usize::try_from(last.leading_zeros()).unwrap_or(0)
+        })
+    }
+
+    fn bit(&self, at: usize) -> bool {
+        self.limbs
+            .get(at / 32)
+            .is_some_and(|limb| (limb >> (at % 32)) & 1 == 1)
+    }
+
+    /// The 64 bits from bit `from` up.
+    fn window(&self, from: usize) -> u64 {
+        (0..64).fold(0, |value, at| {
+            value | (u64::from(self.bit(from + at)) << at)
+        })
+    }
+
     #[must_use]
     pub const fn negative(&self) -> bool {
         self.negative
@@ -147,6 +210,13 @@ impl Integer {
             negative: negative && !limbs.is_empty(),
             limbs,
         }
+    }
+}
+
+impl From<i64> for Integer {
+    fn from(value: i64) -> Self {
+        let magnitude = value.unsigned_abs();
+        Self::of(value < 0, vec![low(magnitude), low(magnitude >> 32)])
     }
 }
 

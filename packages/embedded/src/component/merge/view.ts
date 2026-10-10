@@ -324,7 +324,7 @@ export class View {
       }
       case "count": {
         const payload = await this.values.get(Key.count(container));
-        const value = `${Arena.count(payload)}`;
+        const value = Arena.count(payload);
         return { observation: { kind, value }, owners: [] };
       }
       case "map": {

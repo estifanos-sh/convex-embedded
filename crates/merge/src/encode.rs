@@ -26,7 +26,7 @@ pub enum AuthoredOperation {
     },
     CountAdd {
         container: Option<[u8; OPERATION_ID_BYTES]>,
-        delta: String,
+        delta: crate::integer::Integer,
     },
     SetAdd {
         container: Option<[u8; OPERATION_ID_BYTES]>,
@@ -140,6 +140,11 @@ fn bigint_body(decimal: &str, out: &mut Vec<u8>) {
     } else {
         crate::integer::Integer::default()
     };
+    magnitude_body(&value, out);
+}
+
+/// [`bigint_body`] of an integer already held as one.
+fn magnitude_body(value: &crate::integer::Integer, out: &mut Vec<u8>) {
     if value.is_zero() {
         out.push(0x00);
         return;
@@ -276,7 +281,7 @@ fn encode_operation(operation: &AuthoredOperation, out: &mut Vec<u8>) -> Result<
         AuthoredOperation::CountAdd { container, delta } => {
             out.push(0x02);
             address(container.as_ref(), out);
-            bigint_body(delta, out);
+            magnitude_body(delta, out);
         }
         AuthoredOperation::SetAdd { container, value } => {
             out.push(0x03);

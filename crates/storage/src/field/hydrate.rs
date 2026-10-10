@@ -114,11 +114,11 @@ fn seed_operations(
         MergeFieldKind::Count => match seed {
             value::Value::Float64(value) if *value != 0.0 => vec![AuthoredOperation::CountAdd {
                 container: None,
-                delta: format!("{}", whole(*value, "count seed")?),
+                delta: merge::integer::Integer::from(whole(*value, "count seed")?),
             }],
             value::Value::Int64(value) if *value != 0 => vec![AuthoredOperation::CountAdd {
                 container: None,
-                delta: value.to_string(),
+                delta: merge::integer::Integer::from(*value),
             }],
             _ => Vec::new(),
         },

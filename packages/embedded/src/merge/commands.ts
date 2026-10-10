@@ -48,7 +48,7 @@ export interface Entry {
 export type Command =
   | { type: "containerCreate"; kind: Kind }
   | { type: "cellAssign"; target: Target; value: Item }
-  | { type: "countAdd"; target: Target; delta: string }
+  | { type: "countAdd"; target: Target; delta: Uint8Array }
   | { type: "setAdd"; target: Target; value: Item }
   | { type: "setRetract"; target: Target; value: Item }
   | { type: "mapAssign"; target: Target; key: string; value: Item }
@@ -460,7 +460,7 @@ function writeCommand(out: Writer, value: Command): void {
     case "countAdd":
       out.u32(2);
       writeTarget(out, value.target);
-      out.str(value.delta);
+      out.bytes(value.delta);
       return;
     case "setAdd":
       out.u32(3);
@@ -586,7 +586,7 @@ function readCommand(input: Reader): Command {
     }
     case 2: {
       const $target = readTarget(input);
-      const $delta = input.str();
+      const $delta = input.bytes();
       const result: Extract<Command, { type: "countAdd" }> = {
         type: "countAdd",
         target: $target,

@@ -62,7 +62,8 @@ export const PLAN_DECLARATION = {
       variants: {
         containerCreate: { kind: "Kind" },
         cellAssign: { target: "Target", value: "Item" },
-        countAdd: { target: "Target", delta: "str" },
+        /** A signed magnitude: a descriptor byte of sign and length, then the bytes. */
+        countAdd: { target: "Target", delta: "bytes" },
         setAdd: { target: "Target", value: "Item" },
         setRetract: { target: "Target", value: "Item" },
         mapAssign: { target: "Target", key: "str", value: "Item" },

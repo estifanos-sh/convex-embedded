@@ -12,6 +12,7 @@ import {
   type Token,
 } from "./commands";
 import { CONTAINER_KINDS, type ContainerKind } from "./operation";
+import { encodeMagnitude } from "./value";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 
 /** The commands one plan holds, as the device store's `AUTHOR_PLAN_MAX_COMMANDS` bounds it. */
@@ -382,10 +383,14 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
         add: (args: Args<PlanGroup["count"]["add"]>) => {
           if (typeof args.delta !== "bigint")
             throw new EmbeddedInvalidArgumentError("Count delta must be a bigint");
+          const delta = encodeMagnitude(args.delta);
+          // The wire holds a delta's magnitude in at most 32 bytes.
+          if (delta.length > 33)
+            throw new EmbeddedInvalidArgumentError("Count delta must fit a 256-bit magnitude");
           return this.#operation({
             type: "countAdd",
             target: this.#target(args.target, "container:count"),
-            delta: args.delta.toString(),
+            delta,
           });
         },
       }),

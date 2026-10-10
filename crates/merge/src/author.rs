@@ -8,9 +8,7 @@ use crate::author_tree::AuthorTree;
 use crate::bytes::decode_hex_array;
 use crate::encode::{encode_group, AuthoredOperation, EncodeError, GroupHeader};
 use crate::identity::{ActorId, EncodedScalarId};
-use crate::protocol::{
-    canonical_integer, Address, CanonicalValue, ContainerKind, TextMarkAffinity,
-};
+use crate::protocol::{Address, CanonicalValue, ContainerKind, TextMarkAffinity};
 use crate::token::{
     PositionAffinity, PositionAnchor, PositionContainer, PositionKind, PositionTokenValue,
 };
@@ -302,11 +300,11 @@ impl Author {
     pub fn count_add(
         &mut self,
         container: Option<&ContainerId>,
-        delta: impl Into<String>,
+        delta: crate::integer::Integer,
     ) -> Result<OperationId, EncodeError> {
         self.require(container, ContainerKind::Count)?;
-        let delta = delta.into();
-        if !canonical_integer(&delta) {
+        // A delta crosses as a signed magnitude of at most 32 bytes, as the wire holds it.
+        if delta.magnitude().len() > 32 {
             return Err(EncodeError::InvalidReference);
         }
         self.push(AuthoredOperation::CountAdd {

@@ -48,7 +48,7 @@ export type Mark = { readonly item: string; readonly key: string; readonly value
 export type Observation =
   | { readonly kind: "cell"; readonly assigned: false }
   | { readonly kind: "cell"; readonly assigned: true; readonly value: MergeScalar }
-  | { readonly kind: "count"; readonly value: string }
+  | { readonly kind: "count"; readonly value: bigint }
   | { readonly kind: "set"; readonly values: readonly MergeScalar[] }
   | { readonly kind: "map"; readonly entries: readonly Entry[] }
   | { readonly kind: "sequence"; readonly elements: readonly Element[] }
@@ -784,7 +784,7 @@ export class State {
         for (const { operation } of ofType(operations, "countAdd")) value += operation.delta;
         // Exact: a count is a sum of signed integers, never a float, so it has no rounding to
         // disagree on.
-        return { observation: { kind, value: value.toString() }, owners: new Set() };
+        return { observation: { kind, value }, owners: new Set() };
       }
       case "set": {
         const retracted = retractedIds(operations, coverage);

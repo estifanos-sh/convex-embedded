@@ -47,6 +47,10 @@ struct Field {
     quiet: bool,
 }
 
+fn delta(decimal: &str) -> merge::integer::Integer {
+    merge::integer::Integer::parse(decimal).unwrap_or_default()
+}
+
 fn failure(error: impl std::fmt::Debug) -> Failure {
     format!("{error:?}")
 }
@@ -251,8 +255,8 @@ fn nested() -> Result<Field, Failure> {
     field.learn(1);
     let (elements, scalars, nodes) = field.author(1, |author| {
         author.cell_assign(Some(&cell), string("cell"))?;
-        author.count_add(Some(&count), "5")?;
-        author.count_add(Some(&count), "-7")?;
+        author.count_add(Some(&count), delta("5"))?;
+        author.count_add(Some(&count), delta("-7"))?;
         author.set_add(Some(&set), integer("1"))?;
         author.set_add(Some(&set), string("member"))?;
         author.map_assign(Some(&map), "inner", CanonicalValue::Null)?;
@@ -321,10 +325,12 @@ fn cell() -> Result<Field, Failure> {
 
 fn count() -> Result<Field, Failure> {
     let mut field = Field::new(ContainerKind::Count);
-    field.author(0, |author| author.count_add(ROOT, "1"))?;
-    field.author(1, |author| author.count_add(ROOT, "-18446744073709551617"))?;
+    field.author(0, |author| author.count_add(ROOT, delta("1")))?;
+    field.author(1, |author| {
+        author.count_add(ROOT, delta("-18446744073709551617"))
+    })?;
     field.learn(2);
-    field.author(2, |author| author.count_add(ROOT, "3"))?;
+    field.author(2, |author| author.count_add(ROOT, delta("3")))?;
     Ok(field)
 }
 
@@ -542,13 +548,13 @@ fn runs() -> Result<Field, Failure> {
 /// Witnesses naming 127 and then 128 actors past their base.
 fn witnesses() -> Result<Field, Failure> {
     let mut field = Field::many(ContainerKind::Count, 1 + 127 + 128);
-    field.author(0, |author| author.count_add(ROOT, "1"))?;
+    field.author(0, |author| author.count_add(ROOT, delta("1")))?;
     for round in [1..128, 128..256] {
         for who in round {
-            field.author(who, |author| author.count_add(ROOT, "1"))?;
+            field.author(who, |author| author.count_add(ROOT, delta("1")))?;
         }
         field.learn(0);
-        field.author(0, |author| author.count_add(ROOT, "1"))?;
+        field.author(0, |author| author.count_add(ROOT, delta("1")))?;
     }
     Ok(field)
 }
@@ -557,16 +563,16 @@ fn witnesses() -> Result<Field, Failure> {
 /// the line leaves out.
 fn counters() -> Result<Field, Failure> {
     let mut field = Field::new(ContainerKind::Count);
-    field.author(0, |author| author.count_add(ROOT, "1"))?;
+    field.author(0, |author| author.count_add(ROOT, delta("1")))?;
     for through in [127_u64, 128, 16_383, 16_384] {
         field.quiet = true;
         while field.writers[1].counter < through {
-            field.author(1, |author| author.count_add(ROOT, "1"))?;
+            field.author(1, |author| author.count_add(ROOT, delta("1")))?;
         }
         field.quiet = false;
-        field.author(1, |author| author.count_add(ROOT, "1"))?;
+        field.author(1, |author| author.count_add(ROOT, delta("1")))?;
         field.learn(0);
-        field.author(0, |author| author.count_add(ROOT, "1"))?;
+        field.author(0, |author| author.count_add(ROOT, delta("1")))?;
     }
     Ok(field)
 }

@@ -854,9 +854,9 @@ impl MergeField {
             engine
                 .materialized()
                 .count(ROOT)
-                .unwrap_or_else(|| "0".to_owned())
-                .parse()
-                .map_err(|_| StorageError::Inadmissible(merge::Refusal::LimitExceeded))
+                .unwrap_or_default()
+                .to_i128()
+                .ok_or(StorageError::Inadmissible(merge::Refusal::LimitExceeded))
         })
     }
 

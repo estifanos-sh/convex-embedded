@@ -95,11 +95,11 @@ impl CountState {
     }
 
     pub(super) fn observed(&self) -> super::Observed {
-        super::Observed::Count(self.sum.to_string())
+        super::Observed::Count(self.sum.clone())
     }
 
-    pub(super) fn value(&self) -> String {
-        self.sum.to_string()
+    pub(super) fn value(&self) -> Integer {
+        self.sum.clone()
     }
 }
 

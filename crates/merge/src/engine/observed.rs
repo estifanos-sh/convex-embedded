@@ -8,8 +8,8 @@ use crate::OperationId;
 pub enum Observed {
     /// The cell's winning value, `None` while nothing is assigned.
     Cell(Option<CanonicalValue>),
-    /// The exact sum, as decimal text.
-    Count(String),
+    /// The exact sum.
+    Count(crate::integer::Integer),
     Set(Vec<CanonicalValue>),
     /// Each live key and its winning value, in key order.
     Map(Vec<(String, CanonicalValue)>),

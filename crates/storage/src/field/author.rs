@@ -200,7 +200,7 @@ impl MergeFieldDraft {
     pub(crate) fn count_add(
         &mut self,
         container: Option<&MergeToken>,
-        delta: impl Into<String>,
+        delta: merge::integer::Integer,
     ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
@@ -576,6 +576,8 @@ impl MergeFieldDraft {
             }
             Command::CountAdd { target, delta } => {
                 let target = Self::target(slots, target)?;
+                let delta = merge::integer::Integer::decode(&delta, 32)
+                    .ok_or(merge::EncodeError::InvalidReference)?;
                 self.count_add(target.as_ref(), delta)?
             }
             Command::SetAdd { target, value } => {

@@ -26,7 +26,8 @@ import {
 } from "../../merge/commands";
 import { CONTAINER_KINDS, type AuthoredOperation, type ContainerKind } from "../../merge/operation";
 import { Token, type Scope, type TokenKind } from "../../merge/token";
-import type { MergeValue } from "../../merge/value";
+import { decodeMagnitude, type MergeValue } from "../../merge/value";
+import { ByteReader } from "../../merge/bytes";
 
 /** What a slot of the plan produced: a container, a text write, or a placement. */
 type Produced =
@@ -154,7 +155,9 @@ export class Edit {
       case "countAdd": {
         let delta: bigint;
         try {
-          delta = BigInt(command.delta);
+          const reader = new ByteReader(command.delta);
+          delta = decodeMagnitude(reader);
+          if (reader.rest.length > 0) throw invalid("A count delta is an integer.");
         } catch {
           throw invalid("A count delta is an integer.");
         }

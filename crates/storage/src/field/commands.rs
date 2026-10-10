@@ -304,7 +304,7 @@ pub enum Command {
     },
     CountAdd {
         target: Target,
-        delta: String,
+        delta: Vec<u8>,
     },
     SetAdd {
         target: Target,
@@ -389,7 +389,7 @@ impl Command {
             },
             2 => Self::CountAdd {
                 target: Target::decode(input)?,
-                delta: input.str()?,
+                delta: input.bytes()?,
             },
             3 => Self::SetAdd {
                 target: Target::decode(input)?,

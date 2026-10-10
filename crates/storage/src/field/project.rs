@@ -190,7 +190,7 @@ impl Projector<'_> {
             }
             // An exact sum crosses into the application as a number, which is the shape the field
             // has always had; a total past the safe range is a limit the count itself must carry.
-            Observed::Count(sum) => Value::Float64(sum.parse::<f64>().unwrap_or(0.0)),
+            Observed::Count(sum) => Value::Float64(sum.to_f64()),
             Observed::Cell(Some(value)) => self.scalar(value, depth)?,
             Observed::Cell(None) => Value::Null,
             Observed::Set(values) => {
