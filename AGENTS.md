@@ -983,6 +983,15 @@ a later snapshot: a page's rows carry the snapshot they were read at (the transi
 response that answered them), never one the turn reached afterwards, so an older page staged after
 a settlement never overwrites the settled row.
 
+A paginated query's retained result is held on the device a part per page: each page's own
+result and the rows it holds, written with the page (the parts of every page of a query one turn
+answers land in one write, so no read joins one page's new part beside another's old one), and
+joined in page order on read (`ResultEntry::join`). A page that leaves keeps its part, and the rows
+it discloses, until the next write of its query's result replaces or drops it in that write's
+transaction, so a reopened entry's result never shrinks before it grows. The page's record keeps
+only whether it answered and where a later page continues it, never a second copy of its part. A
+page that arrives costs that page, never the whole list; a read costs the result it returns.
+
 A page answers from its rows alone. A replicated row keeps its sync state in the reserved field
 `embeddedSync`, written by `Mirror` beside the rendered values in the transaction that lands a
 group or inserts the row: the lineage id of a row a replica inserted offline, and each

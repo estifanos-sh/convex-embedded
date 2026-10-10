@@ -1,11 +1,11 @@
 use super::{
-    hex, origin_key, push_decode, push_encode, result_disclosed_rows, ArchivedRev,
-    AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
-    DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashSet, IdMapping, IdMappingContent,
-    Ident, OriginKind, ProjectionRemoteIdMapping, RemoteMember, RemotePageWrite,
-    RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RemoteSettlementWriteResult, ResultEntry, RowChangeOp, RowHead, Sha256, StorageError, TableDef,
-    Txn, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
+    hex, origin_key, push_decode, push_encode, ArchivedRev, AuthoritativeApplyResult,
+    AuthoritativeRow, CommitOptions, CommitResult, CommitSource, DeleteIn, Digest, DocWrite,
+    EmbeddedStore, FieldAt, FxHashSet, IdMapping, IdMappingContent, Ident, OriginKind,
+    ProjectionRemoteIdMapping, RemoteMember, RemotePageWrite, RemotePageWriteResult,
+    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
+    RowChangeOp, RowHead, Sha256, StorageError, TableDef, Txn, WriteBatch,
+    REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::keyspace::memberships::Range;
 use crate::keyspace::remote::Watermark;
@@ -21,7 +21,15 @@ use crate::types::{HeldRow, RecordOrder};
 pub(super) struct ResultDisclosure<'a> {
     pub(super) retained: FxHashSet<RemoteMember>,
     pub(super) released: FxHashSet<RemoteMember>,
-    pub(super) replacing_result_key: Option<&'a str>,
+    pub(super) replacing: &'a [String],
+}
+
+/// What the result parts a page write lands and drops disclose: the stored parts they replace,
+/// the rows the new parts keep, and the rows only the replaced ones named.
+pub(super) struct PartsDisclosure {
+    replacing: Vec<String>,
+    retained: FxHashSet<RemoteMember>,
+    released: FxHashSet<RemoteMember>,
 }
 
 /// What an applied settlement writes, borrowed from its outcome.
@@ -1407,7 +1415,7 @@ impl Txn<'_> {
         let ResultDisclosure {
             retained,
             released,
-            replacing_result_key,
+            replacing,
         } = disclosure;
         // The incoming members and the stored ones, both in (table, id) order, are walked side
         // by side: what either holds alone entered or exited, and nothing stays resident.
@@ -1484,7 +1492,7 @@ impl Txn<'_> {
         for exited in &exited {
             if retained.contains(exited)
                 || self.membership_row_has_edge(exited)?
-                || self.result_member_disclosed(exited, *replacing_result_key)?
+                || self.result_member_disclosed(exited, replacing)?
             {
                 continue;
             }
@@ -1585,7 +1593,7 @@ impl Txn<'_> {
                 server_document_id: hosted.clone(),
             };
             if self.membership_row_has_edge(&member)?
-                || self.result_member_disclosed(&member, None)?
+                || self.result_member_disclosed(&member, &[])?
             {
                 continue;
             }
@@ -1682,7 +1690,11 @@ impl Txn<'_> {
                 ));
             }
         }
-        let disclosed = result_disclosed_rows(pull.result.as_deref());
+        let disclosed = pull
+            .results
+            .iter()
+            .flat_map(ResultEntry::disclosed)
+            .collect::<FxHashSet<_>>();
         let disclosed = disclosed
             .iter()
             .map(|member| (member.table.as_str(), member.server_document_id.as_str()))
@@ -1724,12 +1736,15 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// Writes `pull`, whose result entry its owner hands over apart, so it moves into the store
-    /// instead of being copied.
+    /// Writes `pull`, whose result parts its owner hands over apart, so they move into the store
+    /// instead of being copied. A write of no held page (`whole`) carries a result no page holds,
+    /// which replaces every part its key held.
     pub(super) fn remote_page_write(
         &self,
         pull: &RemotePageWrite,
-        result: Option<Box<ResultEntry>>,
+        results: &[ResultEntry],
+        mut dropped: Vec<(String, String)>,
+        whole: bool,
     ) -> Result<RemotePageWriteResult, StorageError> {
         // Whether the store already holds a carried row is judged here, in the page's own
         // transaction: a write that committed after the page was prepared may have released it.
@@ -1771,29 +1786,15 @@ impl Txn<'_> {
         }
         let mut projection = self.remote_doc_page_write(&fresh)?;
 
-        let owning = result.map(|entry| {
-            let mut entry = *entry;
-            entry.members.clone_from(&pull.members);
-            entry.members.sort();
-            entry
-        });
-        let retained = result_disclosed_rows(owning.as_ref());
-        let disclosure = match owning.as_ref() {
-            Some(entry) => {
-                let previous = self
-                    .result_read(&entry.key)?
-                    .as_ref()
-                    .map_or_default(ResultEntry::disclosed);
-                ResultDisclosure {
-                    released: previous.difference(&retained).cloned().collect(),
-                    retained,
-                    replacing_result_key: Some(entry.key.as_str()),
-                }
-            }
-            None => ResultDisclosure {
-                retained,
-                ..ResultDisclosure::default()
-            },
+        let PartsDisclosure {
+            replacing,
+            retained,
+            released,
+        } = self.remote_result_disclosure(results, &mut dropped, whole)?;
+        let disclosure = ResultDisclosure {
+            released,
+            retained,
+            replacing: &replacing,
         };
         let (projection_deleted, entered) = self.membership_snapshot_write(
             &pull.subscription,
@@ -1811,10 +1812,7 @@ impl Txn<'_> {
         let (files, downloads) =
             self.remote_files_write(&pull.subscription, &pull.files, pull.received_time)?;
 
-        let result_changed = match &owning {
-            Some(entry) if self.result_write(entry)? => Some(entry.key.clone()),
-            _ => None,
-        };
+        let result_changed = self.remote_results_write(results, &dropped)?;
 
         Ok(RemotePageWriteResult {
             projection,
@@ -1825,6 +1823,97 @@ impl Txn<'_> {
             files,
             downloads,
         })
+    }
+
+    /// What the result parts a page write lands and drops disclose, before and after: the parts
+    /// they replace, the rows the new parts keep, and the rows only the old ones named. A write of
+    /// no held page (`whole`) drops every other part of its result's key too.
+    fn remote_result_disclosure(
+        &self,
+        results: &[ResultEntry],
+        dropped: &mut Vec<(String, String)>,
+        whole: bool,
+    ) -> Result<PartsDisclosure, StorageError> {
+        // A part whose page left stays until the next write of its result: this one, which
+        // replaces it or drops it, so a reopened entry's result never shrinks before it grows.
+        let identity = self.identity_key.read();
+        let keys = results
+            .iter()
+            .map(|entry| entry.key.as_str())
+            .collect::<FxHashSet<_>>();
+        for key in keys {
+            for position in self
+                .driver
+                .keys(&mut |keys| keys.results_left(&identity, key))?
+            {
+                if !results
+                    .iter()
+                    .any(|entry| entry.key == key && entry.position == position)
+                {
+                    dropped.push((key.to_owned(), position));
+                }
+            }
+        }
+        if whole {
+            for entry in results {
+                for position in self
+                    .driver
+                    .keys(&mut |keys| keys.result_positions(&identity, &entry.key))?
+                {
+                    if position != entry.position {
+                        dropped.push((entry.key.clone(), position));
+                    }
+                }
+            }
+        }
+        let retained = results
+            .iter()
+            .flat_map(ResultEntry::disclosed)
+            .collect::<FxHashSet<_>>();
+        let mut previous = FxHashSet::default();
+        let mut replacing = Vec::with_capacity(results.len() + dropped.len());
+        for (key, position) in results
+            .iter()
+            .map(|entry| (entry.key.as_str(), entry.position.as_str()))
+            .chain(
+                dropped
+                    .iter()
+                    .map(|(key, position)| (key.as_str(), position.as_str())),
+            )
+        {
+            if let Some(stored) = self.result_part_read(key, position)? {
+                replacing.push(stored.part());
+                previous.extend(stored.disclosed());
+            }
+        }
+
+        let released = previous.difference(&retained).cloned().collect();
+        Ok(PartsDisclosure {
+            replacing,
+            retained,
+            released,
+        })
+    }
+
+    /// Writes the result parts a page write lands and deletes those it drops; the key of a result
+    /// that changed.
+    fn remote_results_write(
+        &self,
+        results: &[ResultEntry],
+        dropped: &[(String, String)],
+    ) -> Result<Option<String>, StorageError> {
+        let mut changed = None;
+        for entry in results {
+            if self.result_write(entry)? {
+                changed = Some(entry.key.clone());
+            }
+        }
+        for (key, position) in dropped {
+            if self.result_part_delete(key, position)? {
+                changed = Some(key.clone());
+            }
+        }
+        Ok(changed)
     }
 
     /// Adopts again each disclosed row the store holds under a mapping it lost, from the row the

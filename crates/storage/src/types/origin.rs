@@ -179,7 +179,7 @@ impl Origin {
     #[must_use]
     pub(crate) fn result_payload(entry: &ResultEntry) -> Vec<u8> {
         entry
-            .record(Record::default().text(&entry.key))
+            .record(Record::default().text(&entry.key).text(&entry.position))
             .into_bytes()
     }
 
@@ -305,7 +305,8 @@ impl Origin {
 
     fn result(values: &mut Values<'_>) -> Result<ResultEntry, StorageError> {
         let key = values.text()?;
-        ResultEntry::decode(key, values)
+        let position = values.text()?;
+        ResultEntry::decode(key, position, values)
     }
 }
 

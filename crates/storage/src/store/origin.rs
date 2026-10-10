@@ -175,7 +175,8 @@ impl Txn<'_> {
         let payload = Origin::result_payload(entry);
         let identity = self.identity_key.read();
         let kind = OriginKind::RemoteResult as i64;
-        let key = entry.key.as_bytes();
+        let part = entry.part();
+        let key = part.as_bytes();
         let hash = origin_hash(&identity, kind, key, ORIGIN_FLAGS_NONE, &payload);
         let stored = self
             .driver

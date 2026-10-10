@@ -1,5 +1,6 @@
 use crate::keyspace::record::{Record, Values};
 use crate::StorageError;
+use sha2::{Digest as _, Sha256};
 use std::cmp::Ordering;
 
 use super::mutation::{CommitResult, Digest};
@@ -65,12 +66,18 @@ pub struct RemoteMember {
     pub server_document_id: String,
 }
 
-/// One retained authored-result cache entry. `key` is the precomputed `ResultKey` hash
-/// and sole primary key; the store fills the partition column from its active identity, and
-/// `skeleton_hash` gates the zero-write fast path.
+/// One retained authored-result cache entry, or one page's part of it. `key` is the precomputed
+/// `ResultKey` hash; a paginated query's result is held a part per page, under the page's
+/// `position` among its query's pages, and read whole by joining the parts in position order
+/// ([`ResultEntry::join`]), so a page that lands writes its own part and nothing else. The store
+/// fills the partition column from its active identity, and `skeleton_hash` gates the zero-write
+/// fast path.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResultEntry {
     pub key: String,
+    /// The page's position among its query's pages; empty for a result no page holds and for
+    /// the first page.
+    pub position: String,
     /// The result with each row it splices in left `null`.
     pub skeleton: value::Value,
     /// Where each row goes in the skeleton.
@@ -111,7 +118,89 @@ impl ResultEntry {
         record.bytes(&self.skeleton_hash)
     }
 
-    pub(crate) fn decode(key: String, values: &mut Values<'_>) -> Result<Self, StorageError> {
+    /// What the store files this part under where one part stands for another: its key, and its
+    /// page's position after a NUL when it has one.
+    pub(crate) fn part(&self) -> String {
+        if self.position.is_empty() {
+            self.key.clone()
+        } else {
+            format!("{}\u{0}{}", self.key, self.position)
+        }
+    }
+
+    /// The result `parts`, in position order, read as one: a paginated result's `page` arrays
+    /// joined, each row path moved past the items of the parts before it, and `isDone` and
+    /// `continueCursor` the last part's; any other result is the first part's. Its digest covers
+    /// every part's.
+    pub(crate) fn join(key: String, parts: Vec<Self>) -> Option<Self> {
+        let mut parts = parts.into_iter();
+        let mut first = parts.next()?;
+        let Some(mut items) = (match first.skeleton.get_mut("page") {
+            Some(value::Value::Array(items)) => Some(std::mem::take(items)),
+            _ => None,
+        }) else {
+            first.key = key;
+            first.position = String::new();
+            return Some(first);
+        };
+        let mut hash = Sha256::new();
+        hash.update(first.skeleton_hash);
+        let mut members = std::mem::take(&mut first.members);
+        let mut last: Option<value::Value> = None;
+        for mut part in parts {
+            hash.update(part.skeleton_hash);
+            members.append(&mut part.members);
+            let Some(value::Value::Array(more)) = part.skeleton.get_mut("page") else {
+                continue;
+            };
+            let mut more = std::mem::take(more);
+            let offset = items.len();
+            for row in part.rows {
+                if let Some(path) = Self::shifted(&row.path, offset) {
+                    first.rows.push(ResultRow { path, ..row });
+                }
+            }
+            items.append(&mut more);
+            last = Some(part.skeleton);
+        }
+        if let value::Value::Object(fields) = &mut first.skeleton {
+            if let Some(last) = &last {
+                for name in ["isDone", "continueCursor"] {
+                    if let Some(value) = last.get(name) {
+                        fields.insert(name.to_owned(), value.clone());
+                    }
+                }
+            }
+            fields.insert("page".to_owned(), value::Value::Array(items));
+        }
+        members.sort();
+        members.dedup();
+        Some(Self {
+            key,
+            position: String::new(),
+            skeleton: first.skeleton,
+            rows: first.rows,
+            members,
+            skeleton_hash: hash.finalize().into(),
+        })
+    }
+
+    /// A row path under `/page/<index>` moved `offset` items along; any other path has no place
+    /// in a later page.
+    fn shifted(path: &str, offset: usize) -> Option<String> {
+        let rest = path.strip_prefix("/page/")?;
+        let (index, tail) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        Some(format!(
+            "/page/{}{tail}",
+            index.parse::<usize>().ok()? + offset
+        ))
+    }
+
+    pub(crate) fn decode(
+        key: String,
+        position: String,
+        values: &mut Values<'_>,
+    ) -> Result<Self, StorageError> {
         let skeleton = values.value()?;
         let rows = (0..values.count()?)
             .map(|_| {
@@ -132,6 +221,7 @@ impl ResultEntry {
             .collect::<Result<_, StorageError>>()?;
         Ok(Self {
             key,
+            position,
             skeleton,
             rows,
             members,
@@ -170,10 +260,14 @@ pub struct RemotePageWrite {
     /// The files the page's rows name, as the deployment answered them.
     pub files: Vec<super::RemoteFile>,
     pub received_time: i64,
-    /// The retained authored-result cache entry, written inside this page's transaction so
-    /// it commits atomically with membership/projection/merge and a rollback strands no results row.
-    /// Boxed so a resultless pull keeps `RemotePageWrite` small (the common projection/merge page).
-    pub result: Option<Box<ResultEntry>>,
+    /// The parts of retained results this write lands, each a page's own result with the rows
+    /// its page holds, written inside this page's transaction so they commit atomically with
+    /// membership, projection and merge: a write carries the parts of every page of its query a
+    /// turn answered, so a reader never joins one page's new part beside another's old one.
+    pub results: Vec<ResultEntry>,
+    /// The parts of retained results this write removes, by key and position: a page whose answer
+    /// holds no result.
+    pub dropped: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,8 +310,12 @@ pub struct RemoteHeldPage {
     /// Where the page sits among its scope entry's pages, in byte order; the page the entry
     /// opened is the empty position.
     pub position: String,
-    /// The page's own retained result, which the entry's result is composed from.
-    pub result: Option<value::Value>,
+    /// Whether the page holds a result of its own, which is its part of its entry's result.
+    pub answered: bool,
+    /// Where a later page continues this one while its result is not done: its continue cursor,
+    /// and the row its last item is.
+    pub cursor: Option<String>,
+    pub last: Option<String>,
     /// The row-sync epoch the deployment opened the page at.
     pub epoch: i64,
     /// The retained result the page's query answers into, which leaves with the query's last

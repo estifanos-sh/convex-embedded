@@ -2,7 +2,6 @@
 //! inbox subscription, and the re-runs that bring its dirty pages current. Every page write goes
 //! through the pull lane's write queue, one batch at a time.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::ops::Bound;
@@ -18,8 +17,7 @@ use super::{
     RemoteSubscription,
 };
 use crate::{
-    codec::{self, Object},
-    fields::Fields,
+    codec,
     page::{Answered, Inbox, PageAnswer, PageRead, PageRequest, Watch, Watched, PAGE_BATCH},
     protocol, pull,
     push::ReplicaId,
@@ -107,6 +105,14 @@ impl End {
     }
 }
 
+/// One page's part of its query's result, as the write staged last for the query carries it:
+/// its position, its own result (`None` drops its part), and the rows it holds.
+struct Part {
+    position: String,
+    result: Option<pull::PullResult>,
+    members: Vec<storage::RemoteMember>,
+}
+
 /// A page's result the store's record does not hold yet, and the generation of the write that
 /// carries it once one is staged: that write landing makes the record hold it.
 #[derive(Debug, Clone, PartialEq)]
@@ -144,13 +150,6 @@ impl HeldPage {
             result,
             generation: None,
         });
-    }
-
-    /// The page as the store's record of it holds `result`.
-    fn recorded(&mut self, result: Option<&pull::PullResult>) {
-        self.answered = result.is_some();
-        self.end = result.and_then(End::of);
-        self.fresh = None;
     }
 
     /// Where a later page can continue this one: its continue cursor while it is not done, and
@@ -730,23 +729,24 @@ impl RowsLane {
                 self.superseded.push(page.subscription);
                 continue;
             }
-            let result = page.result.map(Self::decode).transpose()?;
             let page_id = page_id.to_owned();
             if !self.standings.contains_key(&page.scope) && self.subscribed.contains(&page.scope) {
                 self.closing.insert(page_id.clone());
             }
             self.landed.insert(page_id.clone());
-            let mut held = HeldPage {
+            let held = HeldPage {
                 function: page.function,
                 args: page.args,
                 scope: page.scope,
                 position: page.position,
                 result_key: page.result_key,
-                answered: false,
-                end: None,
+                answered: page.answered,
+                end: page.cursor.map(|cursor| End {
+                    cursor,
+                    last: page.last,
+                }),
                 fresh: None,
             };
-            held.recorded(result.as_ref());
             self.hold(&page_id, held);
         }
         let superseded = self
@@ -763,33 +763,6 @@ impl RowsLane {
         }
         self.restored = true;
         Ok(())
-    }
-
-    /// A page's retained result as the store holds it: `{ skeleton, rows }`.
-    fn encode(result: &pull::PullResult) -> Value {
-        let rows = result
-            .rows
-            .iter()
-            .map(|row| {
-                Object::default()
-                    .text("path", &row.path)
-                    .text("table", &row.table)
-                    .text("rowId", &row.row_id)
-                    .finish()
-            })
-            .collect();
-        Object::default()
-            .value("skeleton", result.skeleton.clone())
-            .value("rows", Value::Array(rows))
-            .finish()
-    }
-
-    fn decode(value: Value) -> RemoteResult<pull::PullResult> {
-        let mut fields = Fields::exact(value, "held result", &["skeleton", "rows"])?;
-        Ok(pull::PullResult {
-            skeleton: fields.required("skeleton")?,
-            rows: pull::PullResultRow::decode_all(fields.required("rows")?)?,
-        })
     }
 
     /// Drops a page whose rows the store may not hold as the deployment believes it does: its
@@ -1688,16 +1661,19 @@ impl RowsLane {
         let Some(descriptor) = pulls.scope.get(scope) else {
             return Ok(());
         };
-        let page = pull::PullPage {
-            result: Some(pull::PullResult {
+        let page = Self::empty();
+        let key = format!("{ORPHAN_KEY}{scope}");
+        let part = PullLane::result_part(
+            descriptor,
+            String::new(),
+            pull::PullResult {
                 skeleton: Value::Null,
                 rows: Vec::new(),
-            }),
-            ..Self::empty()
-        };
-        let key = format!("{ORPHAN_KEY}{scope}");
+            },
+            Vec::new(),
+        );
         let (write, _, images) =
-            PullLane::prepare_page(session, page, Vec::new(), &key, Some(descriptor))?;
+            PullLane::prepare_page(session, page, Vec::new(), &key, vec![part], Vec::new())?;
         pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
             read_at: None,
@@ -2161,8 +2137,8 @@ impl RowsLane {
 
     /// Takes up each answered page, then stages their writes. A split's later pieces are staged
     /// before the page it split from, since a piece names the rows it took over without their
-    /// documents; the write staged last for an entry carries the entry's result, composed once
-    /// every page it names is held.
+    /// documents; the write staged last for an entry carries each answered page's own result as
+    /// its part of the entry's result, which the store joins on read.
     fn apply(
         &mut self,
         session: &Session,
@@ -2182,7 +2158,6 @@ impl RowsLane {
                         self.mark(&held.scope, Mark::Refused, false);
                         self.stale.remove(&held.scope);
                     }
-                    // `stage` writes the entry's composed result in its place.
                     held.answer(page.result.take());
                     Some((page_id, page, merge))
                 }
@@ -2226,18 +2201,36 @@ impl RowsLane {
                 pages.push((page_id, scope, page, merge));
             }
         }
+        // Each page's own result is its part of its query's result; the write staged last for a
+        // query carries the parts of every page of it this turn answered, so they land together.
         let mut firsts = BTreeMap::new();
-        for (index, (_, scope, _, _)) in pages.iter().enumerate() {
+        let mut parts = BTreeMap::<String, Vec<Part>>::new();
+        for (index, (page_id, scope, page, _)) in pages.iter().enumerate() {
             firsts.entry(scope.clone()).or_insert(index);
+            let Some(held) = self.pages.get(page_id) else {
+                continue;
+            };
+            parts.entry(scope.clone()).or_default().push(Part {
+                position: held.position.clone(),
+                result: held.fresh.as_ref().and_then(|fresh| fresh.result.clone()),
+                members: page
+                    .members
+                    .iter()
+                    .map(|member| storage::RemoteMember {
+                        table: member.table.clone(),
+                        server_document_id: member.id.clone(),
+                    })
+                    .collect(),
+            });
         }
         while let Some((page_id, scope, page, merge)) = pages.pop() {
-            let result = if firsts.get(&scope) == Some(&pages.len()) {
-                self.compose(session, &scope)?
+            let carried = if firsts.get(&scope) == Some(&pages.len()) {
+                parts.remove(&scope).unwrap_or_default()
             } else {
-                None
+                Vec::new()
             };
             tick.pull_attempted += 1;
-            let generation = self.stage(session, pulls, &page_id, page, merge, result)?;
+            let generation = self.stage(session, pulls, &page_id, page, merge, carried)?;
             if let Some(fresh) = self
                 .pages
                 .get_mut(&page_id)
@@ -2260,102 +2253,6 @@ impl RowsLane {
         }
     }
 
-    /// The entry's retained result: its pages' results in position order. A paginated result's
-    /// `page` arrays are joined, each row path renumbered past the pages before it, and its
-    /// `isDone` and `continueCursor` are the last page's; any other result is the first page's.
-    /// A page's result is read from its record in the store, or from the lane while a newer one
-    /// has yet to land, and moved into the entry's rather than copied.
-    fn compose(&self, session: &Session, scope: &str) -> RemoteResult<Option<pull::PullResult>> {
-        let mut pages = self
-            .entry_pages(scope)
-            .filter_map(|(_, page_id)| Some((page_id, self.pages.get(page_id)?)));
-        let Some((page_id, first)) = pages.next() else {
-            return Ok(None);
-        };
-        let Some(first) = Self::result(session, page_id, first)? else {
-            return Ok(None);
-        };
-        let pull::PullResult { mut skeleton, rows } = first.into_owned();
-        let Some(mut items) = skeleton.get_mut("page").and_then(|page| match page {
-            Value::Array(items) => Some(std::mem::take(items)),
-            _ => None,
-        }) else {
-            return Ok(Some(pull::PullResult { skeleton, rows }));
-        };
-        let mut rows = rows;
-        let mut last = None;
-        for (page_id, page) in pages {
-            let Some(result) = Self::result(session, page_id, page)? else {
-                continue;
-            };
-            let (mut more, result) = match result {
-                Cow::Borrowed(result) => match result.skeleton.get("page") {
-                    Some(Value::Array(more)) => (more.clone(), Cow::Borrowed(result)),
-                    _ => continue,
-                },
-                Cow::Owned(mut result) => match result.skeleton.get_mut("page") {
-                    Some(Value::Array(more)) => (std::mem::take(more), Cow::Owned(result)),
-                    _ => continue,
-                },
-            };
-            let offset = items.len();
-            for row in &result.rows {
-                let Some(path) = Self::shift(&row.path, offset) else {
-                    continue;
-                };
-                rows.push(pull::PullResultRow {
-                    path,
-                    table: row.table.clone(),
-                    row_id: row.row_id.clone(),
-                });
-            }
-            items.append(&mut more);
-            last = Some(result);
-        }
-        let Value::Object(fields) = &mut skeleton else {
-            return Ok(Some(pull::PullResult { skeleton, rows }));
-        };
-        if let Some(last) = last {
-            for key in ["isDone", "continueCursor"] {
-                if let Some(value) = last.skeleton.get(key) {
-                    fields.insert(key.to_owned(), value.clone());
-                }
-            }
-        }
-        fields.insert("page".to_owned(), Value::Array(items));
-        Ok(Some(pull::PullResult { skeleton, rows }))
-    }
-
-    /// A held page's own result: the newest the lane holds while its write has yet to land, else
-    /// its record's in the store.
-    fn result<'a>(
-        session: &Session,
-        page_id: &str,
-        held: &'a HeldPage,
-    ) -> RemoteResult<Option<Cow<'a, pull::PullResult>>> {
-        if let Some(fresh) = &held.fresh {
-            return Ok(fresh.result.as_ref().map(Cow::Borrowed));
-        }
-        if !held.answered {
-            return Ok(None);
-        }
-        let key = Self::key(page_id);
-        let record = session
-            .store
-            .read(move |store| Ok(store.remote().held().read(&key)?))?;
-        let result = record
-            .and_then(|record| record.result)
-            .ok_or_else(|| RemoteError::protocol("a held page's record holds no result"))?;
-        Ok(Some(Cow::Owned(Self::decode(result)?)))
-    }
-
-    /// A row path under `/page/<index>` moved `offset` items along; any other path has no place
-    /// in a later page.
-    fn shift(path: &str, offset: usize) -> Option<String> {
-        let (index, tail) = Self::item(path)?;
-        Some(format!("/page/{}{tail}", index + offset))
-    }
-
     /// The item a row path under `/page/<index>` lies in, and the rest of the path.
     fn item(path: &str) -> Option<(usize, &str)> {
         let rest = path.strip_prefix("/page/")?;
@@ -2368,9 +2265,9 @@ impl RowsLane {
         session: &Session,
         pulls: &mut PullLane,
         page_id: &str,
-        mut page: pull::PullPage,
+        page: pull::PullPage,
         merge: Vec<PreparedMerge>,
-        result: Option<pull::PullResult>,
+        carried: Vec<Part>,
     ) -> RemoteResult<u64> {
         let key = Self::key(page_id);
         let held = self
@@ -2381,7 +2278,7 @@ impl RowsLane {
         // result current from what the page itself records.
         let restored;
         let descriptor = match pulls.scope.get(&held.scope) {
-            _ if result.is_none() => None,
+            _ if carried.is_empty() => None,
             Some(descriptor) => Some(descriptor),
             None if held.result_key.is_empty() => None,
             None => {
@@ -2400,24 +2297,40 @@ impl RowsLane {
                 Some(&restored)
             }
         };
-        page.result = result.filter(|_| descriptor.is_some());
-        let fresh = held
-            .fresh
-            .as_ref()
-            .ok_or_else(|| RemoteError::protocol("a staged page holds no answer"))?;
+        let (mut results, mut dropped) = (Vec::new(), Vec::new());
+        if let Some(descriptor) = descriptor {
+            for Part {
+                position,
+                result,
+                members,
+            } in carried
+            {
+                match result {
+                    Some(result) => {
+                        results.push(PullLane::result_part(descriptor, position, result, members));
+                    }
+                    None => dropped.push((descriptor.result_cache_key.clone(), position)),
+                }
+            }
+        }
+        if held.fresh.is_none() {
+            return Err(RemoteError::protocol("a staged page holds no answer"));
+        }
         let record = storage::RemoteHeldPage {
             subscription: key.clone(),
             scope: held.scope.clone(),
             function: held.function.clone(),
             args: held.args.clone(),
             position: held.position.clone(),
-            result: fresh.result.as_ref().map(Self::encode),
+            answered: held.answered,
+            cursor: held.end.as_ref().map(|end| end.cursor.clone()),
+            last: held.end.as_ref().and_then(|end| end.last.clone()),
             epoch: self.epoch,
             result_key: held.result_key.clone(),
         };
         let read_at = page.read_at;
         let (write, pull_changes, images) =
-            PullLane::prepare_page(session, page, merge, &key, descriptor)?;
+            PullLane::prepare_page(session, page, merge, &key, results, dropped)?;
         let receipt = WriteQueue::receipt();
         Ok(pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes,

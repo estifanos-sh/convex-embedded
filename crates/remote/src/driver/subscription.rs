@@ -142,14 +142,15 @@ impl PullLane {
         self.history.retire_window(session);
     }
 
-    /// The store write a pulled page becomes under `subscription`, and how many rows it changes.
-    /// Its result, when it carries one, is retained under `descriptor`'s result key.
+    /// The store write a pulled page becomes under `subscription`, and how many rows it changes,
+    /// landing the result parts `results` and removing those `dropped` names.
     pub(crate) fn prepare_page(
         session: &Session,
         page: pull::PullPage,
         merge: Vec<PreparedMerge>,
         subscription: &str,
-        descriptor: Option<&RemoteSubscription>,
+        results: Vec<storage::ResultEntry>,
+        dropped: Vec<(String, String)>,
     ) -> RemoteResult<(storage::RemotePageWrite, usize, Vec<StagedImage>)> {
         let members = page
             .members
@@ -182,14 +183,6 @@ impl PullLane {
                 received_time: pulled_at,
             })
             .collect::<Vec<_>>();
-        let result_entry = page
-            .result
-            .map(|payload| {
-                let descriptor = descriptor
-                    .ok_or_else(|| RemoteError::protocol("retained result has no scope entry"))?;
-                Ok::<_, RemoteError>(Self::result_entry(descriptor, payload))
-            })
-            .transpose()?;
         let pull_changes = projections.len();
         let mut images = Vec::new();
         let merge = merge
@@ -207,17 +200,21 @@ impl PullLane {
             merge,
             files: page.files,
             received_time: pulled_at,
-            result: result_entry.map(Box::new),
+            results,
+            dropped,
         };
         Ok((page, pull_changes, images))
     }
 
-    /// The retained result a writing page carries: its skeleton and the rows it splices in,
-    /// `skeleton_hash` covering both so a change to the rows alone still writes. The result is
-    /// moved into the entry, and the hash takes each encoding as it is made.
-    fn result_entry(
+    /// One page's part of the retained result `descriptor` names, at `position` among its
+    /// query's pages: its skeleton, the rows it splices in, and the rows the page holds, with
+    /// `skeleton_hash` covering the skeleton and its rows so a change to the rows alone still
+    /// writes. The result is moved into the part, and the hash takes each encoding as it is made.
+    pub(crate) fn result_part(
         descriptor: &RemoteSubscription,
+        position: String,
         payload: pull::PullResult,
+        mut members: Vec<storage::RemoteMember>,
     ) -> storage::ResultEntry {
         let mut hash = Sha256::new();
         hash.update(payload.skeleton.encode());
@@ -245,11 +242,13 @@ impl PullLane {
                 row_id: row.row_id,
             })
             .collect();
+        members.sort();
         storage::ResultEntry {
             key: descriptor.result_cache_key.clone(),
+            position,
             skeleton: payload.skeleton,
             rows,
-            members: Vec::new(),
+            members,
             skeleton_hash: hash.finalize().into(),
         }
     }

@@ -78,6 +78,7 @@ pub(crate) enum Table {
     SchedulesByCreated = 63,
     MergeImageChunks = 64,
     MergeImageStaging = 65,
+    ResultsLeft = 66,
 }
 
 impl Table {
@@ -92,7 +93,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 47] = [
+    pub(crate) const GENERATION: [Self; 48] = [
         Self::Meta,
         Self::MutationsByOwner,
         Self::Mutations,
@@ -140,6 +141,7 @@ impl Table {
         Self::SchedulesByCreated,
         Self::MergeImageChunks,
         Self::MergeImageStaging,
+        Self::ResultsLeft,
     ];
 
     /// Each of `tables` by name and tag, and the encodings every table shares.

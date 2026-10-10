@@ -290,7 +290,9 @@ impl Keys<'_> {
             .text(&page.function)
             .value(&page.args)
             .text(&page.position)
-            .opt_value(page.result.as_ref())
+            .flag(page.answered)
+            .opt_text(page.cursor.as_deref())
+            .opt_text(page.last.as_deref())
             .int(page.epoch)
             .text(&page.result_key);
         self.write(key, record.into_bytes());
@@ -344,7 +346,9 @@ impl Keys<'_> {
             function: values.text()?,
             args: values.value()?,
             position: values.text()?,
-            result: values.opt_value()?,
+            answered: values.flag()?,
+            cursor: values.opt_text()?,
+            last: values.opt_text()?,
             epoch: values.int()?,
             result_key: values.text()?,
         })

@@ -338,6 +338,7 @@ fn head(full: bool) -> RowHead {
 fn result() -> ResultEntry {
     ResultEntry {
         key: "result".to_owned(),
+        position: "0001".to_owned(),
         skeleton: value(),
         rows: vec![ResultRow {
             path: "0".to_owned(),
@@ -878,6 +879,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             }
         }
         Table::Results => keys.result_write(IDENTITY, &result()),
+        Table::ResultsLeft => keys.result_left_write(IDENTITY, "result", "0001"),
         Table::ResultsByMember => {
             keys.result_member_write(IDENTITY, &member("hosted"), "result", true);
         }
@@ -942,7 +944,9 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         function: "issues:list".to_owned(),
                         args: value(),
                         position: "position".to_owned(),
-                        result: full.then(value),
+                        answered: full,
+                        cursor: text(full, "cursor"),
+                        last: text(full, "last"),
                         epoch: 3,
                         result_key: "result".to_owned(),
                     },

@@ -200,57 +200,175 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    fn result_key(&self, identity: &str, key: &str) -> Key {
-        self.key(Table::Results, &[identity, key])
+    fn result_key(&self, identity: &str, key: &str, position: &str) -> Key {
+        self.key(Table::Results, &[identity, key, position])
     }
 
+    /// Every part of the result at `key`, in position order, each with the bytes it is stored as.
+    fn result_parts(
+        &mut self,
+        identity: &str,
+        key: &str,
+    ) -> Result<Vec<(String, Vec<u8>)>, StorageError> {
+        let prefix = self.key(Table::Results, &[identity, key]);
+        let mut parts = Vec::new();
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, bytes| {
+                parts.push((fields.text()?, bytes.to_vec()));
+                Ok(true)
+            },
+        )?;
+        Ok(parts)
+    }
+
+    fn result_decode(
+        key: &str,
+        parts: Vec<(String, Vec<u8>)>,
+    ) -> Result<Option<ResultEntry>, StorageError> {
+        let parts = parts
+            .into_iter()
+            .map(|(position, bytes)| {
+                ResultEntry::decode(key.to_owned(), position, &mut Values::new(&bytes))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ResultEntry::join(key.to_owned(), parts))
+    }
+
+    /// The result at `key`, its parts joined.
     pub(crate) fn result_read(
         &mut self,
         identity: &str,
         key: &str,
     ) -> Result<Option<ResultEntry>, StorageError> {
-        let Some(bytes) = self.read(self.result_key(identity, key).as_bytes())? else {
-            return Ok(None);
-        };
-        let mut values = Values::new(&bytes);
-        ResultEntry::decode(key.to_owned(), &mut values).map(Some)
+        let parts = self.result_parts(identity, key)?;
+        Self::result_decode(key, parts)
     }
 
-    /// The retained result at `key` as its digest, the SHA-256 of its stored record, and the
-    /// entry decoded only when that digest is not `known`.
+    /// One part of the result at `key`: the one the page at `position` holds.
+    pub(crate) fn result_part_read(
+        &mut self,
+        identity: &str,
+        key: &str,
+        position: &str,
+    ) -> Result<Option<ResultEntry>, StorageError> {
+        let Some(bytes) = self.read(self.result_key(identity, key, position).as_bytes())? else {
+            return Ok(None);
+        };
+        ResultEntry::decode(
+            key.to_owned(),
+            position.to_owned(),
+            &mut Values::new(&bytes),
+        )
+        .map(Some)
+    }
+
+    /// The retained result at `key` as its digest, the SHA-256 of its stored parts and their
+    /// positions, and the joined entry decoded only when that digest is not `known`.
     pub(crate) fn result_since(
         &mut self,
         identity: &str,
         key: &str,
         known: Option<&[u8]>,
     ) -> Result<Option<ResultSince>, StorageError> {
-        let Some(bytes) = self.read(self.result_key(identity, key).as_bytes())? else {
+        let parts = self.result_parts(identity, key)?;
+        if parts.is_empty() {
             return Ok(None);
-        };
-        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        }
+        let mut hash = Sha256::new();
+        for (position, bytes) in &parts {
+            hash.update((position.len() as u64).to_le_bytes());
+            hash.update(position.as_bytes());
+            hash.update((bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        }
+        let digest: [u8; 32] = hash.finalize().into();
         if known == Some(digest.as_slice()) {
             return Ok(Some(ResultSince {
                 digest,
                 entry: None,
             }));
         }
-        let mut values = Values::new(&bytes);
-        let entry = ResultEntry::decode(key.to_owned(), &mut values)?;
         Ok(Some(ResultSince {
             digest,
-            entry: Some(entry),
+            entry: Self::result_decode(key, parts)?,
         }))
     }
 
+    /// Writes one part of a result: the one `entry.position` names.
     pub(crate) fn result_write(&mut self, identity: &str, entry: &ResultEntry) {
         let record = entry.record(Record::default());
-        let key = self.result_key(identity, &entry.key).into_bytes();
+        let key = self
+            .result_key(identity, &entry.key, &entry.position)
+            .into_bytes();
         self.write(key, record.into_bytes());
     }
 
-    pub(crate) fn result_delete(&mut self, identity: &str, key: &str) {
-        let key = self.result_key(identity, key).into_bytes();
+    /// Deletes one part of the result at `key`.
+    pub(crate) fn result_part_delete(&mut self, identity: &str, key: &str, position: &str) {
+        let key = self.result_key(identity, key, position).into_bytes();
         self.delete(key);
+    }
+
+    /// Marks the part of the result at `key` at `position` as one whose page left: it stays, and
+    /// keeps what it discloses, until the next write of the result replaces or drops it.
+    pub(crate) fn result_left_write(&mut self, identity: &str, key: &str, position: &str) {
+        let entry = self
+            .key(Table::ResultsLeft, &[identity, key, position])
+            .into_bytes();
+        self.write(entry, Vec::new());
+    }
+
+    pub(crate) fn result_left_delete(&mut self, identity: &str, key: &str, position: &str) {
+        let entry = self
+            .key(Table::ResultsLeft, &[identity, key, position])
+            .into_bytes();
+        self.delete(entry);
+    }
+
+    /// The positions of the parts of the result at `key` whose page left.
+    pub(crate) fn results_left(
+        &mut self,
+        identity: &str,
+        key: &str,
+    ) -> Result<Vec<String>, StorageError> {
+        let prefix = self.key(Table::ResultsLeft, &[identity, key]);
+        let mut positions = Vec::new();
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                positions.push(fields.text()?);
+                Ok(true)
+            },
+        )?;
+        Ok(positions)
+    }
+
+    /// The positions of every part of the result at `key`.
+    pub(crate) fn result_positions(
+        &mut self,
+        identity: &str,
+        key: &str,
+    ) -> Result<Vec<String>, StorageError> {
+        let prefix = self.key(Table::Results, &[identity, key]);
+        let mut positions = Vec::new();
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                positions.push(fields.text()?);
+                Ok(true)
+            },
+        )?;
+        Ok(positions)
     }
 
     pub(crate) fn result_member_write(
@@ -273,22 +391,29 @@ impl Keys<'_> {
         }
     }
 
-    /// Whether a retained result other than `except` discloses `member`.
+    /// Whether a retained result part other than those `except` names discloses `member`.
     pub(crate) fn result_member_disclosed(
         &mut self,
         identity: &str,
         member: &RemoteMember,
-        except: Option<&str>,
+        except: &[String],
     ) -> Result<bool, StorageError> {
         let prefix = self.key(
             Table::ResultsByMember,
             &[identity, &member.table, &member.server_document_id],
         );
         let mut disclosed = false;
-        self.range(&prefix, None, lsm::Order::Asc, 2, &mut |mut fields, _| {
-            disclosed = except != Some(fields.text()?.as_str());
-            Ok(!disclosed)
-        })?;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            except.len() + 1,
+            &mut |mut fields, _| {
+                let part = fields.text()?;
+                disclosed = !except.contains(&part);
+                Ok(!disclosed)
+            },
+        )?;
         Ok(disclosed)
     }
 }

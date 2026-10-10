@@ -89,9 +89,19 @@ impl Subscription<'_> {
                     now_ms,
                     &mut projection,
                 )?;
+                // The page's part of its query's result stays, disclosing its rows, until the
+                // next write of the result replaces or drops it.
+                let identity = txn.identity_key.read();
+                txn.driver.keys(&mut |keys| {
+                    if let Some(held) = keys.held_page_read(&identity, subscription)? {
+                        if !held.result_key.is_empty() {
+                            keys.result_left_write(&identity, &held.result_key, &held.position);
+                        }
+                    }
+                    Ok(())
+                })?;
                 let (files, _) = txn.remote_files_write(subscription, &[], now_ms)?;
                 txn.page_forget(subscription)?;
-                let identity = txn.identity_key.read();
                 txn.driver.keys(&mut |keys| {
                     keys.held_page_delete(&identity, subscription);
                     Ok(())
@@ -351,7 +361,8 @@ impl RemotePage<'_> {
                 receipt.decode()?;
             }
             txn.validate_remote_pull(&pull)?;
-            let entry = pull.result.take();
+            let results = std::mem::take(&mut pull.results);
+            let dropped = std::mem::take(&mut pull.dropped);
             let result = txn.atomic(|| {
                 if let Some(receipt) = receipt {
                     let attempt = txn.page_attempt_read(&pull.subscription)?.ok_or_else(|| {
@@ -375,7 +386,7 @@ impl RemotePage<'_> {
                         ));
                     }
                 }
-                let result = txn.remote_page_write(&pull, entry)?;
+                let result = txn.remote_page_write(&pull, &results, dropped, held.is_none())?;
                 if result.stale {
                     // A page the store took nothing of installs no image: what it staged goes.
                     for change in &pull.merge {
