@@ -25,6 +25,8 @@ interface Module {
   imports: Map<string, Binding>;
   exports: Map<string, { statement: number; local?: string; binding?: Binding }>;
   stars: Array<{ statement: number; source: string }>;
+  // `declare module "…"` and `declare global` blocks, which merge into declarations elsewhere.
+  augmentations: Array<{ statement: number; source: string | undefined }>;
 }
 
 const [directory, ...roots] = process.argv.slice(2);
@@ -73,6 +75,7 @@ const open = (path: string): Module => {
     imports: new Map(),
     exports: new Map(),
     stars: [],
+    augmentations: [],
   };
   body.forEach((statement, index) => {
     const source = name(statement.source);
@@ -96,10 +99,34 @@ const open = (path: string): Module => {
       else module.exports.set(exported, { statement: index, binding: { source, imported: "*" } });
       return;
     }
+    if (
+      statement.type === "TSModuleDeclaration" &&
+      node(statement.id) &&
+      (statement.id.type === "Literal" || name(statement.id) === "global")
+    ) {
+      const source = statement.id.type === "Literal" ? name(statement.id) : undefined;
+      module.augmentations.push({ statement: index, source });
+      return;
+    }
+    if (statement.type === "ExportDefaultDeclaration" || statement.type === "TSExportAssignment") {
+      const declaration =
+        statement.type === "ExportDefaultDeclaration"
+          ? statement.declaration
+          : statement.expression;
+      const ids =
+        node(declaration) && declaration.type === "Identifier"
+          ? [name(declaration)].filter((id) => id !== undefined)
+          : declared(declaration);
+      if (!(node(declaration) && declaration.type === "Identifier")) {
+        for (const id of ids) module.locals.set(id, [...(module.locals.get(id) ?? []), index]);
+      }
+      const entry = ids.length > 0 ? { statement: index, local: ids[0] } : { statement: index };
+      module.exports.set("default", entry);
+      if (statement.type === "TSExportAssignment") module.exports.set("=", entry);
+      return;
+    }
     const declaration =
-      statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration"
-        ? statement.declaration
-        : statement;
+      statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
     for (const id of declared(declaration)) {
       module.locals.set(id, [...(module.locals.get(id) ?? []), index]);
       if (declaration !== statement) module.exports.set(id, { statement: index, local: id });
@@ -120,6 +147,25 @@ const open = (path: string): Module => {
 };
 
 const modules = new Map(files(directory).map((path) => [path, open(path)]));
+// A relative augmentation is kept with the module it merges into; an ambient one or a global one
+// can merge into any type a boundary names, so it is always kept.
+const augmenting = new Map<string, Array<{ path: string; statement: number }>>();
+const ambient: Array<{ path: string; statement: number }> = [];
+for (const [path, module] of modules) {
+  for (const augmentation of module.augmentations) {
+    const destination =
+      augmentation.source === undefined ? undefined : target(path, augmentation.source);
+    if (augmentation.source !== undefined && augmentation.source.startsWith(".")) {
+      if (destination === undefined) continue;
+      augmenting.set(destination, [
+        ...(augmenting.get(destination) ?? []),
+        { path, statement: augmentation.statement },
+      ]);
+    } else {
+      ambient.push({ path, statement: augmentation.statement });
+    }
+  }
+}
 const kept = new Map<string, Set<number>>();
 const bindings = new Map<string, Set<string>>();
 const seen = new Set<string>();
@@ -166,6 +212,11 @@ const collect = (value: unknown, references: Set<string>, path: string): void =>
     if (value.computed === true) collect(value.property, references, path);
     return;
   }
+  if (value.type === "TSExternalModuleReference") {
+    const destination = target(path, name(value.expression) ?? "");
+    if (destination !== undefined) queue.push({ path: destination, id: "*", exported: true });
+    return;
+  }
   if (value.type === "TSImportType") {
     const destination = target(path, name(value.source) ?? "");
     let qualifier = value.qualifier;
@@ -191,6 +242,8 @@ const follow = (path: string, binding: Binding): void => {
   }
 };
 
+for (const augmentation of ambient) keep(augmentation.path, augmentation.statement);
+
 while (queue.length > 0) {
   const item = queue.pop();
   if (item === undefined) break;
@@ -200,6 +253,9 @@ while (queue.length > 0) {
   const module = modules.get(item.path);
   if (module === undefined) continue;
   if (item.exported) {
+    for (const augmentation of augmenting.get(item.path) ?? []) {
+      keep(augmentation.path, augmentation.statement);
+    }
     const names = item.id === "*" ? [...module.exports.keys()] : [item.id];
     for (const id of names) {
       const entry = module.exports.get(id);
@@ -211,7 +267,7 @@ while (queue.length > 0) {
       if (entry.binding !== undefined) follow(item.path, entry.binding);
     }
     for (const star of module.stars) {
-      if (item.id !== "*" && module.exports.has(item.id)) break;
+      if (item.id === "default" || (item.id !== "*" && module.exports.has(item.id))) break;
       keep(item.path, star.statement);
       follow(item.path, { source: star.source, imported: item.id });
     }
