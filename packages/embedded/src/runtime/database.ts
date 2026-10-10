@@ -33,6 +33,7 @@ import {
   alias,
   known,
   hosted,
+  hostedIdLength,
   localized,
   owner,
 } from "./doc";
@@ -291,7 +292,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     meter?.point(def.name, id);
     const staged = this.staged(def.name, id);
     if (staged === null) return null;
-    if (staged !== undefined) meter?.read(staged);
+    if (staged !== undefined) meter?.read(def, staged);
     const witnessed = typeof witness === "object" && "field" in witness ? witness.field : undefined;
     const edited = witness === "observed" && disclosed && this.editing(def.name, id);
     if (staged !== undefined && (tracker === undefined || witnessed === undefined)) {
@@ -327,7 +328,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     }
     if (staged !== undefined) return edited ? await this.edited(def, staged) : staged;
     if (!stored) return null;
-    meter?.read(stored);
+    meter?.read(def, stored);
     const shownDocument =
       (disclosed ? this.disclosure?.watch(def.name, stored, mergeFields(def)) : undefined) ??
       stored;
@@ -475,7 +476,7 @@ export class Writer<DM extends GenericDataModel>
       });
     }
     const visible = data(fields);
-    this.meter?.write({ ...visible.value, _creationTime: creationTime });
+    this.meter?.write(def, { ...visible.value, _creationTime: creationTime });
     this.stage(def, id, visible, creationTime);
     await this.seed(def, id, fields);
     return id;
@@ -506,7 +507,7 @@ export class Writer<DM extends GenericDataModel>
     if (this.writes.fresh(def.name, id)) await this.seed(def, id, { ...current, ...partial });
     const mergeOnly = written > 0 && written === Object.keys(partial).length;
     const mergedData = data({ ...current, ...partial });
-    this.meter?.write({ ...mergedData.value, _creationTime: current._creationTime });
+    this.meter?.write(def, { ...mergedData.value, _creationTime: current._creationTime });
     const patched = new Set(Object.keys(partial));
     if (!def.columns.some((column) => patched.has(root(column.field ?? column.name)))) {
       const previous = this.writes.docWrites.get(def.name)?.get(id);
@@ -559,7 +560,7 @@ export class Writer<DM extends GenericDataModel>
     }
     const replaced = this.replaced(def, current._id, value);
     const visible = data(replaced);
-    this.meter?.write({ ...visible.value, _creationTime: current._creationTime });
+    this.meter?.write(def, { ...visible.value, _creationTime: current._creationTime });
     this.stage(def, id, visible, current._creationTime);
     if (this.writes.fresh(def.name, id)) await this.seed(def, id, replaced);
   }
@@ -583,7 +584,7 @@ export class Writer<DM extends GenericDataModel>
       throw new EmbeddedInvalidArgumentError(`delete: id does not belong to table ${table}`);
     const current = await this.read(table, id, "observed", false, true);
     if (!current) throw new EmbeddedInvalidArgumentError(`Delete on nonexistent document ID ${id}`);
-    this.meter?.write(undefined);
+    this.meter?.write(def, undefined);
     const existingMapping =
       view === "replicated" ? await this.store.id.read(def.name, id) : undefined;
     const convexId =
@@ -615,7 +616,9 @@ export class Writer<DM extends GenericDataModel>
     const { value: data, pending: pendingCommitTs } = visible;
     if (def.document)
       validateJson(data, ordinaryDocument(def.document, mergeFields(def)), def.name);
-    const oversized = DocumentSize.refusal(visible.bytes);
+    const oversized = DocumentSize.refusal(
+      visible.bytes + DocumentSize.id(hostedIdLength(this.store, def)),
+    );
     if (oversized !== undefined) throw new EmbeddedInvalidArgumentError(oversized);
     const { writes } = this;
     writes.remove(def.name, id, false);

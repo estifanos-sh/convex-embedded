@@ -14,6 +14,7 @@ import { Value, type RowData } from "./value";
 import type { StoreBinding } from "../storage/binding";
 import { sha256Digest } from "../lib/sha";
 import { hex } from "../merge/identity";
+import { DocumentSize } from "../lib/size";
 
 const ID_SEP = "|";
 const LOCAL_ID_SHAPE = /^[^|]+\|[0-9a-f]{32}$/;
@@ -73,6 +74,18 @@ export function tableNumber(id: string): number | undefined {
     high = (high + low) & 0xff;
   }
   return bytes[at + 16] === low && bytes[at + 17] === high ? table : undefined;
+}
+
+/**
+ * The length of the hosted ids the deployment gives `def`'s rows, as the store measures a row it
+ * takes (`crates/storage/src/store/views/id.rs` `Hosted::length`): every id of one deployment
+ * table has its table number's length, read off any hosted id a mapping of the table names. A
+ * table no mapping names yet, and a device table, take the shortest, so a bound measured with it
+ * never refuses what the deployment accepts.
+ */
+export function hostedIdLength(store: Pick<StoreBinding, "id">, def: TableDef): number {
+  if (def.placement !== "replicated") return DocumentSize.SHORTEST_ID;
+  return store.id.hosted.any(def.name)?.length ?? DocumentSize.SHORTEST_ID;
 }
 
 /** The id when it decodes as a hosted Convex id, or `undefined` for anything else. */

@@ -1,8 +1,12 @@
 import { getConvexSize, type Value } from "convex/values";
 
 import { EmbeddedInadmissibleError } from "../lib/error";
+import { DocumentSize } from "../lib/size";
+import type { StoreBinding } from "../storage/binding";
+import type { TableDef } from "../storage/types";
+import { hostedIdLength } from "./doc";
 import { FIRST, type Interval, Intervals, LAST, type End } from "./intervals";
-import type { Journal } from "./journal";
+import { Journal } from "./journal";
 
 /**
  * Convex's limits on one function execution (convex-backend `common/src/knobs.rs`
@@ -24,9 +28,6 @@ const SCHEDULED_ARGUMENT_BYTES = 16 * 1024 * 1024;
 const OVER_LIMIT_HELP =
   "Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions.";
 
-/** The size Convex gives an `_id` it mints: convex-js `values/size.ts` `SYSTEM_FIELD_ID_ESTIMATE`. */
-const HOSTED_ID = 38;
-
 interface Span {
   lower: End;
   upper: End;
@@ -44,8 +45,15 @@ interface Span {
  * `check_scheduling_limits`). Crossing one is `EMBEDDED_INADMISSIBLE` `limitExceeded` with
  * Convex's text, as the deployment refuses the replay or hosted call crossing it.
  *
+ * A system table's documents (`_storage`, `_scheduled_functions`) count toward its index ranges
+ * and never toward the documents and bytes read, which Convex counts for user tables alone
+ * (`reads.rs` `record_read_document` keeps them in `system_tx_size`, unchecked). A document is
+ * measured with the hosted `_id` its table's rows hold on the deployment (`hostedIdLength`).
+ *
  * Reads stay counted when a nested mutation rolls back, as Convex keeps a sub-transaction's read
- * set; writes and schedules roll back with it, through the transaction's journal.
+ * set; writes and schedules roll back with it, through the transaction's journal. A nested
+ * query's run that runs again to build a field it missed rewinds its reads ({@link mark}), since
+ * the deployment runs it once.
  */
 export class Meter {
   /** The documents one execution reads, which also bounds a page's `numItems`. */
@@ -60,13 +68,37 @@ export class Meter {
   private ranges = 0;
   private readonly points = new Map<string, Set<string>>();
   private readonly spans = new Map<string, Span[]>();
+  /** Each table's hosted id length, read once a transaction. */
+  private readonly ids = new Map<string, number>();
+  /** The undo log of reads, recording once a nested run marks a point to rewind to. */
+  private readonly reads = new Journal();
 
-  constructor(private readonly journal?: Journal) {}
+  constructor(
+    private readonly store: Pick<StoreBinding, "id">,
+    private readonly journal?: Journal,
+  ) {}
 
-  /** A row an index read yielded, before any filter tests it. */
-  read(row: object): void {
+  /** A point a nested run's reads can be rewound to. */
+  mark(): number {
+    return this.reads.mark();
+  }
+
+  /** Forgets every read since `mark`: a run that runs again counts afresh. */
+  rewind(mark: number): void {
+    this.reads.rewind(mark);
+  }
+
+  /** A row an index read of `def` yielded, before any filter tests it. */
+  read(def: TableDef, row: object): void {
+    if (def.name.startsWith("_")) return;
+    const documents = this.documentsRead;
+    const bytes = this.bytesRead;
+    this.reads.record(() => {
+      this.documentsRead = documents;
+      this.bytesRead = bytes;
+    });
     this.documentsRead += 1;
-    this.bytesRead += Meter.document(row);
+    this.bytesRead += this.document(def, row);
     if (this.documentsRead > DOCUMENTS_READ)
       Meter.refuse(
         `Too many documents read in a single function execution (limit: ${DOCUMENTS_READ}). ${OVER_LIMIT_HELP}`,
@@ -83,6 +115,10 @@ export class Meter {
     if (ids === undefined) this.points.set(table, (ids = new Set()));
     if (ids.has(id)) return;
     ids.add(id);
+    this.reads.record(() => {
+      ids.delete(id);
+      this.ranges -= 1;
+    });
     this.counted(1);
   }
 
@@ -110,16 +146,20 @@ export class Meter {
       if (Intervals.compare(at.lower, span.lower) < 0) span.lower = at.lower;
       if (Intervals.compare(at.upper, span.upper) > 0) span.upper = at.upper;
     }
-    spans.splice(low, end - low, span);
-    this.counted(1 - (end - low));
+    const merged = spans.splice(low, end - low, span);
+    this.reads.record(() => {
+      spans.splice(low, 1, ...merged);
+      this.ranges -= 1 - merged.length;
+    });
+    this.counted(1 - merged.length);
   }
 
-  /** One insert, patch, replace or delete, leaving `row` (none for a delete). */
-  write(row: object | undefined): void {
+  /** One insert, patch, replace or delete of `def`, leaving `row` (none for a delete). */
+  write(def: TableDef, row: object | undefined): void {
     const documents = this.documentsWritten;
     const bytes = this.bytesWritten;
     this.documentsWritten += 1;
-    this.bytesWritten += row === undefined ? 0 : Meter.document(row);
+    this.bytesWritten += row === undefined ? 0 : this.document(def, row);
     this.journal?.record(() => {
       this.documentsWritten = documents;
       this.bytesWritten = bytes;
@@ -158,14 +198,16 @@ export class Meter {
   }
 
   /**
-   * A document's size as Convex measures it (convex-js `values/size.ts`), its `_id` at the size
-   * of an id the deployment mints, since the deployment's id for the row is what it counts.
+   * A document's size as Convex measures it (convex-js `values/size.ts`), its `_id` the hosted id
+   * the deployment holds the row under, since that is the document it counts.
    */
-  private static document(row: object): number {
+  private document(def: TableDef, row: object): number {
     const value = Meter.convex(row);
     const id = value["_id"];
-    const size = getConvexSize(value);
-    return typeof id === "string" ? size - getConvexSize(id) - 4 + HOSTED_ID : size + HOSTED_ID;
+    let length = this.ids.get(def.name);
+    if (length === undefined) this.ids.set(def.name, (length = hostedIdLength(this.store, def)));
+    const size = getConvexSize(value) + DocumentSize.id(length);
+    return typeof id === "string" ? size - DocumentSize.id(id.length) : size;
   }
 
   private static refuse(message: string): never {

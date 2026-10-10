@@ -1,15 +1,10 @@
-import { CommitTsPlaceholder, getConvexSize, getDocumentSize } from "convex/values";
+import { CommitTsPlaceholder } from "convex/values";
 
 /** convex-backend `crates/common/src/document.rs` `MAX_USER_SIZE`. */
 export const MAX_DOCUMENT_BYTES = 1 << 20;
 
-/**
- * What a document's `_id` and `_creationTime` add to it, as convex-js `getDocumentSize` counts
- * them for a document that does not hold them yet: a hosted id of 32 characters, as most tables'
- * are, since a device's own ids are not the ones the deployment will store.
- */
-const SYSTEM_BYTES = getDocumentSize({}) - getConvexSize({});
-const ID_BYTES = getDocumentSize({ _creationTime: 0 }) - getConvexSize({ _creationTime: 0 });
+/** What `_creationTime` adds to a document: `"_creationTime"`, its terminator and a float. */
+const CREATION_BYTES = 14 + 9;
 
 const UNITS = ["B", "KiB", "MiB", "GiB"] as const;
 
@@ -18,6 +13,13 @@ const UNITS = ["B", "KiB", "MiB", "GiB"] as const;
  * `getConvexSize`), added one node at a time as a walk visits them.
  */
 export class DocumentSize {
+  /**
+   * The shortest hosted id, a deployment table numbered below 128 (convex-backend
+   * `crates/value/src/id_v6.rs`: base32 of a one-byte varint, sixteen bytes and a two-byte
+   * checksum); a longer table number spells up to 37 characters. A bound measured with it never
+   * refuses what the deployment accepts.
+   */
+  static readonly SHORTEST_ID = 31;
   bytes = 0;
 
   /** Adds what `value` holds itself: an object's keys are added by {@link key}, its entries apart. */
@@ -44,16 +46,25 @@ export class DocumentSize {
     this.bytes += DocumentSize.utf8(key) + 1;
   }
 
-  /** The stored document's size: what the walk measured, with `_id` and `_creationTime`. */
+  /**
+   * The stored document's size but its `_id`: what the walk measured, with `_creationTime`. The
+   * `_id` is the hosted id its table decides, {@link id}.
+   */
   get document(): number {
-    return this.bytes + SYSTEM_BYTES;
+    return this.bytes + CREATION_BYTES;
+  }
+
+  /** What an `_id` of a hosted id `length` characters long adds to a document. */
+  static id(length: number): number {
+    return 4 + 2 + length;
   }
 
   /**
    * The size of `row` stored as a document: its own `_id` and `_creationTime` when it holds them,
-   * else what {@link document} counts for each. Walked without recursion.
+   * else an `_id` of a hosted id `id` characters long and a `_creationTime`. Walked without
+   * recursion.
    */
-  static measure(row: Record<string, unknown>): number {
+  static measure(row: Record<string, unknown>, id = DocumentSize.SHORTEST_ID): number {
     const size = new DocumentSize();
     const stack: unknown[] = [row];
     while (stack.length > 0) {
@@ -73,8 +84,8 @@ export class DocumentSize {
         }
       }
     }
-    if (row._id === undefined) size.bytes += ID_BYTES;
-    if (row._creationTime === undefined) size.bytes += SYSTEM_BYTES - ID_BYTES;
+    if (row._id === undefined) size.bytes += DocumentSize.id(id);
+    if (row._creationTime === undefined) size.bytes += CREATION_BYTES;
     return size.bytes;
   }
 

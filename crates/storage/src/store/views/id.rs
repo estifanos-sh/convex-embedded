@@ -1,5 +1,10 @@
 use super::{scoped, subviews};
-use crate::store::{IdMapping, Ident, StorageError};
+use crate::store::{IdMapping, Ident, StorageError, TablePlacement};
+
+/// The shortest hosted id, a deployment table numbered below 128 (convex-backend
+/// `crates/value/src/id_v6.rs`: base32 of a one-byte varint, sixteen bytes and a two-byte
+/// checksum).
+const SHORTEST_HOSTED_ID: usize = 31;
 
 scoped! { Id, Local, Hosted }
 
@@ -77,6 +82,24 @@ impl Local<'_> {
 }
 
 impl Hosted<'_> {
+    /// The length of the hosted ids `table`'s rows hold or will hold: every id of one deployment
+    /// table has the same length, its table number's. A table no mapping names yet, and a device
+    /// table, which the deployment never holds, take the shortest, so a bound measured with it
+    /// never refuses what the deployment accepts.
+    pub fn length(&self, table: &str) -> Result<usize, StorageError> {
+        self.store.read(|txn| {
+            Ident::decode(table)?;
+            if txn.store().def(table)?.placement != TablePlacement::Replicated {
+                return Ok(SHORTEST_HOSTED_ID);
+            }
+            let identity = txn.identity_key.read();
+            let held = txn
+                .driver
+                .keys(&mut |keys| keys.id_mapping_any(&identity, table))?;
+            Ok(held.map_or(SHORTEST_HOSTED_ID, |id| id.len()))
+        })
+    }
+
     /// A hosted id of `table` some mapping names, live or deleted: every id of one deployment
     /// table carries the same table number.
     pub fn any(&self, table: &str) -> Result<Option<String>, StorageError> {

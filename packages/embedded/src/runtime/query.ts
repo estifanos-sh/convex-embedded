@@ -663,7 +663,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     let exhausted = false;
     const consume = (row: StoredDoc): void => {
       scan?.read(row);
-      meter?.read(row);
+      meter?.read(def, row);
       last = row;
     };
     let cursor: string | undefined;
@@ -859,7 +859,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         if (taken.length > charged) {
           charged = taken.length;
           this.meter?.point(this.def.name, stored._id);
-          this.meter?.read(stored);
+          this.meter?.read(this.def, stored);
         }
         this.tracker?.doc?.(this.def.name, stored._id);
         const doc = watch ? watch(stored) : stored;

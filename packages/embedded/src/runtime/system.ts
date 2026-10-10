@@ -122,7 +122,8 @@ export class System implements SystemReader {
 
   /**
    * The row a handler's `get` names, charged as Convex charges a point read of its table's id
-   * index. A hosted id names no table, so each one's mapping is read until one holds it.
+   * index; a system document counts toward no user read total. A hosted id names no table, so each
+   * one's mapping is read until one holds it.
    */
   private async charged(table: string | undefined, id: string): Promise<StoredDoc | null> {
     for (const candidate of table === undefined ? TABLES.keys() : [table]) {
@@ -130,9 +131,7 @@ export class System implements SystemReader {
       const local = await this.local(candidate, id);
       if (local === undefined) continue;
       this.meter?.point(candidate, local);
-      const row = await this.row(candidate, local);
-      if (row !== null) this.meter?.read(row);
-      return row;
+      return await this.row(candidate, local);
     }
     return null;
   }

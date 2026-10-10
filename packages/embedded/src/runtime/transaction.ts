@@ -281,12 +281,14 @@ export class Transaction {
   private readonly journal = new Journal();
   readonly effects = new Effects(this.journal);
   /** What the whole transaction reads, writes and schedules, across every scope and nested call. */
-  readonly meter = new Meter(this.journal);
+  readonly meter: Meter;
 
   constructor(
     private readonly core: Pick<Core, "store" | "scope" | "registry">,
     private readonly options: TransactionOptions,
-  ) {}
+  ) {
+    this.meter = new Meter(core.store, this.journal);
+  }
 
   writer(scope: RuntimeScope): Writer<GenericDataModel> {
     let existing = this.writers.get(scope.instancePath);

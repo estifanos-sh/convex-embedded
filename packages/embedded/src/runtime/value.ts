@@ -26,7 +26,8 @@ const SYSTEM_FIELDS = 2;
 
 /**
  * A document's data as a write stages it: checked and copied, whether it holds a pending commit
- * timestamp, and its size as Convex measures the stored document, system fields included.
+ * timestamp, and its size as Convex measures the stored document, `_creationTime` included and
+ * `_id` not: that is the hosted id its table decides (`hostedIdLength`).
  */
 export interface RowData {
   readonly value: Record<string, unknown>;

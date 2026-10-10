@@ -38,23 +38,29 @@ fn invalid(what: &str) -> Failure {
 /// `crates/common/src/document.rs` `MAX_USER_SIZE`).
 const MAX_DOCUMENT_BYTES: usize = 1 << 20;
 
-/// What `_id` and `_creationTime` add to a document's data, as convex-js `getDocumentSize` counts
-/// them for a document that does not hold them yet; the runtime measures the same
-/// (`packages/embedded/src/lib/size.ts`).
-const SYSTEM_BYTES: usize = 38 + 23;
+/// What `_creationTime` adds to a document's data (`"_creationTime"`, its terminator and a
+/// float), as convex-backend `crates/value/src/size.rs` counts it.
+const CREATION_BYTES: usize = 14 + 9;
 
-/// A document's data as the store takes it: an object within the size bound.
+/// A document's data as the store takes it: an object.
 fn document(data: Value) -> Result<Value, Failure> {
     if !matches!(data, Value::Object(_)) {
         return Err(invalid(
             "document data: stored document data must be an object",
         ));
     }
-    let size = data.size() + SYSTEM_BYTES;
+    Ok(data)
+}
+
+/// Refuses data past Convex's document size once it holds an `_id` of the hosted length `id`
+/// (`"_id"`, its terminator, and the string's marker, text and terminator); the runtime measures
+/// the same (`packages/embedded/src/lib/size.ts`).
+fn sized(data: &Value, id: usize) -> Result<(), Failure> {
+    let size = data.size() + CREATION_BYTES + 4 + 2 + id;
     if size > MAX_DOCUMENT_BYTES {
         return Err(oversized(size));
     }
-    Ok(data)
+    Ok(())
 }
 
 /// Convex's refusal of a document `size` bytes long, its sizes in `humansize`'s `BINARY` format.
@@ -764,6 +770,9 @@ impl Handler for EmbeddedStore {
 
     fn commit(&self, batch: WriteBatch, options: CommitOptions) -> Result<CommitResult, Failure> {
         let include_changes = options.include_changes;
+        for write in &batch.doc_writes {
+            sized(&write.data, self.id().hosted().length(&write.table)?)?;
+        }
         let batch = batch.try_into()?;
         let options = options.try_into()?;
         let result = self.doc().commit(batch, &options)?;

@@ -48,9 +48,15 @@ export class Queries {
     });
     let storage: FileReader | undefined;
     // A query inside a mutation reads through the mutation's writer, which builds every field.
+    // The deployment runs a query once, so only the pass that answers is charged: a top-level
+    // pass counts on a meter of its own, and a nested pass that runs again rewinds what the last
+    // one charged its caller's (or its transaction's) meter.
+    const shared = options.meter ?? tx?.meter;
+    const mark = shared?.mark();
+    let passes = 0;
     const { value, disclosure } = await Disclosure.run((disclosure) => {
-      // Each run of the handler is one execution: a run that runs again counts afresh.
-      const meter = options.meter ?? new Meter();
+      if (passes++ > 0 && mark !== undefined) shared?.rewind(mark);
+      const meter = shared ?? new Meter(core.store);
       const db =
         tx?.writer(resolved.scope) ??
         new Reader<GenericDataModel>(
