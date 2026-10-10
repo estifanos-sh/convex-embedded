@@ -443,7 +443,8 @@ impl Keys<'_> {
     }
 
     /// Hands the chunks of `image` from ordinal `from` to `visit`, in order, borrowed where the
-    /// engine keeps them, while `visit` answers `true`.
+    /// engine keeps them, while `visit` answers `true`. An image is read once and in order, so
+    /// the engine's cache passes its chunks by.
     pub(crate) fn image_chunks_from(
         &mut self,
         identity: &str,
@@ -453,11 +454,12 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let prefix = self.image_key(identity, image);
         let after = (from > 0).then(|| prefix.clone().ordinal(from - 1).into_bytes());
-        self.range(
+        self.range_as(
             &prefix,
             after.as_deref(),
             lsm::Order::Asc,
             usize::MAX,
+            lsm::Admit::Pass,
             &mut |_, value| visit(value),
         )
     }
@@ -471,11 +473,12 @@ impl Keys<'_> {
         visit: &mut dyn FnMut(&[u8]) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
         let prefix = self.image_key(identity, image);
-        self.range(
+        self.range_as(
             &prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
+            lsm::Admit::Pass,
             &mut |_, value| {
                 visit(value)?;
                 Ok(true)

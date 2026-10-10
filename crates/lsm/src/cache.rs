@@ -7,7 +7,8 @@ use crate::segment::Block;
 /// evicted by CLOCK: the ring's front is next to go, a block hit since it was last passed goes to
 /// the back instead, and a block a long scan read goes in at the front. With room, a scan's blocks
 /// stay for a scan that repeats; when full, a scan evicts only what it read itself, never the
-/// blocks that point reads keep hitting. A block of large values is never held ([`Block::large`]).
+/// blocks that point reads keep hitting. A read of bytes read once and in sequence passes the cache by
+/// ([`crate::Admit::Pass`]).
 pub(crate) struct Cache {
     budget: usize,
     state: Mutex<Held>,
@@ -81,9 +82,6 @@ impl Cache {
     }
 
     fn insert(&self, key: (u64, usize), decoded: &Arc<Block>, cold: bool, referenced: bool) {
-        if decoded.large() {
-            return;
-        }
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = held.entry(key) {
             entry.referenced |= referenced;

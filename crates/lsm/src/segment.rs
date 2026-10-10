@@ -20,8 +20,9 @@ use std::sync::Arc;
 use crate::cache::Cache;
 use crate::checksum::Checksum;
 use crate::codec::Codec;
+use crate::engine::Admit;
 use crate::filter::{self, Filter};
-use crate::frame::{length, take, varint, Item, Source, SEPARATE};
+use crate::frame::{length, take, varint, Item, Source};
 use crate::index::{Index, Keys};
 use crate::range::Ranges;
 use crate::{Error, File, Io};
@@ -619,18 +620,6 @@ impl Block {
         self.slots.len()
     }
 
-    /// Whether every entry holds a value of `SEPARATE` bytes or more: a file's or an image's
-    /// chunk, or a large row. Such a block costs more held than a read costs to fetch, as such a
-    /// value does in the memtable, and a stream of them would displace every block reads keep
-    /// hitting, so the cache never holds one.
-    pub(crate) fn large(&self) -> bool {
-        !self.slots.is_empty()
-            && self.slots.iter().all(|slot| {
-                slot.value
-                    .is_some_and(|(_, size)| size as usize >= SEPARATE)
-            })
-    }
-
     /// The bytes a decoded block holds, as the cache counts them: what it allocated.
     pub(crate) fn size(&self) -> usize {
         std::mem::size_of::<Self>()
@@ -884,6 +873,7 @@ impl Segment {
         &self,
         key: &[u8],
         hash: u64,
+        admit: Admit,
         visit: &mut dyn FnMut(Option<&[u8]>),
     ) -> Result<bool, Error> {
         let table = &self.table;
@@ -893,7 +883,7 @@ impl Segment {
         let Some(block) = table.containing(key) else {
             return Ok(false);
         };
-        let block = self.block(table, block)?;
+        let block = self.block(table, block, admit)?;
         Ok(block.find(key).is_some_and(|at| {
             visit(block.value(at));
             true
@@ -957,7 +947,10 @@ impl Segment {
             }
         }
         if last == number {
-            return Ok(Run::new(number, vec![self.block(table, number)?]));
+            return Ok(Run::new(
+                number,
+                vec![self.block(table, number, Admit::Cache)?],
+            ));
         }
         let start = index.at(number);
         let mut buffer = vec![
@@ -979,14 +972,16 @@ impl Segment {
         Ok(Run::new(number, blocks))
     }
 
-    fn block(&self, table: &Table, number: usize) -> Result<Arc<Block>, Error> {
+    fn block(&self, table: &Table, number: usize, admit: Admit) -> Result<Arc<Block>, Error> {
         if let Some(block) = self.cache.read(self.id, number) {
             return Ok(block);
         }
         let mut bytes = vec![0; table.index.size(number) as usize];
         self.file.read(table.index.at(number), &mut bytes)?;
         let block = Block::decode(&bytes).map(Arc::new)?;
-        self.cache.write(self.id, number, &block, false);
+        if admit == Admit::Cache {
+            self.cache.write(self.id, number, &block, false);
+        }
         Ok(block)
     }
 
@@ -1004,6 +999,7 @@ impl Segment {
         upper: Bound<&'a [u8]>,
         descending: bool,
         readahead: usize,
+        admit: Admit,
     ) -> Source<'a> {
         let table = &self.table;
         let Some((first, last)) = table.overlapping(lower, upper) else {
@@ -1020,6 +1016,7 @@ impl Segment {
             buffer: Vec::new(),
             buffered: 0..0,
             read: 0,
+            admit,
         };
         Box::new(blocks.flat_map(move |block| -> Source<'a> {
             match block {
@@ -1065,6 +1062,7 @@ struct Blocks<'a> {
     buffered: std::ops::Range<usize>,
     /// Blocks yielded so far.
     read: usize,
+    admit: Admit,
 }
 
 impl Blocks<'_> {
@@ -1090,9 +1088,11 @@ impl Blocks<'_> {
             .get(from..from + self.index.size(number) as usize)
             .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?;
         let block = Block::decode(bytes).map(Arc::new)?;
-        segment
-            .cache
-            .write(segment.id, number, &block, self.read >= CACHED);
+        if self.admit == Admit::Cache {
+            segment
+                .cache
+                .write(segment.id, number, &block, self.read >= CACHED);
+        }
         Ok(block)
     }
 

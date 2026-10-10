@@ -97,6 +97,17 @@ impl Batch {
     }
 }
 
+/// Whether a read keeps the segment blocks it decodes in the block cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admit {
+    /// The cache keeps them, as reads that come back to them want.
+    Cache,
+    /// The caller reads these bytes once and in sequence (a file's chunks, an image's): the
+    /// cache passes them by, so streaming them evicts nothing reads keep hitting. A block the
+    /// cache already holds is still read from it.
+    Pass,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
     Asc,
@@ -307,7 +318,7 @@ impl Engine {
 
     pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         let mut out = None;
-        self.read_with(key, &mut |value| out = Some(value.to_vec()))?;
+        self.read_with(key, Admit::Cache, &mut |value| out = Some(value.to_vec()))?;
         Ok(out)
     }
 
@@ -316,6 +327,7 @@ impl Engine {
     pub(crate) fn read_with(
         &self,
         key: &[u8],
+        admit: Admit,
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, Error> {
         let state = self.readable()?;
@@ -340,7 +352,7 @@ impl Engine {
         let mut live = false;
         let hash = filter::hash(key);
         for segment in &state.segments {
-            let held = segment.read(key, hash, &mut |value| {
+            let held = segment.read(key, hash, admit, &mut |value| {
                 if let Some(value) = value {
                     visit(value);
                     live = true;
@@ -434,9 +446,16 @@ impl Engine {
         limit: usize,
     ) -> Result<Vec<Row>, Error> {
         let mut out = Vec::new();
-        self.visit_over(overlay, lower, upper, order, limit, &mut |key, value| {
-            out.push((key.to_vec(), value.to_vec()));
-        })?;
+        self.visit_over(
+            overlay,
+            (lower, upper),
+            order,
+            limit,
+            Admit::Cache,
+            &mut |key, value| {
+                out.push((key.to_vec(), value.to_vec()));
+            },
+        )?;
         Ok(out)
     }
 
@@ -457,10 +476,10 @@ impl Engine {
     pub(crate) fn visit_over(
         &self,
         overlay: &Layer,
-        lower: Bound<&[u8]>,
-        upper: Bound<&[u8]>,
+        (lower, upper): (Bound<&[u8]>, Bound<&[u8]>),
         order: Order,
         limit: usize,
+        admit: Admit,
         visit: &mut dyn FnMut(&[u8], &[u8]),
     ) -> Result<(), Error> {
         let state = self.readable()?;
@@ -485,7 +504,7 @@ impl Engine {
         }
         let readahead = Segment::readahead(state.segments.len());
         for segment in &state.segments {
-            sources.push(segment.range(lower, upper, descending, readahead));
+            sources.push(segment.range(lower, upper, descending, readahead, admit));
             ranges.push(segment.ranges());
         }
         let mut visited = 0;
@@ -846,7 +865,9 @@ impl Engine {
             let readahead = Segment::readahead(members.len());
             let sources = members
                 .iter()
-                .map(|segment| segment.range(lower, Bound::Unbounded, false, readahead))
+                .map(|segment| {
+                    segment.range(lower, Bound::Unbounded, false, readahead, Admit::Cache)
+                })
                 .collect();
             let shadows = members.iter().map(|segment| segment.ranges()).collect();
             let mut merged = Merge::new(sources, shadows, false);
@@ -1284,6 +1305,16 @@ impl Transaction {
     /// Hands the live value of `key` to `visit`, borrowed from the transaction, the memtable or
     /// a cached block; answers whether there was one.
     pub fn read_with(&self, key: &[u8], visit: &mut dyn FnMut(&[u8])) -> Result<bool, Error> {
+        self.read_as(key, Admit::Cache, visit)
+    }
+
+    /// [`Self::read_with`], keeping the blocks it decodes in the cache as `admit` says.
+    pub fn read_as(
+        &self,
+        key: &[u8],
+        admit: Admit,
+        visit: &mut dyn FnMut(&[u8]),
+    ) -> Result<bool, Error> {
         match self.overlay.points.get(key) {
             Some(Some(value)) => {
                 visit(value);
@@ -1291,7 +1322,7 @@ impl Transaction {
             }
             Some(None) => Ok(false),
             None if self.overlay.ranges.covers(key) => Ok(false),
-            None => self.engine.read_with(key, visit),
+            None => self.engine.read_with(key, admit, visit),
         }
     }
 
@@ -1326,8 +1357,21 @@ impl Transaction {
         limit: usize,
         visit: &mut dyn FnMut(&[u8], &[u8]),
     ) -> Result<(), Error> {
+        self.visit_as(lower, upper, order, limit, Admit::Cache, visit)
+    }
+
+    /// [`Self::visit`], keeping the blocks it decodes in the cache as `admit` says.
+    pub fn visit_as(
+        &self,
+        lower: Bound<&[u8]>,
+        upper: Bound<&[u8]>,
+        order: Order,
+        limit: usize,
+        admit: Admit,
+        visit: &mut dyn FnMut(&[u8], &[u8]),
+    ) -> Result<(), Error> {
         self.engine
-            .visit_over(&self.overlay, lower, upper, order, limit, visit)
+            .visit_over(&self.overlay, (lower, upper), order, limit, admit, visit)
     }
 
     pub fn write(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {

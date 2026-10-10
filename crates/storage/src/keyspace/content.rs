@@ -166,7 +166,8 @@ impl Keys<'_> {
     }
 
     /// Hands chunk `index` of `content` to `visit`, borrowed where the engine keeps it; answers
-    /// whether it exists.
+    /// whether it exists. A file's chunks are read once and in order, so the engine's cache
+    /// passes them by.
     pub(crate) fn chunk_read(
         &mut self,
         content: u64,
@@ -174,7 +175,7 @@ impl Keys<'_> {
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, StorageError> {
         let key = self.chunk_key(content, index);
-        self.read_with(&key, visit)
+        self.read_as(&key, lsm::Admit::Pass, visit)
     }
 
     /// Drops every chunk of `content`: one range deletion, whatever its size.

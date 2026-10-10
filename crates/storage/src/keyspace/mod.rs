@@ -73,7 +73,17 @@ impl<'t> Keys<'t> {
         key: &[u8],
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, StorageError> {
-        self.txn.read_with(key, visit).map_err(engine)
+        self.read_as(key, lsm::Admit::Cache, visit)
+    }
+
+    /// [`Self::read_with`], keeping what the engine decodes in its cache as `admit` says.
+    pub(crate) fn read_as(
+        &mut self,
+        key: &[u8],
+        admit: lsm::Admit,
+        visit: &mut dyn FnMut(&[u8]),
+    ) -> Result<bool, StorageError> {
+        self.txn.read_as(key, admit, visit).map_err(engine)
     }
 
     /// Hands the value each of `keys` holds to `visit` with its position among them. Keys in
@@ -109,14 +119,22 @@ impl<'t> Keys<'t> {
         limit: usize,
         visit: &mut dyn FnMut(&[u8], &[u8]),
     ) -> Result<(), StorageError> {
-        let mut visited = 0u64;
+        self.visit_as(lower, upper, order, limit, lsm::Admit::Cache, visit)
+    }
+
+    /// [`Self::visit`], keeping what the engine decodes in its cache as `admit` says.
+    pub(crate) fn visit_as(
+        &mut self,
+        lower: Bound<&[u8]>,
+        upper: Bound<&[u8]>,
+        order: lsm::Order,
+        limit: usize,
+        admit: lsm::Admit,
+        visit: &mut dyn FnMut(&[u8], &[u8]),
+    ) -> Result<(), StorageError> {
         self.txn
-            .visit(lower, upper, order, limit, &mut |key, value| {
-                visited += 1;
-                visit(key, value);
-            })
-            .map_err(engine)?;
-        Ok(())
+            .visit_as(lower, upper, order, limit, admit, visit)
+            .map_err(engine)
     }
 
     pub(crate) fn scan(

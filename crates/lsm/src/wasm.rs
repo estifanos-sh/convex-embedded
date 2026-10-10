@@ -227,7 +227,9 @@ pub(crate) unsafe extern "C" fn lsm_read(pointer: *const u8, length: usize) -> i
     let key = unsafe { bytes(pointer, length) };
     let mut absent = false;
     let answered = with(|engine, result| {
-        absent = !engine.read_with(key, &mut |value| result.extend_from_slice(value))?;
+        absent = !engine.read_with(key, crate::Admit::Cache, &mut |value| {
+            result.extend_from_slice(value);
+        })?;
         Ok(())
     });
     if answered == 0 && absent {
@@ -266,10 +268,10 @@ pub(crate) unsafe extern "C" fn lsm_scan(
         };
         engine.visit_over(
             &Layer::default(),
-            Bound::Included(lower),
-            upper,
+            (Bound::Included(lower), upper),
             order,
             limit as usize,
+            crate::Admit::Cache,
             &mut |key, value| {
                 result.extend_from_slice(&length(key.len()).to_le_bytes());
                 result.extend_from_slice(key);

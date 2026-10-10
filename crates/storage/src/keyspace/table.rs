@@ -261,6 +261,19 @@ impl Keys<'_> {
         limit: usize,
         visit: &mut Visit<'_>,
     ) -> Result<(), StorageError> {
+        self.range_as(prefix, after, order, limit, lsm::Admit::Cache, visit)
+    }
+
+    /// [`Self::range`], keeping what the engine decodes in its cache as `admit` says.
+    pub(crate) fn range_as(
+        &mut self,
+        prefix: &Key,
+        after: Option<&[u8]>,
+        order: lsm::Order,
+        limit: usize,
+        admit: lsm::Admit,
+        visit: &mut Visit<'_>,
+    ) -> Result<(), StorageError> {
         let end = prefix.end();
         let skip = prefix.as_bytes().len();
         let mut resume = after.map(<[u8]>::to_vec);
@@ -284,7 +297,7 @@ impl Keys<'_> {
             let batch = left.min(BATCH);
             let mut got = 0usize;
             let mut last = Vec::new();
-            self.visit(lower, upper, order, batch, &mut |key, value| {
+            self.visit_as(lower, upper, order, batch, admit, &mut |key, value| {
                 got += 1;
                 if matches!(outcome, Ok(true)) {
                     outcome = visit(Fields::new(key, skip), value);
