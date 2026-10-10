@@ -2,6 +2,7 @@ import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { record } from "../lib/record";
 import { mergeValue, valueKey } from "./value.js";
 import type { FieldKind } from "./editor";
+import { Myers } from "./myers";
 
 /** A text window whose minimal diff needs more hunks than this is one hunk. */
 export const DIFF_HUNKS = 64;
@@ -125,12 +126,12 @@ export class Diff {
       suffix += 1;
     if (prefix > 0 && high(base.charCodeAt(prefix - 1))) prefix -= 1;
     if (suffix > 0 && low(base.charCodeAt(base.length - suffix))) suffix -= 1;
-    const removed = Array.from(base.slice(prefix, base.length - suffix));
-    const inserted = Array.from(written.slice(prefix, written.length - suffix));
+    const removed = codePoints(base, prefix, base.length - suffix);
+    const inserted = codePoints(written, prefix, written.length - suffix);
     if (removed.length === 0 && inserted.length === 0) return [];
     const offset = scalars(base, prefix);
     const hunks = this.#window(removed, inserted) ?? [
-      { index: 0, remove: removed.length, insert: inserted.join("") },
+      { index: 0, remove: removed.length, insert: written.slice(prefix, written.length - suffix) },
     ];
     return hunks.map(({ index, remove, insert }) =>
       Object.freeze({ type: "splice", index: offset + index, remove, insert }),
@@ -142,62 +143,14 @@ export class Diff {
    * than {@link DIFF_HUNKS} hunks: past either the window is one hunk, so no write is quadratic.
    */
   #window(
-    removed: readonly string[],
-    inserted: readonly string[],
+    removed: Uint32Array,
+    inserted: Uint32Array,
   ): { index: number; remove: number; insert: string }[] | undefined {
-    const n = removed.length;
-    const m = inserted.length;
-    if (n === 0 || m === 0) return undefined;
-    const budget = DIFF_WORK * (n + m);
-    const max = n + m;
-    const v = new Int32Array(2 * max + 1);
-    // Round d reads only diagonals of the other parity, so it updates `v` in place, and the
-    // backtrack reads round d's input on diagonals -d..d alone, of which diagonal d holds the 0 no
-    // round has reached yet: the trace keeps diagonals -d..d - 1.
-    const trace: Int32Array[] = [];
-    let spent = 0;
-    for (let d = 0; d <= max; d += 1) {
-      trace.push(v.slice(max - d, max + d));
-      for (let k = -d; k <= d; k += 2) {
-        const down = k === -d || (k !== d && (v[k - 1 + max] ?? 0) < (v[k + 1 + max] ?? 0));
-        let x = down ? (v[k + 1 + max] ?? 0) : (v[k - 1 + max] ?? 0) + 1;
-        let y = x - k;
-        while (x < n && y < m && removed[x] === inserted[y]) {
-          x += 1;
-          y += 1;
-          spent += 1;
-        }
-        spent += 1;
-        v[k + max] = x;
-        if (x >= n && y >= m) {
-          return this.#hunks(trace, removed, inserted, k);
-        }
-      }
-      if (spent > budget) {
-        return undefined;
-      }
-    }
-    return undefined;
-  }
-
-  #hunks(
-    trace: readonly Int32Array[],
-    removed: readonly string[],
-    inserted: readonly string[],
-    last: number,
-  ): { index: number; remove: number; insert: string }[] | undefined {
-    const edits: { at: number; remove: boolean; value: string }[] = [];
-    let k = last;
-    for (const [d, band] of [...trace.entries()].slice(1).reverse()) {
-      const down = k === -d || (k !== d && (band[k - 1 + d] ?? 0) < (band[k + 1 + d] ?? 0));
-      const previous = down ? k + 1 : k - 1;
-      const px = band[previous + d] ?? 0;
-      const py = px - previous;
-      if (down) edits.push({ at: px, remove: false, value: inserted[py] ?? "" });
-      else edits.push({ at: px, remove: true, value: "" });
-      k = previous;
-    }
-    edits.reverse();
+    if (removed.length === 0 || inserted.length === 0) return undefined;
+    const edits = new Myers(removed, inserted).script(
+      DIFF_WORK * (removed.length + inserted.length),
+    );
+    if (edits === undefined) return undefined;
     const hunks: { index: number; remove: number; insert: string }[] = [];
     for (const edit of edits) {
       const open = hunks.at(-1);
@@ -205,7 +158,7 @@ export class Diff {
       const hunk = reaches ? open : { index: edit.at, remove: 0, insert: "" };
       if (!reaches) hunks.push(hunk);
       if (edit.remove) hunk.remove += 1;
-      else hunk.insert += edit.value;
+      else hunk.insert += String.fromCodePoint(edit.scalar);
     }
     return hunks.length > DIFF_HUNKS ? undefined : hunks;
   }
@@ -240,6 +193,22 @@ function high(unit: number): boolean {
 
 function low(unit: number): boolean {
   return unit >= 0xdc00 && unit <= 0xdfff;
+}
+
+/**
+ * The code points of `value`'s code units `from ..< to`, read as `Array.from` reads them: a pair
+ * as one, a lone surrogate as itself.
+ */
+function codePoints(value: string, from: number, to: number): Uint32Array {
+  let length = 0;
+  for (let at = from; at < to; length += 1) at += (value.codePointAt(at) ?? 0) > 0xffff ? 2 : 1;
+  const points = new Uint32Array(length);
+  for (let at = from, index = 0; at < to; index += 1) {
+    const point = value.codePointAt(at) ?? 0;
+    points[index] = point;
+    at += point > 0xffff ? 2 : 1;
+  }
+  return points;
 }
 
 /** The scalars the first `units` code units of `value` hold. */
