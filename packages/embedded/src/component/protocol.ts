@@ -164,17 +164,28 @@ export const sweepPass = internalMutation({
   },
 });
 
-export const causalRead = query({
-  /** `limit` bounds the effects one page returns, a share of a batched read's budget. */
-  args: { ...fieldRequest, cursor: v.union(v.int64(), v.null()), limit: v.optional(v.number()) },
-  returns: v.union(
-    v.object({
-      kind: v.literal("stale"),
-      checkpoint: mergeCheckpointManifestValidator.optional(),
-    }),
-    v.object({ ...effectPage, checkpoint: mergeCheckpointManifestValidator.optional() }),
+/**
+ * One page of each named field's log past its cursor, the fields read together in one query;
+ * `limit` bounds the effects each page returns, a share of the read's budget.
+ */
+export const causalReads = query({
+  args: {
+    reads: v.array(v.object({ ...fieldRequest, cursor: v.union(v.int64(), v.null()) })),
+    limit: v.number(),
+  },
+  returns: v.array(
+    v.union(
+      v.object({
+        kind: v.literal("stale"),
+        checkpoint: mergeCheckpointManifestValidator.optional(),
+      }),
+      v.object({ ...effectPage, checkpoint: mergeCheckpointManifestValidator.optional() }),
+    ),
   ),
-  handler: (ctx, args) => new Pull(ctx).causal(args),
+  handler: (ctx, { reads, limit }) => {
+    const pull = new Pull(ctx);
+    return Promise.all(reads.map((read) => pull.causal({ ...read, limit })));
+  },
 });
 
 export const checkpointRead = query({

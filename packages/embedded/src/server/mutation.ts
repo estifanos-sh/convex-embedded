@@ -188,7 +188,8 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         replay.mutationId,
         replay.inserts,
         capture.inserts(),
-        (local, id) => effects.fits(local, id, seeded),
+        (local) => effects.seeds(local),
+        seeded,
       );
       for (const { table, id, localId } of inserts.taken) {
         if (localId !== undefined) capture.lineages.inserted(table, id, localId);

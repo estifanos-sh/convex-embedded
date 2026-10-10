@@ -41,42 +41,46 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         string,
         Name
       >;
-      causalRead: FunctionReference<
+      causalReads: FunctionReference<
         "query",
         "internal",
         {
-          cursor: bigint | null;
-          field: string;
-          limit?: number;
-          rowId: string;
-          table: string;
+          limit: number;
+          reads: Array<{
+            cursor: bigint | null;
+            field: string;
+            rowId: string;
+            table: string;
+          }>;
         },
-        | {
-            checkpoint?: {
-              bytes: number;
-              hash: ArrayBuffer;
-              id: string;
-              throughCursor?: bigint;
-            };
-            kind: "stale";
-          }
-        | {
-            checkpoint?: {
-              bytes: number;
-              hash: ArrayBuffer;
-              id: string;
-              throughCursor?: bigint;
-            };
-            continueCursor: bigint | null;
-            effects: Array<{
-              bytes: ArrayBuffer;
-              cursor: bigint;
-              effectId: ArrayBuffer;
-              hash: ArrayBuffer;
-              learned?: ArrayBuffer;
-            }>;
-            isDone: boolean;
-          },
+        Array<
+          | {
+              checkpoint?: {
+                bytes: number;
+                hash: ArrayBuffer;
+                id: string;
+                throughCursor?: bigint;
+              };
+              kind: "stale";
+            }
+          | {
+              checkpoint?: {
+                bytes: number;
+                hash: ArrayBuffer;
+                id: string;
+                throughCursor?: bigint;
+              };
+              continueCursor: bigint | null;
+              effects: Array<{
+                bytes: ArrayBuffer;
+                cursor: bigint;
+                effectId: ArrayBuffer;
+                hash: ArrayBuffer;
+                learned?: ArrayBuffer;
+              }>;
+              isDone: boolean;
+            }
+        >,
         Name
       >;
       checkpointRead: FunctionReference<
@@ -168,7 +172,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replicaId: string;
                 replicaRoot: string;
                 runtime: {
-                  contractId: "sha256:f727b95fae21f778aecbbbdb8f8e7f77cccd1333928a6b112f7e9c0c0fd37c8d";
+                  contractId: "sha256:d82c3a92444ffd28f16fc17c66f28bc657c140778aabb1b6656c7bbb7e1233f6";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -220,7 +224,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:f727b95fae21f778aecbbbdb8f8e7f77cccd1333928a6b112f7e9c0c0fd37c8d";
+                  contractId: "sha256:d82c3a92444ffd28f16fc17c66f28bc657c140778aabb1b6656c7bbb7e1233f6";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };

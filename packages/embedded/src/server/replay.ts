@@ -16,6 +16,7 @@ import { revisionValidator } from "../contract/revision";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import { hostedError } from "../lib/error";
 import { Value } from "../runtime/value";
+import { Seeds, type Seed } from "./seeds";
 
 /** The argument a replicated mutation's replay envelope travels under; reserved from applications. */
 export const REPLAY_FIELD = "embeddedReplay";
@@ -201,7 +202,7 @@ export type InsertMatch = {
 /**
  * Matches the device's inserts to the run's: within each table the device's take the run's in
  * order, except that where the run made more rows of a table than the device did, a device insert
- * whose seeds `fits` a later run row takes that row: a run that inserts a row the device never did
+ * whose seeds a later run row holds takes the first such row: a run that inserts a row the device never did
  * (a block another writer removed, made again) ahead of the device's own still gives the device's
  * seed the row holding its value. The run wins, so a
  * device insert left over names a row the deployment never made, and a run insert left over is
@@ -211,7 +212,8 @@ export function matchInserts(
   mutationId: string,
   expected: ReplayRequest["inserts"],
   actual: ReadonlyArray<{ table: string; id: string }>,
-  fits: (localId: string, id: string) => boolean | undefined = () => undefined,
+  seeds: (localId: string) => readonly Seed[] | undefined = () => undefined,
+  values: ReadonlyMap<string, unknown> = new Map(),
 ): InsertMatch {
   if (
     expected.some((insert, index) => insert.mutationId !== mutationId || insert.ordinal !== index)
@@ -228,6 +230,14 @@ export function matchInserts(
   }
   const counts = new Map<string, number>();
   for (const { table } of expected) counts.set(table, (counts.get(table) ?? 0) + 1);
+  const indexes = new Map<string, Seeds>();
+  const index = (table: string, rows: readonly string[]): Seeds => {
+    const found = indexes.get(table);
+    if (found !== undefined) return found;
+    const made = new Seeds(rows, values);
+    indexes.set(table, made);
+    return made;
+  };
   const used = new Set<string>();
   /** Each table's first run row no device insert has taken. */
   const first = new Map<string, number>();
@@ -237,10 +247,8 @@ export function matchInserts(
     const rows = made.get(table) ?? [];
     // Only a run that made more rows of the table than the device did has one to skip.
     const extra = rows.length > (counts.get(table) ?? 0);
-    const fitting =
-      localId === undefined || !extra
-        ? undefined
-        : rows.find((id) => !used.has(id) && fits(localId, id) === true);
+    const seeded = localId === undefined || !extra ? undefined : seeds(localId);
+    const fitting = seeded === undefined ? undefined : index(table, rows).first(seeded, used);
     let at = first.get(table) ?? 0;
     while (at < rows.length && used.has(rows[at] ?? "")) at += 1;
     first.set(table, at);

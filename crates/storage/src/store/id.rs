@@ -1,3 +1,4 @@
+use crate::store::views::id::HOSTED_TABLE_META;
 use crate::types::LocalDocumentId;
 
 use super::{AuthoritativeRow, EmbeddedStore, IdMapping, IdMappingContent, StorageError, Txn};
@@ -15,7 +16,27 @@ impl Txn<'_> {
     pub(super) fn id_write(&self, mapping: &IdMapping) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(&mut |keys| keys.id_mapping_write(&identity, mapping))
+            .keys(&mut |keys| keys.id_mapping_write(&identity, mapping))?;
+        match mapping.convex_id() {
+            Some(convex_id) => self.hosted_length_note(&mapping.table, convex_id.len()),
+            None => Ok(()),
+        }
+    }
+
+    /// Keeps the shortest hosted id of `table` a mapping has named: every id of one deployment
+    /// table has its number's length, and a table the deployment recreates may take a shorter
+    /// one, so the shortest seen never refuses what the deployment accepts.
+    fn hosted_length_note(&self, table: &str, length: usize) -> Result<(), StorageError> {
+        let key = format!("{HOSTED_TABLE_META}{table}");
+        let held = self
+            .read_meta(&key)?
+            .and_then(|bytes| <[u8; 4]>::try_from(bytes.as_slice()).ok())
+            .map(u32::from_le_bytes);
+        let length = u32::try_from(length).unwrap_or(u32::MAX);
+        if held.is_none_or(|held| length < held) {
+            self.write_meta(&key, &length.to_le_bytes())?;
+        }
+        Ok(())
     }
 
     pub(super) fn id_read(

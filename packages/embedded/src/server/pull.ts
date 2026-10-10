@@ -22,7 +22,6 @@ import { hashValue } from "../lib/hash";
 import { hostedError } from "../lib/error";
 import { WIRE_HISTORY_FIELDS } from "../contract/generated";
 import type { Installation } from "./installation";
-import { Numbers } from "./numbers";
 import {
   Page,
   openValidator,
@@ -92,8 +91,6 @@ const pullReturnsValidator = v.union(
     identity: v.any(),
     identityKey: v.string().optional(),
     contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
-    /** Each replicated table's deployment table number, which sizes every id it gives a row. */
-    tables: v.array(v.object({ table: v.string(), number: v.number() })),
   }),
   v.object({ pageIds: v.array(v.string()) }),
   rebaseValidator,
@@ -165,20 +162,10 @@ export class Pull {
         });
       }
       const identity = await ctx.auth.getUserIdentity();
-      // The whole current set: a device replaces what it kept with it.
-      const tables = (
-        await Promise.all(
-          this.installation.tableNames.map(async (table) => {
-            const number = await Numbers.of(ctx.db, table);
-            return number === undefined ? [] : [{ table, number }];
-          }),
-        )
-      ).flat();
       return {
         identity,
         ...(identity ? { identityKey: await hashValue(identity.tokenIdentifier) } : {}),
         contractId,
-        tables,
       };
     }
     if (args.kind === "watch") return await this.#page.watch(ctx, args);
@@ -222,14 +209,27 @@ export class Pull {
     const held = await this.#page.holds(ctx, args);
     // The fields share one read's budget of effects.
     const limit = Math.max(1, Math.floor(HISTORY_EFFECTS / args.reads.length));
-    const answers = [];
-    for (const read of args.reads) {
-      answers.push(
-        held.get(memberKey(read.table, read.rowId))?.includes(read.field) === true
-          ? await ctx.runQuery(component.protocol.causalRead, { ...read, limit })
-          : { kind: "stale" as const },
-      );
-    }
+    const readable = args.reads.filter(
+      (read) => held.get(memberKey(read.table, read.rowId))?.includes(read.field) === true,
+    );
+    const pages =
+      readable.length === 0
+        ? []
+        : await ctx.runQuery(component.protocol.causalReads, {
+            reads: readable.map(({ table, rowId, field, cursor }) => ({
+              table,
+              rowId,
+              field,
+              cursor,
+            })),
+            limit,
+          });
+    let next = 0;
+    const answers = args.reads.map((read) =>
+      held.get(memberKey(read.table, read.rowId))?.includes(read.field) === true
+        ? (pages[next++] ?? { kind: "stale" as const })
+        : { kind: "stale" as const },
+    );
     return { answers };
   }
 }

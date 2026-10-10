@@ -114,18 +114,19 @@ export class Window {
     whole: boolean,
   ): Promise<Window> {
     const named = new Set(scalars);
+    const placed = await order.placed(container, named);
     let first: { rank: number; scalar: string } | undefined;
     let last: { rank: number; scalar: string } | undefined;
     for (const scalar of named) {
       if (!knows(insertionOf(scalar))) continue;
-      const rank = await order.rank(container, scalar);
+      const rank = placed.get(scalar)?.rank;
       if (rank === undefined) continue;
       if (first === undefined || rank < first.rank) first = { rank, scalar };
       if (last === undefined || rank > last.rank) last = { rank, scalar };
     }
     if (first === undefined || last === undefined) return Window.named;
     const neighbours = whole
-      ? await Window.#rendered(order, container, named, first.rank, last.rank)
+      ? await Window.#rendered(order, container, placed, first.rank, last.rank)
       : await Window.#walked(order, container, named, first.rank, last.rank, knows);
     if (neighbours === undefined) return Window.skip;
     return new Window(
@@ -142,21 +143,15 @@ export class Window {
   static async #rendered(
     order: Order,
     container: string,
-    named: ReadonlySet<string>,
+    named: ReadonlyMap<string, { readonly rank: number; readonly shown: boolean }>,
     first: number,
     last: number,
   ): Promise<{ before: string | null; after: string | null } | undefined> {
     const from = await order.shownBefore(container, first);
     const to = await order.shownBefore(container, last + 1);
     let shown = 0;
-    for (const scalar of named) {
-      const rank = await order.rank(container, scalar);
-      if (rank === undefined || rank < first || rank > last) continue;
-      if (
-        (await order.shownBefore(container, rank + 1)) > (await order.shownBefore(container, rank))
-      )
-        shown += 1;
-    }
+    for (const { rank, shown: renders } of named.values())
+      if (rank >= first && rank <= last && renders) shown += 1;
     if (to - from > shown) return undefined;
     const length = await order.length(container);
     const [before] = from === 0 ? [] : await order.scalars(container, from - 1, 1);

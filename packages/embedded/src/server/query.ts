@@ -383,7 +383,7 @@ function withTransport(args: unknown, transport: QueryTransport): Record<string,
 }
 
 function componentIdentity(component: EmbeddedComponent): string {
-  const path = referencePath(component.protocol.causalRead);
+  const path = referencePath(component.protocol.causalReads);
   if (path === undefined) {
     throw hostedError(
       "EMBEDDED_INVARIANT",

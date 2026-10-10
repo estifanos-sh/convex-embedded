@@ -1,27 +1,12 @@
 use super::{scoped, subviews};
-use std::collections::HashMap;
 
 use crate::store::{IdMapping, Ident, StorageError, TablePlacement};
 
 /// The shortest hosted id, a deployment table numbered below 128.
 const SHORTEST_HOSTED_ID: usize = 31;
 
-/// The meta key a deployment table's number is kept under, once the deployment named it.
+/// The meta key the shortest hosted id length a mapping of a table named is kept under.
 pub(crate) const HOSTED_TABLE_META: &str = "hosted_table:";
-
-/// The length of every hosted id of deployment table `number` (convex-backend
-/// `crates/value/src/id_v6.rs`): base32 of the number's varint, sixteen bytes and a two-byte
-/// checksum.
-fn hosted_id_length(number: u32) -> usize {
-    let varint: usize = match number {
-        0..0x80 => 1,
-        0x80..0x4000 => 2,
-        0x4000..0x20_0000 => 3,
-        0x20_0000..0x1000_0000 => 4,
-        _ => 5,
-    };
-    ((varint + 18) * 8).div_ceil(5)
-}
 
 scoped! { Id, Local, Hosted }
 
@@ -100,48 +85,25 @@ impl Local<'_> {
 
 impl Hosted<'_> {
     /// The length of the hosted ids `table`'s rows hold or will hold: every id of one deployment
-    /// table has the same length, its table number's, which the deployment names when a session
-    /// starts ([`Hosted::learn`]) for each table holding a row. Before that, for a table still
-    /// empty, and for a device table, which the deployment never holds, it is the shortest, so a
-    /// bound measured with it never refuses what the deployment accepts.
+    /// table has the same length, its table number's (convex-backend `crates/value/src/id_v6.rs`),
+    /// so it is the length of the hosted ids its mappings name, which the first page or
+    /// settlement carrying one of its rows leaves, the shortest of them when the deployment
+    /// recreated the table. Before that, for a table still empty, and for a device table, which
+    /// the deployment never holds, it is the shortest, so a bound measured with it never refuses
+    /// what the deployment accepts.
     pub fn length(&self, table: &str) -> Result<usize, StorageError> {
         self.store.read(|txn| {
             Ident::decode(table)?;
             if txn.store().def(table)?.placement != TablePlacement::Replicated {
                 return Ok(SHORTEST_HOSTED_ID);
             }
-            let Some(number) = txn.read_meta(&format!("{HOSTED_TABLE_META}{table}"))? else {
+            let Some(length) = txn.read_meta(&format!("{HOSTED_TABLE_META}{table}"))? else {
                 return Ok(SHORTEST_HOSTED_ID);
             };
-            let number = <[u8; 4]>::try_from(number.as_slice()).map_err(|_| {
-                StorageError::Invariant(format!("hosted table number of {table} is not 4 bytes"))
+            let length = <[u8; 4]>::try_from(length.as_slice()).map_err(|_| {
+                StorageError::Invariant(format!("hosted id length of {table} is not 4 bytes"))
             })?;
-            Ok(hosted_id_length(u32::from_le_bytes(number)))
-        })
-    }
-
-    /// Replaces the table numbers kept with those the deployment named: the whole current set,
-    /// one for each replicated table holding a row, so a table it leaves out (empty, or
-    /// recreated and empty again) keeps no number.
-    pub fn learn(&self, tables: &[(String, u32)]) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                let named: HashMap<&str, u32> = tables
-                    .iter()
-                    .map(|(table, number)| (table.as_str(), *number))
-                    .collect();
-                for def in txn.defs() {
-                    if def.placement != TablePlacement::Replicated {
-                        continue;
-                    }
-                    let key = format!("{HOSTED_TABLE_META}{}", def.name);
-                    match named.get(def.name.as_str()) {
-                        Some(number) => txn.write_meta(&key, &number.to_le_bytes())?,
-                        None => txn.delete_meta(&key)?,
-                    }
-                }
-                Ok(())
-            })
+            Ok(usize::try_from(u32::from_le_bytes(length)).unwrap_or(SHORTEST_HOSTED_ID))
         })
     }
 

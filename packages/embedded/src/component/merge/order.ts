@@ -1561,6 +1561,63 @@ export class Order {
   }
 
   /**
+   * The rank of each of `scalars` in the text `container` walks, and whether it renders; one the
+   * text does not hold is absent. The scalars are read grouped by the insertion that wrote them
+   * and the run item that holds them, so each insertion's runs, each leaf and the path above it
+   * are read once, however many of the scalars they hold.
+   */
+  async placed(
+    container: string,
+    scalars: Iterable<string>,
+  ): Promise<Map<string, { readonly rank: number; readonly shown: boolean }>> {
+    const byOp = new Map<string, { scalar: string; offset: number }[]>();
+    for (const scalar of scalars) {
+      const { op, offset } = scalarOf(scalar);
+      const wanted = byOp.get(op);
+      if (wanted === undefined) byOp.set(op, [{ scalar, offset }]);
+      else wanted.push({ scalar, offset });
+    }
+    const out = new Map<string, { rank: number; shown: boolean }>();
+    const prefixes = new Map<Page, number[]>();
+    for (const [op, wanted] of byOp) {
+      const runs = await this.#runs(op);
+      if (runs === undefined) continue;
+      const byHome = new Map<
+        number,
+        { home: string; wanted: { scalar: string; offset: number }[] }
+      >();
+      for (const each of wanted) {
+        if (each.offset >= runs.length) continue;
+        let home: [number, string] | undefined;
+        for (const start of runs.starts) if (start[0] <= each.offset) home = start;
+        if (home === undefined) throw new Finding(`order runs of ${idText(op)} start past 0`);
+        const grouped = byHome.get(home[0]);
+        if (grouped === undefined) byHome.set(home[0], { home: home[1], wanted: [each] });
+        else grouped.wanted.push(each);
+      }
+      for (const [start, { home, wanted: held }] of byHome) {
+        const id = scalarText(op, start);
+        const found = await this.#found(container, await this.#leafOf(container, id, home), id);
+        const run = found?.page.items[found.at]?.run;
+        if (found === undefined || run === undefined) continue;
+        let prefix = prefixes.get(found.page);
+        if (prefix === undefined) {
+          const { items: before } = await this.#before(found.page, 0);
+          prefix = [before];
+          for (const item of found.page.items) prefix.push((prefix.at(-1) ?? 0) + item.items);
+          prefixes.set(found.page, prefix);
+        }
+        const base = (prefix[found.at] ?? 0) - run.start;
+        const offsets = held.map(({ offset }) => offset).toSorted((left, right) => left - right);
+        const shown = new Set(shownAmong(run, offsets));
+        for (const { scalar, offset } of held)
+          out.set(scalar, { rank: base + offset, shown: shown.has(offset) });
+      }
+    }
+    return out;
+  }
+
+  /**
    * The scalars of the text `container` walks from rank `from` up to `to`, rendered or not, in
    * walk order: each with the insertion that wrote it and, when retracted, the retractions that
    * named it. Only the pages on the paths to them are read.

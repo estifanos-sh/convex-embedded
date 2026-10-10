@@ -639,23 +639,6 @@ impl Txn<'_> {
         self.write_meta_for_identity(STORE_META_IDENTITY, key, value)
     }
 
-    pub(super) fn delete_meta(&self, key: &str) -> Result<(), StorageError> {
-        self.driver.keys(&mut |keys| {
-            keys.meta_delete(STORE_META_IDENTITY, key);
-            Ok(())
-        })
-    }
-
-    /// Every table the store declares.
-    pub(super) fn defs(&self) -> Vec<Arc<TableDef>> {
-        self.store()
-            .tables
-            .lock()
-            .values()
-            .map(|table| table.def.clone())
-            .collect()
-    }
-
     pub(super) fn write_meta_for_identity(
         &self,
         identity_key: &str,

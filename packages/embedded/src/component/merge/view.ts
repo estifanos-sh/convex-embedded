@@ -16,22 +16,33 @@ import { Finding, Tree, type TreeRead } from "./tree";
 import { Paths } from "../../merge/clock";
 import { Nodes } from "./nodes";
 
-/** A tree's pages with `written` over them and `removed` gone: what a fold would leave. */
-const overlay =
-  (
-    read: TreeRead,
-    written: ReadonlyMap<string, Uint8Array>,
-    removed: ReadonlySet<string>,
-  ): TreeRead =>
-  async (ranges) => {
+/**
+ * A tree's pages with `written` over them and `removed` gone: what a fold would leave. The written
+ * positions and each read's ranges are walked as two ordered streams, so a read costs its ranges
+ * and the written pages, never their product.
+ */
+const overlay = (
+  read: TreeRead,
+  written: ReadonlyMap<string, Uint8Array>,
+  removed: ReadonlySet<string>,
+): TreeRead => {
+  const positions = [...written.keys()].toSorted(compareText);
+  return async (ranges) => {
     const pages = new Map([...(await read(ranges))].filter(([position]) => !removed.has(position)));
-    for (const [position, bytes] of written) {
-      if (ranges.some(([first, last]) => position >= first && position <= last)) {
-        pages.set(position, bytes.slice().buffer);
+    const ordered = ranges.toSorted(([left], [right]) => compareText(left, right));
+    let at = 0;
+    for (const [first, last] of ordered) {
+      while (at < positions.length && (positions[at] ?? "") < first) at += 1;
+      for (let next = at; next < positions.length; next += 1) {
+        const position = positions[next] ?? "";
+        if (position > last) break;
+        const bytes = written.get(position);
+        if (bytes !== undefined) pages.set(position, bytes.slice().buffer);
       }
     }
     return pages;
   };
+};
 
 /** Every container `value` names. */
 const references = (value: MergeScalar): string[] => {

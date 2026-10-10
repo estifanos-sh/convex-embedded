@@ -1,3 +1,4 @@
+import type { Seed } from "./seeds";
 import { ConvexError, type Infer, type ValidatorJSON } from "convex/values";
 import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
@@ -166,22 +167,14 @@ export class EffectCursor {
   }
 
   /**
-   * Whether the run's row `id` holds every value the device seeded its insert `localId` with;
-   * `undefined` when the device seeded nothing there, so its insert takes the run's in order.
+   * The values the device seeded its insert `localId` with; `undefined` when it seeded nothing,
+   * so its insert takes the run's in order.
    */
-  fits(localId: string, id: string, values: ReadonlyMap<string, unknown>): boolean | undefined {
-    const seeds = this.#seeds.get(localId);
-    if (seeds === undefined) return undefined;
-    return seeds.every((effect) => {
-      const key = `${id}\u0000${effect.field}`;
-      return (
-        values.has(key) &&
-        RuntimeValue.equal(
-          "value" in effect.intent ? effect.intent.value : undefined,
-          values.get(key),
-        )
-      );
-    });
+  seeds(localId: string): Seed[] | undefined {
+    return this.#seeds.get(localId)?.map((effect) => ({
+      field: effect.field,
+      value: "value" in effect.intent ? effect.intent.value : undefined,
+    }));
   }
 
   /** Throws the carried effect found wrong, if any: a protocol fault, never a rejection. */
