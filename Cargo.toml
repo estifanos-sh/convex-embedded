@@ -9,6 +9,7 @@ members = [
   "crates/lsm",
   "crates/binding",
   "crates/value",
+  "crates/heap",
 ]
 
 [workspace.package]
@@ -55,6 +56,7 @@ value = { path = "crates/value" }
 futures-channel = "0.3"
 futures-util = "0.3"
 getrandom04 = { version = "0.4", package = "getrandom" }
+heap = { path = "crates/heap" }
 imbl = "7"
 jni = { version = "0.22", default-features = false }
 lsm = { path = "crates/lsm" }
@@ -94,6 +96,11 @@ opt-level = "z"
 [profile.release-wasm-names]
 inherits = "release-wasm"
 strip = "none"
+
+# The browser module with the counting allocator (`heap` feature), for memory reports; its own
+# profile so it never replaces the shipped module's build, and never packed.
+[profile.release-wasm-heap]
+inherits = "release-wasm"
 
 [profile.dev]
 opt-level = 1

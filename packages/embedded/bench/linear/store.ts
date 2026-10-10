@@ -1,12 +1,19 @@
 import type { GenericId } from "convex/values";
 
 import type { Dataset } from "./data";
-import type { IoCount } from "./probe";
+import type { IoCount, Memory } from "./probe";
 import { opfsBytes, type Subject } from "./subject";
 import storeWorkerUrl from "./worker/store.ts?worker&url";
 
-/** Where the bench's production build is served; a variable, so the dev server leaves it alone. */
-const SHIPPED_ENTRY: string = "/linear-shipped/shipped.js";
+/**
+ * Where each production build of the bench is served, the shipped module's and the one whose
+ * module counts its heap (`tool build wasm --heap`); variables, so the dev server leaves them
+ * alone.
+ */
+const SHIPPED_PATHS: Record<"shipped" | "heap", string> = {
+  shipped: "/linear-shipped/",
+  heap: "/linear-shipped-heap/",
+};
 
 /** The files the store keeps beside its storage path: its engine's pool. */
 const STORE_SUFFIXES = ["", ...Array.from({ length: 47 }, (_, at) => `-${at + 1}`)];
@@ -17,8 +24,9 @@ type Client = InstanceType<Kit["ConvexEmbeddedClient"]>;
 
 /**
  * The embedded store through its public client, on the page as an application uses it: its
- * production build (`shipped`), whose worker carries the IO probe in front of the package's worker
- * entry, or the dev server's module graph, whose worker is swapped for one that loads the probe.
+ * production build (`shipped`, or `heap` with the heap-counting module), whose worker carries the
+ * IO probe in front of the package's worker entry, or the dev server's module graph (`dev`), whose
+ * worker is swapped for one that loads the probe.
  */
 export class StoreSubject implements Subject {
   readonly name: string;
@@ -31,17 +39,21 @@ export class StoreSubject implements Subject {
 
   constructor(
     private readonly storageId: string,
-    private readonly shipped: boolean,
+    private readonly build: "shipped" | "dev" | "heap",
   ) {
-    this.name = shipped ? "embedded" : "embedded-dev";
+    this.name = { shipped: "embedded", dev: "embedded-dev", heap: "embedded-heap" }[build];
     const workers = this.workers;
     globalThis.Worker = class extends this.NativeWorker {
       constructor(url: string | URL, options?: WorkerOptions) {
         const at = String(url);
-        const instrument = shipped
-          ? at.includes("/linear-shipped/assets/store-")
-          : at.includes("browser-embedded");
-        super(instrument && !shipped ? new URL(storeWorkerUrl, import.meta.url) : url, options);
+        const instrument =
+          build === "dev"
+            ? at.includes("browser-embedded")
+            : at.includes(`${SHIPPED_PATHS[build]}assets/store-`);
+        super(
+          instrument && build === "dev" ? new URL(storeWorkerUrl, import.meta.url) : url,
+          options,
+        );
         if (instrument) workers.add(this);
       }
 
@@ -54,9 +66,10 @@ export class StoreSubject implements Subject {
 
   async open(): Promise<void> {
     localStorage.setItem("convex-embedded.storageId", this.storageId);
-    const { ConvexEmbeddedClient } = (this.kit ??= this.shipped
-      ? ((await import(/* @vite-ignore */ SHIPPED_ENTRY)) as Kit)
-      : await import("./shipped"));
+    const { ConvexEmbeddedClient } = (this.kit ??=
+      this.build === "dev"
+        ? await import("./shipped")
+        : ((await import(/* @vite-ignore */ `${SHIPPED_PATHS[this.build]}shipped.js`)) as Kit));
     const client = new ConvexEmbeddedClient();
     await client.open();
     this.client = client;
@@ -148,28 +161,55 @@ export class StoreSubject implements Subject {
   }
 
   async io(): Promise<IoCount | undefined> {
-    const counts = await Promise.all(
-      [...this.workers].map(
-        (worker) =>
-          new Promise<IoCount>((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error("store probe timed out")), 5_000);
-            const receive = (event: MessageEvent): void => {
-              if (event.data?.op !== "bench-probe") return;
-              clearTimeout(timer);
-              worker.removeEventListener("message", receive);
-              resolve(event.data.count as IoCount);
-            };
-            worker.addEventListener("message", receive);
-            worker.postMessage({ op: "bench-probe" });
-          }),
-      ),
-    );
+    const counts = await this.probe<IoCount>("bench-probe", "count");
     if (counts.length === 0) return undefined;
     const total = { ...counts[0]! };
     for (const count of counts.slice(1)) {
       for (const key of Object.keys(total) as (keyof IoCount)[]) total[key] += count[key];
     }
     return total;
+  }
+
+  async memory(): Promise<Memory | undefined> {
+    const read = await this.probe<Memory>("bench-memory", "memory");
+    if (read.length === 0) return undefined;
+    const sum = (values: (number | undefined)[]): number | undefined =>
+      values.every((value) => value === undefined)
+        ? undefined
+        : values.reduce<number>((total, value) => total + (value ?? 0), 0);
+    const heaps = read.flatMap((memory) => (memory.heap === undefined ? [] : [memory.heap]));
+    return {
+      wasmBytes: sum(read.map((memory) => memory.wasmBytes)),
+      heap:
+        heaps.length === 0
+          ? undefined
+          : {
+              allocated: sum(heaps.map((heap) => heap.allocated)) ?? 0,
+              blocks: sum(heaps.map((heap) => heap.blocks)) ?? 0,
+              live: sum(heaps.map((heap) => heap.live)) ?? 0,
+              peak: sum(heaps.map((heap) => heap.peak)) ?? 0,
+            },
+    };
+  }
+
+  /** Each instrumented worker's answer to one probe request, read off its `field`. */
+  private probe<T>(op: string, field: string): Promise<T[]> {
+    return Promise.all(
+      [...this.workers].map(
+        (worker) =>
+          new Promise<T>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("store probe timed out")), 5_000);
+            const receive = (event: MessageEvent): void => {
+              if (event.data?.op !== op) return;
+              clearTimeout(timer);
+              worker.removeEventListener("message", receive);
+              resolve(event.data[field] as T);
+            };
+            worker.addEventListener("message", receive);
+            worker.postMessage({ op });
+          }),
+      ),
+    );
   }
 
   async destroy(): Promise<void> {

@@ -46,6 +46,7 @@ class Build(Command):
         ("tool build ts", "the package's JavaScript into dist"),
         ("tool build native", "the Node addon into dist/native"),
         ("tool build wasm", "the browser module into dist/wasm"),
+        ("tool build wasm --heap", "the browser module counting its heap, for the bench"),
         ("tool build mobile ios --prepare", "the iOS library, toolchain first"),
         ("tool build all", "everything npm pack ships"),
     )
@@ -67,7 +68,7 @@ class Build(Command):
     POOL: ClassVar[int] = 48
 
     @Command.line
-    def run(
+    def run(  # noqa: PLR0913 -- Typer reads the command line from this signature
         self,
         artifact: Annotated[
             Artifact,
@@ -98,6 +99,14 @@ class Build(Command):
                 rich_help_panel="wasm",
             ),
         ] = False,
+        heap: Annotated[
+            bool,
+            typer.Option(
+                "--heap",
+                help="Count every allocation, read by the bench's embedded-heap; never packed.",
+                rich_help_panel="wasm",
+            ),
+        ] = False,
         prepare: Annotated[
             bool,
             typer.Option(
@@ -121,7 +130,9 @@ class Build(Command):
             case Artifact.NATIVE:
                 self.built(self.native())
             case Artifact.WASM:
-                self.built(self.wasm(names=names))
+                if names and heap:
+                    raise InvalidError(what="--names with --heap", expected="one of them")
+                self.built(self.wasm(names=names, heap=heap))
             case Artifact.MOBILE:
                 self.mobile(platform, prepare=prepare, dry_run=dry_run)
             case Artifact.ALL:
@@ -207,18 +218,24 @@ class Build(Command):
         self.shell.say(f"Copied native artifact: {destination}")
         return destination
 
-    def wasm(self, *, names: bool = False) -> Path:
+    def wasm(self, *, names: bool = False, heap: bool = False) -> Path:
         """Build the browser WASM artifact.
 
-        `names` keeps the function names a profiler shows, so that artifact is for profiling and
-        is never packed.
+        `names` keeps the function names a profiler shows, so that artifact is for profiling;
+        `heap` links the counting allocator and exports its readings, for the bench. Neither
+        lands in `dist`, and neither is ever packed.
         """
         dist = self.workspace.package / "dist/wasm"
-        output = self.workspace.scratch / "size/wasm" if names else dist
-        profile = "release-wasm-names" if names else "release-wasm"
+        if heap:
+            output, profile = self.workspace.scratch / "heap/wasm", "release-wasm-heap"
+        elif names:
+            output, profile = self.workspace.scratch / "size/wasm", "release-wasm-names"
+        else:
+            output, profile = dist, "release-wasm"
         artifact = output / "index.wasm"
         rustc = self.shell.read("rustup", "which", "rustc").strip()
-        # One target directory and log per profile, so the shipped and names builds run at once.
+        # One target directory and log per profile, so the shipped, names and heap builds run at
+        # once.
         target_dir = self.workspace.target_dir / profile
         log = self.log(f"wasm-{profile}")
         self.shell.logged(log).run(
@@ -232,6 +249,7 @@ class Build(Command):
             profile,
             "--target",
             "wasm32-wasip1-threads",
+            *(("--features", "heap") if heap else ()),
             "--locked",
             env={
                 "CARGO_TARGET_DIR": str(target_dir),

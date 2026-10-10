@@ -1,0 +1,13 @@
+[package]
+name = "heap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The counting allocator a measured, never-packed artifact links"
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false

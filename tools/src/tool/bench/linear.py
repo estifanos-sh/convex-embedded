@@ -12,12 +12,19 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class Linear:
-    """One browser's Linear bench report: each subject's time per workload, scale and phase."""
+    """One browser's Linear bench report: each subject's time per workload, scale and phase.
+
+    A row may carry `memory`: the store module's linear memory (`wasmBytes`, its high-water), the
+    page's as Chromium measures it (`jsBytes`), and the counted heap of a module built with
+    `tool build wasm --heap` (`heap`: allocated, blocks, live and peak bytes). Memory is
+    reported, never gated.
+    """
 
     # A floor measures the storage beneath every subject, so it is shown but never wins.
     FLOORS: ClassVar[frozenset[str]] = frozenset({"opfs-floor"})
     # A row measuring stored bytes, not milliseconds.
     BYTES: ClassVar[str] = "stored-bytes"
+    MIB: ClassVar[int] = 1024 * 1024
 
     browser: str
     rows: tuple[dict[str, Any], ...]
@@ -71,6 +78,51 @@ class Linear:
             title=f"Linear bench, {self.browser} (ms; stored bytes in MiB; * fastest, floor aside)",
             right=frozenset({0, *range(3, 3 + len(subjects))}),
         )
+
+    def memory(self) -> Table | None:
+        """Return each subject's peak MiB per workload, or `None` when no row read its memory.
+
+        A cell is the store module's linear memory, then its counted heap's peak where the module
+        counts one.
+        """
+        subjects = self.subjects
+        cells: dict[tuple[int, str, str], dict[str, str]] = {}
+        for row in self.rows:
+            text = self.peak(row.get("memory"))
+            if text is not None:
+                key = (int(row["scale"]), str(row["workload"]), str(row["phase"]))
+                cells.setdefault(key, {})[row["subject"]] = text
+        if not cells:
+            return None
+        rows = tuple(
+            (
+                (f"{scale:,}", "dim"),
+                (workload, "label"),
+                (phase, "dim"),
+                *(
+                    (measured.get(subject, "-"), "" if subject in measured else "dim")
+                    for subject in subjects
+                ),
+            )
+            for (scale, workload, phase), measured in cells.items()
+        )
+        return Table(
+            ("scale", "workload", "phase", *subjects),
+            rows,
+            title=f"Linear bench memory, {self.browser} (peak MiB: WASM linear memory / heap peak)",
+            right=frozenset({0, *range(3, 3 + len(subjects))}),
+        )
+
+    @classmethod
+    def peak(cls, memory: object) -> str | None:
+        """Return a row's peak MiB as a cell's text, or `None` when it read no module memory."""
+        if not isinstance(memory, dict) or not isinstance(memory.get("wasmBytes"), int | float):
+            return None
+        text = f"{memory['wasmBytes'] / cls.MIB:.1f}"
+        heap = memory.get("heap")
+        if isinstance(heap, dict) and isinstance(heap.get("peak"), int | float):
+            text += f" / {heap['peak'] / cls.MIB:.1f}"
+        return text
 
     def compared(
         self,

@@ -1,7 +1,7 @@
 import { connect, type Database } from "@tursodatabase/database-wasm/vite";
 
 import type { Dataset } from "./data";
-import type { IoCount } from "./probe";
+import type { IoCount, Memory } from "./probe";
 import { opfsBytes, type Subject } from "./subject";
 
 type Statement = Awaited<ReturnType<Database["prepare"]>>;
@@ -138,6 +138,10 @@ export class TursoSubject implements Subject {
   }
 
   async io(): Promise<IoCount | undefined> {
+    return undefined;
+  }
+
+  async memory(): Promise<Memory | undefined> {
     return undefined;
   }
 

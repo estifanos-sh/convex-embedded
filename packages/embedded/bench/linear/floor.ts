@@ -1,5 +1,5 @@
 import type { Dataset } from "./data";
-import type { IoCount } from "./probe";
+import type { IoCount, Memory } from "./probe";
 import { opfsBytes, type Subject } from "./subject";
 import floorUrl from "./worker/floor.ts?worker&url";
 
@@ -81,6 +81,10 @@ export class FloorSubject implements Subject {
   async io(): Promise<IoCount | undefined> {
     if (this.worker === undefined) return undefined;
     return (await this.call("io")) as IoCount;
+  }
+
+  async memory(): Promise<Memory | undefined> {
+    return undefined;
   }
 
   async destroy(): Promise<void> {

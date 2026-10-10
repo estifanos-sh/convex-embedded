@@ -1,5 +1,5 @@
 import type { Dataset } from "./data";
-import type { IoCount } from "./probe";
+import type { IoCount, Memory } from "./probe";
 import type { Subject } from "./subject";
 
 type Durability = "default" | "strict" | "relaxed";
@@ -140,6 +140,10 @@ export class IdbSubject implements Subject {
   }
 
   async io(): Promise<IoCount | undefined> {
+    return undefined;
+  }
+
+  async memory(): Promise<Memory | undefined> {
     return undefined;
   }
 

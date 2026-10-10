@@ -11,10 +11,15 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 doctest = false
 
+[features]
+# The counting allocator and its exports, for `tool build wasm --heap`; never packed.
+heap = ["dep:heap"]
+
 [dependencies]
 binding = { workspace = true }
 futures-channel = { workspace = true }
 futures-util = { workspace = true }
+heap = { workspace = true, optional = true }
 remote = { workspace = true }
 storage = { workspace = true }
 

@@ -5,7 +5,7 @@ import { Linear, type Dataset, type Plan } from "./linear/data";
 import { EngineSubject } from "./linear/engine";
 import { FloorSubject } from "./linear/floor";
 import { IdbSubject } from "./linear/idb";
-import type { IoCount } from "./linear/probe";
+import type { IoCount, Memory } from "./linear/probe";
 import { StoreSubject } from "./linear/store";
 import { TursoSubject } from "./linear/turso";
 import type { Subject } from "./linear/subject";
@@ -45,6 +45,19 @@ interface Row {
   ops: number;
   ms: number;
   io: IoCount | undefined;
+  /** What the workload left in memory, where it can be read; reported, never gated. */
+  memory: Memory | undefined;
+}
+
+/** Chromium's measurement of the page's agent cluster, its workers included. */
+interface MemoryMeasurement {
+  bytes: number;
+}
+
+declare global {
+  interface Performance {
+    measureUserAgentSpecificMemory?(): Promise<MemoryMeasurement>;
+  }
 }
 
 const SEED = 20260924;
@@ -81,9 +94,11 @@ function subjectNamed(name: string, scale: number): Subject {
   const id = `linear-${scale}-${run}`;
   switch (name) {
     case "embedded":
-      return new StoreSubject(id, true);
+      return new StoreSubject(id, "shipped");
     case "embedded-dev":
-      return new StoreSubject(id, false);
+      return new StoreSubject(id, "dev");
+    case "embedded-heap":
+      return new StoreSubject(id, "heap");
     case "indexeddb":
       return new IdbSubject(id, "default");
     case "opfs-floor":
@@ -120,6 +135,7 @@ async function measureSubject(
     await work();
     const ms = performance.now() - started;
     if (traced) await commands.linearTraceStop();
+    const memory = await measured(subject);
     rows.push({
       browser: config.browser,
       scale,
@@ -129,6 +145,7 @@ async function measureSubject(
       ops,
       ms,
       io: await subject.io(),
+      memory,
     });
     console.info(subject.name, scale, workload, phase, `${ms.toFixed(1)} ms`);
   };
@@ -150,6 +167,7 @@ async function measureSubject(
     ops: 0,
     ms: (await subject.size()) ?? (await usage()) - size,
     io: undefined,
+    memory: undefined,
   });
   const [team, state] = plan.lists[0]!;
   const workloads: [string, number, () => Promise<unknown>][] = [
@@ -195,6 +213,7 @@ async function measureSubject(
         ops: plan.writes.length,
         ms: performance.now() - started,
         io: undefined,
+        memory: undefined,
       });
       await variant.close();
     }
@@ -220,6 +239,20 @@ async function sequence<T>(
   for (const [index, item] of items.entries()) await work(item, index);
 }
 
+/**
+ * The subject's memory after a workload, with the page's where Chromium measures it: only a
+ * cross-origin isolated page can, and the bench launches Chromium to measure at once rather than
+ * at its next collection.
+ */
+async function measured(subject: Subject): Promise<Memory | undefined> {
+  const memory = await subject.memory();
+  if (!crossOriginIsolated || performance.measureUserAgentSpecificMemory === undefined) {
+    return memory;
+  }
+  const { bytes } = await performance.measureUserAgentSpecificMemory();
+  return { ...memory, jsBytes: bytes };
+}
+
 async function usage(): Promise<number> {
   return (await navigator.storage.estimate()).usage ?? 0;
 }
@@ -239,7 +272,22 @@ function table(report: readonly Row[]): string {
         row.io === undefined
           ? ""
           : `r ${row.io.reads}/${(row.io.readBytes / 1024).toFixed(0)}KiB/${row.io.readMs.toFixed(0)}ms w ${row.io.writes}/${(row.io.writeBytes / 1024).toFixed(0)}KiB/${row.io.writeMs.toFixed(0)}ms f ${row.io.flushes}/${row.io.flushMs.toFixed(0)}ms${row.io.wasmMs > 0 ? ` wasm ${row.io.wasmMs.toFixed(0)}ms` : ""}`,
+        memoryText(row.memory),
       ].join("  "),
     )
     .join("\n");
+}
+
+function memoryText(memory: Memory | undefined): string {
+  if (memory === undefined) return "";
+  const mib = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)}MiB`;
+  return [
+    memory.wasmBytes === undefined ? "" : `wasm ${mib(memory.wasmBytes)}`,
+    memory.heap === undefined
+      ? ""
+      : `heap peak ${mib(memory.heap.peak)} live ${mib(memory.heap.live)} blocks ${memory.heap.blocks}`,
+    memory.jsBytes === undefined ? "" : `js ${mib(memory.jsBytes)}`,
+  ]
+    .filter((part) => part !== "")
+    .join(" ");
 }

@@ -19,6 +19,7 @@ class Subject(StrEnum):
 
     EMBEDDED = "embedded"
     EMBEDDED_DEV = "embedded-dev"
+    EMBEDDED_HEAP = "embedded-heap"
     INDEXEDDB = "indexeddb"
     OPFS_FLOOR = "opfs-floor"
     LSM_ENGINE = "lsm-engine"
@@ -68,9 +69,10 @@ class Bench(Command):
                 metavar="SUBJECT...",
                 help=(
                     "The stores to race: embedded is its production build, embedded-dev the dev "
-                    "server's, and turso is Turso's published browser build."
+                    "server's, embedded-heap the production build counting its heap (built "
+                    "with tool build wasm --heap), and turso is Turso's published browser build."
                 ),
-                show_default="all",
+                show_default="all but embedded-heap",
             ),
         ] = None,
         browsers: Annotated[
@@ -101,7 +103,7 @@ class Bench(Command):
             EMBEDDED_LINEAR_TRACE=str(trace.resolve()) if trace else None,
         )
         names = [browser.value for browser in browsers or (Browser.CHROMIUM, Browser.WEBKIT)]
-        self.prepare(flags, traced=trace is not None)
+        flags |= self.prepare(flags, traced=trace is not None)
         before = self.others()
         for browser in names:
             self.shell.run(
@@ -122,6 +124,9 @@ class Bench(Command):
             if report is None:
                 raise FailureError(what=f"the {browser} race", detail="it wrote no report")
             self.output.table(report.table())
+            memory = report.memory()
+            if memory is not None:
+                self.output.table(memory)
             self.output.result()
         if others:
             self.output.warning(
@@ -166,10 +171,12 @@ class Bench(Command):
             if pid not in ours and self.HEAVY.search(command)
         )
 
-    def prepare(self, flags: dict[str, str], *, traced: bool) -> None:
+    def prepare(self, flags: dict[str, str], *, traced: bool) -> dict[str, str]:
         """Build what the race loads: the package, its WASM artifact, and the engine's module.
 
         A traced run builds the artifact with function names, so its profile can name them.
+        Returns the environment naming what it built outside `dist`: the heap-counting module,
+        when embedded-heap races.
         """
         workspace = self.workspace
         self.shell.run(workspace.vp, "pack", cwd=workspace.package)
@@ -185,3 +192,6 @@ class Bench(Command):
         subjects = flags.get("EMBEDDED_LINEAR_SUBJECTS", Subject.LSM_ENGINE).split(",")
         if Subject.LSM_ENGINE in subjects:
             build.lsm()
+        if Subject.EMBEDDED_HEAP not in subjects:
+            return {}
+        return {"EMBEDDED_LINEAR_HEAP": str(build.wasm(heap=True).parent)}

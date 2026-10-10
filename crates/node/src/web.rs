@@ -3,6 +3,8 @@
 //! worker, so each store call answers there, inline, and a replication call the actor answers
 //! returns a pending token the host queue settles.
 
+#[cfg(feature = "heap")]
+pub mod heap;
 pub mod host;
 pub mod memory;
 pub(crate) mod resident;

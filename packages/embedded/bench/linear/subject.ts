@@ -1,5 +1,5 @@
 import type { Dataset } from "./data";
-import type { IoCount } from "./probe";
+import type { IoCount, Memory } from "./probe";
 
 /** One store under comparison, driven through the same workloads. Positions index the dataset. */
 export interface Subject {
@@ -17,6 +17,8 @@ export interface Subject {
   size(): Promise<number | undefined>;
   /** The IO since the last call, where the subject can count it. */
   io(): Promise<IoCount | undefined>;
+  /** Its memory since the last `io`, where the subject can read it; reported, never gated. */
+  memory(): Promise<Memory | undefined>;
   destroy(): Promise<void>;
 }
 

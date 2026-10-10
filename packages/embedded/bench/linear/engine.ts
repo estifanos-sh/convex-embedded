@@ -1,5 +1,5 @@
 import type { Dataset } from "./data";
-import type { IoCount } from "./probe";
+import type { IoCount, Memory } from "./probe";
 import { opfsBytes, type Subject } from "./subject";
 import engineUrl from "./worker/engine.ts?worker&url";
 
@@ -85,6 +85,11 @@ export class EngineSubject implements Subject {
   async io(): Promise<IoCount | undefined> {
     if (this.worker === undefined) return undefined;
     return (await this.call("io")) as IoCount;
+  }
+
+  async memory(): Promise<Memory | undefined> {
+    if (this.worker === undefined) return undefined;
+    return (await this.call("memory")) as Memory;
   }
 
   async destroy(): Promise<void> {

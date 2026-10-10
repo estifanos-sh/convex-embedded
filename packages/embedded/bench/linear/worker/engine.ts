@@ -5,7 +5,7 @@
  * keys the workloads scan by prefix. Every write commits durably.
  */
 import type { Dataset, Issue } from "../data";
-import type { IoCount } from "../probe";
+import type { IoCount, Memory } from "../probe";
 
 interface SyncHandle {
   read(buffer: Uint8Array, options: { at: number }): number;
@@ -232,6 +232,10 @@ class Store {
     const count = this.count;
     this.count = Store.zero();
     return count;
+  }
+
+  memory(): Memory {
+    return { wasmBytes: this.wasm().memory.buffer.byteLength };
   }
 
   private row(key: string): unknown {

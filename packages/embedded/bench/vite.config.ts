@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { extname, join, normalize } from "node:path";
+import { dirname, extname, join, normalize, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "vite";
 import { playwright } from "vite-plus/test/browser/providers/playwright";
@@ -32,8 +32,7 @@ const aliases = [
   { find: "convex/values", replacement: resolved("convex/values") },
   { find: "convex", replacement: resolved("convex") },
 ];
-const shippedDir = fileURLToPath(new URL("../node_modules/.cache/linear-shipped", import.meta.url));
-const SHIPPED_PATH = "/linear-shipped/";
+const cacheDir = fileURLToPath(new URL("../node_modules/.cache/", import.meta.url));
 const TYPES: Record<string, string> = {
   ".js": "text/javascript",
   ".mjs": "text/javascript",
@@ -41,53 +40,41 @@ const TYPES: Record<string, string> = {
   ".wasm": "application/wasm",
 };
 
+/** One production build of the bench's client: where it is served and built, and its module. */
+interface Shipped {
+  readonly path: string;
+  readonly dir: string;
+  /** The directory of a store module and sidecar built apart from `dist/wasm`, in their place. */
+  readonly wasm?: string;
+}
+
 /**
  * The embedded subject as an application ships it: a production build of the bench's client
  * entry, its worker bundled with the IO probe in front of the package's worker entry, served
  * as built files under the bench page's origin rather than through the dev server's transforms.
+ * When `EMBEDDED_LINEAR_HEAP` names the heap-counting module's directory (`tool build wasm
+ * --heap`), a second build on that module is served under its own path for `embedded-heap`.
  */
 function shipped(): Plugin {
+  const heap = process.env.EMBEDDED_LINEAR_HEAP;
+  const builds: Shipped[] = [
+    { path: "/linear-shipped/", dir: join(cacheDir, "linear-shipped") },
+    ...(heap === undefined
+      ? []
+      : [
+          { path: "/linear-shipped-heap/", dir: join(cacheDir, "linear-shipped-heap"), wasm: heap },
+        ]),
+  ];
   return {
     name: "linear-bench:shipped",
     async configureServer(server) {
-      const probe = fileURLToPath(new URL("./linear/worker/store.ts", import.meta.url));
-      await build({
-        base: SHIPPED_PATH,
-        configFile: false,
-        logLevel: "warn",
-        root: fileURLToPath(new URL("..", import.meta.url)),
-        plugins: [
-          {
-            name: "linear-bench:probe",
-            enforce: "pre",
-            transform(code, id) {
-              if (!id.endsWith("/dist/browser.mjs")) return null;
-              const worker = 'new URL("./browser-embedded.mjs", import.meta.url)';
-              if (!code.includes(worker)) throw new Error("dist/browser.mjs names no worker entry");
-              return code.replace(worker, `new URL(${JSON.stringify(probe)}, import.meta.url)`);
-            },
-          },
-          convexEmbedded({ convexDir, local: localDir, schema }),
-        ],
-        resolve: { alias: aliases },
-        worker: { format: "es" },
-        build: {
-          // A traced run's profile names the package's functions, as the names WASM build does.
-          minify: process.env.EMBEDDED_LINEAR_TRACE === undefined,
-          outDir: shippedDir,
-          emptyOutDir: true,
-          rollupOptions: {
-            input: fileURLToPath(new URL("./linear/shipped.ts", import.meta.url)),
-            preserveEntrySignatures: "exports-only",
-            output: { entryFileNames: "shipped.js" },
-          },
-        },
-      });
+      for (const shipped of builds) await shippedBuild(shipped);
       server.middlewares.use((request, response, next) => {
         const url = request.url?.split("?")[0] ?? "";
-        if (!url.startsWith(SHIPPED_PATH)) return next();
-        const path = normalize(join(shippedDir, url.slice(SHIPPED_PATH.length)));
-        if (!path.startsWith(shippedDir)) return next();
+        const served = builds.find((shipped) => url.startsWith(shipped.path));
+        if (served === undefined) return next();
+        const path = normalize(join(served.dir, url.slice(served.path.length)));
+        if (!path.startsWith(served.dir)) return next();
         readFile(path).then(
           (body) => {
             response.setHeader("Content-Type", TYPES[extname(path)] ?? "application/octet-stream");
@@ -101,6 +88,59 @@ function shipped(): Plugin {
       });
     },
   };
+}
+
+async function shippedBuild({ path, dir, wasm }: Shipped): Promise<void> {
+  const probe = fileURLToPath(new URL("./linear/worker/store.ts", import.meta.url));
+  const packageDist = fileURLToPath(new URL("./dist/", packageUrl));
+  await build({
+    base: path,
+    configFile: false,
+    logLevel: "warn",
+    root: fileURLToPath(packageUrl),
+    plugins: [
+      {
+        name: "linear-bench:probe",
+        enforce: "pre",
+        transform(code, id) {
+          if (!id.endsWith("/dist/browser.mjs")) return null;
+          const worker = 'new URL("./browser-embedded.mjs", import.meta.url)';
+          if (!code.includes(worker)) throw new Error("dist/browser.mjs names no worker entry");
+          return code.replace(worker, `new URL(${JSON.stringify(probe)}, import.meta.url)`);
+        },
+      },
+      {
+        name: "linear-bench:module",
+        enforce: "pre",
+        transform(code, id) {
+          if (wasm === undefined || !id.startsWith(packageDist)) return null;
+          let replaced = code;
+          for (const file of ["index.wasm", "memory.json"]) {
+            const relative = `./${posix.relative(dirname(id), join(wasm, file))}`;
+            replaced = replaced.replaceAll(
+              `new URL("./wasm/${file}", import.meta.url)`,
+              `new URL(${JSON.stringify(relative)}, import.meta.url)`,
+            );
+          }
+          return replaced === code ? null : replaced;
+        },
+      },
+      convexEmbedded({ convexDir, local: localDir, schema }),
+    ],
+    resolve: { alias: aliases },
+    worker: { format: "es" },
+    build: {
+      // A traced run's profile names the package's functions, as the names WASM build does.
+      minify: process.env.EMBEDDED_LINEAR_TRACE === undefined,
+      outDir: dir,
+      emptyOutDir: true,
+      rollupOptions: {
+        input: fileURLToPath(new URL("./linear/shipped.ts", import.meta.url)),
+        preserveEntrySignatures: "exports-only",
+        output: { entryFileNames: "shipped.js" },
+      },
+    },
+  });
 }
 
 const numbers = (value: string | undefined, fallback: readonly number[]): readonly number[] =>
@@ -140,6 +180,12 @@ const projects = (["chromium", "webkit", "firefox"] as const).map(
           // IndexedDB in memory, which is not the storage being compared.
           provider: playwright({
             persistentContext: `node_modules/.cache/linear-${browser}-userdata`,
+            // `measureUserAgentSpecificMemory` otherwise answers at the next collection, up to
+            // 20 s later.
+            launchOptions:
+              browser === "chromium"
+                ? { args: ["--enable-blink-features=ForceEagerMeasureMemory"] }
+                : {},
           }) as never,
         },
         fileParallelism: false,
