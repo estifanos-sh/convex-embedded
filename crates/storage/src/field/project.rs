@@ -276,17 +276,9 @@ impl Projector<'_> {
             }
             runs.push((from, to, key, value));
         }
-        runs.sort_by(|left, right| left.0.cmp(&right.0).then(left.2.cmp(right.2)));
-        Ok(Value::Array(
+        Ok(mark_runs(
             runs.into_iter()
-                .map(|(from, to, key, value)| {
-                    Value::Object(::value::Object::from([
-                        ("from".to_owned(), offset(from)),
-                        ("to".to_owned(), offset(to)),
-                        ("key".to_owned(), Value::String(key.to_owned())),
-                        ("value".to_owned(), value),
-                    ]))
-                })
+                .map(|(from, to, key, value)| (from, to, key.to_owned(), value))
                 .collect(),
         ))
     }
@@ -296,45 +288,72 @@ impl Projector<'_> {
     /// Dispatch is on the referenced container's own kind. The reference kind is consistency
     /// metadata resolved from its container creation, while the container is the projection source.
     fn scalar(&mut self, value: &CanonicalValue, depth: usize) -> Result<Value, StorageError> {
-        let nests = matches!(
-            value,
-            CanonicalValue::Array { .. } | CanonicalValue::Object { .. }
-        );
-        if nests && depth > FIELD_DEPTH {
-            return Ok(Value::Null);
-        }
-        Ok(match value {
-            CanonicalValue::Container { container_id, .. } => {
-                return self.container(Address::Created(*container_id), depth)
-            }
-            CanonicalValue::Array { items } => {
-                let mut projected = Vec::with_capacity(items.len());
-                for item in items {
-                    projected.push(self.scalar(item, depth + 1)?);
-                }
-                Value::Array(projected)
-            }
-            CanonicalValue::Object { entries } => {
-                let mut fields = Vec::with_capacity(entries.len());
-                for entry in entries {
-                    fields.push((entry.key.as_str(), self.scalar(&entry.value, depth + 1)?));
-                }
-                Value::Object(fields.into_iter().collect())
-            }
-            CanonicalValue::Null => Value::Null,
-            CanonicalValue::Boolean { value } => Value::Boolean(*value),
-            CanonicalValue::String { value } => Value::String(value.clone()),
-            CanonicalValue::Integer { value } => {
-                value.parse::<i64>().map_or(Value::Null, Value::Int64)
-            }
-            CanonicalValue::Float { bits } => u64::from_str_radix(bits, 16)
-                .map_or(Value::Null, |raw| Value::Float64(f64::from_bits(raw))),
-            CanonicalValue::Bytes { base64 } => STANDARD
-                .decode(base64)
-                .map(Value::Bytes)
-                .map_err(|_| invalid_value("bytes that are not base64"))?,
-        })
+        canonical(value, depth, &mut |id, depth| self.container(id, depth))
     }
+}
+
+/// One canonical value at `depth`, a container reference rendered by `container`.
+pub(crate) fn canonical(
+    value: &CanonicalValue,
+    depth: usize,
+    container: &mut dyn FnMut(Address, usize) -> Result<Value, StorageError>,
+) -> Result<Value, StorageError> {
+    let nests = matches!(
+        value,
+        CanonicalValue::Array { .. } | CanonicalValue::Object { .. }
+    );
+    if nests && depth > FIELD_DEPTH {
+        return Ok(Value::Null);
+    }
+    Ok(match value {
+        CanonicalValue::Container { container_id, .. } => {
+            return container(Address::Created(*container_id), depth)
+        }
+        CanonicalValue::Array { items } => {
+            let mut projected = Vec::with_capacity(items.len());
+            for item in items {
+                projected.push(canonical(item, depth + 1, container)?);
+            }
+            Value::Array(projected)
+        }
+        CanonicalValue::Object { entries } => {
+            let mut fields = Vec::with_capacity(entries.len());
+            for entry in entries {
+                fields.push((
+                    entry.key.as_str(),
+                    canonical(&entry.value, depth + 1, container)?,
+                ));
+            }
+            Value::Object(fields.into_iter().collect())
+        }
+        CanonicalValue::Null => Value::Null,
+        CanonicalValue::Boolean { value } => Value::Boolean(*value),
+        CanonicalValue::String { value } => Value::String(value.clone()),
+        CanonicalValue::Integer { value } => value.parse::<i64>().map_or(Value::Null, Value::Int64),
+        CanonicalValue::Float { bits } => u64::from_str_radix(bits, 16)
+            .map_or(Value::Null, |raw| Value::Float64(f64::from_bits(raw))),
+        CanonicalValue::Bytes { base64 } => STANDARD
+            .decode(base64)
+            .map(Value::Bytes)
+            .map_err(|_| invalid_value("bytes that are not base64"))?,
+    })
+}
+
+/// A rich text's marks as `{ from, to, key, value }`, in order of `from` then `key`.
+pub(crate) fn mark_runs(mut runs: Vec<(usize, usize, String, Value)>) -> Value {
+    runs.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.2.cmp(&right.2)));
+    Value::Array(
+        runs.into_iter()
+            .map(|(from, to, key, value)| {
+                Value::Object(::value::Object::from([
+                    ("from", offset(from)),
+                    ("to", offset(to)),
+                    ("key", Value::String(key)),
+                    ("value", value),
+                ]))
+            })
+            .collect(),
+    )
 }
 
 #[expect(

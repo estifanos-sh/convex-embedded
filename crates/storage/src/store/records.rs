@@ -482,6 +482,7 @@ fn migration() -> Vec<(String, Vec<u8>)> {
         row_id: ROW.to_owned(),
         field: FIELD.to_owned(),
         effect_id: vec![5; 32],
+        chunks: 3,
     };
     records.push((CANDIDATE_COPY_CURSOR_KEY.to_owned(), merge.encode()));
     for full in BRANCHES {

@@ -17,10 +17,10 @@ pub(crate) use text_pages::{changes, Located, PageStore, TextRoot};
 pub(crate) use author::identity_token;
 pub(crate) use author::MergeFieldDraft;
 pub use author::{MergeAuthorPlan, MergeFieldAuthorRequest, MergeToken};
-pub(crate) use state::MergeField;
 pub(crate) use state::SEED_ACTOR;
+pub(crate) use state::{empty_shaped, MergeField};
 
-pub(crate) use cache::{HydratedFieldCache, HydratedFieldKey};
+pub(crate) use cache::{Charged, HydratedFieldCache, HydratedFieldKey};
 pub(crate) use cursor::ScopedCursor;
 
 pub(crate) use hydrate::{apply_repository_intent, hydrate_field, merge_doc_value};

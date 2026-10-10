@@ -455,6 +455,14 @@ impl Txn<'_> {
                     head.updated_time,
                 )?;
                 self.doc_write(&write, &table, false)?;
+                // The row's collaborative texts were carried with their projections; a search
+                // over one reads its terms from there.
+                for field in &table.def.merge_fields {
+                    let at = FieldAt::new(&head.table, &head.local_document_id, &field.field);
+                    if let Some(manifest) = self.merge_manifest_read(&at)? {
+                        self.search_rendered(&manifest)?;
+                    }
+                }
             }
         }
         self.remote_doc_write(head)

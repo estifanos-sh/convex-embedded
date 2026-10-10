@@ -74,7 +74,7 @@ pub struct MergeReadScalarId {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MergeReadTextScalar {
     pub id: MergeReadScalarId,
-    pub value: String,
+    pub value: char,
 }
 
 /// Which page of a container a read answers: at most `num_items` items from `cursor`.
@@ -457,7 +457,7 @@ impl<'a> MergeMaterializedReader<'a> {
     ) -> Result<MergeReadTextScalar, StorageError> {
         Ok(MergeReadTextScalar {
             id: self.scalar_id(scalar.scalar_id)?,
-            value: scalar.value.to_string(),
+            value: scalar.value,
         })
     }
 
@@ -670,7 +670,7 @@ impl BindingResult for MergeReadTreeEntry {
 impl BindingResult for MergeReadTextScalar {
     fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
         push_scalar_identity(output, &self.id)?;
-        push_string(output, &self.value)
+        push_string(output, self.value.encode_utf8(&mut [0; 4]))
     }
 }
 

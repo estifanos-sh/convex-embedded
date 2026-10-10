@@ -2,7 +2,8 @@
 //!
 //! - manifest: `[MergeManifest]…` → the field's kind, version, accepted cursor and checkpoint;
 //! - rendered: `[MergeRendered]…` → the manifest version and the value the field renders at it,
-//!   written with every version, so a row read reads the value and never the field's history;
+//!   written with every version, so a row read reads the value and never the field's history; a
+//!   root text keeps none, its paged projection (`keyspace/pages.rs`) being its rendered copy;
 //! - checkpoint: `[MergeCheckpoint]…` → its kind, hash, cursor, size, creation time and the id
 //!   of the image holding its bytes;
 //! - images: `[MergeImageChunks][identity][image id][ordinal]` → an image's bytes in the chunks
@@ -326,12 +327,16 @@ impl Keys<'_> {
         place: Place<'_>,
     ) -> Result<Option<(i64, value::Value)>, StorageError> {
         let key = self.field_key(Table::MergeRendered, place);
-        self.read(key.as_bytes())?
-            .map(|bytes| {
-                let mut values = Values::new(&bytes);
-                Ok((values.int()?, values.value()?))
-            })
-            .transpose()
+        let mut rendered = None;
+        self.read_with(key.as_bytes(), &mut |bytes| {
+            let mut values = Values::new(bytes);
+            rendered = Some(
+                values
+                    .int()
+                    .and_then(|version| Ok((version, values.value()?))),
+            );
+        })?;
+        rendered.transpose()
     }
 
     /// The manifest version the field's rendered copy stands at, its value left undecoded.
@@ -340,9 +345,11 @@ impl Keys<'_> {
         place: Place<'_>,
     ) -> Result<Option<i64>, StorageError> {
         let key = self.field_key(Table::MergeRendered, place);
-        self.read(key.as_bytes())?
-            .map(|bytes| Values::new(&bytes).int())
-            .transpose()
+        let mut version = None;
+        self.read_with(key.as_bytes(), &mut |bytes| {
+            version = Some(Values::new(bytes).int());
+        })?;
+        version.transpose()
     }
 
     pub(crate) fn rendered_write(&mut self, place: Place<'_>, version: i64, value: &value::Value) {
@@ -433,6 +440,26 @@ impl Keys<'_> {
             .ordinal(ordinal as u64)
             .into_bytes();
         self.write(key, bytes.to_vec());
+    }
+
+    /// Hands the chunks of `image` from ordinal `from` to `visit`, in order, borrowed where the
+    /// engine keeps them, while `visit` answers `true`.
+    pub(crate) fn image_chunks_from(
+        &mut self,
+        identity: &str,
+        image: &[u8; 16],
+        from: u64,
+        visit: &mut dyn FnMut(&[u8]) -> Result<bool, StorageError>,
+    ) -> Result<(), StorageError> {
+        let prefix = self.image_key(identity, image);
+        let after = (from > 0).then(|| prefix.clone().ordinal(from - 1).into_bytes());
+        self.range(
+            &prefix,
+            after.as_deref(),
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |_, value| visit(value),
+        )
     }
 
     /// Hands each chunk of `image` to `visit`, in order, borrowed where the engine keeps it, until

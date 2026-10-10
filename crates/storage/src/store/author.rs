@@ -143,7 +143,7 @@ impl Txn<'_> {
                 &FieldAt::new(&value.table, &value.row_id, &value.field),
                 &intent,
             );
-            let (effect, manifest, doc, _) = self.merge_repository_intent_apply(
+            let (effect, manifest, doc) = self.merge_repository_intent_apply(
                 &crate::types::MergeRepositoryIntent {
                     effect_id,
                     table: value.table,
@@ -252,7 +252,7 @@ impl Txn<'_> {
                     seed: seed.clone(),
                 },
             );
-            let (effect, manifest, doc, bytes) = self.merge_repository_intent_apply(
+            let (effect, manifest, doc) = self.merge_repository_intent_apply(
                 &crate::types::MergeRepositoryIntent {
                     effect_id: merge_effect_id_for_intent(
                         commit_seq,
@@ -271,7 +271,7 @@ impl Txn<'_> {
             )?;
             // The apply took the field out of the cache to extend it; hand it back at the version
             // it now holds, or the next read, page, or settlement hydrates the whole history.
-            self.hydrated_field_stage(&manifest, doc, bytes)?;
+            self.hydrated_field_stage(&manifest, doc)?;
             let effect = effect.ok_or_else(|| {
                 StorageError::Unsatisfiable(
                     "merge repository intent produced an empty update".to_owned(),
@@ -309,13 +309,12 @@ impl Txn<'_> {
             Option<crate::types::MergeEffectRecord>,
             crate::types::MergeFieldManifest,
             MergeField,
-            usize,
         ),
         StorageError,
     > {
         let manifest = self.merge_intent_manifest(request)?;
         let cache_key = merge_hydrated_field_key(&manifest);
-        let (doc, prior_bytes) = self
+        let doc = self
             .store()
             .hydrated_field_cache
             .lock()
@@ -332,7 +331,7 @@ impl Txn<'_> {
             &request.intent,
         )?;
         let Some(payload) = payload else {
-            return Ok((None, manifest, doc, prior_bytes));
+            return Ok((None, manifest, doc));
         };
         if payload.is_empty() {
             return Err(StorageError::Unsatisfiable(
@@ -362,8 +361,7 @@ impl Txn<'_> {
             created_time: request.created_time,
         };
         let next_manifest = self.merge_intent_publish(manifest, &effect, reservation)?;
-        let bytes = prior_bytes.saturating_add(effect.payload.len());
-        Ok((Some(effect), next_manifest, doc, bytes))
+        Ok((Some(effect), next_manifest, doc))
     }
 
     fn merge_intent_manifest(

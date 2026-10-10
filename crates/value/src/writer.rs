@@ -23,6 +23,15 @@ impl Writer {
         }
     }
 
+    /// A writer that appends to `bytes`, so an encoding lands after what they already hold.
+    #[must_use]
+    pub fn appending(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            measured: None,
+        }
+    }
+
     /// A writer that holds nothing and counts what it is given.
     #[must_use]
     pub fn measure() -> Self {

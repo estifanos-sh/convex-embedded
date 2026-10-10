@@ -795,21 +795,13 @@ impl Txn<'_> {
         &self,
         manifest: &crate::types::MergeFieldManifest,
         doc: crate::field::MergeField,
-        bytes: usize,
     ) -> Result<(), StorageError> {
-        // The projection is written in the same transaction as the manifest it describes, so a
-        // rollback drops both.
-        if self.searched(manifest)? {
-            let changed = self.merge_projection_write(manifest, &doc)?;
-            self.search_text(manifest, &doc, changed.as_deref())?;
-        }
+        // The rendered copy is written in the same transaction as the manifest it describes, so
+        // a rollback drops both.
         self.merge_rendered_write(manifest, &doc)?;
         let key = super::merge_hydrated_field_key(manifest);
         self.store().hydrated_field_staged.lock().push(key.clone());
-        self.store()
-            .hydrated_field_cache
-            .lock()
-            .insert(key, doc, bytes);
+        self.store().hydrated_field_cache.lock().insert(key, doc);
         Ok(())
     }
 

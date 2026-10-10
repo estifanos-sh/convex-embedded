@@ -1,5 +1,5 @@
-//! A searched root text field's paged projection, persisted beside its history. Only its search
-//! index reads it, for what an edit changed, so a text no search index names keeps none.
+//! A root text field's paged projection, persisted beside its history: the field's rendered copy,
+//! which a row read reads page by page, and what a search index reads for what an edit changed.
 //!
 //! The projection is written through in the transaction that stages the field at a new manifest
 //! version, so a rollback drops it together with the manifest. Its root names the scope it was
@@ -7,6 +7,8 @@
 //! hold; anything else rebuilds every page. Pages are content addressed
 //! within their field: a version that changes one leaf writes that leaf, its interior page and a
 //! root, and the pages the superseded root named and the new one does not are deleted with it.
+
+use std::rc::Rc;
 
 use merge::hash::HashMap;
 use merge::protocol::Address;
@@ -78,14 +80,16 @@ impl<'a, 'txn> StoredPages<'a, 'txn> {
 }
 
 impl PageStore for StoredPages<'_, '_> {
-    fn read(&self, digest: &[u8; 32]) -> Result<Option<Vec<u8>>, StorageError> {
+    fn read(&self, digest: &[u8; 32]) -> Result<Option<Rc<[u8]>>, StorageError> {
         if let Some(page) = self.fresh.and_then(|fresh| fresh.get(digest)) {
-            return Ok(Some(page.clone()));
+            return Ok(Some(Rc::from(page.as_slice())));
         }
         let identity = self.txn.identity_key.read();
-        self.txn
+        Ok(self
+            .txn
             .driver
-            .keys(&mut |keys| keys.projection_page_read(self.place(&identity), digest))
+            .keys(&mut |keys| keys.projection_page_read(self.place(&identity), digest))?
+            .map(Rc::from))
     }
 }
 
@@ -142,25 +146,31 @@ impl Txn<'_> {
         manifest: &MergeFieldManifest,
         doc: &MergeField,
     ) -> Result<(), StorageError> {
-        if self.searched(manifest)?
-            && self
-                .merge_projection_root(manifest, Projected::Root)?
-                .is_some()
+        if self
+            .merge_projection_root(manifest, Projected::Root)?
+            .is_some()
         {
             doc.text_projected(manifest.kind, &[Address::Root], manifest.version)?;
         }
         Ok(())
     }
 
-    /// Write the projection of a searched root text `doc` at `manifest`'s version, answering what
-    /// its update changed ([`changes`]); `None` is a text built whole, whose every word a search
-    /// index must read again.
+    /// Write the projection of a root text `doc` at `manifest`'s version, answering what its
+    /// update changed ([`changes`]); `None` is a text built whole, whose every word a search
+    /// index must read again. A projection already at the version stands, and changed nothing.
     pub(super) fn merge_projection_write(
         &self,
         manifest: &MergeFieldManifest,
         doc: &MergeField,
     ) -> Result<Option<Vec<(String, String)>>, StorageError> {
-        let changed = self.merge_projection_text(manifest, doc, Address::Root, Projected::Root)?;
+        let changed = if self
+            .merge_projection_root(manifest, Projected::Root)?
+            .is_some()
+        {
+            Some(Vec::new())
+        } else {
+            self.merge_projection_text(manifest, doc, Address::Root, Projected::Root)?
+        };
         doc.text_projected(manifest.kind, &[Address::Root], manifest.version)?;
         Ok(changed)
     }
@@ -245,6 +255,31 @@ impl Txn<'_> {
             Ok(())
         })?;
         Ok(changed)
+    }
+
+    /// The value the root text `manifest` names renders at its version, read from its
+    /// projection's pages: a plain text its string, a rich one `{ text, marks }`.
+    pub(super) fn merge_projection_value(
+        &self,
+        manifest: &MergeFieldManifest,
+        shape: Option<&value::Value>,
+    ) -> Result<value::Value, StorageError> {
+        let root = self
+            .merge_projection_root(manifest, Projected::Root)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable(format!(
+                    "{}.{} of {} has no rendered value at its version",
+                    manifest.table, manifest.field, manifest.row_id
+                ))
+            })?;
+        if root.is_empty() {
+            return Ok(crate::field::empty_shaped(manifest.kind, shape));
+        }
+        let rich = shape.is_some_and(|shape| {
+            shape.get("kind").and_then(value::Value::as_str) == Some("text")
+                && shape.get("marks").and_then(value::Value::as_bool) == Some(true)
+        });
+        root.rendered(&StoredPages::new(self, manifest, Projected::Root), rich)
     }
 
     /// An update deletes the pages its superseded root named and its own does not; a text built

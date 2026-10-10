@@ -313,7 +313,7 @@ fn pull_image_check(
 }
 
 /// One pulled update's frames, each beside the group it decodes to.
-type Frames<'a> = Vec<(&'a [u8], merge::protocol::Group)>;
+type Frames<'a> = Vec<(&'a [u8], std::sync::Arc<merge::protocol::Group>)>;
 
 #[cold]
 #[inline(never)]
@@ -340,7 +340,7 @@ fn pulled_groups(
                     if group.lineage != change.lineage {
                         return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
                     }
-                    Ok((frame, group))
+                    Ok((frame, std::sync::Arc::new(group)))
                 })
                 .collect()
         })
@@ -470,7 +470,7 @@ impl Txn<'_> {
         let new = existing.is_none();
         let materialized = existing
             .as_ref()
-            .map(|value| self.merge_field_current(value).map(|(field, _)| field))
+            .map(|value| self.merge_field_current(value))
             .transpose()?
             .unwrap_or_else(|| crate::field::MergeField::default().scoped(change.lineage));
         let mut manifest = existing.unwrap_or(crate::types::MergeFieldManifest {
@@ -599,7 +599,7 @@ impl Txn<'_> {
     fn merge_import_update(
         manifest: &mut crate::types::MergeFieldManifest,
         materialized: &mut crate::field::MergeField,
-        frames: &[(&[u8], merge::protocol::Group)],
+        frames: &[(&[u8], std::sync::Arc<merge::protocol::Group>)],
     ) -> Result<bool, StorageError> {
         let mut admitted = false;
         let positions: merge::hash::HashMap<merge::GroupId, usize> = frames
@@ -1279,9 +1279,9 @@ impl Txn<'_> {
                     StorageError::Unsatisfiable("rejected merge manifest is missing".to_owned())
                 })?;
             manifest.advance()?;
-            let (hydrated, bytes) = self.merge_repository_hydrate(&manifest)?;
+            let hydrated = self.merge_repository_hydrate(&manifest)?;
             self.merge_manifest_write(&manifest)?;
-            self.hydrated_field_stage(&manifest, hydrated, bytes)?;
+            self.hydrated_field_stage(&manifest, hydrated)?;
         }
         Ok(())
     }
@@ -2064,8 +2064,7 @@ impl Txn<'_> {
         if is_new_manifest {
             self.pull_lineage(change, &local_id)?;
         }
-        let bytes = materialized.frame_bytes();
-        self.hydrated_field_stage(&manifest, materialized, bytes)?;
+        self.hydrated_field_stage(&manifest, materialized)?;
         if pending_delete {
             return Ok(None);
         }

@@ -332,4 +332,27 @@ impl Txn<'_> {
             },
         )
     }
+
+    /// Indexes a searched root text whole from its rendered copy: what a row written into a
+    /// generation whose field's projection is already in place reads for its terms.
+    pub(super) fn search_rendered(
+        &self,
+        manifest: &crate::types::MergeFieldManifest,
+    ) -> Result<(), StorageError> {
+        if !self.searched(manifest)?
+            || self
+                .merge_projection_root(manifest, super::projection::Projected::Root)?
+                .is_none()
+        {
+            return Ok(());
+        }
+        let value::Value::String(text) = self.merge_projection_value(manifest, None)? else {
+            return Ok(());
+        };
+        let runtime = self.store().runtime(&manifest.table)?;
+        let identity = self.identity_key.read();
+        self.documents_run(&runtime, &identity, &mut |documents| {
+            documents.search_text(&manifest.field, &manifest.row_id, &text)
+        })
+    }
 }

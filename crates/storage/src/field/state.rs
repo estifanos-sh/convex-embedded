@@ -55,6 +55,8 @@ pub(crate) struct MergeField {
     /// produce something that merges the same and hashes differently, which is the shape of a
     /// checkpoint nobody can verify.
     frames: PersistentVector<Arc<[u8]>>,
+    /// The bytes `frames` hold, kept as they come and go.
+    frame_total: usize,
     /// The engine is keyed by root kind so map and text reads cannot share incompatible state.
     engine: RefCell<Option<(MergeFieldKind, Materialized)>>,
     /// What an author sees of this field: every container and the order of everything ever
@@ -109,6 +111,8 @@ struct Base {
     roots: PersistentSet<[u8; 32]>,
     nodes: PersistentVector<Arc<[u8]>>,
     node_keys: PersistentSet<Arc<[u8]>>,
+    /// The bytes `nodes` hold.
+    node_total: usize,
 }
 
 impl Base {
@@ -130,6 +134,7 @@ impl Base {
             roots: PersistentSet::new(),
             nodes: PersistentVector::new(),
             node_keys: PersistentSet::new(),
+            node_total: 0,
         }
     }
 
@@ -184,6 +189,7 @@ impl Base {
             if !self.node_keys.contains(*node) {
                 let node: Arc<[u8]> = Arc::from(*node);
                 self.node_keys.insert(Arc::clone(&node));
+                self.node_total = self.node_total.saturating_add(node.len());
                 self.nodes.push_back(node);
             }
         }
@@ -204,6 +210,7 @@ impl Default for MergeField {
             groups: PersistentVector::new(),
             delivered: PersistentMap::new(),
             frames: PersistentVector::new(),
+            frame_total: 0,
             engine: RefCell::new(None),
             history: RefCell::new(None),
             counters: PersistentOrdMap::new(),
@@ -249,25 +256,16 @@ impl MergeField {
         self.held_frame_matches(&group.id, frame)
     }
 
-    /// Admit one update — a frame, or a container of them — into this field as `kind`.
-    ///
-    /// A repeat of a group already held is dropped rather than applied twice — the same group
-    /// delivered twice is one contribution, and counting it twice is exactly the defect an
-    /// idempotent merge exists to prevent.
-    pub(crate) fn admit(&mut self, kind: MergeFieldKind, bytes: &[u8]) -> Result<(), StorageError> {
-        self.admit_update(kind, bytes, false)
-    }
-
     /// Admit `group`, decoded from one frame of an update whose `later` frames follow it, so a
     /// group naming one of them is judged as the cycle it is.
     pub(crate) fn admit_group(
         &mut self,
         kind: MergeFieldKind,
-        group: &Group,
+        group: &Arc<Group>,
         frame: &[u8],
         later: merge::engine::Later<'_>,
     ) -> Result<(), StorageError> {
-        self.admit_frame(kind, Arc::new(group.clone()), frame, false, later)
+        self.admit_frame(kind, Arc::clone(group), frame, false, later)
     }
 
     /// Admit frames this replica already held — a hydration from its own store — whose context
@@ -376,6 +374,9 @@ impl MergeField {
                 held.retain(|at| *at != group.id.counter());
             }
         }
+        for frame in self.frames.iter().skip(held) {
+            self.frame_total = self.frame_total.saturating_sub(frame.len());
+        }
         self.frames.truncate(held);
         self.unverified.get_mut().retain(|at| *at < held);
         *self.history.get_mut() = None;
@@ -429,6 +430,7 @@ impl MergeField {
             held.insert(at, group.id.counter());
         }
         self.groups.push_back(group);
+        self.frame_total = self.frame_total.saturating_add(frame.len());
         self.frames.push_back(Arc::from(frame));
         Ok(())
     }
@@ -523,8 +525,7 @@ impl MergeField {
         let frame = encode_group(&header, operations).map_err(|error| {
             StorageError::Unsatisfiable(format!("CRDT group cannot be authored: {error:?}"))
         })?;
-        self.validate_group(kind, &frame)?;
-        self.admit(kind, &frame)?;
+        self.admit_authored(kind, &frame)?;
         Ok(frame)
     }
 
@@ -566,17 +567,17 @@ impl MergeField {
             .map_err(StorageError::from)?
             .frame()
             .to_vec();
-        self.validate_group(kind, &frame)?;
-        self.admit(kind, &frame)?;
+        self.admit_authored(kind, &frame)?;
         Ok(frame)
     }
 
     /// The bytes of every frame this field holds: what a hydration of it would have read.
     pub(crate) fn frame_bytes(&self) -> usize {
-        self.frames.iter().map(|frame| frame.len()).sum::<usize>()
-            + self.base.as_ref().map_or(0, |base| {
-                base.image.size + base.nodes.iter().map(|node| node.len()).sum::<usize>()
-            })
+        self.frame_total
+            + self
+                .base
+                .as_ref()
+                .map_or(0, |base| base.image.size + base.node_total)
     }
 
     /// Stand an empty field on a state image: its groups placed at the cut it names, its clock
@@ -592,7 +593,10 @@ impl MergeField {
                 "a state image installs only into an empty field".to_owned(),
             ));
         }
-        let base = Base::new(image, size);
+        self.install_base(kind, Base::new(image, size))
+    }
+
+    fn install_base(&mut self, kind: MergeFieldKind, base: Base) -> Result<(), StorageError> {
         let engine = base.engine(kind)?;
         if engine.lineage() != self.lineage {
             return Err(StorageError::Inadmissible(Refusal::ForeignField));
@@ -662,28 +666,20 @@ impl MergeField {
     /// Where in `groups`, in delivery order, this field holds each group `rebased`'s image does not
     /// cover and it does not hold: read off each actor's sorted counters past the cut, so it costs
     /// the groups past the cut, never every group held.
-    fn past(&self, rebased: &Self) -> Vec<usize> {
-        let outside = |id: &merge::GroupId| {
-            !rebased.base.as_ref().is_some_and(|base| base.covers(id))
-                && !rebased.delivered.contains_key(id)
-        };
+    fn past(&self, base: &Base) -> Vec<usize> {
         let mut past = Vec::new();
         for (actor, held) in &self.counters {
-            let from = rebased
-                .base
-                .as_ref()
-                .and_then(|base| base.image.through.get(actor))
-                .map_or(0, |through| {
-                    match held.binary_search(&through.saturating_add(1)) {
-                        Ok(at) | Err(at) => at,
-                    }
-                });
+            let from = base.image.through.get(actor).map_or(0, |through| {
+                match held.binary_search(&through.saturating_add(1)) {
+                    Ok(at) | Err(at) => at,
+                }
+            });
             for counter in &held.skip(from) {
                 let Some(id) = merge::GroupId::of(*actor, *counter) else {
                     continue;
                 };
                 if let Some(&at) = self.delivered.get(&id) {
-                    if outside(&id) {
+                    if !base.covers(&id) {
                         past.push(at);
                     }
                 }
@@ -703,10 +699,9 @@ impl MergeField {
         image: merge::image::Image,
         size: usize,
     ) -> Result<(), StorageError> {
-        let mut rebased = Self::default().scoped(self.lineage);
-        rebased.install_image(kind, image, size)?;
+        let base = Base::new(image, size);
         let past: Vec<(Arc<Group>, Arc<[u8]>)> = self
-            .past(&rebased)
+            .past(&base)
             .into_iter()
             .filter_map(|at| {
                 Some((
@@ -715,19 +710,22 @@ impl MergeField {
                 ))
             })
             .collect();
-        if !past.is_empty() {
+        let learned = if past.is_empty() {
+            Vec::new()
+        } else {
             let engine = self.materialized(kind)?;
-            let learned = past
-                .iter()
+            past.iter()
                 .map(|(group, _)| engine.learned_for(group))
-                .collect::<Vec<_>>();
-            drop(engine);
-            for ((_, frame), learned) in past.iter().zip(learned) {
-                rebased.learn_encoded(kind, &learned)?;
-                rebased.admit_update(kind, frame, false)?;
-            }
+                .collect::<Vec<_>>()
+        };
+        // The field it stood on goes before the rebased one is built, so the two engines are
+        // never held at once.
+        *self = Self::default().scoped(self.lineage);
+        self.install_base(kind, base)?;
+        for ((group, frame), learned) in past.into_iter().zip(learned) {
+            self.learn_encoded(kind, &learned)?;
+            self.admit_frame(kind, group, &frame, false, merge::engine::Later::default())?;
         }
-        *self = rebased;
         Ok(())
     }
 
@@ -818,14 +816,21 @@ impl MergeField {
         read(&engine)
     }
 
-    pub(crate) fn validate_group(
+    /// Judges and admits a group this field just authored, decoded once for both.
+    fn admit_authored(&mut self, kind: MergeFieldKind, frame: &[u8]) -> Result<(), StorageError> {
+        let group = Arc::new(decode_group(frame).map_err(|error| {
+            StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
+        })?);
+        self.validate_decoded(kind, &group, frame)?;
+        self.admit_frame(kind, group, frame, false, merge::engine::Later::default())
+    }
+
+    fn validate_decoded(
         &self,
         kind: MergeFieldKind,
+        group: &Group,
         frame: &[u8],
     ) -> Result<(), StorageError> {
-        let group = decode_group(frame).map_err(|error| {
-            StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
-        })?;
         if group.lineage != self.lineage {
             return Err(StorageError::Inadmissible(Refusal::ForeignField));
         }
@@ -833,8 +838,8 @@ impl MergeField {
             return Ok(());
         }
         let judge = |mut candidate: Engine| {
-            authorable(&candidate, &group)?;
-            candidate.deliver(&group);
+            authorable(&candidate, group)?;
+            candidate.deliver(group);
             candidate
                 .refusal(&group.id)
                 .map_or(Ok(()), |refusal| Err(StorageError::Inadmissible(refusal)))
@@ -959,4 +964,10 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 /// A fresh random key for an engine's peer-proof balancing; it shapes memory alone.
 fn engine_seed() -> [u8; 16] {
     *uuid::Uuid::new_v4().as_bytes()
+}
+
+impl crate::field::Charged for MergeField {
+    fn charged(&self) -> usize {
+        self.frame_bytes()
+    }
 }

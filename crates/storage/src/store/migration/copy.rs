@@ -14,6 +14,10 @@ pub(in crate::store) struct CandidateMergeCursor {
     pub(in crate::store) row_id: String,
     pub(in crate::store) field: String,
     pub(in crate::store) effect_id: Vec<u8>,
+    /// While checkpoints copy, the chunks of the checkpoint after this one already copied, of
+    /// the image `effect_id` names: an image larger than a step is carried across steps, its head
+    /// written with its last chunk.
+    pub(in crate::store) chunks: u64,
 }
 
 impl CandidateMergeCursor {
@@ -24,6 +28,7 @@ impl CandidateMergeCursor {
             .text(&self.row_id)
             .text(&self.field)
             .bytes(&self.effect_id)
+            .int(self.chunks.cast_signed())
             .into_bytes()
     }
 
@@ -35,6 +40,7 @@ impl CandidateMergeCursor {
             row_id: values.text()?,
             field: values.text()?,
             effect_id: values.bytes()?.to_vec(),
+            chunks: values.int()?.cast_unsigned(),
         })
     }
 }
@@ -44,13 +50,18 @@ struct CandidateReplica {
     replica: ReplicaRecord,
 }
 
-/// A checkpoint a copy step carries to the candidate: where it is, its head, and its chunks.
+/// A checkpoint a copy step carries to the candidate: where it is, its head, the chunks it
+/// carries from ordinal `from`, and whether they end its image.
 struct CopiedCheckpoint {
     table: String,
     row_id: String,
     field: String,
     head: crate::keyspace::merge::CheckpointHead,
+    from: u64,
     chunks: Vec<Vec<u8>>,
+    whole: bool,
+    /// Whether the step found the checkpoint it was carrying on another image, and began again.
+    restarted: bool,
 }
 
 impl CopiedCheckpoint {
@@ -66,6 +77,7 @@ fn candidate_merge_checkpoint_cursor(checkpoint: &CopiedCheckpoint) -> Candidate
         row_id: checkpoint.row_id.clone(),
         field: checkpoint.field.clone(),
         effect_id: Vec::new(),
+        chunks: 0,
     }
 }
 
@@ -78,6 +90,7 @@ fn candidate_merge_manifest_cursor(
         row_id: manifest.row_id.clone(),
         field: manifest.field.clone(),
         effect_id: Vec::new(),
+        chunks: 0,
     }
 }
 
@@ -124,6 +137,7 @@ fn candidate_merge_effect_cursor(effect: &crate::types::MergeEffectRecord) -> Ca
         row_id: effect.row_id.clone(),
         field: effect.field.clone(),
         effect_id: effect.effect_id.to_vec(),
+        chunks: 0,
     }
 }
 
@@ -231,43 +245,11 @@ impl Txn<'_> {
             ));
         }
         match phase {
-            CopyState::Checkpoints => {
-                let page = self.candidate_merge_checkpoints_read(&cursor)?;
-                let Some(last) = page.last() else {
-                    return self.candidate_merge_copy_phase_advance(CopyState::Manifests);
-                };
-                let next = candidate_merge_checkpoint_cursor(last);
-                let learned = page
-                    .iter()
-                    .map(|checkpoint| self.merge_learned_read(&checkpoint.at()))
-                    .collect::<Result<Vec<_>, _>>()?;
-                self.driver.generation_write(candidate_generation);
-                let written = self.atomic(|| {
-                    let identity = self.identity_key.read();
-                    for (checkpoint, learned) in page.iter().zip(&learned) {
-                        self.driver.keys(&mut |keys| {
-                            for (ordinal, chunk) in checkpoint.chunks.iter().enumerate() {
-                                keys.image_chunk_write(
-                                    &identity,
-                                    &checkpoint.head.image,
-                                    ordinal,
-                                    chunk,
-                                );
-                            }
-                            Ok(())
-                        })?;
-                        self.merge_checkpoint_write(&checkpoint.at(), &checkpoint.head)?;
-                        self.merge_learned_write(&checkpoint.at(), learned.as_deref())?;
-                    }
-                    self.candidate_merge_copy_cursor_write(&next, CopyState::Checkpoints)
-                });
-                self.driver.generation_write(source_generation);
-                written?;
-                Ok(MigrationStep {
-                    done: false,
-                    records: page.len(),
-                })
-            }
+            CopyState::Checkpoints => self.candidate_checkpoints_copy_step(
+                source_generation,
+                candidate_generation,
+                &cursor,
+            ),
             CopyState::Manifests => self.candidate_merge_manifests_copy(
                 &cursor,
                 source_generation,
@@ -324,23 +306,33 @@ impl Txn<'_> {
                     .to_owned(),
             )
         })?;
+        // A root text's rendered copy is its projection, built in the candidate from the field;
+        // every other field's is its value.
         let rendered = page
             .iter()
             .map(|manifest| {
                 candidate_merge_declared(&target, manifest, candidate_generation)?
                     .map(|field| {
-                        let (doc, _) = self.merge_repository_hydrate(manifest)?;
+                        let doc = self.merge_repository_hydrate(manifest)?;
+                        if manifest.kind == crate::types::MergeFieldKind::Text {
+                            return Ok(Err(doc));
+                        }
                         crate::field::merge_doc_value(&doc, manifest.kind, field.shape.as_ref())
+                            .map(Ok)
                     })
                     .transpose()
             })
             .collect::<Result<Vec<_>, StorageError>>()?;
         self.driver.generation_write(candidate_generation);
         let written = self.atomic(|| {
-            for (manifest, value) in page.iter().zip(&rendered) {
+            for (manifest, rendered) in page.iter().zip(&rendered) {
                 self.merge_manifest_write(manifest)?;
-                if let Some(value) = value {
-                    self.merge_rendered_value_write(manifest, value)?;
+                match rendered {
+                    Some(Ok(value)) => self.merge_rendered_value_write(manifest, value)?,
+                    Some(Err(doc)) => {
+                        self.merge_projection_write(manifest, doc)?;
+                    }
+                    None => {}
                 }
             }
             self.candidate_merge_copy_cursor_write(&next, CopyState::Manifests)
@@ -402,6 +394,85 @@ impl Txn<'_> {
         }
     }
 
+    /// Copies the checkpoints past `cursor` a step's bytes at a time.
+    fn candidate_checkpoints_copy_step(
+        &self,
+        source_generation: i64,
+        candidate_generation: i64,
+        cursor: &CandidateMergeCursor,
+    ) -> Result<MigrationStep, StorageError> {
+        let page = self.candidate_merge_checkpoints_read(cursor)?;
+        let Some(last) = page.last() else {
+            return self.candidate_merge_copy_phase_advance(CopyState::Manifests);
+        };
+        let mut next = page
+            .iter()
+            .rev()
+            .find(|checkpoint| checkpoint.whole)
+            .map_or_else(
+                || CandidateMergeCursor {
+                    table: cursor.table.clone(),
+                    row_id: cursor.row_id.clone(),
+                    field: cursor.field.clone(),
+                    ..CandidateMergeCursor::default()
+                },
+                candidate_merge_checkpoint_cursor,
+            );
+        if !last.whole {
+            next.chunks = last.from + last.chunks.len() as u64;
+            next.effect_id = last.head.image.to_vec();
+        }
+        // The checkpoint a step left part copied took another image since: what was
+        // copied of the one it held goes, and the new image is copied from its start.
+        let abandoned = page
+            .first()
+            .filter(|first| first.restarted)
+            .and_then(|_| <[u8; 16]>::try_from(cursor.effect_id.as_slice()).ok());
+        let learned = page
+            .iter()
+            .map(|checkpoint| {
+                checkpoint
+                    .whole
+                    .then(|| self.merge_learned_read(&checkpoint.at()))
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.driver.generation_write(candidate_generation);
+        let written = self.atomic(|| {
+            let identity = self.identity_key.read();
+            if let Some(image) = &abandoned {
+                self.driver.keys(&mut |keys| {
+                    keys.image_clear(&identity, image);
+                    Ok(())
+                })?;
+            }
+            for (checkpoint, learned) in page.iter().zip(&learned) {
+                self.driver.keys(&mut |keys| {
+                    for (ordinal, chunk) in (checkpoint.from..).zip(&checkpoint.chunks) {
+                        keys.image_chunk_write(
+                            &identity,
+                            &checkpoint.head.image,
+                            usize::try_from(ordinal).unwrap_or(usize::MAX),
+                            chunk,
+                        );
+                    }
+                    Ok(())
+                })?;
+                if let Some(learned) = learned {
+                    self.merge_checkpoint_write(&checkpoint.at(), &checkpoint.head)?;
+                    self.merge_learned_write(&checkpoint.at(), learned.as_deref())?;
+                }
+            }
+            self.candidate_merge_copy_cursor_write(&next, CopyState::Checkpoints)
+        });
+        self.driver.generation_write(source_generation);
+        written?;
+        Ok(MigrationStep {
+            done: false,
+            records: page.len(),
+        })
+    }
+
     fn candidate_replicas_copy_step(
         &self,
         source_generation: i64,
@@ -460,9 +531,10 @@ impl Txn<'_> {
         )
     }
 
-    /// The checkpoints a copy step carries, after `cursor`: as many as one step's bytes hold,
-    /// and at least one, so a step costs what one maintenance step of the engine does however
-    /// large the images.
+    /// The checkpoints a copy step carries, after `cursor`, from the chunk it stopped at: chunks
+    /// until one step's bytes are read, and at least one, so a step costs what one maintenance
+    /// step of the engine does however large the images; a checkpoint whose image the step does
+    /// not finish is carried on by the next.
     fn candidate_merge_checkpoints_read(
         &self,
         cursor: &CandidateMergeCursor,
@@ -477,25 +549,39 @@ impl Txn<'_> {
             )?;
             let mut page = Vec::new();
             let mut bytes = 0usize;
+            let mut from = cursor.chunks;
             for ((table, row_id, field), head) in heads {
-                if !page.is_empty() && bytes >= budget {
+                if bytes >= budget {
                     break;
                 }
                 let at = FieldAt::new(&table, &row_id, &field);
                 head.check(&at)?;
+                let restarted = from > 0 && cursor.effect_id.as_slice() != head.image.as_slice();
+                if restarted {
+                    from = 0;
+                }
                 let mut chunks = Vec::new();
-                keys.image_chunks(&identity, &head.image, &mut |chunk| {
+                let mut whole = true;
+                keys.image_chunks_from(&identity, &head.image, from, &mut |chunk| {
+                    if bytes >= budget {
+                        whole = false;
+                        return Ok(false);
+                    }
+                    bytes = bytes.saturating_add(chunk.len());
                     chunks.push(chunk.to_vec());
-                    Ok(())
+                    Ok(true)
                 })?;
-                bytes = bytes.saturating_add(head.size);
                 page.push(CopiedCheckpoint {
                     table,
                     row_id,
                     field,
                     head,
+                    from,
                     chunks,
+                    whole,
+                    restarted,
                 });
+                from = 0;
             }
             Ok(page)
         })

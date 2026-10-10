@@ -416,7 +416,7 @@ impl Txn<'_> {
     pub(super) fn merge_repository_hydrate(
         &self,
         manifest: &crate::types::MergeFieldManifest,
-    ) -> Result<(MergeField, usize), StorageError> {
+    ) -> Result<MergeField, StorageError> {
         let checkpoint = self.merge_manifest_checkpoint(manifest)?;
         let learned = match checkpoint {
             Some(_) => self.merge_learned_read(&manifest.at())?,
@@ -439,22 +439,18 @@ impl Txn<'_> {
             image,
             learned.as_deref(),
         )?;
-        let mut bytes = checkpoint.as_ref().map_or(0, |value| value.size);
         let after = checkpoint.as_ref().and_then(|value| value.through_cursor);
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             keys.effects_replay(
                 Place::new(&identity, &manifest.at()),
                 after,
-                &mut |payload| {
-                    bytes += payload.len();
-                    doc.admit_hydrated(manifest.kind, payload)
-                },
+                &mut |payload| doc.admit_hydrated(manifest.kind, payload),
             )
         })?;
         drop(identity);
         self.merge_projection_adopt(manifest, &doc)?;
-        Ok((doc, bytes))
+        Ok(doc)
     }
 
     /// The field as this store holds it at `manifest`'s version, pending effects included: the
@@ -476,18 +472,15 @@ impl Txn<'_> {
     ) -> Result<T, StorageError> {
         let key = merge_hydrated_field_key(manifest);
         let mut cache = self.store().hydrated_field_cache.lock();
-        if let Some((doc, _)) = cache.get_mut_with_bytes(&key) {
+        if let Some(doc) = cache.get_mut(&key) {
             doc.materialize(manifest.kind)?;
             return read(doc);
         }
         drop(cache);
-        let (doc, bytes) = self.merge_repository_hydrate(manifest)?;
+        let doc = self.merge_repository_hydrate(manifest)?;
         doc.materialize(manifest.kind)?;
         let value = read(&doc)?;
-        self.store()
-            .hydrated_field_cache
-            .lock()
-            .insert(key, doc, bytes);
+        self.store().hydrated_field_cache.lock().insert(key, doc);
         Ok(value)
     }
 
@@ -497,16 +490,16 @@ impl Txn<'_> {
     pub(super) fn merge_field_current(
         &self,
         manifest: &crate::types::MergeFieldManifest,
-    ) -> Result<(MergeField, usize), StorageError> {
+    ) -> Result<MergeField, StorageError> {
         let key = merge_hydrated_field_key(manifest);
-        let (doc, bytes) = self
+        let doc = self
             .store()
             .hydrated_field_cache
             .lock()
             .remove(&key)
             .map_or_else(|| self.merge_repository_hydrate(manifest), Ok)?;
         doc.materialize(manifest.kind)?;
-        Ok((doc, bytes))
+        Ok(doc)
     }
 
     pub(super) fn merge_repository_has_pending(
@@ -526,12 +519,21 @@ impl Txn<'_> {
 
     /// Writes the value `doc` renders at `manifest`'s version as the field's rendered copy, in the
     /// transaction that moves the field there, so a row read never hydrates the field. Every
-    /// change to what a field renders moves its version, so a copy at the version stands.
+    /// change to what a field renders moves its version, so a copy at the version stands. A root
+    /// text's copy is its paged projection, which an edit rewrites only where it changed; a
+    /// search index over it reads what changed.
     pub(super) fn merge_rendered_write(
         &self,
         manifest: &crate::types::MergeFieldManifest,
         doc: &MergeField,
     ) -> Result<(), StorageError> {
+        if manifest.kind == crate::types::MergeFieldKind::Text {
+            let changed = self.merge_projection_write(manifest, doc)?;
+            if self.searched(manifest)? {
+                self.search_text(manifest, doc, changed.as_deref())?;
+            }
+            return Ok(());
+        }
         let identity = self.identity_key.read();
         let stood = self
             .driver
@@ -579,6 +581,15 @@ impl Txn<'_> {
             return Err(StorageError::Unsatisfiable(
                 "merge field kind does not match its manifest".to_owned(),
             ));
+        }
+        if kind == crate::types::MergeFieldKind::Text {
+            let table = self.store().def(&manifest.table)?;
+            let shape = table
+                .merge_fields
+                .iter()
+                .find(|field| field.field == manifest.field)
+                .and_then(|field| field.shape.as_ref());
+            return self.merge_projection_value(manifest, shape);
         }
         let identity = self.identity_key.read();
         let rendered = self

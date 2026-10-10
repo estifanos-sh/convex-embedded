@@ -8,6 +8,11 @@ pub(crate) struct HydratedFieldKey {
     pub(crate) version: i64,
 }
 
+/// What a cached value holds, which the cache charges against its bound.
+pub(crate) trait Charged {
+    fn charged(&self) -> usize;
+}
+
 #[derive(Debug)]
 struct Entry<T> {
     value: T,
@@ -15,11 +20,9 @@ struct Entry<T> {
     touched: u64,
 }
 
-/// Transient cache for hydrated field documents, bounded in entries and bytes. The field stored
-/// last is always held, whatever its size, so a field past the byte bound is extended in place
-/// like any other instead of being hydrated again on every edit; the least recently used others
-/// are evicted to keep within the bounds. It is generic so eviction is tested apart from the
-/// merge engine.
+/// Transient cache for hydrated field documents, bounded in entries and bytes: the least
+/// recently used are evicted to keep within the bounds, a field larger than the byte bound
+/// included, so no field is held past its job because it was the last one stored.
 #[derive(Debug)]
 pub(crate) struct HydratedFieldCache<T> {
     entries: FxHashMap<HydratedFieldKey, Entry<T>>,
@@ -29,7 +32,7 @@ pub(crate) struct HydratedFieldCache<T> {
     clock: u64,
 }
 
-impl<T> HydratedFieldCache<T> {
+impl<T: Charged> HydratedFieldCache<T> {
     #[must_use]
     pub(crate) fn new(max_entries: usize, max_bytes: usize) -> Self {
         Self {
@@ -41,24 +44,27 @@ impl<T> HydratedFieldCache<T> {
         }
     }
 
-    pub(crate) fn get_mut_with_bytes(&mut self, key: &HydratedFieldKey) -> Option<(&mut T, usize)> {
+    /// The value at `key`, read in place. It may change what it holds without moving its charge:
+    /// a value changes what it holds only between its removal and its insertion back.
+    pub(crate) fn get_mut(&mut self, key: &HydratedFieldKey) -> Option<&mut T> {
         self.clock = self.clock.wrapping_add(1);
         let entry = self.entries.get_mut(key)?;
         entry.touched = self.clock;
-        Some((&mut entry.value, entry.bytes))
+        Some(&mut entry.value)
     }
 
-    pub(crate) fn remove(&mut self, key: &HydratedFieldKey) -> Option<(T, usize)> {
+    pub(crate) fn remove(&mut self, key: &HydratedFieldKey) -> Option<T> {
         let entry = self.entries.remove(key)?;
         self.used_bytes = self.used_bytes.saturating_sub(entry.bytes);
-        Some((entry.value, entry.bytes))
+        Some(entry.value)
     }
 
-    pub(crate) fn insert(&mut self, key: HydratedFieldKey, value: T, bytes: usize) {
+    pub(crate) fn insert(&mut self, key: HydratedFieldKey, value: T) {
         self.clock = self.clock.wrapping_add(1);
         if let Some(previous) = self.entries.remove(&key) {
             self.used_bytes = self.used_bytes.saturating_sub(previous.bytes);
         }
+        let bytes = value.charged();
         self.entries.insert(
             key,
             Entry {
@@ -68,9 +74,7 @@ impl<T> HydratedFieldCache<T> {
             },
         );
         self.used_bytes = self.used_bytes.saturating_add(bytes);
-        while self.entries.len() > 1
-            && (self.entries.len() > self.max_entries || self.used_bytes > self.max_bytes)
-        {
+        while self.entries.len() > self.max_entries || self.used_bytes > self.max_bytes {
             let Some(key) = self
                 .entries
                 .iter()

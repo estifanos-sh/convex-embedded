@@ -15,6 +15,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use merge::hash::{HashMap, HashSet};
 
@@ -39,7 +40,7 @@ pub(crate) type PageDigest = [u8; 32];
 
 /// Where a projection's pages live. A durable store answers by digest; a missing page is `None`.
 pub(crate) trait PageStore {
-    fn read(&self, digest: &PageDigest) -> Result<Option<Vec<u8>>, StorageError>;
+    fn read(&self, digest: &PageDigest) -> Result<Option<Rc<[u8]>>, StorageError>;
 }
 
 /// What a build changed in the insertion index: the chunks rebuilt or dropped, whose index rows
@@ -65,8 +66,8 @@ pub(crate) struct Window {
 }
 
 impl PageStore for HashMap<PageDigest, Vec<u8>> {
-    fn read(&self, digest: &PageDigest) -> Result<Option<Vec<u8>>, StorageError> {
-        Ok(self.get(digest).cloned())
+    fn read(&self, digest: &PageDigest) -> Result<Option<Rc<[u8]>>, StorageError> {
+        Ok(self.get(digest).map(|page| Rc::from(page.as_slice())))
     }
 }
 
@@ -587,11 +588,11 @@ impl Pages<'_> {
 /// it.
 struct Memo<'a> {
     store: &'a dyn PageStore,
-    read: RefCell<HashMap<PageDigest, Option<Vec<u8>>>>,
+    read: RefCell<HashMap<PageDigest, Option<Rc<[u8]>>>>,
 }
 
 impl PageStore for Memo<'_> {
-    fn read(&self, digest: &PageDigest) -> Result<Option<Vec<u8>>, StorageError> {
+    fn read(&self, digest: &PageDigest) -> Result<Option<Rc<[u8]>>, StorageError> {
         if let Some(page) = self.read.borrow().get(digest) {
             return Ok(page.clone());
         }
@@ -695,6 +696,101 @@ impl TextRoot {
             height,
             nodes,
         })
+    }
+
+    /// Whether the projection holds no scalar.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+
+    /// The text this projection holds as a field renders it, read page by page: its string, and
+    /// with `rich` its marks as `{ text, marks }`, each key's consecutive scalars under one value
+    /// one mark.
+    pub(crate) fn rendered(
+        &self,
+        store: &dyn PageStore,
+        rich: bool,
+    ) -> Result<value::Value, StorageError> {
+        let mut text = String::with_capacity(self.length);
+        let mut at = 0;
+        // Each key's mark still open: where it starts and the value it holds.
+        let mut open: BTreeMap<String, (usize, value::Value)> = BTreeMap::new();
+        let mut marks = Vec::new();
+        self.visit(store, &mut |run| {
+            text.push_str(&run.text);
+            if !rich {
+                return Ok(());
+            }
+            let count = run.text.chars().count();
+            let mut held: Vec<(&str, value::Value)> = Vec::with_capacity(run.marks.len());
+            for mark in &run.marks {
+                let value = super::project::canonical(&mark.value, 3, &mut |_, _| {
+                    Err(corrupt("a text mark names a container"))
+                })?;
+                held.push((&mark.key, value));
+            }
+            let ended: Vec<String> = open
+                .iter()
+                .filter(|(key, (_, value))| {
+                    !held
+                        .iter()
+                        .any(|(held, now)| *held == key.as_str() && now == value)
+                })
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in ended {
+                if let Some((from, value)) = open.remove(&key) {
+                    marks.push((from, at, key, value));
+                }
+            }
+            for (key, value) in held {
+                open.entry(key.to_owned()).or_insert((at, value));
+            }
+            at += count;
+            Ok(())
+        })?;
+        if !rich {
+            return Ok(value::Value::String(text));
+        }
+        for (key, (from, value)) in open {
+            marks.push((from, at, key, value));
+        }
+        Ok(value::Value::Object(value::Object::from([
+            ("text", value::Value::String(text)),
+            ("marks", super::project::mark_runs(marks)),
+        ])))
+    }
+
+    /// Hands every run of the projection to `visit`, in order.
+    fn visit(
+        &self,
+        store: &dyn PageStore,
+        visit: &mut dyn FnMut(&Run) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        // Each level's pages still to read, the deepest last: a node page of the level, or at
+        // level 1 the page of a chunk.
+        let mut pending: Vec<(usize, String)> = self
+            .nodes
+            .iter()
+            .rev()
+            .map(|node| (self.height, node.digest.clone()))
+            .collect();
+        while let Some((level, digest)) = pending.pop() {
+            if level > 1 {
+                for node in fetch::<Node>(store, &digest)?.into_iter().rev() {
+                    pending.push((level - 1, node.digest));
+                }
+                continue;
+            }
+            for entry in fetch::<Entry>(store, &digest)? {
+                for leaf in fetch::<Leaf>(store, &entry.digest)? {
+                    for run in fetch::<Run>(store, &leaf.digest)? {
+                        visit(&run)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Pages for a text of `chunks` (label, visible count) in order, whose scalars from a rank

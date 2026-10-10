@@ -131,8 +131,15 @@ impl Record {
 
     /// A Convex value in its canonical encoding.
     #[must_use]
-    pub(crate) fn value(self, value: &value::Value) -> Self {
-        self.bytes(&value.encode())
+    pub(crate) fn value(mut self, value: &value::Value) -> Self {
+        let mut measured = value::Writer::measure();
+        value.write(&mut measured);
+        self.varint(u64::try_from(measured.size()).unwrap_or(u64::MAX));
+        self.0.reserve_exact(measured.size());
+        let mut out = value::Writer::appending(std::mem::take(&mut self.0));
+        value.write(&mut out);
+        self.0 = out.finish();
+        self
     }
 
     #[must_use]

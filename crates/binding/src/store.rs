@@ -1503,7 +1503,7 @@ fn read_answer(answer: storage::MergeReadAnswer) -> ReadAnswer {
                     operation_id: token_of(scalar.id.operation_id),
                     scalar_offset: u32::from(scalar.id.scalar_offset),
                 },
-                value: scalar.value,
+                value: scalar.value.to_string(),
             }),
         },
         storage::MergeReadAnswer::Keys(keys) => ReadAnswer::Keys { keys },
