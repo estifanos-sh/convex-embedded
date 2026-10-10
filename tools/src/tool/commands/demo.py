@@ -8,6 +8,7 @@ from tool.commands.build import Build
 from tool.core.command import Command
 from tool.core.error import MissingError
 from tool.mobile.jdk import Jdk
+from tool.mobile.sdk import Sdk
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -32,6 +33,11 @@ class App(StrEnum):
     EXPO = "expo"
 
 
+class Platform(StrEnum):
+    IOS = "ios"
+    ANDROID = "android"
+
+
 class Demo(Command):
     name = "demo"
     summary = "Run, build, export or deploy the browser and Expo demos."
@@ -42,6 +48,7 @@ class Demo(Command):
         ("tool demo ios", "the Expo demo on iOS"),
         ("tool demo ios --optimized", "a release build on iOS"),
         ("tool demo export expo", "the iOS and Android bundles"),
+        ("tool demo build expo ios", "compile the Expo demo for the simulator, run nothing"),
         ("tool demo convex", "convex dev for demos/app"),
     )
 
@@ -59,7 +66,8 @@ class Demo(Command):
                 metavar="ACTION",
                 help=(
                     "browser: dev, build, preview, upload, deploy; expo: dev, ios, android, "
-                    "export (the iOS and Android bundles); convex: `convex dev` for demos/app."
+                    "export (the iOS and Android bundles), build (compile the native apps, run "
+                    "nothing); convex: `convex dev` for demos/app."
                 ),
             ),
         ],
@@ -68,6 +76,14 @@ class Demo(Command):
             typer.Argument(
                 metavar="DEMO",
                 help="browser or expo; ios, android and export imply expo, the rest browser.",
+                show_default=False,
+            ),
+        ] = None,
+        platform: Annotated[
+            Platform | None,
+            typer.Argument(
+                metavar="PLATFORM",
+                help="expo build: ios or android; both when omitted.",
                 show_default=False,
             ),
         ] = None,
@@ -83,6 +99,10 @@ class Demo(Command):
         if action == Action.CONVEX:
             self.package()
             self.shell.run(self.workspace.vp, "exec", "convex", "dev", tty=True)
+        elif demo == App.EXPO and action == Action.BUILD:
+            self.package()
+            for target in (platform,) if platform else tuple(Platform):
+                self.compile(target)
         elif demo == App.EXPO:
             self.native(action, optimized=optimized)
         else:
@@ -137,6 +157,52 @@ class Demo(Command):
                 self.export()
             case _:
                 raise MissingError(what=f"a {action} action for the expo demo")
+
+    def compile(self, platform: Platform) -> None:
+        """Compile the Expo demo's native app, the module and library inside it, as a debug build.
+
+        Nothing runs: no Metro, no simulator, no device. A debug build leaves its bundle to Metro,
+        so compiling it needs none. iOS builds for the simulator, unsigned.
+        """
+        Build(self.workspace, self.shell, self.output).mobile(
+            platform,
+            prepare=True,
+            dry_run=False,
+        )
+        self.expo("prebuild", "--platform", platform, "--no-install")
+        project = self.workspace.root / self.EXPO / platform
+        if platform == Platform.IOS:
+            self.shell.run("pod", "install", cwd=project)
+            workspace = next(project.glob("*.xcworkspace"))
+            self.shell.run(
+                "xcodebuild",
+                "-workspace",
+                workspace.name,
+                "-scheme",
+                workspace.stem,
+                "-configuration",
+                "Debug",
+                "-sdk",
+                "iphonesimulator",
+                "-destination",
+                "generic/platform=iOS Simulator",
+                "-derivedDataPath",
+                str(self.workspace.target_dir / "tool/demo/ios"),
+                "CODE_SIGNING_ALLOWED=NO",
+                "build",
+                cwd=project,
+            )
+            return
+        sdk = Sdk(self.workspace).android_sdk()
+        if sdk is None:
+            raise MissingError(what="an Android SDK", fix="uv run tool setup --mobile")
+        self.shell.run(
+            str(project / "gradlew"),
+            "assembleDebug",
+            "--no-daemon",
+            cwd=project,
+            env={**Jdk(self.shell).env, "ANDROID_HOME": str(sdk)},
+        )
 
     @property
     def browser(self) -> Path:

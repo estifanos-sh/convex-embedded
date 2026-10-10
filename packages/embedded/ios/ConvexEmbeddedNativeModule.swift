@@ -521,6 +521,6 @@ private final class Pump: NSObject, StreamDelegate {
   }
 }
 
-private final class NativeStoreException: GenericException<String> {
+private final class NativeStoreException: GenericException<String>, @unchecked Sendable {
   override var reason: String { param }
 }
