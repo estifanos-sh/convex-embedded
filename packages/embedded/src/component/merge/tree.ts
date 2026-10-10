@@ -3,6 +3,7 @@ import { vu32 } from "../../merge/bytes";
 import { binary, unbinary } from "../../merge/identity";
 import { Key } from "./key";
 import { Packer } from "./packer";
+import { Totals } from "./totals";
 import { Unpacker } from "./unpacker";
 
 /**
@@ -295,15 +296,20 @@ export class Tree {
     };
     /** Every directory node read, by position, with its bytes and entries. */
     const nodes = new Map<string, { bytes: Uint8Array; entries: Named[] }>();
-    const load = async (wanted: ReadonlyMap<string, string>) => {
+    /** Reads the `wanted` nodes, with `order` the known node positions their ranges span. */
+    const load = async (wanted: ReadonlyMap<string, string>, order?: readonly string[]) => {
       if (wanted.size === 0) return;
-      const known = [...nodes.values()].flatMap(({ entries }) =>
-        entries.flatMap((entry) => (entry.branch ? [NODE + entry.position] : [])),
-      );
-      const order = [
-        ...new Set([...known, ...[...wanted.keys()].map((at) => NODE + at)]),
-      ].toSorted();
-      const pages = await read(order, new Set([...wanted.keys()].map((at) => NODE + at)));
+      const known =
+        order ??
+        [
+          ...new Set([
+            ...[...nodes.values()].flatMap(({ entries }) =>
+              entries.flatMap((entry) => (entry.branch ? [NODE + entry.position] : [])),
+            ),
+            ...[...wanted.keys()].map((at) => NODE + at),
+          ]),
+        ].toSorted();
+      const pages = await read(known, new Set([...wanted.keys()].map((at) => NODE + at)));
       for (const [prefix, digest] of wanted) {
         const bytes = pages.get(NODE + prefix);
         const entries = Tree.node(bytes, prefix, digest);
@@ -311,12 +317,6 @@ export class Tree {
       }
     };
     if (root !== EMPTY) await load(new Map([["", root]]));
-    const branches = () =>
-      new Map(
-        [...nodes.values()].flatMap(({ entries }) =>
-          entries.flatMap((entry) => (entry.branch ? [[entry.position, entry] as const] : [])),
-        ),
-      );
     // Each round reads the nodes one stride further down every changed key's path.
     const paths = new Map<string, string>();
     const hashed = [...changes.keys()].map((key) => ({ key, bits: bits(key, paths) }));
@@ -341,24 +341,22 @@ export class Tree {
     /** Leaves the loaded nodes name, and child nodes still unread, which stand by their totals. */
     const named = new Map<string, Named>();
     const opaque = new Map<string, Named>();
-    const index = () => {
-      named.clear();
-      opaque.clear();
-      for (const { entries } of nodes.values()) {
-        for (const entry of entries) {
-          if (!entry.branch) named.set(entry.position, entry);
-          else if (!nodes.has(entry.position)) opaque.set(entry.position, entry);
-        }
+    for (const { entries } of nodes.values()) {
+      for (const entry of entries) {
+        if (!entry.branch) named.set(entry.position, entry);
+        else if (!nodes.has(entry.position)) opaque.set(entry.position, entry);
       }
-    };
-    index();
+    }
     const loaded = new Map<string, Entries>();
-    const fetch = async (positions: Iterable<string>) => {
+    /** Reads the leaves among `positions` not read yet; `within` keeps the ranges to their span. */
+    const fetch = async (positions: Iterable<string>, within = false) => {
       const missing = new Set(
         [...positions].filter((position) => named.has(position) && !loaded.has(position)),
       );
       if (missing.size === 0) return;
-      const order = [...named.keys(), ...opaque.keys()].toSorted();
+      const order = within
+        ? [...missing].toSorted()
+        : [...named.keys(), ...opaque.keys()].toSorted();
       const pages = await read(order, missing);
       for (const position of missing) {
         const held = named.get(position);
@@ -367,20 +365,32 @@ export class Tree {
         }
       }
     };
-    /** Read every node beneath `prefix`, so its whole subtree is leaves this update knows. */
-    const expand = async (prefix: string) => {
-      for (;;) {
-        const wanted = new Map(
-          [...branches()].flatMap(([position, entry]) =>
-            position.startsWith(prefix) && !nodes.has(position)
-              ? [[position, entry.digest] as const]
-              : [],
-          ),
-        );
-        if (wanted.size === 0) break;
-        await load(wanted);
+    /**
+     * Read every node beneath the unread child nodes `hidden`, so their subtrees are leaves this
+     * update knows: the leaves they hold. The nodes of one merge share its subtree, so each round
+     * reads them in one range of it.
+     */
+    const expand = async (hidden: readonly string[]) => {
+      const found: Named[] = [];
+      let wanted = new Map(
+        hidden.map((position) => [position, opaque.get(position)?.digest ?? ""]),
+      );
+      while (wanted.size > 0) {
+        await load(wanted, [...wanted.keys()].map((at) => NODE + at).toSorted());
+        const deeper = new Map<string, string>();
+        for (const prefix of wanted.keys()) {
+          opaque.delete(prefix);
+          for (const entry of nodes.get(prefix)?.entries ?? []) {
+            if (entry.branch) deeper.set(entry.position, entry.digest);
+            else {
+              named.set(entry.position, entry);
+              found.push(entry);
+            }
+          }
+        }
+        wanted = deeper;
       }
-      index();
+      return found;
     };
 
     const interior = new Set<string>();
@@ -401,10 +411,7 @@ export class Tree {
     await fetch(homes.keys());
 
     /** Every leaf's totals after the update, and every unread child node's. */
-    const next = new Map<string, { readonly count: number; readonly size: number }>([
-      ...named,
-      ...opaque,
-    ]);
+    const next = new Totals([...named, ...opaque]);
     const contents = new Map<string, Entries>();
     const place = (position: string, entries: Entries) => {
       if (entries.size === 0) return;
@@ -442,46 +449,32 @@ export class Tree {
     }
     // A leaf that lost entries may leave an ancestor whose whole subtree fits one leaf again: the
     // highest such ancestor takes every leaf beneath it, so the shape is the entry set's alone.
-    // An unread child node counts by its totals; one inside the merge is read first.
-    // Every prefix's totals, summed once from `next` and again only after a merge changes it.
-    let totals: Map<string, { count: number; size: number }> | undefined;
-    const subtree = (prefix: string) => {
-      if (totals === undefined) {
-        totals = new Map();
-        for (const [position, held] of next) {
-          for (let depth = 0; depth <= position.length; depth += 1) {
-            const at = position.slice(0, depth);
-            const sum = totals.get(at) ?? { count: 0, size: 0 };
-            sum.count += held.count;
-            sum.size += held.size;
-            totals.set(at, sum);
-          }
-        }
-      }
-      return totals.get(prefix) ?? { count: 0, size: 0 };
-    };
+    // An unread child node counts by its totals; one inside the merge is read first. `next` keeps
+    // every prefix's totals, which a merge moves only on the paths of the pages it takes and makes.
     for (const home of shrunk) {
       let top: string | undefined;
       for (let depth = home.length - 1; depth >= 0; depth -= 1) {
         const parent = home.slice(0, depth);
-        const { count, size } = subtree(parent);
+        const { count, size } = next.sum(parent);
         if (!fits(count, size)) break;
         top = parent;
       }
       if (top === undefined) continue;
-      totals = undefined;
-      const hidden = [...opaque.keys()].filter((position) => position.startsWith(top));
+      const hidden = next.under(top).filter((position) => opaque.has(position));
       if (hidden.length > 0) {
-        await expand(top);
+        const found = await expand(hidden);
         for (const position of hidden) next.delete(position);
-        for (const [position, held] of named) {
-          if (position.startsWith(top) && !next.has(position) && !contents.has(position)) {
-            next.set(position, held);
+        for (const held of found) {
+          if (!next.has(held.position) && !contents.has(held.position)) {
+            next.set(held.position, held);
           }
         }
       }
-      const under = [...next.keys()].filter((position) => position.startsWith(top));
-      await fetch(under.filter((position) => !contents.has(position)));
+      const under = next.under(top);
+      await fetch(
+        under.filter((position) => !contents.has(position)),
+        true,
+      );
       const merged: Entries = new Map();
       for (const position of under) {
         for (const [key, payload] of contents.get(position) ?? loaded.get(position) ?? []) {

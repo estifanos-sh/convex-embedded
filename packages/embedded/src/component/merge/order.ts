@@ -1116,33 +1116,42 @@ export class Order {
    * where its parent is not held whole; carried up while the parent's every child then holds it.
    */
   async #lift(page: Page): Promise<void> {
-    let lifted: string[];
+    let lifted: Set<string>;
     if (page.level === 0) {
-      const [first, ...rest] = page.items;
-      lifted = (first?.marks ?? []).filter((mark) =>
-        rest.every((item) => item.marks?.includes(mark) === true),
-      );
-      if (lifted.length === 0) return;
+      lifted = Order.#common(page.items.map((item) => item.marks ?? []));
+      if (lifted.size === 0) return;
       for (const item of page.items) {
-        const marks = (item.marks ?? []).filter((mark) => !lifted.includes(mark));
+        const marks = (item.marks ?? []).filter((mark) => !lifted.has(mark));
         item.marks = marks.length === 0 ? undefined : marks;
       }
     } else {
       const children = await Promise.all(page.children.map((child) => this.#child(page, child)));
-      const [first, ...rest] = children;
-      lifted = (first?.marks ?? []).filter((mark) =>
-        rest.every((child) => child.marks.includes(mark)),
-      );
-      if (lifted.length === 0) return;
+      lifted = Order.#common(children.map((child) => child.marks));
+      if (lifted.size === 0) return;
       for (const child of children) {
-        child.marks = child.marks.filter((mark) => !lifted.includes(mark));
+        child.marks = child.marks.filter((mark) => !lifted.has(mark));
         this.#dirty.add(child);
       }
     }
-    for (const mark of lifted) page.marks = sortedWith(page.marks, mark);
+    const held = new Set(page.marks);
+    const added = [...lifted].filter((mark) => !held.has(mark));
+    page.marks = added.length === 0 ? [...page.marks] : [...page.marks, ...added].toSorted();
     this.#dirty.add(page);
     const parent = await this.#parent(page);
     if (parent !== undefined) await this.#lift(parent.parent);
+  }
+
+  /** The marks every one of `held` holds, met in one pass over each list. */
+  static #common(this: void, held: readonly (readonly string[])[]): Set<string> {
+    const [first, ...rest] = held;
+    let common = new Set(first);
+    for (const marks of rest) {
+      if (common.size === 0) break;
+      const next = new Set<string>();
+      for (const mark of marks) if (common.has(mark)) next.add(mark);
+      common = next;
+    }
+    return common;
   }
 
   /** The rank of the first item at or after `from` whose priority is below `stamp`. */

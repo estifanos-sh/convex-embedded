@@ -730,7 +730,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
    * since `cursor`, never the history before it.
    */
   at(fieldId: Id<"fields">, tree: ArenaTree, cursor: bigint): TreeRead {
-    let churn: Promise<Map<string, ArrayBuffer>> | undefined;
+    let churn: Promise<[string, ArrayBuffer][]> | undefined;
     const since = async () => {
       const pages = new Map<string, ArrayBuffer>();
       for await (const page of this.ctx.db
@@ -740,7 +740,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         )) {
         if (Arena.#cursor(page.since) <= cursor) pages.set(unbuffer(page.position), page.bytes);
       }
-      return pages;
+      return Arena.#sorted(pages);
     };
     return async (ranges) => {
       churn ??= since();
@@ -750,9 +750,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         for (const page of await this.#range(fieldId, tree, span).collect()) {
           if (Arena.#cursor(page.since) <= cursor) pages.set(unbuffer(page.position), page.bytes);
         }
-        for (const [position, bytes] of changed) {
-          if (position >= span[0] && position <= span[1]) pages.set(position, bytes);
-        }
+        for (const [position, bytes] of Arena.#within(changed, span)) pages.set(position, bytes);
       }
       return pages;
     };
@@ -791,6 +789,31 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       }
       return pages;
     };
+  }
+
+  /** `pages` in position order, so a range among them is one seek and the pages it holds. */
+  static #sorted(this: void, pages: ReadonlyMap<string, ArrayBuffer>): [string, ArrayBuffer][] {
+    return [...pages].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  }
+
+  /** The pages of `sorted` (in position order) within the inclusive `[from, to]`. */
+  static *#within(
+    this: void,
+    sorted: readonly [string, ArrayBuffer][],
+    [from, to]: readonly [string, string],
+  ): Generator<[string, ArrayBuffer]> {
+    let low = 0;
+    let high = sorted.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if ((sorted[middle]?.[0] ?? to) < from) low = middle + 1;
+      else high = middle;
+    }
+    for (let at = low; at < sorted.length; at += 1) {
+      const page = sorted[at];
+      if (page === undefined || page[0] > to) return;
+      yield page;
+    }
   }
 
   /** A page version's cursor, which a later transaction always reads committed. */
@@ -877,14 +900,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     return async (ranges) => {
       const key = ([from, to]: readonly [string, string]) => `${from}\0${to}`;
       const missing = ranges.filter((range) => !held.has(key(range)));
-      const fresh = missing.length === 0 ? new Map<string, ArrayBuffer>() : await read(missing);
-      for (const range of missing) {
-        const [from, to] = range;
-        held.set(
-          key(range),
-          new Map([...fresh].filter(([position]) => position >= from && position <= to)),
-        );
-      }
+      const fresh = Arena.#sorted(missing.length === 0 ? new Map() : await read(missing));
+      for (const range of missing) held.set(key(range), new Map(Arena.#within(fresh, range)));
       const pages = new Map<string, ArrayBuffer>();
       for (const range of ranges)
         for (const [position, bytes] of held.get(key(range)) ?? []) pages.set(position, bytes);

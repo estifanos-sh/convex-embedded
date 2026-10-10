@@ -39,7 +39,7 @@ import { type End, type Interval, Intervals } from "./intervals";
 import { column } from "./doc";
 import { Filter } from "./filter";
 import { Scan } from "./scan";
-import type { Ordered } from "./ordered";
+import type { Ordered } from "../lib/ordered";
 
 /** A row a mutation read, and each collaborative field of it as the read saw it. */
 export interface BaseVersion {

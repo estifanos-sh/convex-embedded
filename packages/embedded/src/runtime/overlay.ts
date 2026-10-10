@@ -1,6 +1,6 @@
 import { fieldValue } from "../schema/field";
 import type { StoredDoc } from "../storage/types";
-import { Ordered } from "./ordered";
+import { Ordered } from "../lib/ordered";
 import { Value } from "./value";
 
 /**

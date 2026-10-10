@@ -42,6 +42,7 @@ import type * as merge_pending from "../merge/pending.js";
 import type * as merge_projection from "../merge/projection.js";
 import type * as merge_rows from "../merge/rows.js";
 import type * as merge_tallies from "../merge/tallies.js";
+import type * as merge_totals from "../merge/totals.js";
 import type * as merge_tree from "../merge/tree.js";
 import type * as merge_unpacker from "../merge/unpacker.js";
 import type * as merge_view from "../merge/view.js";
@@ -100,6 +101,7 @@ const fullApi: ApiFromModules<{
   "merge/projection": typeof merge_projection;
   "merge/rows": typeof merge_rows;
   "merge/tallies": typeof merge_tallies;
+  "merge/totals": typeof merge_totals;
   "merge/tree": typeof merge_tree;
   "merge/unpacker": typeof merge_unpacker;
   "merge/view": typeof merge_view;
