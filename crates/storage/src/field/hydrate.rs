@@ -77,24 +77,30 @@ const MAX_INSERTED_SCALARS: usize = 65_536;
 /// A text seed as consecutive insertions of the seed group, each anchored after the last scalar of
 /// the one before, so a text longer than one insertion may hold is still one canonical seed.
 fn text_seed(text: &str) -> Vec<AuthoredOperation> {
-    let scalars: Vec<char> = text.chars().collect();
     let mut operations = Vec::new();
     let mut after = None;
-    for (ordinal, run) in scalars.chunks(MAX_INSERTED_SCALARS).enumerate() {
+    let mut rest = text;
+    let mut ordinal = 0_usize;
+    while !rest.is_empty() {
+        // The text is cut where the next insertion's first scalar starts, never decoded whole.
+        let end = rest
+            .char_indices()
+            .nth(MAX_INSERTED_SCALARS)
+            .map_or(rest.len(), |(at, _)| at);
+        let (run, tail) = rest.split_at(end);
+        rest = tail;
+        let scalars = run.chars().count();
         operations.push(AuthoredOperation::TextInsert {
             container: None,
             after,
-            text: run.iter().collect(),
+            text: run.to_owned(),
         });
         let mut last = [0_u8; 28];
         last[..16].copy_from_slice(&SEED_ACTOR);
         last[24..26].copy_from_slice(&u16::try_from(ordinal).unwrap_or(u16::MAX).to_be_bytes());
-        last[26..].copy_from_slice(
-            &u16::try_from(run.len() - 1)
-                .unwrap_or(u16::MAX)
-                .to_be_bytes(),
-        );
+        last[26..].copy_from_slice(&u16::try_from(scalars - 1).unwrap_or(u16::MAX).to_be_bytes());
         after = Some(last);
+        ordinal += 1;
     }
     operations
 }

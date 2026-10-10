@@ -100,15 +100,15 @@ impl Engine {
         // Admission is judged for the whole group before anything folds: a snapshot to restore
         // would pin every container the group touches and force it to be copied.
         let chain = self.chain_intact;
-        // A group only this engine holds gives its operations up; one its caller shares is copied.
-        let operations = match Arc::get_mut(&mut group) {
-            Some(owned) => std::mem::take(&mut owned.operations),
-            None => group.operations.clone(),
-        };
-        let Some(record) = self.record(&group, operations) else {
+        // A group only this engine holds drops the witness it no longer reads; one its caller
+        // shares is kept as that one copy.
+        if let Some(owned) = Arc::get_mut(&mut group) {
+            owned.witness = crate::witness::Witness::empty();
+        }
+        let Some(record) = self.record(&group) else {
             return;
         };
-        let nesting = self.nesting(&record.operations);
+        let nesting = self.nesting(record.operations());
         if let Err(refusal) = self.judge_group(&record, &nesting) {
             self.chain_intact = chain;
             self.refused.insert(group.id, refusal);
@@ -133,7 +133,7 @@ impl Engine {
         };
         let mut structural = false;
         let mut created = false;
-        for ordinal in 0..record.operations.len() {
+        for ordinal in 0..record.operations().len() {
             let op = OpRef {
                 group: Arc::clone(&record),
                 ordinal,
@@ -171,23 +171,24 @@ impl Engine {
     /// not carried: what it saw of the image's other groups is already settled in what the image
     /// keeps, and every later group is judged by its own context, so it knows none of them.
     #[inline(never)]
-    pub(super) fn install_group(&mut self, kept: crate::image::Kept) {
+    pub(super) fn install_group(&mut self, kept: crate::image::Kept, held: Option<&Arc<Group>>) {
         let crate::image::Kept {
             height,
             group,
             windows,
         } = kept;
+        let group = held.map_or_else(|| Arc::new(group), Arc::clone);
         let record = Arc::new(GroupRecord {
             identity: group.id,
             height: usize::try_from(height).unwrap_or(usize::MAX),
             sequence: self.order.len(),
-            operations: group.operations,
+            source: group,
             closure: Closure::Clock(super::clock_tree::ClockTree::default()),
         });
-        self.reachable.insert(group.id, Arc::clone(&record));
+        self.reachable.insert(record.identity, Arc::clone(&record));
         self.order.push_back(Arc::clone(&record));
         for (ordinal, window) in windows {
-            if ordinal >= record.operations.len() {
+            if ordinal >= record.operations().len() {
                 continue;
             }
             let op = OpRef {
@@ -205,16 +206,16 @@ impl Engine {
             }
         }
         let depths = if record
-            .operations
+            .operations()
             .iter()
             .any(|operation| matches!(operation, Operation::ContainerCreate { .. }))
         {
-            self.nesting(&record.operations).creates
+            self.nesting(record.operations()).creates
         } else {
             HashMap::default()
         };
         let mut created = false;
-        for ordinal in 0..record.operations.len() {
+        for ordinal in 0..record.operations().len() {
             let op = OpRef {
                 group: Arc::clone(&record),
                 ordinal,
@@ -235,7 +236,7 @@ impl Engine {
     /// The record a ready group is placed by: the height and closure the context `schedule`
     /// resolved for it gives.
     #[inline(never)]
-    fn record(&mut self, group: &Group, operations: Vec<Operation>) -> Option<Arc<GroupRecord>> {
+    fn record(&mut self, group: &Arc<Group>) -> Option<Arc<GroupRecord>> {
         self.trusted.remove(&group.id);
         let context = self.resolved.remove(&group.id)?;
         let chained =
@@ -252,7 +253,7 @@ impl Engine {
             identity: group.id,
             height: usize::try_from(context.maximum_height).unwrap_or(usize::MAX) + 1,
             sequence: self.order.len(),
-            operations,
+            source: Arc::clone(group),
             closure,
         }))
     }

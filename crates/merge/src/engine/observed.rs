@@ -19,17 +19,18 @@ pub enum Observed {
     Tree(ObservedTree),
 }
 
-/// A text's visible scalars and the marks over each.
+/// A text's visible characters and the marks over them, as runs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObservedText {
     pub text: String,
     pub marks: Vec<ObservedMark>,
 }
 
-/// One mark held on the visible scalar at rank `at`.
+/// One key holding one value on the visible scalars ranked `from` up to `to`, consecutively.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObservedMark {
-    pub at: usize,
+    pub from: usize,
+    pub to: usize,
     pub key: String,
     pub value: CanonicalValue,
 }

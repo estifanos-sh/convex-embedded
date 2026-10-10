@@ -255,20 +255,27 @@ impl Projector<'_> {
     /// A rich text's marks as `{ from, to, key, value }` runs over character offsets: the
     /// scalars one key holds one value on, consecutively, in order of `from` then `key`.
     fn marks(&mut self, text: &ObservedText, depth: usize) -> Result<Value, StorageError> {
-        let mut held: Vec<(&str, usize, Value)> = Vec::with_capacity(text.marks.len());
+        // The engine's runs join scalars whose values are equal; two runs whose values render
+        // equal join here too.
+        let mut held: Vec<(&str, usize, usize, Value)> = Vec::with_capacity(text.marks.len());
         for mark in &text.marks {
-            held.push((&mark.key, mark.at, self.scalar(&mark.value, depth + 2)?));
+            held.push((
+                &mark.key,
+                mark.from,
+                mark.to,
+                self.scalar(&mark.value, depth + 2)?,
+            ));
         }
         held.sort_by(|left, right| left.0.cmp(right.0).then(left.1.cmp(&right.1)));
         let mut runs: Vec<(usize, usize, &str, Value)> = Vec::new();
-        for (key, at, value) in held {
+        for (key, from, to, value) in held {
             if let Some(open) = runs.last_mut() {
-                if open.2 == key && open.1 == at && open.3 == value {
-                    open.1 = at + 1;
+                if open.2 == key && open.1 == from && open.3 == value {
+                    open.1 = to;
                     continue;
                 }
             }
-            runs.push((at, at + 1, key, value));
+            runs.push((from, to, key, value));
         }
         runs.sort_by(|left, right| left.0.cmp(&right.0).then(left.2.cmp(right.2)));
         Ok(Value::Array(

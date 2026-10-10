@@ -548,8 +548,18 @@ fn boundary(level: usize, first: &str) -> bool {
 
 /// Whether a leaf ends after the scalar `id`: drawn from the identity alone, so an insertion
 /// inside a chunk rewrites the leaf it lands in and the leaves after it keep their digests.
-fn leaf_boundary(id: &str) -> bool {
-    let hash = Sha256::digest(id.as_bytes());
+fn leaf_boundary(id: &merge::ScalarId) -> bool {
+    // The scalar's name as its hex spelling, written on the stack rather than allocated per
+    // scalar: the same 56 digits its `Display` writes.
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut name = [0_u8; 56];
+    let offset = id.scalar_offset.to_be_bytes();
+    let bytes = id.operation_id.as_bytes().iter().chain(&offset);
+    for (at, byte) in bytes.enumerate() {
+        name[2 * at] = DIGITS[usize::from(byte >> 4)];
+        name[2 * at + 1] = DIGITS[usize::from(byte & 0x0f)];
+    }
+    let hash = Sha256::digest(name);
     u64::from_be_bytes(hash[..8].try_into().unwrap_or_default()) % LEAF == 0
 }
 
@@ -1183,7 +1193,7 @@ impl TextRoot {
             if first.is_empty() {
                 first = scalar.scalar_id.to_string();
             }
-            let ends = leaf_boundary(&scalar.scalar_id.to_string());
+            let ends = leaf_boundary(&scalar.scalar_id);
             leaf.push(scalar);
             if ends || leaf.len() == LEAF_MOST {
                 flush(&mut leaf, &mut leaves, pages)?;

@@ -1,4 +1,4 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use imbl::OrdMap as PersistentOrdMap;
 
@@ -239,7 +239,6 @@ pub(super) struct TextState {
     /// Whether the order's written chunks are all a projection must rebuild: false for a text
     /// never projected, and after a mark or an order rebuild changed what any chunk renders.
     chunked: bool,
-    rendered: OnceLock<Arc<[MaterializedTextScalar]>>,
 }
 
 impl TextState {
@@ -283,10 +282,6 @@ impl TextState {
     /// Every chunk holding visible scalars, label and visible count, in order.
     pub(super) fn all_chunks(&self) -> Vec<(u128, usize)> {
         self.order.chunks()
-    }
-
-    fn changed(&mut self) {
-        self.rendered = OnceLock::new();
     }
 
     pub(super) fn insert(&mut self, op: &OpRef) {
@@ -341,7 +336,6 @@ impl TextState {
                     .insert(priority, insert);
             }
         }
-        self.changed();
         let last = u16::try_from(self.inserts[&insert].characters.len() - 1)
             .expect("validated text insertion scalar count");
         let first = ScalarKey { insert, offset: 0 };
@@ -462,9 +456,8 @@ impl TextState {
                 self.touch(&window, placement.as_ref());
                 self.marks.add(op, key, &window, placement, &self.order);
             }
-            _ => return,
+            _ => {}
         }
-        self.changed();
     }
 
     /// Re-weigh the runs of scalars whose retraction changed. The wire's runs ascend and never
@@ -730,29 +723,37 @@ impl TextState {
         self.order.next(position)
     }
 
+    /// The text and its marks as runs: each stretch of consecutive visible scalars one key holds
+    /// one value on. It is built in one walk on every read rather than kept, so a text holds no
+    /// per-scalar rendering between edits.
     pub(super) fn observed(&self) -> super::Observed {
-        let scalars = self.scalars();
+        let mut marks: Vec<super::ObservedMark> = Vec::new();
+        if !self.marks.empty() {
+            let mut open: std::collections::BTreeMap<String, usize> =
+                std::collections::BTreeMap::new();
+            for (at, scalar) in self.marked(0).enumerate() {
+                for mark in scalar.marks {
+                    match open.get(&mark.key) {
+                        Some(&run) if marks[run].to == at && marks[run].value == mark.value => {
+                            marks[run].to = at + 1;
+                        }
+                        _ => {
+                            open.insert(mark.key.clone(), marks.len());
+                            marks.push(super::ObservedMark {
+                                from: at,
+                                to: at + 1,
+                                key: mark.key,
+                                value: mark.value,
+                            });
+                        }
+                    }
+                }
+            }
+        }
         super::Observed::Text(super::ObservedText {
-            text: scalars.iter().map(|scalar| scalar.value).collect(),
-            marks: scalars
-                .iter()
-                .enumerate()
-                .flat_map(|(at, scalar)| {
-                    scalar.marks.iter().map(move |mark| super::ObservedMark {
-                        at,
-                        key: mark.key.clone(),
-                        value: mark.value.clone(),
-                    })
-                })
-                .collect(),
+            text: self.plain_string(),
+            marks,
         })
-    }
-
-    pub(super) fn scalars(&self) -> Arc<[MaterializedTextScalar]> {
-        Arc::clone(
-            self.rendered
-                .get_or_init(|| Arc::from(self.derive_scalars(true))),
-        )
     }
 
     /// The rendered characters alone, as one string, read run by run off the order's weighted
@@ -770,15 +771,6 @@ impl TextState {
             ));
         }
         out
-    }
-
-    fn derive_scalars(&self, marked: bool) -> Vec<MaterializedTextScalar> {
-        if marked && !self.marks.empty() {
-            return self.marked(0).collect();
-        }
-        self.keys(0)
-            .map(|key| self.materialized_plain(&key))
-            .collect()
     }
 
     /// The visible scalars from rank `start` onward, with their marks.

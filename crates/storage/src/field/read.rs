@@ -487,9 +487,12 @@ impl<'a> MergeMaterializedReader<'a> {
         let mut page = Vec::new();
         let mut encoded_bytes = 0_usize;
         let mut next = offset;
+        let mut scratch = Vec::new();
         for value in values.take(num_items) {
             let value = value?;
-            let item_bytes = value.binding_bytes()?.len();
+            scratch.clear();
+            value.encode_binding(&mut scratch)?;
+            let item_bytes = scratch.len();
             // A page always holds its first item, however large: an item is bounded by the row
             // it lives in, never by a page.
             if !page.is_empty() && encoded_bytes.saturating_add(item_bytes) > MAX_PAGE_BYTES {
@@ -582,12 +585,6 @@ impl<'a> MergeMaterializedReader<'a> {
 
 trait BindingResult {
     fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError>;
-
-    fn binding_bytes(&self) -> Result<Vec<u8>, StorageError> {
-        let mut output = Vec::new();
-        self.encode_binding(&mut output)?;
-        Ok(output)
-    }
 }
 
 impl BindingResult for MergeValue {

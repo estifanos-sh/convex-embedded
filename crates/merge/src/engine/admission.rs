@@ -193,13 +193,13 @@ impl Engine {
         record: &std::sync::Arc<super::GroupRecord>,
         nesting: &Nesting,
     ) -> Result<(), Refusal> {
-        for ordinal in 0..record.operations.len() {
+        for ordinal in 0..record.operations().len() {
             self.judge_operation(&OpRef {
                 group: std::sync::Arc::clone(record),
                 ordinal,
             })?;
         }
-        owners(&record.operations)?;
+        owners(record.operations())?;
         if nesting.exceeds {
             return Err(Refusal::LimitExceeded);
         }
@@ -386,11 +386,11 @@ impl Engine {
         let (group, ordinal) = (id.group(), usize::from(id.ordinal()));
         let (operation, causal) = if group == source.group.identity {
             (
-                source.group.operations.get(ordinal),
+                source.group.operations().get(ordinal),
                 ordinal < source.ordinal,
             )
         } else if let Some(record) = self.reachable.get(&group) {
-            (record.operations.get(ordinal), source.group.knows(record))
+            (record.operations().get(ordinal), source.group.knows(record))
         } else {
             (
                 self.withheld

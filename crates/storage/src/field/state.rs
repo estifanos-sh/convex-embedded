@@ -154,8 +154,12 @@ impl Base {
 
     /// An engine of `kind` standing on this image and what was learned beside it.
     fn engine(&self, kind: MergeFieldKind) -> Result<Engine, StorageError> {
-        let mut engine = Engine::install(root_kind(kind), &self.image.bytes, engine_seed())
-            .map_err(StorageError::Inadmissible)?;
+        let image = merge::image::Image::decode(&self.image.bytes)
+            .map_err(|error| StorageError::Inadmissible(error.refusal()))?;
+        // The engine shares the image's groups this base already keeps decoded.
+        let mut engine =
+            Engine::installed(root_kind(kind), image, engine_seed(), &self.image.groups)
+                .map_err(StorageError::Inadmissible)?;
         engine
             .learn(&self.facts(), &self.contexts(), &self.nodes())
             .map_err(StorageError::Inadmissible)?;
@@ -270,7 +274,7 @@ impl MergeField {
         frame: &[u8],
         later: merge::engine::Later<'_>,
     ) -> Result<(), StorageError> {
-        self.admit_frame(kind, group, frame, false, later)
+        self.admit_frame(kind, Arc::new(group.clone()), frame, false, later)
     }
 
     /// Admit frames this replica already held — a hydration from its own store — whose context
@@ -321,12 +325,16 @@ impl MergeField {
         let frames = update.frames();
         let groups = frames
             .iter()
-            .map(|frame| decode_group(frame).map_err(|error| codec(&error)))
+            .map(|frame| {
+                decode_group(frame)
+                    .map(Arc::new)
+                    .map_err(|error| codec(&error))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         if let [group] = groups.as_slice() {
             return self.admit_frame(
                 kind,
-                group,
+                Arc::clone(group),
                 frames[0],
                 trusted,
                 merge::engine::Later::default(),
@@ -353,7 +361,9 @@ impl MergeField {
             .collect();
         for (at, group) in groups.iter().enumerate() {
             let later = merge::engine::Later::new(&positions, at);
-            if let Err(error) = self.admit_frame(kind, group, frames[at], trusted, later) {
+            if let Err(error) =
+                self.admit_frame(kind, Arc::clone(group), frames[at], trusted, later)
+            {
                 self.truncate(held);
                 if let Some(engine) = engine {
                     *self.engine.borrow_mut() = Some((kind, engine));
@@ -380,7 +390,7 @@ impl MergeField {
     fn admit_frame(
         &mut self,
         kind: MergeFieldKind,
-        group: &Group,
+        group: Arc<Group>,
         frame: &[u8],
         trusted: bool,
         later: merge::engine::Later<'_>,
@@ -404,7 +414,7 @@ impl MergeField {
                     "merge field engine is not installed".to_owned(),
                 ));
             };
-            engine.deliver_in(group, trusted, later);
+            engine.deliver_shared(&group, trusted, later);
             if let Some(refusal) = engine.refusal(&group.id) {
                 return Err(StorageError::Inadmissible(refusal));
             }
@@ -424,7 +434,7 @@ impl MergeField {
         if let Err(at) = held.binary_search(&group.id.counter()) {
             held.insert(at, group.id.counter());
         }
-        self.groups.push_back(Arc::new(group.clone()));
+        self.groups.push_back(group);
         self.frames.push_back(Arc::from(frame));
         Ok(())
     }
@@ -760,11 +770,8 @@ impl MergeField {
             Engine::new(root_kind(kind), engine_seed()).scoped(self.lineage)
         };
         for (at, group) in self.groups.iter().enumerate() {
-            if self.unverified.borrow().contains(&at) {
-                engine.deliver(group);
-            } else {
-                engine.deliver_trusted(group);
-            }
+            let trusted = !self.unverified.borrow().contains(&at);
+            engine.deliver_shared(group, trusted, merge::engine::Later::default());
         }
         self.unverified
             .borrow_mut()

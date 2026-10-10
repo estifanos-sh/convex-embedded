@@ -89,11 +89,16 @@ struct GroupRecord {
     pub identity: GroupId,
     pub height: usize,
     pub sequence: usize,
-    pub operations: Vec<Operation>,
+    /// The decoded group, shared with whoever delivered it rather than copied.
+    pub source: Arc<Group>,
     pub closure: Closure,
 }
 
 impl GroupRecord {
+    fn operations(&self) -> &[Operation] {
+        &self.source.operations
+    }
+
     #[expect(
         clippy::cast_possible_truncation,
         reason = "a group holds at most 256 operations"
@@ -145,7 +150,7 @@ struct OpRef {
 
 impl OpRef {
     fn operation(&self) -> &Operation {
-        &self.group.operations[self.ordinal]
+        &self.group.operations()[self.ordinal]
     }
 
     #[must_use]
@@ -424,22 +429,25 @@ impl Engine {
     /// image carries, never the history behind it.
     pub fn install(kind: ContainerKind, bytes: &[u8], seed: [u8; 16]) -> Result<Self, Refusal> {
         let image = crate::image::Image::decode(bytes).map_err(|error| error.refusal())?;
-        Self::installed(kind, image, seed)
+        Self::installed(kind, image, seed, &[])
     }
 
-    /// The field a decoded state image describes, as [`Self::install`] reads it: a caller that
-    /// already decoded the image hands its groups over instead of decoding them again.
+    /// The field a decoded state image describes, as [`Self::install`] reads it. `held` are the
+    /// image's groups the caller already keeps decoded, in the image's order: the engine shares
+    /// those rather than keep a second copy of each.
     pub fn installed(
         kind: ContainerKind,
         image: crate::image::Image<'_>,
         seed: [u8; 16],
+        held: &[Arc<Group>],
     ) -> Result<Self, Refusal> {
         let mut engine = Self::new(kind, seed).scoped(image.lineage);
         engine.learn_clock(&image.contexts, &image.nodes)?;
         engine.context.install(&image.clock);
         engine.chain_intact = false;
-        for kept in image.groups {
-            engine.install_group(kept);
+        for (at, kept) in image.groups.into_iter().enumerate() {
+            let shared = held.get(at).filter(|group| group.id == kept.group.id);
+            engine.install_group(kept, shared);
         }
         for (container, sum) in &image.counts {
             engine.ensure_slot(*container, ContainerKind::Count);

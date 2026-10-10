@@ -193,7 +193,7 @@ impl Engine {
     fn owner_container(&self, create: &OpRef, owner: OperationId) -> Option<Address> {
         create
             .group
-            .operations
+            .operations()
             .get(usize::from(owner.ordinal()))
             .filter(|_| owner.group() == create.group.identity)
             .and_then(Operation::container_id)
