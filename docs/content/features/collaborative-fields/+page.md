@@ -79,7 +79,7 @@ into several mutations, or keep a large body in rows of its own.
 | One removal or mark covers at most 65,536 characters                                                                 | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`        |
 | A mutation's write of one field compiles to at most 256 changes (inserts, removals, members, keys, moves)            | `EMBEDDED_INVALID_ARGUMENT`                             |
 | A field's value holds at most 1024 fields per object, 8192 items per array, and 1 MiB of JSON                        | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`        |
-| A row holds the same bounds whole: its fields and every collaborative value among them, as one Convex document       | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`        |
+| A row is one Convex document, held to Convex's document limits (1 MiB, 1,024 top-level fields, 16 levels)            | `EMBEDDED_INVALID_ARGUMENT`, with Convex's message      |
 | A set member matches the member validator `e.set(member)` declares                                                   | `EMBEDDED_INADMISSIBLE`, refusal `memberSchemaMismatch` |
 | A value of the kind's shape: a string for text, an integer for a count, an array for a set, an object for a document | `EMBEDDED_INVALID_ARGUMENT`                             |
 

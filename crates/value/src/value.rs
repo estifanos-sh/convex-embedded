@@ -123,6 +123,32 @@ impl Value {
         })
     }
 
+    /// The value's size as Convex measures a document (convex-backend `crates/value/src/size.rs`):
+    /// a scalar's marker, eight bytes more for a number, text and bytes between a marker and a
+    /// terminator, and each object field its name and a separator. Walked without recursion.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        let mut bytes = 0;
+        let mut stack = vec![self];
+        while let Some(next) = stack.pop() {
+            bytes += match next {
+                Self::Null | Self::Boolean(_) => 1,
+                Self::Int64(_) | Self::Float64(_) | Self::CommitTs => 9,
+                Self::String(text) => 2 + text.len(),
+                Self::Bytes(data) => 2 + data.len(),
+                Self::Array(items) => {
+                    stack.extend(items);
+                    2
+                }
+                Self::Object(fields) => {
+                    stack.extend(fields.values());
+                    2 + fields.keys().map(|name| name.len() + 1).sum::<usize>()
+                }
+            };
+        }
+        bytes
+    }
+
     /// The field `name` of an object.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Self> {

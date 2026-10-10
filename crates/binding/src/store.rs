@@ -14,7 +14,6 @@ use crate::{
     ResultMember, ResultRow, Row, Scalar, ScalarId, ScheduledJob, Schema, SearchRanked, SearchSpec,
     SequenceEntry, TextScalar, Token, TreeEntry, WriteBatch,
 };
-use storage::json;
 
 /// A count of frames as the call table carries it, saturating past what it holds.
 fn frames(count: u64) -> u32 {
@@ -35,8 +34,14 @@ fn invalid(what: &str) -> Failure {
     StorageError::InvalidArgument(format!("invalid {what}")).into()
 }
 
-/// The largest document the store keeps, measured as its Convex JSON text.
-const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
+/// The largest document the store keeps, as Convex measures it (convex-backend
+/// `crates/common/src/document.rs` `MAX_USER_SIZE`).
+const MAX_DOCUMENT_BYTES: usize = 1 << 20;
+
+/// What `_id` and `_creationTime` add to a document's data, as convex-js `getDocumentSize` counts
+/// them for a document that does not hold them yet; the runtime measures the same
+/// (`packages/embedded/src/lib/size.ts`).
+const SYSTEM_BYTES: usize = 38 + 23;
 
 /// A document's data as the store takes it: an object within the size bound.
 fn document(data: Value) -> Result<Value, Failure> {
@@ -45,10 +50,37 @@ fn document(data: Value) -> Result<Value, Failure> {
             "document data: stored document data must be an object",
         ));
     }
-    if json::size(&data) > MAX_DOCUMENT_BYTES {
-        return Err(StorageError::Inadmissible(storage::Refusal::LimitExceeded).into());
+    let size = data.size() + SYSTEM_BYTES;
+    if size > MAX_DOCUMENT_BYTES {
+        return Err(oversized(size));
     }
     Ok(data)
+}
+
+/// Convex's refusal of a document `size` bytes long, its sizes in `humansize`'s `BINARY` format.
+#[cold]
+#[inline(never)]
+fn oversized(size: usize) -> Failure {
+    let format = |bytes: usize| {
+        let mut scaled = f64::from(u32::try_from(bytes).unwrap_or(u32::MAX));
+        let mut unit = 0;
+        while scaled >= 1024.0 && unit < 3 {
+            scaled /= 1024.0;
+            unit += 1;
+        }
+        let unit = ["B", "KiB", "MiB", "GiB"][unit];
+        if scaled.fract() == 0.0 {
+            format!("{scaled:.0} {unit}")
+        } else {
+            format!("{scaled:.2} {unit}")
+        }
+    };
+    StorageError::InvalidArgument(format!(
+        "Value is too large ({} > maximum size {})",
+        format(size),
+        format(MAX_DOCUMENT_BYTES)
+    ))
+    .into()
 }
 
 fn kind(kind: crate::MergeFieldKind) -> Result<storage::MergeFieldKind, Failure> {

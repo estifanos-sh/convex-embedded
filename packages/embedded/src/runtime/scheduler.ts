@@ -37,7 +37,7 @@ interface SchedulerOptions {
 const MAX_SCHEDULER_TIMER_MS = 2_147_483_647;
 
 function scheduleArgs(args: Record<string, unknown>): Record<string, ConvexValue | undefined> {
-  const checked = Value.object(args);
+  const checked = Value.object(args, 1);
   Value.settled(checked, "scheduled function arguments");
   return checked;
 }

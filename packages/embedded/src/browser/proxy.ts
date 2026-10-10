@@ -385,7 +385,7 @@ export class WorkerRunner implements EmbeddedRunner {
     this.ensureOpen();
     const name = functionName(ref);
     const key = JSON.stringify({
-      args: Value.json(Value.object(args)),
+      args: Value.json(Value.object(args, 1)),
       auth: options.auth ?? null,
       name,
     });

@@ -570,7 +570,7 @@ function hold(held: Map<string, Set<string>>, owner: string, mutationIds: Iterab
 
 function watchKey(name: string, args: Record<string, unknown>): string {
   return JSON.stringify({
-    args: convexToJson(Value.object(args)),
+    args: convexToJson(Value.object(args, 1)),
     name,
   });
 }

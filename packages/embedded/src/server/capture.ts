@@ -18,8 +18,7 @@ import { emptyMergeValue, fieldValue, fillMergeValues } from "../schema/field";
 import { SYNC_FIELD, decodeSync } from "../schema/sync";
 import { Effects } from "../component/merge/effect";
 import { ProjectedQuery } from "./hosted";
-import { fits } from "../merge/limits";
-import { inadmissible } from "../merge/inadmissible";
+import { DocumentSize } from "../lib/size";
 import { IndexKey } from "./key";
 import { Lineages } from "./lineage";
 import { Reads } from "./reads";
@@ -622,15 +621,15 @@ export async function wireChange(
 const DELETE_FIELD = Symbol("delete field");
 
 /**
- * Refuses a row past a Convex document's bounds as `limitExceeded`, measured by `fits` as the
- * device measures it, before the deployment's own commit would fail it untyped.
+ * Refuses a row past Convex's document size with Convex's own text, typed, as the device refuses
+ * it.
  */
 function bounded(row: Record<string, unknown>): void {
-  const { _id, _creationTime, ...fields } = row;
   const stored = Object.fromEntries(
-    Object.entries(fields).filter(([, value]) => value !== undefined && value !== DELETE_FIELD),
+    Object.entries(row).filter(([, value]) => value !== undefined && value !== DELETE_FIELD),
   );
-  if (!fits(stored)) throw inadmissible("limitExceeded");
+  const oversized = DocumentSize.refusal(DocumentSize.measure(stored));
+  if (oversized !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", oversized);
 }
 
 function assignFieldPath(value: Record<string, unknown>, path: string, written: unknown): void {

@@ -226,7 +226,7 @@ export class Watch {
     options: RunOptions = {},
   ): Stop {
     const { watchers } = this;
-    const detached = Value.object(args);
+    const detached = Value.object(args, 1);
     const key = watchKey(functionName(ref), { ...detached, __auth: options.auth ?? null });
     const subscriber: Subscriber = { callback, onError };
     let watcher = watchers.get(key);

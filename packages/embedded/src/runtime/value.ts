@@ -10,23 +10,28 @@ import {
   type Value as ConvexValue,
 } from "convex/values";
 import { pendingColumn } from "../storage/types";
-import { Size } from "../merge/limits";
+import { DocumentSize } from "../lib/size";
 
+// convex-backend `crates/convex/sync_types/src/identifier.rs`, `crates/value/src/{array,object,size}.rs`
+// and `crates/common/src/document.rs`; convex-js `src/values/value.ts`.
 const MAX_FIELD_NAME_LENGTH = 1024;
 const MIN_INT64 = -(1n << 63n);
 const MAX_INT64 = (1n << 63n) - 1n;
 const MAX_ARRAY_LENGTH = 8192;
 const MAX_OBJECT_FIELDS = 1024;
-const MAX_NESTING_DEPTH = 16;
+const MAX_NESTING = 64;
+const MAX_DOCUMENT_NESTING = 16;
+const MAX_VALUE_FOR_ERROR_LENGTH = 16384;
+const SYSTEM_FIELDS = 2;
 
 /**
  * A document's data as a write stages it: checked and copied, whether it holds a pending commit
- * timestamp, and whether it fits a document's bounds.
+ * timestamp, and its size as Convex measures the stored document, system fields included.
  */
 export interface RowData {
   readonly value: Record<string, unknown>;
   readonly pending: boolean;
-  readonly fits: boolean;
+  readonly bytes: number;
 }
 
 export interface Frozen {
@@ -130,10 +135,10 @@ export class Value {
    * A frozen binary-free tree can be shared unless it contains an observed view: its proxy must
    * stay inside the handler, while the returned snapshot must still pass through its read traps.
    */
-  static check(value: unknown, settled?: string): ConvexValue {
+  static check(value: unknown, settled?: string, level = 0): ConvexValue {
     if (value === undefined) return null;
     const walk: Walk = new Walk();
-    const copied = walk.visit(value, "value", 0, true);
+    const copied = walk.visit(value, "value", level, true);
     walk.visited(copied);
     if (settled !== undefined && walk.pending) Value.unsettled(settled);
     if (copied === value) return copied;
@@ -141,17 +146,43 @@ export class Value {
     return copied;
   }
 
-  /** A write's document data, checked, copied and measured in one walk; see {@link RowData}. */
+  /**
+   * A write's document data, checked, copied and measured in one walk; see {@link RowData}. Beside
+   * every value's bounds it holds a document's: its fields with `_id` and `_creationTime` at most
+   * 1,024, no other field starting with `_`, and 16 levels of nesting.
+   */
   static data(fields: Record<string, unknown>): RowData {
-    const size = new Size();
+    const size = new DocumentSize();
     const walk: Walk = new Walk(size);
     const value = Value.plain(walk.visit(fields, "value", 0, true));
     if (value === undefined) throw new EmbeddedInvalidArgumentError("expected a Convex object");
-    return { value, pending: walk.pending, fits: size.fits };
+    let count = SYSTEM_FIELDS;
+    for (const key of Object.keys(value)) {
+      if (value[key] === undefined) continue;
+      count += 1;
+      if (key.startsWith("_")) {
+        throw new EmbeddedInvalidArgumentError(
+          `Field '${key}' starts with an underscore, which is only allowed for system fields like '_id'`,
+        );
+      }
+    }
+    // The fields arrive whole, then `_id` and `_creationTime` join one at a time, so the first
+    // to cross the bound is refused as its 1,025th.
+    if (count > MAX_OBJECT_FIELDS) Walk.crowded(MAX_OBJECT_FIELDS + 1);
+    if (walk.nesting > MAX_DOCUMENT_NESTING) {
+      throw new EmbeddedInvalidArgumentError(
+        `Document is too nested (nested ${walk.nesting} levels deep > maximum nesting ${MAX_DOCUMENT_NESTING})`,
+      );
+    }
+    return { value, pending: walk.pending, bytes: size.document };
   }
 
-  static object(value: unknown): Record<string, ConvexValue | undefined> {
-    const checked = Value.check(value);
+  /**
+   * `value` checked as a Convex object; `level` is the nesting it stands at, 1 for a function's
+   * arguments, which travel inside one array.
+   */
+  static object(value: unknown, level = 0): Record<string, ConvexValue | undefined> {
+    const checked = Value.check(value, undefined, level);
     if (
       typeof checked !== "object" ||
       checked === null ||
@@ -186,12 +217,11 @@ export class Value {
     if (value === null || typeof value !== "object") return value;
     if (value === commitTsPlaceholder) return value;
     if (value instanceof ArrayBuffer) return value.slice(0);
-    if (ArrayBuffer.isView(value)) {
-      return new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice().buffer;
-    }
     if (Array.isArray(value)) return value.map((entry: unknown) => Value.clone(entry));
+    const fields = Value.plain(value);
+    if (fields === undefined) return value;
     const out: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value)) {
+    for (const [key, entry] of Object.entries(fields)) {
       if (entry !== undefined) Value.put(out, key, Value.clone(entry));
     }
     return out;
@@ -280,9 +310,58 @@ class Walk {
   pending = false;
   views = false;
   deepest = 0;
+  /** The nesting of what {@link visit} walked, as Convex counts it: one for each array or object. */
+  nesting = 0;
 
   /** Measures every node the walk visits, when given; a stored document is then walked too. */
-  constructor(private readonly size?: Size) {}
+  constructor(private readonly size?: DocumentSize) {}
+
+  /** Convex's refusal of an object holding `count` fields. */
+  static crowded(count: number): never {
+    throw new EmbeddedInvalidArgumentError(
+      `Object has too many fields (${count} > maximum number ${MAX_OBJECT_FIELDS})`,
+    );
+  }
+
+  /** Convex's refusal of a value nested past {@link MAX_NESTING}, which it meets building the 65th level. */
+  private static nested(path: string): never {
+    throw new EmbeddedInvalidArgumentError(
+      `${path}: Value is too nested (nested ${MAX_NESTING + 1} levels deep > maximum nesting ${MAX_NESTING})`,
+    );
+  }
+
+  /** Convex's refusal of an object that is not a plain one, as `convexToJson` words it. */
+  private static unsupported(value: object, path: string): never {
+    const name =
+      value instanceof Set
+        ? "Set"
+        : value instanceof Map
+          ? "Map"
+          : value.constructor?.name
+            ? `${value.constructor.name} `
+            : "";
+    const shown = value instanceof Set || value instanceof Map ? [...value] : value;
+    throw new EmbeddedInvalidArgumentError(
+      `${name}${Walk.shown(shown)} is not a supported Convex type (present at path ${path}). To learn about Convex's supported types, see https://docs.convex.dev/using/types.`,
+    );
+  }
+
+  /** convex-js `stringifyValueForError`. */
+  private static shown(value: unknown): string {
+    const text =
+      JSON.stringify(value, (_key, entry: unknown) =>
+        entry === undefined
+          ? "undefined"
+          : typeof entry === "bigint"
+            ? `${entry.toString()}n`
+            : entry,
+      ) ?? String(value);
+    if (text.length <= MAX_VALUE_FOR_ERROR_LENGTH) return text;
+    const rest = "[...truncated]";
+    let end = MAX_VALUE_FOR_ERROR_LENGTH - rest.length;
+    if ((text.codePointAt(end - 1) ?? 0) > 0xffff) end -= 1;
+    return text.slice(0, end) + rest;
+  }
 
   verify(value: unknown, path: string, depth: number): asserts value is ConvexValue {
     this.visit(value, path, depth, false);
@@ -325,25 +404,19 @@ class Walk {
           `${path} is not a valid Convex value: unexpected ${typeof value}`,
         );
     }
-    if (depth > MAX_NESTING_DEPTH) {
-      throw new EmbeddedInvalidArgumentError(
-        `${path}: value nests deeper than the maximum ${MAX_NESTING_DEPTH} levels.`,
-      );
-    }
-    if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+    if (value instanceof ArrayBuffer) {
       this.aliasable = false;
       return copy ? Value.clone(value) : value;
     }
+    if (depth >= MAX_NESTING) Walk.nested(path);
+    this.nesting = Math.max(this.nesting, depth + 1);
     const view = Reflect.get(value, Value.view) === true;
     if (view) this.views = true;
     // An observed view reads through to the document it wraps, marker and all, but is not it.
     const stored: unknown = view ? undefined : Reflect.get(value, Value.stored);
     if (stored instanceof StoredMark && this.size === undefined) {
-      if (depth + stored.depth > MAX_NESTING_DEPTH) {
-        throw new EmbeddedInvalidArgumentError(
-          `${path}: value nests deeper than the maximum ${MAX_NESTING_DEPTH} levels.`,
-        );
-      }
+      if (depth + 1 + stored.depth > MAX_NESTING) Walk.nested(path);
+      this.nesting = Math.max(this.nesting, depth + 1 + stored.depth);
       return value;
     }
     const frozen = Object.isFrozen(value);
@@ -352,7 +425,7 @@ class Walk {
     if (Array.isArray(value)) {
       if (value.length > MAX_ARRAY_LENGTH) {
         throw new EmbeddedInvalidArgumentError(
-          `${path}: array has ${value.length} values, exceeding the maximum ${MAX_ARRAY_LENGTH}.`,
+          `${path}: Array length is too long (${value.length} > maximum length ${MAX_ARRAY_LENGTH})`,
         );
       }
       let out: unknown[] | undefined =
@@ -368,21 +441,19 @@ class Walk {
       return out ?? value;
     }
     const fields = Value.plain(value);
-    if (!fields) throw new EmbeddedInvalidArgumentError(`${path} must be a plain Convex object`);
+    if (!fields) Walk.unsupported(value, path);
     const keys = Object.keys(fields);
+    if (keys.length > MAX_OBJECT_FIELDS) {
+      const count = keys.filter((key) => fields[key] !== undefined).length;
+      if (count > MAX_OBJECT_FIELDS) Walk.crowded(count);
+    }
     let out: Record<string, unknown> | undefined = copy && !shared ? {} : undefined;
-    let count = 0;
     for (let index = 0; index < keys.length; index += 1) {
       const key = keys[index] as string;
       const entry = fields[key];
       if (entry === undefined) continue;
       fieldName(key, path);
       this.size?.key(key);
-      if ((count += 1) > MAX_OBJECT_FIELDS) {
-        throw new EmbeddedInvalidArgumentError(
-          `${path}: object has more than the maximum ${MAX_OBJECT_FIELDS} fields.`,
-        );
-      }
       const next = this.visit(entry, `${path}.${key}`, depth + 1, copy);
       if (out === undefined && next !== entry) out = this.prefix(fields, keys, index);
       if (out !== undefined) Value.put(out, key, next);
@@ -422,7 +493,7 @@ class Walk {
         return 16;
     }
     if (value === commitTsPlaceholder) return 16;
-    if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+    if (value instanceof ArrayBuffer) {
       this.binary = true;
       return 24 + value.byteLength;
     }
@@ -447,25 +518,23 @@ class Walk {
   }
 }
 
+/** convex-js `validateObjectField`: the rules every object key holds, a document's own included. */
 function fieldName(key: string, path: string): void {
-  if (key.length === 0) {
-    throw new EmbeddedInvalidArgumentError(`${path}: field names must be nonempty.`);
-  }
   if (key.length > MAX_FIELD_NAME_LENGTH) {
     throw new EmbeddedInvalidArgumentError(
-      `${path}: field name ${key} exceeds maximum field name length ${MAX_FIELD_NAME_LENGTH}.`,
+      `${path}: Field name ${key} exceeds maximum field name length ${MAX_FIELD_NAME_LENGTH}.`,
     );
   }
   if (key.startsWith("$")) {
     throw new EmbeddedInvalidArgumentError(
-      `${path}: field name ${key} starts with a '$', which is reserved.`,
+      `${path}: Field name ${key} starts with a '$', which is reserved.`,
     );
   }
   for (let i = 0; i < key.length; i += 1) {
     const charCode = key.charCodeAt(i);
     if (charCode < 32 || charCode >= 127) {
       throw new EmbeddedInvalidArgumentError(
-        `${path}: field name ${key} has invalid character '${key[i]}': field names can only contain non-control ASCII characters`,
+        `${path}: Field name ${key} has invalid character '${key[i]}': Field names can only contain non-control ASCII characters`,
       );
     }
   }

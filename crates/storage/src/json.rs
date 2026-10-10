@@ -125,34 +125,6 @@ pub fn encode(value: &Value) -> Json {
     }
 }
 
-/// The length of [`text`] of `value`, counted without writing it.
-#[must_use]
-pub fn size(value: &Value) -> usize {
-    let mut bytes = 0;
-    let mut stack = vec![value];
-    while let Some(next) = stack.pop() {
-        bytes += match next {
-            Value::Null | Value::Boolean(true) => 4,
-            Value::Boolean(false) => 5,
-            Value::Int64(_) => tagged_size("$integer", 8),
-            Value::Float64(value) => float_size(*value),
-            Value::String(text) => quoted(text),
-            Value::Bytes(bytes) => tagged_size("$bytes", bytes.len()),
-            Value::Array(items) => {
-                stack.extend(items);
-                2 + items.len().saturating_sub(1)
-            }
-            Value::Object(fields) => {
-                stack.extend(fields.values());
-                2 + fields.len().saturating_sub(1)
-                    + fields.keys().map(|key| quoted(key) + 1).sum::<usize>()
-            }
-            Value::CommitTs => 2 + quoted("$commitTs") + 1 + 4,
-        };
-    }
-    bytes
-}
-
 /// The length of a double as [`text`] writes it: a JSON number, or `{"$float":…}` where JSON
 /// has none.
 pub(crate) fn float_size(value: f64) -> usize {

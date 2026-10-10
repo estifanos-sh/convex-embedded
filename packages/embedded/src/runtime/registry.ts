@@ -416,7 +416,7 @@ export class Runnable {
         );
       }
     }
-    const checked = options.checked && hosted.length === 0 ? validated : Value.object(validated);
+    const checked = options.checked && hosted.length === 0 ? validated : Value.object(validated, 1);
     if (!options.pending) Value.settled(checked, "function arguments");
     if (this.argsJson) validateJson(checked, this.argsJson, "args");
     else Value.verify(checked, "args");

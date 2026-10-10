@@ -6,6 +6,7 @@ import {
   storageError,
 } from "../lib/error";
 import { fits } from "../merge/limits";
+import { DocumentSize } from "../lib/size";
 import type {
   DocumentByName as Doc,
   GenericDatabaseReader,
@@ -594,7 +595,8 @@ export class Writer<DM extends GenericDataModel>
     const { value: data, pending: pendingCommitTs } = visible;
     if (def.document)
       validateJson(data, ordinaryDocument(def.document, mergeFields(def)), def.name);
-    if (!visible.fits) throw new EmbeddedInadmissibleError("limitExceeded");
+    const oversized = DocumentSize.refusal(visible.bytes);
+    if (oversized !== undefined) throw new EmbeddedInvalidArgumentError(oversized);
     const { writes } = this;
     writes.remove(def.name, id, false);
     const previous = writes.docWrites.get(def.name)?.get(id);

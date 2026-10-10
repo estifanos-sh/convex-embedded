@@ -486,11 +486,18 @@ checked at runtime as well as by brand; one from another field, container, or ki
   tallies its arena fold keeps (`Tallies`: a map's live keys, a list's rendered items, each
   container's JSON bytes, exact but for a tree and a retired container, which are bounded from
   above), so a push measures the projection only when what it adds could cross a bound, and
-  otherwise reads what it changes. A row is
-  one Convex document and
-  holds the same bounds whole (its fields, every inline projection among them, by the same
-  `fits`): a device write or a hosted replicated mutation whose row would cross one is
-  `limitExceeded` and writes nothing, instead of failing untyped at the deployment's commit.
+  otherwise reads what it changes. A row is one Convex document, held to Convex's own document
+  limits measured Convex's way (`fits` is the projection's bound alone): its size by convex-js
+  `getDocumentSize` and convex-backend `size.rs` (a scalar's marker, 9 bytes a number or int64,
+  text and bytes their length plus 2, each field its UTF-8 name plus 1), with `_id` and
+  `_creationTime` counted as `getDocumentSize` counts them for a document without them yet, at most
+  1 MiB (`src/lib/size.ts`, and the binding's `document` in Rust, which agree); at most 1,024 top-level
+  fields with `_id` and `_creationTime` among them; no other top-level field starting with `_`;
+  and 16 levels of nesting, where any other value (a function's arguments, inside their one array,
+  and its return) holds 64. Every object key follows convex-js `validateObjectField` (at most 1,024
+  characters, no leading `$`, non-control ASCII). A device write or a hosted replicated mutation
+  whose row crosses one is `EMBEDDED_INVALID_ARGUMENT` with Convex's text and writes nothing,
+  instead of failing untyped at the deployment's commit.
   One text insertion holds at most 65,536 scalars, and one retraction or mark covers at most
   65,536 (each scalar addressed by a 16-bit offset); authoring and admission refuse more as
   `limitExceeded` on both sides, and nothing splits the write: the application does.
