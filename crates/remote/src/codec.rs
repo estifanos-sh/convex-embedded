@@ -1,5 +1,4 @@
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 
 use crate::{sync::Value, ConvexArgs};
 
@@ -32,7 +31,7 @@ impl Number {
 
 /// A Convex object built a field at a time, as a request's arguments carry it.
 #[derive(Default)]
-pub(crate) struct Object(BTreeMap<String, Value>);
+pub(crate) struct Object(::value::Object);
 
 impl Object {
     #[must_use]
@@ -71,7 +70,7 @@ impl Object {
     /// The arguments `{ request }` that send this object.
     #[must_use]
     pub(crate) fn request(self) -> ConvexArgs {
-        BTreeMap::from([("request".to_owned(), self.finish())])
+        ::value::Object::from([("request".to_owned(), self.finish())])
     }
 }
 

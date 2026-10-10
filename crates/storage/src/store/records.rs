@@ -6,7 +6,6 @@
 //! layout identity digests that file at compile time, so a codec that writes other bytes opens a
 //! store an earlier one wrote as incompatible.
 
-use std::collections::BTreeMap;
 use std::iter::successors;
 
 use merge::bytes::hex;
@@ -58,7 +57,7 @@ const BRANCHES: [bool; 2] = [true, false];
 /// A value holding every kind the value codec writes.
 fn value() -> value::Value {
     use value::Value;
-    Value::Object(BTreeMap::from([
+    Value::Object(::value::Object::from([
         ("null".to_owned(), Value::Null),
         ("int".to_owned(), Value::Int64(-3)),
         ("float".to_owned(), Value::Float64(1.5)),
@@ -546,10 +545,10 @@ fn bootstrap() -> Vec<(String, Vec<u8>)> {
 }
 
 fn string() -> value::Value {
-    value::Value::Object(BTreeMap::from([
+    value::Value::Object(::value::Object::from([
         (
             "fieldType".to_owned(),
-            value::Value::Object(BTreeMap::from([(
+            value::Value::Object(::value::Object::from([(
                 "type".to_owned(),
                 value::Value::String("string".to_owned()),
             )])),
@@ -560,11 +559,11 @@ fn string() -> value::Value {
 
 /// The document validator of [`table`], as the application's `ValidatorJSON` declares it.
 fn document() -> value::Value {
-    value::Value::Object(BTreeMap::from([
+    value::Value::Object(::value::Object::from([
         ("type".to_owned(), value::Value::String("object".to_owned())),
         (
             "value".to_owned(),
-            value::Value::Object(BTreeMap::from([
+            value::Value::Object(::value::Object::from([
                 ("status".to_owned(), string()),
                 ("title".to_owned(), string()),
             ])),
@@ -636,7 +635,7 @@ fn tables_declared() -> Vec<TableDef> {
 fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     let def = table();
     let layout = Layout::new(&def);
-    let fields = BTreeMap::from([
+    let fields = value::Object::from([
         ("status".to_owned(), value::Value::String("open".to_owned())),
         (
             "title".to_owned(),

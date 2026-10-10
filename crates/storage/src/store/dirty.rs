@@ -216,6 +216,7 @@ impl Txn<'_> {
         reader: Reader,
     ) -> Result<(), StorageError> {
         let by_field = manifests.get(id);
+        let mut set = Vec::with_capacity(fields.len());
         for field in fields {
             let manifest = by_field.and_then(|fields| fields.get(&field.field));
             if let (Reader::Caller, Some(manifest)) = (reader, manifest) {
@@ -241,13 +242,14 @@ impl Txn<'_> {
                         field.kind,
                         field.shape.as_ref(),
                     )?;
-                    crate::data::Data::set(data, &field.field, empty);
+                    set.push((field.field.clone(), empty));
                 }
                 continue;
             };
             self.localize_ids(table, &field.field, &mut value)?;
-            crate::data::Data::set(data, &field.field, value);
+            set.push((field.field.clone(), value));
         }
+        crate::data::Data::set(data, set);
         Ok(())
     }
 

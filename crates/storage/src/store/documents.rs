@@ -352,7 +352,11 @@ impl Txn<'_> {
             self.merged_rows(table, &fields, kept, data, &mut rows)?;
         }
         Ok(Page {
-            shape: data.names().to_vec(),
+            shape: data
+                .names()
+                .iter()
+                .map(|name| (**name).to_owned())
+                .collect(),
             rows: rows.finish(),
             cursor,
             versions: self.page_versions(&table.name, &ids)?,
@@ -507,7 +511,11 @@ impl Txn<'_> {
             Data::row(&mut row, id, doc.creation_time, &data.encode(&fields));
         }
         Ok(Some(crate::Row {
-            shape: data.names().to_vec(),
+            shape: data
+                .names()
+                .iter()
+                .map(|name| (**name).to_owned())
+                .collect(),
             row: row.finish(),
         }))
     }
@@ -793,12 +801,16 @@ impl Txn<'_> {
 
     /// The fields a write stores: its data without the declared merge fields (but those `keep`
     /// names), with the `carried` ones set.
-    fn durable_fields<'v>(
+    /// The row a write stores: its data without the collaborative fields it does not keep, and
+    /// with the fields it carries. Dropping only top-level fields encodes the data as it stands,
+    /// leaving them out, with no copy of the row.
+    fn durable_data(
         table: &TableDef,
-        data: &'v value::Value,
+        codec: &crate::data::Data,
+        data: &value::Value,
         keep: &[String],
         carried: Vec<(String, value::Value)>,
-    ) -> Result<std::borrow::Cow<'v, crate::data::Fields>, StorageError> {
+    ) -> Result<Vec<u8>, StorageError> {
         let value::Value::Object(fields) = data else {
             return Err(StorageError::Decode {
                 expected: "document data object",
@@ -806,26 +818,18 @@ impl Txn<'_> {
                 got: "another value".to_owned(),
             });
         };
-        // A write with no field to drop or carry stores its data as it stands.
-        if carried.is_empty()
-            && table
-                .merge_fields
-                .iter()
-                .all(|field| keep.iter().any(|kept| kept == &field.field))
-        {
-            return Ok(std::borrow::Cow::Borrowed(fields));
-        }
         let dropped = table
             .merge_fields
             .iter()
             .map(|field| field.field.as_str())
             .filter(|field| !keep.iter().any(|kept| kept == field))
             .collect::<Vec<_>>();
-        let mut fields = crate::data::Data::without(fields, &dropped);
-        for (field, value) in carried {
-            crate::data::Data::set(&mut fields, &field, value);
+        if carried.is_empty() && dropped.iter().all(|field| !field.contains('.')) {
+            return Ok(codec.encode_without(fields, &|name| dropped.contains(&name)));
         }
-        Ok(std::borrow::Cow::Owned(fields))
+        let mut fields = crate::data::Data::without(fields, &dropped);
+        crate::data::Data::set(&mut fields, carried);
+        Ok(codec.encode(&fields))
     }
 
     fn doc_write_carrying(
@@ -840,8 +844,13 @@ impl Txn<'_> {
         } else {
             self.candidate_seed_keep(&table.def, &doc_write.id)?
         };
-        let fields = Self::durable_fields(&table.def, &doc_write.data, &keep, carried)?;
-        let data = table.layout.data.encode(&fields);
+        let data = Self::durable_data(
+            &table.def,
+            &table.layout.data,
+            &doc_write.data,
+            &keep,
+            carried,
+        )?;
         if data_only {
             if !self.documents(table, |documents| {
                 documents.update_data(&doc_write.id, data)

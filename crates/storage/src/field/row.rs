@@ -64,13 +64,13 @@ pub(crate) fn projection_to_state(
 /// The row's ordinary fields: system fields and every declared merge field dropped, descending into
 /// an object that holds a merge field deeper down so the surviving siblings are kept.
 fn ordinary_fields(data: &Fields, table: Option<&TableDef>, prefix: &str) -> Fields {
-    let mut out = Fields::new();
+    let mut out = Vec::with_capacity(data.len());
     for (key, value) in data {
         if is_system_field(key) {
             continue;
         }
         let path = if prefix.is_empty() {
-            key.clone()
+            key.to_owned()
         } else {
             format!("{prefix}.{key}")
         };
@@ -79,17 +79,14 @@ fn ordinary_fields(data: &Fields, table: Option<&TableDef>, prefix: &str) -> Fie
         }
         match value {
             Value::Object(object) if has_merge_descendant(table, &path) => {
-                out.insert(
-                    key.clone(),
-                    Value::Object(ordinary_fields(object, table, &path)),
-                );
+                out.push((key, Value::Object(ordinary_fields(object, table, &path))));
             }
             value => {
-                out.insert(key.clone(), value.clone());
+                out.push((key, value.clone()));
             }
         }
     }
-    out
+    out.into_iter().collect()
 }
 
 fn is_merge_field(table: Option<&TableDef>, field: &str) -> bool {

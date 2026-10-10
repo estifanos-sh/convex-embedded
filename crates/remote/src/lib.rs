@@ -22,8 +22,6 @@ mod tick;
 pub mod transport;
 pub mod upload;
 
-use std::collections::BTreeMap;
-
 pub use codec::Number;
 pub use config::{
     AuthTokenFetcher, ConvexClientHeader, DeploymentUrl, RemoteAuth, RemoteConfig, RemoteTiming,
@@ -44,5 +42,5 @@ pub use transport::{
     ConnectRequest, HostIngress, HostIngressReceiver, RemoteTransport, TransportEvent,
 };
 
-pub(crate) type ConvexArgs = BTreeMap<String, sync::Value>;
+pub(crate) type ConvexArgs = ::value::Object;
 pub type RemoteResult<T> = Result<T, RemoteError>;

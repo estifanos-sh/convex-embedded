@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use crate::{Reader, Refusal, Value, Writer};
+use crate::{Object, Reader, Refusal, Value, Writer};
 
 /// The field names a table's schema supplies, so a row under it carries its values without them.
 ///
@@ -16,60 +16,93 @@ use crate::{Reader, Refusal, Value, Writer};
 /// a row under one shape has exactly one encoding.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shape {
-    names: Vec<String>,
+    names: Vec<Arc<str>>,
 }
 
 impl Shape {
     /// The shape of these names, put in ascending UTF-8 order, each once.
     #[must_use]
-    pub fn new(names: impl IntoIterator<Item = String>) -> Self {
-        let mut names: Vec<String> = names.into_iter().collect();
+    pub fn new<N: Into<Arc<str>>>(names: impl IntoIterator<Item = N>) -> Self {
+        let mut names: Vec<Arc<str>> = names.into_iter().map(Into::into).collect();
         names.sort_unstable();
         names.dedup();
         Self { names }
     }
 
     #[must_use]
-    pub fn names(&self) -> &[String] {
+    pub fn names(&self) -> &[Arc<str>] {
         &self.names
     }
 
     #[must_use]
-    pub fn encode(&self, fields: &BTreeMap<String, Value>) -> Vec<u8> {
-        let mut out = Writer::new();
-        self.write(fields, &mut out);
+    pub fn encode(&self, fields: &Object) -> Vec<u8> {
+        self.encode_without(fields, &|_| false)
+    }
+
+    /// The row `fields` encode under this shape with every field `skip` names left out, as if
+    /// the row lacked it: a row's durable copy drops its collaborative fields without a copy of
+    /// the row.
+    #[must_use]
+    pub fn encode_without(&self, fields: &Object, skip: &dyn Fn(&str) -> bool) -> Vec<u8> {
+        let held = fields
+            .iter()
+            .filter(|(name, _)| !skip(name))
+            .map(|(name, value)| name.len() + 1 + value.size())
+            .sum::<usize>();
+        let mut out = Writer::with_capacity(self.names.len().div_ceil(8) + held);
+        self.write_without(fields, skip, &mut out);
         out.finish()
     }
 
     /// The row `bytes` encode under this shape, or where they stop being its canonical encoding.
-    pub fn decode(&self, bytes: &[u8]) -> Result<BTreeMap<String, Value>, Refusal> {
+    pub fn decode(&self, bytes: &[u8]) -> Result<Object, Refusal> {
         let mut input = Reader::new(bytes);
         let fields = self.read(&mut input)?;
         input.finish()?;
         Ok(fields)
     }
 
-    pub fn write(&self, fields: &BTreeMap<String, Value>, out: &mut Writer) {
-        let mut bitmap = vec![0u8; self.names.len().div_ceil(8)];
-        let mut present = Vec::with_capacity(self.names.len());
+    pub fn write(&self, fields: &Object, out: &mut Writer) {
+        self.write_without(fields, &|_| false, out);
+    }
+
+    /// Writes the row in three walks over the shape's names and the row's fields side by side,
+    /// both in ascending order, so it holds nothing but the bitmap byte it is filling: the
+    /// bitmap, the present fields' values, then the fields the shape lacks.
+    fn write_without(&self, fields: &Object, skip: &dyn Fn(&str) -> bool, out: &mut Writer) {
+        let mut extras = 0usize;
+        let mut byte = 0u8;
+        let mut held = fields.iter().filter(|(name, _)| !skip(name)).peekable();
         for (index, name) in self.names.iter().enumerate() {
-            if let Some(value) = fields.get(name) {
-                bitmap[index / 8] |= 1 << (index % 8);
-                present.push(value);
+            while held.next_if(|(field, _)| *field < &**name).is_some() {
+                extras += 1;
+            }
+            if held.next_if(|(field, _)| *field == &**name).is_some() {
+                byte |= 1 << (index % 8);
+            }
+            if index % 8 == 7 {
+                out.byte(byte);
+                byte = 0;
             }
         }
-        for byte in bitmap {
+        if !self.names.len().is_multiple_of(8) {
             out.byte(byte);
         }
-        for value in present {
-            value.write(out);
+        extras += held.count();
+        let mut held = fields.iter().filter(|(name, _)| !skip(name)).peekable();
+        for name in &self.names {
+            while held.next_if(|(field, _)| *field < &**name).is_some() {}
+            if let Some((_, value)) = held.next_if(|(field, _)| *field == &**name) {
+                value.write(out);
+            }
         }
-        let extra: Vec<(&String, &Value)> = fields
-            .iter()
-            .filter(|(name, _)| self.names.binary_search(name).is_err())
-            .collect();
-        out.count(extra.len());
-        for (name, value) in extra {
+        out.count(extras);
+        let mut names = self.names.iter().peekable();
+        for (name, value) in fields.iter().filter(|(name, _)| !skip(name)) {
+            while names.next_if(|held| &***held < name).is_some() {}
+            if names.peek().is_some_and(|held| &***held == name) {
+                continue;
+            }
             out.str(name);
             value.write(out);
         }
@@ -77,40 +110,44 @@ impl Shape {
 
     /// The fields `wanted` names of the row `bytes` encode under this shape, every other field
     /// read past without being built: a row's index keys read its indexed columns alone.
-    pub fn select(
-        &self,
-        bytes: &[u8],
-        wanted: &dyn Fn(&str) -> bool,
-    ) -> Result<BTreeMap<String, Value>, Refusal> {
+    pub fn select(&self, bytes: &[u8], wanted: &dyn Fn(&str) -> bool) -> Result<Object, Refusal> {
         let mut input = Reader::new(bytes);
         let width = self.names.len().div_ceil(8);
         let mut bitmap = Vec::with_capacity(width);
         for _ in 0..width {
             bitmap.push(input.byte()?);
         }
-        let mut fields = BTreeMap::new();
+        let mut present: Vec<(Arc<str>, Value)> = Vec::new();
         for (index, name) in self.names.iter().enumerate() {
             if bitmap[index / 8] & (1 << (index % 8)) == 0 {
                 continue;
             }
             if wanted(name) {
-                fields.insert(name.clone(), Value::read(&mut input)?);
+                present.push((Arc::clone(name), Value::read(&mut input)?));
             } else {
                 Value::skip(&mut input)?;
             }
         }
+        let mut fields: Vec<(Arc<str>, Value)> = Vec::new();
+        let mut present = present.into_iter().peekable();
         for _ in 0..input.count()? {
             let name = input.text()?;
             if wanted(name) {
-                fields.insert(name.to_owned(), Value::read(&mut input)?);
+                while let Some(field) = present.next_if(|(held, _)| **held < *name) {
+                    fields.push(field);
+                }
+                fields.push((Arc::from(name), Value::read(&mut input)?));
             } else {
                 Value::skip(&mut input)?;
             }
         }
-        Ok(fields)
+        fields.extend(present);
+        Ok(Object::sorted(fields))
     }
 
-    pub fn read(&self, input: &mut Reader<'_>) -> Result<BTreeMap<String, Value>, Refusal> {
+    /// Reads a row: the shape's fields in name order, then the extra fields in name order, merged
+    /// into one ascending list with the shape's shared names.
+    pub fn read(&self, input: &mut Reader<'_>) -> Result<Object, Refusal> {
         let width = self.names.len().div_ceil(8);
         let mut bitmap = Vec::with_capacity(width);
         for index in 0..width {
@@ -122,13 +159,18 @@ impl Shape {
             }
             bitmap.push(byte);
         }
-        let mut fields = BTreeMap::new();
+        let mut present: Vec<(Arc<str>, Value)> = Vec::new();
         for (index, name) in self.names.iter().enumerate() {
             if bitmap[index / 8] & (1 << (index % 8)) != 0 {
-                fields.insert(name.clone(), Value::read(input)?);
+                present.push((Arc::clone(name), Value::read(input)?));
             }
         }
         let count = input.count()?;
+        if count == 0 {
+            return Ok(Object::sorted(present));
+        }
+        let mut fields: Vec<(Arc<str>, Value)> = Vec::with_capacity(present.len() + count);
+        let mut present = present.into_iter().peekable();
         let mut last: Option<&str> = None;
         for _ in 0..count {
             let at = input.at();
@@ -138,14 +180,18 @@ impl Shape {
             }
             if self
                 .names
-                .binary_search_by(|held| held.as_str().cmp(name))
+                .binary_search_by(|held| (**held).cmp(name))
                 .is_ok()
             {
                 return Err(input.refusal_at(at, "an extra field the shape does not hold"));
             }
             last = Some(name);
-            fields.insert(name.to_owned(), Value::read(input)?);
+            while let Some(field) = present.next_if(|(held, _)| **held < *name) {
+                fields.push(field);
+            }
+            fields.push((Arc::from(name), Value::read(input)?));
         }
-        Ok(fields)
+        fields.extend(present);
+        Ok(Object::sorted(fields))
     }
 }

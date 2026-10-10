@@ -9,7 +9,6 @@
 //! field through this module while the hosted component reads the same groups through that one. A
 //! divergence here is a field that renders one way on the device and another way in the component.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD;
@@ -183,7 +182,7 @@ impl Projector<'_> {
                     return Ok(Value::String(text.text.clone()));
                 }
                 let marks = self.marks(text, depth)?;
-                Value::Object(BTreeMap::from([
+                Value::Object(::value::Object::from([
                     ("text".to_owned(), Value::String(text.text.clone())),
                     ("marks".to_owned(), marks),
                 ]))
@@ -201,11 +200,11 @@ impl Projector<'_> {
                 Value::Array(items)
             }
             Observed::Map(entries) => {
-                let mut object = BTreeMap::new();
+                let mut fields = Vec::with_capacity(entries.len());
                 for (key, value) in entries {
-                    object.insert(key.clone(), self.scalar(value, depth + 1)?);
+                    fields.push((key.as_str(), self.scalar(value, depth + 1)?));
                 }
-                Value::Object(object)
+                Value::Object(fields.into_iter().collect())
             }
             Observed::Sequence(elements) => {
                 let mut items = Vec::with_capacity(elements.len());
@@ -238,7 +237,7 @@ impl Projector<'_> {
             let value = self.scalar(&node.value, depth + 1)?;
             let mut object = match item(node.id, value) {
                 Value::Object(object) => object,
-                other => BTreeMap::from([
+                other => ::value::Object::from([
                     ("_id".to_owned(), Value::String(merge::item_id(&node.id))),
                     ("value".to_owned(), other),
                 ]),
@@ -281,7 +280,7 @@ impl Projector<'_> {
         Ok(Value::Array(
             runs.into_iter()
                 .map(|(from, to, key, value)| {
-                    Value::Object(BTreeMap::from([
+                    Value::Object(::value::Object::from([
                         ("from".to_owned(), offset(from)),
                         ("to".to_owned(), offset(to)),
                         ("key".to_owned(), Value::String(key.to_owned())),
@@ -316,11 +315,11 @@ impl Projector<'_> {
                 Value::Array(projected)
             }
             CanonicalValue::Object { entries } => {
-                let mut object = BTreeMap::new();
+                let mut fields = Vec::with_capacity(entries.len());
                 for entry in entries {
-                    object.insert(entry.key.clone(), self.scalar(&entry.value, depth + 1)?);
+                    fields.push((entry.key.as_str(), self.scalar(&entry.value, depth + 1)?));
                 }
-                Value::Object(object)
+                Value::Object(fields.into_iter().collect())
             }
             CanonicalValue::Null => Value::Null,
             CanonicalValue::Boolean { value } => Value::Boolean(*value),

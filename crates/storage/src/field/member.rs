@@ -66,7 +66,7 @@ fn admits(validator: &Value, value: &CanonicalValue) -> bool {
                     .is_some_and(|field| admits(field, &entry.value))
             }) && fields.iter().all(|(key, field)| {
                 field.get("optional").and_then(Value::as_bool) == Some(true)
-                    || entries.iter().any(|entry| &entry.key == key)
+                    || entries.iter().any(|entry| entry.key == key)
             })
         }
         _ => false,

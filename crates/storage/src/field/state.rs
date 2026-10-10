@@ -935,7 +935,7 @@ pub(crate) fn empty_shaped(kind: MergeFieldKind, shape: Option<&value::Value>) -
         .and_then(value::Value::as_bool)
         == Some(true);
     if kind == MergeFieldKind::Text && rich {
-        return Value::Object(std::collections::BTreeMap::from([
+        return Value::Object(::value::Object::from([
             ("text".to_owned(), Value::String(String::new())),
             ("marks".to_owned(), Value::Array(Vec::new())),
         ]));
@@ -944,7 +944,7 @@ pub(crate) fn empty_shaped(kind: MergeFieldKind, shape: Option<&value::Value>) -
         MergeFieldKind::Text => Value::String(String::new()),
         MergeFieldKind::Count => Value::Float64(0.0),
         MergeFieldKind::Set => Value::Array(Vec::new()),
-        MergeFieldKind::Doc => Value::Object(std::collections::BTreeMap::new()),
+        MergeFieldKind::Doc => Value::Object(::value::Object::new()),
     }
 }
 

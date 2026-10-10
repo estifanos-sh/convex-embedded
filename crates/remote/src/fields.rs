@@ -1,11 +1,9 @@
-use std::collections::BTreeMap;
-
 use crate::{codec::Number, sync::Value, RemoteError, RemoteResult};
 
 /// A function result's fields, taken one at a time and each read as the one type it holds, so a
 /// result decodes from the Convex value the sync protocol delivered, through this one reader.
 pub(crate) struct Fields {
-    map: BTreeMap<String, Value>,
+    map: ::value::Object,
     what: &'static str,
 }
 
@@ -27,7 +25,7 @@ impl Fields {
 
     /// Refuses a field outside `allowed` among those not yet taken.
     pub(crate) fn only(&self, allowed: &[&str]) -> RemoteResult<()> {
-        match self.map.keys().find(|key| !allowed.contains(&key.as_str())) {
+        match self.map.keys().find(|key| !allowed.contains(key)) {
             Some(unknown) => Err(RemoteError::Protocol(format!(
                 "{}: unknown field `{unknown}`",
                 self.what

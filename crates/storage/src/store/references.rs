@@ -29,7 +29,7 @@ impl References {
             "object" => {
                 for (name, field) in validator.get("value")?.as_object()? {
                     if let Some(child) = field.get("fieldType").and_then(Self::compile) {
-                        shape.fields.push((name.clone(), child));
+                        shape.fields.push((name.to_owned(), child));
                     }
                 }
             }

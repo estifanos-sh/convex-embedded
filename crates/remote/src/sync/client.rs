@@ -81,7 +81,7 @@ impl SyncClient {
 
     /// A function's arguments as the one-element argument array the wire carries, written once
     /// at exactly its length.
-    fn args(args: BTreeMap<String, Value>) -> SerializedArgs {
+    fn args(args: ::value::Object) -> SerializedArgs {
         let args = Value::Object(args);
         let mut json = String::with_capacity(storage::json::size(&args) + 2);
         json.push('[');
@@ -92,7 +92,7 @@ impl SyncClient {
 
     /// Subscribe to `path` with `args`, adding the query to the set unless an identical one is
     /// already there.
-    pub fn subscribe(&mut self, path: UdfPath, args: BTreeMap<String, Value>) -> SubscriberId {
+    pub fn subscribe(&mut self, path: UdfPath, args: ::value::Object) -> SubscriberId {
         let args = Self::args(args);
         let key = (path.canonical(), args.clone());
         if let Some(query) = self.queries.get_mut(&key) {
@@ -190,7 +190,7 @@ impl SyncClient {
     pub fn mutation_with_request_id(
         &mut self,
         path: UdfPath,
-        args: BTreeMap<String, Value>,
+        args: ::value::Object,
     ) -> (SessionRequestSeqNumber, oneshot::Receiver<FunctionResult>) {
         let request_id = self.next_request_id;
         self.next_request_id += 1;

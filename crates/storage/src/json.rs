@@ -80,10 +80,10 @@ impl Seed {
     }
 
     /// An object of one tagged field is the value its tag spells; any other is an object.
-    fn object(fields: BTreeMap<String, Value>) -> Result<Value, &'static str> {
+    fn object(fields: ::value::Object) -> Result<Value, &'static str> {
         if fields.len() == 1 {
             if let Some((key, tagged)) = fields.iter().next() {
-                match (key.as_str(), tagged) {
+                match (key, tagged) {
                     ("$integer", Value::String(text)) => {
                         return Ok(Value::Int64(i64::from_le_bytes(eight(text)?)));
                     }
@@ -169,12 +169,12 @@ impl<'de> Visitor<'de> for Seed {
 
     fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Value, A::Error> {
         let nested = self.nested()?;
-        let mut fields = BTreeMap::new();
+        let mut fields = Vec::with_capacity(entries.size_hint().unwrap_or(0));
         while let Some(key) = entries.next_key::<String>()? {
             let field = entries.next_value_seed(nested)?;
-            fields.insert(key, field);
+            fields.push((key, field));
         }
-        Self::object(fields).map_err(de::Error::custom)
+        Self::object(fields.into_iter().collect()).map_err(de::Error::custom)
     }
 }
 

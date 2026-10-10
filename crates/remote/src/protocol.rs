@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use storage::{WIRE_ENDPOINT_PAGE, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
 
 use crate::{config::RemoteFunction, sync::Value, ConvexArgs, RemoteResult};
@@ -18,7 +16,7 @@ pub(crate) fn push_function() -> RemoteResult<RemoteFunction> {
 }
 
 pub(crate) fn identity_args(contract_ids: &[&str]) -> ConvexArgs {
-    let request = BTreeMap::from([
+    let request = ::value::Object::from([
         ("kind".to_owned(), Value::String("identity".to_owned())),
         (
             "contractIds".to_owned(),
@@ -30,5 +28,5 @@ pub(crate) fn identity_args(contract_ids: &[&str]) -> ConvexArgs {
             ),
         ),
     ]);
-    BTreeMap::from([("request".to_owned(), Value::Object(request))])
+    ::value::Object::from([("request".to_owned(), Value::Object(request))])
 }

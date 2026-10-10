@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use crate::{Reader, Refusal, Writer};
+use crate::{Object, Reader, Refusal, Writer};
 
 const NULL: u8 = 0;
 const INT64: u8 = 1;
@@ -37,14 +37,14 @@ pub enum Value {
     String(String),
     Bytes(Vec<u8>),
     Array(Vec<Value>),
-    Object(BTreeMap<String, Value>),
+    Object(Object),
     CommitTs,
 }
 
 impl Value {
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Writer::new();
+        let mut out = Writer::with_capacity(self.size());
         self.write(&mut out);
         out.finish()
     }
@@ -87,7 +87,11 @@ impl Value {
             }
             Self::Object(fields) => {
                 out.byte(OBJECT);
-                out.map(fields, &mut |out, field| field.write(out));
+                out.count(fields.len());
+                for (name, value) in fields {
+                    out.str(name);
+                    value.write(out);
+                }
             }
             Self::CommitTs => out.byte(COMMIT_TS),
         }
@@ -158,10 +162,25 @@ impl Value {
                 return Err(input.refusal_at(at, "a value nested within the depth limit"));
             }
             ARRAY => Self::Array(input.list(&mut |input| Self::nested(input, depth + 1))?),
-            OBJECT => Self::Object(input.map(&mut |input| Self::nested(input, depth + 1))?),
+            OBJECT => Self::Object(Self::fields(input, depth + 1)?),
             COMMIT_TS => Self::CommitTs,
             _ => return Err(input.refusal_at(at, "a value tag")),
         })
+    }
+
+    /// An object's fields: a count, then each name, strictly ascending, and its value.
+    fn fields(input: &mut Reader<'_>, depth: usize) -> Result<Object, Refusal> {
+        let count = input.count()?;
+        let mut fields: Vec<(Arc<str>, Value)> = Vec::with_capacity(count);
+        for _ in 0..count {
+            let at = input.at();
+            let name = input.text()?;
+            if fields.last().is_some_and(|(last, _)| **last >= *name) {
+                return Err(input.refusal_at(at, "map keys in ascending order"));
+            }
+            fields.push((Arc::from(name), Self::nested(input, depth)?));
+        }
+        Ok(Object::sorted(fields))
     }
 
     /// The value's size as Convex measures a document (convex-backend `crates/value/src/size.rs`):
@@ -250,7 +269,7 @@ impl Value {
     }
 
     #[must_use]
-    pub fn as_object(&self) -> Option<&BTreeMap<String, Self>> {
+    pub fn as_object(&self) -> Option<&Object> {
         match self {
             Self::Object(fields) => Some(fields),
             _ => None,

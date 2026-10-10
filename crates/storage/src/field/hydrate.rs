@@ -59,7 +59,7 @@ fn canonical(value: &value::Value) -> CanonicalValue {
             entries: entries
                 .iter()
                 .map(|(key, value)| merge::protocol::ObjectEntry {
-                    key: key.clone(),
+                    key: key.to_owned(),
                     value: canonical(value),
                 })
                 .collect(),
@@ -142,7 +142,7 @@ fn seed_operations(
                 .iter()
                 .map(|(key, value)| AuthoredOperation::MapAssign {
                     container: None,
-                    key: key.clone(),
+                    key: key.to_owned(),
                     value: canonical(value),
                 })
                 .collect()

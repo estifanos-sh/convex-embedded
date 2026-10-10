@@ -2,14 +2,14 @@
 //! under its table's [`Shape`], without `_id` and `_creationTime`, which its key holds. Nothing on
 //! the device path parses JSON: a read decodes the row once into the document [`Value`].
 
-use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use value::{Shape, Value, Writer};
 
 use crate::types::{ColValue, TableDef};
 use crate::StorageError;
 
-pub(crate) type Fields = BTreeMap<String, Value>;
+pub(crate) type Fields = value::Object;
 
 #[cold]
 #[inline(never)]
@@ -43,13 +43,18 @@ impl Data {
             .filter(|document| document.get("type").and_then(Value::as_str) == Some("object"))
             .and_then(|document| document.get("value"))
             .and_then(Value::as_object)
-            .map_or_default(|fields| fields.keys().cloned().collect::<Vec<_>>());
+            .map_or_default(|fields| {
+                fields
+                    .entries()
+                    .map(|(name, _)| Arc::clone(name))
+                    .collect::<Vec<_>>()
+            });
         Self {
             shape: Shape::new(names),
         }
     }
 
-    pub(crate) fn names(&self) -> &[String] {
+    pub(crate) fn names(&self) -> &[Arc<str>] {
         self.shape.names()
     }
 
@@ -62,6 +67,11 @@ impl Data {
 
     pub(crate) fn encode(&self, fields: &Fields) -> Vec<u8> {
         self.shape.encode(fields)
+    }
+
+    /// The row `fields` encode with each top-level field `skip` names left out.
+    pub(crate) fn encode_without(&self, fields: &Fields, skip: &dyn Fn(&str) -> bool) -> Vec<u8> {
+        self.shape.encode_without(fields, skip)
     }
 
     /// The fields of a stored row its declared columns read, every other field read past.
@@ -146,29 +156,39 @@ impl Data {
                     }
                     _ => value.clone(),
                 };
-                Some((key.clone(), value))
+                Some((key, value))
             })
             .collect()
     }
 
-    /// Sets the value at a dotted `path` of `fields`, making each object on the way.
-    pub(crate) fn set(fields: &mut Fields, path: &str, value: Value) {
-        match path.split_once('.') {
-            None => {
-                fields.insert(path.to_owned(), value);
-            }
-            Some((head, rest)) => {
-                let child = fields
-                    .entry(head.to_owned())
-                    .or_insert_with(|| Value::Object(Fields::new()));
-                if !matches!(child, Value::Object(_)) {
-                    *child = Value::Object(Fields::new());
-                }
-                if let Value::Object(child) = child {
-                    Self::set(child, rest, value);
-                }
+    /// Sets the value at each dotted path of `values` in `fields`, making each object on the way,
+    /// a later value of one path winning. One merge per object level, so setting `k` paths costs
+    /// the object's fields once plus `k log k`, never their product.
+    pub(crate) fn set(fields: &mut Fields, values: Vec<(String, Value)>) {
+        let mut top: Vec<(String, Value)> = Vec::with_capacity(values.len());
+        let mut nested: Vec<(String, String, Value)> = Vec::new();
+        for (path, value) in values {
+            match path.split_once('.') {
+                None => top.push((path, value)),
+                Some((head, rest)) => nested.push((head.to_owned(), rest.to_owned(), value)),
             }
         }
+        // Stable, so a later path under one head stays later.
+        nested.sort_by(|left, right| left.0.cmp(&right.0));
+        let mut nested = nested.into_iter().peekable();
+        while let Some((head, rest, value)) = nested.next() {
+            let mut under = vec![(rest, value)];
+            while let Some((_, rest, value)) = nested.next_if(|next| next.0 == head) {
+                under.push((rest, value));
+            }
+            let mut child = match fields.get_mut(&head) {
+                Some(Value::Object(child)) => std::mem::take(child),
+                _ => Fields::new(),
+            };
+            Self::set(&mut child, under);
+            top.push((head, Value::Object(child)));
+        }
+        fields.extend(top);
     }
 
     /// The declared columns' values `fields` hold, in declaration order, each positional (named
