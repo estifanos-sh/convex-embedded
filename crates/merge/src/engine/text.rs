@@ -727,33 +727,95 @@ impl TextState {
     /// one value on. It is built in one walk on every read rather than kept, so a text holds no
     /// per-scalar rendering between edits.
     pub(super) fn observed(&self) -> super::Observed {
-        let mut marks: Vec<super::ObservedMark> = Vec::new();
-        if !self.marks.empty() {
-            let mut open: std::collections::BTreeMap<String, usize> =
-                std::collections::BTreeMap::new();
-            for (at, scalar) in self.marked(0).enumerate() {
-                for mark in scalar.marks {
-                    match open.get(&mark.key) {
-                        Some(&run) if marks[run].to == at && marks[run].value == mark.value => {
-                            marks[run].to = at + 1;
-                        }
-                        _ => {
-                            open.insert(mark.key.clone(), marks.len());
-                            marks.push(super::ObservedMark {
-                                from: at,
-                                to: at + 1,
-                                key: mark.key,
-                                value: mark.value,
-                            });
-                        }
-                    }
-                }
-            }
-        }
         super::Observed::Text(super::ObservedText {
             text: self.plain_string(),
-            marks,
+            marks: if self.marks.empty() {
+                Vec::new()
+            } else {
+                self.mark_runs()
+            },
         })
+    }
+
+    /// The marks as runs: each stretch of consecutive visible scalars one key holds one value on.
+    /// A key is looked at again only where its covering winner changes (a window opens or closes,
+    /// or the source insertion changes) or the marks naming the scalar change, so a read costs the
+    /// scalars, those changes and a logarithm, never the keys at every scalar.
+    fn mark_runs(&self) -> Vec<super::ObservedMark> {
+        let mut runs: Vec<super::ObservedMark> = Vec::new();
+        // Each key's open run, by its index in `runs`.
+        let mut open: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        let mut sweep = MarkSweep::new(self, 0);
+        let mut winners = Winners::new();
+        let mut source: Option<OperationId> = None;
+        let mut named: Option<&Arc<[Priority]>> = None;
+        let mut changed: Vec<&str> = Vec::new();
+        let mut rank = 0;
+        for key in self.keys(0) {
+            sweep.advance(self, rank);
+            let from = self.source(&key);
+            if source == Some(key.insert) {
+                sweep.update_keys(&mut winners, from, &mut changed);
+            } else {
+                let fresh = sweep.winners(from);
+                changed.extend(winners.keys().chain(fresh.keys()).copied());
+                winners = fresh;
+                source = Some(key.insert);
+            }
+            let here = self.marks.named_run(&key);
+            let same = match (named, here) {
+                (None, None) => true,
+                (Some(held), Some(here)) => Arc::ptr_eq(held, here),
+                _ => false,
+            };
+            if !same {
+                for marks in [named, here].into_iter().flatten() {
+                    changed.extend(marks.iter().map(|mark| self.marks.entry(mark).key.as_str()));
+                }
+                named = here;
+            }
+            changed.sort_unstable();
+            changed.dedup();
+            for mark_key in std::mem::take(&mut changed) {
+                let mut shown = winners.get(mark_key).copied();
+                for mark in named.into_iter().flat_map(|marks| marks.iter()) {
+                    let entry = self.marks.entry(mark);
+                    if entry.key == mark_key
+                        && shown.is_none_or(|held| held.op.priority() < entry.op.priority())
+                    {
+                        shown = Some(entry);
+                    }
+                }
+                let value = shown.and_then(|entry| match entry.op.operation() {
+                    Operation::TextMarkAssign(mark) => Some(&mark.value),
+                    _ => None,
+                });
+                let held = open.get(mark_key).copied();
+                if let (Some(run), Some(value)) = (held, value) {
+                    if runs[run].value == *value {
+                        continue;
+                    }
+                }
+                if let Some(run) = held {
+                    runs[run].to = rank;
+                    open.remove(mark_key);
+                }
+                if let Some(value) = value {
+                    open.insert(mark_key, runs.len());
+                    runs.push(super::ObservedMark {
+                        from: rank,
+                        to: rank,
+                        key: mark_key.to_owned(),
+                        value: value.clone(),
+                    });
+                }
+            }
+            rank += 1;
+        }
+        for run in open.into_values() {
+            runs[run].to = rank;
+        }
+        runs
     }
 
     /// The rendered characters alone, as one string, read run by run off the order's weighted

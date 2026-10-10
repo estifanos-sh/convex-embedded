@@ -96,6 +96,12 @@ impl MarkIndex {
         winners
     }
 
+    /// The marks naming `key` as the run of scalars that share them holds them: the same value
+    /// for every scalar of that run, so a reader that sees it again knows nothing changed.
+    pub(super) fn named_run(&self, key: &ScalarKey) -> Option<&Arc<[Priority]>> {
+        self.named.get(key)
+    }
+
     /// The marks naming `key` itself, which win their key over any lower mark.
     pub(super) fn named(&self, key: &ScalarKey) -> impl Iterator<Item = &MarkEntry> {
         self.named

@@ -127,6 +127,26 @@ impl<'a> MarkSweep<'a> {
         moved
     }
 
+    /// [`Self::update`], naming each key it derived again in `changed`.
+    pub(super) fn update_keys(
+        &mut self,
+        winners: &mut Winners<'a>,
+        source: &OpRef,
+        changed: &mut Vec<&'a str>,
+    ) {
+        for key in std::mem::take(&mut self.changed) {
+            match self
+                .active
+                .get(key)
+                .and_then(|open| Self::winner(open, source))
+            {
+                Some(entry) => winners.insert(key, entry),
+                None => winners.remove(key),
+            };
+            changed.push(key);
+        }
+    }
+
     fn winner(
         open: &BTreeMap<&'a Priority, &'a MarkEntry>,
         source: &OpRef,
