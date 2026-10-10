@@ -1,6 +1,5 @@
-import type { NativeBlob } from "./call";
-import { owned } from "./file";
-import type { BlobUrlSurface } from "./types";
+import { fileBlob } from "./file";
+import type { BlobUrlSurface, FileSurface } from "./types";
 
 /**
  * A file's local URL where the platform has object URLs (the browser, Node, Bun): a `blob:` URL
@@ -8,13 +7,14 @@ import type { BlobUrlSurface } from "./types";
  * `URL.revokeObjectURL`).
  */
 export class ObjectUrls implements BlobUrlSurface {
-  constructor(private readonly blob: NativeBlob) {}
+  constructor(private readonly file: FileSurface) {}
 
   async write(key: string, contentType: string | undefined): Promise<string | undefined> {
     if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return undefined;
-    const bytes = await this.blob.read(key);
-    if (!bytes) return undefined;
-    return URL.createObjectURL(new Blob([owned(bytes)], { type: contentType }));
+    const metadata = await this.file.read(key);
+    if (metadata === undefined) return undefined;
+    const blob = await fileBlob(this.file, metadata.sha256, contentType);
+    return blob === undefined ? undefined : URL.createObjectURL(blob);
   }
 
   delete(url: string): void {

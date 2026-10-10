@@ -1,6 +1,5 @@
 use super::{EmbeddedStore, StorageError};
 
-pub(crate) mod blob;
 pub(crate) mod clock;
 pub(crate) mod doc;
 pub(crate) mod download;
@@ -75,7 +74,6 @@ receivers! {
     id: id::Id,
     file: file::File,
     download: download::Download,
-    blob: blob::Blob,
     stage: stage::Stage,
     mutation: mutation::Mutation,
     result: result::Results,

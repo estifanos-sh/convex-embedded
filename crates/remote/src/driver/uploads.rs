@@ -8,9 +8,9 @@ use super::{
     UPLOAD_DRAIN_LIMIT,
 };
 use crate::{
-    codec, protocol,
+    protocol,
     sync::{FunctionResult, Value},
-    upload::{RemoteUploadRequest, RemoteUploader, Reservation, Upload},
+    upload::{RemoteUploadReceipt, RemoteUploadRequest, RemoteUploader, Reservation, Upload},
     ConvexArgs, RemoteError, RemoteResult, RemoteTick,
 };
 
@@ -42,14 +42,14 @@ impl Uploads {
             let Some(claimed) = Self::claim(session)? else {
                 break;
             };
-            let (upload, blob) = match claimed {
+            let (upload, content) = match claimed {
                 Claimed::Mapped(upload, storage_id) => {
                     Self::complete(session, &upload, storage_id, "mapped")?;
                     continue;
                 }
-                Claimed::Unsent(upload, blob) => (upload, blob),
+                Claimed::Unsent(upload, content) => (upload, content),
             };
-            match self.upload_claimed(session, pushes, &upload, blob).await {
+            match self.upload_claimed(session, pushes, &upload, content).await {
                 Ok((storage_id, upload_tick)) => {
                     tick.merge(upload_tick);
                     Self::complete(session, &upload, storage_id, "claimed")?;
@@ -70,7 +70,7 @@ impl Uploads {
     }
 
     /// Claim the next pending upload, with what completing it needs: the hosted storage id an
-    /// earlier attempt already mapped, or the local bytes to send.
+    /// earlier attempt already mapped, or the content that holds the bytes to send.
     fn claim(session: &Session) -> RemoteResult<Option<Claimed>> {
         let now_ms = session.clock.now_ms()?;
         session.store.write(move |store| {
@@ -91,16 +91,19 @@ impl Uploads {
             if let Some(storage_id) = mapped {
                 return Ok(Some(Claimed::Mapped(upload, storage_id)));
             }
-            let blob = store
-                .blob()
-                .read(&upload.local_storage_id)?
-                .ok_or_else(|| {
-                    RemoteError::Protocol(format!(
-                        "pending upload {} is missing local blob bytes",
-                        upload.local_storage_id
-                    ))
-                })?;
-            Ok(Some(Claimed::Unsent(upload, blob)))
+            let body = store.file().body(&upload.sha256)?.ok_or_else(|| {
+                RemoteError::Protocol(format!(
+                    "pending upload {} is missing local blob bytes",
+                    upload.local_storage_id
+                ))
+            })?;
+            if i64::try_from(body.size).ok() != Some(upload.size) {
+                return Err(RemoteError::Protocol(format!(
+                    "pending upload {} size mismatch: queue={}, blob={}",
+                    upload.local_storage_id, upload.size, body.size
+                )));
+            }
+            Ok(Some(Claimed::Unsent(upload, body.content)))
         })
     }
 
@@ -132,26 +135,8 @@ impl Uploads {
         session: &mut Session,
         pushes: &mut PushLane,
         upload: &PendingUpload,
-        bytes: Vec<u8>,
+        content: u64,
     ) -> RemoteResult<(String, RemoteTick)> {
-        let size = i64::try_from(bytes.len()).map_err(|_| {
-            RemoteError::Protocol(format!(
-                "pending upload {} is too large to size as i64",
-                upload.local_storage_id
-            ))
-        })?;
-        if size != upload.size {
-            return Err(RemoteError::Protocol(format!(
-                "pending upload {} size mismatch: queue={}, blob={}",
-                upload.local_storage_id, upload.size, size
-            )));
-        }
-        if codec::sha256_hex(&bytes) != upload.sha256 {
-            return Err(RemoteError::Protocol(format!(
-                "pending upload {} sha256 mismatch",
-                upload.local_storage_id
-            )));
-        }
         let replica = session.replica()?;
         // The binding is sent after a round trip that borrows the session mutably.
         let runtime = session.config.runtime.clone();
@@ -166,22 +151,16 @@ impl Uploads {
             Reservation::Url(upload_url) => upload_url,
         };
         Self::held(session, upload)?;
-        let receipt = self
+        let reply = self
             .uploader
             .upload(RemoteUploadRequest {
-                bytes,
-                content_type: upload.content_type.clone(),
-                local_storage_id: upload.local_storage_id.clone(),
-                sha256: upload.sha256.clone(),
+                content,
                 size: upload.size,
+                content_type: upload.content_type.clone(),
                 upload_url,
             })
             .await?;
-        if receipt.storage_id.is_empty() {
-            return Err(RemoteError::protocol(
-                "upload response returned empty storageId",
-            ));
-        }
+        let receipt = RemoteUploadReceipt::decode(&reply)?;
         Self::held(session, upload)?;
         let (bound, bind_tick) =
             Self::push(session, pushes, request.bind(&receipt.storage_id)).await?;
@@ -223,5 +202,5 @@ impl Uploads {
 /// One claimed upload and what completing it needs.
 enum Claimed {
     Mapped(PendingUpload, String),
-    Unsent(PendingUpload, Vec<u8>),
+    Unsent(PendingUpload, u64),
 }

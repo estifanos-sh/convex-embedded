@@ -1,12 +1,12 @@
 import { EmbeddedInvalidArgumentError } from "../lib/error";
-import type { FileMetadata, FileStore } from "../storage/types";
+import type { FileMetadata } from "../storage/types";
 import type { Core } from "./core";
 import type { Effects } from "./effects";
 import type { ReadTracker } from "./query";
 import { getTimerTime } from "../lib/time";
 import { UploadToken } from "./upload-token";
 import { randomId } from "../lib/random";
-import { fileMetadata, localStorageId, owned, sha256Base64, sha256Hex } from "../storage/file";
+import { fileBlob, fileMetadata, localStorageId } from "../storage/file";
 import type { StoreBinding } from "../storage/binding";
 import { owner } from "./doc";
 
@@ -75,36 +75,40 @@ export class FileReader {
     const local = await this.local(storageId);
     const metadata = await this.metadata(local);
     if (metadata === undefined) return null;
-    const bytes = await this.service.blob.read(local);
-    if (!bytes) return null;
-    return new Blob([owned(bytes)], { type: metadata.contentType });
+    return (await fileBlob(this.service.file, metadata.sha256, metadata.contentType)) ?? null;
   }
 
+  /**
+   * Stores `blob`: its bytes streamed into a stage a chunk at a time, each slice read alone, then
+   * published with the file's metadata in one commit, which refuses a digest other than
+   * `digest`. A stage the publish did not take is dropped.
+   */
   protected async write(
-    bytes: Uint8Array,
+    blob: Blob,
     contentType: string,
     source?: string,
     digest?: string,
   ): Promise<string> {
     const storageId = localStorageId();
     const now = this.core.now();
-    const sha256 = await sha256Hex(bytes);
-    if (digest !== undefined && digest !== sha256Base64(sha256)) {
-      throw new EmbeddedInvalidArgumentError(
-        `The stored file's sha256 ${sha256Base64(sha256)} does not match the expected ${digest}.`,
-      );
+    const { stage, chunk } = await this.service.file.stage();
+    try {
+      for (let at = 0; at < blob.size; at += chunk) {
+        const piece = new Uint8Array(await blob.slice(at, at + chunk).arrayBuffer());
+        await this.service.file.append(stage, piece);
+      }
+      await this.service.file.write(stage, {
+        storageId,
+        ...(contentType ? { contentType } : {}),
+        ...(source === undefined ? {} : { source }),
+        ...(digest === undefined ? {} : { sha256: digest }),
+        createdTime: now,
+        updatedTime: now,
+      });
+    } catch (error) {
+      await this.service.file.discard(stage);
+      throw error;
     }
-    const metadata: FileMetadata = {
-      storageId,
-      sha256,
-      size: bytes.byteLength,
-      contentType: contentType || undefined,
-      ...(source === undefined ? {} : { source }),
-      createdTime: now,
-      updatedTime: now,
-    };
-    const input: FileStore = { bytes, metadata };
-    await this.service.file.write(input);
     this.core.trace.change("local", STORAGE_TABLES, { writes: 3 });
     return storageId;
   }
@@ -171,11 +175,11 @@ export class FileWriter extends FileReader {
 
   /**
    * Stores an upload's bytes behind a URL minted in the partition the store stands in; run in
-   * the store queue, so the check, the hash and the write see one partition.
+   * the store queue, so the check and the write see one partition.
    */
   async _handleUpload(
     url: string,
-    bytes: Uint8Array,
+    blob: Blob,
     contentType: string,
   ): Promise<{ storageId: string }> {
     const token = UploadToken.decode(url);
@@ -186,7 +190,7 @@ export class FileWriter extends FileReader {
       throw new EmbeddedInvalidArgumentError("Embedded upload URL is expired or already used.");
     }
     this.core.uploads.delete(token);
-    return { storageId: await this.write(bytes, contentType, entry.source) };
+    return { storageId: await this.write(blob, contentType, entry.source) };
   }
 }
 
@@ -221,9 +225,8 @@ export class FileActions extends FileWriter {
   }
 
   async store(blob: Blob, options?: { sha256?: string }): Promise<string> {
-    const bytes = new Uint8Array(await blob.arrayBuffer());
     const storageId = await this.fenced(() =>
-      this.write(bytes, blob.type, undefined, options?.sha256),
+      this.write(blob, blob.type, undefined, options?.sha256),
     );
     this.changed();
     return storageId;

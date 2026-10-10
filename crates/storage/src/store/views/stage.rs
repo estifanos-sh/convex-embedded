@@ -25,6 +25,14 @@ impl Stage<'_> {
         self.store.read(|txn| txn.stage_append(stage, piece))
     }
 
+    /// The hex digest and size of what `stage` holds so far.
+    pub fn digest(&self, stage: u64) -> Result<(String, u64), StorageError> {
+        self.store.read(|txn| {
+            let (sha256, size) = txn.stage_digest(stage)?;
+            Ok((crate::store::content::sha256_hex(&sha256), size))
+        })
+    }
+
     /// Drops `stage` and every chunk it holds. Discarding a stage already gone does nothing.
     pub fn discard(&self, stage: u64) -> Result<(), StorageError> {
         self.store.read(|txn| txn.stage_discard(stage))

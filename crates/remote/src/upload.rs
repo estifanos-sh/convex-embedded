@@ -11,21 +11,50 @@ use crate::{
 };
 
 pub type RemoteUploadFuture<'a> =
-    Pin<Box<dyn Future<Output = RemoteResult<RemoteUploadReceipt>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = RemoteResult<RemoteUploadReply>> + Send + 'a>>;
 
+/// A file to POST: the host reads its bytes a chunk at a time from the store's `content`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteUploadRequest {
-    pub bytes: Vec<u8>,
-    pub content_type: Option<String>,
-    pub local_storage_id: String,
-    pub sha256: String,
+    pub content: u64,
     pub size: i64,
+    pub content_type: Option<String>,
     pub upload_url: String,
 }
 
+/// What the upload URL answered: its HTTP status and body text, which the lane reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RemoteUploadReceipt {
-    pub storage_id: String,
+pub struct RemoteUploadReply {
+    pub status: u32,
+    pub body: String,
+}
+
+/// The file Convex's upload URL stored: `{ storageId }`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RemoteUploadReceipt {
+    pub(crate) storage_id: String,
+}
+
+impl RemoteUploadReceipt {
+    /// A successful answer's `{ storageId }`; any other status is a failed transfer, which a
+    /// later turn retries.
+    pub(crate) fn decode(reply: &RemoteUploadReply) -> RemoteResult<Self> {
+        if !(200..300).contains(&reply.status) {
+            return Err(RemoteError::Transport(format!(
+                "upload POST failed with status {}: {}",
+                reply.status, reply.body
+            )));
+        }
+        let value = storage::json::value(&reply.body)
+            .map_err(|_| RemoteError::protocol("upload response was not JSON"))?;
+        let storage_id = Fields::open(value, "upload response")?.string("storageId")?;
+        if storage_id.is_empty() {
+            return Err(RemoteError::protocol(
+                "upload response returned empty storageId",
+            ));
+        }
+        Ok(Self { storage_id })
+    }
 }
 
 pub trait RemoteUploader {

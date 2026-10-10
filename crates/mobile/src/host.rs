@@ -167,11 +167,9 @@ impl StoreHost {
         }
     }
 
-    /// Writes the bytes of the file `key` names to `path`, on the storage thread, answering
-    /// whether the store holds them. The file appears whole or not at all: it is written beside
-    /// `path` and renamed into place. The store keeps a file's bytes as one value today, so that
-    /// one read is all this holds; once the store keeps them in chunks, this is where a file is
-    /// written out a chunk at a time.
+    /// Writes the bytes of the file `key` names to `path`, a chunk at a time on the storage
+    /// thread, answering whether the store holds them. The file appears whole or not at all: it
+    /// is written beside `path` and renamed into place.
     pub(crate) fn export(&self, key: String, path: String) -> BridgeResult<bool> {
         let (tx, rx) = mpsc::sync_channel(1);
         let job: Job = Box::new(move |store| {
@@ -189,13 +187,23 @@ impl StoreHost {
     }
 
     fn written(store: &EmbeddedStore, key: &str, path: &str) -> BridgeResult<bool> {
-        let Some(bytes) = store.blob().read(key)? else {
+        let Some(metadata) = store.file().read(key)? else {
+            return Ok(false);
+        };
+        let Some(body) = store.file().body(&metadata.sha256)? else {
             return Ok(false);
         };
         let partial = format!("{path}.partial");
-        std::fs::write(&partial, &bytes)
-            .and_then(|()| std::fs::rename(&partial, path))
-            .map_err(|error| BridgeError::Host(format!("file export failed: {error}")))?;
+        let failed =
+            |error: std::io::Error| BridgeError::Host(format!("file export failed: {error}"));
+        let mut file = std::fs::File::create(&partial).map_err(failed)?;
+        let mut index = 0u32;
+        while let Some(chunk) = store.file().chunk(body.content, index)? {
+            std::io::Write::write_all(&mut file, &chunk).map_err(failed)?;
+            index += 1;
+        }
+        drop(file);
+        std::fs::rename(&partial, path).map_err(failed)?;
         Ok(true)
     }
 

@@ -242,8 +242,6 @@ export class NativeStore implements StoreBinding {
       field: (at) => new NativeMergeField(merge, at),
       wal: this.wal,
     };
-    const blob = native.blob();
-    this.blob = { read: (key) => blob.read(key), url: urls ?? new ObjectUrls(blob) };
     this.result = {
       read: async (key) => maybe(await result.read(key)),
       since: async (key, known) => maybe(await result.since(key, known)),
@@ -274,12 +272,18 @@ export class NativeStore implements StoreBinding {
       },
     };
     this.file = {
-      write: async (input) => file.write(input),
+      stage: async () => file.stage(),
+      append: async (stage, piece) => file.append(stage, piece),
+      discard: async (stage) => file.discard(stage),
+      write: async (stage, input) => file.write(stage, input),
+      body: async (sha256) => maybe(await file.body(sha256)),
+      chunk: async (content, index) => maybe(await file.chunk(content, index)),
       read: async (storageId) => maybe(await file.read(storageId)),
       delete: async (storageId) => file.delete(storageId),
       page: { read: async (walk) => file.list(walk) },
       waiting: { read: async () => file.waiting() },
     };
+    this.blob = { url: urls ?? new ObjectUrls(this.file) };
     this.upload = { read: async (after, limit) => upload.list(after ?? undefined, limit) };
     this.schedule = {
       write: async (job) => schedule.write(job),

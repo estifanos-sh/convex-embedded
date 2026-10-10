@@ -1,5 +1,5 @@
 import { EmbeddedOfflineError } from "../lib/error";
-import type { HostHandler, Tick, Upload } from "./call";
+import type { HostHandler, Tick, Upload, UploadReply } from "./call";
 import { decodeTick } from "./shape";
 import type { RemoteStartOptions, RemoteTransportHost } from "./types";
 
@@ -49,17 +49,16 @@ export class Host implements HostHandler {
     return this.transport().close();
   }
 
-  async upload(upload: Upload): Promise<string> {
+  upload(upload: Upload): Promise<UploadReply> {
     const { contentType, ...rest } = upload;
-    const receipt = await this.transport().upload({
+    return this.transport().upload({
       ...rest,
       ...(contentType === undefined ? {} : { contentType }),
     });
-    return receipt.storageId;
   }
 
-  download(url: string): Promise<Uint8Array> {
-    return this.transport().download({ url });
+  download(url: string, stage: number): Promise<number> {
+    return this.transport().download({ url, stage });
   }
 
   private transport(): RemoteTransportHost {

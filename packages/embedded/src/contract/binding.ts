@@ -362,7 +362,21 @@ export const BINDING_DECLARATION = {
         updatedTime: "i64",
       },
     },
-    FileStore: { fields: { bytes: "bytes", metadata: "FileMetadata" } },
+    // A stage a write streams a file's bytes into, and the bytes one `file.append` may carry.
+    FileStage: { fields: { stage: "i64", chunk: "u32" } },
+    // What a write names of a file; the store computes its size and digest, and `sha256` is the
+    // digest the caller expects, in base64.
+    FileStoreInput: {
+      fields: {
+        storageId: "str",
+        contentType: "str?",
+        source: "str?",
+        sha256: "str?",
+        createdTime: "i64",
+        updatedTime: "i64",
+      },
+    },
+    FileBody: { fields: { content: "i64", size: "i64", chunk: "u32" } },
     UploadState: { values: ["pending", "claimed"] },
     PendingUpload: {
       fields: {
@@ -464,16 +478,11 @@ export const BINDING_DECLARATION = {
     },
     // A call's `id` is what `remote.answer` names; a post has none and awaits no answer.
     HostRequest: { fields: { id: "u32?", call: "bytes" } },
+    // The host reads the bytes it POSTs a chunk at a time, `file.chunk` of `content`.
     Upload: {
-      fields: {
-        bytes: "bytes",
-        contentType: "str?",
-        localStorageId: "str",
-        sha256: "str",
-        size: "i64",
-        uploadUrl: "str",
-      },
+      fields: { content: "i64", size: "i64", contentType: "str?", uploadUrl: "str" },
     },
+    UploadReply: { fields: { status: "u32", body: "str" } },
   },
   operations: {
     setup: { args: { schema: "Schema" } },
@@ -536,7 +545,6 @@ export const BINDING_DECLARATION = {
     "maintenance.wake": { args: { reason: "MaintenanceWake" }, returns: "u32" },
     "maintenance.step": { args: { frames: "u32" }, returns: "MaintenanceStep" },
     "maintenance.due": { mode: "sync", returns: "u32" },
-    "blob.read": { args: { key: "str" }, returns: "bytes?" },
     "result.read": { args: { key: "str" }, returns: "ResultEntry?" },
     "result.since": { args: { key: "str", known: "bytes?" }, returns: "ResultSince?" },
     "result.delete": { args: { key: "str" } },
@@ -552,7 +560,12 @@ export const BINDING_DECLARATION = {
     "id.hostedAny": { mode: "sync", args: { table: "str" }, returns: "str?" },
     "id.hostedLength": { mode: "sync", args: { table: "str" }, returns: "u32" },
     "id.list": { args: { table: "str", after: "str?", limit: "u32" }, returns: "IdMapping[]" },
-    "file.write": { args: { input: "FileStore" } },
+    "file.stage": { returns: "FileStage" },
+    "file.append": { args: { stage: "i64", piece: "bytes" } },
+    "file.discard": { args: { stage: "i64" } },
+    "file.write": { args: { stage: "i64", input: "FileStoreInput" }, returns: "FileMetadata" },
+    "file.body": { args: { sha256: "str" }, returns: "FileBody?" },
+    "file.chunk": { args: { content: "i64", index: "u32" }, returns: "bytes?" },
     "file.read": { args: { storageId: "str" }, returns: "FileMetadata?" },
     "file.delete": { args: { storageId: "str" } },
     "file.list": { args: { walk: "Walk" }, returns: "FileMetadata[]" },
@@ -592,7 +605,8 @@ export const BINDING_DECLARATION = {
     sleep: { args: { timeoutMs: "u32" } },
     armWake: { mode: "post", args: { delayMs: "u32" } },
     close: {},
-    upload: { args: { upload: "Upload" }, returns: "str" },
-    download: { args: { url: "str" }, returns: "bytes" },
+    upload: { args: { upload: "Upload" }, returns: "UploadReply" },
+    // The host appends the response body to `stage` and answers the HTTP status.
+    download: { args: { url: "str", stage: "i64" }, returns: "u32" },
   },
 } as const;

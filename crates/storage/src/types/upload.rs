@@ -10,11 +10,17 @@ pub struct FileMetadata {
     pub updated_time: i64,
 }
 
-/// Atomic local file store input: blob bytes plus every durable row that makes the file visible.
+/// What a write names of a file whose bytes it streamed into a stage; the store computes their
+/// size and digest. `sha256` is the digest the caller expects, base64 as Convex's
+/// `store(blob, { sha256 })` takes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileStore {
-    pub bytes: Vec<u8>,
-    pub metadata: FileMetadata,
+pub struct FileStoreInput {
+    pub storage_id: String,
+    pub content_type: Option<String>,
+    pub source: Option<String>,
+    pub sha256: Option<String>,
+    pub created_time: i64,
+    pub updated_time: i64,
 }
 
 /// A pending local file upload row.

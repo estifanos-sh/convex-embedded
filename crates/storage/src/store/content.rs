@@ -67,9 +67,12 @@ impl Txn<'_> {
     }
 
     /// Drops the stage `content` and its chunks. A stage this instance does not hold is already
-    /// gone.
+    /// gone: published, discarded, or left by an instance that ended, which the next open
+    /// collects; its id may name published chunks now, so nothing of it is touched.
     pub(crate) fn stage_discard(&self, content: u64) -> Result<(), StorageError> {
-        self.store().stages.lock().remove(&content);
+        if self.store().stages.lock().remove(&content).is_none() {
+            return Ok(());
+        }
         self.atomic(|| {
             self.driver.keys(&mut |keys| {
                 keys.chunks_clear(content);
@@ -89,15 +92,13 @@ impl Txn<'_> {
 
     /// Publishes the stage `content` inside the caller's commit: its last chunk written and its
     /// bytes named by their digest, or, when another content already holds the same bytes, its
-    /// chunks dropped for that one. Answers the digest and size.
+    /// chunks dropped for that one. Answers the digest and size. The instance keeps the stage
+    /// until the caller's commit lands and it calls [`Self::stage_forget`], so a commit that
+    /// fails leaves it for a discard.
     pub(crate) fn stage_publish(&self, content: u64) -> Result<([u8; 32], u64), StorageError> {
-        let stage = self
-            .store()
-            .stages
-            .lock()
-            .remove(&content)
-            .ok_or(StorageError::Ended)?;
-        let sha256: [u8; 32] = stage.hash.finalize().into();
+        let stages = self.store().stages.lock();
+        let stage = stages.get(&content).ok_or(StorageError::Ended)?;
+        let sha256: [u8; 32] = stage.hash.clone().finalize().into();
         let size = stage.size;
         self.driver.keys(&mut |keys| {
             if keys.content_read(&sha256)?.is_some() {
@@ -119,6 +120,11 @@ impl Txn<'_> {
             Ok(())
         })?;
         Ok((sha256, size))
+    }
+
+    /// Lets go of a stage whose publish committed.
+    pub(crate) fn stage_forget(&self, content: u64) {
+        self.store().stages.lock().remove(&content);
     }
 
     /// Holds the bytes `sha256` names for `storage_id` of `generation`'s partition `identity`;
@@ -191,40 +197,6 @@ impl Txn<'_> {
         self.file_release(self.driver.generation(), &identity, storage_id)
     }
 
-    /// The bytes `storage_id` holds in the active generation and partition, read whole: the
-    /// whole-buffer reads the binding still makes until it reads a chunk at a time.
-    pub(crate) fn file_bytes(&self, storage_id: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        let identity = self.identity_key.read();
-        let generation = self.driver.generation();
-        self.driver.keys(&mut |keys| {
-            let Some(sha256) = keys.hold_read(generation, &identity, storage_id)? else {
-                return Ok(None);
-            };
-            let Some(content) = keys.content_read(&sha256)? else {
-                return Ok(None);
-            };
-            let mut bytes = Vec::with_capacity(usize::try_from(content.size).unwrap_or(0));
-            let mut index = 0u32;
-            while keys.chunk_read(content.id, index, &mut |chunk| {
-                bytes.extend_from_slice(chunk);
-            })? {
-                index += 1;
-            }
-            Ok(Some(bytes))
-        })
-    }
-
-    /// Stages `bytes` whole, a chunk per commit, for the caller to publish: the whole-buffer
-    /// writes the binding still makes, through the one write path.
-    pub(crate) fn stage_bytes(&self, bytes: &[u8]) -> Result<u64, StorageError> {
-        let content = self.stage_open()?;
-        if let Err(error) = self.stage_append(content, bytes) {
-            self.stage_discard(content)?;
-            return Err(error);
-        }
-        Ok(content)
-    }
-
     /// Collects every stage a store instance that ended left, a stage per commit.
     pub(crate) fn stages_collect(&self) -> Result<(), StorageError> {
         let stages = self.driver.keys(&mut |keys| keys.stages())?;
@@ -276,6 +248,17 @@ impl Txn<'_> {
         }
         Ok(())
     }
+}
+
+/// A digest as the lowercase hex a file's metadata names it by.
+pub(crate) fn sha256_hex(sha256: &[u8; 32]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for byte in sha256 {
+        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        out.push(char::from(DIGITS[usize::from(byte & 0xf)]));
+    }
+    out
 }
 
 /// A lowercase hex digest as its 32 bytes.

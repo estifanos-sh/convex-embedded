@@ -9,7 +9,7 @@ use remote::{
     download::{RemoteDownloadFuture, RemoteDownloader},
     sync::ClientMessage,
     transport::{ConnectRequest, TransportEvent},
-    upload::{RemoteUploadFuture, RemoteUploadReceipt, RemoteUploadRequest, RemoteUploader},
+    upload::{RemoteUploadFuture, RemoteUploadReply, RemoteUploadRequest, RemoteUploader},
     HostIngressReceiver, RemoteError, RemoteResult, RemoteTransport,
 };
 
@@ -104,8 +104,9 @@ impl<P: HostPort + Send + Sync> RemoteTransport for Transport<P> {
 }
 
 /// The driver's upload lane claims a pending upload and reserves it through the push endpoint,
-/// which answers its upload URL; the host POSTs the bytes (or, in the browser's tests, loops them
-/// into the local upload path) and answers the hosted storage id.
+/// which answers its upload URL; the host POSTs the content's bytes, read a chunk at a time (or,
+/// in the browser's tests, loops them into the local upload path), and answers the response's
+/// status and body, which the lane decodes.
 pub struct Uploader<P> {
     host: Host<P>,
 }
@@ -121,23 +122,25 @@ impl<P> Uploader<P> {
 impl<P: HostPort + Send + Sync> RemoteUploader for Uploader<P> {
     fn upload(&mut self, request: RemoteUploadRequest) -> RemoteUploadFuture<'_> {
         let upload = Upload {
-            bytes: request.bytes,
-            content_type: request.content_type,
-            local_storage_id: request.local_storage_id,
-            sha256: request.sha256,
+            content: i64::try_from(request.content).unwrap_or(i64::MAX),
             size: request.size,
+            content_type: request.content_type,
             upload_url: request.upload_url,
         };
         async move {
-            let storage_id = self.host.upload(&upload).await.map_err(transport)?;
-            Ok(RemoteUploadReceipt { storage_id })
+            let reply = self.host.upload(&upload).await.map_err(transport)?;
+            Ok(RemoteUploadReply {
+                status: reply.status,
+                body: reply.body,
+            })
         }
         .boxed()
     }
 }
 
 /// The driver's download lane hands the host the URL the deployment answered for a file a held
-/// page names; the host reads its bytes, which the lane checks before the store installs them.
+/// page names and a stage; the host appends the body to the stage and answers the status, and
+/// the lane checks what the stage holds before the store installs it.
 pub struct Downloader<P> {
     host: Host<P>,
 }
@@ -151,7 +154,8 @@ impl<P> Downloader<P> {
 }
 
 impl<P: HostPort + Send + Sync> RemoteDownloader for Downloader<P> {
-    fn download(&mut self, url: String) -> RemoteDownloadFuture<'_> {
-        async move { self.host.download(&url).await.map_err(transport) }.boxed()
+    fn download(&mut self, url: String, stage: u64) -> RemoteDownloadFuture<'_> {
+        let stage = i64::try_from(stage).unwrap_or(i64::MAX);
+        async move { self.host.download(&url, stage).await.map_err(transport) }.boxed()
     }
 }

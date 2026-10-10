@@ -1,6 +1,4 @@
-import { owned } from "./file";
 import { EmbeddedError } from "../lib/error";
-import { record, text } from "../lib/record";
 import { getTimerTime, getWallTime } from "../lib/time";
 import type { RemoteStartOptions, RemoteTransportHost } from "./types";
 
@@ -137,46 +135,22 @@ export class SocketTransport implements RemoteTransportHost {
 
   runStoreJob(): void {}
 
-  async upload(args: {
-    bytes: Uint8Array;
+  /** The streamed transfer is `Transfer`'s (lane files-b2); until it lands, every one fails. */
+  upload(_args: {
+    content: number;
+    size: number;
     contentType?: string;
     uploadUrl: string;
-  }): Promise<{ storageId: string }> {
-    const { uploadUrl, bytes, contentType } = args;
-    const response = await fetch(uploadUrl, {
-      body: owned(bytes),
-      headers: contentType === undefined ? undefined : { "content-type": contentType },
-      method: "POST",
-      signal: this.transfers.signal,
-    });
-    const reply = await response.text();
-    if (!response.ok) {
-      throw new EmbeddedError(
-        "EMBEDDED_REPLICATION",
-        `upload POST failed with status ${response.status}: ${reply}`,
-      );
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(reply);
-    } catch (cause) {
-      throw new EmbeddedError("EMBEDDED_REPLICATION", "upload response was not JSON", { cause });
-    }
-    const storageId = text(record(parsed)?.storageId);
-    if (storageId === undefined)
-      throw new EmbeddedError("EMBEDDED_REPLICATION", "upload response missing storageId");
-    return { storageId };
+  }): Promise<{ status: number; body: string }> {
+    return Promise.reject(
+      new EmbeddedError("EMBEDDED_REPLICATION", "upload transfer is not available yet"),
+    );
   }
 
-  async download({ url }: { url: string }): Promise<Uint8Array> {
-    const response = await fetch(url, { signal: this.transfers.signal });
-    if (!response.ok) {
-      throw new EmbeddedError(
-        "EMBEDDED_REPLICATION",
-        `download GET failed with status ${response.status}`,
-      );
-    }
-    return new Uint8Array(await response.arrayBuffer());
+  download(_args: { url: string; stage: number }): Promise<number> {
+    return Promise.reject(
+      new EmbeddedError("EMBEDDED_REPLICATION", "download transfer is not available yet"),
+    );
   }
 
   /** The ingress calls run one at a time, in order; one that fails is the client's to report. */

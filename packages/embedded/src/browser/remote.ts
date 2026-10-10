@@ -1,4 +1,3 @@
-import { owned } from "../storage/file";
 import type { Standing } from "../runtime/runner";
 import type { EmbeddedReplicationConnectionState } from "../runtime/connection";
 import { Backoff } from "../lib/backoff";
@@ -6,7 +5,6 @@ import { connectionError } from "../runtime/connection";
 import { describe, Replication } from "../runtime/replicate";
 import { Trace } from "../runtime/trace";
 import { EmbeddedError, remoteClosed, remoteDeploymentMismatch, storeReopen } from "../lib/error";
-import { record, text } from "../lib/record";
 import {
   consumeRemoteTick,
   remotePendingIsEmpty,
@@ -23,7 +21,6 @@ import type {
   RemoteTransportIngress,
 } from "../storage/types";
 import { getTimerTime, getWallTime } from "../lib/time";
-import { UploadToken } from "../runtime/upload-token";
 import {
   deserializeError,
   type RemoteInit,
@@ -564,7 +561,7 @@ export class WorkerRemote {
         setTimeout(resolve, timeoutMs);
       }),
     upload: (args) => this.upload(args),
-    download: ({ url }) => this.download(url),
+    download: (args) => this.download(args),
   };
 
   private connect(url: string): Promise<void> {
@@ -672,59 +669,22 @@ export class WorkerRemote {
     else close();
   }
 
-  /**
-   * Where an upload's bytes go: an embedded upload URL hands them to the runner; any other URL is
-   * posted to the hosted storage endpoint that issued it.
-   */
-  private async upload(args: {
-    uploadUrl: string;
-    bytes: Uint8Array;
+  /** The streamed transfer is lane files-b2's; until it lands, every one fails. */
+  private upload(_args: {
+    content: number;
+    size: number;
     contentType?: string;
-  }): Promise<{ storageId: string }> {
-    const { uploadUrl, bytes, contentType } = args;
-    this.host.recovery?.active();
-    const blob = new Blob([owned(bytes)], contentType ? { type: contentType } : undefined);
-    if (UploadToken.decode(uploadUrl) !== undefined) {
-      return this.host.runner.upload(uploadUrl, blob);
-    }
-    const response = await fetch(uploadUrl, {
-      body: blob,
-      headers: contentType ? { "content-type": contentType } : undefined,
-      method: "POST",
-      signal: this.transfers.signal,
-    });
-    const body = await response.text();
-    this.host.recovery?.active();
-    if (!response.ok) {
-      throw new EmbeddedError(
-        "EMBEDDED_REPLICATION",
-        `upload POST failed with status ${response.status}: ${body}`,
-      );
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(body);
-    } catch (cause) {
-      throw new EmbeddedError("EMBEDDED_REPLICATION", "upload response was not JSON", { cause });
-    }
-    const storageId = text(record(parsed)?.storageId);
-    if (storageId === undefined)
-      throw new EmbeddedError("EMBEDDED_REPLICATION", "upload response missing storageId");
-    return { storageId };
+    uploadUrl: string;
+  }): Promise<{ status: number; body: string }> {
+    return Promise.reject(
+      new EmbeddedError("EMBEDDED_REPLICATION", "upload transfer is not available yet"),
+    );
   }
 
-  private async download(url: string): Promise<Uint8Array> {
-    this.host.recovery?.active();
-    const response = await fetch(url, { signal: this.transfers.signal });
-    if (!response.ok) {
-      throw new EmbeddedError(
-        "EMBEDDED_REPLICATION",
-        `download GET failed with status ${response.status}`,
-      );
-    }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    this.host.recovery?.active();
-    return bytes;
+  private download(_args: { url: string; stage: number }): Promise<number> {
+    return Promise.reject(
+      new EmbeddedError("EMBEDDED_REPLICATION", "download transfer is not available yet"),
+    );
   }
 
   private get open(): boolean {

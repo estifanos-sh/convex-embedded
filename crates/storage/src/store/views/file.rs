@@ -1,6 +1,9 @@
+use base64::Engine as _;
+
 use super::scoped;
 use crate::store::{
-    FileMetadata, FileStore, IdMapping, IdMappingContent, PendingUpload, StorageError, UploadLease,
+    FileMetadata, FileStoreInput, IdMapping, IdMappingContent, PendingUpload, StorageError,
+    UploadLease,
 };
 
 /// The bytes one digest names: their content id, size, and the bytes a chunk holds.
@@ -44,11 +47,15 @@ impl File<'_> {
             .read(|txn| txn.atomic(|| txn.file_delete(storage_id)))
     }
 
-    /// The bytes `sha256` names: their content id, size, and the bytes a chunk holds.
-    pub fn body(&self, sha256: &[u8; 32]) -> Result<Option<FileBody>, StorageError> {
+    /// The bytes the hex digest `sha256` names: their content id, size, and the bytes a chunk
+    /// holds; `None` when the store holds none.
+    pub fn body(&self, sha256: &str) -> Result<Option<FileBody>, StorageError> {
+        let Some(sha256) = crate::store::content::sha256_hex_decode(sha256) else {
+            return Ok(None);
+        };
         self.store.read(|txn| {
             let chunk = crate::store::Txn::chunk_bytes();
-            let content = txn.driver.keys(&mut |keys| keys.content_read(sha256))?;
+            let content = txn.driver.keys(&mut |keys| keys.content_read(&sha256))?;
             Ok(content.map(|content| FileBody {
                 content: content.id,
                 size: content.size,
@@ -69,40 +76,57 @@ impl File<'_> {
         })
     }
 
-    /// Stores a file: its bytes are staged a chunk per commit, and one commit publishes them with
-    /// the file's metadata, id mapping, pending upload and hold. A digest or size other than the
-    /// metadata names refuses the file and drops the stage.
-    pub fn write(&self, input: FileStore) -> Result<(), StorageError> {
+    /// Stores the file whose bytes `stage` holds: one commit publishes them with the file's
+    /// metadata, id mapping, pending upload and hold. A digest other than the one `input`
+    /// expects refuses the file and drops the stage.
+    pub fn write(&self, stage: u64, input: FileStoreInput) -> Result<FileMetadata, StorageError> {
         self.store.read(|txn| {
-            let now = input.metadata.updated_time;
+            let (sha256, size) = txn.stage_digest(stage)?;
+            let size = i64::try_from(size).map_err(|_| {
+                StorageError::InvalidArgument("the file is too large to size".to_owned())
+            })?;
+            if let Some(expected) = &input.sha256 {
+                let actual = base64::engine::general_purpose::STANDARD.encode(sha256);
+                if *expected != actual {
+                    txn.stage_discard(stage)?;
+                    return Err(StorageError::InvalidArgument(format!(
+                        "The stored file's sha256 {actual} does not match the expected {expected}."
+                    )));
+                }
+            }
+            let FileStoreInput {
+                storage_id,
+                content_type,
+                source,
+                sha256: _,
+                created_time,
+                updated_time,
+            } = input;
+            let metadata = FileMetadata {
+                storage_id,
+                sha256: crate::store::content::sha256_hex(&sha256),
+                size,
+                content_type,
+                source,
+                created_time,
+                updated_time,
+            };
             let mapping = IdMapping {
                 table: "_storage".to_owned(),
-                local_id: input.metadata.storage_id.clone(),
+                local_id: metadata.storage_id.clone(),
                 mapping: IdMappingContent::Local,
-                created_time: input.metadata.created_time,
-                updated_time: now,
+                created_time,
+                updated_time,
             };
             let upload = PendingUpload {
-                local_storage_id: input.metadata.storage_id.clone(),
-                sha256: input.metadata.sha256.clone(),
-                size: input.metadata.size,
-                content_type: input.metadata.content_type.clone(),
+                local_storage_id: metadata.storage_id.clone(),
+                sha256: metadata.sha256.clone(),
+                size,
+                content_type: metadata.content_type.clone(),
                 lease: UploadLease::Pending,
-                created_time: input.metadata.created_time,
-                updated_time: now,
+                created_time,
+                updated_time,
             };
-
-            let FileStore { bytes, metadata } = input;
-            let stage = txn.stage_bytes(&bytes)?;
-            drop(bytes);
-            let (sha256, size) = txn.stage_digest(stage)?;
-            let expected = crate::store::content::sha256_hex_decode(&metadata.sha256);
-            if expected != Some(sha256) || i64::try_from(size).ok() != Some(metadata.size) {
-                txn.stage_discard(stage)?;
-                return Err(StorageError::InvalidArgument(
-                    "the file's bytes are not the digest and size its metadata names".to_owned(),
-                ));
-            }
             txn.atomic(|| {
                 txn.stage_publish(stage)?;
                 txn.file_hold_here(&metadata.storage_id, &sha256)?;
@@ -112,7 +136,9 @@ impl File<'_> {
                 txn.upload_write(&upload)?;
                 txn.origin_id_mapping_write(&mapping)?;
                 txn.origin_upload_write(&upload)
-            })
+            })?;
+            txn.stage_forget(stage);
+            Ok(metadata)
         })
     }
 }

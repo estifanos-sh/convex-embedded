@@ -240,9 +240,30 @@ export interface FileMetadata {
   updatedTime: number;
 }
 
-export interface FileStore {
-  bytes: Uint8Array;
-  metadata: FileMetadata;
+/** A stage a write streams a file's bytes into, and the bytes one `append` may carry. */
+export interface FileStage {
+  stage: number;
+  chunk: number;
+}
+
+/**
+ * What a write names of the file its stage holds; the store computes its size and digest.
+ * `sha256` is the digest the caller expects, base64 as `store(blob, { sha256 })` takes it.
+ */
+export interface FileStoreInput {
+  storageId: string;
+  contentType?: string;
+  source?: string;
+  sha256?: string;
+  createdTime: number;
+  updatedTime: number;
+}
+
+/** The bytes one digest names: their content, size, and the bytes a chunk holds. */
+export interface FileBody {
+  content: number;
+  size: number;
+  chunk: number;
 }
 
 export interface PendingUpload {
@@ -478,7 +499,6 @@ export interface MaintenanceSurface {
 }
 
 export interface BlobSurface {
-  read(key: string): Promise<Uint8Array | null>;
   readonly url: BlobUrlSurface;
 }
 
@@ -516,7 +536,18 @@ export interface IdSurface {
 }
 
 export interface FileSurface {
-  write(input: FileStore): Promise<void>;
+  /** Opens a stage to stream a file's bytes into. */
+  stage(): Promise<FileStage>;
+  /** Appends a piece of at most a chunk to `stage`. */
+  append(stage: number, piece: Uint8Array): Promise<void>;
+  /** Drops `stage`; one already published or gone is left as it is. */
+  discard(stage: number): Promise<void>;
+  /** Publishes `stage` as the file `input` names, answering its metadata. */
+  write(stage: number, input: FileStoreInput): Promise<FileMetadata>;
+  /** The bytes the hex digest `sha256` names, or `undefined` when the store holds none. */
+  body(sha256: string): Promise<FileBody | undefined>;
+  /** Chunk `index` of `content`, or `undefined` past its end or once it is gone. */
+  chunk(content: number, index: number): Promise<Uint8Array | undefined>;
   read(storageId: string): Promise<FileMetadata | undefined>;
   delete(storageId: string): Promise<void>;
   page: { read(walk: Walk): Promise<FileMetadata[]> };
@@ -727,16 +758,18 @@ export interface RemoteTransportHost {
   runStoreJob(): void;
   send(args: { message: string }): Promise<void>;
   sleep(args: { timeoutMs: number }): Promise<void>;
+  /**
+   * POSTs the `size` bytes the store's `content` holds, read a chunk at a time, to `uploadUrl`,
+   * answering the response's status and body.
+   */
   upload(args: {
-    bytes: Uint8Array;
-    contentType?: string;
-    localStorageId: string;
-    sha256: string;
+    content: number;
     size: number;
+    contentType?: string;
     uploadUrl: string;
-  }): Promise<{ storageId: string }>;
-  /** The bytes of the file the deployment answered `url` for. */
-  download(args: { url: string }): Promise<Uint8Array>;
+  }): Promise<{ status: number; body: string }>;
+  /** Appends the body of the file the deployment answered `url` for to `stage`; answers the status. */
+  download(args: { url: string; stage: number }): Promise<number>;
 }
 
 export interface ClockSurface {

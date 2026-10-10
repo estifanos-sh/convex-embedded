@@ -6,12 +6,12 @@ use storage::{EmbeddedStore, FieldAt, StorageError};
 use crate::Value;
 use crate::{
     AuthorRequest, Bound, Column, CommitOptions, CommitResult, ContainerKind, CountSpec,
-    DispositionWrite, DocReadAnswer, DocReadRequest, Failure, FieldRef, FieldWriter, FileMetadata,
-    FileStore, Handler, IdMapping, IdentityState, MaintenanceStep, MaintenanceWake, Manifest,
-    MapEntry, MergeEntry, MergeOp, MergePagination, MergeRead, MergeRef, MergeValue,
-    MigrationCandidate, MigrationStep, MutationCall, MutationRecord, OriginCursor, OriginPage,
-    Page, PendingUpload, QueuePolicy, QueuePolicyState, ReadAnswer, ReadSpec, ResultEntry,
-    ResultMember, ResultRow, ResultSince, Row, Scalar, ScalarId, ScheduledJob, Schema,
+    DispositionWrite, DocReadAnswer, DocReadRequest, Failure, FieldRef, FieldWriter, FileBody,
+    FileMetadata, FileStage, FileStoreInput, Handler, IdMapping, IdentityState, MaintenanceStep,
+    MaintenanceWake, Manifest, MapEntry, MergeEntry, MergeOp, MergePagination, MergeRead, MergeRef,
+    MergeValue, MigrationCandidate, MigrationStep, MutationCall, MutationRecord, OriginCursor,
+    OriginPage, Page, PendingUpload, QueuePolicy, QueuePolicyState, ReadAnswer, ReadSpec,
+    ResultEntry, ResultMember, ResultRow, ResultSince, Row, Scalar, ScalarId, ScheduledJob, Schema,
     SearchRanked, SearchSpec, SequenceEntry, TextScalar, Token, TreeEntry, Walk, WriteBatch,
 };
 
@@ -607,22 +607,34 @@ impl From<storage::FileMetadata> for FileMetadata {
     }
 }
 
-impl From<FileStore> for storage::FileStore {
-    fn from(input: FileStore) -> Self {
-        let metadata = input.metadata;
+impl From<FileStoreInput> for storage::FileStoreInput {
+    fn from(input: FileStoreInput) -> Self {
         Self {
-            bytes: input.bytes,
-            metadata: storage::FileMetadata {
-                storage_id: metadata.storage_id,
-                sha256: metadata.sha256,
-                size: metadata.size,
-                content_type: metadata.content_type,
-                source: metadata.source,
-                created_time: metadata.created_time,
-                updated_time: metadata.updated_time,
-            },
+            storage_id: input.storage_id,
+            content_type: input.content_type,
+            source: input.source,
+            sha256: input.sha256,
+            created_time: input.created_time,
+            updated_time: input.updated_time,
         }
     }
+}
+
+/// A stage or content id as the store keys it: the call table carries it as an `i64`, and the
+/// store mints them counting up from one.
+fn content(id: i64) -> Result<u64, StorageError> {
+    u64::try_from(id)
+        .map_err(|_| StorageError::InvalidArgument(format!("{id} names no file content")))
+}
+
+/// A stage or content id as the call table carries it.
+fn content_id(id: u64) -> i64 {
+    i64::try_from(id).unwrap_or(i64::MAX)
+}
+
+/// A chunk's or file's byte count as the call table carries it, saturating past what it holds.
+fn bytes(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 impl From<storage::ResultEntry> for ResultEntry {
@@ -1094,10 +1106,6 @@ impl Handler for EmbeddedStore {
         Ok(frames(self.maintenance().due()))
     }
 
-    fn blob_read(&self, key: String) -> Result<Option<Vec<u8>>, Failure> {
-        Ok(self.blob().read(&key)?)
-    }
-
     fn result_read(&self, key: String) -> Result<Option<ResultEntry>, Failure> {
         Ok(self.result().read(&key)?.map(Into::into))
     }
@@ -1171,8 +1179,36 @@ impl Handler for EmbeddedStore {
             .collect())
     }
 
-    fn file_write(&self, input: FileStore) -> Result<(), Failure> {
-        Ok(self.file().write(input.into())?)
+    fn file_stage(&self) -> Result<FileStage, Failure> {
+        let stage = self.stage().open()?;
+        Ok(FileStage {
+            stage: content_id(stage.stage),
+            chunk: bytes(stage.chunk),
+        })
+    }
+
+    fn file_append(&self, stage: i64, piece: Vec<u8>) -> Result<(), Failure> {
+        Ok(self.stage().append(content(stage)?, &piece)?)
+    }
+
+    fn file_discard(&self, stage: i64) -> Result<(), Failure> {
+        Ok(self.stage().discard(content(stage)?)?)
+    }
+
+    fn file_write(&self, stage: i64, input: FileStoreInput) -> Result<FileMetadata, Failure> {
+        Ok(self.file().write(content(stage)?, input.into())?.into())
+    }
+
+    fn file_body(&self, sha256: String) -> Result<Option<FileBody>, Failure> {
+        Ok(self.file().body(&sha256)?.map(|body| FileBody {
+            content: content_id(body.content),
+            size: content_id(body.size),
+            chunk: bytes(body.chunk),
+        }))
+    }
+
+    fn file_chunk(&self, content_id: i64, index: u32) -> Result<Option<Vec<u8>>, Failure> {
+        Ok(self.file().chunk(content(content_id)?, index)?)
     }
 
     fn file_read(&self, storage_id: String) -> Result<Option<FileMetadata>, Failure> {

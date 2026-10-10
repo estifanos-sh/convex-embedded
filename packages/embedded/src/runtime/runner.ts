@@ -549,9 +549,8 @@ export class LocalRunner implements Runner {
   }
 
   async upload(url: string, blob: Blob, options: RunOptions = {}): Promise<{ storageId: string }> {
-    const bytes = new Uint8Array(await blob.arrayBuffer());
     const stored = await this.within(options.auth, () =>
-      new FileWriter(this.core)._handleUpload(url, bytes, blob.type),
+      new FileWriter(this.core)._handleUpload(url, blob, blob.type),
     );
     this.watches.invalidate(Change.wholesale(STORAGE_TABLES));
     return stored;

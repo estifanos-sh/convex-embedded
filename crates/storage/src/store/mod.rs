@@ -17,7 +17,7 @@ pub(crate) const DEFAULT_READ_PAGE: usize = 1_024;
 use crate::types::{
     ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, ColValue, CommitMutation,
     CommitOptions, CommitResult, CommitSource, CountSpec, DeleteIn, DocWrite, FileMetadata,
-    FileStore, HostedFile, IdMapping, IdMappingContent, MergeOp, MergeOperation,
+    FileStoreInput, HostedFile, IdMapping, IdMappingContent, MergeOp, MergeOperation,
     MigrationCandidate, MigrationStep, MutationCall, MutationRecord, MutationStatus, OriginCursor,
     OriginKind, OriginPage, OriginRecord, Page, PendingDownload, PendingUpload, ReadSpec,
     RemoteFile, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,

@@ -1803,14 +1803,38 @@ impl FileMetadata {
         out.i64(self.created_time);
         out.i64(self.updated_time);
     }
+}
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileStage {
+    pub stage: i64,
+    pub chunk: u32,
+}
+
+impl FileStage {
+    pub fn encode(&self, out: &mut Writer) {
+        out.i64(self.stage);
+        out.u32(self.chunk);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileStoreInput {
+    pub storage_id: String,
+    pub content_type: Option<String>,
+    pub source: Option<String>,
+    pub sha256: Option<String>,
+    pub created_time: i64,
+    pub updated_time: i64,
+}
+
+impl FileStoreInput {
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             storage_id: input.str()?,
-            sha256: input.str()?,
-            size: input.i64()?,
             content_type: input.option(&mut |input| input.str())?,
             source: input.option(&mut |input| input.str())?,
+            sha256: input.option(&mut |input| input.str())?,
             created_time: input.i64()?,
             updated_time: input.i64()?,
         })
@@ -1818,17 +1842,17 @@ impl FileMetadata {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct FileStore {
-    pub bytes: Vec<u8>,
-    pub metadata: FileMetadata,
+pub struct FileBody {
+    pub content: i64,
+    pub size: i64,
+    pub chunk: u32,
 }
 
-impl FileStore {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            bytes: input.bytes()?,
-            metadata: FileMetadata::decode(input)?,
-        })
+impl FileBody {
+    pub fn encode(&self, out: &mut Writer) {
+        out.i64(self.content);
+        out.i64(self.size);
+        out.u32(self.chunk);
     }
 }
 
@@ -2209,24 +2233,35 @@ impl HostRequest {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Upload {
-    pub bytes: Vec<u8>,
-    pub content_type: Option<String>,
-    pub local_storage_id: String,
-    pub sha256: String,
+    pub content: i64,
     pub size: i64,
+    pub content_type: Option<String>,
     pub upload_url: String,
 }
 
 impl Upload {
     pub fn encode(&self, out: &mut Writer) {
-        out.bytes(&self.bytes);
+        out.i64(self.content);
+        out.i64(self.size);
         out.option(self.content_type.as_ref(), &mut |out, v0| {
             out.str(v0);
         });
-        out.str(&self.local_storage_id);
-        out.str(&self.sha256);
-        out.i64(self.size);
         out.str(&self.upload_url);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UploadReply {
+    pub status: u32,
+    pub body: String,
+}
+
+impl UploadReply {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            status: input.u32()?,
+            body: input.str()?,
+        })
     }
 }
 
@@ -2313,7 +2348,6 @@ pub trait Handler {
     fn maintenance_wake(&self, reason: MaintenanceWake) -> Result<u32, Failure>;
     fn maintenance_step(&self, frames: u32) -> Result<MaintenanceStep, Failure>;
     fn maintenance_due(&self) -> Result<u32, Failure>;
-    fn blob_read(&self, key: String) -> Result<Option<Vec<u8>>, Failure>;
     fn result_read(&self, key: String) -> Result<Option<ResultEntry>, Failure>;
     fn result_since(
         &self,
@@ -2342,7 +2376,12 @@ pub trait Handler {
         after: Option<String>,
         limit: u32,
     ) -> Result<Vec<IdMapping>, Failure>;
-    fn file_write(&self, input: FileStore) -> Result<(), Failure>;
+    fn file_stage(&self) -> Result<FileStage, Failure>;
+    fn file_append(&self, stage: i64, piece: Vec<u8>) -> Result<(), Failure>;
+    fn file_discard(&self, stage: i64) -> Result<(), Failure>;
+    fn file_write(&self, stage: i64, input: FileStoreInput) -> Result<FileMetadata, Failure>;
+    fn file_body(&self, sha256: String) -> Result<Option<FileBody>, Failure>;
+    fn file_chunk(&self, content: i64, index: u32) -> Result<Option<Vec<u8>>, Failure>;
     fn file_read(&self, storage_id: String) -> Result<Option<FileMetadata>, Failure>;
     fn file_delete(&self, storage_id: String) -> Result<(), Failure>;
     fn file_list(&self, walk: Walk) -> Result<Vec<FileMetadata>, Failure>;
@@ -2382,9 +2421,9 @@ pub trait Handler {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=2 | 4..=40 | 42..=49 | 53..=68 => Mode::Lane,
-        3 | 41 | 50..=52 => Mode::Sync,
-        69..=78 => Mode::Remote,
+        0..=2 | 4..=40 | 42..=48 | 52..=72 => Mode::Lane,
+        3 | 41 | 49..=51 => Mode::Sync,
+        73..=82 => Mode::Remote,
         _ => return None,
     })
 }
@@ -2437,33 +2476,37 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Vec<u8> {
             39 => answer_maintenance_wake(handler, &mut input),
             40 => answer_maintenance_step(handler, &mut input),
             41 => answer_maintenance_due(handler, &mut input),
-            42 => answer_blob_read(handler, &mut input),
-            43 => answer_result_read(handler, &mut input),
-            44 => answer_result_since(handler, &mut input),
-            45 => answer_result_delete(handler, &mut input),
-            46 => answer_id_write(handler, &mut input),
-            47 => answer_id_read(handler, &mut input),
-            48 => answer_id_pending(handler, &mut input),
-            49 => answer_id_hosted_read(handler, &mut input),
-            50 => answer_id_hosted_peek(handler, &mut input),
-            51 => answer_id_hosted_any(handler, &mut input),
-            52 => answer_id_hosted_length(handler, &mut input),
-            53 => answer_id_list(handler, &mut input),
-            54 => answer_file_write(handler, &mut input),
-            55 => answer_file_read(handler, &mut input),
-            56 => answer_file_delete(handler, &mut input),
-            57 => answer_file_list(handler, &mut input),
-            58 => answer_file_waiting(handler, &mut input),
-            59 => answer_upload_list(handler, &mut input),
-            60 => answer_schedule_write(handler, &mut input),
-            61 => answer_schedule_list(handler, &mut input),
-            62 => answer_schedule_job_read(handler, &mut input),
-            63 => answer_schedule_wake_read(handler, &mut input),
-            64 => answer_schedule_lease_write(handler, &mut input),
-            65 => answer_schedule_complete(handler, &mut input),
-            66 => answer_schedule_fail(handler, &mut input),
-            67 => answer_schedule_cancel(handler, &mut input),
-            68 => answer_fence_write(handler, &mut input),
+            42 => answer_result_read(handler, &mut input),
+            43 => answer_result_since(handler, &mut input),
+            44 => answer_result_delete(handler, &mut input),
+            45 => answer_id_write(handler, &mut input),
+            46 => answer_id_read(handler, &mut input),
+            47 => answer_id_pending(handler, &mut input),
+            48 => answer_id_hosted_read(handler, &mut input),
+            49 => answer_id_hosted_peek(handler, &mut input),
+            50 => answer_id_hosted_any(handler, &mut input),
+            51 => answer_id_hosted_length(handler, &mut input),
+            52 => answer_id_list(handler, &mut input),
+            53 => answer_file_stage(handler, &mut input),
+            54 => answer_file_append(handler, &mut input),
+            55 => answer_file_discard(handler, &mut input),
+            56 => answer_file_write(handler, &mut input),
+            57 => answer_file_body(handler, &mut input),
+            58 => answer_file_chunk(handler, &mut input),
+            59 => answer_file_read(handler, &mut input),
+            60 => answer_file_delete(handler, &mut input),
+            61 => answer_file_list(handler, &mut input),
+            62 => answer_file_waiting(handler, &mut input),
+            63 => answer_upload_list(handler, &mut input),
+            64 => answer_schedule_write(handler, &mut input),
+            65 => answer_schedule_list(handler, &mut input),
+            66 => answer_schedule_job_read(handler, &mut input),
+            67 => answer_schedule_wake_read(handler, &mut input),
+            68 => answer_schedule_lease_write(handler, &mut input),
+            69 => answer_schedule_complete(handler, &mut input),
+            70 => answer_schedule_fail(handler, &mut input),
+            71 => answer_schedule_cancel(handler, &mut input),
+            72 => answer_fence_write(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -3246,27 +3289,6 @@ fn answer_maintenance_due<H: Handler>(
 }
 
 #[inline(never)]
-fn answer_blob_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
-    let key = input.str()?;
-    input.finish()?;
-    Ok(match handler.blob_read(key) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    out.bytes(v1);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::ok(size.size());
-            encode(&mut reply);
-            reply.finish()
-        }
-        Err(failure) => Reply::failed(failure),
-    })
-}
-
-#[inline(never)]
 fn answer_result_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
     let key = input.str()?;
     input.finish()?;
@@ -3491,10 +3513,102 @@ fn answer_id_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec
 }
 
 #[inline(never)]
-fn answer_file_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
-    let input_ = FileStore::decode(input)?;
+fn answer_file_stage<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
     input.finish()?;
-    Ok(Reply::done(handler.file_write(input_)))
+    Ok(match handler.file_stage() {
+        Ok(value) => {
+            let encode = |out: &mut Writer| {
+                value.encode(out);
+            };
+            let mut size = Writer::measure();
+            encode(&mut size);
+            let mut reply = Reply::ok(size.size());
+            encode(&mut reply);
+            reply.finish()
+        }
+        Err(failure) => Reply::failed(failure),
+    })
+}
+
+#[inline(never)]
+fn answer_file_append<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+    let stage = input.i64()?;
+    let piece = input.bytes()?;
+    input.finish()?;
+    Ok(Reply::done(handler.file_append(stage, piece)))
+}
+
+#[inline(never)]
+fn answer_file_discard<H: Handler>(
+    handler: &H,
+    input: &mut Reader<'_>,
+) -> Result<Vec<u8>, Refusal> {
+    let stage = input.i64()?;
+    input.finish()?;
+    Ok(Reply::done(handler.file_discard(stage)))
+}
+
+#[inline(never)]
+fn answer_file_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+    let stage = input.i64()?;
+    let input_ = FileStoreInput::decode(input)?;
+    input.finish()?;
+    Ok(match handler.file_write(stage, input_) {
+        Ok(value) => {
+            let encode = |out: &mut Writer| {
+                value.encode(out);
+            };
+            let mut size = Writer::measure();
+            encode(&mut size);
+            let mut reply = Reply::ok(size.size());
+            encode(&mut reply);
+            reply.finish()
+        }
+        Err(failure) => Reply::failed(failure),
+    })
+}
+
+#[inline(never)]
+fn answer_file_body<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+    let sha256 = input.str()?;
+    input.finish()?;
+    Ok(match handler.file_body(sha256) {
+        Ok(value) => {
+            let encode = |out: &mut Writer| {
+                out.option(value.as_ref(), &mut |out, v1| {
+                    v1.encode(out);
+                });
+            };
+            let mut size = Writer::measure();
+            encode(&mut size);
+            let mut reply = Reply::ok(size.size());
+            encode(&mut reply);
+            reply.finish()
+        }
+        Err(failure) => Reply::failed(failure),
+    })
+}
+
+#[inline(never)]
+fn answer_file_chunk<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+    let content = input.i64()?;
+    let index = input.u32()?;
+    input.finish()?;
+    Ok(match handler.file_chunk(content, index) {
+        Ok(value) => {
+            let encode = |out: &mut Writer| {
+                out.option(value.as_ref(), &mut |out, v1| {
+                    out.bytes(v1);
+                });
+            };
+            let mut size = Writer::measure();
+            encode(&mut size);
+            let mut reply = Reply::ok(size.size());
+            encode(&mut reply);
+            reply.finish()
+        }
+        Err(failure) => Reply::failed(failure),
+    })
 }
 
 #[inline(never)]
@@ -3835,29 +3949,29 @@ impl RemoteCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            69 => Self::RemoteStart {
+            73 => Self::RemoteStart {
                 options: RemoteOptions::decode(input)?,
             },
-            70 => Self::RemoteClose,
-            71 => Self::RemotePull {
+            74 => Self::RemoteClose,
+            75 => Self::RemotePull {
                 local_progress: input.bool()?,
             },
-            72 => Self::RemoteIdentity,
-            73 => Self::RemoteScopeWrite {
+            76 => Self::RemoteIdentity,
+            77 => Self::RemoteScopeWrite {
                 scope: Scope::decode(input)?,
             },
-            74 => Self::RemoteNext,
-            75 => Self::RemoteAnswer {
+            78 => Self::RemoteNext,
+            79 => Self::RemoteAnswer {
                 id: input.u32()?,
                 reply: input.bytes()?,
             },
-            76 => Self::RemoteFrame {
+            80 => Self::RemoteFrame {
                 message: input.str()?,
             },
-            77 => Self::RemoteClosed {
+            81 => Self::RemoteClosed {
                 reason: input.str()?,
             },
-            78 => Self::RemoteWake,
+            82 => Self::RemoteWake,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;
@@ -4018,12 +4132,12 @@ impl<P: HostPort> Host<P> {
         read_close(&self.port.call(host_close()).await?)
     }
 
-    pub async fn upload(&self, upload: &Upload) -> Result<String, Failure> {
+    pub async fn upload(&self, upload: &Upload) -> Result<UploadReply, Failure> {
         read_upload(&self.port.call(host_upload(upload)).await?)
     }
 
-    pub async fn download(&self, url: &str) -> Result<Vec<u8>, Failure> {
-        read_download(self.port.call(host_download(url)).await?)
+    pub async fn download(&self, url: &str, stage: i64) -> Result<u32, Failure> {
+        read_download(&self.port.call(host_download(url, stage)).await?)
     }
 }
 
@@ -4143,14 +4257,15 @@ fn host_upload(upload: &Upload) -> Vec<u8> {
     writer.finish()
 }
 
-fn read_upload(reply: &[u8]) -> Result<String, Failure> {
-    Reply::decode(reply, &mut |input| input.str())
+fn read_upload(reply: &[u8]) -> Result<UploadReply, Failure> {
+    Reply::decode(reply, &mut |input| UploadReply::decode(input))
 }
 
-fn host_download(url: &str) -> Vec<u8> {
+fn host_download(url: &str, stage: i64) -> Vec<u8> {
     let encode = |out: &mut Writer| {
         out.u64(8);
         out.str(url);
+        out.i64(stage);
     };
     let mut size = Writer::measure();
     encode(&mut size);
@@ -4159,6 +4274,6 @@ fn host_download(url: &str) -> Vec<u8> {
     writer.finish()
 }
 
-fn read_download(reply: Vec<u8>) -> Result<Vec<u8>, Failure> {
-    Reply::bytes(reply)
+fn read_download(reply: &[u8]) -> Result<u32, Failure> {
+    Reply::decode(reply, &mut |input| input.u32())
 }

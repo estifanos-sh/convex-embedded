@@ -3,7 +3,7 @@
 use storage::PendingDownload;
 
 use super::{rows::retry_wait, session::Session, DOWNLOAD_DRAIN_LIMIT};
-use crate::{codec, download::RemoteDownloader, ChangedRow, RemoteResult, RemoteTick};
+use crate::{download::RemoteDownloader, ChangedRow, RemoteResult, RemoteTick};
 
 /// The download lane: the host's read of each waiting file's bytes, checked against what the
 /// deployment answered for it before the store installs them.
@@ -69,18 +69,11 @@ impl Downloads {
         let mut failed = false;
         for download in waiting {
             self.after = Some(download.local_storage_id.clone());
-            let Ok(bytes) = self.downloader.download(download.file.url.clone()).await else {
+            let local = download.local_storage_id.clone();
+            let Some(installed) = self.transfer(session, download).await? else {
                 failed = true;
                 continue;
             };
-            if !Self::matches(&download, &bytes) {
-                failed = true;
-                continue;
-            }
-            let local = download.local_storage_id.clone();
-            let installed = session
-                .store
-                .write(move |store| Ok(store.download().install(&download, bytes)?))?;
             if installed {
                 installed_any = true;
                 tick.changed_rows.push(ChangedRow {
@@ -101,9 +94,45 @@ impl Downloads {
         Ok(tick)
     }
 
-    /// Whether `bytes` are the file `download` names: its size and its digest.
-    fn matches(download: &PendingDownload, bytes: &[u8]) -> bool {
-        i64::try_from(bytes.len()).is_ok_and(|size| size == download.file.size)
-            && codec::sha256_hex(bytes) == download.file.sha256
+    /// Installs one download: by reference when the store already holds its bytes, else from a
+    /// stage the host appends the response to. Answers whether it installed, or `None` when the
+    /// transfer failed or its bytes are not the file's; the stage is dropped unless the install
+    /// published it.
+    async fn transfer(
+        &mut self,
+        session: &mut Session,
+        download: PendingDownload,
+    ) -> RemoteResult<Option<bool>> {
+        let held = download.clone();
+        if session
+            .store
+            .write(move |store| Ok(store.download().install(&held, None)?))?
+        {
+            return Ok(Some(true));
+        }
+        let stage = session
+            .store
+            .write(|store| Ok(store.stage().open()?.stage))?;
+        let status = self
+            .downloader
+            .download(download.file.url.clone(), stage)
+            .await;
+        if !matches!(status, Ok(200..=299)) {
+            session
+                .store
+                .write(move |store| Ok(store.stage().discard(stage)?))?;
+            return Ok(None);
+        }
+        let installed = session.store.write(move |store| {
+            let (sha256, size) = store.stage().digest(stage)?;
+            if sha256 != download.file.sha256
+                || i64::try_from(size).ok() != Some(download.file.size)
+            {
+                store.stage().discard(stage)?;
+                return Ok(None);
+            }
+            Ok(Some(store.download().install(&download, Some(stage))?))
+        })?;
+        Ok(installed)
     }
 }
