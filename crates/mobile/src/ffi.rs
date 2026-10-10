@@ -6,7 +6,8 @@ use std::{
 };
 
 use crate::{
-    clock_read, close_handle, delete_path, export_file, open_path, request_bytes, BridgeError,
+    clock_read, close_handle, delete_path, export_file, file_append, file_chunk, open_path,
+    request_bytes, BridgeError,
 };
 
 /// Owned byte buffer returned across the C ABI.
@@ -172,6 +173,52 @@ pub unsafe extern "C" fn cem_export_file(
         export_file(handle, key, path)
     })
     .unwrap_or(false)
+}
+
+/// The `index`th chunk of the file content `content` names, for an upload the module streams.
+///
+/// Past the last chunk, or on failure, this returns an empty buffer whose `ptr` is null; on
+/// failure it also writes a UTF-8 error into `error` when it is non-null.
+///
+/// # Safety
+///
+/// A non-null `error` must point to writable `CemBuffer` storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_file_chunk(
+    handle: u64,
+    content: i64,
+    index: u32,
+    error: *mut CemBuffer,
+) -> CemBuffer {
+    ffi_result(error, || file_chunk(handle, content, index))
+        .flatten()
+        .map_or_else(CemBuffer::empty, CemBuffer::from_vec)
+}
+
+/// Append one piece a download the module streams received to the stage `stage` names. The
+/// returned UTF-8 buffer is empty on success and contains an error otherwise.
+///
+/// # Safety
+///
+/// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
+/// synchronous call; they are copied before the store job that appends them.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_file_append(
+    handle: u64,
+    stage: i64,
+    bytes: *const u8,
+    len: usize,
+) -> CemBuffer {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: this exported function's contract requires `bytes` to describe `len`
+        // initialized bytes for this synchronous call.
+        unsafe { owned_bytes(bytes, len) }.and_then(|piece| file_append(handle, stage, piece))
+    }));
+    match result {
+        Ok(Ok(())) => CemBuffer::empty(),
+        Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
+        Err(_) => CemBuffer::from_vec(b"mobile append panicked".to_vec()),
+    }
 }
 
 /// Close a store. The returned UTF-8 buffer is empty on success and contains an error otherwise.

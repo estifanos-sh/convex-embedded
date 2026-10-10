@@ -7,9 +7,17 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.sharedobjects.SharedObject
 import android.webkit.MimeTypeMap
+import com.facebook.react.modules.network.OkHttpClientProvider
 import java.io.File
 import java.net.URI
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.Response
+import okio.BufferedSink
 
 class ConvexEmbeddedNativeModule : Module() {
   override fun definition() = ModuleDefinition {
@@ -77,6 +85,15 @@ class ConvexEmbeddedNativeModule : Module() {
       Function("releaseFile") { store: ConvexEmbeddedNativeStore, url: String ->
         store.files.release(url)
       }
+      AsyncFunction("upload") { store: ConvexEmbeddedNativeStore, uploadUrl: String, contentType: String?, content: Long, size: Long ->
+        store.upload(uploadUrl, contentType, content, size)
+      }.runOnQueue(appContext.backgroundCoroutineScope)
+      AsyncFunction("download") { store: ConvexEmbeddedNativeStore, url: String, stage: Long, chunk: Int ->
+        store.download(url, stage, chunk)
+      }.runOnQueue(appContext.backgroundCoroutineScope)
+      Function("abortTransfers") { store: ConvexEmbeddedNativeStore ->
+        store.abortTransfers()
+      }
       AsyncFunction("close") { store: ConvexEmbeddedNativeStore ->
         store.close()
       }.runOnQueue(appContext.backgroundCoroutineScope)
@@ -89,6 +106,8 @@ class ConvexEmbeddedNativeStore(
   private var handle: Long,
   val files: Files,
 ) : SharedObject(appContext) {
+  private val calls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
+
   // The reply crosses to JavaScript as an ArrayBuffer over the direct buffer the library wrote.
   fun call(request: ByteArray): NativeArrayBuffer {
     val current = openHandle()
@@ -103,11 +122,74 @@ class ConvexEmbeddedNativeStore(
     return if (Native.exportFile(openHandle(), key, file.absolutePath)) file.toURI().toString() else null
   }
 
+  /**
+   * POSTs the `size` bytes of the store's content `content` to `uploadUrl`, read a chunk at a time
+   * as OkHttp writes the body, and answers the response's status and body.
+   */
+  fun upload(uploadUrl: String, contentType: String?, content: Long, size: Long): Map<String, Any> {
+    val handle = openHandle()
+    val type = contentType?.toMediaTypeOrNull()
+    val body = object : RequestBody() {
+      override fun contentType() = type
+
+      override fun contentLength() = size
+
+      // OkHttp writes a body again on a retry or a redirect, so each write starts at chunk 0.
+      override fun writeTo(sink: BufferedSink) {
+        var index = 0
+        while (true) {
+          val chunk = Native.fileChunk(handle, content, index) ?: return
+          sink.write(chunk)
+          index += 1
+        }
+      }
+    }
+    return transfer(Request.Builder().url(uploadUrl).post(body).build()) { response ->
+      mapOf("status" to response.code, "body" to (response.body?.string() ?: ""))
+    }
+  }
+
+  /**
+   * GETs `url` and appends its body to the store's stage `stage` in pieces of exactly `chunk`
+   * bytes, the last one shorter, answering the response's status; a body that is not the file (a
+   * failure's) is left unread.
+   */
+  fun download(url: String, stage: Long, chunk: Int): Int {
+    val handle = openHandle()
+    val size = chunk.toLong()
+    return transfer(Request.Builder().url(url).build()) { response ->
+      val source = response.body?.source()
+      if (response.isSuccessful && source != null) {
+        while (!source.exhausted()) {
+          val piece = if (source.request(size)) source.readByteArray(size) else source.readByteArray()
+          Native.fileAppend(handle, stage, piece)
+        }
+      }
+      response.code
+    }
+  }
+
+  /** Cancels every upload and download in flight: the replication client they serve stopped. */
+  fun abortTransfers() {
+    for (call in calls) call.cancel()
+  }
+
+  private fun <T> transfer(request: Request, read: (Response) -> T): T {
+    val call = OkHttpClientProvider.getOkHttpClient().newCall(request)
+    calls.add(call)
+    try {
+      return call.execute().use(read)
+    } finally {
+      calls.remove(call)
+    }
+  }
+
   @Synchronized
   fun close() {
     val current = handle
     if (current == 0L) return
     handle = 0
+    abortTransfers()
     files.clear()
     Native.close(current)
   }

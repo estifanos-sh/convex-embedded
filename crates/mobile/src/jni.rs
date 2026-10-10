@@ -11,12 +11,13 @@ use jni::{
     objects::{JByteArray, JByteBuffer, JClass, JString, JValue},
     refs::Reference as _,
     strings::JNIString,
-    sys::{jboolean, jdouble, jlong, jobject, jstring},
+    sys::{jboolean, jdouble, jint, jlong, jobject, jstring},
     Env, EnvUnowned, Outcome,
 };
 
 use crate::{
-    clock_read, close_handle, delete_path, export_file, open_path, request_bytes, BridgeError,
+    clock_read, close_handle, delete_path, export_file, file_append, file_chunk, open_path,
+    request_bytes, BridgeError,
 };
 
 #[unsafe(no_mangle)]
@@ -168,6 +169,47 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_exportFile<'local>
         })();
         exported.map_err(|error| error.marker())
     })
+}
+
+/// The `index`th chunk of the file content `content` names, as a direct buffer the JVM owns, or
+/// null past the last.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileChunk<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    content: jlong,
+    index: jint,
+) -> jobject {
+    bridge(&mut env, "file chunk", &mut |env| {
+        let index = u32::try_from(index)
+            .map_err(|_| BridgeError::Protocol(format!("{index} is no chunk index")).marker())?;
+        match file_chunk(store(handle), content, index).map_err(|error| error.marker())? {
+            None => Ok(std::ptr::null_mut()),
+            Some(chunk) => direct(env, &chunk)
+                .map(JByteBuffer::into_raw)
+                .map_err(|error| {
+                    BridgeError::Host(format!("chunk allocation failed: {error}")).to_string()
+                }),
+        }
+    })
+}
+
+/// Appends one piece a download received to the stage `stage` names.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileAppend<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    stage: jlong,
+    piece: JByteArray<'local>,
+) {
+    bridge(&mut env, "file append", &mut |env| {
+        let piece = env.convert_byte_array(&piece).map_err(|error| {
+            BridgeError::Protocol(format!("piece bytes are invalid: {error}")).to_string()
+        })?;
+        file_append(store(handle), stage, piece).map_err(|error| error.marker())
+    });
 }
 
 #[unsafe(no_mangle)]

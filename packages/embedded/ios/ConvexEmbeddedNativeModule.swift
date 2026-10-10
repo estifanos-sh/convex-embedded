@@ -78,6 +78,16 @@ public final class ConvexEmbeddedNativeModule: Module {
       Function("releaseFile") { (store: ConvexEmbeddedNativeStore, url: String) in
         store.files.release(url)
       }
+      AsyncFunction("upload") {
+        (store: ConvexEmbeddedNativeStore, uploadUrl: String, contentType: String?, content: Int, size: Int) in
+        try store.upload(uploadUrl, contentType: contentType, content: content, size: size)
+      }.runOnQueue(Self.storeQueue)
+      AsyncFunction("download") { (store: ConvexEmbeddedNativeStore, url: String, stage: Int, chunk: Int) in
+        try store.download(url, stage: stage, chunk: chunk)
+      }.runOnQueue(Self.storeQueue)
+      Function("abortTransfers") { (store: ConvexEmbeddedNativeStore) in
+        store.transfers.abort()
+      }
       AsyncFunction("close") { (store: ConvexEmbeddedNativeStore) in
         try store.close()
       }.runOnQueue(Self.storeQueue)
@@ -119,11 +129,75 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
   private let lock = NSLock()
   private var handle: UInt64?
   let files: Files
+  let transfers = Transfers()
 
   init(handle: UInt64, files: Files) {
     self.handle = handle
     self.files = files
     super.init()
+  }
+
+  /// POSTs the `size` bytes of the store's content `content` to `uploadUrl`, read a chunk at a
+  /// time as URLSession takes the body, and answers the response's status and body.
+  func upload(_ uploadUrl: String, contentType: String?, content: Int, size: Int) throws -> [String: Any] {
+    let handle = try openHandle()
+    guard let url = URL(string: uploadUrl) else {
+      throw NativeStoreException("The upload URL is invalid.")
+    }
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.setValue(String(size), forHTTPHeaderField: "Content-Length")
+    if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
+    let answer = try transfers.run(request, body: { index in
+      try Self.chunk(handle, content: Int64(content), index: index)
+    })
+    return ["status": answer.status, "body": String(decoding: answer.body, as: UTF8.self)]
+  }
+
+  /// GETs `url` and appends its body to the store's stage `stage` in pieces of exactly `chunk`
+  /// bytes, the last one shorter, answering the response's status; a failure's body is not
+  /// appended.
+  func download(_ url: String, stage: Int, chunk: Int) throws -> Int {
+    let handle = try openHandle()
+    guard let target = URL(string: url) else {
+      throw NativeStoreException("The download URL is invalid.")
+    }
+    return try transfers.run(URLRequest(url: target), piece: max(chunk, 1), sink: { piece in
+      try Self.append(handle, stage: Int64(stage), piece: piece)
+    }).status
+  }
+
+  private static func chunk(_ handle: UInt64, content: Int64, index: UInt32) throws -> Data? {
+    var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
+    let buffer = cem_file_chunk(handle, content, index, &error)
+    guard error.len == 0 else {
+      cem_buffer_free(buffer)
+      throw NativeStoreException(ConvexEmbeddedNativeModule.consume(
+        &error,
+        fallback: "Rust storage could not read the file."
+      ))
+    }
+    cem_buffer_free(error)
+    guard let pointer = buffer.ptr else { return nil }
+    // The chunk is handed to the stream in place; Rust frees it when the Data is released.
+    return Data(
+      bytesNoCopy: pointer,
+      count: Int(buffer.len),
+      deallocator: .custom { _, _ in cem_buffer_free(buffer) }
+    )
+  }
+
+  private static func append(_ handle: UInt64, stage: Int64, piece: Data) throws {
+    var failure = piece.withUnsafeBytes { raw in
+      cem_file_append(handle, stage, raw.bindMemory(to: UInt8.self).baseAddress, UInt(raw.count))
+    }
+    guard failure.len == 0 else {
+      throw NativeStoreException(ConvexEmbeddedNativeModule.consume(
+        &failure,
+        fallback: "Rust storage could not append the download."
+      ))
+    }
+    cem_buffer_free(failure)
   }
 
   /// A `file://` URL of the file `key` names, or nil when the store holds no bytes for it.
@@ -185,6 +259,7 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     handle = nil
     lock.unlock()
     guard let current else { return }
+    transfers.abort()
     files.clear()
     var error = cem_close(current)
     guard error.len == 0 else {
@@ -257,6 +332,192 @@ final class Files {
 
   func clear() {
     try? FileManager.default.removeItem(at: directory)
+  }
+}
+
+/// The uploads and downloads of one store, each its own URLSession task whose bytes move between
+/// the network and the store a piece at a time and never reach JavaScript.
+final class Transfers {
+  private let lock = NSLock()
+  private var running: [ObjectIdentifier: URLSessionTask] = [:]
+
+  /// Runs `request` to its end: an upload's body read from `body` a chunk at a time, a download's
+  /// pieces handed to `sink` as they arrive. Answers the status and, without a sink, the body.
+  func run(
+    _ request: URLRequest,
+    body: ((UInt32) throws -> Data?)? = nil,
+    piece: Int = 0,
+    sink: ((Data) throws -> Void)? = nil
+  ) throws -> (status: Int, body: Data) {
+    let transfer = Transfer(body: body, piece: piece, sink: sink)
+    let queue = OperationQueue()
+    queue.maxConcurrentOperationCount = 1
+    let session = URLSession(configuration: .default, delegate: transfer, delegateQueue: queue)
+    defer { session.finishTasksAndInvalidate() }
+    let task = body == nil
+      ? session.dataTask(with: request)
+      : session.uploadTask(withStreamedRequest: request)
+    let key = ObjectIdentifier(task)
+    lock.lock()
+    running[key] = task
+    lock.unlock()
+    defer {
+      lock.lock()
+      running[key] = nil
+      lock.unlock()
+    }
+    task.resume()
+    return try transfer.wait()
+  }
+
+  /// Cancels every transfer in flight: the replication client they serve stopped.
+  func abort() {
+    lock.lock()
+    let tasks = Array(running.values)
+    lock.unlock()
+    for task in tasks { task.cancel() }
+  }
+}
+
+/// One task's delegate: it hands URLSession a stream of the upload's chunks, sinks a download's
+/// bytes in pieces of exactly `piece` bytes (the last one shorter), and signals once the task
+/// ends.
+private final class Transfer: NSObject, URLSessionDataDelegate {
+  private let body: ((UInt32) throws -> Data?)?
+  private let piece: Int
+  private let sink: ((Data) throws -> Void)?
+  private var pending = Data()
+  private let done = DispatchSemaphore(value: 0)
+  private var status = 0
+  private var received = Data()
+  private var failure: Error?
+
+  init(body: ((UInt32) throws -> Data?)?, piece: Int, sink: ((Data) throws -> Void)?) {
+    self.body = body
+    self.piece = piece
+    self.sink = sink
+  }
+
+  func wait() throws -> (status: Int, body: Data) {
+    done.wait()
+    if let failure { throw failure }
+    return (status, received)
+  }
+
+  // URLSession asks again for a body after a redirect or an auth challenge, so each stream
+  // starts from chunk 0.
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    needNewBodyStream completionHandler: @escaping (InputStream?) -> Void
+  ) {
+    guard let body else { return completionHandler(nil) }
+    do {
+      guard let first = try body(0) else { return completionHandler(InputStream(data: Data())) }
+      var input: InputStream?
+      var output: OutputStream?
+      Stream.getBoundStreams(withBufferSize: first.count, inputStream: &input, outputStream: &output)
+      guard let input, let output else { return completionHandler(nil) }
+      Pump(output: output, first: first, next: body).start()
+      completionHandler(input)
+    } catch {
+      failure = error
+      task.cancel()
+      completionHandler(nil)
+    }
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    dataTask: URLSessionDataTask,
+    didReceive response: URLResponse,
+    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+  ) {
+    status = (response as? HTTPURLResponse)?.statusCode ?? 0
+    completionHandler(.allow)
+  }
+
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    guard let sink else { return received.append(data) }
+    guard (200..<300).contains(status), failure == nil else { return }
+    pending.append(data)
+    do {
+      while pending.count >= piece {
+        try sink(Data(pending.prefix(piece)))
+        pending = Data(pending.dropFirst(piece))
+      }
+    } catch {
+      failure = error
+      dataTask.cancel()
+    }
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    if failure == nil, let error { failure = error }
+    if failure == nil, let sink, !pending.isEmpty, (200..<300).contains(status) {
+      do {
+        try sink(pending)
+      } catch {
+        failure = error
+      }
+    }
+    pending = Data()
+    done.signal()
+  }
+}
+
+/// Writes an upload's chunks into the output half of a bound stream pair as it has room, on a
+/// run loop of its own, then closes it.
+private final class Pump: NSObject, StreamDelegate {
+  private let output: OutputStream
+  private let next: (UInt32) throws -> Data?
+  private var pending: Data
+  private var offset = 0
+  private var index: UInt32 = 1
+  private var done = false
+
+  init(output: OutputStream, first: Data, next: @escaping (UInt32) throws -> Data?) {
+    self.output = output
+    self.pending = first
+    self.next = next
+  }
+
+  func start() {
+    Thread { [self] in
+      output.delegate = self
+      output.schedule(in: .current, forMode: .default)
+      output.open()
+      while !done { RunLoop.current.run(mode: .default, before: .distantFuture) }
+    }.start()
+  }
+
+  func stream(_ stream: Stream, handle event: Stream.Event) {
+    switch event {
+    case .hasSpaceAvailable: write()
+    case .errorOccurred, .endEncountered: finish()
+    default: break
+    }
+  }
+
+  private func write() {
+    if offset == pending.count {
+      guard let chunk = try? next(index) else { return finish() }
+      pending = chunk
+      offset = 0
+      index += 1
+    }
+    let written = pending.withUnsafeBytes { raw -> Int in
+      guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+      return output.write(base + offset, maxLength: pending.count - offset)
+    }
+    guard written >= 0 else { return finish() }
+    offset += written
+  }
+
+  private func finish() {
+    done = true
+    output.close()
+    output.remove(from: .current, forMode: .default)
   }
 }
 

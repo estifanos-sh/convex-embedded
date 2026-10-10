@@ -56,6 +56,8 @@ class Artifacts:
         "cem_request",
         "cem_clock_read_value",
         "cem_export_file",
+        "cem_file_chunk",
+        "cem_file_append",
         "cem_close",
         "cem_buffer_free",
     )
@@ -70,6 +72,8 @@ class Artifacts:
             "call",
             "clockRead",
             "exportFile",
+            "fileChunk",
+            "fileAppend",
             "close",
         )
     )

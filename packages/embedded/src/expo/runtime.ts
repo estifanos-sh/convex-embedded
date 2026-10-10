@@ -24,6 +24,23 @@ export interface NativeStoreObject {
   exportFile(key: string, contentType: string | null): Promise<string | null>;
   /** Removes a file `exportFile` wrote. */
   releaseFile(url: string): void;
+  /**
+   * POSTs the `size` bytes the store's `content` holds to `uploadUrl`, read a chunk at a time,
+   * answering the response's status and body.
+   */
+  upload(
+    uploadUrl: string,
+    contentType: string | null,
+    content: number,
+    size: number,
+  ): Promise<{ status: number; body: string }>;
+  /**
+   * Appends the body `url` answers to the store's `stage` in pieces of exactly `chunk` bytes, the
+   * last one shorter, as it arrives; answers the status.
+   */
+  download(url: string, stage: number, chunk: number): Promise<number>;
+  /** Cancels every upload and download in flight. */
+  abortTransfers(): void;
   close(): Promise<void>;
   release(): void;
 }

@@ -15,6 +15,9 @@ use crate::{BridgeError, BridgeResult};
 
 pub(crate) type Job = storage::StoreJob;
 
+/// One piece of store work a bridge call waits on, run as a job on the storage thread.
+type Work<T> = Box<dyn FnOnce(&EmbeddedStore) -> BridgeResult<T> + Send>;
+
 /// The mobile store answers the remote calls itself: the bridge polls for its host's calls.
 impl binding::Remote for StoreHost {
     fn remote_start(
@@ -171,11 +174,37 @@ impl StoreHost {
     /// thread, answering whether the store holds them. The file appears whole or not at all: it
     /// is written beside `path` and renamed into place.
     pub(crate) fn export(&self, key: String, path: String) -> BridgeResult<bool> {
+        self.run(Box::new(move |store| Self::written(store, &key, &path)))
+    }
+
+    /// The `index`th chunk of the content `content` names, read on the storage thread for a
+    /// transfer the module streams; `None` past its last.
+    pub(crate) fn chunk(&self, content: u64, index: u32) -> BridgeResult<Option<Vec<u8>>> {
+        self.run(Box::new(move |store| {
+            Ok(store.file().chunk(content, index)?)
+        }))
+    }
+
+    /// Appends one piece a transfer the module streams received to the stage `stage` names.
+    pub(crate) fn append(&self, stage: u64, piece: Vec<u8>) -> BridgeResult<()> {
+        self.run(Box::new(move |store| {
+            Ok(store.stage().append(stage, &piece)?)
+        }))
+    }
+
+    /// Runs `work` as a job on the storage thread, after every job queued before it, and answers
+    /// what it answered.
+    fn run<T: Send + 'static>(&self, work: Work<T>) -> BridgeResult<T> {
         let (tx, rx) = mpsc::sync_channel(1);
         let job: Job = Box::new(move |store| {
-            let mut exported = Ok(false);
-            let ran = store.job(&mut |store| exported = Self::written(store, &key, &path));
-            tx.send(ran.map_err(BridgeError::from).and(exported)).ok();
+            let mut work = Some(work);
+            let mut answer = Err(BridgeError::Closed("store job did not run".to_owned()));
+            let ran = store.job(&mut |store| {
+                if let Some(work) = work.take() {
+                    answer = work(store);
+                }
+            });
+            tx.send(ran.map_err(BridgeError::from).and(answer)).ok();
         });
         lock(&self.jobs)
             .as_ref()

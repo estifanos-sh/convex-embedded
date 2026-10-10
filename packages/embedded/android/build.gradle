@@ -26,3 +26,9 @@ android {
     }
   }
 }
+
+// React Native's own OkHttp client carries the transfers; react-android exposes OkHttp as an API
+// dependency, so nothing new is linked.
+dependencies {
+  implementation 'com.facebook.react:react-android'
+}

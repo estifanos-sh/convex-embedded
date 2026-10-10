@@ -15,5 +15,7 @@ object Native {
   external fun call(handle: Long, request: ByteArray): ByteBuffer
   external fun clockRead(handle: Long): Double
   external fun exportFile(handle: Long, key: String, path: String): Boolean
+  external fun fileChunk(handle: Long, content: Long, index: Int): ByteBuffer?
+  external fun fileAppend(handle: Long, stage: Long, piece: ByteArray)
   external fun close(handle: Long)
 }

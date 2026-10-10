@@ -13,8 +13,8 @@ mod remote;
 
 pub use ffi::{
     cem_bridge_contract_id, cem_buffer_free, cem_clock_read_value, cem_close, cem_delete_path,
-    cem_export_file, cem_open_path, cem_request, cem_storage_binding_contract_id,
-    cem_wire_contract_id, CemBuffer,
+    cem_export_file, cem_file_append, cem_file_chunk, cem_open_path, cem_request,
+    cem_storage_binding_contract_id, cem_wire_contract_id, CemBuffer,
 };
 
 use thiserror::Error;
@@ -72,6 +72,19 @@ pub(crate) fn clock_read(handle: u64) -> BridgeResult<f64> {
 
 pub(crate) fn export_file(handle: u64, key: String, path: String) -> BridgeResult<bool> {
     host::read(handle)?.export(key, path)
+}
+
+pub(crate) fn file_chunk(handle: u64, content: i64, index: u32) -> BridgeResult<Option<Vec<u8>>> {
+    host::read(handle)?.chunk(content_id(content)?, index)
+}
+
+pub(crate) fn file_append(handle: u64, stage: i64, piece: Vec<u8>) -> BridgeResult<()> {
+    host::read(handle)?.append(content_id(stage)?, piece)
+}
+
+/// A stage or content id as the bridge carries it, a signed 64-bit integer on both platforms.
+fn content_id(id: i64) -> BridgeResult<u64> {
+    u64::try_from(id).map_err(|_| BridgeError::Protocol(format!("{id} names no file content")))
 }
 
 pub(crate) fn close_handle(handle: u64) -> BridgeResult<()> {
