@@ -17,9 +17,13 @@ import type { FileSurface } from "../storage/types";
  */
 export class BrowserTransfer implements Transfer {
   /** The bytes `upload` names as one Blob of chunk Blobs. */
-  async blob(file: Pick<FileSurface, "chunk">, upload: Outgoing): Promise<Blob> {
+  async blob(
+    file: Pick<FileSurface, "chunk">,
+    upload: Outgoing,
+    signal: AbortSignal,
+  ): Promise<Blob> {
     const parts: Blob[] = [];
-    for await (const piece of chunks(file, upload.content, upload.size))
+    for await (const piece of chunks(file, upload.content, upload.size, signal))
       parts.push(new Blob([piece]));
     return new Blob(
       parts,
@@ -32,7 +36,7 @@ export class BrowserTransfer implements Transfer {
     upload: Outgoing,
     signal: AbortSignal,
   ): Promise<{ status: number; body: string }> {
-    const body = await this.blob(file, upload);
+    const body = await this.blob(file, upload, signal);
     try {
       const response = await fetch(upload.uploadUrl, {
         body,

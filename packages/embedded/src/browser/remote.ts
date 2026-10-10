@@ -681,7 +681,7 @@ export class WorkerRemote {
     if (UploadToken.decode(upload.uploadUrl) !== undefined) {
       const stored = await this.host.runner.upload(
         upload.uploadUrl,
-        await this.transfer.blob(file, upload),
+        await this.transfer.blob(file, upload, this.transfers.signal),
       );
       return { status: 200, body: JSON.stringify(stored) };
     }

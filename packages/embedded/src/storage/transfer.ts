@@ -38,15 +38,20 @@ export interface Transfer {
 
 /**
  * The chunks of `content` up to `size`, each read as its own store call when the one before it is
- * taken. A content the store lets go of before its end (the file was deleted) ends the upload.
+ * taken. A content the store lets go of before its end (the file was deleted) ends the upload, and
+ * so does `signal`, checked around every read, so a transfer the socket's close aborted stops
+ * reading and holding the file at once.
  */
 export async function* chunks(
   file: Pick<FileSurface, "chunk">,
   content: number,
   size: number,
+  signal: AbortSignal,
 ): AsyncGenerator<Uint8Array<ArrayBuffer>> {
   for (let at = 0, index = 0; at < size; index += 1) {
+    signal.throwIfAborted();
     const piece = await file.chunk(content, index);
+    signal.throwIfAborted();
     if (piece === undefined || piece.length === 0)
       throw new EmbeddedError("EMBEDDED_REPLICATION", "the uploaded file left the store");
     at += piece.length;

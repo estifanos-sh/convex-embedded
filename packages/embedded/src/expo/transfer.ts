@@ -15,22 +15,24 @@ export class ExpoTransfer implements Transfer {
     upload: Outgoing,
     signal: AbortSignal,
   ): Promise<{ status: number; body: string }> {
-    this.watch(signal);
-    return this.native.upload(
-      upload.uploadUrl,
-      upload.contentType ?? null,
-      upload.content,
-      upload.size,
+    return this.watched(signal, () =>
+      this.native.upload(upload.uploadUrl, upload.contentType ?? null, upload.content, upload.size),
     );
   }
 
   download(_file: unknown, { url, stage, chunk }: Incoming, signal: AbortSignal): Promise<number> {
-    this.watch(signal);
-    return this.native.download(url, stage, chunk);
+    return this.watched(signal, () => this.native.download(url, stage, chunk));
   }
 
-  private watch(signal: AbortSignal): void {
-    if (signal.aborted) this.native.abortTransfers();
-    else signal.addEventListener("abort", () => this.native.abortTransfers(), { once: true });
+  /** Runs `transfer` with `signal` cancelling it, and lets go of the signal once it settles. */
+  private async watched<T>(signal: AbortSignal, transfer: () => Promise<T>): Promise<T> {
+    const abort = (): void => this.native.abortTransfers();
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+    try {
+      return await transfer();
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
   }
 }

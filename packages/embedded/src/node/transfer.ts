@@ -36,7 +36,7 @@ export class NodeTransfer implements Transfer {
     });
     const answered = once(request, "response") as Promise<[http.IncomingMessage]>;
     try {
-      for await (const piece of chunks(file, content, size)) {
+      for await (const piece of chunks(file, content, size, signal)) {
         if (!request.write(piece)) await once(request, "drain", { signal });
       }
       request.end();
