@@ -60,8 +60,11 @@ pub(crate) struct WriteQueue {
     pub active: Option<ActiveRemoteWrite>,
     /// Monotonic start of the active page write, for the tick's `page_write_ms`.
     pub started_at: u64,
-    pub order: VecDeque<String>,
-    pub pending: BTreeMap<String, PendingRemoteWrite>,
+    /// Each staging's subscription and generation; one whose generation `pending` no longer holds
+    /// was restaged behind it and is skipped.
+    order: VecDeque<(String, u64)>,
+    pub pending: BTreeMap<String, (u64, PendingRemoteWrite)>,
+    generation: u64,
 }
 
 impl WriteQueue {
@@ -78,11 +81,11 @@ impl WriteQueue {
     /// Stages `pending` behind every write already queued, its own earlier one included, so writes
     /// staged in turn are applied in that order.
     pub(crate) fn stage_last(&mut self, pending: PendingRemoteWrite) {
-        if self.pending.contains_key(&pending.subscription) {
-            self.order.retain(|queued| *queued != pending.subscription);
-        }
-        self.order.push_back(pending.subscription.clone());
-        self.pending.insert(pending.subscription.clone(), pending);
+        self.generation += 1;
+        self.order
+            .push_back((pending.subscription.clone(), self.generation));
+        self.pending
+            .insert(pending.subscription.clone(), (self.generation, pending));
     }
 
     /// Whether a write under a key starting with `prefix` is queued or being applied: one ordered
@@ -103,9 +106,16 @@ impl WriteQueue {
     }
 
     fn next(&mut self) -> Option<PendingRemoteWrite> {
-        while let Some(subscription) = self.order.pop_front() {
-            if let Some(pending) = self.pending.remove(&subscription) {
-                return Some(pending);
+        while let Some((subscription, generation)) = self.order.pop_front() {
+            if self
+                .pending
+                .get(&subscription)
+                .is_some_and(|(staged, _)| *staged == generation)
+            {
+                return self
+                    .pending
+                    .remove(&subscription)
+                    .map(|(_, pending)| pending);
             }
         }
         None
@@ -321,9 +331,7 @@ impl PullLane {
             });
         }
         if let Some(key) = apply.result_changed {
-            if !tick.changed_results.contains(&key) {
-                tick.changed_results.push(key);
-            }
+            tick.changed_results.push(key);
         }
         if active.held && pushes.rebased.is_none() {
             pushes.replay = pushes.replay.release_remote_write_wait();

@@ -26,10 +26,14 @@ import type { Message, Term } from "./protocol";
 /** One page's runner as the leader serves it: the local page's, or a follower's over its peer. */
 export interface RunnerState {
   activeMutations: number;
+  /** Told which of the runner's acknowledged answers had their receipts deleted. */
+  confirm: (mutationIds: readonly string[]) => void;
   id: string;
   /** Whether the page behind this runner asked for spans. */
   observed: boolean;
   peer?: Peer;
+  /** The runner's subscribers holding an answer, in the order they first held it. */
+  pending: Set<WatchSubscriber>;
   post: (response: WorkerResponse) => void;
   remoteConfigured: boolean;
   watches: Map<number, string>;
@@ -85,7 +89,9 @@ export class Leader {
   /** Runners that ended while a mutation of theirs still ran: their receipts go once it settles. */
   private readonly draining = new Map<string, RunnerState>();
   /** Acknowledged answers whose receipts are still to be deleted, by owner. */
-  private readonly acks = new Map<string, string[]>();
+  private readonly acks = new Map<string, Set<string>>();
+  /** Acknowledged answers whose delete failed: retried with the next acknowledgement. */
+  private readonly failed = new Map<string, Set<string>>();
   private acking: Promise<void> | undefined;
   private readonly watches = new Map<string, SharedWatch>();
   private readonly eventStop: () => void;
@@ -151,9 +157,11 @@ export class Leader {
     const existing = this.runners.get(message.workerId);
     const runner: RunnerState = existing ?? {
       activeMutations: 0,
+      confirm: (mutationIds) => peer.send({ mutationIds, op: "acked", term: this.term }),
       id: message.workerId,
       observed: false,
       peer,
+      pending: new Set(),
       post,
       remoteConfigured: remote !== undefined,
       watches: new Map(),
@@ -262,11 +270,14 @@ export class Leader {
     else this.release(runner.id);
   }
 
-  /** Deletes the receipt of an answer `owner` handed its page. */
-  acknowledge(owner: string, mutationId: string): void {
-    const held = this.acks.get(owner);
-    if (held) held.push(mutationId);
-    else this.acks.set(owner, [mutationId]);
+  /**
+   * Deletes the receipts of answers `owner` handed its page, and confirms them to its runner. An
+   * owner acknowledges an answer again under each term until it is confirmed, so an id may repeat.
+   */
+  acknowledge(owner: string, mutationIds: Iterable<string>): void {
+    for (const [held, ids] of this.failed) hold(this.acks, held, ids);
+    this.failed.clear();
+    hold(this.acks, owner, mutationIds);
     this.acking ??= this.deleteAcknowledged();
   }
 
@@ -281,10 +292,18 @@ export class Leader {
 
   // One store job at a time: the answers acknowledged while it runs are deleted by the next.
   private async deleteAcknowledged(): Promise<void> {
-    for (const [owner, mutationIds] of this.acks) {
+    for (const [owner, ids] of this.acks) {
       this.acks.delete(owner);
       if (this.runtime.abandoned) continue;
-      await this.runtime.store.mutation.receipt.delete(owner, mutationIds).catch(() => undefined);
+      const mutationIds = [...ids];
+      try {
+        await this.runtime.store.mutation.receipt.delete(owner, mutationIds);
+      } catch (error) {
+        this.ended(error);
+        hold(this.failed, owner, mutationIds);
+        continue;
+      }
+      this.runners.get(owner)?.confirm(mutationIds);
     }
     this.acking = undefined;
   }
@@ -506,11 +525,7 @@ export class Leader {
    * its writes are still running, a result never reaches the page before an answer it changed.
    */
   private flushRunnerWatchUpdates(runner: RunnerState): void {
-    for (const [watchId, key] of runner.watches) {
-      const subscriber = this.watches.get(key)?.subscribers.get(`${runner.id}:${watchId}`);
-      if (!subscriber?.pendingUpdate) continue;
-      postWatchUpdate(subscriber);
-    }
+    for (const subscriber of runner.pending) postWatchUpdate(subscriber);
   }
 
   private span(span: Span): void {
@@ -542,6 +557,15 @@ export class Leader {
       if (this.remoteIdleStop === stopping) this.remoteIdleStop = undefined;
     });
   }
+}
+
+function hold(held: Map<string, Set<string>>, owner: string, mutationIds: Iterable<string>): void {
+  let ids = held.get(owner);
+  if (ids === undefined) {
+    ids = new Set();
+    held.set(owner, ids);
+  }
+  for (const id of mutationIds) ids.add(id);
 }
 
 function watchKey(name: string, args: Record<string, unknown>): string {
@@ -600,6 +624,7 @@ function enqueueWatchUpdate(
     patch === undefined
       ? { op: "watch.value", value, watchId: subscriber.watchId, ...at }
       : { op: "watch.patch", patch, watchId: subscriber.watchId, ...at };
+  subscriber.runner.pending.add(subscriber);
   if (subscriber.pendingTimer !== undefined) return;
   subscriber.pendingTimer = setTimeout(() => {
     subscriber.pendingTimer = undefined;
@@ -616,6 +641,7 @@ function postWatchUpdate(subscriber: WatchSubscriber): void {
   subscriber.pendingTimer = undefined;
   subscriber.pendingUpdate = undefined;
   subscriber.pendingValue = undefined;
+  subscriber.runner.pending.delete(subscriber);
   if (update) {
     subscriber.runner.post(update);
     subscriber.deliveredValue = deliveredValue;
@@ -628,6 +654,7 @@ function clearPendingWatchUpdate(subscriber: WatchSubscriber | undefined): void 
   subscriber.pendingTimer = undefined;
   subscriber.pendingUpdate = undefined;
   subscriber.pendingValue = undefined;
+  subscriber.runner.pending.delete(subscriber);
 }
 
 function hasRemoteSubscriber(subscribers: ReadonlyMap<string, WatchSubscriber>): boolean {

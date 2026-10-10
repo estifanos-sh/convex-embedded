@@ -874,12 +874,13 @@ impl Txn<'_> {
             StorageError::Unsatisfiable("settled push envelope is missing".to_owned())
         })?;
         let mut rows = Vec::new();
+        let mut seen = FxHashSet::default();
         for reference in &push.merge {
             if !only.contains(reference.effect_id.as_str()) {
                 continue;
             }
             let row = (reference.table.as_str(), reference.row_id.as_str());
-            if !rows.contains(&row) {
+            if seen.insert(row) {
                 rows.push(row);
             }
         }

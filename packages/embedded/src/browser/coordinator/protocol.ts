@@ -46,8 +46,10 @@ export type Message =
       workerId: string;
     }
   | { op: "request"; request: WorkerRequest; term: Term; workerId: string }
-  /** The follower handed its page a mutation's answer: no replay of that id follows. */
-  | { mutationId: string; op: "ack"; term: Term; workerId: string }
+  /** The follower handed its page these mutations' answers: no replay of those ids follows. */
+  | { mutationIds: readonly string[]; op: "ack"; term: Term; workerId: string }
+  /** The leader deleted the receipts of these acknowledged answers. */
+  | { mutationIds: readonly string[]; op: "acked"; term: Term }
   | { localConfigured: boolean; op: "attached"; term: Term }
   | { error: SerializedError; op: "rejected"; term: Term }
   | { op: "response"; response: WorkerResponse; term: Term };

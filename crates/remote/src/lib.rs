@@ -37,8 +37,8 @@ pub use push::RuntimeWireIdentity;
 pub use store::{RemoteClock, RemoteStore, RemoteStoreFuture, StoreJob, StoreJobs, SystemClock};
 pub use sync::AuthenticationToken;
 pub use tick::{
-    ChangedRow, QueryRefusal, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
-    RemotePending, RemoteTick,
+    ChangedResults, ChangedRow, QueryRefusal, RemoteMutationCause, RemoteMutationOutcome,
+    RemoteMutationSettlement, RemotePending, RemoteTick,
 };
 pub use transport::{
     ConnectRequest, HostIngress, HostIngressReceiver, RemoteTransport, TransportEvent,

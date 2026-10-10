@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use storage::RetainedRevision;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -147,6 +149,38 @@ impl ChangedRow {
     }
 }
 
+/// Retained-result keys in the order a turn first changed them, each once.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChangedResults {
+    keys: Vec<String>,
+    held: HashSet<String>,
+}
+
+impl ChangedResults {
+    pub(crate) fn push(&mut self, key: String) {
+        if !self.held.contains(&key) {
+            self.held.insert(key.clone());
+            self.keys.push(key);
+        }
+    }
+
+    fn extend(&mut self, other: Self) {
+        for key in other.keys {
+            self.push(key);
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    #[must_use]
+    pub fn into_keys(self) -> Vec<String> {
+        self.keys
+    }
+}
+
 /// What one driver turn did, reported to the host once the turn's durable work has committed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemoteTick {
@@ -214,7 +248,7 @@ pub struct RemoteTick {
     /// Retained-result cache keys whose entry this tick durably rewrote (Cut 7 §5). These watches
     /// are table-invisible by construction — a scalar/aggregate/transformed result changed server-side
     /// with no member/projection row — so the runtime reruns them by key, bypassing table invalidation.
-    pub changed_results: Vec<String>,
+    pub changed_results: ChangedResults,
     /// Replicated queries whose refusal this tick began or ended, the latest per query last.
     pub refusals: Vec<QueryRefusal>,
     /// Authoritative durable and actor-owned work remaining after this turn.
@@ -243,11 +277,7 @@ impl RemoteTick {
 
     pub(crate) fn merge(&mut self, other: Self) {
         self.changed_rows.extend(other.changed_rows);
-        for key in other.changed_results {
-            if !self.changed_results.contains(&key) {
-                self.changed_results.push(key);
-            }
-        }
+        self.changed_results.extend(other.changed_results);
         self.refusals.extend(other.refusals);
         self.rows_applied += other.rows_applied;
         if other.connected.is_some() {

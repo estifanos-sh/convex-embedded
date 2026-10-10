@@ -173,7 +173,7 @@ impl From<RemoteTick> for Tick {
             hosted_wait_ms: ms(tick.hosted_wait_ms),
             pull_error: tick.pull_error,
             push_error: tick.push_error,
-            changed_results: tick.changed_results,
+            changed_results: tick.changed_results.into_keys(),
             refusals: tick
                 .refusals
                 .into_iter()

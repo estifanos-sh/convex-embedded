@@ -84,6 +84,11 @@ export class Coordinator {
   private readonly workerId: string;
   private readonly runner: RunnerState;
   private readonly inflight = new Map<number, Inflight>();
+  /**
+   * Mutations whose answer the page was handed and whose receipt no leader has yet confirmed
+   * deleted: acknowledged again under every term this worker attaches to or leads.
+   */
+  private readonly unconfirmed = new Set<string>();
   private readonly desired = new Map<number, WatchOpen>();
   private readonly ready = Promise.withResolvers<void>();
   private readonly lease = Promise.withResolvers<void>();
@@ -172,8 +177,10 @@ export class Coordinator {
     this.compiling = init.compiling === true;
     this.runner = {
       activeMutations: 0,
+      confirm: (mutationIds) => this.confirmed(mutationIds),
       id: this.workerId,
       observed: false,
+      pending: new Set(),
       post: (response) => this.answer(response),
       remoteConfigured: init.remote !== undefined,
       watches: new Map(),
@@ -329,12 +336,23 @@ export class Coordinator {
     if (request.op !== "call" || request.path !== "mutation") return;
     const mutationId = record(request.args[2])?.mutationId;
     if (typeof mutationId !== "string") return;
+    this.unconfirmed.add(mutationId);
+    this.acknowledged([mutationId]);
+  }
+
+  /** Hands `mutationIds` to the term this worker leads or follows; a later one gets them again. */
+  private acknowledged(mutationIds: readonly string[]): void {
+    if (mutationIds.length === 0) return;
     if (this.state.kind === "leader") {
-      this.state.leader.acknowledge(this.workerId, mutationId);
+      this.state.leader.acknowledge(this.workerId, mutationIds);
     } else if (this.state.kind === "follower") {
       const term = this.state.term;
-      this.inbox?.send({ mutationId, op: "ack", term, workerId: this.workerId });
+      this.inbox?.send({ mutationIds, op: "ack", term, workerId: this.workerId });
     }
+  }
+
+  private confirmed(mutationIds: readonly string[]): void {
+    for (const mutationId of mutationIds) this.unconfirmed.delete(mutationId);
   }
 
   private forward(request: WorkerRequest): void {
@@ -416,9 +434,13 @@ export class Coordinator {
       case "ack": {
         if (message.workerId === this.workerId || !this.accept(message.term)) return;
         if (this.state.kind !== "leader" || !sameTerm(message.term, this.state.leader.term)) return;
-        this.state.leader.acknowledge(message.workerId, message.mutationId);
+        this.state.leader.acknowledge(message.workerId, message.mutationIds);
         return;
       }
+      case "acked":
+        if (!this.accept(message.term) || this.state.kind !== "follower") return;
+        if (sameTerm(message.term, this.state.term)) this.confirmed(message.mutationIds);
+        return;
       case "resetting":
         if (!this.accept(message.term)) return;
         if (this.state.kind !== "follower" && this.state.kind !== "attaching") return;
@@ -439,6 +461,7 @@ export class Coordinator {
         }
         this.joined.clear();
         this.replay();
+        this.acknowledged([...this.unconfirmed]);
         this.started(message.localConfigured);
         return;
       case "rejected": {
@@ -677,6 +700,7 @@ export class Coordinator {
         );
       }
       this.replay();
+      this.acknowledged([...this.unconfirmed]);
     } catch (error) {
       await (leader?.close() ?? runtime.close()).catch(() => undefined);
       if (
