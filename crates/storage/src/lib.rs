@@ -20,7 +20,6 @@ pub use contract::{
 };
 pub use error::StorageError;
 pub use field::commands;
-pub use field::SEED_ACTOR_ID;
 pub use field::{
     MergeAuthorPlan, MergeFieldAuthorRequest, MergeObjectEntry, MergeRead, MergeReadAnswer,
     MergeReadMapEntry, MergeReadMethod, MergeReadPage, MergeReadPagination, MergeReadScalarId,
@@ -34,8 +33,8 @@ pub use store::{
 pub use types::push;
 pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Bound, ColValue, ColumnDef, CommitOptions,
-    CommitResult, CountSpec, DeleteIn, Disposition, DocAnswer, DocRead, DocWrite, FieldKey,
-    FileMetadata, FileStore, HeldRow, HostedFile, IdMapping, IdMappingContent, IndexDef,
+    CommitResult, CountSpec, DeleteIn, Digest, Disposition, DocAnswer, DocRead, DocWrite, EffectId,
+    FieldKey, FileMetadata, FileStore, HeldRow, HostedFile, IdMapping, IdMappingContent, IndexDef,
     JobCompletion, MergeCheckpoint, MergeCheckpointRef, MergeEffectRecord, MergeEffectStatus,
     MergeFieldDef, MergeFieldKind, MergeFieldManifest, MergeOp, MergeOperation, MergeRemoteWrite,
     MergeRepositoryIntent, MergeRepositoryIntentKind, MergeSeed, MergeWireOp, MigrationCandidate,

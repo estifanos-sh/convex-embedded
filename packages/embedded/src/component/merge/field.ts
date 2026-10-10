@@ -1,6 +1,7 @@
 import { Clock, ClockTrie, type Context, Paths } from "../../merge/clock";
 import type { Frame } from "../../merge/frame";
 import {
+  buffer,
   identityKeyOf,
   lineageKey,
   provisionalKey,
@@ -160,7 +161,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
    * push applies its groups to the checkpoint it writes.
    */
   async clock(field: Field, checkpoint: Checkpoint | undefined): Promise<Clock> {
-    const lineage = unhex(await this.canonical(field));
+    const lineage = unbinary(await this.canonical(field));
     const nodes = new Nodes(this.ctx, field, new Paths());
     const trie = await Fields.#trie(checkpoint, [], nodes);
     return Clock.paged(trie, nodes.paths, lineage);
@@ -281,7 +282,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     // until it is published a pull reads the log past the image before it, or the whole log.
     if (Images.due({ bytes, ...image }))
       await new Images(this.ctx).start(field, {
-        lineage: unhex(await this.canonical(field)),
+        lineage: unbinary(await this.canonical(field)),
         through: args.throughCursor,
         logBytes: bytes,
         clock: args.clock,
@@ -364,7 +365,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const finalKey = await lineageKey({ kind: "final", table, rowId, field });
     const prior = await this.ctx.db
       .query("lineages")
-      .withIndex("by_finalkey", (q) => q.eq("finalKey", finalKey))
+      .withIndex("by_finalkey", (q) => q.eq("finalKey", buffer(finalKey)))
       .unique();
     return { finalKey, prior };
   }
@@ -373,18 +374,18 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
    * The field's canonical lineage key. A field of a row a replica inserted is canonical under the
    * provisional key its insertion derives, whenever the field is first written, because that is
    * the key its creator authored under while offline. Any other field is canonical under its
-   * final key.
+   * final key. A byte string.
    */
   async canonical(at: Address): Promise<string> {
     const { finalKey, prior } = await this.#lineage(at);
-    return prior?.key ?? (await this.#provisional(at)) ?? finalKey;
+    return prior === null ? ((await this.#provisional(at)) ?? finalKey) : unbuffer(prior.key);
   }
 
   /**
    * The field's lineage key, and whether this transaction placed a group in it: an effect it
    * appended still holds the commit's placeholder for its cursor.
    */
-  async sync(at: Address): Promise<{ field: string; lineage: string; moved: boolean }> {
+  async sync(at: Address): Promise<{ field: string; lineage: ArrayBuffer; moved: boolean }> {
     const field = await this.read(at);
     const newest =
       field === null
@@ -396,7 +397,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
             .first();
     return {
       field: at.field,
-      lineage: await this.canonical(at),
+      lineage: buffer(await this.canonical(at)),
       moved: newest !== null && typeof newest.appendCursor !== "bigint",
     };
   }
@@ -550,21 +551,28 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const { finalKey, prior } = await this.#lineage(at);
     const insert = settlement?.inserts.find((row) => row.table === table && row.id === rowId);
     if (prior) {
-      if (insert !== undefined && prior.key !== ((await this.#provisional(at)) ?? finalKey))
+      const key = unbuffer(prior.key);
+      if (insert !== undefined && key !== ((await this.#provisional(at)) ?? finalKey))
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge field lineage cannot be rebound.");
-      return prior.key;
+      return key;
     }
     const key = (await this.#provisional(at)) ?? finalKey;
     const aliased = await this.ctx.db
       .query("lineages")
-      .withIndex("by_key", (q) => q.eq("key", key))
+      .withIndex("by_key", (q) => q.eq("key", buffer(key)))
       .unique();
     if (aliased)
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         "merge provisional lineage already resolves to another field.",
       );
-    await this.ctx.db.insert("lineages", { key, finalKey, table, rowId, field });
+    await this.ctx.db.insert("lineages", {
+      key: buffer(key),
+      finalKey: buffer(finalKey),
+      table,
+      rowId,
+      field,
+    });
     return key;
   }
 }

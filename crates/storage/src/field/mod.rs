@@ -18,8 +18,7 @@ pub(crate) use author::identity_token;
 pub(crate) use author::MergeFieldDraft;
 pub use author::{MergeAuthorPlan, MergeFieldAuthorRequest, MergeToken};
 pub(crate) use state::MergeField;
-pub use state::SEED_ACTOR_ID;
-pub(crate) use state::{actor_id_bytes, SEED_ACTOR};
+pub(crate) use state::SEED_ACTOR;
 
 pub(crate) use cache::{HydratedFieldCache, HydratedFieldKey};
 pub(crate) use cursor::ScopedCursor;

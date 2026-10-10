@@ -43,7 +43,7 @@ export interface Effect {
   table: string;
   rowId: string;
   field: string;
-  effectId: string;
+  effectId: Uint8Array;
 }
 export interface Push {
   mutationId: string;
@@ -205,13 +205,13 @@ function writeEffect(out: Writer, value: Effect): void {
   out.str(value.table);
   out.str(value.rowId);
   out.str(value.field);
-  out.str(value.effectId);
+  out.bytes(value.effectId);
 }
 function readEffect(input: Reader): Effect {
   const $table = input.str();
   const $rowId = input.str();
   const $field = input.str();
-  const $effectId = input.str();
+  const $effectId = input.bytes();
   const result: Effect = { table: $table, rowId: $rowId, field: $field, effectId: $effectId };
   return result;
 }

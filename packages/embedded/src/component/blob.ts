@@ -28,7 +28,7 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
   async create(this: Blobs<MutationCtx>): Promise<Id<"blobs">> {
     const now = readTime();
     return await this.ctx.db.insert("blobs", {
-      hash: "",
+      hash: new ArrayBuffer(0),
       bytes: 0,
       chunks: 0,
       createdAt: now,
@@ -43,7 +43,7 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
     ordinal: number,
     bytes: ArrayBuffer,
   ): Promise<void> {
-    await this.ctx.db.insert("chunks", { blobId, ordinal, bytes, hash: await bytesHash(bytes) });
+    await this.ctx.db.insert("chunks", { blobId, ordinal, bytes, hash: bytesHash(bytes) });
   }
 
   /**
@@ -53,7 +53,7 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
   async seal(
     this: Blobs<MutationCtx>,
     blobId: Id<"blobs">,
-    sealed: { hash: string; bytes: number; chunks: number },
+    sealed: { hash: ArrayBuffer; bytes: number; chunks: number },
   ): Promise<Id<"blobs"> | null> {
     const existing = await this.ctx.db
       .query("blobs")

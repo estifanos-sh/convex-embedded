@@ -37,7 +37,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         | {
             checkpoint?: {
               bytes: number;
-              hash: string;
+              hash: ArrayBuffer;
               id: string;
               throughCursor?: string;
             };
@@ -46,7 +46,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         | {
             checkpoint?: {
               bytes: number;
-              hash: string;
+              hash: ArrayBuffer;
               id: string;
               throughCursor?: string;
             };
@@ -54,8 +54,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             effects: Array<{
               bytes: ArrayBuffer;
               cursor: string;
-              effectId: string;
-              hash: string;
+              effectId: ArrayBuffer;
+              hash: ArrayBuffer;
               learned?: ArrayBuffer;
             }>;
             isDone: boolean;
@@ -75,7 +75,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         | {
             checkpoint?: {
               bytes: number;
-              hash: string;
+              hash: ArrayBuffer;
               id: string;
               throughCursor?: string;
             };
@@ -84,21 +84,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         | {
             checkpoint: {
               bytes: number;
-              hash: string;
+              hash: ArrayBuffer;
               id: string;
               throughCursor?: string;
             };
             chunks: Array<{
               bytes: ArrayBuffer;
-              hash: string;
+              hash: ArrayBuffer;
               ordinal: number;
             }>;
             continueCursor: string | null;
             effects: Array<{
               bytes: ArrayBuffer;
               cursor: string;
-              effectId: string;
-              hash: string;
+              effectId: ArrayBuffer;
+              hash: ArrayBuffer;
               learned?: ArrayBuffer;
             }>;
             isDone: boolean;
@@ -135,12 +135,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 lineages?: Array<{ lineage: string; ordinal: number }>;
                 logicalFingerprint: string;
                 merge: Array<{
-                  actorId: string;
-                  effectId: string;
+                  effectId: ArrayBuffer;
                   field: string;
-                  hash: string;
+                  hash: ArrayBuffer;
                   intent:
-                    | { op: "merge"; updateHash: string }
+                    | { op: "merge" }
                     | { op: "initialize"; shape?: any; value: any };
                   kind: "text" | "count" | "doc" | "set";
                   payload: ArrayBuffer;
@@ -150,7 +149,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:03accbbf64a086fe33edf664eab2a42147c040b42a32597f983f71265ed6176c";
+                  contractId: "sha256:dfa4ebdcc038ab10cbbc91901c88dd8b9191d40d07ad0dd86dd7389d33ae8b64";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -201,7 +200,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:03accbbf64a086fe33edf664eab2a42147c040b42a32597f983f71265ed6176c";
+                  contractId: "sha256:dfa4ebdcc038ab10cbbc91901c88dd8b9191d40d07ad0dd86dd7389d33ae8b64";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -285,9 +284,9 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             >;
             inserts: Array<{ id: string; ordinal: number; table: string }>;
             merge: Array<{
-              effectId: string;
+              effectId: ArrayBuffer;
               field: string;
-              hash: string;
+              hash: ArrayBuffer;
               kind: "text" | "count" | "doc" | "set";
               rowId: string;
               table: string;
@@ -351,9 +350,9 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 };
             inserts: Array<{ id: string; ordinal: number; table: string }>;
             merge: Array<{
-              effectId: string;
+              effectId: ArrayBuffer;
               field: string;
-              hash: string;
+              hash: ArrayBuffer;
               kind: "text" | "count" | "doc" | "set";
               rowId: string;
               table: string;
@@ -378,9 +377,9 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             error: { code: "EMBEDDED_REBASE" };
             inserts: Array<{ id: string; ordinal: number; table: string }>;
             merge: Array<{
-              effectId: string;
+              effectId: ArrayBuffer;
               field: string;
-              hash: string;
+              hash: ArrayBuffer;
               kind: "text" | "count" | "doc" | "set";
               rowId: string;
               table: string;
@@ -521,7 +520,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           rows: Array<{ fields: Array<string>; rowId: string; table: string }>;
         },
         Array<{
-          fields: Array<{ field: string; lineage: string; moved: boolean }>;
+          fields: Array<{
+            field: string;
+            lineage: ArrayBuffer;
+            moved: boolean;
+          }>;
           rowId: string;
           table: string;
         }>,

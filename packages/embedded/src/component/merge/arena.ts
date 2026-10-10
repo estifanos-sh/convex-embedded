@@ -3,7 +3,7 @@ import type { Tail } from "./field";
 import { Unanswerable } from "./history";
 import { Rows } from "./rows";
 import { Nodes } from "./nodes";
-import { buffer, hex, unbinary, unbuffer } from "../../merge/identity";
+import { binary, buffer, unbinary, unbuffer } from "../../merge/identity";
 import type { Operation } from "../../merge/model";
 import { encodeAuthored } from "../../merge/operation";
 import { Frame, Update } from "../../merge/frame";
@@ -145,7 +145,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     frame: Frame,
   ): Promise<{ readonly height: bigint; readonly context: Context }> {
     return await Arena.#resolve(
-      await Rows.open(this.ctx, field, hex(frame.lineage), [frame]),
+      await Rows.open(this.ctx, field, binary(frame.lineage), [frame]),
       frame,
     );
   }
@@ -182,7 +182,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
    * Refuses the frame, typed, when it does not resolve on the field.
    */
   async cut(field: Doc<"fields">, frame: Frame): Promise<Tail | undefined> {
-    const rows = await Rows.open(this.ctx, field, hex(frame.lineage), [frame]);
+    const rows = await Rows.open(this.ctx, field, binary(frame.lineage), [frame]);
     const { context } = await Arena.#resolve(rows, frame);
     const counts = await rows.nodes.run(() => {
       const trie = context.trie();
@@ -257,7 +257,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     const heights = new Map<string, bigint>();
     const decoded = new Map<string, readonly Frame[] | null>();
     for (const group of after) {
-      let carried = decoded.get(group.effectId);
+      const effectId = unbuffer(group.effectId);
+      let carried = decoded.get(effectId);
       if (carried === undefined) {
         const effect = await this.ctx.db
           .query("effects")
@@ -266,7 +267,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
           )
           .unique();
         carried = effect && Update.decode(new Uint8Array(effect.bytes)).frames;
-        decoded.set(group.effectId, carried);
+        decoded.set(effectId, carried);
       }
       const groupId = unbuffer(group.groupId);
       const placedFrame = carried?.find(({ group: { id } }) => id === groupId);

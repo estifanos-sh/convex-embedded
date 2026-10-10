@@ -42,7 +42,7 @@ impl Effect<'_> {
     pub fn read(
         &self,
         at: &FieldAt<'_>,
-        effect_id: &str,
+        effect_id: &crate::types::EffectId,
     ) -> Result<Option<crate::types::MergeEffectRecord>, StorageError> {
         self.store
             .read(|txn| txn.merge_effect_row_read(at, effect_id))

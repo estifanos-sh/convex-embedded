@@ -561,7 +561,7 @@ fn bind_envelope(store: &EmbeddedStore, mut envelope: PushEnvelope) -> RemoteRes
     let mut refused = false;
     for effect in &mut envelope.merge {
         let local_id = local_id_of(store, &effect.table, &effect.row_id)?;
-        if codec::sha256_hex(&effect.payload) != effect.hash {
+        if codec::sha256(&effect.payload) != effect.hash {
             return Err(RemoteError::protocol(
                 "queued merge effect payload hash does not match its reference",
             ));

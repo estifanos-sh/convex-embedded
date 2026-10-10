@@ -1,5 +1,5 @@
 use super::{
-    hex, merge_effect_id_for_intent, merge_hydrated_field_key, merge_repository_intent,
+    merge_effect_id_for_intent, merge_hydrated_field_key, merge_repository_intent,
     merge_update_intent, merge_wire_op, EmbeddedStore, FieldAt, FxHashMap, FxHashSet,
     InitialMergeValue, MergeAuthorField, MergeField, MergeWriterReservation, StorageError, Txn,
     WriteBatch,
@@ -155,7 +155,6 @@ impl Txn<'_> {
             let (effect, manifest, doc, _) = self.merge_repository_intent_apply(
                 &crate::types::MergeRepositoryIntent {
                     effect_id,
-                    actor_id: crate::field::SEED_ACTOR_ID.to_owned(),
                     table: value.table,
                     row_id: value.row_id,
                     field: value.field,
@@ -270,7 +269,6 @@ impl Txn<'_> {
                         &at,
                         &intent,
                     ),
-                    actor_id: hex(&reservation.actor),
                     table: table.clone(),
                     row_id: id.clone(),
                     field: op.field.clone(),
@@ -332,14 +330,8 @@ impl Txn<'_> {
             .lock()
             .remove(&cache_key)
             .map_or_else(|| self.merge_repository_hydrate(&manifest), Ok)?;
-        let actor = match reservation {
-            Some(reservation) => reservation.actor,
-            None => crate::field::actor_id_bytes(&request.actor_id).ok_or_else(|| {
-                StorageError::Unsatisfiable(
-                    "merge actor ID must be a nonzero lowercase 32-hex string".to_owned(),
-                )
-            })?,
-        };
+        // A plan authors under its reservation; an initializer authors as the seed actor.
+        let actor = reservation.map_or(crate::field::SEED_ACTOR, |reservation| reservation.actor);
         let mut doc = doc;
         let payload = crate::field::apply_repository_intent(
             &mut doc,
@@ -361,13 +353,12 @@ impl Txn<'_> {
             // Once authored, a plan's group travels as the bytes it is: the deployment admits it
             // as it stands and never authors it again.
             self.merge_member_check(&request.at(), &payload)?;
-            merge_update_intent(&hash)
+            merge_update_intent()
         } else {
             merge_repository_intent(&request.intent)
         };
         let effect = crate::types::MergeEffectRecord {
-            effect_id: request.effect_id.clone(),
-            actor_id: Some(request.actor_id.clone()),
+            effect_id: request.effect_id,
             table: request.table.clone(),
             row_id: request.row_id.clone(),
             field: request.field.clone(),

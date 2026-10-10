@@ -13,7 +13,7 @@ export const SYNC_FIELD = "embeddedSync";
 export const syncValidator = v.object({
   lineage: v.optional(v.string()),
   fields: v.array(
-    v.object({ field: v.string(), lineage: v.string(), cursor: v.optional(v.commitTs()) }),
+    v.object({ field: v.string(), lineage: v.bytes(), cursor: v.optional(v.commitTs()) }),
   ),
 });
 
@@ -25,7 +25,7 @@ export function decodeSync(value: unknown): Sync | undefined {
   if (sync === undefined || !Array.isArray(sync.fields)) return undefined;
   const fields = sync.fields.flatMap((entry: unknown) => {
     const at = record(entry);
-    if (typeof at?.field !== "string" || typeof at.lineage !== "string") return [];
+    if (typeof at?.field !== "string" || !(at.lineage instanceof ArrayBuffer)) return [];
     // Read back inside the mutation that wrote it, a cursor is still the commit's placeholder.
     const cursor =
       typeof at.cursor === "bigint" || at.cursor instanceof CommitTsPlaceholder
@@ -40,6 +40,6 @@ export function decodeSync(value: unknown): Sync | undefined {
 export const syncWireValidator = v.object({
   lineage: v.optional(v.string()),
   fields: v.array(
-    v.object({ field: v.string(), lineage: v.string(), cursor: v.optional(v.string()) }),
+    v.object({ field: v.string(), lineage: v.bytes(), cursor: v.optional(v.string()) }),
   ),
 });

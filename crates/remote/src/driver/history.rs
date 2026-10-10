@@ -35,7 +35,7 @@ pub(super) struct MergeFetch {
     pub ordinal: usize,
     pub effects: Vec<storage::RemoteMergeEffect>,
     /// The ids of `effects`, so a page reusing one is refused at the cost of its own effects.
-    pub effect_ids: BTreeSet<String>,
+    pub effect_ids: BTreeSet<storage::EffectId>,
 }
 
 /// The arguments that distinguish one merge history request from another within a page.
@@ -506,7 +506,7 @@ pub(super) fn apply_checkpoint_page(
                 "completed checkpoint pull returned a continuation cursor",
             ));
         }
-        if bytes.len() != checkpoint.bytes || codec::sha256_hex(bytes) != checkpoint.hash {
+        if bytes.len() != checkpoint.bytes || codec::sha256(bytes) != checkpoint.hash {
             return Err(RemoteError::protocol(
                 "assembled checkpoint does not match its manifest",
             ));
@@ -606,7 +606,7 @@ pub(super) fn append_checkpoint_chunks(
                 "checkpoint pull returned unexpected or excessive chunks",
             ));
         }
-        if chunk.ordinal != *ordinal || codec::sha256_hex(&chunk.bytes) != chunk.hash {
+        if chunk.ordinal != *ordinal || codec::sha256(&chunk.bytes) != chunk.hash {
             return Err(RemoteError::protocol(
                 "checkpoint chunk failed sequence or hash verification",
             ));
@@ -622,14 +622,14 @@ pub(super) fn append_checkpoint_chunks(
 pub(super) fn append_causal_effects(
     incoming: Vec<pull::PullEffect>,
     effects: &mut Vec<storage::RemoteMergeEffect>,
-    ids: &mut BTreeSet<String>,
+    ids: &mut BTreeSet<storage::EffectId>,
 ) -> RemoteResult<()> {
     for effect in incoming {
-        if codec::sha256_hex(&effect.bytes) != effect.hash
+        if codec::sha256(&effect.bytes) != effect.hash
             || effects
                 .last()
                 .is_some_and(|last| effect.cursor < last.cursor)
-            || !ids.insert(effect.effect_id.clone())
+            || !ids.insert(effect.effect_id)
         {
             return Err(RemoteError::protocol(
                 "causal effect failed cursor, identity, or hash verification",

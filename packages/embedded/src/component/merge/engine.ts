@@ -1,5 +1,5 @@
 import { record } from "../../lib/record";
-import { SEED_ACTOR, binary, compareBytes, hex, unbinary } from "../../merge/identity.js";
+import { SEED_ACTOR, binary, compareBytes, unbinary } from "../../merge/identity.js";
 import { compareText } from "../../merge/priority.js";
 import { hostedError } from "../../lib/error";
 
@@ -216,7 +216,7 @@ export class FieldEngine implements History {
   }
 
   get lineage(): string {
-    return hex(this.#lineage);
+    return binary(this.#lineage);
   }
 
   held(groupId: string): Held | undefined {

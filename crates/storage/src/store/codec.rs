@@ -1,5 +1,5 @@
 use super::{
-    hex, ColValue, CommitMutation, CommitOptions, Digest, FieldAt, MergeOperation, OriginKind,
+    ColValue, CommitMutation, CommitOptions, Digest, FieldAt, MergeOperation, OriginKind,
     OriginRecord, Sha256, StorageError, WriteBatch, ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED,
     ORIGIN_FLAG_QUARANTINED,
 };
@@ -195,31 +195,32 @@ fn merge_effect_id(
     commit_seq: i64,
     ordinal: usize,
     at: &FieldAt<'_>,
-    payload_hash: &str,
-) -> String {
+    intent_hash: &crate::types::Digest,
+) -> crate::types::EffectId {
     let mut digest = Sha256::new();
     digest.update(b"convex-embedded-merge-effect\0");
     digest.update(commit_seq.to_be_bytes());
     digest.update((ordinal as u64).to_be_bytes());
-    for value in [at.table, at.row_id, at.field, payload_hash] {
+    for value in [
+        at.table.as_bytes(),
+        at.row_id.as_bytes(),
+        at.field.as_bytes(),
+        intent_hash,
+    ] {
         digest.update((value.len() as u64).to_be_bytes());
-        digest.update(value.as_bytes());
+        digest.update(value);
     }
-    hex(&digest.finalize())
+    digest.finalize().into()
 }
 
 pub(super) fn merge_wire_op(
     effect: crate::types::MergeEffectRecord,
 ) -> Result<crate::types::MergeWireOp, StorageError> {
-    let actor_id = effect.actor_id.ok_or_else(|| {
-        StorageError::Unsatisfiable("local pending merge effect is missing its peer id".to_owned())
-    })?;
     let intent = effect.intent.ok_or_else(|| {
         StorageError::Unsatisfiable("local pending merge effect is missing its intent".to_owned())
     })?;
     Ok(crate::types::MergeWireOp {
         effect_id: effect.effect_id,
-        actor_id,
         table: effect.table,
         row_id: effect.row_id,
         field: effect.field,
@@ -235,12 +236,12 @@ pub(crate) fn merge_effect_id_for_intent(
     ordinal: usize,
     at: &FieldAt<'_>,
     intent: &crate::types::MergeRepositoryIntentKind,
-) -> String {
+) -> crate::types::EffectId {
     merge_effect_id(
         commit_seq,
         ordinal,
         at,
-        &hex(&Sha256::digest(merge_repository_intent(intent).encode())),
+        &Sha256::digest(merge_repository_intent(intent).encode()).into(),
     )
 }
 
@@ -284,15 +285,12 @@ pub(super) fn merge_repository_intent(
     value::Value::Object(fields)
 }
 
-/// The intent an effect records once its group is authored: the update it carries, by hash.
-pub(super) fn merge_update_intent(hash: &str) -> value::Value {
-    value::Value::Object(crate::data::Fields::from([
-        ("op".to_owned(), value::Value::String("merge".to_owned())),
-        (
-            "updateHash".to_owned(),
-            value::Value::String(hash.to_owned()),
-        ),
-    ]))
+/// The intent an effect records once its group is authored: the update its payload carries.
+pub(super) fn merge_update_intent() -> value::Value {
+    value::Value::Object(crate::data::Fields::from([(
+        "op".to_owned(),
+        value::Value::String("merge".to_owned()),
+    )]))
 }
 
 pub(super) fn json_decode(got: &str) -> StorageError {

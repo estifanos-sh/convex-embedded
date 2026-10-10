@@ -1,6 +1,6 @@
 import { type Context, resolveWitness } from "../../merge/clock.js";
 import { ROOT, type Frame } from "../../merge/frame.js";
-import { binary, hex, unbinary } from "../../merge/identity.js";
+import { binary, unbinary } from "../../merge/identity.js";
 import type {
   ContainerKind,
   Group,
@@ -221,7 +221,7 @@ export class Admission {
   #frame(pending: Pending, frame: Frame, later: (id: string) => boolean): Verdict {
     const { group } = frame;
     const history = this.#history;
-    if (hex(frame.lineage) !== history.lineage) return { refused: "foreignField" };
+    if (binary(frame.lineage) !== history.lineage) return { refused: "foreignField" };
     const existing = history.held(group.id);
     if (existing !== undefined) {
       const same = existing.known.digest === knownOf(frame).digest;

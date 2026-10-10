@@ -39,8 +39,6 @@ use value::Value;
 pub(crate) const SEED_ACTOR: [u8; 16] =
     [0x73, 0x65, 0x65, 0x64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
 
-pub const SEED_ACTOR_ID: &str = "73656564000000000000000000000001";
-
 /// The reserved address of a field's one schema-typed root container.
 const ROOT: merge::protocol::Address = merge::protocol::Address::Root;
 
@@ -949,24 +947,4 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
         write!(out, "{byte:02x}").expect("writing to a String cannot fail");
     }
     out
-}
-
-pub(crate) fn actor_id_bytes(actor_id: &str) -> Option<[u8; 16]> {
-    if actor_id.len() != 32
-        || !actor_id
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return None;
-    }
-    let actor = decode_hex16(actor_id)?;
-    (actor != [0; 16]).then_some(actor)
-}
-
-fn decode_hex16(text: &str) -> Option<[u8; 16]> {
-    let mut out = [0u8; 16];
-    for (at, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(text.get(at * 2..at * 2 + 2)?, 16).ok()?;
-    }
-    Some(out)
 }

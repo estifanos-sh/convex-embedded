@@ -185,7 +185,7 @@ export const checkpointRead = query({
     }),
     v.object({
       checkpoint: mergeCheckpointManifestValidator,
-      chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.string() })),
+      chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.bytes() })),
       ...effectPage,
     }),
   ),
@@ -215,7 +215,7 @@ export const sync = query({
     v.object({
       table: v.string(),
       rowId: v.string(),
-      fields: v.array(v.object({ field: v.string(), lineage: v.string(), moved: v.boolean() })),
+      fields: v.array(v.object({ field: v.string(), lineage: v.bytes(), moved: v.boolean() })),
     }),
   ),
   handler: async (ctx, args) => {

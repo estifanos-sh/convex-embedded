@@ -36,7 +36,7 @@ export const PUSH_DECLARATION = {
         idPaths: "str[]",
       },
     },
-    Effect: { fields: { table: "str", rowId: "str", field: "str", effectId: "str" } },
+    Effect: { fields: { table: "str", rowId: "str", field: "str", effectId: "bytes" } },
     Push: {
       fields: {
         mutationId: "str",

@@ -328,7 +328,7 @@ pub enum RemoteSettlementOutcome {
         merge: Vec<super::mutation::MergeRemoteWrite>,
         /// The effect id of each group the deployment's run did not take: the device keeps it
         /// `Rejected`, bytes and all, and lists its row's after-image as a `rejected` revision.
-        refused: Vec<String>,
+        refused: Vec<super::mutation::EffectId>,
         /// The deployment's commit timestamp, the clock its rows carry: a page read before it
         /// never takes back what the push wrote.
         committed_at: Option<f64>,

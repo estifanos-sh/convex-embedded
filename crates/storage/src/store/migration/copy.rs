@@ -11,7 +11,7 @@ pub(in crate::store) struct CandidateMergeCursor {
     pub(in crate::store) table: String,
     pub(in crate::store) row_id: String,
     pub(in crate::store) field: String,
-    pub(in crate::store) effect_id: String,
+    pub(in crate::store) effect_id: Vec<u8>,
 }
 
 impl CandidateMergeCursor {
@@ -21,7 +21,7 @@ impl CandidateMergeCursor {
             .text(&self.table)
             .text(&self.row_id)
             .text(&self.field)
-            .text(&self.effect_id)
+            .bytes(&self.effect_id)
             .into_bytes()
     }
 
@@ -32,7 +32,7 @@ impl CandidateMergeCursor {
             table: values.text()?,
             row_id: values.text()?,
             field: values.text()?,
-            effect_id: values.text()?,
+            effect_id: values.bytes()?.to_vec(),
         })
     }
 }
@@ -50,7 +50,7 @@ fn candidate_merge_checkpoint_cursor(
         table: checkpoint.table.clone(),
         row_id: checkpoint.row_id.clone(),
         field: checkpoint.field.clone(),
-        effect_id: String::new(),
+        effect_id: Vec::new(),
     }
 }
 
@@ -62,7 +62,7 @@ fn candidate_merge_manifest_cursor(
         table: manifest.table.clone(),
         row_id: manifest.row_id.clone(),
         field: manifest.field.clone(),
-        effect_id: String::new(),
+        effect_id: Vec::new(),
     }
 }
 
@@ -108,7 +108,7 @@ fn candidate_merge_effect_cursor(effect: &crate::types::MergeEffectRecord) -> Ca
         table: effect.table.clone(),
         row_id: effect.row_id.clone(),
         field: effect.field.clone(),
-        effect_id: effect.effect_id.clone(),
+        effect_id: effect.effect_id.to_vec(),
     }
 }
 

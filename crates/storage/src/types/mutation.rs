@@ -1,4 +1,4 @@
-use sha2::{Digest, Sha256};
+use sha2::{Digest as _, Sha256};
 
 use super::doc::{MergeFieldKind, MergeOperation, RowChange};
 use crate::store::FieldAt;
@@ -8,14 +8,13 @@ use crate::StorageError;
 /// sequence-derived base, or projection hash crosses this boundary.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MergeWireOp {
-    pub effect_id: String,
-    pub actor_id: String,
+    pub effect_id: EffectId,
     pub table: String,
     pub row_id: String,
     pub field: String,
     pub kind: MergeFieldKind,
     pub payload: Vec<u8>,
-    pub hash: String,
+    pub hash: Digest,
     pub intent: value::Value,
 }
 
@@ -30,16 +29,13 @@ pub struct QueuedPush {
 /// manifests, origins, and queued envelopes retain this entry's identity and metadata.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MergeEffectRecord {
-    pub effect_id: String,
-    /// Present only for effects originated locally. Remote applied effects are opaque causal
-    /// bytes and do not disclose their author.
-    pub actor_id: Option<String>,
+    pub effect_id: EffectId,
     pub table: String,
     pub row_id: String,
     pub field: String,
     pub kind: MergeFieldKind,
     pub payload: Vec<u8>,
-    pub hash: String,
+    pub hash: Digest,
     /// Local outbound metadata. It is not invented for an effect pulled from the server.
     pub intent: Option<value::Value>,
     pub status: MergeEffectStatus,
@@ -57,7 +53,7 @@ impl MergeEffectRecord {
 /// A byte-free reference from a field manifest to its immutable checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeCheckpointRef {
-    pub hash: String,
+    pub hash: Digest,
     pub through_cursor: Option<String>,
 }
 
@@ -101,7 +97,7 @@ pub struct MergeCheckpoint {
     pub row_id: String,
     pub field: String,
     pub kind: MergeFieldKind,
-    pub hash: String,
+    pub hash: Digest,
     pub through_cursor: Option<String>,
     pub bytes: Vec<u8>,
     pub created_time: i64,
@@ -117,8 +113,7 @@ impl MergeCheckpoint {
 /// One canonical write request for the immutable merge repository.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MergeRepositoryIntent {
-    pub effect_id: String,
-    pub actor_id: String,
+    pub effect_id: EffectId,
     pub table: String,
     pub row_id: String,
     pub field: String,
@@ -188,10 +183,10 @@ impl MergeEffectStatus {
 /// One immutable effect received from the authenticated causal pull endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteMergeEffect {
-    pub effect_id: String,
+    pub effect_id: EffectId,
     pub cursor: String,
     pub payload: Vec<u8>,
-    pub hash: String,
+    pub hash: Digest,
     /// What a replica standing on a state image needs to resolve the payload's witnesses: the
     /// facts and contexts of the groups they name below the image's cut (`merge::image::Learned`).
     pub learned: Option<Vec<u8>>,
@@ -200,7 +195,7 @@ pub struct RemoteMergeEffect {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteMergeCheckpoint {
     pub bytes: Vec<u8>,
-    pub hash: String,
+    pub hash: Digest,
     pub through_cursor: Option<String>,
 }
 
@@ -229,9 +224,9 @@ pub struct MergeRemoteWrite {
     pub id: String,
     pub field: String,
     pub kind: MergeFieldKind,
-    pub effect_id: String,
+    pub effect_id: EffectId,
     pub payload: Vec<u8>,
-    pub hash: String,
+    pub hash: Digest,
 }
 
 impl MergeFieldKind {
@@ -563,31 +558,16 @@ pub enum Disposition {
     Rejected { commit_seq: i64, error: String },
 }
 
-/// The lowercase hex SHA-256 of a merge payload or checkpoint, as its record names it.
-pub(crate) fn payload_digest(bytes: &[u8]) -> String {
-    merge::bytes::hex(&Sha256::digest(bytes))
-}
+/// A SHA-256 digest: of a merge payload or checkpoint, as its record names it.
+pub type Digest = [u8; 32];
 
-/// A lowercase hex SHA-256 digest as the wire carries it.
-#[derive(Clone, Copy)]
-pub(crate) struct Sha256Hex<'a>(&'a str);
+/// A merge effect's identity: the digest a device derives from its commit, or the deployment
+/// from the group a hosted writer authored.
+pub type EffectId = [u8; 32];
 
-impl std::ops::Deref for Sha256Hex<'_> {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        self.0
-    }
-}
-
-impl<'a> Sha256Hex<'a> {
-    pub(crate) fn decode(value: &'a str) -> Option<Self> {
-        (value.len() == 64
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')))
-        .then_some(Self(value))
-    }
+/// The SHA-256 of a merge payload or checkpoint.
+pub(crate) fn payload_digest(bytes: &[u8]) -> Digest {
+    Sha256::digest(bytes).into()
 }
 
 impl MergeFieldManifest {
@@ -605,11 +585,10 @@ impl MergeFieldManifest {
             .as_deref()
             .is_some_and(str::is_empty)
             || manifest.checkpoint.as_ref().is_some_and(|reference| {
-                Sha256Hex::decode(&reference.hash).is_none()
-                    || reference
-                        .through_cursor
-                        .as_deref()
-                        .is_some_and(str::is_empty)
+                reference
+                    .through_cursor
+                    .as_deref()
+                    .is_some_and(str::is_empty)
             })
         {
             return Err(StorageError::Unsatisfiable(
@@ -621,57 +600,32 @@ impl MergeFieldManifest {
 }
 
 impl MergeRepositoryIntent {
-    /// Refuses an intent whose key, effect id, creation time, or actor does not fit its kind: an
-    /// initializer is authored by the seed actor and nothing else is.
+    /// Refuses an intent whose key or creation time is malformed.
     pub(crate) fn decode(request: &Self) -> Result<&Self, StorageError> {
         FieldAt::decode(&request.at())?;
-        if request.effect_id.is_empty() || request.created_time < 0 {
+        if request.created_time < 0 {
             return Err(StorageError::Unsatisfiable(
-                "merge repository effect id and creation time are invalid".to_owned(),
+                "merge repository creation time is invalid".to_owned(),
             ));
         }
-        let actor_id = request.actor_id.as_str();
-        if crate::field::actor_id_bytes(actor_id).is_none() {
-            return Err(StorageError::Unsatisfiable(
-                "merge actor ID must be a nonzero lowercase 32-hex string".to_owned(),
-            ));
-        }
-        match &request.intent {
-            MergeRepositoryIntentKind::Initializer { .. }
-                if actor_id != crate::field::SEED_ACTOR_ID =>
-            {
-                Err(StorageError::Unsatisfiable(
-                    "merge initializer must use the reserved seed actor".to_owned(),
-                ))
-            }
-            MergeRepositoryIntentKind::Operation(_)
-            | MergeRepositoryIntentKind::SeededOperation { .. }
-                if actor_id == crate::field::SEED_ACTOR_ID =>
-            {
-                Err(StorageError::Unsatisfiable(
-                    "merge operation cannot use the reserved seed actor".to_owned(),
-                ))
-            }
-            _ => Ok(request),
-        }
+        Ok(request)
     }
 }
 
 impl MergeCheckpoint {
-    /// Refuses a checkpoint whose key, cursor, or content hash is malformed. Whether the hash
+    /// Refuses a checkpoint whose key, creation time, or cursor is malformed. Whether the hash
     /// names the bytes is checked once, where they enter the store: a pull checks every hash it
     /// carries before anything is written.
     pub(crate) fn decode(checkpoint: &Self) -> Result<&Self, StorageError> {
         FieldAt::decode(&checkpoint.at())?;
         if checkpoint.created_time < 0
-            || Sha256Hex::decode(&checkpoint.hash).is_none()
             || checkpoint
                 .through_cursor
                 .as_deref()
                 .is_some_and(str::is_empty)
         {
             return Err(StorageError::Unsatisfiable(
-                "merge checkpoint identity, hash, or cursor is invalid".to_owned(),
+                "merge checkpoint creation time or cursor is invalid".to_owned(),
             ));
         }
         Ok(checkpoint)
@@ -687,33 +641,25 @@ impl MergeCheckpoint {
 }
 
 impl MergeEffectRecord {
-    /// Refuses an effect whose key, payload hash, cursor, or metadata does not fit its status. Whether
+    /// Refuses an effect whose key, payload, cursor, or metadata does not fit its status. Whether
     /// the hash names the payload is checked once, where the bytes enter the store: a pull checks
     /// every hash it carries, and an author names the digest of the group it wrote.
     pub(crate) fn decode(effect: &Self) -> Result<&Self, StorageError> {
         FieldAt::decode(&effect.at())?;
-        if effect.effect_id.is_empty()
-            || effect.created_time < 0
+        if effect.created_time < 0
             || effect.payload.is_empty()
-            || Sha256Hex::decode(&effect.hash).is_none()
             || effect.append_cursor.as_deref().is_some_and(str::is_empty)
             || matches!(effect.status, MergeEffectStatus::Applied) != effect.append_cursor.is_some()
         {
             return Err(StorageError::Unsatisfiable(
-                "merge effect identity or causal payload hash is invalid".to_owned(),
+                "merge effect cursor or causal payload is invalid".to_owned(),
             ));
         }
-        let local_metadata = effect
-            .actor_id
-            .as_deref()
-            .is_some_and(|actor_id| crate::field::actor_id_bytes(actor_id).is_some())
-            && effect.intent.is_some();
-        let missing_metadata = effect.actor_id.is_none() && effect.intent.is_none();
         let valid_metadata = match effect.status {
             MergeEffectStatus::Pending
             | MergeEffectStatus::Accepted
-            | MergeEffectStatus::Rejected => local_metadata,
-            MergeEffectStatus::Applied => local_metadata || missing_metadata,
+            | MergeEffectStatus::Rejected => effect.intent.is_some(),
+            MergeEffectStatus::Applied => true,
         };
         if !valid_metadata {
             return Err(StorageError::Unsatisfiable(

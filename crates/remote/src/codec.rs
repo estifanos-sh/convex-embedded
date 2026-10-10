@@ -46,6 +46,11 @@ impl Object {
         self.value(name, Value::String(text.to_owned()))
     }
 
+    #[must_use]
+    pub(crate) fn bytes(self, name: &str, bytes: &[u8]) -> Self {
+        self.value(name, Value::Bytes(bytes.to_vec()))
+    }
+
     /// A count or millisecond time, as the double JavaScript reads it.
     #[must_use]
     pub(crate) fn number(self, name: &str, number: i64) -> Self {
@@ -77,6 +82,11 @@ impl Object {
     pub(crate) fn request(self) -> ConvexArgs {
         BTreeMap::from([("request".to_owned(), self.finish())])
     }
+}
+
+#[must_use]
+pub(crate) fn sha256(bytes: &[u8]) -> storage::Digest {
+    Sha256::digest(bytes).into()
 }
 
 #[must_use]

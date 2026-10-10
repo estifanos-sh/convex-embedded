@@ -93,7 +93,7 @@ impl PullMerge {
         let id = wire.string("rowId")?;
         let field = wire.string("field")?;
         let kind = wire.kind("kind")?;
-        let lineage = wire.string("lineage")?;
+        let lineage = wire.digest("lineage")?;
         let lazy = wire.optional_boolean("lazy")?.unwrap_or(false);
         let latest_cursor = wire.optional_cursor("latestCursor")?;
         if lazy && latest_cursor.is_some() {
@@ -101,25 +101,6 @@ impl PullMerge {
                 "embedded:pull merge lazy manifest carries history",
             ));
         }
-        let nibble = |byte: u8| match byte {
-            b'0'..=b'9' => Some(byte - b'0'),
-            b'a'..=b'f' => Some(byte - b'a' + 10),
-            _ => None,
-        };
-        let lineage = (lineage.len() == 64)
-            .then(|| {
-                let mut key = [0_u8; 32];
-                for (slot, pair) in key.iter_mut().zip(lineage.as_bytes().as_chunks::<2>().0) {
-                    *slot = nibble(pair[0])? << 4 | nibble(pair[1])?;
-                }
-                Some(key)
-            })
-            .flatten()
-            .ok_or_else(|| {
-                RemoteError::protocol(
-                    "embedded:pull merge lineage must be a lowercase 32-byte hex key",
-                )
-            })?;
         Ok(Self {
             table,
             id,
@@ -134,10 +115,10 @@ impl PullMerge {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullEffect {
-    pub effect_id: String,
+    pub effect_id: storage::EffectId,
     pub cursor: String,
     pub bytes: Vec<u8>,
-    pub hash: String,
+    pub hash: storage::Digest,
     /// What a replica standing on a state image needs to resolve this effect's witnesses.
     pub learned: Option<Vec<u8>>,
 }
@@ -146,10 +127,10 @@ impl PullEffect {
     fn decode(value: Value) -> RemoteResult<Self> {
         let mut fields = Fields::open(value, "pull effect")?;
         Ok(Self {
-            effect_id: fields.text("effectId")?,
+            effect_id: fields.digest("effectId")?,
             cursor: fields.text("cursor")?,
             bytes: fields.bytes("bytes")?,
-            hash: fields.string("hash")?,
+            hash: fields.digest("hash")?,
             learned: fields.optional_bytes("learned")?,
         })
     }
@@ -160,7 +141,7 @@ pub struct PullCheckpoint {
     pub id: String,
     pub through_cursor: Option<String>,
     pub bytes: usize,
-    pub hash: String,
+    pub hash: storage::Digest,
 }
 
 impl PullCheckpoint {
@@ -170,7 +151,7 @@ impl PullCheckpoint {
             id: fields.string("id")?,
             through_cursor: fields.optional_cursor("throughCursor")?,
             bytes: fields.index("bytes")?,
-            hash: fields.string("hash")?,
+            hash: fields.digest("hash")?,
         })
     }
 
@@ -247,7 +228,7 @@ pub enum CausalAnswer {
 pub struct CheckpointChunk {
     pub ordinal: usize,
     pub bytes: Vec<u8>,
-    pub hash: String,
+    pub hash: storage::Digest,
 }
 
 impl CheckpointChunk {
@@ -256,7 +237,7 @@ impl CheckpointChunk {
         Ok(Self {
             ordinal: fields.index("ordinal")?,
             bytes: fields.bytes("bytes")?,
-            hash: fields.string("hash")?,
+            hash: fields.digest("hash")?,
         })
     }
 }

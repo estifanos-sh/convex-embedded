@@ -31,7 +31,7 @@ type Row = {
   rendered: Map<string, Value | undefined>;
   lineage?: string;
 };
-type Synced = { field: string; lineage: string; moved: boolean };
+type Synced = { field: string; lineage: ArrayBuffer; moved: boolean };
 
 /**
  * The rendered value of every collaborative field and the sync state of its row, kept in its app

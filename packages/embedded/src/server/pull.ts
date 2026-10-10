@@ -92,7 +92,7 @@ const pullReturnsValidator = v.union(
   rebaseValidator,
   v.object({
     checkpoint: mergeCheckpointManifestValidator,
-    chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.string() })),
+    chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.bytes() })),
     effects: effectsValidator,
     continueCursor: v.union(v.string(), v.null()),
     isDone: v.boolean(),

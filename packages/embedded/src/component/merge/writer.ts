@@ -1,7 +1,7 @@
 import { hostedError } from "../../lib/error";
 import { Clock } from "../../merge/clock";
 import { ROOT, decodeScalarText, operationText } from "../../merge/frame";
-import { compareBytes, hostedWriter, unbinary, unhex } from "../../merge/identity";
+import { buffer, compareBytes, hostedWriter, unbinary } from "../../merge/identity";
 import { inadmissible } from "../../merge/inadmissible";
 import { Token } from "../../merge/token";
 import type { Infer } from "convex/values";
@@ -167,7 +167,7 @@ export class Writer {
     const found = await this.#fields.read(at);
     const structured = at.kind === "doc" || rich(shape);
     if (found === null) {
-      const engine = new FieldEngine(frame?.lineage ?? unhex(await this.#fields.canonical(at)));
+      const engine = new FieldEngine(frame?.lineage ?? unbinary(await this.#fields.canonical(at)));
       return {
         value: engine.materialize(at.kind, shape),
         ...(structured
@@ -176,7 +176,7 @@ export class Writer {
                 table: {},
                 placements: {},
                 carried: {},
-                lineage: unhex(engine.lineage).slice().buffer,
+                lineage: buffer(engine.lineage),
               },
             }
           : {}),
@@ -209,7 +209,7 @@ export class Writer {
         ? {
             structure: {
               ...Structure.wire(structure.table, structure.placements, structure.carried),
-              lineage: unhex(await this.#fields.canonical(found)).slice().buffer,
+              lineage: unbinary(await this.#fields.canonical(found)).slice().buffer,
             },
           }
         : {}),
@@ -252,7 +252,7 @@ export class Writer {
     }
     if (found?.detached) throw inadmissible("targetNotLive");
     const actor = unbinary(await hostedWriter(at));
-    const lineage = unhex(await this.#fields.canonical(found ?? at));
+    const lineage = unbinary(await this.#fields.canonical(found ?? at));
     const tail = found === null ? undefined : await this.#fields.tail(found);
     const clock =
       found === null ? new Clock(lineage) : await this.#fields.clock(found, tail?.checkpoint);

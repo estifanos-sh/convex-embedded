@@ -3,7 +3,7 @@ import { hostedError } from "../../lib/error";
 import { Reference } from "../../lib/reference";
 import { Sha256 } from "../../lib/sha";
 import { ClockTrie, type ContextLeaf } from "../../merge/clock";
-import { binary, buffer, groupAt, hex, unbinary, unbuffer } from "../../merge/identity";
+import { binary, buffer, groupAt, unbinary, unbuffer } from "../../merge/identity";
 import type { internal } from "../_generated/api";
 import { Blobs, CHUNK_SLICE } from "../blob";
 import { IMAGE_FLOOR_BYTES, IMAGE_SLICE_BYTES, IMAGE_SLICE_PAGES } from "../bounds";
@@ -357,7 +357,7 @@ export class Images {
     const blobs = new Blobs(this.ctx);
     let { chunks } = written;
     const bytes = chunks * WIRE_BLOB_CHUNK_BYTES + written.tail.length;
-    const hash = hex(written.hash.finish(written.tail));
+    const hash = written.hash.finish(written.tail).slice().buffer;
     if (written.tail.length > 0) {
       await blobs.write(build.blobId, chunks, written.tail.slice().buffer);
       chunks += 1;

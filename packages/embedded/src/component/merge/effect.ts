@@ -8,7 +8,14 @@ import { read as readTime } from "../time";
 import type { Placed } from "./admission";
 import { ClockTrie, Paths } from "../../merge/clock.js";
 import { Update } from "../../merge/frame.js";
-import { SEED_ACTOR, binary, buffer, compareBytes, unbinary } from "../../merge/identity.js";
+import {
+  SEED_ACTOR,
+  binary,
+  buffer,
+  compareBytes,
+  sameBytes,
+  unbinary,
+} from "../../merge/identity.js";
 import { Refusal } from "../../merge/refusal.js";
 import { Image, type Fact, type Filed } from "./image.js";
 import { storableFact } from "./history.js";
@@ -72,7 +79,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /** The effect this field applied under `effectId`, or `null`. */
-  read(field: Field, effectId: string): Promise<Effect | null> {
+  read(field: Field, effectId: ArrayBuffer): Promise<Effect | null> {
     return this.ctx.db
       .query("effects")
       .withIndex("by_fieldid_and_effectid", (q) =>
@@ -277,7 +284,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
   /** Whether an applied row is the replayed effect: same digest over the bytes, author, row, and intent. */
   static same(this: void, row: Effect, effect: MergeEffect, actor: string): boolean {
     return (
-      row.hash === effect.hash &&
+      sameBytes(row.hash, effect.hash) &&
       compareBytes(new Uint8Array(row.actorId), unbinary(actor)) === 0 &&
       row.rowId === effect.rowId &&
       JSON.stringify(row.intent) === JSON.stringify(effect.intent)
@@ -335,7 +342,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
   async append(
     this: Effects<MutationCtx>,
     field: Field,
-    effectId: string,
+    effectId: ArrayBuffer,
     groups: readonly Placed[],
     appendCursor: MutationCtx["db"]["vars"]["commitTs"],
   ): Promise<void> {

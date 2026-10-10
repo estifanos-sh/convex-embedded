@@ -339,8 +339,8 @@ and the deployment alike (`EMBEDDED_INVALID_ARGUMENT` past that); a text window 
 diff needs more than `DIFF_HUNKS` hunks is one hunk. A mutation that throws authors nothing and
 spends no counter.
 
-The group is carried with the replayed mutation as an effect `{ op: "merge", updateHash }` keyed by
-its field. The deployment admits it only as exactly the group the handler writes from the cut the
+The group is carried with the replayed mutation as an effect `{ op: "merge" }` keyed by its field,
+which names no actor: the group's own id does. The deployment admits it only as exactly the group the handler writes from the cut the
 device provably held:
 
 | Law       | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |

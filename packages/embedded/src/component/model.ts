@@ -31,10 +31,10 @@ export const changeValidator = v.union(
 );
 
 export const effectWireValidator = v.object({
-  effectId: v.string(),
+  effectId: v.bytes(),
   cursor: v.string(),
   bytes: v.bytes(),
-  hash: v.string(),
+  hash: v.bytes(),
   /**
    * For a field with a state image, what resolving this effect's witnesses reads below the
    * image's cut (`merge::image::Learned`): a replica standing on the image learns it first.
@@ -45,7 +45,7 @@ export const effectWireValidator = v.object({
 export const mergeCheckpointManifestValidator = v.object({
   id: v.string(),
   bytes: v.number(),
-  hash: v.string(),
+  hash: v.bytes(),
   throughCursor: v.string().optional(),
 });
 
@@ -62,22 +62,25 @@ export const pullMergeValidator = v.object({
   rowId: v.string(),
   field: v.string(),
   kind: mergeKindValidator,
-  lineage: v.string(),
+  lineage: v.bytes(),
   lazy: v.literal(true).optional(),
   latestCursor: v.string().optional(),
 });
 
+/**
+ * An effect a replay carries. It names no actor: every group its payload holds names its own,
+ * and a payload's groups share one.
+ */
 export const mergeEffectValidator = v.object({
-  effectId: v.string(),
-  actorId: v.string(),
+  effectId: v.bytes(),
   table: v.string(),
   rowId: v.string(),
   field: v.string(),
   kind: mergeKindValidator,
   payload: v.bytes(),
-  hash: v.string(),
+  hash: v.bytes(),
   intent: v.union(
-    v.object({ op: v.literal("merge"), updateHash: v.string() }),
+    v.object({ op: v.literal("merge") }),
     // A document's seed carries the shape its writer authored it under, so the component
     // compiles the same group from the same plan.
     v.object({ op: v.literal("initialize"), value: v.any(), shape: v.optional(v.any()) }),
@@ -255,12 +258,12 @@ export const settlementValidator = settlement({
   ...settlementInputFields,
   merge: v.array(
     v.object({
-      effectId: v.string(),
+      effectId: v.bytes(),
       table: v.string(),
       rowId: v.string(),
       field: v.string(),
       kind: mergeKindValidator,
-      hash: v.string(),
+      hash: v.bytes(),
     }),
   ),
   authoritative: v.array(changeValidator),

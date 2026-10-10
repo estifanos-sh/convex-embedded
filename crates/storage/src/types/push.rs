@@ -190,7 +190,7 @@ pub struct Effect {
     pub table: String,
     pub row_id: String,
     pub field: String,
-    pub effect_id: String,
+    pub effect_id: Vec<u8>,
 }
 
 impl Effect {
@@ -198,7 +198,7 @@ impl Effect {
         out.str(&self.table);
         out.str(&self.row_id);
         out.str(&self.field);
-        out.str(&self.effect_id);
+        out.bytes(&self.effect_id);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -206,7 +206,7 @@ impl Effect {
             table: input.str()?,
             row_id: input.str()?,
             field: input.str()?,
-            effect_id: input.str()?,
+            effect_id: input.bytes()?,
         })
     }
 }

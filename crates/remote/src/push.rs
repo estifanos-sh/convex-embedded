@@ -105,7 +105,7 @@ impl PushEnvelope {
         if push.merge.len() != effects.len()
             || push.merge.iter().zip(&effects).any(|(reference, effect)| {
                 reference.effect_id != effect.effect_id
-                    || codec::sha256_hex(&effect.payload) != effect.hash
+                    || codec::sha256(&effect.payload) != effect.hash
             })
         {
             return Err(RemoteError::protocol(
@@ -368,42 +368,39 @@ pub struct MergeReadWitness {
 /// sequence-derived base, or projection hash crosses this boundary.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MergeEffect {
-    pub effect_id: String,
-    pub actor_id: String,
+    pub effect_id: storage::EffectId,
     pub table: String,
     pub row_id: String,
     pub field: String,
     pub kind: MergeFieldKind,
     pub payload: Vec<u8>,
-    pub hash: String,
+    pub hash: storage::Digest,
     pub intent: Value,
 }
 
 impl MergeEffect {
     fn value(&self) -> Value {
         Object::default()
-            .text("effectId", &self.effect_id)
-            .text("actorId", &self.actor_id)
+            .bytes("effectId", &self.effect_id)
             .text("table", &self.table)
             .text("rowId", &self.row_id)
             .text("field", &self.field)
             .text("kind", self.kind.as_wire())
             .value("payload", Value::Bytes(self.payload.clone()))
-            .text("hash", &self.hash)
+            .bytes("hash", &self.hash)
             .value("intent", self.intent.clone())
             .finish()
     }
 
     /// A merge effect the store authored, as its push carries it.
     fn decode(effect: MergeEffectRecord) -> RemoteResult<Self> {
-        let (Some(actor_id), Some(intent)) = (effect.actor_id, effect.intent) else {
+        let Some(intent) = effect.intent else {
             return Err(RemoteError::protocol(
-                "a queued merge effect names no author or intent",
+                "a queued merge effect names no intent",
             ));
         };
         Ok(Self {
             effect_id: effect.effect_id,
-            actor_id,
             table: effect.table,
             row_id: effect.row_id,
             field: effect.field,
@@ -626,12 +623,12 @@ pub struct SettledUpload {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettledMerge {
-    pub effect_id: String,
+    pub effect_id: storage::EffectId,
     pub table: String,
     pub row_id: String,
     pub field: String,
     pub kind: MergeFieldKind,
-    pub hash: String,
+    pub hash: storage::Digest,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -733,12 +730,12 @@ impl PushResponse {
         let merge = each(wire.array("merge")?, |value| {
             let mut fields = Fields::open(value, "settled merge")?;
             Ok(SettledMerge {
-                effect_id: fields.string("effectId")?,
+                effect_id: fields.digest("effectId")?,
                 table: fields.string("table")?,
                 row_id: fields.string("rowId")?,
                 field: fields.string("field")?,
                 kind: fields.kind("kind")?,
-                hash: fields.string("hash")?,
+                hash: fields.digest("hash")?,
             })
         })?;
         let authoritative = each(wire.array("authoritative")?, AuthoritativeChange::decode)?;

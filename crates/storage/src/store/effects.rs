@@ -38,7 +38,7 @@ impl Txn<'_> {
     pub(super) fn merge_effect_row_read(
         &self,
         at: &FieldAt<'_>,
-        effect_id: &str,
+        effect_id: &crate::types::EffectId,
     ) -> Result<Option<crate::types::MergeEffectRecord>, StorageError> {
         let identity = self.identity_key.read();
         let effect = self
@@ -55,13 +55,13 @@ impl Txn<'_> {
     pub(super) fn merge_effect_accept(
         &self,
         at: &FieldAt<'_>,
-        effect_id: &str,
-        hash: &str,
+        effect_id: &crate::types::EffectId,
+        hash: &crate::types::Digest,
     ) -> Result<(), StorageError> {
         let existing = self.merge_effect_row_read(at, effect_id)?.ok_or_else(|| {
             StorageError::Unsatisfiable("accepted merge effect is not held locally".to_owned())
         })?;
-        if existing.hash != hash {
+        if existing.hash != *hash {
             return Err(StorageError::Unsatisfiable(
                 "accepted merge effect does not match the effect held locally".to_owned(),
             ));
@@ -100,14 +100,13 @@ impl Txn<'_> {
         match existing {
             // Only an effect this replica does not hold yet is copied into a record of its own.
             None => self.merge_effect_append(&crate::types::MergeEffectRecord {
-                effect_id: incoming.effect_id.clone(),
-                actor_id: None,
+                effect_id: incoming.effect_id,
                 table: table.to_owned(),
                 row_id: row_id.to_owned(),
                 field: field.to_owned(),
                 kind,
                 payload: incoming.payload.clone(),
-                hash: incoming.hash.clone(),
+                hash: incoming.hash,
                 intent: None,
                 status: crate::types::MergeEffectStatus::Applied,
                 append_cursor: Some(incoming.cursor.clone()),
@@ -158,7 +157,7 @@ impl Txn<'_> {
     pub(super) fn merge_effect_status_write(
         &self,
         at: &FieldAt<'_>,
-        effect_id: &str,
+        effect_id: &crate::types::EffectId,
         status: crate::types::MergeEffectStatus,
         cursor: Option<&str>,
     ) -> Result<bool, StorageError> {

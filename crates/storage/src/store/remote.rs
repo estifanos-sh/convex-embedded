@@ -14,7 +14,6 @@ use crate::types::{FieldKey, QueuedPush, RowKey};
 use std::sync::Arc;
 use value::Value;
 
-use crate::types::Sha256Hex;
 use crate::types::{HeldRow, RecordOrder};
 
 /// What the retained result owning a subscription still discloses: the rows it keeps, the rows
@@ -34,7 +33,7 @@ pub(super) struct Applied<'a> {
     schedules: &'a [crate::types::RemoteScheduleMapping],
     projections: &'a [AuthoritativeRow],
     merge: &'a [crate::types::MergeRemoteWrite],
-    refused: &'a [String],
+    refused: &'a [crate::types::EffectId],
 }
 
 impl EmbeddedStore {
@@ -96,19 +95,18 @@ impl EmbeddedStore {
         for projection in projections {
             self.replicated_def(&projection.table)?;
         }
-        let mut effect_ids: FxHashSet<(&str, &str, &str, &str)> = FxHashSet::default();
+        let mut effect_ids: FxHashSet<(&str, &str, &str, &crate::types::EffectId)> =
+            FxHashSet::default();
         for write in merge {
             self.replicated_def(&write.table)?;
             if write.id.is_empty()
                 || write.field.is_empty()
-                || write.effect_id.is_empty()
                 || write.payload.is_empty()
-                || Sha256Hex::decode(&write.hash).is_none()
                 || !effect_ids.insert((
                     write.table.as_str(),
                     write.id.as_str(),
                     write.field.as_str(),
-                    write.effect_id.as_str(),
+                    &write.effect_id,
                 ))
             {
                 return Err(StorageError::Unsatisfiable(
@@ -240,12 +238,20 @@ pub(super) fn adopt_batch(
     })
 }
 
+/// The id of the effect a queued push references.
+fn queued_effect_id(
+    reference: &crate::push::Effect,
+) -> Result<&crate::types::EffectId, StorageError> {
+    reference.effect_id.as_slice().try_into().map_err(|_| {
+        StorageError::IncompatibleStore("queued merge effect id is malformed".to_owned())
+    })
+}
+
 fn validate_pull_merge_change(
     change: &crate::types::RemoteMergeChange,
 ) -> Result<(), StorageError> {
     if let Some(checkpoint) = &change.checkpoint {
         if checkpoint.bytes.is_empty()
-            || Sha256Hex::decode(&checkpoint.hash).is_none()
             || checkpoint
                 .through_cursor
                 .as_deref()
@@ -266,12 +272,10 @@ fn validate_pull_merge_change(
     let mut previous: Option<&str> = None;
     let mut effect_ids = FxHashSet::default();
     for effect in &change.effects {
-        if effect.effect_id.is_empty()
-            || effect.cursor.is_empty()
+        if effect.cursor.is_empty()
             || effect.payload.is_empty()
-            || Sha256Hex::decode(&effect.hash).is_none()
             || crate::types::payload_digest(&effect.payload) != effect.hash
-            || !effect_ids.insert(effect.effect_id.as_str())
+            || !effect_ids.insert(effect.effect_id)
             || folded.is_some_and(|cursor| effect.cursor.as_str() <= cursor)
             || previous.is_some_and(|cursor| effect.cursor.as_str() < cursor)
         {
@@ -508,7 +512,7 @@ impl Txn<'_> {
             return Ok(false);
         };
         let reference = crate::types::MergeCheckpointRef {
-            hash: pulled.hash.clone(),
+            hash: pulled.hash,
             through_cursor: pulled.through_cursor.clone(),
         };
         // The checkpoint the field already stands on was written when it was first pulled.
@@ -521,7 +525,7 @@ impl Txn<'_> {
             row_id: local_id.to_owned(),
             field: change.field.clone(),
             kind: change.kind,
-            hash: pulled.hash.clone(),
+            hash: pulled.hash,
             through_cursor: pulled.through_cursor.clone(),
             bytes: pulled.bytes.clone(),
             created_time: now_ms,
@@ -689,7 +693,7 @@ impl Txn<'_> {
                 table: op.table.clone(),
                 row_id: op.row_id.clone(),
                 field: op.field.clone(),
-                effect_id: op.effect_id.clone(),
+                effect_id: op.effect_id.to_vec(),
             });
         }
         Ok(references)
@@ -712,7 +716,7 @@ impl Txn<'_> {
             .map(|effect| {
                 self.merge_effect_row_read(
                     &FieldAt::new(&effect.table, &effect.row_id, &effect.field),
-                    &effect.effect_id,
+                    queued_effect_id(effect)?,
                 )?
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable(format!(
@@ -864,19 +868,19 @@ impl Txn<'_> {
     fn remote_push_refuse(
         &self,
         settlement: &RemoteSettlementWrite,
-        refused: &[String],
+        refused: &[crate::types::EffectId],
     ) -> Result<Vec<crate::types::RetainedRevision>, StorageError> {
         if refused.is_empty() {
             return Ok(Vec::new());
         }
-        let only = refused.iter().map(String::as_str).collect::<FxHashSet<_>>();
+        let only = refused.iter().collect::<FxHashSet<_>>();
         let push = self.queued_push(&settlement.mutation_id)?.ok_or_else(|| {
             StorageError::Unsatisfiable("settled push envelope is missing".to_owned())
         })?;
         let mut rows = Vec::new();
         let mut seen = FxHashSet::default();
         for reference in &push.merge {
-            if !only.contains(reference.effect_id.as_str()) {
+            if !only.contains(queued_effect_id(reference)?) {
                 continue;
             }
             let row = (reference.table.as_str(), reference.row_id.as_str());
@@ -950,13 +954,13 @@ impl Txn<'_> {
             let push = self.queued_push(op_id)?.ok_or_else(|| {
                 StorageError::Unsatisfiable("settled push envelope is missing".to_owned())
             })?;
-            let referenced: FxHashSet<&str> = push
+            let referenced: FxHashSet<&[u8]> = push
                 .merge
                 .iter()
-                .map(|reference| reference.effect_id.as_str())
+                .map(|reference| reference.effect_id.as_slice())
                 .collect();
             for write in merge {
-                if !referenced.contains(write.effect_id.as_str()) {
+                if !referenced.contains(write.effect_id.as_slice()) {
                     return Err(StorageError::Unsatisfiable(
                         "settled merge effect is not in its push envelope".to_owned(),
                     ));
@@ -974,7 +978,7 @@ impl Txn<'_> {
                     write.table.as_bytes(),
                     write.id.as_bytes(),
                     write.field.as_bytes(),
-                    write.effect_id.as_bytes(),
+                    write.effect_id.as_slice(),
                 ]),
             )?;
         }
@@ -1185,7 +1189,7 @@ impl Txn<'_> {
     pub(super) fn merge_reject_envelope(
         &self,
         mutation_id: &str,
-        only: Option<&FxHashSet<&str>>,
+        only: Option<&FxHashSet<&crate::types::EffectId>>,
     ) -> Result<(), StorageError> {
         let push = self.queued_push(mutation_id)?.ok_or_else(|| {
             StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
@@ -1195,7 +1199,7 @@ impl Txn<'_> {
             let table = reference.table.as_str();
             let row_id = reference.row_id.as_str();
             let field = reference.field.as_str();
-            let effect_id = reference.effect_id.as_str();
+            let effect_id = queued_effect_id(reference)?;
             if only.is_some_and(|only| !only.contains(effect_id)) {
                 continue;
             }

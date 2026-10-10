@@ -176,8 +176,8 @@ export default defineSchema({
   }).index("by_table_and_prefix_and_page", ["table", "prefix", "page"]),
 
   lineages: defineTable({
-    key: v.string(),
-    finalKey: v.string(),
+    key: v.bytes(),
+    finalKey: v.bytes(),
     table: v.string(),
     rowId: v.string(),
     field: v.string(),
@@ -212,7 +212,7 @@ export default defineSchema({
 
   effects: defineTable({
     fieldId: v.id("fields"),
-    effectId: v.string(),
+    effectId: v.bytes(),
     table: v.string(),
     rowId: v.string(),
     field: v.string(),
@@ -228,7 +228,7 @@ export default defineSchema({
     /** The effect's place among the effects one mutation applied to this field; a page never splits them. */
     ordinal: v.number(),
     bytes: v.bytes(),
-    hash: v.string(),
+    hash: v.bytes(),
     createdAt: v.number(),
   })
     .index("by_fieldid_and_effectid", ["fieldId", "effectId"])
@@ -261,7 +261,7 @@ export default defineSchema({
   groups: defineTable({
     fieldId: v.id("fields"),
     groupId: v.bytes(),
-    effectId: v.string(),
+    effectId: v.bytes(),
     height: v.int64(),
     /** Its effect's place in the log. */
     appendCursor: v.commitTs(),
@@ -345,7 +345,7 @@ export default defineSchema({
     image: v
       .object({
         bytes: v.number(),
-        hash: v.string(),
+        hash: v.bytes(),
         through: v.commitTs(),
         logBytes: v.number(),
       })
@@ -443,9 +443,9 @@ export default defineSchema({
     "key",
   ]),
 
-  /** A content-addressed blob; one an image is still being written to has no hash yet (`""`). */
+  /** A content-addressed blob; one an image is still being written to has no hash yet (empty). */
   blobs: defineTable({
-    hash: v.string(),
+    hash: v.bytes(),
     bytes: v.number(),
     chunks: v.number(),
     createdAt: v.number(),
@@ -456,7 +456,7 @@ export default defineSchema({
     blobId: v.id("blobs"),
     ordinal: v.number(),
     bytes: v.bytes(),
-    hash: v.string(),
+    hash: v.bytes(),
   }).index("by_blobid_and_ordinal", ["blobId", "ordinal"]),
 
   revisions: defineTable({

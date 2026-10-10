@@ -24,14 +24,15 @@ impl Txn<'_> {
                 StorageError::Unsatisfiable("rejected merge group is malformed".into())
             })?;
         let (actor, counter) = split(&root);
-        let mut pending: FxHashMap<[u8; 24], (String, Witness)> = FxHashMap::default();
+        let mut pending: FxHashMap<[u8; 24], (crate::types::EffectId, Witness)> =
+            FxHashMap::default();
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             keys.effects_pending(Place::new(&identity, at), &mut |effect_id, payload| {
                 let group = merge::decode_group(payload)
                     .map_err(|error| StorageError::Inadmissible(error.refusal()))?;
                 if let Some(id) = payload.get(GROUP).and_then(|id| id.try_into().ok()) {
-                    pending.insert(id, (effect_id.to_owned(), group.witness));
+                    pending.insert(id, (*effect_id, group.witness));
                 }
                 Ok(true)
             })
@@ -69,7 +70,7 @@ impl Txn<'_> {
             };
             knows.extend(path.into_iter().map(|group| (group, verdict)));
             if verdict {
-                rejected.push(effect_id.as_str());
+                rejected.push(effect_id);
             }
         }
         for effect_id in rejected {

@@ -9,6 +9,7 @@ import {
 import { ADMISSION_CODES, type AdmissionCode } from "../merge/refusal";
 import { canonicalJson, hashValue } from "../lib/hash";
 import { record } from "../lib/record";
+import { unbuffer } from "../merge/identity";
 import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
 import { readWitnessValidator } from "./witness";
 import { revisionValidator } from "../contract/revision";
@@ -127,16 +128,16 @@ export const replayRequestValidator = v.object({
 });
 
 export function withCarriedEffectRows(
-  carried: Array<{ effectId: string; rowId: string }>,
+  carried: Array<{ effectId: ArrayBuffer; rowId: string }>,
   settlement: Settlement,
 ): Settlement {
   if (carried.length === 0 || settlement.merge.length === 0) return settlement;
-  const rows = new Map(carried.map((effect) => [effect.effectId, effect.rowId]));
+  const rows = new Map(carried.map((effect) => [unbuffer(effect.effectId), effect.rowId]));
   return {
     ...settlement,
     merge: settlement.merge.map((effect) => ({
       ...effect,
-      rowId: rows.get(effect.effectId) ?? effect.rowId,
+      rowId: rows.get(unbuffer(effect.effectId)) ?? effect.rowId,
     })),
   };
 }

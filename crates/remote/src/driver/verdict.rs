@@ -477,7 +477,7 @@ fn applied_merge_writes(
     queued: &PushEnvelope,
     prepared: &PushEnvelope,
     response: &PushResponse,
-) -> RemoteResult<(Vec<storage::MergeRemoteWrite>, Vec<String>)> {
+) -> RemoteResult<(Vec<storage::MergeRemoteWrite>, Vec<storage::EffectId>)> {
     if prepared.merge.len() != queued.merge.len() {
         return Err(RemoteError::protocol(
             "applied settlement merge acknowledgements do not match the envelope",
@@ -500,7 +500,7 @@ fn applied_merge_writes(
         }
         let Some(settled) = acknowledged.next_if(|settled| settled.effect_id == prepared.effect_id)
         else {
-            refused.push(local.effect_id.clone());
+            refused.push(local.effect_id);
             continue;
         };
         if settled.table != prepared.table
@@ -518,9 +518,9 @@ fn applied_merge_writes(
             id: local.row_id.clone(),
             field: local.field.clone(),
             kind: local.kind,
-            effect_id: local.effect_id.clone(),
+            effect_id: local.effect_id,
             payload: prepared.payload.clone(),
-            hash: prepared.hash.clone(),
+            hash: prepared.hash,
         });
     }
     if acknowledged.next().is_some() {

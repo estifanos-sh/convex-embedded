@@ -246,20 +246,19 @@ fn jobs() -> Vec<ScheduledJob> {
 }
 
 fn effect(
-    effect_id: String,
+    effect_id: crate::types::EffectId,
     kind: MergeFieldKind,
     status: MergeEffectStatus,
     full: bool,
 ) -> MergeEffectRecord {
     MergeEffectRecord {
         effect_id,
-        actor_id: text(full, "actor"),
         table: TABLE.to_owned(),
         row_id: ROW.to_owned(),
         field: FIELD.to_owned(),
         kind,
         payload: vec![1, 2, 3],
-        hash: "hash".to_owned(),
+        hash: [7; 32],
         intent: full.then(value),
         status,
         append_cursor: text(full, "cursor"),
@@ -267,19 +266,18 @@ fn effect(
     }
 }
 
+fn sample_id(n: usize) -> crate::types::EffectId {
+    [u8::try_from(n).unwrap_or(u8::MAX); 32]
+}
+
 /// Every effect status with every optional field, and every field kind with none.
 fn effects() -> Vec<MergeEffectRecord> {
     let by_status = effect_statuses()
         .enumerate()
-        .map(|(n, status)| effect(format!("effect:{n}"), MergeFieldKind::Text, status, true));
-    let by_kind = field_kinds().enumerate().map(|(n, kind)| {
-        effect(
-            format!("effect:kind:{n}"),
-            kind,
-            MergeEffectStatus::Pending,
-            false,
-        )
-    });
+        .map(|(n, status)| effect(sample_id(n), MergeFieldKind::Text, status, true));
+    let by_kind = field_kinds()
+        .enumerate()
+        .map(|(n, kind)| effect(sample_id(n + 0x80), kind, MergeEffectStatus::Pending, false));
     by_status.chain(by_kind).collect()
 }
 
@@ -485,7 +483,7 @@ fn migration() -> Vec<(String, Vec<u8>)> {
         table: TABLE.to_owned(),
         row_id: ROW.to_owned(),
         field: FIELD.to_owned(),
-        effect_id: "effect".to_owned(),
+        effect_id: vec![5; 32],
     };
     records.push((CANDIDATE_COPY_CURSOR_KEY.to_owned(), merge.encode()));
     for full in BRANCHES {
@@ -782,7 +780,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                             version: 3,
                             accepted_cursor: text(full, "accepted"),
                             checkpoint: full.then(|| MergeCheckpointRef {
-                                hash: "checkpoint".to_owned(),
+                                hash: [6; 32],
                                 through_cursor: Some("through".to_owned()),
                             }),
                             held: full,
@@ -801,7 +799,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     version: 3,
                     accepted_cursor: None,
                     checkpoint: Some(MergeCheckpointRef {
-                        hash: "checkpoint".to_owned(),
+                        hash: [6; 32],
                         through_cursor: None,
                     }),
                     held: true,
@@ -824,7 +822,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                             row_id: ROW.to_owned(),
                             field: format!("{kind:?}:{full}"),
                             kind,
-                            hash: "checkpoint".to_owned(),
+                            hash: [6; 32],
                             through_cursor: text(full, "through"),
                             bytes: vec![1, 2, 3],
                             created_time: 2,

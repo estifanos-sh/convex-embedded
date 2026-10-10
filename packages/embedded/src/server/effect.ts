@@ -3,7 +3,7 @@ import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
 import type { cutValidator, mergeEffectValidator } from "../component/model";
 import { bytesHash, canonicalJson } from "../lib/hash";
-import { SEED_ACTOR, hex, unbinary } from "../merge/identity";
+import { SEED_ACTOR, sameBytes } from "../merge/identity";
 import { Editor, type LocatedScalar } from "../merge/editor";
 import type { Diff } from "../merge/diff";
 import { Patch } from "../merge/patch";
@@ -16,7 +16,7 @@ import { convexErrorData, replayFailure, type InsertMatch } from "./replay";
 import type { MergeFields } from "./define";
 import type { Installation } from "./installation";
 import type { MergeField } from "../schema/define";
-import { Frame } from "../merge/frame";
+import { Frame, Update } from "../merge/frame";
 import { Edit } from "../component/merge/edit";
 import { diffed, hostedWrite } from "./edits";
 import { Nested } from "../merge/nested";
@@ -26,6 +26,17 @@ import { rootKind } from "../component/merge/engine";
 
 function refused(message: string): ConvexError<{ code: string; message: string }> {
   return new ConvexError({ code: "EMBEDDED_MERGE_EFFECT", message });
+}
+
+/** Whether an initializer's payload carries groups, every one the seed actor's. */
+function seeded(payload: ArrayBuffer): boolean {
+  try {
+    const { frames } = Update.decode(new Uint8Array(payload));
+    return frames.length > 0 && frames.every(({ group }) => group.actorId === SEED_ACTOR);
+  } catch (error) {
+    if (error instanceof Refusal) return false;
+    throw error;
+  }
 }
 
 type MergeEffect = Infer<typeof mergeEffectValidator>;
@@ -130,7 +141,7 @@ export class EffectCursor {
         !kind ||
         !fields.has(effect.field) ||
         effect.kind !== kind ||
-        effect.actorId !== hex(unbinary(SEED_ACTOR)) ||
+        !seeded(effect.payload) ||
         canonicalJson("value" in effect.intent ? effect.intent.value : undefined) !==
           canonicalJson(fields.get(effect.field)) ||
         !this.bindRow(effect, effect.table, rowId)
@@ -189,10 +200,9 @@ export class EffectCursor {
       if (declared.kind === "set")
         memberCheck(declared.member, effect.payload, effect.table, effect.rowId);
       if (
-        effect.effectId.length === 0 ||
+        effect.effectId.byteLength === 0 ||
         effect.payload.byteLength === 0 ||
-        effect.hash !== (await bytesHash(effect.payload)) ||
-        ("updateHash" in effect.intent && effect.intent.updateHash !== effect.hash)
+        !sameBytes(effect.hash, bytesHash(effect.payload))
       ) {
         throw refused("merge effect identity or causal bytes are invalid.");
       }

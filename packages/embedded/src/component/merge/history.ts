@@ -128,7 +128,7 @@ export interface Held {
  * that holds the whole field.
  */
 export interface History {
-  /** The canonical lineage key every group of the field names, as hex. */
+  /** The canonical lineage key every group of the field names, as a byte string. */
   readonly lineage: string;
   /** A group this history holds, withheld or placed. */
   held(groupId: string): Held | undefined;

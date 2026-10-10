@@ -1,7 +1,7 @@
 import { record } from "./record";
 import { Value } from "../runtime/value";
 
-import { sha256Bytes } from "./sha";
+import { sha256Bytes, sha256Digest } from "./sha";
 import { Writer } from "./writer";
 
 /** The SHA-256 of a Convex value's one encoding, the bytes `crates/value` `Value::encode` writes. */
@@ -11,12 +11,13 @@ export async function hashValue(value: unknown): Promise<string> {
   return sha256Bytes(out.finish());
 }
 
-export async function bytesHash(bytes: BufferSource): Promise<string> {
-  return sha256Bytes(
+/** The SHA-256 of bytes, as a Convex `v.bytes()` value holds it. */
+export function bytesHash(bytes: BufferSource): ArrayBuffer {
+  return sha256Digest(
     ArrayBuffer.isView(bytes)
       ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
       : new Uint8Array(bytes),
-  );
+  ).slice().buffer;
 }
 
 export async function hashDocument(

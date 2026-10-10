@@ -125,6 +125,14 @@ impl Fields {
         }
     }
 
+    /// A SHA-256 digest or an id of its width.
+    pub(crate) fn digest(&mut self, name: &str) -> RemoteResult<storage::Digest> {
+        match self.required(name)? {
+            Value::Bytes(bytes) => bytes.try_into().map_err(|_| self.invalid(name, "32 bytes")),
+            _ => Err(self.invalid(name, "32 bytes")),
+        }
+    }
+
     /// Bytes the result may omit, or spell as `null`.
     pub(crate) fn optional_bytes(&mut self, name: &str) -> RemoteResult<Option<Vec<u8>>> {
         match self.optional(name) {

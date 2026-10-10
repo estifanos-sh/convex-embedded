@@ -1,4 +1,4 @@
-import { sha256 } from "./hash";
+import { sha256, sha256Sync } from "./hash";
 import * as domain from "./domain";
 
 export const ACTOR_BYTES = 16;
@@ -61,6 +61,10 @@ export const concat = (...parts: readonly Uint8Array[]): Uint8Array<ArrayBuffer>
   return output;
 };
 
+/** Whether two `v.bytes()` values hold the same bytes. */
+export const sameBytes = (left: ArrayBuffer, right: ArrayBuffer): boolean =>
+  compareBytes(new Uint8Array(left), new Uint8Array(right)) === 0;
+
 export const compareBytes = (left: Uint8Array, right: Uint8Array): number => {
   for (const [index, byte] of left.entries()) {
     const other = right[index];
@@ -112,6 +116,7 @@ export async function lineageKeyBytes(kind: number, body: Uint8Array): Promise<U
   return await sha256(concat(domain.FIELD_LINEAGE_KEY, Uint8Array.of(kind), length, body));
 }
 
+/** A field's lineage key, as a byte string. */
 export async function lineageKey(
   lineage:
     | { kind: "final"; table: string; rowId: string; field: string }
@@ -119,9 +124,9 @@ export async function lineageKey(
 ): Promise<string> {
   if (lineage.kind === "provisional") {
     if (lineage.digest.length !== 32) fail("invalidLength");
-    return hex(await lineageKeyBytes(1, lineage.digest));
+    return binary(await lineageKeyBytes(1, lineage.digest));
   }
-  return hex(
+  return binary(
     await lineageKeyBytes(
       0,
       concat(framedText(lineage.table), framedText(lineage.rowId), framedText(lineage.field)),
@@ -158,6 +163,13 @@ export async function hostedWriter(at: {
   actor[6] = 0;
   return binary(actor);
 }
+
+/**
+ * The effect a hosted writer's group lands as, named by the group: a digest under its own domain,
+ * as wide as a device's effect id, which digests the device's commit under another.
+ */
+export const hostedEffect = (group: string): ArrayBuffer =>
+  sha256Sync(concat(domain.HOSTED_EFFECT, unbinary(group))).slice().buffer;
 
 /** The actor when it lies in the hosted writer namespace, else `undefined`. */
 export function hostedActor(actorId: string): string | undefined {

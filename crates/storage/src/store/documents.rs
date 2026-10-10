@@ -595,7 +595,7 @@ impl Txn<'_> {
                     op.table.as_bytes(),
                     op.row_id.as_bytes(),
                     op.field.as_bytes(),
-                    op.effect_id.as_bytes(),
+                    op.effect_id.as_slice(),
                 ]),
                 &crate::types::Origin::MergeEffect {
                     commit_seq: result.commit_seq,
