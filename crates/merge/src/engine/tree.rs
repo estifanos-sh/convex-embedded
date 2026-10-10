@@ -87,9 +87,10 @@ impl TreeState {
             .map(|node| (*node, None))
             .collect();
         while let Some((node, parent)) = pending.pop() {
-            let Operation::TreeInsert { value, .. } = topology.inserts[&node].operation() else {
+            let Operation::TreeInsert(inserted) = topology.inserts[&node].operation() else {
                 continue;
             };
+            let value = &inserted.value;
             let index = tree.nodes.len();
             tree.nodes.push(super::ObservedNode {
                 id: node,
@@ -116,8 +117,8 @@ impl TreeState {
         let mut removed = HashSet::<OperationId>::default();
         for op in self.operations.values() {
             match op.operation() {
-                Operation::TreeInsert { id, .. } => {
-                    inserts.insert(*id, op);
+                Operation::TreeInsert(insert) => {
+                    inserts.insert(insert.id, op);
                 }
                 Operation::TreeRetract { node_id, .. } => {
                     removed.insert(*node_id);
@@ -208,29 +209,19 @@ impl TreeState {
 }
 
 fn parent_of(op: &OpRef) -> Option<OperationId> {
-    match op.operation() {
-        Operation::TreeInsert { parent_node_id, .. }
-        | Operation::TreeMove { parent_node_id, .. } => *parent_node_id,
-        _ => None,
-    }
+    op.operation()
+        .tree_place()
+        .and_then(|(_, parent, _)| parent)
 }
 
 fn after_of(op: &OpRef) -> Option<OperationId> {
-    match op.operation() {
-        Operation::TreeInsert {
-            after_position_id, ..
-        }
-        | Operation::TreeMove {
-            after_position_id, ..
-        } => *after_position_id,
-        _ => None,
-    }
+    op.operation().tree_place().and_then(|(_, _, after)| after)
 }
 
 /// The node a tree placement places: an insert's own, a move's named one.
 fn node_of(op: &OpRef) -> Option<OperationId> {
     match op.operation() {
-        Operation::TreeInsert { .. } | Operation::TreeMove { .. } => op.operation().element(),
+        Operation::TreeInsert(_) | Operation::TreeMove(_) => op.operation().element(),
         _ => None,
     }
 }

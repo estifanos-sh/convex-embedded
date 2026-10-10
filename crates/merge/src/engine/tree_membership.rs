@@ -281,12 +281,10 @@ impl Siblings {
 impl Membership {
     pub(super) fn add(&mut self, op: &OpRef) {
         match op.operation() {
-            Operation::TreeInsert {
-                id, parent_node_id, ..
-            } => {
-                let node = self.node(*id);
+            Operation::TreeInsert(insert) => {
+                let node = self.node(insert.id);
                 self.records[node].insert = Some(op.clone());
-                let parent = self.under(*parent_node_id);
+                let parent = self.under(insert.parent_node_id);
                 self.records[node]
                     .candidates
                     .insert(op.priority(), (parent, op.clone()));
@@ -298,13 +296,9 @@ impl Membership {
                 self.settle_on(node);
                 self.drain();
             }
-            Operation::TreeMove {
-                node_id,
-                parent_node_id,
-                ..
-            } => {
-                let node = self.node(*node_id);
-                let parent = self.under(*parent_node_id);
+            Operation::TreeMove(placed) => {
+                let node = self.node(placed.node_id);
+                let parent = self.under(placed.parent_node_id);
                 self.records[node]
                     .candidates
                     .insert(op.priority(), (parent, op.clone()));
@@ -740,9 +734,10 @@ impl Membership {
             .as_ref()
             .expect("a rendered node has an insert");
         let (parent, placement) = record.placement().expect("a rendered node has a placement");
-        let Operation::TreeInsert { value, .. } = insert.operation() else {
+        let Operation::TreeInsert(inserted) = insert.operation() else {
             unreachable!("a node is introduced by its insert")
         };
+        let value = &inserted.value;
         let parent = match parent {
             Parent::Node(parent) => Some(&self.records[parent]),
             Parent::Root | Parent::Unplaced => None,

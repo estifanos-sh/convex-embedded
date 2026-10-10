@@ -302,9 +302,9 @@ impl Engine {
             }
         }
         match operation {
-            Operation::SequenceInsert {
-                after_position_id, ..
-            } => self.judge_sequence_anchor(source, *after_position_id),
+            Operation::SequenceInsert(insert) => {
+                self.judge_sequence_anchor(source, insert.after_position_id)
+            }
             Operation::SequenceMove {
                 element_id,
                 after_position_id,
@@ -316,19 +316,12 @@ impl Engine {
             Operation::SequenceRetract { element_id, .. } => self
                 .within(source, *element_id, Accepts::Element, false)
                 .map(drop),
-            Operation::TreeInsert {
-                parent_node_id,
-                after_position_id,
-                ..
-            } => self.judge_tree_placement(source, *parent_node_id, *after_position_id),
-            Operation::TreeMove {
-                node_id,
-                parent_node_id,
-                after_position_id,
-                ..
-            } => {
-                self.within(source, *node_id, Accepts::Node, false)?;
-                self.judge_tree_placement(source, *parent_node_id, *after_position_id)
+            Operation::TreeInsert(insert) => {
+                self.judge_tree_placement(source, insert.parent_node_id, insert.after_position_id)
+            }
+            Operation::TreeMove(placed) => {
+                self.within(source, placed.node_id, Accepts::Node, false)?;
+                self.judge_tree_placement(source, placed.parent_node_id, placed.after_position_id)
             }
             Operation::TreeRetract { node_id, .. } => self
                 .within(source, *node_id, Accepts::Node, false)
@@ -341,9 +334,10 @@ impl Engine {
                     self.insert_length(source, scalar.operation_id, true)?,
                 )
             }),
-            Operation::TextRetract { scalars, .. }
-            | Operation::TextMarkAssign { scalars, .. }
-            | Operation::TextMarkRetract { scalars, .. } => {
+            Operation::TextRetract { .. }
+            | Operation::TextMarkAssign(_)
+            | Operation::TextMarkRetract { .. } => {
+                let scalars = operation.named_scalars().unwrap_or_default();
                 // The wire lists one insertion's runs together, so each insertion is judged once,
                 // and a run is in range exactly when its last scalar is.
                 let mut judged: Option<(OperationId, usize)> = None;
@@ -501,11 +495,10 @@ impl Engine {
         let Some(anchor) = anchor else {
             return Ok(());
         };
-        let anchor_parent = match self.within(source, anchor, Accepts::TreePlacement, true)? {
-            Operation::TreeInsert { parent_node_id, .. }
-            | Operation::TreeMove { parent_node_id, .. } => *parent_node_id,
-            _ => None,
-        };
+        let anchor_parent = self
+            .within(source, anchor, Accepts::TreePlacement, true)?
+            .tree_place()
+            .and_then(|(_, parent, _)| parent);
         if anchor_parent == parent {
             Ok(())
         } else {
@@ -573,14 +566,11 @@ impl Accepts {
             (Self::Create, Operation::ContainerCreate { .. })
                 | (
                     Self::Element | Self::SequencePlacement,
-                    Operation::SequenceInsert { .. }
+                    Operation::SequenceInsert(_)
                 )
                 | (Self::SequencePlacement, Operation::SequenceMove { .. })
-                | (
-                    Self::Node | Self::TreePlacement,
-                    Operation::TreeInsert { .. }
-                )
-                | (Self::TreePlacement, Operation::TreeMove { .. })
+                | (Self::Node | Self::TreePlacement, Operation::TreeInsert(_))
+                | (Self::TreePlacement, Operation::TreeMove(_))
                 | (Self::TextInsert, Operation::TextInsert { .. })
         )
     }
@@ -589,12 +579,12 @@ impl Accepts {
 /// The container kind an operation writes into.
 fn needed_kind(operation: &Operation) -> Option<ContainerKind> {
     implied_kind(operation).or(match operation {
-        Operation::SequenceInsert { .. }
+        Operation::SequenceInsert(_)
         | Operation::SequenceMove { .. }
         | Operation::SequenceRetract { .. } => Some(ContainerKind::Sequence),
-        Operation::TreeInsert { .. }
-        | Operation::TreeMove { .. }
-        | Operation::TreeRetract { .. } => Some(ContainerKind::Tree),
+        Operation::TreeInsert(_) | Operation::TreeMove(_) | Operation::TreeRetract { .. } => {
+            Some(ContainerKind::Tree)
+        }
         _ => None,
     })
 }
@@ -617,10 +607,10 @@ pub(super) struct Nesting {
 fn item_depth(operation: &Operation, depth: usize) -> Option<usize> {
     match operation {
         Operation::CellAssign { .. } => Some(depth),
-        Operation::SetAdd { .. }
-        | Operation::MapAssign { .. }
-        | Operation::SequenceInsert { .. } => Some(depth + 1),
-        Operation::TreeInsert { .. } => Some(depth + 2),
+        Operation::SetAdd { .. } | Operation::MapAssign { .. } | Operation::SequenceInsert(_) => {
+            Some(depth + 1)
+        }
+        Operation::TreeInsert(_) => Some(depth + 2),
         _ => None,
     }
 }
@@ -674,12 +664,8 @@ fn exceeds(value: &CanonicalValue, at: usize) -> bool {
 /// The value an operation publishes, for the operations that may own a container.
 fn published_value(operation: &Operation) -> Option<&CanonicalValue> {
     match operation {
-        Operation::CellAssign { value, .. }
-        | Operation::SetAdd { value, .. }
-        | Operation::MapAssign { value, .. }
-        | Operation::SequenceInsert { value, .. }
-        | Operation::TreeInsert { value, .. } => Some(value),
-        _ => None,
+        Operation::TextMarkAssign(_) => None,
+        _ => operation.written(),
     }
 }
 

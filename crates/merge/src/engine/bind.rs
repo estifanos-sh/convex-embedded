@@ -225,8 +225,8 @@ impl Engine {
 /// is hidden, and a visible element's own container is materialized by that very insert.
 fn rendering_references(operation: &Operation) -> Vec<Address> {
     match operation {
-        Operation::SequenceInsert { container_id, .. }
-        | Operation::TreeInsert { container_id, .. } => vec![*container_id],
+        Operation::SequenceInsert(insert) => vec![insert.container_id],
+        Operation::TreeInsert(insert) => vec![insert.container_id],
         _ => referenced_containers(operation),
     }
 }

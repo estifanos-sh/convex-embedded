@@ -188,13 +188,7 @@ fn collect_value_containers(value: &CanonicalValue, into: &mut Vec<OperationId>)
 
 fn referenced_containers(operation: &Operation) -> Vec<Address> {
     let mut published = Vec::new();
-    if let Operation::CellAssign { value, .. }
-    | Operation::SetAdd { value, .. }
-    | Operation::MapAssign { value, .. }
-    | Operation::SequenceInsert { value, .. }
-    | Operation::TextMarkAssign { value, .. }
-    | Operation::TreeInsert { value, .. } = operation
-    {
+    if let Some(value) = operation.written() {
         collect_value_containers(value, &mut published);
     }
     operation
@@ -212,37 +206,41 @@ fn implied_kind(operation: &Operation) -> Option<ContainerKind> {
         Operation::MapAssign { .. } | Operation::MapRetract { .. } => Some(ContainerKind::Map),
         Operation::TextInsert { .. }
         | Operation::TextRetract { .. }
-        | Operation::TextMarkAssign { .. }
+        | Operation::TextMarkAssign(_)
         | Operation::TextMarkRetract { .. } => Some(ContainerKind::Text),
         Operation::ContainerCreate { .. }
-        | Operation::SequenceInsert { .. }
+        | Operation::SequenceInsert(_)
         | Operation::SequenceMove { .. }
         | Operation::SequenceRetract { .. }
-        | Operation::TreeInsert { .. }
-        | Operation::TreeMove { .. }
+        | Operation::TreeInsert(_)
+        | Operation::TreeMove(_)
         | Operation::TreeRetract { .. }
         | Operation::Elided { .. } => None,
     }
 }
 
+/// The large states sit behind a box, as text and tree do, so a cell's or count's slot pays for
+/// its own state rather than a sequence's.
 #[derive(Clone)]
 enum KindState {
     Cell(CellState),
     Count(CountState),
-    Set(SetState),
-    Map(MapState),
-    Sequence(SequenceState),
+    Set(Box<SetState>),
+    Map(Box<MapState>),
+    Sequence(Box<SequenceState>),
     Text(Box<TextState>),
     Tree(Box<TreeState>),
 }
+
+const _: () = assert!(size_of::<KindState>() <= 80);
 
 impl KindState {
     fn new(kind: ContainerKind, seed: [u8; 16]) -> Self {
         match kind {
             ContainerKind::Count => Self::Count(CountState::default()),
-            ContainerKind::Set => Self::Set(SetState::default()),
-            ContainerKind::Map => Self::Map(MapState::default()),
-            ContainerKind::Sequence => Self::Sequence(SequenceState::default()),
+            ContainerKind::Set => Self::Set(Box::default()),
+            ContainerKind::Map => Self::Map(Box::default()),
+            ContainerKind::Sequence => Self::Sequence(Box::default()),
             ContainerKind::Text => Self::Text(Box::new(TextState::seeded(seed))),
             ContainerKind::Tree => Self::Tree(Box::default()),
             ContainerKind::Cell => Self::Cell(CellState::default()),

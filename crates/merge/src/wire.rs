@@ -392,12 +392,8 @@ fn resolve_value_kinds(value: &mut CanonicalValue, creates: &HashMap<OperationId
 /// two decoders can disagree about which operation owns a container in one frame.
 fn operation_value(operation: &Operation) -> Option<&CanonicalValue> {
     match operation {
-        Operation::CellAssign { value, .. }
-        | Operation::SetAdd { value, .. }
-        | Operation::MapAssign { value, .. }
-        | Operation::SequenceInsert { value, .. }
-        | Operation::TreeInsert { value, .. } => Some(value),
-        _ => None,
+        Operation::TextMarkAssign(_) => None,
+        _ => operation.written(),
     }
 }
 
@@ -406,10 +402,10 @@ fn operation_value_mut(operation: &mut Operation) -> Option<&mut CanonicalValue>
         Operation::CellAssign { value, .. }
         | Operation::SetAdd { value, .. }
         | Operation::SetRetract { value, .. }
-        | Operation::MapAssign { value, .. }
-        | Operation::SequenceInsert { value, .. }
-        | Operation::TextMarkAssign { value, .. }
-        | Operation::TreeInsert { value, .. } => Some(value),
+        | Operation::MapAssign { value, .. } => Some(value),
+        Operation::SequenceInsert(insert) => Some(&mut insert.value),
+        Operation::TextMarkAssign(mark) => Some(&mut mark.value),
+        Operation::TreeInsert(insert) => Some(&mut insert.value),
         _ => None,
     }
 }
@@ -584,12 +580,12 @@ fn read_addressed(
         },
         0x07 => {
             let after_position_id = read_optional_operation(reader)?;
-            Operation::SequenceInsert {
+            Operation::SequenceInsert(Box::new(crate::protocol::SequenceInsert {
                 id,
                 container_id,
                 after_position_id,
                 value: read_value(reader, 0)?,
-            }
+            }))
         }
         0x08 => {
             let element_id = read_operation_id(reader)?;
@@ -643,14 +639,14 @@ fn read_text_or_tree(
             let key = read_string(reader)?;
             let value = read_value(reader, 0)?;
             let affinity = affinity_of(read_affinity(reader)?);
-            Operation::TextMarkAssign {
+            Operation::TextMarkAssign(Box::new(crate::protocol::MarkAssign {
                 id,
                 container_id,
                 scalars,
                 key,
                 value,
                 affinity,
-            }
+            }))
         }
         0x0d => {
             let scalars = read_scalar_ids(reader)?;
@@ -667,23 +663,23 @@ fn read_text_or_tree(
         0x0e => {
             let parent_node_id = read_optional_operation(reader)?;
             let after_position_id = read_optional_operation(reader)?;
-            Operation::TreeInsert {
+            Operation::TreeInsert(Box::new(crate::protocol::TreeInsert {
                 id,
                 container_id,
                 parent_node_id,
                 after_position_id,
                 value: read_value(reader, 0)?,
-            }
+            }))
         }
         0x0f => {
             let node_id = read_operation_id(reader)?;
-            Operation::TreeMove {
+            Operation::TreeMove(Box::new(crate::protocol::TreeMove {
                 id,
                 container_id,
                 node_id,
                 parent_node_id: read_optional_operation(reader)?,
                 after_position_id: read_optional_operation(reader)?,
-            }
+            }))
         }
         0x10 => Operation::TreeRetract {
             id,

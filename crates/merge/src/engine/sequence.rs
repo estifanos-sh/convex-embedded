@@ -80,23 +80,20 @@ pub(super) struct SequenceState {
 impl SequenceState {
     pub(super) fn add(&mut self, op: &OpRef) {
         match op.operation() {
-            Operation::SequenceInsert {
-                after_position_id, ..
-            }
-            | Operation::SequenceMove {
-                after_position_id, ..
-            } => {
+            Operation::SequenceInsert(_) | Operation::SequenceMove { .. } => {
                 let placement = op.id();
-                let Some(element) = op.operation().element() else {
+                let (Some(element), Some((_, after_position_id))) =
+                    (op.operation().element(), op.operation().sequence_place())
+                else {
                     return;
                 };
                 self.placements.insert(placement, op.clone());
                 let held = self.elements.entry(element).or_default();
                 held.placements.insert(op.priority(), placement);
-                if matches!(op.operation(), Operation::SequenceInsert { .. }) {
+                if matches!(op.operation(), Operation::SequenceInsert(_)) {
                     held.insert = Some((op.priority(), placement));
                 }
-                match *after_position_id {
+                match after_position_id {
                     Some(anchor) if !self.locations.contains_key(&anchor) => {
                         self.stranded
                             .entry(anchor)
@@ -118,14 +115,11 @@ impl SequenceState {
 
     pub(super) fn remove(&mut self, op: &OpRef) {
         match op.operation() {
-            Operation::SequenceInsert {
-                after_position_id, ..
-            }
-            | Operation::SequenceMove {
-                after_position_id, ..
-            } => {
+            Operation::SequenceInsert(_) | Operation::SequenceMove { .. } => {
                 let placement = op.id();
-                let Some(element) = op.operation().element() else {
+                let (Some(element), Some((_, after_position_id))) =
+                    (op.operation().element(), op.operation().sequence_place())
+                else {
                     return;
                 };
                 if self.placements.remove(&placement).is_none() {
@@ -142,14 +136,14 @@ impl SequenceState {
                     }
                 }
                 if self.locations.contains_key(&placement) {
-                    if let Some(siblings) = self.children.get_mut(after_position_id) {
+                    if let Some(siblings) = self.children.get_mut(&after_position_id) {
                         siblings.retain(|(_, sibling)| *sibling != placement);
                     }
                     for touched in self.cut(placement) {
                         self.render(&touched);
                     }
                 } else if let Some(anchor) = after_position_id {
-                    if let Some(waiting) = self.stranded.get_mut(anchor) {
+                    if let Some(waiting) = self.stranded.get_mut(&anchor) {
                         waiting.retain(|held| *held != placement);
                     }
                 }
@@ -175,16 +169,10 @@ impl SequenceState {
             let Some(op) = self.placements.get(&placement).cloned() else {
                 continue;
             };
-            let (Operation::SequenceInsert {
-                after_position_id, ..
-            }
-            | Operation::SequenceMove {
-                after_position_id, ..
-            }) = op.operation()
-            else {
+            let Some((_, after_position_id)) = op.operation().sequence_place() else {
                 continue;
             };
-            self.place(*after_position_id, placement, op.priority());
+            self.place(after_position_id, placement, op.priority());
             touched.extend(op.operation().element());
             if let Some(waiting) = self.stranded.remove(&placement) {
                 pending.extend(waiting);
@@ -242,20 +230,14 @@ impl SequenceState {
             let Some(op) = self.placements.get(&slot.placement) else {
                 continue;
             };
-            let (Operation::SequenceInsert {
-                after_position_id, ..
-            }
-            | Operation::SequenceMove {
-                after_position_id, ..
-            }) = op.operation()
-            else {
+            let Some((_, after_position_id)) = op.operation().sequence_place() else {
                 continue;
             };
             touched.extend(op.operation().element());
             if at > 0 {
                 if let Some(anchor) = after_position_id {
                     self.stranded
-                        .entry(*anchor)
+                        .entry(anchor)
                         .or_default()
                         .push_back(slot.placement);
                 }
@@ -425,9 +407,10 @@ impl SequenceState {
 }
 
 fn sequence_entry(insert: &OpRef, placement: &OpRef) -> MaterializedSequenceEntry {
-    let Operation::SequenceInsert { value, .. } = insert.operation() else {
+    let Operation::SequenceInsert(inserted) = insert.operation() else {
         unreachable!("an element's entry pairs it with its insert")
     };
+    let value = &inserted.value;
     MaterializedSequenceEntry {
         element_id: crate::ElementId::from_operation(insert.id()),
         position_id: crate::PositionId::from_operation(placement.id()),

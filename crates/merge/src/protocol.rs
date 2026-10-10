@@ -144,12 +144,7 @@ pub enum Operation {
         container_id: Address,
         key: String,
     },
-    SequenceInsert {
-        id: OperationId,
-        container_id: Address,
-        after_position_id: Option<OperationId>,
-        value: CanonicalValue,
-    },
+    SequenceInsert(Box<SequenceInsert>),
     SequenceMove {
         id: OperationId,
         container_id: Address,
@@ -173,15 +168,8 @@ pub enum Operation {
         /// The scalars named, as the wire's ascending runs.
         scalars: Vec<ScalarRun>,
     },
-    TextMarkAssign {
-        id: OperationId,
-        container_id: Address,
-        /// The scalars named, as the wire's ascending runs.
-        scalars: Vec<ScalarRun>,
-        key: String,
-        value: CanonicalValue,
-        affinity: TextMarkAffinity,
-    },
+    /// Boxed, with the tree placements, so the operations most groups carry stay small.
+    TextMarkAssign(Box<MarkAssign>),
     TextMarkRetract {
         id: OperationId,
         container_id: Address,
@@ -190,20 +178,8 @@ pub enum Operation {
         key: String,
         affinity: TextMarkAffinity,
     },
-    TreeInsert {
-        id: OperationId,
-        container_id: Address,
-        parent_node_id: Option<OperationId>,
-        after_position_id: Option<OperationId>,
-        value: CanonicalValue,
-    },
-    TreeMove {
-        id: OperationId,
-        container_id: Address,
-        node_id: OperationId,
-        parent_node_id: Option<OperationId>,
-        after_position_id: Option<OperationId>,
-    },
+    TreeInsert(Box<TreeInsert>),
+    TreeMove(Box<TreeMove>),
     TreeRetract {
         id: OperationId,
         container_id: Address,
@@ -211,12 +187,121 @@ pub enum Operation {
     },
     /// An operation a state image does not carry: a contribution its field had covered, or a
     /// retraction whose coverage is already settled. It holds its ordinal and renders nothing.
-    Elided { id: OperationId },
+    Elided {
+        id: OperationId,
+    },
+}
+
+const _: () = assert!(size_of::<Operation>() <= 112);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SequenceInsert {
+    pub id: OperationId,
+    pub container_id: Address,
+    pub after_position_id: Option<OperationId>,
+    pub value: CanonicalValue,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkAssign {
+    pub id: OperationId,
+    pub container_id: Address,
+    /// The scalars named, as the wire's ascending runs.
+    pub scalars: Vec<ScalarRun>,
+    pub key: String,
+    pub value: CanonicalValue,
+    pub affinity: TextMarkAffinity,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeInsert {
+    pub id: OperationId,
+    pub container_id: Address,
+    pub parent_node_id: Option<OperationId>,
+    pub after_position_id: Option<OperationId>,
+    pub value: CanonicalValue,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeMove {
+    pub id: OperationId,
+    pub container_id: Address,
+    pub node_id: OperationId,
+    pub parent_node_id: Option<OperationId>,
+    pub after_position_id: Option<OperationId>,
 }
 
 impl Operation {
+    /// A sequence placement's container and anchor: an insert's or a move's.
     #[must_use]
-    pub const fn id(&self) -> OperationId {
+    pub fn sequence_place(&self) -> Option<(Address, Option<OperationId>)> {
+        match self {
+            Self::SequenceInsert(insert) => Some((insert.container_id, insert.after_position_id)),
+            Self::SequenceMove {
+                container_id,
+                after_position_id,
+                ..
+            } => Some((*container_id, *after_position_id)),
+            _ => None,
+        }
+    }
+
+    /// A tree placement's container, parent and anchor: an insert's or a move's.
+    #[must_use]
+    pub fn tree_place(&self) -> Option<(Address, Option<OperationId>, Option<OperationId>)> {
+        match self {
+            Self::TreeInsert(insert) => Some((
+                insert.container_id,
+                insert.parent_node_id,
+                insert.after_position_id,
+            )),
+            Self::TreeMove(placed) => Some((
+                placed.container_id,
+                placed.parent_node_id,
+                placed.after_position_id,
+            )),
+            _ => None,
+        }
+    }
+
+    /// The value an operation writes, when it writes one.
+    #[must_use]
+    pub fn written(&self) -> Option<&CanonicalValue> {
+        match self {
+            Self::CellAssign { value, .. }
+            | Self::SetAdd { value, .. }
+            | Self::MapAssign { value, .. } => Some(value),
+            Self::SequenceInsert(insert) => Some(&insert.value),
+            Self::TreeInsert(insert) => Some(&insert.value),
+            Self::TextMarkAssign(mark) => Some(&mark.value),
+            _ => None,
+        }
+    }
+
+    /// A mark's key and the affinity its window freezes with.
+    #[must_use]
+    pub fn mark(&self) -> Option<(&str, TextMarkAffinity)> {
+        match self {
+            Self::TextMarkRetract { key, affinity, .. } => Some((key, *affinity)),
+            Self::TextMarkAssign(mark) => Some((&mark.key, mark.affinity)),
+            _ => None,
+        }
+    }
+
+    /// The scalars a text retraction or mark names.
+    #[must_use]
+    pub fn named_scalars(&self) -> Option<&[ScalarRun]> {
+        match self {
+            Self::TextRetract { scalars, .. } | Self::TextMarkRetract { scalars, .. } => {
+                Some(scalars)
+            }
+            Self::TextMarkAssign(mark) => Some(&mark.scalars),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn id(&self) -> OperationId {
         match self {
             Self::ContainerCreate { id, .. }
             | Self::CellAssign { id, .. }
@@ -225,36 +310,36 @@ impl Operation {
             | Self::SetRetract { id, .. }
             | Self::MapAssign { id, .. }
             | Self::MapRetract { id, .. }
-            | Self::SequenceInsert { id, .. }
             | Self::SequenceMove { id, .. }
             | Self::SequenceRetract { id, .. }
             | Self::TextInsert { id, .. }
             | Self::TextRetract { id, .. }
-            | Self::TextMarkAssign { id, .. }
             | Self::TextMarkRetract { id, .. }
-            | Self::TreeInsert { id, .. }
-            | Self::TreeMove { id, .. }
             | Self::TreeRetract { id, .. }
             | Self::Elided { id } => *id,
+            Self::TextMarkAssign(mark) => mark.id,
+            Self::SequenceInsert(insert) => insert.id,
+            Self::TreeInsert(insert) => insert.id,
+            Self::TreeMove(placed) => placed.id,
         }
     }
 
     /// The element an insert places or a move or retraction names: an insert's own identity.
     #[must_use]
-    pub const fn element(&self) -> Option<OperationId> {
+    pub fn element(&self) -> Option<OperationId> {
         match self {
-            Self::SequenceInsert { id, .. }
-            | Self::TreeInsert { id, .. }
-            | Self::SequenceMove { element_id: id, .. }
+            Self::SequenceMove { element_id: id, .. }
             | Self::SequenceRetract { element_id: id, .. }
-            | Self::TreeMove { node_id: id, .. }
             | Self::TreeRetract { node_id: id, .. } => Some(*id),
+            Self::SequenceInsert(insert) => Some(insert.id),
+            Self::TreeInsert(insert) => Some(insert.id),
+            Self::TreeMove(placed) => Some(placed.node_id),
             _ => None,
         }
     }
 
     #[must_use]
-    pub const fn container_id(&self) -> Option<Address> {
+    pub fn container_id(&self) -> Option<Address> {
         match self {
             Self::CellAssign { container_id, .. }
             | Self::CountAdd { container_id, .. }
@@ -262,16 +347,16 @@ impl Operation {
             | Self::SetRetract { container_id, .. }
             | Self::MapAssign { container_id, .. }
             | Self::MapRetract { container_id, .. }
-            | Self::SequenceInsert { container_id, .. }
             | Self::SequenceMove { container_id, .. }
             | Self::SequenceRetract { container_id, .. }
             | Self::TextInsert { container_id, .. }
             | Self::TextRetract { container_id, .. }
-            | Self::TextMarkAssign { container_id, .. }
             | Self::TextMarkRetract { container_id, .. }
-            | Self::TreeInsert { container_id, .. }
-            | Self::TreeMove { container_id, .. }
             | Self::TreeRetract { container_id, .. } => Some(*container_id),
+            Self::SequenceInsert(insert) => Some(insert.container_id),
+            Self::TextMarkAssign(mark) => Some(mark.container_id),
+            Self::TreeInsert(insert) => Some(insert.container_id),
+            Self::TreeMove(placed) => Some(placed.container_id),
             Self::ContainerCreate { .. } | Self::Elided { .. } => None,
         }
     }

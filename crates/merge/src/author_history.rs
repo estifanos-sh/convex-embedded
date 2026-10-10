@@ -41,24 +41,15 @@ impl AuthorHistory {
             ProtocolOperation::ContainerCreate { id, kind, .. } => {
                 self.kinds.insert(*id, *kind);
             }
-            ProtocolOperation::SequenceInsert {
-                id,
-                container_id,
-                after_position_id,
-                ..
-            }
-            | ProtocolOperation::SequenceMove {
-                id,
-                container_id,
-                after_position_id,
-                ..
-            } => {
-                let Some(element) = operation.element() else {
+            ProtocolOperation::SequenceInsert(_) | ProtocolOperation::SequenceMove { .. } => {
+                let (Some(element), Some((container_id, after_position_id))) =
+                    (operation.element(), operation.sequence_place())
+                else {
                     return;
                 };
-                self.sequences.entry(*container_id).or_default().place(
+                self.sequences.entry(container_id).or_default().place(
                     after_position_id.as_ref().map(raw).as_ref(),
-                    raw(id),
+                    raw(&operation.id()),
                     raw(&element),
                 );
             }
@@ -91,27 +82,16 @@ impl AuthorHistory {
                         .map(|id| scalar(&id)),
                 );
             }
-            ProtocolOperation::TreeInsert {
-                id,
-                container_id,
-                parent_node_id,
-                after_position_id,
-                ..
-            }
-            | ProtocolOperation::TreeMove {
-                id,
-                container_id,
-                parent_node_id,
-                after_position_id,
-                ..
-            } => {
-                let Some(node) = operation.element() else {
+            ProtocolOperation::TreeInsert(_) | ProtocolOperation::TreeMove(_) => {
+                let (Some(node), Some((container_id, parent_node_id, after_position_id))) =
+                    (operation.element(), operation.tree_place())
+                else {
                     return;
                 };
-                self.trees.entry(*container_id).or_default().place(
+                self.trees.entry(container_id).or_default().place(
                     parent_node_id.as_ref().map(raw),
                     after_position_id.as_ref().map(raw).as_ref(),
-                    raw(id),
+                    raw(&operation.id()),
                     raw(&node),
                 );
             }

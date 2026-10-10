@@ -51,17 +51,14 @@ impl MarkWindow {
         window: crate::image::Window,
     ) -> Option<Self> {
         use crate::image::{Bound, Window};
-        let (crate::protocol::Operation::TextMarkAssign { scalars, .. }
-        | crate::protocol::Operation::TextMarkRetract { scalars, .. }) = operation
-        else {
-            return None;
-        };
+        operation.mark()?;
+        let scalars = operation.named_scalars()?;
         let first = scalars.first()?.first_scalar();
         match window {
             Window::Skip => None,
             Window::Named => Some(Self::named(scalars, first)),
             Window::Span { start, end } => Some(Self {
-                targets: scalars.as_slice().into(),
+                targets: scalars.into(),
                 start: match start {
                     Bound::Holding(scalar) => StartBound::At(scalar),
                     Bound::Beside(scalar) => StartBound::After(Some(scalar)),
@@ -457,8 +454,10 @@ impl TextState {
                 }
                 self.settle(&runs);
             }
-            Operation::TextMarkAssign { key, .. } | Operation::TextMarkRetract { key, .. } => {
-                let Some(window) = window else { return };
+            Operation::TextMarkAssign(_) | Operation::TextMarkRetract { .. } => {
+                let (Some((key, _)), Some(window)) = (op.operation().mark(), window) else {
+                    return;
+                };
                 let placement = self.placement(&window);
                 self.touch(&window, placement.as_ref());
                 self.marks.add(op, key, &window, placement, &self.order);

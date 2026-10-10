@@ -118,9 +118,10 @@ impl MarkIndex {
         winners
             .iter()
             .filter_map(|(key, winner)| {
-                let Operation::TextMarkAssign { value, .. } = winner.op.operation() else {
+                let Operation::TextMarkAssign(mark) = winner.op.operation() else {
                     return None;
                 };
+                let value = &mark.value;
                 Some(MaterializedTextMark {
                     key: (*key).to_owned(),
                     operation_id: winner.op.id(),

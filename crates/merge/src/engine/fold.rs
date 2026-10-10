@@ -142,7 +142,7 @@ impl Engine {
                 op.operation(),
                 Operation::TextInsert { .. }
                     | Operation::TextRetract { .. }
-                    | Operation::TextMarkAssign { .. }
+                    | Operation::TextMarkAssign(_)
                     | Operation::TextMarkRetract { .. }
             );
             // A container this group created is active in its author's view from the operation
@@ -151,7 +151,7 @@ impl Engine {
             if created
                 && matches!(
                     op.operation(),
-                    Operation::TextMarkAssign { .. } | Operation::TextMarkRetract { .. }
+                    Operation::TextMarkAssign(_) | Operation::TextMarkRetract { .. }
                 )
             {
                 self.sync_activity();
@@ -221,7 +221,7 @@ impl Engine {
             };
             match op.operation() {
                 Operation::Elided { .. } => continue,
-                Operation::TextMarkAssign { .. } | Operation::TextMarkRetract { .. } if created => {
+                Operation::TextMarkAssign(_) | Operation::TextMarkRetract { .. } if created => {
                     self.sync_activity();
                 }
                 _ => {}
@@ -327,20 +327,15 @@ impl Engine {
                 let covered = self.map_members(*container_id, key, frozen.of(op));
                 self.coverage.insert(*id, covered.into());
             }
-            Operation::TextMarkAssign {
-                id,
-                container_id,
-                scalars,
-                affinity,
-                ..
-            }
-            | Operation::TextMarkRetract {
-                id,
-                container_id,
-                scalars,
-                affinity,
-                ..
-            } => {
+            Operation::TextMarkAssign(_) | Operation::TextMarkRetract { .. } => {
+                let (Some(container_id), Some(scalars), Some((_, affinity))) = (
+                    op.operation().container_id(),
+                    op.operation().named_scalars(),
+                    op.operation().mark(),
+                ) else {
+                    return;
+                };
+                let id = &op.id();
                 if self.windows.contains_key(id) || self.skipped.contains_key(id) {
                     return;
                 }
@@ -348,7 +343,7 @@ impl Engine {
                     Frozen::Current => None,
                     Frozen::Known => Some(Author::new(op)),
                 };
-                let window = self.frozen_window(*container_id, scalars, *affinity, author);
+                let window = self.frozen_window(container_id, scalars, affinity, author);
                 match window {
                     Some(window) => {
                         self.windows.insert(*id, Arc::new(window));
