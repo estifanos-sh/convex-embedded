@@ -104,7 +104,9 @@ export class Nested {
   ): Promise<void> {
     const { editor } = this;
     const at: Target<"map"> = target ?? editor.root;
-    const containers = fresh ? new Map<string, Ref>() : await this.base.containers(target);
+    // Read only once a key the shape types as a container needs it: a map of plain values never
+    // reads its base.
+    let containers: ReadonlyMap<string, Ref> | undefined = fresh ? new Map() : undefined;
     const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
     for (const key of keys) {
       if (key === "_id" && target !== null) continue;
@@ -120,6 +122,7 @@ export class Nested {
           await editor.map.assign({ target: at, key, value: plain(value) });
         continue;
       }
+      containers ??= await this.base.containers(target);
       const held = containers.get(key);
       if (held !== undefined && held.kind === EMPTY[nested.kind]) {
         await this.#container(held, nested, before[key], value, false);
@@ -420,7 +423,9 @@ export class Nested {
       }
       if (held.item === undefined)
         throw new EmbeddedInvalidArgumentError(`A list item ${id} holds no object to edit`);
-      await this.#map(held.item, item, object(previous.get(id)), value, false);
+      // An item written as it was read authors nothing, and is not read again.
+      const was = object(previous.get(id));
+      if (convexKey(was) !== convexKey(value)) await this.#map(held.item, item, was, value, false);
     }
   }
 
@@ -503,7 +508,9 @@ export class Nested {
           }
           if (held.item === undefined)
             throw new EmbeddedInvalidArgumentError(`A tree node ${id} holds no object to edit`);
-          await this.#map(held.item, item, previous.get(id) ?? {}, sibling.value, false);
+          const was = previous.get(id) ?? {};
+          if (convexKey(was) !== convexKey(sibling.value))
+            await this.#map(held.item, item, was, sibling.value, false);
         }
         if (sibling.children.length > 0)
           pending.push({
