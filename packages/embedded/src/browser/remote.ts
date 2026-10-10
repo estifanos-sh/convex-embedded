@@ -1,3 +1,4 @@
+import type { Standing } from "../runtime/runner";
 import type { EmbeddedReplicationConnectionState } from "../runtime/connection";
 import { Backoff } from "../lib/backoff";
 import { connectionError } from "../runtime/connection";
@@ -50,6 +51,8 @@ export type RemoteSocketState =
   | { kind: "open"; socket: WebSocket }
   | { kind: "invalidated"; socket?: WebSocket; refused: boolean };
 
+const RANKS: Readonly<Record<Standing, number>> = { standby: 0, held: 1, fresh: 2 };
+
 type Post = (message: WorkerResponse) => void;
 
 interface RemoteAuthPending {
@@ -96,6 +99,15 @@ export class WorkerRemote {
   pullDiagnostic?: string;
   storeChanged?: boolean;
   private attached?: { init: RemoteInit; post: Post };
+  /**
+   * The standing of the claim that made `attached.post` the session's page: none while it is
+   * only the first page to attach, which may start the session only while the store stands
+   * signed out, so a leader that took over never authenticates the shared store as its own
+   * page's identity before the page whose claim held it re-asserts it.
+   */
+  private standing: Standing | undefined;
+  /** Whether a start waits for a claim, because the store holds an identity and none claimed. */
+  private held = false;
   private closing?: Promise<void>;
   private key?: string;
   private connectTimeoutMs = 30_000;
@@ -159,6 +171,10 @@ export class WorkerRemote {
     ready = (async () => {
       if (this.closing) await this.closing;
       if (host.closed || this.attached === undefined || (ready && this.ready !== ready)) return;
+      this.held =
+        this.standing === undefined &&
+        ((await host.runner.identity.read())?.identity ?? null) !== null;
+      if (this.held) return;
       const attached = this.attached;
       const eventGeneration = this.eventGeneration + 1;
       this.eventGeneration = eventGeneration;
@@ -211,14 +227,19 @@ export class WorkerRemote {
   }
 
   /**
-   * Makes `post`'s page the one the session takes its tokens from. A session authenticates as one
-   * identity, so one bound to another page's provider is started again under this page's.
+   * Makes `post`'s page the one the session takes its tokens from, unless a claim of a higher
+   * standing holds it; answers whether it does. A session authenticates as one identity, so one
+   * bound to another page's provider is started again under this page's.
    */
-  async own(post: Post): Promise<void> {
+  async own(post: Post, standing: Standing): Promise<boolean> {
     const attached = this.attached;
-    if (attached === undefined || attached.post === post) return;
+    if (attached === undefined) return false;
+    if (this.standing !== undefined && RANKS[standing] < RANKS[this.standing]) return false;
+    this.standing = standing;
+    if (attached.post === post && !this.held) return true;
     this.attached = { init: attached.init, post };
     await this.reset();
+    return true;
   }
 
   /** Tears the replication down and starts it again for the runtime that attached it. */

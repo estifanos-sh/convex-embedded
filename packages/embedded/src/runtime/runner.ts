@@ -49,6 +49,21 @@ export type RunnerRoute =
   | { execution: "blocked" }
   | { execution: "unmapped" };
 
+/**
+ * How a page's claim on a shared replication session ranks within one leader's term, lowest
+ * first. `fresh` is a page's `set` or `clear`, or the page whose claim held the session before a
+ * handoff: the latest claim always takes it. `held` is a page re-asserting, after its holder went
+ * with the old leader, the identity the store holds, which moves no partition. `standby` is a page
+ * whose identity the store left offering itself for a session no other page holds.
+ */
+export type Standing = "standby" | "held" | "fresh";
+
+export type Handoff = "owned" | "orphaned";
+
+export function decodeStanding(input: unknown): Standing | undefined {
+  return input === "standby" || input === "held" || input === "fresh" ? input : undefined;
+}
+
 /** The port a client drives: the local runtime below, or a page's proxy to a worker's. */
 export interface Runner {
   readonly identity: {
@@ -117,9 +132,9 @@ export interface Runner {
       /**
        * Negotiates as `read` does, in a session that takes its tokens from the caller: where
        * several pages share one store, the page that last installed or cleared a provider is the
-       * one the session authenticates as.
+       * one the session authenticates as. `standing` ranks the claim within a leader's term.
        */
-      claim(): Promise<RemoteIdentity | undefined>;
+      claim(standing: Standing): Promise<RemoteIdentity | undefined>;
     };
     readonly scope: {
       write(): Promise<void>;
@@ -130,6 +145,12 @@ export interface Runner {
      * every pull, push and subscription of the partition it left belongs to that partition.
      */
     readonly partition?: Source<string>;
+    /**
+     * Where a store several pages share passed to another leader, or this page's worker was
+     * replaced: `owned` when this page's claim held the session it lost, `orphaned` when the
+     * page that held it went with the old leader.
+     */
+    readonly handoff?: Source<Handoff | undefined>;
     /**
      * Whether the device is connected to its deployment: while it is, a paginated watch answers
      * only from the deployment's copy of its page.
@@ -406,7 +427,7 @@ export class LocalRunner implements Runner {
   readonly remote: NonNullable<Runner["remote"]> = {
     identity: {
       read: () => this.negotiate(),
-      claim: () => this.negotiate(),
+      claim: async () => this.negotiate(),
     },
     scope: { write: () => this.watches.publish(true) },
     wake: this.wakes,

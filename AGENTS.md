@@ -480,7 +480,8 @@ checked at runtime as well as by brand; one from another field, container, or ki
   and never used to enter a partition, so a start or token refresh under the same user runs
   offline while any other provider waits for the deployment, however long that is. Until the
   application first calls `set` or `clear`, the client runs as the identity the store last
-  accepted. With no deployment configured, a provider naming any other identity refuses every
+  accepted, and a store holding a signed-in identity starts no replication session, on every host,
+  since a session with no provider would sign it out; a signed-out store replicates at once. With no deployment configured, a provider naming any other identity refuses every
   call `EMBEDDED_OFFLINE`. `onChange` reports as Convex's `setAuth` does, once per provider:
   `true` when an identity is admitted, `false` when the provider names no one (a null token,
   then a null forced refresh, which signs the device out) or the deployment refuses its token
@@ -499,8 +500,17 @@ checked at runtime as well as by brand; one from another field, container, or ki
   completion and failure are fenced to the partition it was leased in; a query or watch run that
   spans a move is read again. The tabs of one origin share one store and so
   one partition: the session takes its tokens from the page that last installed or cleared a
-  provider (its `claim`), or, once that page is gone, another replicating page; every move of the
-  partition reaches every page, and a page that has installed or cleared a provider runs only
+  provider (its `claim`), or, once that page is gone, another replicating page; a session no page
+  has claimed starts only while the store stands signed out, so a leader never authenticates the
+  shared store as its own page's identity. A claim ranks within a leader's term (`Standing`):
+  `fresh` (a `set` or `clear`, or the page whose claim held the session before a failover or
+  before its worker was replaced) always takes the session, `held` (a page re-asserting, once the
+  page that held it went with the old leader, the identity the store holds) takes it from a
+  standby, and `standby` (a page whose identity the store left, offering itself then, or the page
+  a departing holder hands the session to) only from another standby; so after a failover the
+  latest claimant, or a page of the identity it left the store in, holds the session again, and
+  a page that attaches learns the partition and the session's page as an attached one did. Every
+  move of the partition reaches every page, and a page that has installed or cleared a provider runs only
   while the store holds its own identity (its token's, or signed out), waiting with its watches
   loading otherwise, so no tab is served another identity's data. In the browser
   the worker's session takes its tokens from the page: each `set` and `clear` installs a new

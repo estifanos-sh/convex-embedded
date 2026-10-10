@@ -1,4 +1,4 @@
-import type { Runner, RunnerCall, RunnerPath } from "../runtime/runner";
+import type { Handoff, Runner, RunnerCall, RunnerPath, Standing } from "../runtime/runner";
 import type { RunMutationOptions } from "../runtime/mutation";
 import type { RunOptions } from "../runtime/execute";
 import type { Committed, StopOnUpdate } from "../runtime/watch";
@@ -160,6 +160,10 @@ export class WorkerRunner implements EmbeddedRunner {
   private readonly watches = new Map<number, Watch>();
   /** The id of the watch each query is shared under, by name, arguments and auth. */
   private readonly shared = new Map<string, number>();
+  /** Every runner id this page's workers took: a session's page is named by one of them. */
+  private readonly mine = new Set<string>();
+  /** The leader of the term this page last heard from, and the runner whose page holds its session. */
+  private ownership: { leader?: string; owner?: string } = {};
   /** The commit of the newest mutation resolved here: no later answer is read before it. */
   private written: Committed | undefined;
   private readonly listeners = new Map<BrowserEvent, () => void>();
@@ -286,9 +290,10 @@ export class WorkerRunner implements EmbeddedRunner {
   readonly remote = {
     identity: {
       read: () => this.invoke("remote.identity.read", []),
-      claim: () => this.invoke("remote.identity.claim", []),
+      claim: (standing: Standing) => this.invoke("remote.identity.claim", [standing]),
     },
     partition: new Signal<string>(""),
+    handoff: new Signal<Handoff | undefined>(undefined),
     network: {
       write: async (online: boolean): Promise<void> => {
         this.networkOnline = online;
@@ -530,6 +535,9 @@ export class WorkerRunner implements EmbeddedRunner {
     this.started = undefined;
     const runnerId = randomId("runner");
     const lock = workerName(runtimeScope(identity), runnerId);
+    const { owner } = this.ownership;
+    const held = owner !== undefined && this.mine.has(owner);
+    this.mine.add(runnerId);
     const onMessage = (event: { data: WorkerResponse }) => {
       if (this.link === link) this.receive(link, event.data);
     };
@@ -592,8 +600,30 @@ export class WorkerRunner implements EmbeddedRunner {
       if (this.observed) this.observe(link);
     });
     link.ready.catch((error: unknown) => this.fail(link, asError(error)));
+    // The session this page's replaced worker held passed to another page when it ended.
+    if (held)
+      void link.ready.then(
+        () => {
+          if (this.link === link) this.remote.handoff.write("owned");
+        },
+        () => undefined,
+      );
     this.claim(link, identity);
     return link;
+  }
+
+  /**
+   * Notes the leader of the term a frame came from. On a new term the session starts unclaimed:
+   * the page whose claim held it under the old leader claims it again, and when that page went
+   * with the old leader, every page may.
+   */
+  private lead(leader: string | undefined): void {
+    if (leader === undefined || leader === this.ownership.leader) return;
+    const { leader: previous, owner } = this.ownership;
+    this.ownership = { leader };
+    if (previous === undefined || owner === undefined) return;
+    if (this.mine.has(owner)) this.remote.handoff.write("owned");
+    else if (owner === previous) this.remote.handoff.write("orphaned");
   }
 
   /**
@@ -867,6 +897,7 @@ export class WorkerRunner implements EmbeddedRunner {
       case "span":
         return this.trace.publish(message.span);
       case "connection": {
+        this.lead(message.frame.fence?.incarnation);
         const local = message.frame.local;
         if (local?.status === "ready" && !local.durable) this.memory = true;
         this.connection.write(message.frame);
@@ -887,6 +918,10 @@ export class WorkerRunner implements EmbeddedRunner {
         return this.answerAuth(link, message);
       case "partition":
         return this.remote.partition.write(message.key);
+      case "owner":
+        this.lead(message.leader);
+        this.ownership.owner = message.runner;
+        return;
       case "leased":
         return this.leased(link);
       case "terminal":

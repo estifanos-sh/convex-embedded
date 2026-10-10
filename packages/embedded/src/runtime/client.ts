@@ -12,7 +12,7 @@ import { ConvexClient, type AuthTokenFetcher } from "convex/browser";
 import type { FunctionReference as RuntimeReference } from "./functions";
 import { functionName } from "./service";
 import { LOCAL_FUNCTION_PREFIX } from "./registry";
-import { LocalRunner, type Runner, type RunnerRoute } from "./runner";
+import { LocalRunner, type Runner, type RunnerRoute, type Standing } from "./runner";
 import {
   LOCAL_UNCONFIGURED_ERROR,
   type LocalModuleMap,
@@ -772,9 +772,20 @@ export class EmbeddedClient {
           frame.replication?.status === "online" &&
           this.claiming === this.authGeneration
         )
-          void this.refreshIdentity(this.authGeneration, true);
+          void this.refreshIdentity(this.authGeneration, "fresh");
       }),
       runner.remote?.partition?.subscribe(() => void this.verify().catch(() => undefined)),
+      runner.remote?.handoff?.subscribe((handoff) => {
+        const generation = this.authGeneration;
+        if (handoff === undefined || this.hosted === undefined || generation === 0) return;
+        const standing =
+          handoff === "owned"
+            ? "fresh"
+            : this.acceptedAuthGeneration === generation
+              ? "held"
+              : "standby";
+        void this.refreshIdentity(generation, standing);
+      }),
     ];
     const stop = (): void => {
       forwarding.stop?.();
@@ -786,7 +797,7 @@ export class EmbeddedClient {
       if (this.closed) throw new EmbeddedClosedError();
       this.identify(runner, this.hosted !== undefined);
       if (this.hosted !== undefined && this.authGeneration === 0)
-        void this.refreshRunnerIdentity(runner, 0, false);
+        void this.refreshRunnerIdentity(runner, 0, undefined);
       return {
         close: async () => {
           stop();
@@ -882,7 +893,7 @@ export class EmbeddedClient {
                   schemaHash: schema.hash ?? "local",
                   url: hosted.url,
                 });
-                await this.refreshRunnerIdentity(runner, generation, false);
+                await this.refreshRunnerIdentity(runner, generation, undefined);
                 await runner.remote?.scope.write();
               } catch (error) {
                 await remote.close().catch(() => undefined);
@@ -890,7 +901,7 @@ export class EmbeddedClient {
               }
               attached = { generation };
             }
-            if (!(await this.refreshIdentity(attached.generation, false))) {
+            if (!(await this.refreshIdentity(attached.generation, undefined))) {
               throw new EmbeddedError(
                 "EMBEDDED_REPLICATION",
                 "Remote replication is waiting for identity negotiation.",
@@ -899,11 +910,21 @@ export class EmbeddedClient {
           },
           (frame) => this.apply(frame),
           {
+            // A store holding a signed-in identity replicates only once the application installs
+            // or clears a provider: a session started before would negotiate no token and sign
+            // the store out, where the client runs as the identity the store last accepted.
+            paused: () =>
+              this.authGeneration === 0 &&
+              (this.acceptedAuthGeneration !== 0 || this.authState.identity !== null),
             terminal: (error) => remoteDeploymentMismatch(error) || storeReopen(error),
             ended: (error) => {
               if (storeReopen(error)) this.reopen();
             },
           },
+        );
+        void this.identityReady.then(
+          () => loop?.wake(true),
+          () => undefined,
         );
       }
     } catch (error) {
@@ -1134,11 +1155,13 @@ export class EmbeddedClient {
   private async settle(runner: Runner, generation: number, direct: boolean): Promise<void> {
     const { fetchToken } = this.authState;
     if (generation !== this.authGeneration) return;
+    // A page's `clear` claims the shared session too, or it would go on negotiating the identity
+    // of the page that held it.
+    if (direct) {
+      this.claiming = generation;
+      void this.refreshIdentity(generation, "fresh");
+    }
     if (fetchToken !== undefined) {
-      if (direct) {
-        this.claiming = generation;
-        void this.refreshIdentity(generation, true);
-      }
       const token = await this.token(fetchToken);
       if (generation !== this.authGeneration) return;
       if (token !== null) {
@@ -1254,8 +1277,10 @@ export class EmbeddedClient {
     return true;
   }
 
-  private refreshIdentity(generation: number, claim: boolean): Promise<boolean> {
-    if (!claim && this.acceptedAuthGeneration === generation) return Promise.resolve(true);
+  /** `claim`: the standing a page claims its worker's shared session with, or none to read. */
+  private refreshIdentity(generation: number, claim: Standing | undefined): Promise<boolean> {
+    if (claim === undefined && this.acceptedAuthGeneration === generation)
+      return Promise.resolve(true);
     if (this.identityRefresh?.generation === generation) return this.identityRefresh.promise;
     const promise = this.current()
       .then(({ runner }) => this.refreshRunnerIdentity(runner, generation, claim))
@@ -1274,17 +1299,18 @@ export class EmbeddedClient {
   private async refreshRunnerIdentity(
     runner: Runner,
     generation: number,
-    claim: boolean,
+    claim: Standing | undefined,
   ): Promise<boolean> {
     if (generation !== this.authGeneration) return false;
     try {
-      const identity = claim ? runner.remote?.identity.claim() : runner.remote?.identity.read();
+      const identity =
+        claim === undefined ? runner.remote?.identity.read() : runner.remote?.identity.claim(claim);
       const accepted = await identity;
       if (accepted === undefined || generation !== this.authGeneration) return false;
       if (accepted.identity === null && this.authState.fetchToken !== undefined)
         this.refused = generation;
       if (!this.admit(generation, accepted.identity)) return false;
-      if (claim && this.claiming === generation) this.claiming = -1;
+      if (claim !== undefined && this.claiming === generation) this.claiming = -1;
       return true;
     } catch {
       return false;

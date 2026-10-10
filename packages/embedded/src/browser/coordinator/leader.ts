@@ -17,7 +17,7 @@ import {
   type WorkerRequest,
   type WorkerResponse,
 } from "../protocol";
-import type { RunnerPath } from "../../runtime/runner";
+import { decodeStanding, type RunnerPath } from "../../runtime/runner";
 import type { Committed, StopOnUpdate, WatchUpdateInfo } from "../../runtime/watch";
 import type { Worker } from "../runtime";
 import type { Peer } from "./peer";
@@ -96,6 +96,8 @@ export class Leader {
   private readonly watches = new Map<string, SharedWatch>();
   private readonly eventStop: () => void;
   private readonly partitionStop: (() => void) | undefined;
+  /** The runner whose page the replication session takes its tokens from, once one claimed it. */
+  private owner: string | undefined;
   private closePromise: Promise<void> | undefined;
   private deadError: Error | undefined;
   private remoteIdleStop: Promise<void> | undefined;
@@ -193,7 +195,11 @@ export class Leader {
       switch (request.op) {
         case "call": {
           if (request.path === "remote.identity.claim" && runner.remoteConfigured) {
-            await this.runtime.remote.own(runner.post);
+            const standing = decodeStanding(request.args[0]);
+            if (standing === undefined)
+              throw new EmbeddedInvariantError("A replication claim carried no standing.");
+            if (!(await this.runtime.remote.own(runner.post, standing))) throw Leader.outranked();
+            this.own(runner.id);
           }
           if (request.path === "mutation" && !this.runtime.abandoned) {
             const owner = runner.peer !== undefined || replayed ? runner.id : undefined;
@@ -210,10 +216,7 @@ export class Leader {
           if (request.path === "remote.identity.claim" && !this.runtime.remote.owns(runner.post)) {
             // Another page claimed the session while this one negotiated: what it answered may be
             // that page's identity.
-            throw new EmbeddedError(
-              "EMBEDDED_REPLICATION",
-              "Another page claimed the replication session during this page's claim.",
-            );
+            throw Leader.outranked();
           }
           runner.post({ id: request.id, op: "result", result });
           return;
@@ -250,9 +253,33 @@ export class Leader {
 
   /** The remote snapshot for a runner that configured replication. */
   private snapshot(runner: RunnerState): void {
+    // A page that attaches after a move or a claim learns the partition and the session's page
+    // as one that was attached did.
+    runner.post({ leader: this.term.leaderId, op: "owner", runner: this.owner });
+    void this.runtime.runner.identity.read().then(
+      (state) => {
+        if (state !== undefined && this.runners.get(runner.id) === runner)
+          runner.post({ key: state.identityKey, op: "partition" });
+      },
+      () => undefined,
+    );
     const frame = this.runtime.remote.frame;
     if (!runner.remoteConfigured || frame === undefined) return;
     runner.post({ frame, op: "connection" });
+  }
+
+  /** Records `owner` as the runner the session takes its tokens from, and tells every page. */
+  private own(owner: string | undefined): void {
+    this.owner = owner;
+    for (const runner of this.runners.values())
+      runner.post({ leader: this.term.leaderId, op: "owner", runner: owner });
+  }
+
+  private static outranked(): EmbeddedError {
+    return new EmbeddedError(
+      "EMBEDDED_REPLICATION",
+      "Another page holds the replication session with a claim this one does not outrank.",
+    );
   }
 
   /** Whether the runner configured replication; its shared watches follow. */
@@ -281,9 +308,17 @@ export class Leader {
     for (const watchId of Array.from(runner.watches.keys())) this.stopRunnerWatch(runner, watchId);
     this.runners.delete(runner.id);
     if (this.runtime.remote.owns(runner.post)) {
-      // The session took its tokens from the page that left: another replicating page takes it.
+      // The session took its tokens from the page that left: another replicating page takes it,
+      // as a standby any page's claim outranks.
       const next = [...this.runners.values()].find((other) => other.remoteConfigured);
-      if (next !== undefined) void this.runtime.remote.own(next.post).catch(() => undefined);
+      this.own(undefined);
+      if (next !== undefined)
+        void this.runtime.remote.own(next.post, "standby").then(
+          (owned) => {
+            if (owned) this.own(next.id);
+          },
+          () => undefined,
+        );
     }
     runner.peer?.close();
     this.stopRemoteIfIdle();
