@@ -191,15 +191,16 @@ impl Txn<'_> {
             let Some(head) = head.filter(|head| head.server_base.is_some()) else {
                 continue;
             };
+            let row_value = self.origin_accepted_row(REVISIONS, &row.document_id)?;
             let record = AuthoritativeRow {
                 table: REVISIONS.to_owned(),
                 local_document_id: Some(row.document_id.clone()),
                 server_document_id: head.server_document_id.clone(),
                 plain_hash: head.server_base.clone().unwrap_or_default(),
-                projection_hash: head.projection_hash.clone(),
+                projection_hash: head.projection_hash,
                 current_root_id: head.current_root_id.clone(),
                 current_node_id: head.current_node_id.clone(),
-                row: head.server_row.clone(),
+                row: row_value,
                 logical_clock: Some(head.logical_clock),
                 received_time: now_ms,
             };

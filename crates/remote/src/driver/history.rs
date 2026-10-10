@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use sha2::{Digest, Sha256};
 use storage::{WIRE_ENDPOINT_PULL, WIRE_HISTORY_FIELDS};
 
 use super::{
@@ -34,11 +35,30 @@ pub(super) struct MergeFetch {
     pub cursor: Option<i64>,
     /// Where the image transfer continues, once the fetch installs an image.
     pub image: Option<pull::ImageCursor>,
-    pub bytes: Vec<u8>,
+    /// Where the image's verified chunks are staged in the store as they arrive.
+    pub staged: Staged,
     pub ordinal: usize,
     pub effects: Vec<storage::RemoteMergeEffect>,
     /// The ids of `effects`, so a page reusing one is refused at the cost of its own effects.
     pub effect_ids: BTreeSet<storage::EffectId>,
+}
+
+/// An image being fetched: the store staging its verified chunks are written to as they arrive,
+/// how many bytes they hold, and the hash over them so far. No fetch holds an image in memory.
+pub(super) struct Staged {
+    pub id: [u8; 16],
+    pub size: usize,
+    pub hash: Sha256,
+}
+
+impl Staged {
+    pub(super) fn new() -> Self {
+        Self {
+            id: *uuid::Uuid::new_v4().as_bytes(),
+            size: 0,
+            hash: Sha256::new(),
+        }
+    }
 }
 
 /// The arguments that distinguish one merge history request from another within a page.
@@ -264,7 +284,7 @@ impl History {
                     let fetch = fetches.get_mut(&index).ok_or_else(|| {
                         RemoteError::protocol("merge prefetch harvested a settled field")
                     })?;
-                    vec![(index, apply_checkpoint_page(fetch, result)?)]
+                    vec![(index, apply_checkpoint_page(session, fetch, result)?)]
                 }
                 Open::Causal(indexes) => {
                     let FunctionResult::Value(value) = result else {
@@ -391,7 +411,7 @@ pub(super) fn plan(
         checkpoint: None,
         cursor: local.and_then(|local| local.accepted_cursor),
         image: None,
-        bytes: Vec::new(),
+        staged: Staged::new(),
         ordinal: 0,
         effects: Vec::new(),
         effect_ids: BTreeSet::new(),
@@ -421,7 +441,6 @@ pub(super) fn apply_causal_answer(
         checkpoint,
         cursor,
         image,
-        bytes,
         effects,
         effect_ids,
         ..
@@ -434,7 +453,7 @@ pub(super) fn apply_causal_answer(
             let fold = offered.ok_or(RemoteError::StaleCheckpoint)?;
             effects.clear();
             effect_ids.clear();
-            install(fold, checkpoint, bytes, cursor, image);
+            install(fold, checkpoint, cursor, image);
             return Ok(false);
         }
     };
@@ -442,7 +461,7 @@ pub(super) fn apply_causal_answer(
     // holds pages the tail it lacks.
     if effects.is_empty() && cursor.is_none() {
         if let Some(fold) = page.checkpoint {
-            install(fold, checkpoint, bytes, cursor, image);
+            install(fold, checkpoint, cursor, image);
             return Ok(false);
         }
     }
@@ -471,6 +490,7 @@ pub(super) fn apply_causal_answer(
 
 /// Fold one page of an image transfer into its fetch, reporting whether it is complete.
 pub(super) fn apply_checkpoint_page(
+    session: &Session,
     fetch: &mut MergeFetch,
     result: FunctionResult,
 ) -> RemoteResult<bool> {
@@ -481,7 +501,7 @@ pub(super) fn apply_checkpoint_page(
         checkpoint: slot,
         cursor,
         image,
-        bytes,
+        staged,
         ordinal,
         effects,
         effect_ids,
@@ -496,8 +516,15 @@ pub(super) fn apply_checkpoint_page(
             let fold = offered.ok_or(RemoteError::StaleCheckpoint)?;
             effects.clear();
             effect_ids.clear();
+            if *ordinal > 0 {
+                let id = staged.id;
+                session
+                    .store
+                    .write(move |store| Ok(store.remote().image().discard(&id)?))?;
+            }
             *ordinal = 0;
-            install(fold, slot, bytes, cursor, image);
+            *staged = Staged::new();
+            install(fold, slot, cursor, image);
             return Ok(false);
         }
     };
@@ -506,7 +533,7 @@ pub(super) fn apply_checkpoint_page(
             "checkpoint changed during immutable transfer",
         ));
     }
-    append_checkpoint_chunks(page.chunks, checkpoint.bytes, bytes, ordinal)?;
+    append_checkpoint_chunks(session, page.chunks, checkpoint.bytes, staged, ordinal)?;
     append_causal_effects(page.effects, effects, effect_ids)?;
     if page.is_done {
         if page.continue_cursor.is_some() {
@@ -514,7 +541,8 @@ pub(super) fn apply_checkpoint_page(
                 "completed checkpoint pull returned a continuation cursor",
             ));
         }
-        if bytes.len() != checkpoint.bytes || codec::sha256(bytes) != checkpoint.hash {
+        let hash: storage::Digest = staged.hash.clone().finalize().into();
+        if staged.size != checkpoint.bytes || hash != checkpoint.hash {
             return Err(RemoteError::protocol(
                 "assembled checkpoint does not match its manifest",
             ));
@@ -535,11 +563,9 @@ pub(super) fn apply_checkpoint_page(
 fn install(
     fold: pull::PullCheckpoint,
     checkpoint: &mut Option<pull::PullCheckpoint>,
-    bytes: &mut Vec<u8>,
     cursor: &mut Option<i64>,
     image: &mut Option<pull::ImageCursor>,
 ) {
-    bytes.clear();
     *checkpoint = Some(fold);
     *cursor = None;
     *image = None;
@@ -560,12 +586,13 @@ fn manifest_only_plan(merge: &pull::PullMerge, held: bool) -> MergePlan {
 fn prepared_merge(merge: &pull::PullMerge, fetch: MergeFetch) -> storage::RemoteMergeChange {
     let MergeFetch {
         checkpoint,
-        bytes,
+        staged,
         effects,
         ..
     } = fetch;
     let checkpoint = checkpoint.map(|checkpoint| storage::RemoteMergeCheckpoint {
-        bytes,
+        staged: staged.id,
+        size: staged.size,
         hash: checkpoint.hash,
         through_cursor: checkpoint.through_cursor,
     });
@@ -600,17 +627,19 @@ fn change(
     }
 }
 
-/// Appends a page's chunks of a checkpoint of `size` bytes: each in sequence, hash-verified, and
-/// never past the size the checkpoint declares.
+/// Stages a page's chunks of a checkpoint of `size` bytes: each in sequence, hash-verified, never
+/// past the size the checkpoint declares, and written to the store as it is verified, so the
+/// fetch holds one chunk at a time.
 pub(super) fn append_checkpoint_chunks(
+    session: &Session,
     chunks: Vec<pull::CheckpointChunk>,
     size: usize,
-    bytes: &mut Vec<u8>,
+    staged: &mut Staged,
     ordinal: &mut usize,
 ) -> RemoteResult<()> {
     for chunk in chunks {
         if chunk.bytes.len() > MAX_CHECKPOINT_CHUNK_BYTES
-            || bytes.len().saturating_add(chunk.bytes.len()) > size
+            || staged.size.saturating_add(chunk.bytes.len()) > size
         {
             return Err(RemoteError::protocol(
                 "checkpoint pull returned unexpected or excessive chunks",
@@ -621,12 +650,12 @@ pub(super) fn append_checkpoint_chunks(
                 "checkpoint chunk failed sequence or hash verification",
             ));
         }
-        // The image is verified at the size it declares, so it is held in one allocation of
-        // that size rather than grown to twice what it needs.
-        if bytes.capacity() < size {
-            bytes.reserve_exact(size - bytes.len());
-        }
-        bytes.extend_from_slice(&chunk.bytes);
+        staged.hash.update(&chunk.bytes);
+        staged.size += chunk.bytes.len();
+        let (id, at, bytes) = (staged.id, *ordinal, chunk.bytes);
+        session
+            .store
+            .write(move |store| Ok(store.remote().image().stage(&id, at, &bytes)?))?;
         *ordinal = ordinal.saturating_add(1);
     }
     Ok(())

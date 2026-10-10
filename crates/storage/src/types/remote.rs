@@ -2,7 +2,7 @@ use crate::keyspace::record::{Record, Values};
 use crate::StorageError;
 use std::cmp::Ordering;
 
-use super::mutation::CommitResult;
+use super::mutation::{CommitResult, Digest};
 
 /// Durable remote work retained by the local store.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -19,14 +19,15 @@ pub struct RowHead {
     /// The rev id currently projecting to the visible row.
     pub current_rev_id: String,
     pub server_document_id: String,
-    pub projection_hash: String,
+    /// A digest of the row as the server last delivered it.
+    pub projection_hash: Digest,
     pub current_root_id: Option<String>,
     pub current_node_id: Option<String>,
     /// The last server-adopted projection hash. `None` means this row was never confirmed by the
     /// server (locally-created and not yet round-tripped) — the DIRTY/CLEAN deletion guard key.
+    /// The row the server last accepted is kept once, in the row's origin record
+    /// (`Origin::RemoteProjection`), which a rejection restores from.
     pub server_base: Option<String>,
-    /// Last server-accepted materialized row, used to restore an unverified rejection.
-    pub server_row: Option<value::Value>,
     pub logical_clock: f64,
     pub updated_time: i64,
 }
@@ -48,7 +49,7 @@ pub struct AuthoritativeRow {
     pub server_document_id: String,
     /// Stable hash of the app-visible plain fields, excluding ids, creation time, and merge fields.
     pub plain_hash: String,
-    pub projection_hash: String,
+    pub projection_hash: Digest,
     pub current_root_id: Option<String>,
     pub current_node_id: Option<String>,
     /// The row as the deployment holds it, its id and creation time among its fields.

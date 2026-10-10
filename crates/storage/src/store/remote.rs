@@ -4,14 +4,13 @@ use super::{
     DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashSet, IdMapping, IdMappingContent,
     Ident, OriginKind, ProjectionRemoteIdMapping, RemoteMember, RemotePageWrite,
     RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RemoteSettlementWriteResult, ResultEntry, RowChangeOp, RowHead, Sha256, StorageError,
-    SubscriptionState, TableDef, Txn, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
+    RemoteSettlementWriteResult, ResultEntry, RowChangeOp, RowHead, Sha256, StorageError, TableDef,
+    Txn, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::keyspace::memberships::Range;
 use crate::keyspace::remote::Watermark;
 use crate::push::{Image, Push};
 use crate::types::{FieldKey, QueuedPush, RowKey};
-use std::sync::Arc;
 use value::Value;
 
 use crate::types::{HeldRow, RecordOrder};
@@ -252,10 +251,7 @@ fn validate_pull_merge_change(
     change: &crate::types::RemoteMergeChange,
 ) -> Result<(), StorageError> {
     if let Some(checkpoint) = &change.checkpoint {
-        if checkpoint.bytes.is_empty()
-            || checkpoint.through_cursor.is_some_and(|cursor| cursor <= 0)
-            || crate::types::payload_digest(&checkpoint.bytes) != checkpoint.hash
-        {
+        if checkpoint.size == 0 || checkpoint.through_cursor.is_some_and(|cursor| cursor <= 0) {
             return Err(StorageError::Unsatisfiable(
                 "remote checkpoint is invalid".to_owned(),
             ));
@@ -291,17 +287,25 @@ fn validate_pull_merge_change(
             "remote pull accepted cursor does not cover its causal page".to_owned(),
         ));
     }
-    pull_image_in_scope(change)
+    Ok(())
 }
 
-/// A pulled checkpoint is a state image, which names its lineage once for every group it holds;
-/// one naming another lineage was authored for another field.
-fn pull_image_in_scope(change: &crate::types::RemoteMergeChange) -> Result<(), StorageError> {
-    if let Some(checkpoint) = change.checkpoint.as_ref() {
-        let image = merge::image::Image::decode(&checkpoint.bytes).map_err(|_| malformed())?;
-        if image.lineage != change.lineage {
-            return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
-        }
+/// A pulled checkpoint's bytes, read from its staging: they must be the bytes its hash names,
+/// and a state image names its lineage once for every group it holds, so one naming another
+/// lineage was authored for another field.
+fn pull_image_check(
+    change: &crate::types::RemoteMergeChange,
+    checkpoint: &crate::types::RemoteMergeCheckpoint,
+    bytes: &[u8],
+) -> Result<(), StorageError> {
+    if crate::types::payload_digest(bytes) != checkpoint.hash {
+        return Err(StorageError::Unsatisfiable(
+            "remote checkpoint is invalid".to_owned(),
+        ));
+    }
+    let image = merge::image::Image::decode(bytes).map_err(|_| malformed())?;
+    if image.lineage != change.lineage {
+        return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
     }
     Ok(())
 }
@@ -386,18 +390,17 @@ impl Txn<'_> {
         let head = RowHead {
             current_rev_id,
             server_base: Some(record.plain_hash.clone()),
-            server_row: record.row.clone(),
             current_node_id: record.current_node_id.clone(),
             current_root_id: record.current_root_id.clone(),
             local_document_id: local_id.to_owned(),
-            projection_hash: record.projection_hash.clone(),
+            projection_hash: record.projection_hash,
             server_document_id: record.server_document_id.clone(),
             table: record.table.clone(),
             updated_time: record.received_time,
             logical_clock: record.clock(existing),
         };
         self.remote_doc_write(&head)?;
-        self.origin_remote_projection_write(&head)
+        self.origin_remote_projection_write(&head, record.row.as_ref())
     }
 
     // The local row a pulled merge change lands on, and whether that row is being deleted
@@ -494,6 +497,40 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// The image staged under `id`, read into one buffer of `size` bytes, and where each of its
+    /// chunks ends in it.
+    fn image_staged(
+        &self,
+        id: &[u8; 16],
+        size: usize,
+    ) -> Result<(Vec<u8>, Vec<usize>), StorageError> {
+        let identity = self.identity_key.read();
+        let owner = self.store().open_id;
+        let mut bytes = Vec::with_capacity(size);
+        let mut ends = Vec::new();
+        self.driver.keys(&mut |keys| {
+            keys.staging_chunks(&identity, &owner, id, &mut |chunk| {
+                bytes.extend_from_slice(chunk);
+                ends.push(bytes.len());
+            })
+        })?;
+        if bytes.len() != size {
+            return Err(StorageError::Unsatisfiable(
+                "a staged merge image does not hold the size it declares".to_owned(),
+            ));
+        }
+        Ok((bytes, ends))
+    }
+
+    pub(super) fn image_discard(&self, id: &[u8; 16]) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        let owner = self.store().open_id;
+        self.driver.keys(&mut |keys| {
+            keys.staging_discard(&identity, &owner, id);
+            Ok(())
+        })
+    }
+
     // A checkpoint the manifest does not already reference replaces the materialized field.
     fn admit_pull_checkpoint(
         &self,
@@ -513,19 +550,36 @@ impl Txn<'_> {
         };
         // The checkpoint the field already stands on was written when it was first pulled.
         if manifest.checkpoint.as_ref() == Some(&reference) {
+            self.image_discard(&pulled.staged)?;
             return Ok(false);
         }
-        materialized.admit_image(manifest.kind, &pulled.bytes)?;
-        self.merge_checkpoint_write(&crate::types::MergeCheckpoint {
-            table: change.table.clone(),
-            row_id: local_id.to_owned(),
-            field: change.field.clone(),
-            kind: change.kind,
-            hash: pulled.hash,
-            through_cursor: pulled.through_cursor,
-            bytes: pulled.bytes.clone(),
-            created_time: now_ms,
-        })?;
+        // The engine admits an image whole, so it is read once into a buffer of its size; the
+        // field's checkpoint keeps the chunks it arrived in.
+        let (bytes, ends) = self.image_staged(&pulled.staged, pulled.size)?;
+        pull_image_check(change, pulled, &bytes)?;
+        materialized.admit_image(manifest.kind, &bytes)?;
+        let chunks = ends
+            .iter()
+            .scan(0, |start, end| {
+                let chunk = bytes.get(*start..*end);
+                *start = *end;
+                chunk
+            })
+            .collect::<Vec<_>>();
+        self.merge_checkpoint_write(
+            &FieldAt::new(&change.table, local_id, &change.field),
+            &crate::keyspace::merge::CheckpointHead {
+                kind: change.kind,
+                hash: pulled.hash,
+                through_cursor: pulled.through_cursor,
+                size: pulled.size,
+                created_time: now_ms,
+            },
+            &chunks,
+        )?;
+        drop(chunks);
+        drop(bytes);
+        self.image_discard(&pulled.staged)?;
         self.merge_checkpoint_learn(&manifest.at(), materialized)?;
         manifest.checkpoint = Some(reference);
         if !state.new {
@@ -1038,9 +1092,11 @@ impl Txn<'_> {
             return Ok((None, None));
         };
         let projection = self.remote_doc_read(table, local_id)?;
-        let accepted_row = projection
-            .as_ref()
-            .and_then(|state| state.server_row.clone());
+        let accepted_row = if projection.is_some() {
+            self.origin_accepted_row(table, local_id)?
+        } else {
+            None
+        };
         let current_root_id = projection
             .as_ref()
             .and_then(|state| state.current_root_id.clone());
@@ -1374,34 +1430,54 @@ impl Txn<'_> {
             released,
             replacing_result_key,
         } = disclosure;
-        let current = members.iter().cloned().collect::<FxHashSet<_>>();
-        if current.len() != members.len() {
+        // The incoming members and the stored ones, both in (table, id) order, are walked side
+        // by side: what either holds alone entered or exited, and nothing stays resident.
+        let mut incoming = members.iter().collect::<Vec<_>>();
+        incoming.sort_unstable();
+        if incoming.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(StorageError::Unsatisfiable(
                 "remote pull membership contains a duplicate row".to_owned(),
             ));
         }
-        let previous = self.membership_read(subscription)?;
-        let mut entered = current
-            .iter()
-            .filter(|member| !previous.contains(*member))
-            .cloned()
-            .collect::<Vec<_>>();
-        entered.sort();
+        let identity = self.identity_key.read();
+        let mut stored = self
+            .driver
+            .keys(&mut |keys| keys.memberships(&identity, subscription))?;
+        stored.sort_unstable();
+        let (mut entered, mut exited) = (Vec::new(), Vec::new());
+        let (mut new, mut old) = (
+            incoming.into_iter().peekable(),
+            stored.into_iter().peekable(),
+        );
+        loop {
+            match (new.peek(), old.peek()) {
+                (Some(&member), Some(held)) => match member.cmp(held) {
+                    std::cmp::Ordering::Less => {
+                        entered.push(member.clone());
+                        new.next();
+                    }
+                    std::cmp::Ordering::Greater => exited.extend(old.next()),
+                    std::cmp::Ordering::Equal => {
+                        new.next();
+                        old.next();
+                    }
+                },
+                (Some(&member), None) => {
+                    entered.push(member.clone());
+                    new.next();
+                }
+                (None, Some(_)) => exited.extend(old.next()),
+                (None, None) => break,
+            }
+        }
         for member in &entered {
             self.store().def(&member.table)?;
         }
-        let mut exited = previous
-            .iter()
-            .filter(|member| !current.contains(*member))
-            .cloned()
-            .collect::<Vec<_>>();
-        exited.sort();
         if entered.is_empty() && exited.is_empty() && released.is_empty() {
             return Ok((0, entered));
         }
 
         for member in &exited {
-            let identity = self.identity_key.read();
             self.driver.keys(&mut |keys| {
                 keys.membership_delete(&identity, subscription, member);
                 Ok(())
@@ -1415,7 +1491,6 @@ impl Txn<'_> {
                 ]),
             )?;
         }
-        let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             for member in &entered {
                 keys.membership_write(&identity, subscription, member, Range::default());
@@ -1423,10 +1498,6 @@ impl Txn<'_> {
             Ok(())
         })?;
         self.origin_remote_memberships_write(subscription, &entered)?;
-        let current = Arc::new(current);
-        self.subscription_state_write(self.membership_cache_key(subscription), &mut |state| {
-            state.members = Some(Arc::clone(&current));
-        });
 
         let mut projection_deleted = 0;
         let mut exited = exited.into_iter().collect::<FxHashSet<_>>();
@@ -1443,60 +1514,6 @@ impl Txn<'_> {
             }
         }
         Ok((projection_deleted, entered))
-    }
-
-    fn membership_cache_key(&self, subscription: &str) -> (i64, String, String) {
-        (
-            self.driver.generation(),
-            self.identity_key.read(),
-            subscription.to_owned(),
-        )
-    }
-
-    /// A subscription's committed membership: resident once read, read whole the first time.
-    fn membership_read(
-        &self,
-        subscription: &str,
-    ) -> Result<Arc<FxHashSet<RemoteMember>>, StorageError> {
-        let key = self.membership_cache_key(subscription);
-        if let Some(members) = self
-            .store()
-            .remote_state_cache
-            .lock()
-            .get(&key)
-            .and_then(|state| state.members.as_ref())
-        {
-            return Ok(Arc::clone(members));
-        }
-        let identity = self.identity_key.read();
-        let members = self
-            .driver
-            .keys(&mut |keys| keys.memberships(&identity, subscription))?
-            .into_iter()
-            .collect::<FxHashSet<_>>();
-        let members = Arc::new(members);
-        self.subscription_state_write(key, &mut |state| state.members = Some(Arc::clone(&members)));
-        Ok(members)
-    }
-
-    fn subscription_state_write(
-        &self,
-        key: (i64, String, String),
-        write: &mut dyn FnMut(&mut SubscriptionState),
-    ) {
-        let mut cache = self.store().remote_state_cache.lock();
-        if let Some(state) = cache.get_mut(&key) {
-            write(state);
-        } else {
-            let mut state = SubscriptionState::default();
-            write(&mut state);
-            cache.insert(key, state);
-        }
-    }
-
-    /// Forgets every resident membership, after a write that changed memberships wholesale.
-    pub(super) fn membership_cache_clear(&self) {
-        self.store().remote_state_cache.lock().clear();
     }
 
     pub(super) fn membership_row_has_edge(
@@ -1956,9 +1973,11 @@ impl Txn<'_> {
         }
         let mut result = self.remote_doc_page_write(&applicable)?;
         for (table, local_id, now_ms) in settled {
-            let accepted = self
-                .remote_doc_read(&table, &local_id)?
-                .and_then(|head| head.server_row);
+            let accepted = if self.remote_doc_read(&table, &local_id)?.is_some() {
+                self.origin_accepted_row(&table, &local_id)?
+            } else {
+                None
+            };
             result
                 .committed
                 .push(self.adopt_accepted_row(&table, &local_id, accepted, now_ms)?);
@@ -1982,19 +2001,17 @@ impl Txn<'_> {
                 .as_ref()
                 .map_or_else(|| "main".to_owned(), |state| state.current_rev_id.clone()),
             server_document_id: record.server_document_id.clone(),
-            projection_hash: existing.as_ref().map_or_else(
-                || record.projection_hash.clone(),
-                |state| state.projection_hash.clone(),
-            ),
+            projection_hash: existing
+                .as_ref()
+                .map_or(record.projection_hash, |state| state.projection_hash),
             current_root_id: record.current_root_id.clone(),
             current_node_id: record.current_node_id.clone(),
             server_base: Some(record.plain_hash.clone()),
-            server_row: record.row.clone(),
             logical_clock,
             updated_time: record.received_time,
         };
         self.remote_doc_write(&head)?;
-        self.origin_remote_projection_write(&head)
+        self.origin_remote_projection_write(&head, record.row.as_ref())
     }
 
     // A page write's merge phase, kept out of line so the write stays under the size gate's

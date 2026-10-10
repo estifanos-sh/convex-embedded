@@ -349,7 +349,7 @@ impl PullLane {
 /// Content identity for a pull change's projection record: the LWW `server_base` stored after
 /// adoption. Ordering is by pull `seq` (`logical_clock`), so this only distinguishes equal-seq
 /// re-delivery; a stable hash of `(table, id, row)` suffices.
-fn pull_change_hash(change: &storage::RowChange) -> String {
+fn pull_change_hash(change: &storage::RowChange) -> storage::Digest {
     let mut hash = Sha256::new();
     hash.update(change.table.as_bytes());
     hash.update([0u8]);
@@ -359,5 +359,5 @@ fn pull_change_hash(change: &storage::RowChange) -> String {
         Some(row) => hash.update(row.encode()),
         None => hash.update(b"__deleted__"),
     }
-    format!("sha256:{}", codec::hex(&hash.finalize()))
+    hash.finalize().into()
 }

@@ -1,9 +1,11 @@
 use std::cmp::Ordering;
 
 use super::documents::TableRuntime;
-use super::{FxHashMap, StorageError, Txn};
+use super::{StorageError, Txn};
+use std::collections::BTreeMap;
+
 use crate::keyspace::search::{
-    self, sort, Chosen, Entry, Hit, Ranked, Terms, Tiebreak, Totals, RESULTS, UNIQUE_TERMS,
+    self, sort, Entry, Hit, Ranked, Ranking, Terms, Tiebreak, RESULTS, UNIQUE_TERMS,
 };
 use crate::store::Page;
 use crate::types::{SearchRanked, SearchRow, SearchSpec};
@@ -91,9 +93,13 @@ impl Txn<'_> {
         };
         let mut ranked =
             self.search_ranked(&runtime, &spec.index, &spec.query, &wanted, &staged)?;
-        sort(&mut ranked, &mut rank);
         let capped = ranked.len() >= RESULTS;
-        ranked.truncate(RESULTS);
+        // Only the first `RESULTS` are ever answered: they are selected before any sort.
+        if ranked.len() > RESULTS {
+            ranked.select_nth_unstable_by(RESULTS - 1, rank);
+            ranked.truncate(RESULTS);
+        }
+        sort(&mut ranked, &mut rank);
         let start = spec.after.as_ref().map_or(0, |after| {
             #[expect(
                 clippy::cast_possible_truncation,
@@ -167,7 +173,8 @@ impl Txn<'_> {
 
     /// Every row the query matches, with its score: the index's postings of the terms it chooses
     /// beside the staged rows, over totals that count the staged rows in place of what they
-    /// replace.
+    /// replace. The terms are chosen first, by name; then each is read and folded into the
+    /// ranking in byte order, so the query holds one term's postings at a time.
     #[inline(never)]
     fn search_ranked(
         &self,
@@ -188,17 +195,31 @@ impl Txn<'_> {
                     .any(|(other, held)| other == field && held == key)
             })
             .count();
-        let mut chosen = Chosen::default();
-        for term in &terms.exact {
-            chosen.hits(term, true);
+        // The staged rows' hits of every term the query may score, by term.
+        let mut staged_hits: BTreeMap<&str, Vec<Hit>> = BTreeMap::new();
+        let mut totals_staged = Vec::with_capacity(staged.entries.len());
+        for (row, entry) in staged.rows.iter().zip(&staged.entries) {
+            totals_staged.push(&entry.head);
+            for (term, frequency) in &entry.terms {
+                if !terms.exact(term) && !terms.expands(term) {
+                    continue;
+                }
+                staged_hits.entry(term.as_str()).or_default().push(Hit {
+                    id: row.id.clone(),
+                    frequency: *frequency,
+                    creation_time: entry.head.creation_time,
+                    length: entry.head.length,
+                    admitted: entry.head.admits(wanted),
+                });
+            }
         }
-        let mut totals = Totals::default();
-        let mut expansions = Chosen::default();
+        let mut ranking = Ranking::default();
+        let mut empty = false;
         let identity = self.identity_key.read();
         self.documents_run(runtime, &identity, &mut |documents| {
             documents
                 .search(index, &mut |search| {
-                    totals = search.totals()?;
+                    let mut totals = search.totals()?;
                     for row in staged
                         .rows
                         .iter()
@@ -209,66 +230,57 @@ impl Txn<'_> {
                             totals.remove(&held);
                         }
                     }
-                    for term in &mut chosen.terms {
-                        search.postings(&term.name, &excluded, &mut term.hits)?;
+                    for head in &totals_staged {
+                        totals.add(head);
+                    }
+                    if totals.rows == 0 {
+                        empty = true;
+                        return Ok(());
+                    }
+                    // Convex keeps the spelled and filter terms, then the smallest prefixed
+                    // terms to its cap.
+                    let mut chosen = Vec::new();
+                    for term in &terms.exact {
+                        if staged_hits.contains_key(term.as_str())
+                            || search.holds(term, &excluded)?
+                        {
+                            chosen.push((term.clone(), true));
+                        }
                     }
                     let bound = UNIQUE_TERMS.saturating_sub(filters);
-                    expansions.terms = search.expansions(&terms, bound, &excluded)?;
-                    // Each posting's row: its creation time, length and whether it passes the
-                    // filters, read once however many of the chosen terms the row holds.
-                    let mut heads: FxHashMap<String, (f64, u32, bool)> = FxHashMap::default();
-                    for term in chosen.terms.iter_mut().chain(&mut expansions.terms) {
-                        for hit in &mut term.hits {
-                            let (creation_time, length, admitted) = if let Some(held) =
-                                heads.get(&hit.id)
-                            {
-                                *held
-                            } else {
-                                let head = search.head(&hit.id)?.ok_or_else(|| {
-                                    unsatisfiable("a posting has no head", &hit.id)
-                                })?;
-                                let read = (head.creation_time, head.length, head.admits(wanted));
-                                heads.insert(hit.id.clone(), read);
-                                read
-                            };
-                            hit.creation_time = creation_time;
-                            hit.length = length;
-                            hit.admitted = admitted;
-                        }
+                    let needed = UNIQUE_TERMS.saturating_sub(chosen.len() + filters);
+                    let mut expanding = search.expansions(&terms, bound, &excluded)?;
+                    expanding.extend(
+                        staged_hits
+                            .keys()
+                            .filter(|term| terms.expands(term))
+                            .map(|term| (*term).to_owned()),
+                    );
+                    expanding.sort_unstable();
+                    expanding.dedup();
+                    chosen.extend(expanding.into_iter().take(needed).map(|term| (term, false)));
+                    chosen.sort_unstable();
+                    for (term, exact) in &chosen {
+                        let mut stored = Vec::new();
+                        search.postings(term, &excluded, &mut stored)?;
+                        let staged = staged_hits
+                            .get(term.as_str())
+                            .map_or(&[][..], Vec::as_slice);
+                        ranking.fold(totals, *exact, stored, staged, &mut |id| {
+                            let head = search
+                                .head(id)?
+                                .ok_or_else(|| unsatisfiable("a posting has no head", id))?;
+                            Ok((head.creation_time, head.length, head.admits(wanted)))
+                        })?;
                     }
                     Ok(())
                 })
                 .map(|_| ())
         })?;
-        for (row, entry) in staged.rows.iter().zip(&staged.entries) {
-            totals.add(&entry.head);
-            for (term, frequency) in &entry.terms {
-                let into = if chosen.scores(term) {
-                    &mut chosen
-                } else if terms.expands(term) {
-                    &mut expansions
-                } else {
-                    continue;
-                };
-                into.hits(term, false).push(Hit {
-                    id: row.id.clone(),
-                    frequency: *frequency,
-                    creation_time: entry.head.creation_time,
-                    length: entry.head.length,
-                    admitted: entry.head.admits(wanted),
-                });
-            }
-        }
-        chosen.terms.retain(|term| !term.hits.is_empty());
-        // Convex keeps the spelled and filter terms, then the smallest prefixed terms to its cap.
-        let needed = UNIQUE_TERMS.saturating_sub(chosen.terms.len() + filters);
-        for term in expansions.terms.into_iter().take(needed) {
-            *chosen.hits(&term.name, false) = term.hits;
-        }
-        if totals.rows == 0 {
+        if empty {
             return Ok(Vec::new());
         }
-        Ok(chosen.scored(totals))
+        Ok(ranking.ranked())
     }
 
     /// Whether a search index searches `manifest`'s field, a collaborative text.

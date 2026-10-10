@@ -16,14 +16,21 @@ fn head_encode(head: &RowHead) -> Vec<u8> {
     Record::default()
         .text(&head.current_rev_id)
         .text(&head.server_document_id)
-        .text(&head.projection_hash)
+        .bytes(&head.projection_hash)
         .opt_text(head.current_root_id.as_deref())
         .opt_text(head.current_node_id.as_deref())
         .opt_text(head.server_base.as_deref())
-        .opt_value(head.server_row.as_ref())
         .int(head.updated_time)
         .real(head.logical_clock)
         .into_bytes()
+}
+
+fn digest(bytes: &[u8]) -> Result<crate::types::Digest, StorageError> {
+    bytes.try_into().map_err(|_| StorageError::Decode {
+        expected: "projection digest",
+        index: 0,
+        got: "another width".to_owned(),
+    })
 }
 
 fn head_decode(
@@ -37,26 +44,26 @@ fn head_decode(
         local_document_id: local_document_id.to_owned(),
         current_rev_id: values.text()?,
         server_document_id: values.text()?,
-        projection_hash: values.text()?,
+        projection_hash: digest(values.bytes()?)?,
         current_root_id: values.opt_text()?,
         current_node_id: values.opt_text()?,
         server_base: values.opt_text()?,
-        server_row: values.opt_value()?,
         updated_time: values.int()?,
         logical_clock: values.real()?,
     })
 }
 
 impl Keys<'_> {
-    fn projection_server_key(&self, identity: &str, head: &RowHead) -> Vec<u8> {
+    fn projection_server_key(
+        &self,
+        identity: &str,
+        table: &str,
+        server_document_id: &str,
+        local_document_id: &str,
+    ) -> Vec<u8> {
         self.key(
             Table::ProjectionsByServer,
-            &[
-                identity,
-                &head.table,
-                &head.server_document_id,
-                &head.local_document_id,
-            ],
+            &[identity, table, server_document_id, local_document_id],
         )
         .into_bytes()
     }
@@ -108,7 +115,12 @@ impl Keys<'_> {
         head: &RowHead,
     ) -> Result<(), StorageError> {
         self.projection_delete(identity, &head.table, &head.local_document_id)?;
-        let index = self.projection_server_key(identity, head);
+        let index = self.projection_server_key(
+            identity,
+            &head.table,
+            &head.server_document_id,
+            &head.local_document_id,
+        );
         self.write(index, Vec::new());
         let key = self
             .key(
@@ -127,14 +139,29 @@ impl Keys<'_> {
         table: &str,
         local_document_id: &str,
     ) -> Result<bool, StorageError> {
-        let Some(held) = self.projection_read(identity, table, local_document_id)? else {
-            return Ok(false);
-        };
-        let index = self.projection_server_key(identity, &held);
-        self.delete(index);
         let key = self
             .key(Table::Projections, &[identity, table, local_document_id])
             .into_bytes();
+        // Only the server id is read, from the head's second column, borrowed where the engine
+        // keeps it.
+        let mut server = None;
+        let held = self.read_with(&key, &mut |bytes| {
+            let mut values = Values::new(bytes);
+            server = values
+                .text_ref()
+                .and_then(|_| values.text_ref().map(str::to_owned))
+                .ok();
+        })?;
+        if !held {
+            return Ok(false);
+        }
+        let server = server.ok_or_else(|| StorageError::Decode {
+            expected: "projection head",
+            index: 0,
+            got: "a malformed record".to_owned(),
+        })?;
+        let index = self.projection_server_key(identity, table, &server, local_document_id);
+        self.delete(index);
         self.delete(key);
         Ok(true)
     }

@@ -111,6 +111,31 @@ impl Data {
         }
     }
 
+    /// A copy of `fields` without the values at the dotted `paths`, each left out rather than
+    /// copied and removed.
+    pub(crate) fn without(fields: &Fields, paths: &[&str]) -> Fields {
+        fields
+            .iter()
+            .filter_map(|(key, value)| {
+                let mut nested = Vec::new();
+                for path in paths {
+                    match path.split_once('.') {
+                        None if *path == key => return None,
+                        Some((head, rest)) if head == key => nested.push(rest),
+                        _ => {}
+                    }
+                }
+                let value = match value {
+                    Value::Object(child) if !nested.is_empty() => {
+                        Value::Object(Self::without(child, &nested))
+                    }
+                    _ => value.clone(),
+                };
+                Some((key.clone(), value))
+            })
+            .collect()
+    }
+
     /// Sets the value at a dotted `path` of `fields`, making each object on the way.
     pub(crate) fn set(fields: &mut Fields, path: &str, value: Value) {
         match path.split_once('.') {
@@ -131,7 +156,8 @@ impl Data {
         }
     }
 
-    /// The declared columns' values `fields` hold, in declaration order.
+    /// The declared columns' values `fields` hold, in declaration order, each positional (named
+    /// `""`), so no row copies the column names.
     pub(crate) fn cols(
         table: &TableDef,
         fields: &Fields,
@@ -141,7 +167,7 @@ impl Data {
             .iter()
             .map(|column| {
                 let field = column.field.as_ref().unwrap_or(&column.name);
-                Ok((column.name.clone(), Self::col(Self::path(fields, field))?))
+                Ok((String::new(), Self::col(Self::path(fields, field))?))
             })
             .collect()
     }

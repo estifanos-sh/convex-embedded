@@ -33,20 +33,19 @@ use crate::keyspace::documents::{Doc, Layout};
 use crate::keyspace::ledger::MutationRow;
 use crate::keyspace::marks::Mark;
 use crate::keyspace::memberships::Range;
-use crate::keyspace::merge::Place;
+use crate::keyspace::merge::{CheckpointHead, Place};
 use crate::keyspace::remote::Watermark;
 use crate::keyspace::revisions::Base;
 use crate::keyspace::table::{Entry, Table};
 use crate::keyspace::Keys;
 use crate::types::{
     ArchivedRev, ColumnDef, FileMetadata, HostedFile, IdMapping, IdMappingContent, IndexDef,
-    MergeCheckpoint, MergeCheckpointRef, MergeEffectRecord, MergeEffectStatus, MergeFieldDef,
-    MergeFieldKind, MergeFieldManifest, MutationStatus, Origin, OriginCursor, OriginDisposition,
-    OriginKind, OriginRecord, PendingDownload, PendingUpload, RemoteHeldPage, RemoteMember,
-    RemotePageAttempt, ResultEntry, ResultRow, RevKey, RevLifecycle, RevState, RowChangeOp,
-    RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, StoreContract,
-    StoreSchema, TableDef, TablePlacement, UploadLease, ORIGIN_FLAG_DISCARDED,
-    ORIGIN_FLAG_QUARANTINED,
+    MergeCheckpointRef, MergeEffectRecord, MergeEffectStatus, MergeFieldDef, MergeFieldKind,
+    MergeFieldManifest, MutationStatus, Origin, OriginCursor, OriginDisposition, OriginKind,
+    OriginRecord, PendingDownload, PendingUpload, RemoteHeldPage, RemoteMember, RemotePageAttempt,
+    ResultEntry, ResultRow, RevKey, RevLifecycle, RevState, RowChangeOp, RowHead, RowKey,
+    ScheduledFunctionKind, ScheduledJob, ScheduledState, StoreContract, StoreSchema, TableDef,
+    TablePlacement, UploadLease, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 
 const IDENTITY: &str = "identity";
@@ -329,11 +328,10 @@ fn head(full: bool) -> RowHead {
         local_document_id: format!("{ROW}:{full}"),
         current_rev_id: "rev".to_owned(),
         server_document_id: format!("hosted:{full}"),
-        projection_hash: "projection".to_owned(),
+        projection_hash: [5; 32],
         current_root_id: text(full, "root"),
         current_node_id: text(full, "node"),
         server_base: text(full, "base"),
-        server_row: full.then(value),
         logical_clock: 1.5,
         updated_time: 2,
     }
@@ -392,7 +390,10 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
             .collect(),
         OriginKind::CandidatePolicy => vec![Origin::Threshold(7), Origin::Marker],
         OriginKind::RemoteProjection => BRANCHES
-            .map(|full| Origin::RemoteProjection(head(full)))
+            .map(|full| Origin::RemoteProjection {
+                head: head(full),
+                row: full.then(value),
+            })
             .to_vec(),
         OriginKind::RemoteMembership => vec![Origin::RemoteMembership {
             subscription: "subscription".to_owned(),
@@ -826,22 +827,22 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         Table::MergeCheckpoint => {
             for kind in field_kinds() {
                 for full in BRANCHES {
-                    keys.checkpoint_write(
-                        IDENTITY,
-                        &MergeCheckpoint {
-                            table: TABLE.to_owned(),
-                            row_id: ROW.to_owned(),
-                            field: format!("{kind:?}:{full}"),
+                    let field = format!("{kind:?}:{full}");
+                    keys.checkpoint_head_write(
+                        place(&field),
+                        &CheckpointHead {
                             kind,
                             hash: [6; 32],
                             through_cursor: cursor(full, 7),
-                            bytes: vec![1, 2, 3],
+                            size: 3,
                             created_time: 2,
                         },
                     );
                 }
             }
         }
+        Table::MergeCheckpointChunks => keys.checkpoint_chunk_write(place(FIELD), 0, &[1, 2, 3]),
+        Table::MergeImageStaging => keys.staging_write(IDENTITY, &[7; 16], &[8; 16], 1, &[1, 2, 3]),
         Table::MergeLearned => keys.learned_write(place(FIELD), Some(&[1, 2, 3])),
         Table::MergeRendered => keys.rendered_write(place(FIELD), 3, &value()),
         Table::ProjectionRoots => {

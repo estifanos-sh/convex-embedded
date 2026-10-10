@@ -124,7 +124,7 @@ impl ExitSender {
 
     #[cfg(target_arch = "wasm32")]
     #[must_use]
-    pub const fn traps(&self) -> bool {
+    pub(super) const fn traps(&self) -> bool {
         self.traps
     }
 
@@ -143,7 +143,7 @@ impl ExitSender {
     /// thread; a `ThreadId` is never reused, and the weak cell lets a finished actor's layer do
     /// nothing.
     #[cfg(target_arch = "wasm32")]
-    pub fn watch_panics(&self) {
+    pub(super) fn watch_panics(&self) {
         let thread = std::thread::current().id();
         let exit: Weak<Cell> = Arc::downgrade(&self.cell);
         let previous = std::panic::take_hook();

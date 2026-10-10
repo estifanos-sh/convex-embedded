@@ -128,7 +128,7 @@ impl Txn<'_> {
             identity,
             OriginKind::CandidatePolicy,
             &key,
-            &Origin::Threshold(commit_seq).encode(),
+            Origin::Threshold(commit_seq).encode(),
         )
     }
 
@@ -158,7 +158,7 @@ impl Txn<'_> {
             identity,
             OriginKind::CandidatePolicy,
             &origin_key(parts),
-            &Origin::Marker.encode(),
+            Origin::Marker.encode(),
         )
     }
 

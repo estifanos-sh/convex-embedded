@@ -170,14 +170,6 @@ impl DirtyHead {
     }
 }
 
-/// What the store keeps resident of one subscription, by generation, identity and subscription:
-/// its membership as committed, so a page diffs its members against it and writes what changed
-/// without reading the whole membership back. A rolled-back transaction drops it.
-#[derive(Default)]
-struct SubscriptionState {
-    members: Option<Arc<FxHashSet<RemoteMember>>>,
-}
-
 /// The server-confirmed state a visible local edit was made on.
 struct LocalEditBase {
     root_id: Option<String>,
@@ -187,7 +179,8 @@ struct LocalEditBase {
 pub struct EmbeddedStore {
     open_id: [u8; 16],
     driver: Driver,
-    identity_key: Guarded<String>,
+    /// Shared, so every read is a count, never a copy of the key.
+    identity_key: Guarded<std::sync::Arc<str>>,
     selector_key: String,
     commit_seq_key: Guarded<String>,
     path_key: String,
@@ -200,7 +193,6 @@ pub struct EmbeddedStore {
     commit_seq_pending: Guarded<i64>,
     replica_id: Guarded<Option<[u8; 16]>>,
     absent_mutations: Guarded<FxHashMap<String, mutation::Accepted>>,
-    remote_state_cache: Guarded<FxHashMap<(i64, String, String), SubscriptionState>>,
     hydrated_field_cache: Guarded<crate::field::HydratedFieldCache<MergeField>>,
     /// Writer states reserved ahead of the durable record, by writer key. Authoring a group
     /// advances a field's actor counter here and writes nothing; the counter becomes durable in

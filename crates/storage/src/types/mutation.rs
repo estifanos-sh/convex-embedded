@@ -194,7 +194,11 @@ pub struct RemoteMergeEffect {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteMergeCheckpoint {
-    pub bytes: Vec<u8>,
+    /// The staging its verified chunks were written to as they arrived
+    /// (`store.remote().image()`), which the page write that installs it moves into the field.
+    pub staged: [u8; 16],
+    /// The bytes the image declares, which its staged chunks hold exactly.
+    pub size: usize,
     pub hash: Digest,
     pub through_cursor: Option<i64>,
 }
@@ -619,23 +623,35 @@ impl MergeCheckpoint {
     /// names the bytes is checked once, where they enter the store: a pull checks every hash it
     /// carries before anything is written.
     pub(crate) fn decode(checkpoint: &Self) -> Result<&Self, StorageError> {
-        FieldAt::decode(&checkpoint.at())?;
-        if checkpoint.created_time < 0
-            || checkpoint.through_cursor.is_some_and(|cursor| cursor <= 0)
-        {
+        Self::valid(
+            &checkpoint.at(),
+            checkpoint.created_time,
+            checkpoint.through_cursor,
+        )?;
+        Ok(checkpoint)
+    }
+
+    /// Refuses a checkpoint head to be written at `at` whose key, creation time, or cursor is
+    /// malformed.
+    pub(crate) fn decode_head(
+        at: &FieldAt<'_>,
+        head: &crate::keyspace::merge::CheckpointHead,
+    ) -> Result<(), StorageError> {
+        Self::valid(at, head.created_time, head.through_cursor)
+    }
+
+    fn valid(
+        at: &FieldAt<'_>,
+        created_time: i64,
+        through_cursor: Option<i64>,
+    ) -> Result<(), StorageError> {
+        FieldAt::decode(at)?;
+        if created_time < 0 || through_cursor.is_some_and(|cursor| cursor <= 0) {
             return Err(StorageError::Unsatisfiable(
                 "merge checkpoint creation time or cursor is invalid".to_owned(),
             ));
         }
-        Ok(checkpoint)
-    }
-
-    /// Whether two checkpoints carry the same fold.
-    pub(crate) fn matches(&self, other: &Self) -> bool {
-        self.kind == other.kind
-            && self.through_cursor == other.through_cursor
-            && self.hash == other.hash
-            && self.bytes == other.bytes
+        Ok(())
     }
 }
 

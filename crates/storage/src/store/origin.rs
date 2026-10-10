@@ -9,7 +9,7 @@ impl Txn<'_> {
         &self,
         kind: OriginKind,
         record_key: &[u8],
-        payload: &[u8],
+        payload: Vec<u8>,
     ) -> Result<(), StorageError> {
         self.origin_write_for_identity(&self.identity_key.read(), kind, record_key, payload)
     }
@@ -19,7 +19,7 @@ impl Txn<'_> {
         identity_key: &str,
         kind: OriginKind,
         record_key: &[u8],
-        payload: &[u8],
+        payload: Vec<u8>,
     ) -> Result<(), StorageError> {
         self.origin_write_for_generation_identity(
             self.driver.generation(),
@@ -36,10 +36,10 @@ impl Txn<'_> {
         identity_key: &str,
         kind: OriginKind,
         record_key: &[u8],
-        payload: &[u8],
+        payload: Vec<u8>,
     ) -> Result<(), StorageError> {
         let kind = kind as i64;
-        let payload_hash = origin_hash(identity_key, kind, record_key, ORIGIN_FLAGS_NONE, payload);
+        let payload_hash = origin_hash(identity_key, kind, record_key, ORIGIN_FLAGS_NONE, &payload);
         self.origin_record_write(
             generation,
             &OriginRecord {
@@ -47,7 +47,7 @@ impl Txn<'_> {
                 kind,
                 record_key: record_key.to_vec(),
                 flags: ORIGIN_FLAGS_NONE,
-                payload: payload.to_vec(),
+                payload,
                 payload_hash,
             },
         )
@@ -82,17 +82,44 @@ impl Txn<'_> {
         record_key: &[u8],
         origin: &Origin,
     ) -> Result<(), StorageError> {
-        self.origin_write(origin.kind(), record_key, &origin.encode())
+        self.origin_write(origin.kind(), record_key, origin.encode())
     }
 
     pub(super) fn origin_remote_projection_write(
         &self,
         head: &RowHead,
+        row: Option<&value::Value>,
     ) -> Result<(), StorageError> {
-        self.origin_record_put(
+        self.origin_write(
+            OriginKind::RemoteProjection,
             &origin_key(&[head.table.as_bytes(), head.local_document_id.as_bytes()]),
-            &Origin::RemoteProjection(head.clone()),
+            Origin::projection_payload(head, row),
         )
+    }
+
+    /// The row the server last accepted for `table`'s row `local_id`, kept only in its origin
+    /// record.
+    pub(super) fn origin_accepted_row(
+        &self,
+        table: &str,
+        local_id: &str,
+    ) -> Result<Option<value::Value>, StorageError> {
+        let identity = self.identity_key.read();
+        let record = self.driver.keys(&mut |keys| {
+            keys.origin_read(
+                keys.generation,
+                &identity,
+                OriginKind::RemoteProjection as i64,
+                &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
+            )
+        })?;
+        let Some(record) = record else {
+            return Ok(None);
+        };
+        match Origin::decode(record.kind, &record.payload)? {
+            Origin::RemoteProjection { row, .. } => Ok(row),
+            _ => Ok(None),
+        }
     }
 
     pub(super) fn origin_remote_memberships_write(
@@ -123,7 +150,7 @@ impl Txn<'_> {
                 &payload,
             );
             records.push(OriginRecord {
-                identity_key: identity_key.clone(),
+                identity_key: identity_key.as_ref().to_owned(),
                 kind: kind as i64,
                 record_key,
                 flags: ORIGIN_FLAGS_NONE,
@@ -139,11 +166,24 @@ impl Txn<'_> {
         })
     }
 
+    /// Writes a retained result's origin record, unless the record already holds exactly it: an
+    /// unchanged re-run writes nothing.
     pub(super) fn origin_remote_result_write(
         &self,
         entry: &ResultEntry,
     ) -> Result<(), StorageError> {
-        self.origin_record_put(entry.key.as_bytes(), &Origin::RemoteResult(entry.clone()))
+        let payload = Origin::result_payload(entry);
+        let identity = self.identity_key.read();
+        let kind = OriginKind::RemoteResult as i64;
+        let key = entry.key.as_bytes();
+        let hash = origin_hash(&identity, kind, key, ORIGIN_FLAGS_NONE, &payload);
+        let stored = self
+            .driver
+            .keys(&mut |keys| keys.origin_hash_read(keys.generation, &identity, kind, key))?;
+        if stored.as_deref() == Some(hash.as_slice()) {
+            return Ok(());
+        }
+        self.origin_write(OriginKind::RemoteResult, key, payload)
     }
 
     pub(super) fn origin_id_mapping_write(&self, mapping: &IdMapping) -> Result<(), StorageError> {

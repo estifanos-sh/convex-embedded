@@ -59,7 +59,11 @@ pub(crate) enum Origin {
     Threshold(i64),
     /// A candidate queue policy's mark on a record its rejected queue depends on.
     Marker,
-    RemoteProjection(RowHead),
+    /// A row's head and the row the server last accepted, which only this record keeps.
+    RemoteProjection {
+        head: RowHead,
+        row: Option<value::Value>,
+    },
     RemoteMembership {
         subscription: String,
         member: RemoteMember,
@@ -88,7 +92,7 @@ impl Origin {
             Self::MergeEffect { .. } => OriginKind::MergeEffect,
             Self::IdMapping(_) => OriginKind::IdMapping,
             Self::Threshold(_) | Self::Marker => OriginKind::CandidatePolicy,
-            Self::RemoteProjection(_) => OriginKind::RemoteProjection,
+            Self::RemoteProjection { .. } => OriginKind::RemoteProjection,
             Self::RemoteMembership { .. } => OriginKind::RemoteMembership,
             Self::RemoteResult(_) => OriginKind::RemoteResult,
         }
@@ -144,18 +148,9 @@ impl Origin {
                 .opt_text(mapping.convex_id())
                 .int(mapping.created_time)
                 .int(mapping.updated_time),
-            Self::RemoteProjection(head) => record
-                .text(&head.table)
-                .text(&head.local_document_id)
-                .text(&head.current_rev_id)
-                .text(&head.server_document_id)
-                .text(&head.projection_hash)
-                .opt_text(head.current_root_id.as_deref())
-                .opt_text(head.current_node_id.as_deref())
-                .opt_text(head.server_base.as_deref())
-                .opt_value(head.server_row.as_ref())
-                .real(head.logical_clock)
-                .int(head.updated_time),
+            Self::RemoteProjection { head, row } => {
+                return Self::projection_payload(head, row.as_ref());
+            }
             Self::RemoteMembership {
                 subscription,
                 member,
@@ -163,9 +158,35 @@ impl Origin {
                 .text(subscription)
                 .text(&member.table)
                 .text(&member.server_document_id),
-            Self::RemoteResult(entry) => entry.record(record.text(&entry.key)),
+            Self::RemoteResult(entry) => return Self::result_payload(entry),
         }
         .into_bytes()
+    }
+
+    /// The payload of a row's projection record, written from the head and row as they are.
+    #[must_use]
+    pub(crate) fn projection_payload(head: &RowHead, row: Option<&value::Value>) -> Vec<u8> {
+        Record::default()
+            .text(&head.table)
+            .text(&head.local_document_id)
+            .text(&head.current_rev_id)
+            .text(&head.server_document_id)
+            .bytes(&head.projection_hash)
+            .opt_text(head.current_root_id.as_deref())
+            .opt_text(head.current_node_id.as_deref())
+            .opt_text(head.server_base.as_deref())
+            .opt_value(row)
+            .real(head.logical_clock)
+            .int(head.updated_time)
+            .into_bytes()
+    }
+
+    /// The payload of a retained result's record, written from the entry as it is.
+    #[must_use]
+    pub(crate) fn result_payload(entry: &ResultEntry) -> Vec<u8> {
+        entry
+            .record(Record::default().text(&entry.key))
+            .into_bytes()
     }
 
     /// The payload a record of `kind` holds.
@@ -210,7 +231,7 @@ impl Origin {
                     Self::Marker
                 }
             }
-            OriginKind::RemoteProjection => Self::RemoteProjection(Self::projection(&mut values)?),
+            OriginKind::RemoteProjection => Self::projection(&mut values)?,
             OriginKind::RemoteMembership => Self::RemoteMembership {
                 subscription: values.text()?,
                 member: RemoteMember {
@@ -259,19 +280,33 @@ impl Origin {
         })
     }
 
-    fn projection(values: &mut Values<'_>) -> Result<RowHead, StorageError> {
-        Ok(RowHead {
-            table: values.text()?,
-            local_document_id: values.text()?,
-            current_rev_id: values.text()?,
-            server_document_id: values.text()?,
-            projection_hash: values.text()?,
-            current_root_id: values.opt_text()?,
-            current_node_id: values.opt_text()?,
-            server_base: values.opt_text()?,
-            server_row: values.opt_value()?,
-            logical_clock: values.real()?,
-            updated_time: values.int()?,
+    fn projection(values: &mut Values<'_>) -> Result<Self, StorageError> {
+        let table = values.text()?;
+        let local_document_id = values.text()?;
+        let current_rev_id = values.text()?;
+        let server_document_id = values.text()?;
+        let projection_hash = values
+            .bytes()?
+            .try_into()
+            .map_err(|_| invalid("projection digest"))?;
+        let current_root_id = values.opt_text()?;
+        let current_node_id = values.opt_text()?;
+        let server_base = values.opt_text()?;
+        let row = values.opt_value()?;
+        Ok(Self::RemoteProjection {
+            head: RowHead {
+                table,
+                local_document_id,
+                current_rev_id,
+                server_document_id,
+                projection_hash,
+                current_root_id,
+                current_node_id,
+                server_base,
+                logical_clock: values.real()?,
+                updated_time: values.int()?,
+            },
+            row,
         })
     }
 

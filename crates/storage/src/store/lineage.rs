@@ -201,7 +201,7 @@ impl Txn<'_> {
             identity: Some(identity),
         }) = state
         {
-            if namespace != self.identity_key.read() {
+            if *namespace != *self.identity_key.read() {
                 return Err(StorageError::IncompatibleStore(
                     "identity provenance partition mismatch".into(),
                 ));
@@ -218,7 +218,7 @@ impl Txn<'_> {
                 StorageError::IncompatibleStore(format!("invalid identity provenance: {error}"))
             })?
         } else {
-            if !matches!(self.identity_key.read().as_str(), "" | "unauthenticated") {
+            if !matches!(&*self.identity_key.read(), "" | "unauthenticated") {
                 return Err(StorageError::IncompatibleStore(
                     "authenticated insert requires persisted identity provenance".into(),
                 ));

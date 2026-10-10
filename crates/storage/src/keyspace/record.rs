@@ -45,6 +45,13 @@ const fn digest(generated: &str) -> u64 {
 pub(crate) struct Record(Vec<u8>);
 
 impl Record {
+    /// A record whose columns take about `bytes`: a record carrying a large payload is sized for
+    /// it, so the columns after it never double the buffer.
+    #[must_use]
+    pub(crate) fn with_capacity(bytes: usize) -> Self {
+        Self(Vec::with_capacity(bytes))
+    }
+
     fn varint(&mut self, mut value: u64) {
         loop {
             let low = value.to_le_bytes()[0] & 0x7f;
@@ -72,6 +79,11 @@ impl Record {
     #[must_use]
     pub(crate) fn bytes(mut self, value: &[u8]) -> Self {
         self.varint(value.len() as u64);
+        // A column at least as long as the record so far is reserved exactly: growing to fit it
+        // would double a large payload.
+        if value.len() > self.0.capacity() - self.0.len() && value.len() >= self.0.len() {
+            self.0.reserve_exact(value.len());
+        }
         self.0.extend_from_slice(value);
         self
     }

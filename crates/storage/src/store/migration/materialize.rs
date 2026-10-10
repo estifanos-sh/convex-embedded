@@ -151,11 +151,15 @@ impl Txn<'_> {
         after: &OriginCursor,
         page_size: usize,
     ) -> Result<Vec<OriginRecord>, StorageError> {
+        // A page ends at what one maintenance step moves, so a step that carries large payloads
+        // (a blob's record, a retained result) costs what any bounded step does.
+        let bytes = self.driver.step_bytes();
         self.driver.keys(&mut |keys| {
             keys.origin_page(
                 generation,
                 (&after.identity_key, after.kind, &after.record_key),
                 page_size,
+                bytes,
             )
         })
     }
@@ -179,7 +183,7 @@ impl Txn<'_> {
         }
         let origin = Origin::decode(record.kind, &record.payload)?;
         let previous_identity = self.identity_key.read();
-        self.identity_key.write(record.identity_key.clone());
+        self.identity_key.write(record.identity_key.as_str().into());
         let materialized = self.materialize_origin_record(record, origin);
         self.identity_key.write(previous_identity);
         materialized
@@ -202,7 +206,9 @@ impl Txn<'_> {
             } => self.materialize_blob(record, &metadata, &bytes_hash, deleted),
             Origin::MergeEffect { .. } => Ok(()),
             Origin::IdMapping(mapping) => self.id_write(&mapping),
-            Origin::RemoteProjection(head) => self.materialize_remote_projection(&head),
+            Origin::RemoteProjection { head, row } => {
+                self.materialize_remote_projection(&head, row)
+            }
             Origin::RemoteMembership {
                 subscription,
                 member,
@@ -256,7 +262,7 @@ impl Txn<'_> {
         };
         self.atomic(|| {
             let previous_identity = self.identity_key.read();
-            self.identity_key.write(identity.clone());
+            self.identity_key.write(identity.as_str().into());
             let written = rows
                 .iter()
                 .try_for_each(|row| self.materialize_device_row(&table, &data, row));
@@ -434,14 +440,18 @@ impl Txn<'_> {
         )
     }
 
-    fn materialize_remote_projection(&self, head: &RowHead) -> Result<(), StorageError> {
+    fn materialize_remote_projection(
+        &self,
+        head: &RowHead,
+        row: Option<value::Value>,
+    ) -> Result<(), StorageError> {
         let definition = self.store().replicated_def(&head.table)?;
         let table = self.store().runtime(&head.table)?;
         if self
             .read_dirty_head(&head.table, &head.local_document_id)?
             .is_none()
         {
-            if let Some(row) = head.server_row.clone() {
+            if let Some(row) = row {
                 let write = DocWrite::listed(
                     &definition,
                     &head.local_document_id,
@@ -479,7 +489,6 @@ impl Txn<'_> {
             keys.membership_write(&record.identity_key, subscription, member, range);
             Ok(())
         })?;
-        self.membership_cache_clear();
         Ok(())
     }
 

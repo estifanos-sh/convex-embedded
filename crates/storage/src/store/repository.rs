@@ -2,7 +2,7 @@ use super::{
     merge_hydrated_field_key, millis, wall_ms, FieldAt, MergeField, MergeOp, StorageError, Txn,
     MERGE_MATERIALIZED_CURSOR_KEY,
 };
-use crate::keyspace::merge::Place;
+use crate::keyspace::merge::{CheckpointHead, Place};
 
 /// Whether a checkpoint folded through `incoming` covers strictly more than one folded through
 /// `existing`; a checkpoint without a cursor never advances.
@@ -117,13 +117,26 @@ impl Txn<'_> {
         Ok(manifests)
     }
 
+    /// Writes the checkpoint `head` describes at `at`, its bytes the `chunks` in order. A
+    /// checkpoint is told apart from the one stored by its kind, cursor and hash, read from the
+    /// stored head alone, never by its bytes.
     pub(super) fn merge_checkpoint_write(
         &self,
-        checkpoint: &crate::types::MergeCheckpoint,
+        at: &FieldAt<'_>,
+        head: &CheckpointHead,
+        chunks: &[&[u8]],
     ) -> Result<bool, StorageError> {
-        crate::types::MergeCheckpoint::decode(checkpoint)?;
-        if let Some(existing) = self.merge_checkpoint_read(&checkpoint.at())? {
-            if existing.matches(checkpoint) {
+        crate::types::MergeCheckpoint::decode_head(at, head)?;
+        let identity = self.identity_key.read();
+        let existing = self
+            .driver
+            .keys(&mut |keys| keys.checkpoint_head_read(Place::new(&identity, at)))?;
+        let checkpoint = head;
+        if let Some(existing) = existing {
+            if existing.kind == checkpoint.kind
+                && existing.through_cursor == checkpoint.through_cursor
+                && existing.hash == checkpoint.hash
+            {
                 return Ok(false);
             } else if existing.kind != checkpoint.kind {
                 return Err(StorageError::Unsatisfiable(
@@ -135,7 +148,7 @@ impl Txn<'_> {
                 ));
             }
         }
-        if let Some(manifest) = self.merge_manifest_read(&checkpoint.at())? {
+        if let Some(manifest) = self.merge_manifest_read(at)? {
             if manifest.kind != checkpoint.kind {
                 return Err(StorageError::Unsatisfiable(
                     "merge checkpoint kind does not match its manifest".to_owned(),
@@ -152,9 +165,12 @@ impl Txn<'_> {
                 }
             }
         }
-        let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            keys.checkpoint_write(&identity, checkpoint);
+            let place = Place::new(&identity, at);
+            keys.checkpoint_head_write(place, checkpoint);
+            for (ordinal, chunk) in chunks.iter().enumerate() {
+                keys.checkpoint_chunk_write(place, ordinal, chunk);
+            }
             Ok(())
         })?;
         Ok(true)

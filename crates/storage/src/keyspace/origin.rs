@@ -63,7 +63,7 @@ impl Keys<'_> {
                 &record.record_key,
             )
             .into_bytes();
-        let value = Record::default()
+        let value = Record::with_capacity(record.payload.len() + record.payload_hash.len() + 24)
             .int(record.flags)
             .bytes(&record.payload)
             .bytes(&record.payload_hash);
@@ -96,18 +96,43 @@ impl Keys<'_> {
             .transpose()
     }
 
-    /// Up to `limit` of `generation`'s records strictly after `after`, in key order.
+    /// The payload hash of a record, read from its stored bytes without copying its payload.
+    pub(crate) fn origin_hash_read(
+        &mut self,
+        generation: i64,
+        identity: &str,
+        kind: i64,
+        record_key: &[u8],
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let key = self.origin_key(generation, identity, kind, record_key);
+        let mut hash = None;
+        self.read_with(key.as_bytes(), &mut |bytes| {
+            let mut values = Values::new(bytes);
+            hash = Some(
+                values
+                    .int()
+                    .and_then(|_| values.bytes())
+                    .and_then(|_| values.bytes().map(<[u8]>::to_vec)),
+            );
+        })?;
+        hash.transpose()
+    }
+
+    /// Up to `limit` of `generation`'s records strictly after `after`, in key order, ending once
+    /// they hold `bytes` (at least one record).
     pub(crate) fn origin_page(
         &mut self,
         generation: i64,
         after: (&str, i64, &[u8]),
         limit: usize,
+        bytes: usize,
     ) -> Result<Vec<OriginRecord>, StorageError> {
         let prefix = self.origin_generation(generation);
         let after = self
             .origin_key(generation, after.0, after.1, after.2)
             .into_bytes();
         let mut out = Vec::new();
+        let mut held = 0usize;
         self.range(
             &prefix,
             Some(&after),
@@ -118,7 +143,8 @@ impl Keys<'_> {
                 let kind = fields.int()?;
                 let record_key = fields.bytes()?;
                 out.push(record_decode(identity, kind, record_key, value)?);
-                Ok(true)
+                held = held.saturating_add(value.len());
+                Ok(held < bytes)
             },
         )?;
         Ok(out)

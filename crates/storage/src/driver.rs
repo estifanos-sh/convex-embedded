@@ -131,6 +131,11 @@ impl Driver {
         self.engine.version().map_err(|error| self.failed(error))
     }
 
+    /// Bytes one bounded step of store work moves: what one maintenance step of the engine does.
+    pub(crate) fn step_bytes(&self) -> usize {
+        self.engine.options().step()
+    }
+
     pub(crate) fn generation(&self) -> i64 {
         self.generation.load(Ordering::Acquire)
     }

@@ -105,7 +105,7 @@ impl<'e> Maintenance<'e> {
         let mut state = self.engine.state()?;
         let load = self.load(&state);
         let backlog = self.engine.options().backlog;
-        let most = usize::try_from(backlog / 16).unwrap_or(usize::MAX).max(1);
+        let most = self.engine.options().step();
         let least = (most / 4).max(1);
         let closing = matches!(load.phase, Phase::Closing { .. });
         let due = match wake {

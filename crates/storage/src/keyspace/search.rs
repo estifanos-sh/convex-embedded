@@ -273,18 +273,24 @@ impl Hit {
     }
 }
 
-/// An index term a query scores: whether a token spells it, and every row holding it.
-#[derive(Debug)]
-pub(crate) struct Term {
-    pub(crate) name: String,
-    pub(crate) exact: bool,
-    pub(crate) hits: Vec<Hit>,
+/// Reads a stored row's head for a ranking: its creation time, length, and whether the query's
+/// filters admit it.
+pub(crate) type HeadRead<'r> = dyn FnMut(&str) -> Result<(f64, u32, bool), StorageError> + 'r;
+
+/// A query's ranking, folded one scored term at a time in byte order: each row's head as first
+/// read, and its score summed over the terms in that order, as Tantivy's sum adds it. It holds
+/// one entry per row a term reaches, never the postings of every term at once.
+#[derive(Debug, Default)]
+pub(crate) struct Ranking {
+    rows: rustc_hash::FxHashMap<String, Scored>,
 }
 
-/// The index terms a query scores, in byte order.
-#[derive(Debug, Default)]
-pub(crate) struct Chosen {
-    pub(crate) terms: Vec<Term>,
+#[derive(Debug)]
+struct Scored {
+    creation_time: f64,
+    length: u32,
+    admitted: bool,
+    score: Option<f32>,
 }
 
 /// A ranked row: its id, score and creation time.
@@ -323,71 +329,72 @@ pub(crate) fn fieldnorm(length: u32) -> u32 {
     decode(low)
 }
 
-impl Chosen {
-    /// The rows holding `term`, placed in byte order when the query does not score it yet.
-    pub(crate) fn hits(&mut self, term: &str, exact: bool) -> &mut Vec<Hit> {
-        let at = match self
-            .terms
-            .binary_search_by(|held| held.name.as_str().cmp(term))
-        {
-            Ok(at) => at,
-            Err(at) => {
-                self.terms.insert(
-                    at,
-                    Term {
-                        name: term.to_owned(),
-                        exact,
-                        hits: Vec::new(),
-                    },
-                );
-                at
-            }
-        };
-        &mut self.terms[at].hits
-    }
-
-    pub(crate) fn scores(&self, term: &str) -> bool {
-        self.terms
-            .binary_search_by(|held| held.name.as_str().cmp(term))
-            .is_ok()
-    }
-
-    /// Each admitted row's BM25 score over `totals` as Tantivy's `Bm25Weight` computes it in
-    /// `f32`: per term `idf × (1 + k1) × boost × tf / (tf + k1 × (1 − b + b × norm / avg))`, the
-    /// document frequency every row holding the term, summed over the terms in byte order.
+impl Ranking {
+    /// Folds one term's rows into the ranking: `stored`, whose heads `head` reads the first time
+    /// a row is met, and `staged`, which carry theirs. Its weight is BM25's as Tantivy's
+    /// `Bm25Weight` computes it in `f32`: `idf × (1 + k1) × boost × tf / (tf + k1 × (1 − b + b ×
+    /// norm / avg))`, the document frequency every row holding the term.
     #[expect(
         clippy::cast_precision_loss,
         reason = "Tantivy converts its counts to f32 exactly so"
     )]
-    pub(crate) fn scored(self, totals: Totals) -> Vec<Ranked> {
+    pub(crate) fn fold(
+        &mut self,
+        totals: Totals,
+        exact: bool,
+        stored: Vec<Hit>,
+        staged: &[Hit],
+        head: &mut HeadRead<'_>,
+    ) -> Result<(), StorageError> {
         let rows = totals.rows as f32;
         let average = totals.tokens as f32 / rows;
-        let mut parts: Vec<Ranked> = Vec::new();
-        for Term { exact, hits, .. } in self.terms {
-            let held = u64::try_from(hits.len()).unwrap_or(u64::MAX);
-            let idf =
-                (1.0 + (totals.rows.saturating_sub(held) as f32 + 0.5) / (held as f32 + 0.5)).ln();
-            let weight = idf * (1.0 + K1) * if exact { 1.0 } else { PREFIX_BOOST };
-            for hit in hits.into_iter().filter(|hit| hit.admitted) {
-                let norm = K1 * (1.0 - B + B * fieldnorm(hit.length) as f32 / average);
-                let frequency = hit.frequency as f32;
-                parts.push((
-                    hit.id,
-                    weight * (frequency / (frequency + norm)),
-                    hit.creation_time,
-                ));
+        let frequency = u64::try_from(stored.len() + staged.len()).unwrap_or(u64::MAX);
+        let idf = (1.0
+            + (totals.rows.saturating_sub(frequency) as f32 + 0.5) / (frequency as f32 + 0.5))
+            .ln();
+        let weight = idf * (1.0 + K1) * if exact { 1.0 } else { PREFIX_BOOST };
+        let add = |row: &mut Scored, frequency: u32| {
+            if !row.admitted {
+                return;
             }
+            let norm = K1 * (1.0 - B + B * fieldnorm(row.length) as f32 / average);
+            let frequency = frequency as f32;
+            let part = weight * (frequency / (frequency + norm));
+            row.score = Some(row.score.map_or(part, |score| score + part));
+        };
+        for hit in stored {
+            let row = match self.rows.entry(hit.id) {
+                std::collections::hash_map::Entry::Occupied(row) => row.into_mut(),
+                std::collections::hash_map::Entry::Vacant(row) => {
+                    let (creation_time, length, admitted) = head(row.key())?;
+                    row.insert(Scored {
+                        creation_time,
+                        length,
+                        admitted,
+                        score: None,
+                    })
+                }
+            };
+            add(row, hit.frequency);
         }
-        // Stable, so each row's parts stay in term order and add up as Tantivy's sum does.
-        sort(&mut parts, &mut |left, right| left.0.cmp(&right.0));
-        let mut scored: Vec<Ranked> = Vec::with_capacity(parts.len());
-        for (id, score, creation_time) in parts {
-            match scored.last_mut() {
-                Some(last) if last.0 == id => last.1 += score,
-                _ => scored.push((id, score, creation_time)),
-            }
+        for hit in staged {
+            let row = self.rows.entry(hit.id.clone()).or_insert(Scored {
+                creation_time: hit.creation_time,
+                length: hit.length,
+                admitted: hit.admitted,
+                score: None,
+            });
+            add(row, hit.frequency);
         }
-        scored
+        Ok(())
+    }
+
+    /// Every row some term scored, with its score and creation time.
+    pub(crate) fn ranked(self) -> Vec<Ranked> {
+        self.rows
+            .into_iter()
+            .filter_map(|(id, row)| Some((id, row.score?, row.creation_time)))
+            .collect()
     }
 }
 
@@ -622,16 +629,33 @@ impl<'k, 't> Search<'k, 't> {
         })
     }
 
+    /// Whether a row `excluded` does not name holds exactly `term`.
+    pub(crate) fn holds(
+        &mut self,
+        term: &str,
+        excluded: &dyn Fn(&str) -> bool,
+    ) -> Result<bool, StorageError> {
+        let key = self.base.clone().tag(POSTINGS).text(term);
+        let end = key.end();
+        let lower = key.into_bytes();
+        let mut held = false;
+        self.scan(&lower, &end, excluded, &mut |_, _| {
+            held = true;
+            false
+        })?;
+        Ok(held)
+    }
+
     /// The first `needed` terms in byte order the query's last token prefixes and no token spells,
-    /// each with every row holding it, skipping the rows in `excluded`; a term only excluded rows
-    /// hold is none. The scan stops at the first row of the term past them.
+    /// skipping the rows in `excluded`; a term only excluded rows hold is none. The scan stops at
+    /// the first row of the term past them.
     pub(crate) fn expansions(
         &mut self,
         terms: &Terms,
         needed: usize,
         excluded: &dyn Fn(&str) -> bool,
-    ) -> Result<Vec<Term>, StorageError> {
-        let mut out: Vec<Term> = Vec::new();
+    ) -> Result<Vec<String>, StorageError> {
+        let mut out: Vec<String> = Vec::new();
         let Some(prefix) = &terms.prefix else {
             return Ok(out);
         };
@@ -641,20 +665,14 @@ impl<'k, 't> Search<'k, 't> {
         let key = self.base.clone().tag(POSTINGS).fixed(prefix.as_bytes());
         let end = key.end();
         let lower = key.into_bytes();
-        self.scan(&lower, &end, excluded, &mut |term, hit| {
-            if !terms.expands(term) {
+        self.scan(&lower, &end, excluded, &mut |term, _| {
+            if !terms.expands(term) || out.last().is_some_and(|last| last == term) {
                 return true;
             }
-            let full = out.len() == needed;
-            match out.last_mut() {
-                Some(last) if last.name == term => last.hits.push(hit),
-                _ if full => return false,
-                _ => out.push(Term {
-                    name: term.to_owned(),
-                    exact: false,
-                    hits: vec![hit],
-                }),
+            if out.len() == needed {
+                return false;
             }
+            out.push(term.to_owned());
             true
         })?;
         Ok(out)

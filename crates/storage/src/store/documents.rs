@@ -815,12 +815,13 @@ impl Txn<'_> {
         {
             return Ok(std::borrow::Cow::Borrowed(fields));
         }
-        let mut fields = fields.clone();
-        for field in &table.merge_fields {
-            if !keep.iter().any(|kept| kept == &field.field) {
-                crate::data::Data::remove(&mut fields, &field.field);
-            }
-        }
+        let dropped = table
+            .merge_fields
+            .iter()
+            .map(|field| field.field.as_str())
+            .filter(|field| !keep.iter().any(|kept| kept == field))
+            .collect::<Vec<_>>();
+        let mut fields = crate::data::Data::without(fields, &dropped);
         for (field, value) in carried {
             crate::data::Data::set(&mut fields, &field, value);
         }

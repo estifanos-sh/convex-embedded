@@ -12,7 +12,7 @@ impl Identity<'_> {
     /// The active partition's key: what every partition-scoped read and write addresses.
     #[must_use]
     pub fn key(&self) -> String {
-        self.store.identity_key.read()
+        self.store.identity_key.read().as_ref().to_owned()
     }
 
     pub fn read(&self) -> Result<(String, Option<value::Value>), StorageError> {
@@ -29,7 +29,7 @@ impl Identity<'_> {
                 })
                 .transpose()?;
             let identity = match state {
-                Some(state) if state.identity_key == identity_key => state.identity,
+                Some(state) if *state.identity_key == *identity_key => state.identity,
                 Some(_) => {
                     return Err(StorageError::IncompatibleStore(
                         "the cached identity key does not match the active partition".to_owned(),
@@ -37,7 +37,7 @@ impl Identity<'_> {
                 }
                 None => None,
             };
-            Ok((identity_key, identity))
+            Ok((identity_key.as_ref().to_owned(), identity))
         })
     }
 
@@ -64,7 +64,7 @@ impl Identity<'_> {
                         identity_key,
                         OriginKind::Identity,
                         txn.store().selector_key.as_bytes(),
-                        &state,
+                        state.clone(),
                     )?;
                     return txn
                         .ensure_replica_for_identity(identity_key)
@@ -72,13 +72,13 @@ impl Identity<'_> {
                 }
                 Ok(None)
             })?;
-            if txn.identity_key.read() == identity_key {
+            if *txn.identity_key.read() == *identity_key {
                 if let Some(replica_id) = replica_id {
                     *txn.store().replica_id.lock() = Some(replica_id);
                 }
                 return Ok(());
             }
-            txn.identity_key.write(identity_key.to_owned());
+            txn.identity_key.write(identity_key.into());
             txn.store()
                 .commit_seq_key
                 .write(commit_seq_key(&txn.store().path_key, identity_key));
@@ -130,7 +130,6 @@ impl Identity<'_> {
                     }
                     keys.origin_identity_clear(&identity_key)
                 })?;
-                txn.membership_cache_clear();
                 txn.origin_payload_orphan_delete()?;
                 txn.commit_seq_high_delete()?;
                 txn.write_replica_for_identity(

@@ -2,7 +2,7 @@ use crate::keyspace::bootstrap::CopyState;
 use crate::keyspace::record::{Record, Values};
 use crate::keyspace::replicas::ReplicaRecord;
 use crate::store::{
-    origin_record_check, MigrationStep, OriginCursor, StorageError, StoreSchema, Txn,
+    origin_record_check, FieldAt, MigrationStep, OriginCursor, StorageError, StoreSchema, Txn,
 };
 
 #[derive(Debug, Default)]
@@ -42,9 +42,22 @@ struct CandidateReplica {
     replica: ReplicaRecord,
 }
 
-fn candidate_merge_checkpoint_cursor(
-    checkpoint: &crate::types::MergeCheckpoint,
-) -> CandidateMergeCursor {
+/// A checkpoint a copy step carries to the candidate: where it is, its head, and its chunks.
+struct CopiedCheckpoint {
+    table: String,
+    row_id: String,
+    field: String,
+    head: crate::keyspace::merge::CheckpointHead,
+    chunks: Vec<Vec<u8>>,
+}
+
+impl CopiedCheckpoint {
+    fn at(&self) -> FieldAt<'_> {
+        FieldAt::new(&self.table, &self.row_id, &self.field)
+    }
+}
+
+fn candidate_merge_checkpoint_cursor(checkpoint: &CopiedCheckpoint) -> CandidateMergeCursor {
     CandidateMergeCursor {
         identity_key: String::new(),
         table: checkpoint.table.clone(),
@@ -201,7 +214,12 @@ impl Txn<'_> {
                 self.driver.generation_write(candidate_generation);
                 let written = self.atomic(|| {
                     for (checkpoint, learned) in page.iter().zip(&learned) {
-                        self.merge_checkpoint_write(checkpoint)?;
+                        let chunks = checkpoint
+                            .chunks
+                            .iter()
+                            .map(Vec::as_slice)
+                            .collect::<Vec<_>>();
+                        self.merge_checkpoint_write(&checkpoint.at(), &checkpoint.head, &chunks)?;
                         self.merge_learned_write(&checkpoint.at(), learned.as_deref())?;
                     }
                     self.candidate_merge_copy_cursor_write(&next, CopyState::Checkpoints)
@@ -405,22 +423,45 @@ impl Txn<'_> {
         )
     }
 
+    /// The checkpoints a copy step carries, after `cursor`: as many as one step's bytes hold,
+    /// and at least one, so a step costs what one maintenance step of the engine does however
+    /// large the images.
     fn candidate_merge_checkpoints_read(
         &self,
         cursor: &CandidateMergeCursor,
-    ) -> Result<Vec<crate::types::MergeCheckpoint>, StorageError> {
+    ) -> Result<Vec<CopiedCheckpoint>, StorageError> {
         let identity = self.identity_key.read();
-        let page = self.driver.keys(&mut |keys| {
-            keys.checkpoints_after(
+        let budget = self.driver.step_bytes();
+        self.driver.keys(&mut |keys| {
+            let heads = keys.checkpoints_after(
                 &identity,
                 (&cursor.table, &cursor.row_id, &cursor.field),
                 256,
-            )
-        })?;
-        for checkpoint in &page {
-            crate::types::MergeCheckpoint::decode(checkpoint)?;
-        }
-        Ok(page)
+            )?;
+            let mut page = Vec::new();
+            let mut bytes = 0usize;
+            for ((table, row_id, field), head) in heads {
+                if !page.is_empty() && bytes >= budget {
+                    break;
+                }
+                let at = FieldAt::new(&table, &row_id, &field);
+                crate::types::MergeCheckpoint::decode_head(&at, &head)?;
+                let mut chunks = Vec::new();
+                keys.checkpoint_chunks(
+                    crate::keyspace::merge::Place::new(&identity, &at),
+                    &mut |chunk| chunks.push(chunk.to_vec()),
+                )?;
+                bytes = bytes.saturating_add(head.size);
+                page.push(CopiedCheckpoint {
+                    table,
+                    row_id,
+                    field,
+                    head,
+                    chunks,
+                });
+            }
+            Ok(page)
+        })
     }
 
     fn candidate_merge_manifests_read(

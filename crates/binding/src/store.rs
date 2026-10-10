@@ -1022,11 +1022,7 @@ impl Handler for EmbeddedStore {
     }
 
     fn doc_base_read(&self, table: String, id: String) -> Result<Option<Value>, Failure> {
-        Ok(self
-            .remote()
-            .doc()
-            .read(&table, &id)?
-            .and_then(|state| state.server_row))
+        Ok(self.remote().doc().base(&table, &id)?)
     }
 
     fn merge_manifest_read(&self, field: FieldRef) -> Result<Option<Manifest>, Failure> {

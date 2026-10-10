@@ -86,7 +86,7 @@ impl EmbeddedStore {
         let store = Self {
             open_id: *uuid::Uuid::new_v4().as_bytes(),
             driver,
-            identity_key: Guarded::new(identity_key.to_owned()),
+            identity_key: Guarded::new(identity_key.into()),
             selector_key: selector_key.to_owned(),
             commit_seq_key: Guarded::new(commit_seq_key(&path_key, identity_key)),
             path_key,
@@ -99,7 +99,6 @@ impl EmbeddedStore {
             commit_seq_pending: Guarded::new(0),
             replica_id: Guarded::new(None),
             absent_mutations: Guarded::new(FxHashMap::default()),
-            remote_state_cache: Guarded::new(FxHashMap::default()),
             hydrated_field_cache: Guarded::new(crate::field::HydratedFieldCache::new(
                 128,
                 8 * 1024 * 1024,
@@ -149,9 +148,27 @@ impl EmbeddedStore {
             txn.driver.close(!self.path_key.starts_with(":memory:"))
         }))
         .unwrap_or_else(|panic| Err(self.panicked(&*panic)));
+        // Released while the lease still holds the path, so no instance opened after this close
+        // has a commit sequence to lose.
+        self.release();
         #[cfg(not(target_arch = "wasm32"))]
         drop(self.owner_lease.lock().take());
         closed
+    }
+
+    /// Lets go of everything a closed store keeps in memory: no call after close reads it, and a
+    /// handle may outlive its close for as long as its owner keeps it.
+    fn release(&self) {
+        self.tables.lock().clear();
+        self.absent_mutations.lock().clear();
+        self.hydrated_field_cache.lock().clear();
+        self.hydrated_field_staged.lock().clear();
+        self.merge_writer_reserved.lock().clear();
+        self.merge_writer_staged.lock().clear();
+        let prefix = commit_seq_key(&self.path_key, "");
+        COMMIT_SEQ_CACHE
+            .lock()
+            .retain(|key, _| !key.starts_with(&prefix));
     }
 
     /// Runs one store job. A job that panics ends the instance, since the state it left half
@@ -381,7 +398,6 @@ impl Txn<'_> {
         }
         *self.store().replica_id.lock() = None;
         self.store().reset_commit_seq_cache(0);
-        self.store().remote_state_cache.lock().clear();
         Ok(())
     }
 
@@ -519,10 +535,9 @@ impl Txn<'_> {
         }
     }
 
-    /// Drop what a rolled-back transaction primed: the subscription state cache, and the fields
-    /// it cached at versions that never became durable.
+    /// Drop what a rolled-back transaction primed: the fields it cached at versions that never
+    /// became durable.
     pub(super) fn rolled_back(&self) {
-        self.store().remote_state_cache.lock().clear();
         let staged = std::mem::take(&mut *self.store().hydrated_field_staged.lock());
         let mut cache = self.store().hydrated_field_cache.lock();
         for key in staged {
@@ -557,6 +572,7 @@ impl Txn<'_> {
                     Table::MergeEffectsUnplaced,
                     Table::MergeEffectsApplied,
                     Table::MergeCheckpoint,
+                    Table::MergeCheckpointChunks,
                     Table::MergeLearned,
                     Table::Replicas,
                     Table::RemoteRetiredReplicas,

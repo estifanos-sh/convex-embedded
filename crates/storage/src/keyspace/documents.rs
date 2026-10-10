@@ -77,6 +77,9 @@ pub(crate) struct Doc {
     pub(crate) cols: Vec<Vec<u8>>,
 }
 
+/// A stored row's creation time and its declared columns' order keys.
+type RowKeys = (f64, Vec<Vec<u8>>);
+
 /// The key a document scan reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Path {
@@ -541,15 +544,22 @@ impl Documents<'_, '_> {
         Ok(ordinal.map(|ordinal| prefix.clone().tag(INDEX).ordinal(ordinal)))
     }
 
-    fn index_key(&self, base: Key, index: &Index, id: &str, doc: &Doc) -> Key {
+    /// The key of `index`'s entry for the row `id` created at `creation_time` whose declared
+    /// columns' order keys are `cols`.
+    fn index_key(
+        &self,
+        base: Key,
+        index: &Index,
+        id: &str,
+        creation_time: f64,
+        cols: &[Vec<u8>],
+    ) -> Key {
         let mut key = base;
         for source in &index.columns {
             key = match source {
-                Source::CreationTime => key.fixed(&time(doc.creation_time)),
+                Source::CreationTime => key.fixed(&time(creation_time)),
                 Source::Id => id_field(key, self.table, id),
-                Source::Column(at) => {
-                    key.bytes(doc.cols.get(*at).map_or(&[0x00][..], Vec::as_slice))
-                }
+                Source::Column(at) => key.bytes(cols.get(*at).map_or(&[0x00][..], Vec::as_slice)),
             };
         }
         key
@@ -561,6 +571,27 @@ impl Documents<'_, '_> {
         self.keys
             .read_with(key.as_bytes(), &mut |value| doc = Some(Doc::decode(value)))?;
         doc.transpose()
+    }
+
+    /// The creation time of the row `id` holds and, when the table has indexes, its declared
+    /// columns' order keys, read from the stored bytes where the engine keeps them, never
+    /// copied out whole.
+    fn fetch_keys(&mut self, prefix: &Key, id: &str) -> Result<Option<RowKeys>, StorageError> {
+        let key = self.row_key(prefix, id);
+        let indexed = !self.layout.indexes.is_empty();
+        let layout = &self.layout;
+        let mut held = None;
+        self.keys.read_with(key.as_bytes(), &mut |value| {
+            held = Some(stored_time(value).and_then(|time| {
+                let cols = if indexed {
+                    layout.cols(value.get(8..).unwrap_or_default())?
+                } else {
+                    Vec::new()
+                };
+                Ok((time, cols))
+            }));
+        })?;
+        held.transpose()
     }
 
     pub(crate) fn read(&mut self, id: &str) -> Result<Option<Doc>, StorageError> {
@@ -580,18 +611,14 @@ impl Documents<'_, '_> {
         let prefix = self
             .partition(true)?
             .ok_or_else(|| decoded("a partition"))?;
-        let held = self.fetch(&prefix, id)?;
-        let old = match held {
-            Some(old) if !self.layout.indexes.is_empty() => Some(self.with_cols(old)?),
-            other => other,
-        };
+        let old = self.fetch_keys(&prefix, id)?;
         for index in &self.layout.indexes {
             let base = self
                 .index_prefix(&prefix, index, true)?
                 .ok_or_else(|| decoded("an index"))?;
-            let entry = self.index_key(base.clone(), index, id, doc);
-            if let Some(old) = &old {
-                let stale = self.index_key(base, index, id, old);
+            let entry = self.index_key(base.clone(), index, id, doc.creation_time, &doc.cols);
+            if let Some((creation_time, cols)) = &old {
+                let stale = self.index_key(base, index, id, *creation_time, cols);
                 if stale == entry {
                     continue;
                 }
@@ -600,9 +627,9 @@ impl Documents<'_, '_> {
             self.keys.write(entry.into_bytes(), Vec::new());
         }
         match &old {
-            Some(old) if old.creation_time.to_bits() == doc.creation_time.to_bits() => {}
-            Some(old) => {
-                let stale = self.order_key(&prefix, old.creation_time, id);
+            Some((creation_time, _)) if creation_time.to_bits() == doc.creation_time.to_bits() => {}
+            Some((creation_time, _)) => {
+                let stale = self.order_key(&prefix, *creation_time, id);
                 self.keys.delete(stale.into_bytes());
                 self.write_order(&prefix, id, doc.creation_time);
             }
@@ -628,16 +655,10 @@ impl Documents<'_, '_> {
             let base = self
                 .index_prefix(&prefix, index, true)?
                 .ok_or_else(|| decoded("an index"))?;
-            let entry = self.index_key(base, index, id, doc);
+            let entry = self.index_key(base, index, id, doc.creation_time, &doc.cols);
             self.keys.write(entry.into_bytes(), Vec::new());
         }
         self.search_write(&prefix, id, Some(doc))
-    }
-
-    /// `doc` with the order keys its data holds, which its index entries were written under.
-    fn with_cols(&self, mut doc: Doc) -> Result<Doc, StorageError> {
-        doc.cols = self.layout.cols(&doc.data)?;
-        Ok(doc)
     }
 
     /// Replaces the data of the document `id` holds, keeping its columns; `false` when it holds
@@ -662,20 +683,17 @@ impl Documents<'_, '_> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(false);
         };
-        let Some(doc) = self.fetch(&prefix, id)? else {
+        let Some((creation_time, cols)) = self.fetch_keys(&prefix, id)? else {
             return Ok(false);
         };
-        if !self.layout.indexes.is_empty() {
-            let doc = self.with_cols(doc.clone())?;
-            for index in &self.layout.indexes {
-                if let Some(base) = self.index_prefix(&prefix, index, false)? {
-                    let entry = self.index_key(base, index, id, &doc);
-                    self.keys.delete(entry.into_bytes());
-                }
+        for index in &self.layout.indexes {
+            if let Some(base) = self.index_prefix(&prefix, index, false)? {
+                let entry = self.index_key(base, index, id, creation_time, &cols);
+                self.keys.delete(entry.into_bytes());
             }
         }
         self.search_write(&prefix, id, None)?;
-        let order = self.order_key(&prefix, doc.creation_time, id);
+        let order = self.order_key(&prefix, creation_time, id);
         self.keys.delete(order.into_bytes());
         let row = self.row_key(&prefix, id);
         self.keys.delete(row.into_bytes());

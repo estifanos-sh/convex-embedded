@@ -7,7 +7,7 @@ use crate::store::{
     RowHead, StorageError, Txn, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 
-scoped! { Remote, Subscription, Envelope, Replay, Pending, Settlement, RemoteDoc, RemotePage, PageAttempt, HeldPage, Retired, Settled }
+scoped! { Remote, Subscription, Envelope, Replay, Pending, Settlement, RemoteDoc, RemotePage, PageAttempt, HeldPage, Retired, Settled, Image }
 
 subviews!(Remote {
     subscription: Subscription,
@@ -20,6 +20,7 @@ subviews!(Remote {
     held: HeldPage,
     retired: Retired,
     settled: Settled,
+    image: Image,
 });
 
 subviews!(RemotePage {
@@ -312,6 +313,21 @@ impl RemoteDoc<'_> {
             txn.remote_doc_read(table, local_document_id)
         })
     }
+
+    /// The row the server last accepted for a projected row, if it was ever projected.
+    pub fn base(
+        &self,
+        table: &str,
+        local_document_id: &str,
+    ) -> Result<Option<value::Value>, StorageError> {
+        self.store.read(|txn| {
+            Ident::decode(table)?;
+            if txn.remote_doc_read(table, local_document_id)?.is_none() {
+                return Ok(None);
+            }
+            txn.origin_accepted_row(table, local_document_id)
+        })
+    }
 }
 
 impl RemotePage<'_> {
@@ -361,6 +377,12 @@ impl RemotePage<'_> {
                 }
                 let result = txn.remote_page_write(&pull, entry)?;
                 if result.stale {
+                    // A page the store took nothing of installs no image: what it staged goes.
+                    for change in &pull.merge {
+                        if let Some(checkpoint) = &change.checkpoint {
+                            txn.image_discard(&checkpoint.staged)?;
+                        }
+                    }
                     if receipt.is_some() {
                         let identity = txn.identity_key.read();
                         txn.driver.keys(&mut |keys| {
@@ -559,6 +581,30 @@ impl Retired<'_> {
                 })
             })
         })
+    }
+}
+
+impl Image<'_> {
+    /// Stages the `ordinal`th verified chunk of the image a pull is fetching under `id`, which
+    /// the page write installing the image names (`RemoteMergeCheckpoint::staged`). Chunks are
+    /// staged in order from the first; staging begun by an earlier store instance is dropped
+    /// with this instance's first.
+    pub fn stage(&self, id: &[u8; 16], ordinal: usize, bytes: &[u8]) -> Result<(), StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            let owner = txn.store().open_id;
+            txn.atomic(|| {
+                txn.driver.keys(&mut |keys| {
+                    keys.staging_write(&identity, &owner, id, ordinal, bytes);
+                    Ok(())
+                })
+            })
+        })
+    }
+
+    /// Drops what was staged under `id`: a fetch that started over or was abandoned.
+    pub fn discard(&self, id: &[u8; 16]) -> Result<(), StorageError> {
+        self.store.read(|txn| txn.atomic(|| txn.image_discard(id)))
     }
 }
 

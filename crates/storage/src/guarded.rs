@@ -24,8 +24,8 @@ impl<T: Clone> Guarded<T> {
     }
 }
 
-impl From<&Guarded<String>> for String {
-    fn from(key: &Guarded<String>) -> Self {
-        key.read()
+impl From<&Guarded<std::sync::Arc<str>>> for String {
+    fn from(key: &Guarded<std::sync::Arc<str>>) -> Self {
+        key.read().as_ref().to_owned()
     }
 }

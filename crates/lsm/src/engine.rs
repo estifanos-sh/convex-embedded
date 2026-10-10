@@ -33,6 +33,17 @@ pub struct Options {
     pub files: usize,
 }
 
+impl Options {
+    /// Bytes of work one maintenance step does at most: a sixteenth of the backlog, so a fold
+    /// spans about sixteen steps.
+    #[must_use]
+    pub fn step(&self) -> usize {
+        usize::try_from(self.backlog / 16)
+            .unwrap_or(usize::MAX)
+            .max(1)
+    }
+}
+
 impl Default for Options {
     fn default() -> Self {
         Self {
@@ -1133,7 +1144,7 @@ impl Engine {
     pub fn close(&self) -> Result<(), Error> {
         let maintenance = self.maintenance();
         maintenance.close()?;
-        let budget = usize::try_from(self.options.backlog / 16).unwrap_or(usize::MAX);
+        let budget = self.options.step();
         while maintenance.read()?.phase != Phase::Closed {
             maintenance.step(budget.max(1))?;
         }
@@ -1164,7 +1175,8 @@ impl Engine {
         Maintenance::new(self)
     }
 
-    pub(crate) fn options(&self) -> Options {
+    #[must_use]
+    pub fn options(&self) -> Options {
         self.options
     }
 }

@@ -11,7 +11,7 @@ use super::{Driver, EmbeddedStore};
 pub(crate) struct Txn<'a> {
     store: &'a EmbeddedStore,
     pub(super) driver: &'a Driver,
-    pub(super) identity_key: &'a Guarded<String>,
+    pub(super) identity_key: &'a Guarded<std::sync::Arc<str>>,
     _guard: MutexGuard<'a, ()>,
     pub(super) depth: Cell<u32>,
 }
