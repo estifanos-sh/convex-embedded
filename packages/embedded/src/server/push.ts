@@ -1,6 +1,6 @@
 import { Budget } from "./budget";
 import { ConvexError, v, type Infer } from "convex/values";
-import { hostedError } from "../lib/error";
+import { hostedError, redacted } from "../lib/error";
 import {
   makeFunctionReference,
   mutationGeneric,
@@ -121,10 +121,14 @@ export class Push {
       // A replay past a Convex limit outside its handler (its commit, its rows' copies) fails
       // its nested transaction untyped; it settles refused as one its handler hit does.
       const refusal = await Budget.refused(ctx.meta, error);
+      const [identity, { requestId }] = await Promise.all([
+        identityAttribute(ctx),
+        ctx.meta.getRequestMetadata(),
+      ]);
       const failure = replayFailureOf(error, true) ?? {
         code: "EMBEDDED_REJECTED" as const,
         targets: [],
-        reason: error instanceof Error ? error.message : String(error),
+        ...(refusal === undefined ? { reason: redacted(error, requestId) } : {}),
       };
       // A refused write is kept on its device alone: keeping it here would store what the
       // deployment denied. A rebase retries once the device holds what the deployment does.
@@ -132,10 +136,6 @@ export class Push {
         ctx,
         failure.code === "EMBEDDED_REBASE" ? uniqueTargets(failure.targets) : [],
       );
-      const [identity, { requestId }] = await Promise.all([
-        identityAttribute(ctx),
-        ctx.meta.getRequestMetadata(),
-      ]);
       const { fingerprint, logicalFingerprint, tokenHash } = await replayHashes(
         requestId,
         functionName,

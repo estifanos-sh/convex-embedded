@@ -1,5 +1,5 @@
 import { asObjectValidator, v } from "convex/values";
-import { EmbeddedDefinitionError } from "../lib/error";
+import { EmbeddedDefinitionError, redacted } from "../lib/error";
 import type { GenericId, GenericValidator, PropertyValidators } from "convex/values";
 import type {
   FunctionVisibility,
@@ -176,11 +176,8 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         if (refusal !== undefined)
           throw replayFailure("EMBEDDED_INADMISSIBLE", [], refusal, "limitExceeded");
         effects.faulted();
-        throw replayFailure(
-          "EMBEDDED_REJECTED",
-          [],
-          error instanceof Error ? error.message : String(error),
-        );
+        const { requestId } = await ctx.meta.getRequestMetadata();
+        throw replayFailure("EMBEDDED_REJECTED", [], redacted(error, requestId));
       }
       const initial = capture.initializers();
       const seeded = new Map(

@@ -330,6 +330,35 @@ export function hostedFailure(error: EmbeddedError): ConvexError<Record<string, 
   return hostedError(error.code, error.message);
 }
 
+/**
+ * An error a nested run already redacted, rethrown to its caller, which redacts it no further.
+ *
+ * @internal
+ */
+export class RedactedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "Error";
+  }
+}
+
+/**
+ * What a client may read of an error deployment code caught from an application handler, as
+ * Convex's production redaction gives it (convex-backend `application/src/redaction.rs`,
+ * `RedactedJsError`): a `ConvexError` keeps its data, which its message carries, an
+ * `EmbeddedError` is ours and reads as the `ConvexError` it is hosted as, and any other error reads `Server Error` behind the request's id where the function can read one, and goes
+ * whole to the deployment's log. A function cannot learn whether its deployment redacts (the
+ * backend decides per request, by deployment and caller), so every deployment redacts.
+ *
+ * @internal
+ */
+export function redacted(error: unknown, requestId?: string): string {
+  if (error instanceof ConvexError || error instanceof RedactedError) return error.message;
+  if (error instanceof EmbeddedError) return hostedFailure(error).message;
+  console.error(error);
+  return requestId === undefined ? "Server Error" : `[Request ID: ${requestId}] Server Error`;
+}
+
 /** The closed code a deployment settled a local write with instead of applying it. */
 export type MutationRejection =
   | "EMBEDDED_REPLAY_RECLAIMED"

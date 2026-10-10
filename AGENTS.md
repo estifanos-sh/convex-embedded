@@ -694,7 +694,12 @@ it is spent in is that too, and carries its `refusal` from `TOKEN_CODES`
 same on the device and the deployment. A write the
 deployment settled without applying rejects a same-id retry with its settlement code
 (`EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE`,
-`EMBEDDED_REPLAY_RECLAIMED`). `lib/error.ts` is the one place that constructs an `Error`; `tool check shape` refuses one
+`EMBEDDED_REPLAY_RECLAIMED`). An application error the deployment catches to settle a replay or
+refuse a page (`redacted`) reaches the device only as Convex's production redaction gives it
+(convex-backend `application/src/redaction.rs`): a `ConvexError` keeps its data and message, and
+any other error reads `[Request ID: <id>] Server Error` (a query, which cannot read its request's
+id, `Server Error`) while the deployment's log keeps it whole. A function cannot learn whether its
+deployment redacts, so every deployment does. `lib/error.ts` is the one place that constructs an `Error`; `tool check shape` refuses one
 anywhere else in the package (`.ast-grep/rules/no-untyped-error.yml`). Beside the runtime,
 storage, replication and settlement codes, three name who is at fault:
 

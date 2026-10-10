@@ -1,4 +1,4 @@
-import { EmbeddedDefinitionError, hostedError } from "../lib/error";
+import { EmbeddedDefinitionError, hostedError, RedactedError, redacted } from "../lib/error";
 import { record } from "../lib/record";
 import type { ComponentApi } from "../component/_generated/component";
 import type {
@@ -119,6 +119,8 @@ const transportResultValidator = v.union(
   v.object({
     embeddedResult: v.literal("refused"),
     message: v.string(),
+    /** A `ConvexError`'s data, which its caller rethrows whole. */
+    data: v.optional(v.any()),
     reads: v.array(readValidator),
   }),
   v.object({
@@ -241,7 +243,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
                       );
                     }
                     run.reads?.add(nested.reads);
-                    if (nested.embeddedResult === "refused") throw nestedRefusal(nested.message);
+                    if (nested.embeddedResult === "refused") throw nestedRefusal(nested);
                     run.add(nested.rows);
                     return nested.result;
                   },
@@ -267,9 +269,11 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
                   message: refusal,
                 });
           if (transport?.page !== true) throw error;
+          // A query cannot read its request's id, so its redaction names none.
           return {
             embeddedResult: "refused" as const,
-            message: error instanceof Error ? error.message : String(error),
+            message: redacted(error),
+            ...(error instanceof ConvexError ? { data: error.data } : {}),
             reads: capture?.reads?.list() ?? [],
           };
         }
@@ -398,20 +402,11 @@ function ineligibleQuery(message: string): ConvexError<{ code: string; message: 
   return new ConvexError({ code: "EMBEDDED_INELIGIBLE_FUNCTION", message });
 }
 
-/** A nested query's refusal rethrown with its own code when it carried one. */
-function nestedRefusal(message: string): ConvexError<{ code: string; message: string }> {
-  let data: unknown;
-  try {
-    data = JSON.parse(message);
-  } catch {
-    data = undefined;
-  }
-  const fields = record(data);
-  if (fields !== undefined && typeof fields.code === "string") {
-    const text = typeof fields.message === "string" ? fields.message : message;
-    return new ConvexError({ code: fields.code, message: text });
-  }
-  return hostedError("EMBEDDED_INVALID_ARGUMENT", message);
+/** A nested query's refusal rethrown as it was thrown: a `ConvexError` whole, else redacted. */
+function nestedRefusal(
+  refused: Extract<QueryTransportResult, { embeddedResult: "refused" }>,
+): Error {
+  return "data" in refused ? new ConvexError(refused.data) : new RedactedError(refused.message);
 }
 
 function ineligible(
