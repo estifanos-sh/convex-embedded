@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use storage::{WIRE_ENDPOINT_PAGE, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_ENDPOINT_UPLOAD};
+use storage::{WIRE_ENDPOINT_PAGE, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
 
 use crate::{config::RemoteFunction, sync::Value, ConvexArgs, RemoteResult};
 
@@ -15,10 +15,6 @@ pub(crate) fn page_function() -> RemoteResult<RemoteFunction> {
 
 pub(crate) fn push_function() -> RemoteResult<RemoteFunction> {
     RemoteFunction::parse(WIRE_ENDPOINT_PUSH)
-}
-
-pub(crate) fn upload_function() -> RemoteResult<RemoteFunction> {
-    RemoteFunction::parse(WIRE_ENDPOINT_UPLOAD)
 }
 
 pub(crate) fn identity_args(contract_ids: &[&str]) -> ConvexArgs {

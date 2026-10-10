@@ -375,7 +375,7 @@ impl RemoteDriver {
     ///
     /// `local_progress` is the caller's claim that something happened locally since the last turn
     /// that could have queued an upload. `false` skips the upload lane entirely — the lane takes
-    /// an `embedded:upload` round trip plus the uploader's own transfer, so an actor turn woken
+    /// a reservation round trip, a binding round trip and the uploader's own transfer, so an actor turn woken
     /// purely by socket ingress must not be made to wait on it. It is honoured only here: the
     /// plain [`RemoteCommand::PullOnce`] command every non-browser host sends runs
     /// [`Self::pull_interruptible`], which is not a resident actor's event loop and so drains

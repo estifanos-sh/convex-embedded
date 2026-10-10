@@ -3,8 +3,11 @@ use std::{future::Future, pin::Pin};
 use storage::PendingUpload;
 
 use crate::{
-    codec::Object, fields::Fields, push::RuntimeWireIdentity, sync::Value, ConvexArgs, RemoteError,
-    RemoteResult,
+    codec::Object,
+    fields::Fields,
+    push::{ReplicaId, RuntimeWireIdentity},
+    sync::Value,
+    RemoteError, RemoteResult,
 };
 
 pub type RemoteUploadFuture<'a> =
@@ -29,34 +32,69 @@ pub trait RemoteUploader {
     fn upload(&mut self, request: RemoteUploadRequest) -> RemoteUploadFuture<'_>;
 }
 
-/// The `embedded:upload` request: the pending blob's identity and size under the current runtime.
-pub(crate) fn args(
-    upload: &PendingUpload,
-    runtime: &RuntimeWireIdentity,
-) -> RemoteResult<ConvexArgs> {
-    const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
-    if !(0..=MAX_SAFE_INTEGER).contains(&upload.size) {
-        return Err(RemoteError::protocol(
-            "pending upload size must be a nonnegative safe integer",
-        ));
-    }
-    let object = Object::default()
-        .text("localStorageId", &upload.local_storage_id)
-        .text("sha256", &upload.sha256)
-        .number("size", upload.size)
-        .value("runtime", runtime.value());
-    Ok(match &upload.content_type {
-        Some(content_type) => object.text("contentType", content_type),
-        None => object,
-    }
-    .args())
+/// The push requests that move one pending blob to the deployment: `upload` reserves it under
+/// this replica by its local id, digest and size, and `uploaded` binds the file its upload URL
+/// stored to that reservation.
+pub(crate) struct Upload<'a> {
+    pub(crate) replica: &'a ReplicaId,
+    pub(crate) pending: &'a PendingUpload,
+    pub(crate) runtime: &'a RuntimeWireIdentity,
 }
 
-/// The upload URL the deployment answers: `{ uploadUrl }`.
-pub(crate) struct UploadUrl;
+impl Upload<'_> {
+    pub(crate) fn reserve(&self) -> RemoteResult<crate::ConvexArgs> {
+        const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+        if !(0..=MAX_SAFE_INTEGER).contains(&self.pending.size) {
+            return Err(RemoteError::protocol(
+                "pending upload size must be a nonnegative safe integer",
+            ));
+        }
+        Ok(self
+            .object("upload")
+            .text("sha256", &self.pending.sha256)
+            .number("size", self.pending.size)
+            .request())
+    }
 
-impl UploadUrl {
-    pub(crate) fn decode(value: Value) -> RemoteResult<String> {
-        Fields::exact(value, "upload url", &["uploadUrl"])?.string("uploadUrl")
+    pub(crate) fn bind(&self, storage_id: &str) -> crate::ConvexArgs {
+        self.object("uploaded")
+            .text("storageId", storage_id)
+            .request()
+    }
+
+    fn object(&self, kind: &str) -> Object {
+        Object::default()
+            .text("kind", kind)
+            .text("replicaId", self.replica.as_str())
+            .text("localStorageId", &self.pending.local_storage_id)
+            .value("runtime", self.runtime.value())
+    }
+}
+
+/// The deployment's answer to a reservation: an upload URL for the bytes, or the file an earlier
+/// attempt already bound to it.
+pub(crate) enum Reservation {
+    Url(String),
+    Bound(String),
+}
+
+impl Reservation {
+    pub(crate) fn decode(value: Value) -> RemoteResult<Self> {
+        let mut fields = Fields::exact(value, "upload reservation", &["uploadUrl", "storageId"])?;
+        match (
+            fields.present_string("uploadUrl")?,
+            fields.present_string("storageId")?,
+        ) {
+            (Some(url), None) => Ok(Self::Url(url)),
+            (None, Some(storage_id)) => Ok(Self::Bound(storage_id)),
+            _ => Err(RemoteError::protocol(
+                "upload reservation must answer one of uploadUrl or storageId",
+            )),
+        }
+    }
+
+    /// The file a binding answers: `{ storageId }`.
+    pub(crate) fn bound(value: Value) -> RemoteResult<String> {
+        Fields::exact(value, "upload binding", &["storageId"])?.string("storageId")
     }
 }

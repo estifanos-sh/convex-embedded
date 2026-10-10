@@ -71,12 +71,6 @@ impl Object {
         Value::Object(self.0)
     }
 
-    /// This object as a function's arguments.
-    #[must_use]
-    pub(crate) fn args(self) -> ConvexArgs {
-        self.0
-    }
-
     /// The arguments `{ request }` that send this object.
     #[must_use]
     pub(crate) fn request(self) -> ConvexArgs {

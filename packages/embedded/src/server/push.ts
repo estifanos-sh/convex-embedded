@@ -1,6 +1,8 @@
 import { Budget } from "./budget";
 import { ConvexError, v, type Infer } from "convex/values";
 import { hostedError, redacted } from "../lib/error";
+import { unbase64 } from "../lib/base64";
+import { hex } from "../merge/identity";
 import {
   makeFunctionReference,
   mutationGeneric,
@@ -45,29 +47,119 @@ const pushRequestValidator = v.union(
     consumedSeq: v.int64(),
     runtime: runtimeRequestValidator,
   }),
+  v.object({
+    kind: v.literal("upload"),
+    replicaId: v.string(),
+    localStorageId: v.string(),
+    sha256: v.string(),
+    size: v.number(),
+    runtime: runtimeRequestValidator,
+  }),
+  v.object({
+    kind: v.literal("uploaded"),
+    replicaId: v.string(),
+    localStorageId: v.string(),
+    storageId: v.string(),
+    runtime: runtimeRequestValidator,
+  }),
 );
+
+const uploadAnswerValidator = v.union(
+  v.object({ uploadUrl: v.string() }),
+  v.object({ storageId: v.string() }),
+);
+
+type UploadAnswer = Infer<typeof uploadAnswerValidator>;
 
 type Change = Awaited<ReturnType<typeof wireChange>>;
 
-/** The hosted endpoint a client pushes through: replayed mutations and reclamation progress. */
+/**
+ * The hosted endpoint a client pushes through: replayed mutations, reclamation progress, and the
+ * reservation and binding of each file a replica uploads.
+ */
 export class Push {
   readonly mutation: RegisteredMutation<
     "public",
     { request: Infer<typeof pushRequestValidator> },
-    Promise<Settlement | null>
+    Promise<Settlement | UploadAnswer | null>
   >;
 
   constructor(private readonly installation: Installation) {
     this.mutation = mutationGeneric({
       args: { request: pushRequestValidator },
-      returns: v.union(settlementValidator, v.null()),
-      handler: async (ctx, { request }) => await this.settle(ctx, request),
+      returns: v.union(settlementValidator, uploadAnswerValidator, v.null()),
+      handler: async (ctx, { request }) =>
+        request.kind === "upload" || request.kind === "uploaded"
+          ? await this.upload(ctx, request)
+          : await this.settle(ctx, request),
     });
+  }
+
+  /**
+   * A replica's upload of a file it stored. `upload` reserves it under the caller's identity and
+   * replica by its local id, digest and size, and answers an upload URL, or the file an earlier
+   * attempt bound. `uploaded` binds the file that URL stored once the digest and size Convex
+   * recorded for it are the ones reserved. Every file the deployment admits through this endpoint
+   * is bound to the replica that reserved it, so it is the deployment's copy of that device's
+   * file, and the replay of the device's own delete removes it.
+   */
+  private async upload(
+    ctx: GenericMutationCtx<GenericDataModel>,
+    request: Extract<Infer<typeof pushRequestValidator>, { kind: "upload" | "uploaded" }>,
+  ): Promise<UploadAnswer> {
+    const { component } = this.installation;
+    if (ReplicaId.decode(request.replicaId) === undefined) throw replicaIdRefused();
+    currentRuntime(request.runtime);
+    if (request.localStorageId.length === 0) {
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An upload's localStorageId is empty.");
+    }
+    const identity = await identityAttribute(ctx);
+    const key = {
+      ...(identity === null ? {} : { identity }),
+      replicaId: request.replicaId,
+      localStorageId: request.localStorageId,
+    };
+    if (request.kind === "upload") {
+      if (!/^[0-9a-f]{64}$/.test(request.sha256)) {
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "An upload's sha256 must be a lowercase 64-character hex digest.",
+        );
+      }
+      if (!Number.isSafeInteger(request.size) || request.size < 0) {
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "An upload's size must be a nonnegative safe integer.",
+        );
+      }
+      const bound = await ctx.runMutation(component.protocol.reserve, {
+        request: { ...key, sha256: request.sha256, size: request.size },
+      });
+      return bound === null
+        ? { uploadUrl: await ctx.storage.generateUploadUrl() }
+        : { storageId: bound };
+    }
+    const storageId = ctx.db.system.normalizeId("_storage", request.storageId);
+    const stored = storageId === null ? null : await ctx.db.system.get("_storage", storageId);
+    if (stored === null) {
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", `File ${request.storageId} not found.`);
+    }
+    return {
+      storageId: await ctx.runMutation(component.protocol.bind, {
+        request: {
+          ...key,
+          storageId: stored._id,
+          // A `_storage` document carries its digest base64; a reservation keeps it hex.
+          sha256: hex(unbase64(stored.sha256)),
+          size: stored.size,
+        },
+      }),
+    };
   }
 
   private async settle(
     ctx: GenericMutationCtx<GenericDataModel>,
-    args: Infer<typeof pushRequestValidator>,
+    args: Exclude<Infer<typeof pushRequestValidator>, { kind: "upload" | "uploaded" }>,
   ): Promise<Settlement | null> {
     const { component, manifest } = this.installation;
     if (args.kind === "progress") {

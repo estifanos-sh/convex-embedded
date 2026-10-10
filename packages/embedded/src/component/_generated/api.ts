@@ -61,6 +61,7 @@ import type * as revision from "../revision.js";
 import type * as rows from "../rows.js";
 import type * as server from "../server.js";
 import type * as time from "../time.js";
+import type * as uploads from "../uploads.js";
 
 import type {
   ApiFromModules,
@@ -123,6 +124,7 @@ const fullApi: ApiFromModules<{
   rows: typeof rows;
   server: typeof server;
   time: typeof time;
+  uploads: typeof uploads;
 }> = anyApi as any;
 
 /**

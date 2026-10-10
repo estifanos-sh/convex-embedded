@@ -10,5 +10,5 @@ const embedded = defineEmbedded({
   schema,
 });
 
-export const { page, pull, push, upload } = embedded;
+export const { page, pull, push } = embedded;
 export const { replicated, revisions } = embedded;

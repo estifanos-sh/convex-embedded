@@ -29,6 +29,7 @@ import {
 } from "./model";
 import { Pull } from "./pull";
 import { Retention } from "./retention";
+import { Uploads, bindRequestValidator, reserveRequestValidator } from "./uploads";
 import { internalMutation, mutation, query } from "./server";
 
 const fieldRequest = {
@@ -235,6 +236,30 @@ export const progress = mutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     await new Ledger(ctx).progress(args.identity, args.replicaId, undefined, args.consumedSeq);
+    return null;
+  },
+});
+
+/** Reserve a replica's upload of one file: the file already bound to it, or `null` to upload. */
+export const reserve = mutation({
+  args: { request: reserveRequestValidator },
+  returns: v.union(v.string(), v.null()),
+  handler: (ctx, args) => new Uploads(ctx).reserve(args.request),
+});
+
+/** Bind the file an upload URL stored to its reservation, answering the file bound. */
+export const bind = mutation({
+  args: { request: bindRequestValidator },
+  returns: v.string(),
+  handler: (ctx, args) => new Uploads(ctx).bind(args.request),
+});
+
+/** Forget the upload a file deleted through an embedded mutation was bound to. */
+export const forget = mutation({
+  args: { storageId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await new Uploads(ctx).forget(args.storageId);
     return null;
   },
 });

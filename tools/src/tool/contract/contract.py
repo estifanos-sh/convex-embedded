@@ -227,7 +227,6 @@ class Contract:
                 f"pub const WIRE_ENDPOINT_PAGE: &str = {json.dumps(endpoints['page'])};\n"
                 f"pub const WIRE_ENDPOINT_PULL: &str = {json.dumps(endpoints['pull'])};\n"
                 f"pub const WIRE_ENDPOINT_PUSH: &str = {json.dumps(endpoints['push'])};\n"
-                f"pub const WIRE_ENDPOINT_UPLOAD: &str = {json.dumps(endpoints['upload'])};\n"
             ),
             root / cls.FILES["browser.ts"]: (
                 f"{header}export const CURRENT_BROWSER_COORDINATION_CONTRACT_ID = "

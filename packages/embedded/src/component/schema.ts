@@ -131,6 +131,27 @@ export default defineSchema({
   }).index("by_identity_and_replicaid", ["identity", "replicaId"]),
 
   /**
+   * A replica's upload of one file it stored (`Uploads`): reserved by its local id, digest and
+   * size before the deployment hands out an upload URL, and bound to the `_storage` file that URL
+   * stored once its digest and size match. A replica holds at most one unbound reservation.
+   */
+  uploads: defineTable({
+    identity: v.string().optional(),
+    replicaId: v.string(),
+    localStorageId: v.string(),
+    sha256: v.string(),
+    size: v.number(),
+    storageId: v.string().optional(),
+  })
+    .index("by_identity_and_replicaid_and_localstorageid", [
+      "identity",
+      "replicaId",
+      "localStorageId",
+    ])
+    .index("by_identity_and_replicaid_and_storageid", ["identity", "replicaId", "storageId"])
+    .index("by_storageid", ["storageId"]),
+
+  /**
    * One row per request a push arrived on, so a retry carrying a different mutation is refused,
    * held until the replica reports the mutation it settled consumed.
    */

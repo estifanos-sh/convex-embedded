@@ -1,20 +1,13 @@
-import {
-  mutationGeneric,
-  paginationOptsValidator,
-  type RegisteredMutation,
-  type TableNamesInDataModel,
-} from "convex/server";
+import { paginationOptsValidator, type TableNamesInDataModel } from "convex/server";
 import { hostedError } from "../lib/error";
-import { ConvexError, v, type Infer } from "convex/values";
+import { v } from "convex/values";
 
 import type { ComponentApi } from "../component/_generated/component";
-import { currentRuntime } from "../contract/wire";
 import type { EmbeddedSchema, MergeField, ReplicatedDataModel } from "../schema/define";
 import { Page } from "./page";
 import { Pull } from "./pull";
 import { Push } from "./push";
 import type { FunctionManifest } from "./query";
-import { runtimeRequestValidator } from "./replay";
 import { Installation } from "./installation";
 import { Replicated } from "./replicated";
 import { Restored } from "./restored";
@@ -36,18 +29,10 @@ export type DefineEmbeddedOptions<Schema extends EmbeddedSchema> = {
   schema: Schema;
 };
 
-const uploadRequestValidator = v.object({
-  localStorageId: v.string(),
-  sha256: v.string(),
-  size: v.number(),
-  contentType: v.string().optional(),
-  runtime: runtimeRequestValidator,
-});
-
 /**
  * The server builders and transport functions of one embedded application: `replicated` for
- * functions that can execute on a device, `revisions` for a table's retained rows, and the `pull`, `push`, and `upload` endpoints a client replicates
- * through.
+ * functions that can execute on a device, `revisions` for a table's retained rows, and the `pull`,
+ * `push` and `page` endpoints a client replicates through.
  *
  * @typeParam Schema The schema supplied to {@link defineEmbedded}.
  */
@@ -58,39 +43,6 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
   readonly push: Push["mutation"];
   /** The hosted endpoint a replica opens, re-runs and closes the pages it holds through. */
   readonly page: Page["mutation"];
-  /**
-   * The hosted endpoint that hands a client an upload URL for one local blob. The blob was staged
-   * by a replicated mutation the server replays with the same identity as every other push; the
-   * wire admits an unauthenticated runtime to push and pull, so it admits one here too.
-   * Authorization belongs to the application's mutation.
-   */
-  readonly upload: RegisteredMutation<
-    "public",
-    Infer<typeof uploadRequestValidator>,
-    Promise<{ uploadUrl: string }>
-  > = mutationGeneric({
-    args: uploadRequestValidator,
-    returns: v.object({ uploadUrl: v.string() }),
-    handler: async (ctx, args) => {
-      currentRuntime(args.runtime);
-      const invalid =
-        args.localStorageId.length === 0
-          ? "localStorageId must not be empty"
-          : !/^[0-9a-f]{64}$/.test(args.sha256)
-            ? "sha256 must be a lowercase 64-character hex digest"
-            : !Number.isSafeInteger(args.size) || args.size < 0
-              ? "size must be a nonnegative safe integer"
-              : undefined;
-      if (invalid !== undefined) {
-        throw new ConvexError({
-          code: "EMBEDDED_UPLOAD_INVALID",
-          message: `Embedded upload ${invalid}.`,
-        });
-      }
-      return { uploadUrl: await ctx.storage.generateUploadUrl() };
-    },
-  });
-
   constructor(options: DefineEmbeddedOptions<Schema>) {
     const installation = new Installation(options);
     this.#installation = installation;
@@ -101,7 +53,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
     // The transport endpoints run on the deployment but are no application function: the bundler
     // leaves them out of the manifest, so the module exporting them stays importable by device
     // code beside the replicated builders.
-    for (const endpoint of [this.pull, this.push, this.page, this.upload])
+    for (const endpoint of [this.pull, this.push, this.page])
       Object.assign(endpoint, { __embeddedPlacement: "transport" });
     this.revisions = this.revisions.bind(this);
   }
@@ -217,7 +169,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
  *
  * @typeParam Schema The placement-aware application schema.
  * @param options Component, schema, and optional function manifest bindings.
- * @returns Builders for application functions plus the pull, push, and upload endpoints.
+ * @returns Builders for application functions plus the pull, push, and page endpoints.
  * @example
  * ```ts
  * const embedded = defineEmbedded({ component, schema, manifest });

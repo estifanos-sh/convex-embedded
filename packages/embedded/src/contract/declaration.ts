@@ -11,7 +11,6 @@ export const WIRE_DECLARATION = {
       page: "embedded:page",
       pull: "embedded:pull",
       push: "embedded:push",
-      upload: "embedded:upload",
     },
     pull: {
       identity: {
@@ -87,31 +86,25 @@ export const WIRE_DECLARATION = {
       progress: {
         fields: ["consumedSeq", "kind", "replicaId", "runtime"],
       },
-    },
-    upload: {
-      fields: ["contentType", "localStorageId", "runtime", "sha256", "size"],
-      optional: ["contentType"],
-      constraints: {
-        localStorageId: "nonempty",
-        sha256: "lowercase-hex-64",
-        size: "safe-nonnegative-integer",
-        runtime: "exact-current",
+      upload: {
+        fields: ["kind", "localStorageId", "replicaId", "runtime", "sha256", "size"],
+      },
+      uploaded: {
+        fields: ["kind", "localStorageId", "replicaId", "runtime", "storageId"],
       },
     },
     errors: ["EMBEDDED_PROTOCOL_MISMATCH"],
     validators: {
-      pageArgs: "sha256:d540539c7d060ba282fdb05282899b75ab98bafbc5b8a4858606daf81611c6f4",
+      pageArgs: "sha256:c259281db3e74f823f1356e2701bcc058f1b772ecf041f49578f2d5cc1b0dec1",
       pullArgs: "sha256:f2ff4e815950c5c3d12f96e3aed56ad7519064dd8cd6f0480a99a72d84e0a8b9",
-      pushArgs: "sha256:c2ebc6bc218f8a4ad8948f14fa3348cac8a5ebda9751006604fff301dde63210",
-      uploadArgs: "sha256:b7a315ee6dac6ccb6aafb8572a4ae209d1c42fe4a4d335377c15c3e8f1a24cec",
-      pageReturns: "sha256:1c3fa2e981fc2fbd4801350d0dce6b995db35b83abf4a3e35e7293ecc77e7c2a",
-      pullReturns: "sha256:4ee8e23fe3b6b24eab67a1c0b65789758a66a37a27d1a471511137ff1eabf35a",
-      pushReturns: "sha256:a8ad7c83fda9e53d69945e05375b371dbb67118a7a9b2ce02de035cfc1ddc90a",
-      uploadReturns: "sha256:c05bca28b5c0c0f682a56982774d482fc0647d009e429e3f452e2337c5782986",
+      pushArgs: "sha256:dc24ff849e18ce2c7ed0693549827541a53bbaa264a25b772f294f1584520b86",
+      pageReturns: "sha256:f348605f87e5cd0417160684f307ab47a01561dc1681f9e6f5345c045dcd605a",
+      pullReturns: "sha256:41ea1749cc0c0ee1c3f1ce9a6f1723635ad91f48174a1cd687215be5ecebfe0a",
+      pushReturns: "sha256:fd33dcd69f3bdf375bb2824a9a25fc95b22ffeab91e6be4e143b3c137d69595a",
     },
     discriminators: {
       pull: ["identity", "inbox", "checkpoint", "causal", "watch", "open", "rerun"],
-      push: ["mutation", "progress"],
+      push: ["mutation", "progress", "upload", "uploaded"],
     },
   },
   checkpoint: {

@@ -1,6 +1,6 @@
-//! Draining pending uploads through `embedded:upload` and the host uploader.
+//! Draining pending uploads through the push endpoint's reservations and the host uploader.
 
-use storage::{IdMappingContent, PendingUpload, UploadLeaseWrite, WIRE_ENDPOINT_UPLOAD};
+use storage::{IdMappingContent, PendingUpload, UploadLeaseWrite, WIRE_ENDPOINT_PUSH};
 
 use super::{
     dispatch::PushLane,
@@ -9,13 +9,13 @@ use super::{
 };
 use crate::{
     codec, protocol,
-    sync::FunctionResult,
-    upload,
-    upload::{RemoteUploadRequest, RemoteUploader},
-    RemoteError, RemoteResult, RemoteTick,
+    sync::{FunctionResult, Value},
+    upload::{RemoteUploadRequest, RemoteUploader, Reservation, Upload},
+    ConvexArgs, RemoteError, RemoteResult, RemoteTick,
 };
 
-/// The upload lane: the host's blob transfer behind the `embedded:upload` lease protocol.
+/// The upload lane: the host's blob transfer between a push that reserves the upload and one
+/// that binds the file it stored.
 pub(super) struct Uploads {
     uploader: Box<dyn RemoteUploader + Send>,
 }
@@ -152,14 +152,19 @@ impl Uploads {
                 upload.local_storage_id
             )));
         }
-        let args = upload::args(upload, &session.config.runtime)?;
-        let (result, result_tick) = session
-            .mutation(pushes, protocol::upload_function()?, args)
-            .await?;
-        let FunctionResult::Value(value) = result else {
-            return Err(function_result_error(WIRE_ENDPOINT_UPLOAD, &result));
+        let replica = session.replica()?;
+        // The binding is sent after a round trip that borrows the session mutably.
+        let runtime = session.config.runtime.clone();
+        let request = Upload {
+            replica: &replica,
+            pending: upload,
+            runtime: &runtime,
         };
-        let upload_url = upload::UploadUrl::decode(value)?;
+        let (reserved, mut tick) = Self::push(session, pushes, request.reserve()?).await?;
+        let upload_url = match Reservation::decode(reserved)? {
+            Reservation::Bound(storage_id) => return Ok((storage_id, tick)),
+            Reservation::Url(upload_url) => upload_url,
+        };
         Self::held(session, upload)?;
         let receipt = self
             .uploader
@@ -178,7 +183,24 @@ impl Uploads {
             ));
         }
         Self::held(session, upload)?;
-        Ok((receipt.storage_id, result_tick))
+        let (bound, bind_tick) =
+            Self::push(session, pushes, request.bind(&receipt.storage_id)).await?;
+        tick.merge(bind_tick);
+        Ok((Reservation::bound(bound)?, tick))
+    }
+
+    async fn push(
+        session: &mut Session,
+        pushes: &mut PushLane,
+        args: ConvexArgs,
+    ) -> RemoteResult<(Value, RemoteTick)> {
+        let (result, tick) = session
+            .mutation(pushes, protocol::push_function()?, args)
+            .await?;
+        let FunctionResult::Value(value) = result else {
+            return Err(function_result_error(WIRE_ENDPOINT_PUSH, &result));
+        };
+        Ok((value, tick))
     }
 
     /// Fails unless this store instance still holds the upload claimed.

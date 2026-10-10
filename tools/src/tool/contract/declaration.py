@@ -28,15 +28,13 @@ class Declaration:
     PATH: ClassVar[str] = "packages/embedded/src/contract/declaration.ts"
     EVALUATE: ClassVar[Path] = Path(__file__).parents[1] / "node/declaration.mts"
     ENDPOINTS: ClassVar[Mapping[str, str]] = MappingProxyType(
-        {"pull": "embedded:pull", "push": "embedded:push", "upload": "embedded:upload"},
+        {"pull": "embedded:pull", "push": "embedded:push"},
     )
     VALIDATORS = (
         "pullArgs",
         "pushArgs",
-        "uploadArgs",
         "pullReturns",
         "pushReturns",
-        "uploadReturns",
     )
     MAX_SAFE_INTEGER: ClassVar[int] = 2**53 - 1
     # Each declared record codec: where its Rust and its TypeScript are generated.
@@ -87,7 +85,7 @@ class Declaration:
                     return False
                 if len(set(fields)) != len(fields):
                     return False
-        if not isinstance(surface["upload"]["fields"], list) or not surface["errors"]:
+        if not surface["errors"]:
             return False
         return all(
             Canonical.DIGEST.fullmatch(str(surface["validators"][name])) for name in cls.VALIDATORS

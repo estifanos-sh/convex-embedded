@@ -103,8 +103,8 @@ impl<P: HostPort + Send + Sync> RemoteTransport for Transport<P> {
     }
 }
 
-/// The driver's upload lane claims a pending upload and resolves its upload URL through the
-/// `embedded:upload` mutation; the host POSTs the bytes (or, in the browser's tests, loops them
+/// The driver's upload lane claims a pending upload and reserves it through the push endpoint,
+/// which answers its upload URL; the host POSTs the bytes (or, in the browser's tests, loops them
 /// into the local upload path) and answers the hosted storage id.
 pub struct Uploader<P> {
     host: Host<P>,

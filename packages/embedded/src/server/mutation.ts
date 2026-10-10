@@ -162,7 +162,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
           generateUploadUrl: () => uploads.noted(ctx.storage.generateUploadUrl()),
           getUrl: (id: GenericId<"_storage">) => ctx.storage.getUrl(id),
           getMetadata: (id: GenericId<"_storage">) => ctx.storage.getMetadata(id),
-          delete: (id: GenericId<"_storage">) => ctx.storage.delete(id),
+          delete: (id: GenericId<"_storage">) => deleteFile(ctx, installation, id),
         },
       };
       let result: unknown;
@@ -312,6 +312,16 @@ async function fan(
   if (rows.length > 0) await ctx.runMutation(installation.component.rows.changed, { rows });
 }
 
+/** Deletes a file and forgets the upload it was bound to, which lasts as long as the file. */
+async function deleteFile(
+  ctx: GenericMutationCtx<GenericDataModel>,
+  installation: Installation,
+  id: GenericId<"_storage">,
+): Promise<void> {
+  await ctx.storage.delete(id);
+  await ctx.runMutation(installation.component.protocol.forget, { storageId: id });
+}
+
 function hostedIntentCtx(
   ctx: GenericMutationCtx<GenericDataModel>,
   capture: Capture,
@@ -320,6 +330,12 @@ function hostedIntentCtx(
   return {
     ...ctx,
     db: capture,
+    storage: {
+      generateUploadUrl: () => ctx.storage.generateUploadUrl(),
+      getUrl: (id: GenericId<"_storage">) => ctx.storage.getUrl(id),
+      getMetadata: (id: GenericId<"_storage">) => ctx.storage.getMetadata(id),
+      delete: (id: GenericId<"_storage">) => deleteFile(ctx, installation, id),
+    },
     runQuery: replicatedRunQuery(installation, (reference, args) => ctx.runQuery(reference, args)),
     runMutation: new RevisionCapture(capture, ctx, installation, null).runMutation,
   };

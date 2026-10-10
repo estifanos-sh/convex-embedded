@@ -24,6 +24,22 @@ import type { FunctionReference } from "convex/server";
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
     protocol: {
+      bind: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          request: {
+            identity?: string;
+            localStorageId: string;
+            replicaId: string;
+            sha256: string;
+            size: number;
+            storageId: string;
+          };
+        },
+        string,
+        Name
+      >;
       causalRead: FunctionReference<
         "query",
         "internal",
@@ -150,7 +166,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:dfa4ebdcc038ab10cbbc91901c88dd8b9191d40d07ad0dd86dd7389d33ae8b64";
+                  contractId: "sha256:bb39a7b6ad3a387a61c87c415d05fabf4cef28390b34bc61e7e584c70224b446";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -201,7 +217,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:dfa4ebdcc038ab10cbbc91901c88dd8b9191d40d07ad0dd86dd7389d33ae8b64";
+                  contractId: "sha256:bb39a7b6ad3a387a61c87c415d05fabf4cef28390b34bc61e7e584c70224b446";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -436,6 +452,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { update: ArrayBuffer },
         Name
       >;
+      forget: FunctionReference<
+        "mutation",
+        "internal",
+        { storageId: string },
+        null,
+        Name
+      >;
       hosted: FunctionReference<
         "query",
         "internal",
@@ -498,6 +521,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { consumedSeq: bigint; identity?: string; replicaId: string },
         null,
+        Name
+      >;
+      reserve: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          request: {
+            identity?: string;
+            localStorageId: string;
+            replicaId: string;
+            sha256: string;
+            size: number;
+          };
+        },
+        string | null,
         Name
       >;
       scalars: FunctionReference<
