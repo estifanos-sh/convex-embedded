@@ -4,11 +4,10 @@ use crate::keyspace::documents::{Doc, Stored};
 use crate::keyspace::memberships::Range;
 use crate::push::Image;
 use crate::store::{
-    json_decode, millis, origin_disposition_decode, origin_hash, push_decode, Arc, Digest,
-    DocWrite, FieldAt, FileMetadata, FxHashSet, MigrationStep, OriginCursor, OriginRecord,
-    RowChangeOp, RowHead, RowKey, Sha256, StorageError, StoreSchema, TableDef, TablePlacement, Txn,
-    IDENTITY_STATE_META, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
-    REMOTE_PUSH_ENVELOPE_PREFIX,
+    json_decode, millis, origin_disposition_decode, origin_hash, push_decode, Arc, DocWrite,
+    FieldAt, FileMetadata, FxHashSet, MigrationStep, OriginCursor, OriginRecord, RowChangeOp,
+    RowHead, RowKey, StorageError, StoreSchema, TableDef, TablePlacement, Txn, IDENTITY_STATE_META,
+    ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::types::{Origin, RemoteMember};
 use value::Value;
@@ -47,7 +46,7 @@ impl Txn<'_> {
             })
             .transpose()?
             .unwrap_or_default();
-        let page = self.origin_page_read(generation, &cursor, 512)?;
+        let page = self.origin_page_read(generation, &cursor, usize::MAX)?;
         if page.is_empty() {
             self.atomic(|| {
                 self.write_bootstrap(
@@ -199,11 +198,7 @@ impl Txn<'_> {
             Origin::PushEnvelope(envelope) => self.materialize_push_envelope(record, &envelope),
             Origin::Schedule(job) => self.schedule_write(&job),
             Origin::Upload(upload) => self.upload_write(&upload),
-            Origin::Blob {
-                metadata,
-                bytes_hash,
-                deleted,
-            } => self.materialize_blob(record, &metadata, &bytes_hash, deleted),
+            Origin::Blob { metadata, deleted } => self.materialize_blob(record, &metadata, deleted),
             Origin::MergeEffect { .. } => Ok(()),
             Origin::IdMapping(mapping) => self.id_write(&mapping),
             Origin::RemoteProjection { head, row } => {
@@ -312,6 +307,7 @@ impl Txn<'_> {
             .map(|table| table.name.as_str())
             .collect();
         tables.sort_unstable();
+        let budget = self.driver.step_bytes();
         for table in tables {
             let after = match cursor {
                 Some(cursor) if table < cursor.table.as_str() => continue,
@@ -320,7 +316,7 @@ impl Txn<'_> {
             };
             let page = self
                 .driver
-                .keys(&mut |keys| keys.documents_rows(source, table, after, DEVICE_PAGE))?;
+                .keys(&mut |keys| keys.documents_rows(source, table, after, budget))?;
             if let Some((identity, rows)) = page {
                 let def = schema.tables.iter().find(|def| def.name == table);
                 let data = def.map_or_default(crate::data::Data::of);
@@ -492,51 +488,29 @@ impl Txn<'_> {
         Ok(())
     }
 
-    pub(in crate::store) fn origin_payload_read(
-        &self,
-        hash: &[u8],
-    ) -> Result<Option<Vec<u8>>, StorageError> {
-        let bytes = self
-            .driver
-            .keys(&mut |keys| keys.origin_payload_read(hash))?;
-        if bytes
-            .as_ref()
-            .is_some_and(|bytes| Sha256::digest(bytes).as_slice() != hash)
-        {
-            return Err(StorageError::IncompatibleStore(
-                "originated payload checksum mismatch; the store was preserved".to_owned(),
-            ));
-        }
-        Ok(bytes)
-    }
-
+    /// Rebuilds a stored file in the candidate: its hold (which the origin copy already wrote,
+    /// so this one is kept) and, unless it was deleted with its upload pending, its metadata. No
+    /// byte of it moves: its bytes outlive every generation.
     fn materialize_blob(
         &self,
         record: &OriginRecord,
         metadata: &FileMetadata,
-        bytes_hash: &[u8],
         deleted: bool,
     ) -> Result<(), StorageError> {
-        let mut bytes = self
-            .origin_payload_read(bytes_hash)?
-            .ok_or_else(|| json_decode("blob payload"))?;
-        self.driver.keys(&mut |keys| {
-            keys.blob_write(
-                &record.identity_key,
-                &metadata.storage_id,
-                std::mem::take(&mut bytes),
-            );
-            Ok(())
-        })?;
+        let sha256 = crate::store::content::sha256_hex_decode(&metadata.sha256)
+            .ok_or_else(|| json_decode("blob digest"))?;
+        self.file_hold(
+            self.driver.generation(),
+            &record.identity_key,
+            &metadata.storage_id,
+            &sha256,
+        )?;
         if deleted {
             return Ok(());
         }
         self.file_meta_write(metadata)
     }
 }
-
-/// Device documents a materialization copies per step.
-const DEVICE_PAGE: usize = 512;
 
 /// Where the device copy resumes: the table and identity partition it is in, and the key of the
 /// last document it copied there.

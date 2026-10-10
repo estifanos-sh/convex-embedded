@@ -66,7 +66,7 @@ pub(crate) enum Framed<'a> {
 }
 
 /// The bytes a varint of `value` takes.
-fn width(value: usize) -> usize {
+pub(crate) fn width(value: usize) -> usize {
     (value | 1).bit_width().div_ceil(7) as usize
 }
 

@@ -130,7 +130,7 @@ impl Identity<'_> {
                     }
                     keys.origin_identity_clear(&identity_key)
                 })?;
-                txn.origin_payload_orphan_delete()?;
+                txn.holds_release_identity(&identity_key)?;
                 txn.commit_seq_high_delete()?;
                 txn.write_replica_for_identity(
                     &identity_key,

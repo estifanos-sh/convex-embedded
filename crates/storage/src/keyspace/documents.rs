@@ -402,16 +402,16 @@ impl<'t> Keys<'t> {
         self.delete_range(prefix.as_bytes().to_vec(), prefix.end());
     }
 
-    /// Up to `limit` documents of `table` in `generation` past `after`, the key of a document an
-    /// earlier page returned, all in one identity's partition, with that identity; `None` past
-    /// the last. Partitions go in order and each one's rows in id order: its rows are one range,
+    /// The documents of `table` in `generation` past `after`, the key of a document an earlier
+    /// page returned, until they reach `bytes` (at least one), all in one identity's partition,
+    /// with that identity; `None` past the last. Partitions go in order and each one's rows in id order: its rows are one range,
     /// and its order and index entries are skipped by one seek past the partition.
     pub(crate) fn documents_rows(
         &mut self,
         generation: i64,
         table: &str,
         after: Option<&[u8]>,
-        limit: usize,
+        bytes: usize,
     ) -> Result<Option<(String, Vec<Stored>)>, StorageError> {
         let table_name = table;
         let Some(ordinal) = self.name(Kind::Table, table)? else {
@@ -424,7 +424,7 @@ impl<'t> Keys<'t> {
         if let Some(after) = after {
             let held = identity(after)?;
             let partition = table.clone().ordinal(held);
-            let found = self.stored_rows(&partition, table_name, Bound::Excluded(after), limit)?;
+            let found = self.stored_rows(&partition, table_name, Bound::Excluded(after), bytes)?;
             if !found.is_empty() {
                 return Ok(Some((self.named(Kind::Identity, held)?, found)));
             }
@@ -446,7 +446,7 @@ impl<'t> Keys<'t> {
             let held = identity(&first)?;
             let partition = table.clone().ordinal(held);
             let start = partition.clone().tag(ROWS).into_bytes();
-            let found = self.stored_rows(&partition, table_name, Bound::Included(&start), limit)?;
+            let found = self.stored_rows(&partition, table_name, Bound::Included(&start), bytes)?;
             if !found.is_empty() {
                 return Ok(Some((self.named(Kind::Identity, held)?, found)));
             }
@@ -459,21 +459,54 @@ impl<'t> Keys<'t> {
         partition: &Key,
         table: &str,
         lower: Bound<&[u8]>,
-        limit: usize,
+        bytes: usize,
     ) -> Result<Vec<Stored>, StorageError> {
         let rows = partition.clone().tag(ROWS);
         let width = rows.as_bytes().len();
-        self.scan(lower, Bound::Excluded(&rows.end()), lsm::Order::Asc, limit)?
-            .into_iter()
-            .map(|(key, value)| {
-                let id = read_id(&mut Fields::new(&key, width), table)?;
-                Ok(Stored {
-                    id,
-                    doc: Doc::decode(&value)?,
-                    key,
-                })
-            })
-            .collect()
+        let end = rows.end();
+        let mut out = Vec::new();
+        let mut held = 0usize;
+        let mut failed = None;
+        let mut from = lower;
+        let mut last: Vec<u8>;
+        loop {
+            let before = out.len();
+            self.visit(
+                from,
+                Bound::Excluded(&end),
+                lsm::Order::Asc,
+                64,
+                &mut |key, value| {
+                    if failed.is_some() || held >= bytes {
+                        return;
+                    }
+                    let stored = read_id(&mut Fields::new(key, width), table).and_then(|id| {
+                        Ok(Stored {
+                            id,
+                            doc: Doc::decode(value)?,
+                            key: key.to_vec(),
+                        })
+                    });
+                    match stored {
+                        Ok(stored) => {
+                            held = held.saturating_add(key.len() + value.len());
+                            out.push(stored);
+                        }
+                        Err(error) => failed = Some(error),
+                    }
+                },
+            )?;
+            if let Some(error) = failed {
+                return Err(error);
+            }
+            if held >= bytes || out.len() - before < 64 {
+                return Ok(out);
+            }
+            last = out
+                .last()
+                .map_or_else(Vec::new, |stored: &Stored| stored.key.clone());
+            from = Bound::Excluded(&last);
+        }
     }
 
     /// Deletes every document in every generation.

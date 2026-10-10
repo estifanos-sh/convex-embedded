@@ -20,13 +20,12 @@ use super::writer_state::MergeWriterState;
 use crate::driver::Driver;
 use crate::error::StorageError;
 use crate::keyspace::bootstrap::{
-    self, CleanupState, CopyState, DeleteState, FinalizeState, MaterializeState, PolicyState,
+    self, CopyState, DeleteState, FinalizeState, MaterializeState, PolicyState,
     ACTIVE_GENERATION_KEY, CANDIDATE_COPY_CURSOR_KEY, CANDIDATE_COPY_STATE_KEY,
     CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY,
     CANDIDATE_MATERIALIZE_CURSOR_KEY, CANDIDATE_MATERIALIZE_STATE_KEY,
     CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SOURCE_KEY, COMMIT_TS_FLOOR_KEY,
     CREATION_TIME_FLOOR_PREFIX, DELETED_GENERATIONS_KEY, LEADER_FENCE_KEY, NEXT_GENERATION_KEY,
-    PAYLOAD_CLEANUP_CURSOR_KEY, PAYLOAD_CLEANUP_GENERATION_KEY, PAYLOAD_CLEANUP_STATE_KEY,
 };
 use crate::keyspace::counts::Count;
 use crate::keyspace::documents::{Doc, Layout};
@@ -379,7 +378,6 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
         OriginKind::Blob => BRANCHES
             .map(|full| Origin::Blob {
                 metadata: file(full),
-                bytes_hash: vec![9; 32],
                 deleted: full,
             })
             .to_vec(),
@@ -451,10 +449,6 @@ fn migration() -> Vec<(String, Vec<u8>)> {
             CANDIDATE_DELETE_STATE_KEY,
             DeleteState::ALL.iter().map(|state| state.text()).collect(),
         ),
-        (
-            PAYLOAD_CLEANUP_STATE_KEY,
-            CleanupState::ALL.iter().map(|state| state.text()).collect(),
-        ),
     ];
     for (key, texts) in states {
         for text in texts {
@@ -466,7 +460,6 @@ fn migration() -> Vec<(String, Vec<u8>)> {
         NEXT_GENERATION_KEY,
         CANDIDATE_GENERATION_KEY,
         CANDIDATE_SOURCE_KEY,
-        PAYLOAD_CLEANUP_GENERATION_KEY,
         COMMIT_TS_FLOOR_KEY,
         LEADER_FENCE_KEY,
     ] {
@@ -481,8 +474,8 @@ fn migration() -> Vec<(String, Vec<u8>)> {
         bootstrap::generations(&[1, 2]),
     ));
     records.push((
-        PAYLOAD_CLEANUP_CURSOR_KEY.to_owned(),
-        bootstrap::cleanup_cursor(3, b"key"),
+        crate::keyspace::content::NEXT_CONTENT_KEY.to_owned(),
+        7u64.to_be_bytes().to_vec(),
     ));
     let merge = CandidateMergeCursor {
         identity_key: IDENTITY.to_owned(),
@@ -700,8 +693,17 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 origin_write(OriginKind::PushEnvelope, flags, payload);
             }
         }
-        Table::OriginPayload => keys.origin_payload_write(&[8; 32], &[1, 2, 3]),
-        Table::OriginReachable => keys.origin_reachable_write(&[8; 32]),
+        Table::FileContents => keys.content_write(
+            &[8; 32],
+            crate::keyspace::content::Content {
+                id: 7,
+                size: 3,
+                holders: 1,
+            },
+        ),
+        Table::FileChunks => keys.chunk_write(7, 0, &[1, 2, 3]),
+        Table::FileStages => keys.stage_write(7),
+        Table::FileHolds => keys.hold_write(2, IDENTITY, "storage", &[8; 32]),
         Table::Meta => {
             let schema = StoreSchema {
                 hash: "schema".to_owned(),
@@ -734,7 +736,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 )?;
             }
         }
-        Table::Blobs => keys.blob_write(IDENTITY, "blob", vec![1, 2, 3]),
         Table::Revs => {
             for (n, lifecycle) in lifecycles().enumerate() {
                 keys.rev_write(

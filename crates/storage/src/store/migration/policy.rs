@@ -376,9 +376,14 @@ impl Txn<'_> {
     }
 
     pub(crate) fn queue_policy_cleanup_page(&self, generation: i64) -> Result<bool, StorageError> {
+        let budget = self.driver.step_bytes();
         let deleted = self.atomic(|| {
             self.driver.keys(&mut |keys| {
-                keys.origin_delete_page(generation, Some(OriginKind::CandidatePolicy as i64), 256)
+                keys.origin_delete_page(
+                    generation,
+                    Some(OriginKind::CandidatePolicy as i64),
+                    budget,
+                )
             })
         })?;
         if deleted != 0 {

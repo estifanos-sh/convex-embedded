@@ -18,6 +18,7 @@ pub(crate) mod remote;
 pub(crate) mod replica;
 pub(crate) mod result;
 pub(crate) mod schedule;
+pub(crate) mod stage;
 pub(crate) mod upload;
 pub(crate) mod wal;
 
@@ -75,6 +76,7 @@ receivers! {
     file: file::File,
     download: download::Download,
     blob: blob::Blob,
+    stage: stage::Stage,
     mutation: mutation::Mutation,
     result: result::Results,
     migration: migration::Migration,

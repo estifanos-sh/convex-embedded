@@ -4,8 +4,7 @@
 //! - mutations: `[identity][mutation id]` → status, owner, result, error: the receipt of the answer
 //!   a call got, kept for the worker (`owner`) that may replay the call under the same id until it
 //!   acknowledges the answer or ends, with `MutationsByOwner` `[identity][owner][mutation id]`
-//!   listing each owner's receipts;
-//! - blobs: `[identity][key]` → the bytes.
+//!   listing each owner's receipts.
 
 use super::record::{Record, Values};
 use super::table::Table;
@@ -259,27 +258,5 @@ impl Keys<'_> {
             after = Some(prefix.clone().text(&owner).end());
             owners.push(owner);
         }
-    }
-
-    fn blob_key(&self, identity: &str, key: &str) -> Vec<u8> {
-        self.key(Table::Blobs, &[identity, key]).into_bytes()
-    }
-
-    pub(crate) fn blob_read(
-        &mut self,
-        identity: &str,
-        key: &str,
-    ) -> Result<Option<Vec<u8>>, StorageError> {
-        self.read(&self.blob_key(identity, key))
-    }
-
-    pub(crate) fn blob_write(&mut self, identity: &str, key: &str, bytes: Vec<u8>) {
-        let key = self.blob_key(identity, key);
-        self.write(key, bytes);
-    }
-
-    pub(crate) fn blob_delete(&mut self, identity: &str, key: &str) {
-        let key = self.blob_key(identity, key);
-        self.delete(key);
     }
 }

@@ -5,8 +5,7 @@ use crate::keyspace::bootstrap::{
 use crate::keyspace::bootstrap::{
     ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, CANDIDATE_CONTRACT_KEY, CANDIDATE_DELETE_STATE_KEY,
     CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY, CANDIDATE_MATERIALIZE_STATE_KEY,
-    CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SOURCE_KEY, PAYLOAD_CLEANUP_CURSOR_KEY,
-    PAYLOAD_CLEANUP_GENERATION_KEY, PAYLOAD_CLEANUP_STATE_KEY,
+    CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SOURCE_KEY,
 };
 use crate::store::documents::TableRuntime;
 use crate::store::migration::phases::{ActiveStore, MigrationSource};
@@ -256,9 +255,19 @@ impl DeletePhase<'_> {
                     "live candidate generation cannot be deleted".to_owned(),
                 ));
             }
+            // The generation's holds go first, a step's bytes of them at a time: releasing a hold
+            // costs a few keys and one range deletion, whatever the file's size.
+            let (released, _) = txn.atomic(|| txn.holds_release_step(generation))?;
+            if released > 0 {
+                return Ok(MigrationStep {
+                    done: false,
+                    records: released,
+                });
+            }
+            let budget = txn.driver.step_bytes();
             let deleted = txn.atomic(|| {
                 txn.driver
-                    .keys(&mut |keys| keys.origin_delete_page(generation, None, 512))
+                    .keys(&mut |keys| keys.origin_delete_page(generation, None, budget))
             })?;
             if deleted > 0 {
                 return Ok(MigrationStep {
@@ -273,10 +282,6 @@ impl DeletePhase<'_> {
                     Ok(())
                 })
             })?;
-            let payload = txn.origin_payload_cleanup_step(generation)?;
-            if !payload.done {
-                return Ok(payload);
-            }
             txn.atomic(|| {
                 if stale_candidate {
                     if txn.bootstrap_i64_read(CANDIDATE_GENERATION_KEY)? != Some(generation) {
@@ -289,18 +294,7 @@ impl DeletePhase<'_> {
                     let mut deleted = txn.deleted_generations_read()?;
                     deleted.retain(|candidate| *candidate != generation);
                     txn.deleted_generations_write(&deleted)
-                }?;
-                for key in [
-                    PAYLOAD_CLEANUP_GENERATION_KEY,
-                    PAYLOAD_CLEANUP_STATE_KEY,
-                    PAYLOAD_CLEANUP_CURSOR_KEY,
-                ] {
-                    txn.bootstrap_delete(key)?;
                 }
-                txn.driver.keys(&mut |keys| {
-                    keys.origin_reachable_clear();
-                    Ok(())
-                })
             })?;
             Ok(MigrationStep {
                 done: true,

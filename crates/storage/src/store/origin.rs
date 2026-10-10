@@ -1,6 +1,6 @@
 use super::{
-    origin_hash, origin_key, Digest, FileMetadata, IdMapping, OriginKind, PendingUpload,
-    RemoteMember, ResultEntry, RowHead, ScheduledJob, Sha256, StorageError, Txn, ORIGIN_FLAGS_NONE,
+    origin_hash, origin_key, FileMetadata, IdMapping, OriginKind, PendingUpload, RemoteMember,
+    ResultEntry, RowHead, ScheduledJob, StorageError, Txn, ORIGIN_FLAGS_NONE,
 };
 use crate::types::{Origin, OriginRecord};
 
@@ -204,17 +204,13 @@ impl Txn<'_> {
         )
     }
 
-    pub(super) fn origin_blob_write(
-        &self,
-        metadata: &FileMetadata,
-        bytes: &[u8],
-    ) -> Result<(), StorageError> {
-        let bytes_hash = self.origin_payload_write(bytes)?;
+    /// Records a stored file for a migration to rebuild: its metadata, whose digest names the
+    /// bytes its hold keeps.
+    pub(super) fn origin_blob_write(&self, metadata: &FileMetadata) -> Result<(), StorageError> {
         self.origin_record_put(
             metadata.storage_id.as_bytes(),
             &Origin::Blob {
                 metadata: metadata.clone(),
-                bytes_hash,
                 deleted: false,
             },
         )
@@ -240,14 +236,5 @@ impl Txn<'_> {
             *deleted = true;
         }
         self.origin_record_put(storage_id.as_bytes(), &origin)
-    }
-
-    pub(super) fn origin_payload_write(&self, bytes: &[u8]) -> Result<Vec<u8>, StorageError> {
-        let hash = Sha256::digest(bytes).to_vec();
-        self.driver.keys(&mut |keys| {
-            keys.origin_payload_write(&hash, bytes);
-            Ok(())
-        })?;
-        Ok(hash)
     }
 }

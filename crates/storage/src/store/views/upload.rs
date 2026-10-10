@@ -84,10 +84,7 @@ impl Upload<'_> {
                     txn.origin_id_mapping_write(&mapping)?;
                     txn.origin_delete(OriginKind::Upload, local_storage_id.as_bytes())?;
                     if deleted {
-                        txn.driver.keys(&mut |keys| {
-                            keys.blob_delete(&identity, local_storage_id);
-                            Ok(())
-                        })?;
+                        txn.file_release_here(local_storage_id)?;
                         txn.origin_delete(OriginKind::Blob, local_storage_id.as_bytes())?;
                     }
                 }

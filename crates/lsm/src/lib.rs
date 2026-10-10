@@ -38,6 +38,7 @@ pub use error::Error;
 #[cfg(not(target_arch = "wasm32"))]
 pub use fs::FsIo;
 pub use io::{File, Io};
+pub use log::room;
 pub use maintenance::{Load, Maintenance, Next, Phase, Pressure, Wake};
 pub use memory::MemoryIo;
 pub use pool::PoolIo;

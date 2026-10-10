@@ -7,8 +7,22 @@ use crate::{Error, File, Io};
 
 /// Bytes an open reads, and a commit encodes, at a time: a log is replayed through one window,
 /// grown only for a frame longer than it, and a frame is written in parts of about this size, so
-/// neither holds a whole log or a second copy of a large batch.
+/// neither holds a whole log or a second copy of a large batch. It is load-bearing beyond the
+/// log: [`room`] derives from it the size a store chunks file bytes at, which the store's layout
+/// names, so changing it rotates every store layout built on it.
 const WINDOW: usize = 64 * 1024;
+
+/// The longest value a commit of one write under a key of `key` bytes can carry while its frame
+/// still fits one [`WINDOW`]: it is encoded in one part and replayed without growing the window.
+#[must_use]
+pub fn room(key: usize) -> usize {
+    let payload = WINDOW.saturating_sub(HEADER + 1 + frame::width(key) + key);
+    let mut value = payload.saturating_sub(frame::width(payload));
+    while value > 0 && value + frame::width(value) > payload {
+        value -= 1;
+    }
+    value
+}
 
 /// One generation of the commit log. Opening it replays the checksum-valid prefix of frames with
 /// consecutive sequences, then cuts off whatever follows, durably, so a later append can never

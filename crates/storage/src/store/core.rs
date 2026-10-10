@@ -110,9 +110,17 @@ impl EmbeddedStore {
             maintenance_due: std::sync::atomic::AtomicU64::new(0),
             gate: Guarded::new(super::views::gate::Held::default()),
             closed: super::AtomicBool::new(false),
+            stages: Guarded::new(FxHashMap::default()),
         };
         store.lock().validate_layout()?;
         if store.layout()? == Layout::Bootstrapped {
+            // A stage cannot outlive the instance that streamed it: its hash and tail were in
+            // memory. An open collects every stage an ended instance left.
+            #[expect(
+                clippy::redundant_closure_for_method_calls,
+                reason = "the method's receiver lifetimes are not general enough for a path"
+            )]
+            store.read(|txn| txn.stages_collect())?;
             if let Some(state) =
                 store.read(|txn| txn.read_meta_for_identity(selector_key, IDENTITY_STATE_META))?
             {

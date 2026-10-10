@@ -2,8 +2,10 @@ use crate::keyspace::bootstrap::CopyState;
 use crate::keyspace::record::{Record, Values};
 use crate::keyspace::replicas::ReplicaRecord;
 use crate::store::{
-    origin_record_check, FieldAt, MigrationStep, OriginCursor, StorageError, StoreSchema, Txn,
+    origin_record_check, FieldAt, MigrationStep, OriginCursor, OriginRecord, StorageError,
+    StoreSchema, Txn, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
+use crate::types::{Origin, OriginKind};
 
 #[derive(Debug, Default)]
 pub(in crate::store) struct CandidateMergeCursor {
@@ -142,7 +144,7 @@ impl Txn<'_> {
             });
         }
         let cursor = self.candidate_origin_copy_cursor_read()?;
-        let page = self.origin_page_read(source_generation, &cursor, 512)?;
+        let page = self.origin_page_read(source_generation, &cursor, usize::MAX)?;
         if page.is_empty() {
             self.atomic(|| {
                 self.write_bootstrap(
@@ -175,6 +177,7 @@ impl Txn<'_> {
         self.atomic(|| {
             for record in &page {
                 self.origin_record_write(candidate_generation, record)?;
+                self.candidate_blob_hold(candidate_generation, record)?;
             }
             self.write_bootstrap(
                 crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY,
@@ -185,6 +188,33 @@ impl Txn<'_> {
             done: false,
             records,
         })
+    }
+
+    /// Holds the bytes a copied file names for the candidate, in the commit that copies its
+    /// record, so a delete in the source generation before activation never drops them.
+    fn candidate_blob_hold(
+        &self,
+        candidate_generation: i64,
+        record: &OriginRecord,
+    ) -> Result<(), StorageError> {
+        if record.kind != OriginKind::Blob as i64
+            || record.flags & (ORIGIN_FLAG_QUARANTINED | ORIGIN_FLAG_DISCARDED) != 0
+        {
+            return Ok(());
+        }
+        let Origin::Blob { metadata, .. } = Origin::decode(record.kind, &record.payload)? else {
+            return Ok(());
+        };
+        let sha256 =
+            crate::store::content::sha256_hex_decode(&metadata.sha256).ok_or_else(|| {
+                StorageError::IncompatibleStore("a copied file names no digest".to_owned())
+            })?;
+        self.file_hold(
+            candidate_generation,
+            &record.identity_key,
+            &metadata.storage_id,
+            &sha256,
+        )
     }
 
     fn candidate_merge_copy_step(
@@ -476,11 +506,12 @@ impl Txn<'_> {
         cursor: &CandidateMergeCursor,
     ) -> Result<Vec<crate::types::MergeFieldManifest>, StorageError> {
         let identity = self.identity_key.read();
+        let budget = self.driver.step_bytes();
         let page = self.driver.keys(&mut |keys| {
             keys.manifests_after(
                 &identity,
                 Some((&cursor.table, &cursor.row_id, &cursor.field)),
-                256,
+                budget,
             )
         })?;
         for manifest in &page {
@@ -494,6 +525,7 @@ impl Txn<'_> {
         cursor: &CandidateMergeCursor,
     ) -> Result<Vec<crate::types::MergeEffectRecord>, StorageError> {
         let identity = self.identity_key.read();
+        let budget = self.driver.step_bytes();
         let page = self.driver.keys(&mut |keys| {
             keys.effects_after(
                 &identity,
@@ -503,7 +535,7 @@ impl Txn<'_> {
                     &cursor.field,
                     &cursor.effect_id,
                 ),
-                256,
+                budget,
             )
         })?;
         for effect in &page {
@@ -516,9 +548,10 @@ impl Txn<'_> {
         &self,
         identity_key: &str,
     ) -> Result<Vec<CandidateReplica>, StorageError> {
+        let budget = self.driver.step_bytes();
         Ok(self
             .driver
-            .keys(&mut |keys| keys.replicas_after(identity_key, 256))?
+            .keys(&mut |keys| keys.replicas_after(identity_key, budget))?
             .into_iter()
             .map(|(identity_key, replica)| CandidateReplica {
                 identity_key,

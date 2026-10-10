@@ -59,23 +59,27 @@ impl Keys<'_> {
         self.write(key, replica.encode());
     }
 
-    /// Up to `limit` identities after `after` with their replicas, in identity order.
+    /// The identities after `after` with their replicas, in identity order, until they reach
+    /// `bytes` (at least one).
     pub(crate) fn replicas_after(
         &mut self,
         after: &str,
-        limit: usize,
+        bytes: usize,
     ) -> Result<Vec<(String, ReplicaRecord)>, StorageError> {
         let prefix = self.table(Table::Replicas);
         let after = prefix.clone().text(after).into_bytes();
         let mut out = Vec::new();
+        let mut held = 0usize;
         self.range(
             &prefix,
             Some(&after),
             lsm::Order::Asc,
-            limit,
+            usize::MAX,
             &mut |mut fields, value| {
-                out.push((fields.text()?, ReplicaRecord::decode(value)?));
-                Ok(true)
+                let identity = fields.text()?;
+                held = held.saturating_add(identity.len() + value.len());
+                out.push((identity, ReplicaRecord::decode(value)?));
+                Ok(held < bytes)
             },
         )?;
         Ok(out)

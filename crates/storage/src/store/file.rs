@@ -28,13 +28,12 @@ impl Txn<'_> {
             .driver
             .keys(&mut |keys| keys.upload_read(&identity, storage_id))?
             .is_some();
-        self.driver.keys(&mut |keys| {
-            keys.file_delete(&identity, storage_id)?;
-            if !uploading {
-                keys.blob_delete(&identity, storage_id);
-            }
-            Ok(())
-        })?;
+        self.driver
+            .keys(&mut |keys| keys.file_delete(&identity, storage_id))?;
+        drop(identity);
+        if !uploading {
+            self.file_release_here(storage_id)?;
+        }
         self.id_write(&deleted)?;
         if uploading {
             self.origin_blob_retire(storage_id)?;
@@ -161,11 +160,11 @@ impl Txn<'_> {
                 let held = keys.file_read(&identity, &local)?.is_some();
                 if held {
                     keys.file_delete(&identity, &local)?;
-                    keys.blob_delete(&identity, &local);
                 }
                 Ok(held)
             })?;
             if held {
+                self.file_release_here(&local)?;
                 self.origin_delete(OriginKind::Blob, local.as_bytes())?;
                 left.push(local);
             }
@@ -187,11 +186,12 @@ impl Txn<'_> {
             keys.download_delete(&identity, local);
             if held {
                 keys.file_delete(&identity, local)?;
-                keys.blob_delete(&identity, local);
             }
             Ok(())
         })?;
+        drop(identity);
         if held {
+            self.file_release_here(local)?;
             self.origin_delete(OriginKind::Blob, local.as_bytes())?;
         }
         let created_time = self
@@ -210,12 +210,13 @@ impl Txn<'_> {
         self.origin_id_mapping_write(&deleted)
     }
 
-    /// Installs the bytes of a download while it still waits as `download` names it: the blob, its
-    /// metadata and the end of the download in one commit. Answers whether it did.
+    /// Installs a download while it still waits as `download` names it, in one commit: the bytes
+    /// the stage `stage` holds, or, with no stage, the bytes the store already holds under its
+    /// digest; its metadata; its hold; and the end of the download. Answers whether it did.
     pub(super) fn download_install(
         &self,
         download: &PendingDownload,
-        bytes: Vec<u8>,
+        stage: Option<u64>,
         now: i64,
     ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
@@ -242,12 +243,18 @@ impl Txn<'_> {
             created_time: *created_time,
             updated_time: now,
         };
-        let mut bytes = Some(bytes);
+        let sha256 = match stage {
+            Some(stage) => self.stage_publish(stage)?.0,
+            None => crate::store::content::sha256_hex_decode(sha256).ok_or_else(|| {
+                StorageError::Unsatisfiable("a hosted file's digest is not sha256 hex".to_owned())
+            })?,
+        };
         self.driver.keys(&mut |keys| {
-            keys.blob_write(&identity, local, bytes.take().unwrap_or_default());
             keys.download_delete(&identity, local);
             Ok(())
         })?;
+        drop(identity);
+        self.file_hold_here(local, &sha256)?;
         self.file_meta_write(&metadata)?;
         Ok(true)
     }

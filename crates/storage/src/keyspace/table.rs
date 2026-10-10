@@ -27,12 +27,13 @@ const BATCH: usize = 64;
 pub(crate) enum Table {
     Bootstrap = 0,
     Origin = 1,
-    OriginPayload = 2,
-    OriginReachable = 3,
+    FileContents = 4,
+    FileChunks = 5,
+    FileStages = 6,
+    FileHolds = 7,
     Meta = 10,
     MutationsByOwner = 11,
     Mutations = 13,
-    Blobs = 14,
     Revs = 15,
     DirtyHeads = 16,
     DirtyHeadsBySeq = 17,
@@ -81,19 +82,20 @@ pub(crate) enum Table {
 
 impl Table {
     /// Every table outside the generations.
-    pub(crate) const FROZEN: [Self; 4] = [
+    pub(crate) const FROZEN: [Self; 6] = [
         Self::Bootstrap,
         Self::Origin,
-        Self::OriginPayload,
-        Self::OriginReachable,
+        Self::FileContents,
+        Self::FileChunks,
+        Self::FileStages,
+        Self::FileHolds,
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 48] = [
+    pub(crate) const GENERATION: [Self; 47] = [
         Self::Meta,
         Self::MutationsByOwner,
         Self::Mutations,
-        Self::Blobs,
         Self::Revs,
         Self::DirtyHeads,
         Self::DirtyHeadsBySeq,

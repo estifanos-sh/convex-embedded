@@ -21,9 +21,6 @@ pub(crate) const CANDIDATE_QUEUE_POLICY_STATE_KEY: &str = "candidate_queue_polic
 pub(crate) const CANDIDATE_QUEUE_POLICY_CURSOR_KEY: &str = "candidate_queue_policy_cursor";
 pub(crate) const CANDIDATE_DELETE_STATE_KEY: &str = "candidate_delete_state";
 pub(crate) const DELETED_GENERATIONS_KEY: &str = "deleted_generations";
-pub(crate) const PAYLOAD_CLEANUP_GENERATION_KEY: &str = "payload_cleanup_generation";
-pub(crate) const PAYLOAD_CLEANUP_STATE_KEY: &str = "payload_cleanup_state";
-pub(crate) const PAYLOAD_CLEANUP_CURSOR_KEY: &str = "payload_cleanup_cursor";
 pub(crate) const COMMIT_TS_FLOOR_KEY: &str = "commit_ts_floor_ns";
 pub(crate) const LEADER_FENCE_KEY: &str = "leader_fence";
 pub(crate) const CREATION_TIME_FLOOR_PREFIX: &str = "creation_time_floor_ms:";
@@ -108,15 +105,6 @@ states! {
     }
 }
 
-states! {
-    /// Where the cleanup of a generation's unreachable origin payloads stands.
-    CleanupState {
-        Mark = "mark",
-        Delete = "delete",
-        Complete = "complete",
-    }
-}
-
 /// A bootstrap number (a generation, the leader fence, a timestamp floor), as its decimal text.
 pub(crate) fn number(value: i64) -> Vec<u8> {
     value.to_string().into_bytes()
@@ -136,14 +124,6 @@ pub(crate) fn generations(generations: &[i64]) -> Vec<u8> {
             record.int(*generation)
         })
         .into_bytes()
-}
-
-/// Where a payload cleanup's mark pass resumes: the offset into the origin record `key` names, as
-/// eight little-endian bytes, then the key.
-pub(crate) fn cleanup_cursor(offset: u64, key: &[u8]) -> Vec<u8> {
-    let mut encoded = offset.to_le_bytes().to_vec();
-    encoded.extend_from_slice(key);
-    encoded
 }
 
 /// What a store's keyspace holds before it is opened.
@@ -192,7 +172,11 @@ impl Keys<'_> {
 
 /// What the bootstrap and origin tables hold, as the store contract digests them.
 pub(crate) fn manifest() -> Vec<String> {
-    let mut manifest = Table::layout(&[Table::Bootstrap, Table::Origin, Table::OriginPayload]);
+    let mut manifest = Table::layout(&Table::FROZEN);
+    manifest.push(format!(
+        "file_chunk_bytes={}",
+        lsm::room(Keys::chunk_key_len())
+    ));
     manifest.extend(
         [
             "active_generation=published-pointer",
@@ -211,6 +195,7 @@ pub(crate) fn manifest() -> Vec<String> {
             "deleted_generations=deferred-cleanup-set",
             "commit_ts_floor_ns=store-global-timestamp-floor",
             "leader_fence=browser-coordinator-monotonic-fence",
+            "next_content=monotonic-content-id",
         ]
         .map(|line| format!("bootstrap:{line}")),
     );

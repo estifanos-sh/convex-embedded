@@ -88,45 +88,6 @@ pub(super) fn origin_disposition_decode(
     Ok(disposition)
 }
 
-pub(super) fn origin_payload_references(
-    kind: i64,
-    flags: i64,
-    payload: &[u8],
-) -> Result<Vec<Vec<u8>>, StorageError> {
-    let disposition;
-    let payload = match flags {
-        ORIGIN_FLAG_DISCARDED => return Ok(Vec::new()),
-        ORIGIN_FLAG_QUARANTINED => {
-            disposition = OriginDisposition::decode(payload)?;
-            disposition.prior_payload.as_deref().ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "quarantine disposition has no retained payload; payload cleanup was skipped"
-                        .to_owned(),
-                )
-            })?
-        }
-        ORIGIN_FLAGS_NONE => payload,
-        flags => {
-            return Err(StorageError::IncompatibleStore(format!(
-                "unknown originated record flags {flags}; payload cleanup was skipped"
-            )));
-        }
-    };
-    let Some(reference) = Origin::decode(kind, payload)?
-        .references()
-        .map(<[u8]>::to_vec)
-    else {
-        return Ok(Vec::new());
-    };
-    if reference.len() != 32 {
-        return Err(StorageError::IncompatibleStore(
-            "originated payload reference is not a SHA-256 digest; payload cleanup was skipped"
-                .to_owned(),
-        ));
-    }
-    Ok(vec![reference])
-}
-
 pub(super) fn origin_hash(
     identity_key: &str,
     kind: i64,

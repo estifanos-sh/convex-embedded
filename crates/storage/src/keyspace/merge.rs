@@ -356,7 +356,7 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
         after: Option<(&str, &str, &str)>,
-        limit: usize,
+        bytes: usize,
     ) -> Result<Vec<MergeFieldManifest>, StorageError> {
         let prefix = self.key(Table::MergeManifest, &[identity]);
         let after = after.map(|(table, row, field)| {
@@ -368,15 +368,17 @@ impl Keys<'_> {
                 .into_bytes()
         });
         let mut out = Vec::new();
+        let mut held = 0usize;
         self.range(
             &prefix,
             after.as_deref(),
             lsm::Order::Asc,
-            limit,
+            usize::MAX,
             &mut |mut fields, value| {
                 let (table, row, field) = (fields.text()?, fields.text()?, fields.text()?);
+                held = held.saturating_add(table.len() + row.len() + field.len() + value.len());
                 out.push(manifest_decode(table, row, field, value)?);
-                Ok(true)
+                Ok(held < bytes)
             },
         )?;
         Ok(out)
@@ -807,13 +809,13 @@ impl Keys<'_> {
         }
     }
 
-    /// Up to `limit` of `identity`'s effects in (table, row, field, id) order, strictly
-    /// after `after`.
+    /// `identity`'s effects in (table, row, field, id) order, strictly after `after`, until
+    /// their keys reach `bytes` (at least one).
     pub(crate) fn effects_after(
         &mut self,
         identity: &str,
         after: (&str, &str, &str, &[u8]),
-        limit: usize,
+        bytes: usize,
     ) -> Result<Vec<MergeEffectRecord>, StorageError> {
         let prefix = self.key(Table::MergeEffectsById, &[identity]);
         let after = prefix
@@ -824,16 +826,18 @@ impl Keys<'_> {
             .fixed(after.3)
             .into_bytes();
         let mut found = Vec::new();
+        let mut held = 0usize;
         self.range(
             &prefix,
             Some(&after),
             lsm::Order::Asc,
-            limit,
+            usize::MAX,
             &mut |mut fields, value| {
                 let place = (fields.text()?, fields.text()?, fields.text()?);
                 let effect_id = effect_id(&mut fields)?;
+                held = held.saturating_add(place.0.len() + place.1.len() + place.2.len() + 40);
                 found.push((place, effect_id, Values::new(value).int()?));
-                Ok(true)
+                Ok(held < bytes)
             },
         )?;
         let mut out = Vec::with_capacity(found.len());

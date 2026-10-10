@@ -31,6 +31,7 @@ use crate::types::{
 mod author;
 mod batch;
 mod blob;
+mod content;
 mod core;
 pub(crate) mod cursor;
 mod dirty;
@@ -211,6 +212,8 @@ pub struct EmbeddedStore {
     maintenance_due: std::sync::atomic::AtomicU64,
     gate: Guarded<views::gate::Held>,
     closed: AtomicBool,
+    /// The file bytes this instance is streaming in, by content id.
+    stages: Guarded<FxHashMap<u64, content::Stage>>,
 }
 
 fn durable_doc_data(table: &TableDef, data: value::Value, keep: &[String]) -> value::Value {
@@ -232,8 +235,7 @@ mod migration;
 use codec::{
     json_decode, merge_effect_id_for_intent, merge_hydrated_field_key, merge_repository_intent,
     merge_update_intent, merge_wire_op, origin_disposition_decode, origin_hash, origin_key,
-    origin_payload_references, origin_record_check, push_decode, push_encode,
-    resolve_pending_commit_ts,
+    origin_record_check, push_decode, push_encode, resolve_pending_commit_ts,
 };
 use writer_state::MergeWriterState;
 

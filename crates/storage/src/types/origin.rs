@@ -44,11 +44,10 @@ pub(crate) enum Origin {
     PushEnvelope(Vec<u8>),
     Schedule(ScheduledJob),
     Upload(PendingUpload),
-    /// A stored file, its bytes kept apart under their digest. A deleted file's record stays while
-    /// its held upload still needs the bytes.
+    /// A stored file, its bytes held apart under the digest its metadata names. A deleted file's
+    /// record stays while its held upload still needs the bytes.
     Blob {
         metadata: FileMetadata,
-        bytes_hash: Vec<u8>,
         deleted: bool,
     },
     MergeEffect {
@@ -124,11 +123,7 @@ impl Origin {
                 .opt_bytes(upload.lease.owner().as_ref().map(<[u8; 16]>::as_slice))
                 .int(upload.created_time)
                 .int(upload.updated_time),
-            Self::Blob {
-                metadata,
-                bytes_hash,
-                deleted,
-            } => record
+            Self::Blob { metadata, deleted } => record
                 .text(&metadata.storage_id)
                 .text(&metadata.sha256)
                 .int(metadata.size)
@@ -136,7 +131,6 @@ impl Origin {
                 .opt_text(metadata.source.as_deref())
                 .int(metadata.created_time)
                 .int(metadata.updated_time)
-                .bytes(bytes_hash)
                 .flag(*deleted),
             Self::MergeEffect { commit_seq } => record.int(*commit_seq),
             Self::Threshold(commit_seq) => record.flag(true).int(*commit_seq),
@@ -207,7 +201,6 @@ impl Origin {
                     created_time: values.int()?,
                     updated_time: values.int()?,
                 },
-                bytes_hash: values.bytes()?.to_vec(),
                 deleted: values.flag()?,
             },
             OriginKind::MergeEffect => Self::MergeEffect {
@@ -313,15 +306,6 @@ impl Origin {
     fn result(values: &mut Values<'_>) -> Result<ResultEntry, StorageError> {
         let key = values.text()?;
         ResultEntry::decode(key, values)
-    }
-
-    /// The payload digests this record keeps apart and must outlive it.
-    #[must_use]
-    pub(crate) fn references(&self) -> Option<&[u8]> {
-        match self {
-            Self::Blob { bytes_hash, .. } => Some(bytes_hash),
-            _ => None,
-        }
     }
 }
 
