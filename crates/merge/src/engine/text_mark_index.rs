@@ -24,7 +24,7 @@ pub(super) type Winners<'a> = BTreeMap<&'a str, &'a MarkEntry>;
 #[derive(Clone, Default)]
 pub(super) struct MarkIndex {
     marks: PersistentOrdMap<Priority, MarkEntry>,
-    /// The marks naming each scalar, by run.
+    /// The highest mark naming each scalar on each key, ordered by key, by run.
     named: Runs<Arc<[Priority]>>,
     tree: MarkTree,
 }
@@ -63,15 +63,22 @@ impl MarkIndex {
         if self.marks.insert(priority.clone(), entry).is_some() {
             return;
         }
+        // A scalar keeps only the highest mark naming it on each key, which is all a read offers:
+        // nested marks of one key then share runs instead of each run listing every one of them.
+        let Self { marks, named, .. } = self;
         for run in window.targets.iter() {
-            self.named.update(
+            named.update(
                 run.operation_id,
                 (run.first, run.last),
                 &|left, right| left == right,
                 &|held| {
-                    let mut marks = held.map_or_else(Vec::new, |held| held.to_vec());
-                    marks.push(priority.clone());
-                    Some(marks.into())
+                    let mut best = held.map_or_else(Vec::new, |held| held.to_vec());
+                    match best.binary_search_by(|held| marks[held].key.as_str().cmp(key)) {
+                        Ok(at) if best[at] < priority => best[at] = priority.clone(),
+                        Ok(_) => {}
+                        Err(at) => best.insert(at, priority.clone()),
+                    }
+                    Some(best.into())
                 },
             );
         }

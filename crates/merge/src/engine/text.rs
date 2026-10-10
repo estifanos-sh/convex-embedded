@@ -760,8 +760,44 @@ impl TextState {
                 _ => false,
             };
             if !same {
-                for marks in [named, here].into_iter().flatten() {
-                    changed.extend(marks.iter().map(|mark| self.marks.entry(mark).key.as_str()));
+                // Both runs hold one mark per key, ordered by key: walked side by side, only the
+                // keys whose mark differs are looked at again.
+                let (before, after): (&[Priority], &[Priority]) = (
+                    named.map_or(&[], |marks| marks),
+                    here.map_or(&[], |marks| marks),
+                );
+                let (mut left, mut right) = (0, 0);
+                while left < before.len() || right < after.len() {
+                    let was = before.get(left).map(|mark| self.marks.entry(mark));
+                    let is = after.get(right).map(|mark| self.marks.entry(mark));
+                    match (was, is) {
+                        (Some(was), Some(is)) => match was.key.cmp(&is.key) {
+                            std::cmp::Ordering::Less => {
+                                changed.push(&was.key);
+                                left += 1;
+                            }
+                            std::cmp::Ordering::Greater => {
+                                changed.push(&is.key);
+                                right += 1;
+                            }
+                            std::cmp::Ordering::Equal => {
+                                if before[left] != after[right] {
+                                    changed.push(&is.key);
+                                }
+                                left += 1;
+                                right += 1;
+                            }
+                        },
+                        (Some(was), None) => {
+                            changed.push(&was.key);
+                            left += 1;
+                        }
+                        (None, Some(is)) => {
+                            changed.push(&is.key);
+                            right += 1;
+                        }
+                        (None, None) => break,
+                    }
                 }
                 named = here;
             }
@@ -769,11 +805,13 @@ impl TextState {
             changed.dedup();
             for mark_key in std::mem::take(&mut changed) {
                 let mut shown = winners.get(mark_key).copied();
-                for mark in named.into_iter().flat_map(|marks| marks.iter()) {
-                    let entry = self.marks.entry(mark);
-                    if entry.key == mark_key
-                        && shown.is_none_or(|held| held.op.priority() < entry.op.priority())
-                    {
+                if let Some(entry) = named.and_then(|marks| {
+                    marks
+                        .binary_search_by(|mark| self.marks.entry(mark).key.as_str().cmp(mark_key))
+                        .ok()
+                        .map(|at| self.marks.entry(&marks[at]))
+                }) {
+                    if shown.is_none_or(|held| held.op.priority() < entry.op.priority()) {
                         shown = Some(entry);
                     }
                 }
