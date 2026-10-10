@@ -116,6 +116,11 @@ impl Cache {
         }
     }
 
+    /// Drops every block, for an engine that closed.
+    pub(crate) fn clear(&self) {
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = Held::default();
+    }
+
     /// Drops every block of a segment the engine no longer keeps.
     pub(crate) fn delete(&self, segment: u64) {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);

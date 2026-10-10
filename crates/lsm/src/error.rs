@@ -17,7 +17,7 @@ pub enum Error {
     #[error("the engine ended after a failed durable sync")]
     Ended,
     /// The engine is closing or closed: its close captured the log's end, and it takes no
-    /// commit past it.
+    /// commit past it; once closed, it answers no read.
     #[error("the engine is closing and takes no more commits")]
     Closing,
 }

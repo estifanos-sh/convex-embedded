@@ -44,10 +44,6 @@ impl<T> Pages<T> {
     pub(crate) fn len(&self) -> usize {
         self.len
     }
-
-    pub(crate) fn get(&self, at: usize) -> Option<&T> {
-        self.pages.get(at / Self::PER)?.get(at % Self::PER)
-    }
 }
 
 impl<T> Index<usize> for Pages<T> {

@@ -15,10 +15,10 @@ const RANGE: u8 = 3;
 /// One operation of a commit, applied in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Op {
-    Write(Vec<u8>, Vec<u8>),
-    Delete(Vec<u8>),
+    Write(Box<[u8]>, Box<[u8]>),
+    Delete(Box<[u8]>),
     /// Deletes every key in `[lower, upper)`.
-    Range(Vec<u8>, Vec<u8>),
+    Range(Box<[u8]>, Box<[u8]>),
 }
 
 /// Values this long or longer stay in the log, and the memtable holds only where: a large value
@@ -29,7 +29,7 @@ pub(crate) const SEPARATE: usize = 1024;
 /// Where the memtable finds one value: held, or at its place in the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Held {
-    Value(Vec<u8>),
+    Value(Box<[u8]>),
     At(Place),
 }
 
@@ -134,37 +134,41 @@ impl Item<'_> {
 /// Entries in key order, from one place the engine keeps them.
 pub(crate) type Source<'a> = Box<dyn Iterator<Item = Result<Item<'a>, Error>> + 'a>;
 
-pub(crate) fn encode(sequence: u64, ops: &[Op]) -> Vec<u8> {
-    let size = ops
-        .iter()
+/// The payload bytes `ops` encode to.
+pub(crate) fn size(ops: &[Op]) -> usize {
+    ops.iter()
         .map(|op| match op {
             Op::Write(key, value) | Op::Range(key, value) => {
                 1 + width(key.len()) + key.len() + width(value.len()) + value.len()
             }
             Op::Delete(key) => 1 + width(key.len()) + key.len(),
         })
-        .sum::<usize>();
-    let mut out = Vec::with_capacity(HEADER + size);
-    out.extend_from_slice(&length(size).to_le_bytes());
-    out.extend_from_slice(&[0; 4]);
-    out.extend_from_slice(&sequence.to_le_bytes());
-    for op in ops {
-        let (kind, key, second) = match op {
-            Op::Write(key, value) => (WRITE, key, Some(value)),
-            Op::Delete(key) => (DELETE, key, None),
-            Op::Range(lower, upper) => (RANGE, lower, Some(upper)),
-        };
-        out.push(kind);
-        varint(&mut out, key.len());
-        out.extend_from_slice(key);
-        if let Some(second) = second {
-            varint(&mut out, second.len());
-            out.extend_from_slice(second);
-        }
-    }
-    let checksum = crate::checksum::of(&out[8..]);
-    out[4..8].copy_from_slice(&checksum.to_le_bytes());
-    out
+        .sum()
+}
+
+/// The header of a frame whose payload is `size` bytes and carries `sequence`, its checksum
+/// field zero until the payload is checksummed.
+pub(crate) fn header(size: usize, sequence: u64) -> [u8; HEADER] {
+    let mut header = [0; HEADER];
+    header[0..4].copy_from_slice(&length(size).to_le_bytes());
+    header[8..16].copy_from_slice(&sequence.to_le_bytes());
+    header
+}
+
+/// Appends `op` to `out` up to its second field (a write's value, a range's upper bound), and
+/// answers that field: the caller writes it next.
+pub(crate) fn head<'a>(out: &mut Vec<u8>, op: &'a Op) -> Option<&'a [u8]> {
+    let (kind, key, second) = match op {
+        Op::Write(key, value) => (WRITE, key, Some(value)),
+        Op::Delete(key) => (DELETE, key, None),
+        Op::Range(lower, upper) => (RANGE, lower, Some(upper)),
+    };
+    out.push(kind);
+    varint(out, key.len());
+    out.extend_from_slice(key);
+    let second = second?;
+    varint(out, second.len());
+    Some(second)
 }
 
 /// The frame at the start of `bytes` when it is whole, carries `sequence`, and checks: its

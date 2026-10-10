@@ -19,6 +19,7 @@ mod filter;
 mod frame;
 #[cfg(not(target_arch = "wasm32"))]
 mod fs;
+mod index;
 mod io;
 mod log;
 mod maintenance;

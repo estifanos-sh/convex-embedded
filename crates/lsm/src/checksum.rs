@@ -99,6 +99,47 @@ impl Checksum {
     }
 }
 
+/// [`Checksum`] over pieces of any length: whole stripes go in as they complete, and the bytes of
+/// the stripe still open wait until the next piece or the finish.
+pub(crate) struct Running {
+    checksum: Checksum,
+    open: [u8; 32],
+    held: usize,
+}
+
+impl Running {
+    pub(crate) fn new() -> Self {
+        Self {
+            checksum: Checksum::new(),
+            open: [0; 32],
+            held: 0,
+        }
+    }
+
+    pub(crate) fn feed(&mut self, mut bytes: &[u8]) {
+        if self.held > 0 {
+            let taken = (32 - self.held).min(bytes.len());
+            self.open[self.held..self.held + taken].copy_from_slice(&bytes[..taken]);
+            self.held += taken;
+            bytes = &bytes[taken..];
+            if self.held < 32 {
+                return;
+            }
+            self.checksum.update(&self.open);
+            self.held = 0;
+        }
+        let whole = bytes.len() / 32 * 32;
+        self.checksum.update(&bytes[..whole]);
+        let rest = &bytes[whole..];
+        self.open[..rest.len()].copy_from_slice(rest);
+        self.held = rest.len();
+    }
+
+    pub(crate) fn finish(&self) -> u32 {
+        self.checksum.finish(&self.open[..self.held])
+    }
+}
+
 /// The checksum of `bytes`.
 pub(crate) fn of(bytes: &[u8]) -> u32 {
     let whole = bytes.len() / 32 * 32;

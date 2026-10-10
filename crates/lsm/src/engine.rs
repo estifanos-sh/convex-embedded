@@ -67,16 +67,22 @@ impl Batch {
     }
 
     pub fn write(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
-        self.ops.push(Op::Write(key.into(), value.into()));
+        self.ops.push(Op::Write(
+            key.into().into_boxed_slice(),
+            value.into().into_boxed_slice(),
+        ));
     }
 
     pub fn delete(&mut self, key: impl Into<Vec<u8>>) {
-        self.ops.push(Op::Delete(key.into()));
+        self.ops.push(Op::Delete(key.into().into_boxed_slice()));
     }
 
     /// Deletes every key in `[lower, upper)`, whatever writes before it in the batch staged.
     pub fn delete_range(&mut self, lower: impl Into<Vec<u8>>, upper: impl Into<Vec<u8>>) {
-        self.ops.push(Op::Range(lower.into(), upper.into()));
+        self.ops.push(Op::Range(
+            lower.into().into_boxed_slice(),
+            upper.into().into_boxed_slice(),
+        ));
     }
 }
 
@@ -273,10 +279,19 @@ impl Engine {
         Ok(state)
     }
 
+    /// The state, for a read: a closed engine has let go of what it held and answers none.
+    fn readable(&self) -> Result<MutexGuard<'_, State>, Error> {
+        let state = self.state()?;
+        if state.phase == Phase::Closed {
+            return Err(Error::Closing);
+        }
+        Ok(state)
+    }
+
     /// The engine's version: it moves with every commit and nothing else, so two reads under one
     /// version read one state. Folds and merges move no value and leave it.
     pub fn version(&self) -> Result<u64, Error> {
-        Ok(self.state()?.commits)
+        Ok(self.readable()?.commits)
     }
 
     pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
@@ -292,7 +307,7 @@ impl Engine {
         key: &[u8],
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, Error> {
-        let state = self.state()?;
+        let state = self.readable()?;
         let frozen = state
             .frozen
             .as_ref()
@@ -342,7 +357,7 @@ impl Engine {
         keys: &[&[u8]],
         visit: &mut dyn FnMut(usize, &[u8]),
     ) -> Result<usize, Error> {
-        let state = self.state()?;
+        let state = self.readable()?;
         let mut walks = vec![Walk::new(&state.memtable, &state.log)];
         if let Some(frozen) = &state.frozen {
             walks.push(Walk::new(&frozen.memtable, &frozen.log));
@@ -351,6 +366,7 @@ impl Engine {
             state.segments.iter().map(|_| None).collect();
         let last = keys.last().copied().unwrap_or_default();
         let mut seeks = 0;
+        let mut logged = Vec::new();
         let mut previous: Option<&[u8]> = None;
         'keys: for (at, &key) in keys.iter().enumerate() {
             let ascending = previous.is_some_and(|previous| previous < key);
@@ -372,7 +388,8 @@ impl Engine {
                         continue 'keys;
                     }
                     Some(Some(Held::At(place))) => {
-                        visit(at, &walk.log.read(*place)?);
+                        walk.log.read_into(*place, &mut logged)?;
+                        visit(at, &logged);
                         continue 'keys;
                     }
                     None => {}
@@ -437,7 +454,7 @@ impl Engine {
         limit: usize,
         visit: &mut dyn FnMut(&[u8], &[u8]),
     ) -> Result<(), Error> {
-        let state = self.state()?;
+        let state = self.readable()?;
         if Self::crossed(lower, upper) {
             return Ok(());
         }
@@ -457,8 +474,9 @@ impl Engine {
             ));
             ranges.push(&frozen.memtable.ranges);
         }
+        let readahead = Segment::readahead(state.segments.len());
         for segment in &state.segments {
-            sources.push(segment.range(lower, upper, descending));
+            sources.push(segment.range(lower, upper, descending, readahead));
             ranges.push(segment.ranges());
         }
         let mut visited = 0;
@@ -477,7 +495,7 @@ impl Engine {
 
     /// The memtable's entries within the bounds, each value read from the log.
     fn logged<'a>(
-        entries: &'a BTreeMap<Vec<u8>, Option<Held>>,
+        entries: &'a BTreeMap<Box<[u8]>, Option<Held>>,
         log: &'a Log,
         lower: Bound<&'a [u8]>,
         upper: Bound<&'a [u8]>,
@@ -498,7 +516,7 @@ impl Engine {
     }
 
     fn ordered<'a>(
-        entries: &'a BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+        entries: &'a BTreeMap<Box<[u8]>, Option<Box<[u8]>>>,
         lower: Bound<&'a [u8]>,
         upper: Bound<&'a [u8]>,
         descending: bool,
@@ -594,6 +612,8 @@ impl Engine {
                 {
                     self.abandon(state);
                     state.phase = Phase::Closed;
+                    state.segments = Vec::new();
+                    self.cache.clear();
                 }
                 Ok(Step {
                     work,
@@ -813,9 +833,10 @@ impl Engine {
         let finished = job.exhausted || {
             let resume = job.after.take();
             let lower = resume.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
+            let readahead = Segment::readahead(members.len());
             let sources = members
                 .iter()
-                .map(|segment| segment.range(lower, Bound::Unbounded, false))
+                .map(|segment| segment.range(lower, Bound::Unbounded, false, readahead))
                 .collect();
             let shadows = members.iter().map(|segment| segment.ranges()).collect();
             let mut merged = Merge::new(sources, shadows, false);
@@ -1042,6 +1063,7 @@ impl Engine {
                 .map_or(Bound::Unbounded, Bound::Excluded);
             let mut last = None;
             let mut exhausted = true;
+            let mut logged = Vec::new();
             for (key, held) in memtable.points.range::<[u8], _>((lower, Bound::Unbounded)) {
                 let size = held.as_ref().map_or(0, |held| match held {
                     Held::Value(value) => value.len(),
@@ -1055,14 +1077,17 @@ impl Engine {
                 match held {
                     None => fold.builder.push(key, None)?,
                     Some(Held::Value(value)) => fold.builder.push(key, Some(value))?,
-                    Some(Held::At(place)) => fold.builder.push(key, Some(&log.read(*place)?))?,
+                    Some(Held::At(place)) => {
+                        log.read_into(*place, &mut logged)?;
+                        fold.builder.push(key, Some(&logged))?;
+                    }
                 }
                 work += cost;
                 fold.read += cost as u64;
                 last = Some(key);
             }
             if let Some(last) = last {
-                fold.after = Some(last.clone());
+                fold.after = Some(last.to_vec());
             }
             fold.exhausted = exhausted;
             if !exhausted {
@@ -1102,8 +1127,9 @@ impl Engine {
     }
 
     /// Captures the log's end as the close target, makes every commit to it durable, and
-    /// folds the log to it in bounded steps; the engine takes no commit after, and is not used
-    /// once closed. A close of a closed engine does nothing.
+    /// folds the log to it in bounded steps; the engine takes no commit after, and once closed
+    /// lets go of its segments and cache and answers no read. A close of a closed engine does
+    /// nothing.
     pub fn close(&self) -> Result<(), Error> {
         let maintenance = self.maintenance();
         maintenance.close()?;
@@ -1157,11 +1183,13 @@ enum Progress {
 /// Entries a batched read steps a memtable walk forward before it seeks instead.
 const STEPS: usize = 8;
 
+type Cursor<'a> = Peekable<btree_map::Range<'a, Box<[u8]>, Option<Held>>>;
+
 /// A batched read's place in one memtable: the entries at and after the last key it looked up.
 struct Walk<'a> {
     layer: &'a Layer<Held>,
     log: &'a Log,
-    cursor: Option<Peekable<btree_map::Range<'a, Vec<u8>, Option<Held>>>>,
+    cursor: Option<Cursor<'a>>,
 }
 
 impl<'a> Walk<'a> {
@@ -1193,7 +1221,7 @@ impl<'a> Walk<'a> {
                 _ => seek(seeks),
             };
             let mut steps = 0;
-            while cursor.peek().is_some_and(|(held, _)| held.as_slice() < key) {
+            while cursor.peek().is_some_and(|(held, _)| &***held < key) {
                 if steps == STEPS {
                     cursor = seek(seeks);
                     break;
@@ -1203,7 +1231,7 @@ impl<'a> Walk<'a> {
             }
             let hit = cursor
                 .peek()
-                .filter(|(held, _)| held.as_slice() == key)
+                .filter(|(held, _)| &***held == key)
                 .map(|(_, value)| value.as_ref());
             self.cursor = Some(cursor);
             if hit.is_some() {
@@ -1223,7 +1251,7 @@ pub struct Transaction {
 impl Transaction {
     pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         match self.overlay.read(key) {
-            Some(value) => Ok(value),
+            Some(value) => Ok(value.map(<[u8]>::into_vec)),
             None => self.engine.read(key),
         }
     }
@@ -1278,16 +1306,22 @@ impl Transaction {
     }
 
     pub fn write(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
-        self.overlay.write(key.into(), value.into());
+        self.overlay.write(
+            key.into().into_boxed_slice(),
+            value.into().into_boxed_slice(),
+        );
     }
 
     pub fn delete(&mut self, key: impl Into<Vec<u8>>) {
-        self.overlay.delete(key.into());
+        self.overlay.delete(key.into().into_boxed_slice());
     }
 
     /// Deletes every key in `[lower, upper)`, including what the transaction staged there.
     pub fn delete_range(&mut self, lower: impl Into<Vec<u8>>, upper: impl Into<Vec<u8>>) {
-        self.overlay.delete_range(lower.into(), upper.into());
+        self.overlay.delete_range(
+            lower.into().into_boxed_slice(),
+            upper.into().into_boxed_slice(),
+        );
     }
 
     /// Commits every staged write as one frame; nothing staged commits nothing.
