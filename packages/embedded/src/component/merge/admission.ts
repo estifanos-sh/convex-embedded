@@ -60,8 +60,12 @@ type Named = Pick<Known, "id" | "actorId" | "counter">;
 /** An operation a site names, as admission reads it. */
 type Found = { readonly group: Named; readonly ordinal: number; readonly fact: Fact };
 
-/** The group being judged and the actor clock its author stood on. */
-type Author = { readonly group: Group; readonly clock: Context };
+/** The group being judged, the actor clock its author stood on, and its operations by id. */
+type Author = {
+  readonly group: Group;
+  readonly clock: Context;
+  readonly ordinals: ReadonlyMap<string, number>;
+};
 /** The groups the rest of the same atomic request carries, which none judged here may stand on. */
 export type Following = { has(groupId: string): boolean };
 
@@ -102,20 +106,15 @@ const references = (value: MergeScalar, into: string[] = []): string[] => {
   return into;
 };
 
-/** The kind a value's reference to `id` declares. */
-const kindOf = (value: MergeScalar, id: string): ContainerKind | undefined => {
-  if (value.type === "container") return value.containerId === id ? value.kind : undefined;
-  const items =
-    value.type === "array"
-      ? value.items
-      : value.type === "object"
-        ? value.entries.map((entry) => entry.value)
-        : [];
-  for (const item of items) {
-    const kind = kindOf(item, id);
-    if (kind !== undefined) return kind;
-  }
-  return undefined;
+/** Every container a value names with the kind it declares, in the order the value spells them. */
+const declared = (
+  value: MergeScalar,
+  into: [string, ContainerKind][] = [],
+): [string, ContainerKind][] => {
+  if (value.type === "container") into.push([value.containerId, value.kind]);
+  if (value.type === "array") for (const item of value.items) declared(item, into);
+  if (value.type === "object") for (const entry of value.entries) declared(entry.value, into);
+  return into;
 };
 
 /** A text scalar identity as its insert and the offset into it. */
@@ -246,7 +245,10 @@ export class Admission {
     // A witness that leaves the own actor to its base is judged by the chain law once it resolves.
     if (own !== undefined && own >= counter) return { refused: "selfDependency" };
     if (counter > 0n && own !== counter - 1n) return { refused: "actorChain" };
-    const law = this.#laws({ group, clock: context.context });
+    const ordinals = new Map<string, number>();
+    for (const [ordinal, operation] of group.operations.entries())
+      if (!ordinals.has(operation.id)) ordinals.set(operation.id, ordinal);
+    const law = this.#laws({ group, clock: context.context, ordinals });
     if (law !== undefined) return { refused: law };
     const known = pending.place(frame, context, nestingOf(group, pending).creates);
     return {
@@ -315,7 +317,7 @@ export class Admission {
     accepts: readonly Operation["type"][],
     anchor = false,
   ): Found | AdmissionCode {
-    const inside = from.group.operations.findIndex((operation) => operation.id === id);
+    const inside = author.ordinals.get(id) ?? -1;
     const own = from.group.operations[inside];
     const placed = own === undefined ? this.#placed(groupOf(id)) : undefined;
     const ordinal = own === undefined ? ordinalOf(id) : inside;
@@ -338,13 +340,17 @@ export class Admission {
     }
     const value = owned(operation);
     if (value !== undefined) {
-      for (const id of references(value)) {
+      const spelled = declared(value);
+      // A value naming one container twice declares the kind its first reference spells.
+      const kinds = new Map<string, ContainerKind>();
+      for (const [id, kind] of spelled) if (!kinds.has(id)) kinds.set(id, kind);
+      for (const [id] of spelled) {
         const found = this.#site(author, id, site, ["containerCreate"]);
         if (typeof found === "string") return found;
         // A reference carries its kind only when its create shares the group, so a reference to
         // another group's container is judged as the republication it is before any kind.
         if (found.group.id !== site.group.id) return "ownerNotUnique";
-        if (found.fact.kind !== kindOf(value, id)) return "containerKindMismatch";
+        if (found.fact.kind !== kinds.get(id)) return "containerKindMismatch";
       }
     }
     switch (operation.type) {
@@ -470,14 +476,33 @@ export class Admission {
         if ("containerId" in operation) owners.set(id, operation.containerId);
       }
     }
+    // Owners form a functional graph: one walk colours each container by whether following its
+    // owners reaches a cycle, so every create is judged once.
+    const cyclic = new Map<string, boolean>();
+    const reaches = (start: string): boolean => {
+      const path: string[] = [];
+      const onPath = new Set<string>();
+      let answer = false;
+      for (let at: string | undefined = start; at !== undefined; at = owners.get(at)) {
+        const known = cyclic.get(at);
+        if (known !== undefined) {
+          answer = known;
+          break;
+        }
+        if (onPath.has(at)) {
+          answer = true;
+          break;
+        }
+        onPath.add(at);
+        path.push(at);
+      }
+      for (const at of path) cyclic.set(at, answer);
+      return answer;
+    };
     for (const operation of group.operations) {
       if (operation.type !== "containerCreate") continue;
       if (counts.get(operation.id) !== 1) return "ownerNotUnique";
-      const visited = new Set<string>();
-      for (let at: string | undefined = operation.id; at !== undefined; at = owners.get(at)) {
-        if (visited.has(at)) return "ownershipCycle";
-        visited.add(at);
-      }
+      if (reaches(operation.id)) return "ownershipCycle";
     }
     return undefined;
   }

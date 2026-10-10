@@ -63,10 +63,13 @@ export class Materialize {
     const heights = new Map<string, bigint>();
     const contexts = new Map<string, Context>();
     const frames: Frame[] = [];
+    const admitted = new Map<string, { readonly height: bigint; readonly context: Context }>();
+    for (const each of extra.placed ?? [])
+      if (!admitted.has(each.groupId)) admitted.set(each.groupId, each);
     for (const frame of extra.frames) {
       let placed: { readonly height: bigint; readonly context: Context } | undefined;
       if (extra.placed === undefined) placed = await this.arena.resolved(field, frame);
-      else placed = extra.placed.find(({ groupId }) => groupId === frame.group.id);
+      else placed = admitted.get(frame.group.id);
       if (placed === undefined) continue;
       heights.set(frame.group.id, placed.height);
       contexts.set(frame.group.id, placed.context);

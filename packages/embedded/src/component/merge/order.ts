@@ -262,22 +262,53 @@ const joined = (spans: readonly Span[]): Span[] => {
   return out;
 };
 
-/** `run`'s spans with `offset` retracted by `retraction` too. */
-const retracted = (run: Run, offset: number, retraction: string): Span[] => {
-  const out: Span[] = [];
-  let held: readonly string[] = [];
-  for (const [from, to, by] of run.hidden) {
-    if (offset < from || offset >= to) {
-      out.push([from, to, by]);
-      continue;
-    }
-    held = by;
-    if (from < offset) out.push([from, offset, by]);
-    if (offset + 1 < to) out.push([offset + 1, to, by]);
+/** Of `offsets`, ascending, those `run` renders. */
+const shownAmong = (run: Run, offsets: readonly number[]): number[] => {
+  const out: number[] = [];
+  let span = 0;
+  for (const offset of offsets) {
+    while ((run.hidden[span]?.[1] ?? Infinity) <= offset) span += 1;
+    const at = run.hidden[span];
+    if (at === undefined || offset < at[0]) out.push(offset);
   }
-  const by = [...new Set([...held, retraction])].toSorted();
-  out.push([offset, offset + 1, by]);
+  return out;
+};
+
+/** `run`'s spans with each of `offsets`, ascending and once each, retracted by `retraction` too. */
+const retractedAll = (run: Run, offsets: readonly number[], retraction: string): Span[] => {
+  const out: Span[] = [];
+  let next = 0;
+  for (const [from, to, by] of run.hidden) {
+    let at = from;
+    for (; next < offsets.length && (offsets[next] ?? to) < to; next += 1) {
+      const offset = offsets[next] ?? to;
+      if (offset < from) {
+        out.push([offset, offset + 1, [retraction]]);
+        continue;
+      }
+      if (at < offset) out.push([at, offset, by]);
+      out.push([offset, offset + 1, [...new Set([...by, retraction])].toSorted()]);
+      at = offset + 1;
+    }
+    if (at < to) out.push([at, to, by]);
+  }
+  for (; next < offsets.length; next += 1) {
+    const offset = offsets[next] ?? 0;
+    out.push([offset, offset + 1, [retraction]]);
+  }
   return joined(out);
+};
+
+/** The start of the run of `starts`, ascending, that holds `offset`. */
+const homeOf = (starts: readonly (readonly [number, string])[], offset: number): number => {
+  let low = 0;
+  let high = starts.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if ((starts[middle]?.[0] ?? Infinity) <= offset) low = middle + 1;
+    else high = middle;
+  }
+  return starts[low - 1]?.[0] ?? -1;
 };
 
 /** The retractions that named the scalar at `offset` of `run`, or `undefined` if it renders. */
@@ -1886,22 +1917,40 @@ export class Order {
       }
       case "textRetract": {
         const container = operation.containerId;
+        // Each run is rebuilt once for every offset of it the retraction names, and each leaf
+        // refreshed once, so a retraction costs its scalars and the runs they fall in.
+        const runs = new Map<string, { length: number; starts: [number, string][] } | undefined>();
+        const groups = new Map<string, { scalar: string; offsets: Set<number> }>();
         for (const scalar of operation.scalarIds) {
+          const { op, offset } = scalarOf(scalar);
+          if (!runs.has(op)) runs.set(op, await this.#runs(op));
+          const held = runs.get(op);
+          if (held === undefined || offset >= held.length) continue;
+          const key = `${op}:${homeOf(held.starts, offset)}`;
+          const group = groups.get(key);
+          if (group === undefined) groups.set(key, { scalar, offsets: new Set([offset]) });
+          else group.offsets.add(offset);
+        }
+        const pages = new Set<Page>();
+        for (const { scalar, offsets } of groups.values()) {
           const found = await this.#scalar(container, scalar, false);
           const item = found?.page.items[found.at];
           const run = item?.run;
           if (found === undefined || item === undefined || run === undefined) continue;
-          const { offset } = found;
-          const shown = retractionsOf(run, offset) === undefined;
-          if (shown) {
-            const scalars = Array.from(run.text);
-            scalars.splice(shownBefore(run, offset - run.start), 1);
-            run.text = scalars.join("");
-            item.shown -= 1;
+          const sorted = [...offsets].toSorted((left, right) => left - right);
+          const removed = new Set(
+            shownAmong(run, sorted).map((offset) => shownBefore(run, offset - run.start)),
+          );
+          if (removed.size > 0) {
+            run.text = Array.from(run.text)
+              .filter((_, index) => !removed.has(index))
+              .join("");
+            item.shown -= removed.size;
           }
-          run.hidden = retracted(run, offset, operation.id);
-          await this.#refresh(found.page);
+          run.hidden = retractedAll(run, sorted, operation.id);
+          pages.add(found.page);
         }
+        for (const page of pages) await this.#refresh(page);
         return;
       }
       default:

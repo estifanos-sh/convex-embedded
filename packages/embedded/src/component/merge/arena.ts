@@ -255,7 +255,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     after.reverse();
     const frames: Frame[] = [];
     const heights = new Map<string, bigint>();
-    const decoded = new Map<string, readonly Frame[] | null>();
+    const decoded = new Map<string, ReadonlyMap<string, Frame> | null>();
     for (const group of after) {
       const effectId = unbuffer(group.effectId);
       let carried = decoded.get(effectId);
@@ -266,11 +266,11 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
             q.eq("fieldId", field._id).eq("effectId", group.effectId),
           )
           .unique();
-        carried = effect && Update.decode(new Uint8Array(effect.bytes)).frames;
+        carried = effect && Arena.#byGroup(Update.decode(new Uint8Array(effect.bytes)).frames);
         decoded.set(effectId, carried);
       }
       const groupId = unbuffer(group.groupId);
-      const placedFrame = carried?.find(({ group: { id } }) => id === groupId);
+      const placedFrame = carried?.get(groupId);
       if (placedFrame === undefined)
         throw hostedError("EMBEDDED_INVARIANT", "A placed group's effect does not carry it.");
       frames.push(placedFrame);
@@ -282,6 +282,14 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
       heights,
       stood: "fieldId" in root ? { root: Arena.root(root.root), cursor: root.cursor } : root,
     };
+  }
+
+  /** Each frame by its group, the first of an update's frames for a group it carries twice. */
+  static #byGroup(this: void, frames: readonly Frame[]): ReadonlyMap<string, Frame> {
+    const byGroup = new Map<string, Frame>();
+    for (const frame of frames)
+      if (!byGroup.has(frame.group.id)) byGroup.set(frame.group.id, frame);
+    return byGroup;
   }
 
   /** The rows of the groups a frame names cannot answer: every placed group's row carries them. */
