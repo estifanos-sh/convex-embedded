@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use crate::checksum::Running;
-use crate::frame::{self, Framed, Held, Op, Place, HEADER, SEPARATE};
-use crate::range::Layer;
+use crate::frame::{self, Framed, Op, Place, HEADER, SEPARATE};
+use crate::memtable::{Held, Memtable};
 use crate::{Error, File, Io};
 
 /// Bytes an open reads, and a commit encodes, at a time: a log is replayed through one window,
@@ -92,14 +92,14 @@ impl Log {
     }
 
     /// The log, and a memtable of every frame it holds applied in commit order.
-    pub(crate) fn open(io: &dyn Io, name: &str, first: u64) -> Result<(Self, Layer<Held>), Error> {
+    pub(crate) fn open(io: &dyn Io, name: &str, first: u64) -> Result<(Self, Memtable), Error> {
         let file = io.open(name)?;
         let size = file.size()?;
         let mut window = Window {
             bytes: Vec::new(),
             start: 0,
         };
-        let mut memtable = Layer::default();
+        let mut memtable = Memtable::default();
         let mut end = 0;
         let mut next = first;
         while let Some(bytes) = window.frame(file.as_ref(), end, size)? {
@@ -109,17 +109,15 @@ impl Log {
             for op in ops {
                 match op {
                     Framed::Write(key, value, place) => memtable.write(
-                        key.into(),
-                        if value.len() < SEPARATE {
-                            Held::Value(value.into())
+                        key,
+                        Some(if value.len() < SEPARATE {
+                            Held::Value(value)
                         } else {
                             Self::held(end, place, value.len())
-                        },
+                        }),
                     ),
-                    Framed::Delete(key) => memtable.delete(key.into()),
-                    Framed::Range(lower, upper) => {
-                        memtable.delete_range(lower.into(), upper.into());
-                    }
+                    Framed::Delete(key) => memtable.write(key, None),
+                    Framed::Range(lower, upper) => memtable.delete_range(lower, upper),
                 }
             }
             end += length as u64;
@@ -134,7 +132,7 @@ impl Log {
     }
 
     /// Where a value of `len` bytes at `at` in the frame written at `base` sits in the log.
-    fn held(base: u64, at: usize, len: usize) -> Held {
+    fn held(base: u64, at: usize, len: usize) -> Held<'static> {
         Held::At(Place {
             at: base + at as u64,
             len: frame::length(len),
@@ -142,16 +140,18 @@ impl Log {
     }
 
     /// Applies one frame, written at `base`, to `memtable`.
-    fn apply(memtable: &mut Layer<Held>, base: u64, ops: Vec<Op>) {
+    fn apply(memtable: &mut Memtable, base: u64, ops: &[Op]) {
         let mut at = HEADER;
         for op in ops {
-            let place = frame::place(&mut at, &op);
+            let place = frame::place(&mut at, op);
             match op {
                 Op::Write(key, value) if value.len() < SEPARATE => {
-                    memtable.write(key, Held::Value(value));
+                    memtable.write(key, Some(Held::Value(value)));
                 }
-                Op::Write(key, value) => memtable.write(key, Self::held(base, place, value.len())),
-                Op::Delete(key) => memtable.delete(key),
+                Op::Write(key, value) => {
+                    memtable.write(key, Some(Self::held(base, place, value.len())));
+                }
+                Op::Delete(key) => memtable.write(key, None),
                 Op::Range(lower, upper) => memtable.delete_range(lower, upper),
             }
         }
@@ -161,12 +161,12 @@ impl Log {
     /// `Withdrawn` once its frame is cut, and a failed sync or cut `Indeterminate`.
     pub(crate) fn append(
         &mut self,
-        ops: Vec<Op>,
-        memtable: &mut Layer<Held>,
+        ops: &[Op],
+        memtable: &mut Memtable,
         durable: bool,
     ) -> Result<(), Error> {
-        let size = frame::size(&ops);
-        if self.write(&ops, size).is_err() {
+        let size = frame::size(ops);
+        if self.write(ops, size).is_err() {
             // A write that reports failure may have landed in part or whole, and a later sync
             // would make it durable behind the caller's back: cut it, or end the engine when even
             // the cut fails.

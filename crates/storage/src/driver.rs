@@ -12,6 +12,38 @@ fn not_run() -> StorageError {
     StorageError::Unsatisfiable("keyspace work did not run".to_owned())
 }
 
+// The engine's resident memory is its block cache, `CACHE` bytes of decoded blocks, and its
+// memtables: the current log and one frozen while it folds, about twice `BACKLOG` of keys and
+// small values and some 40 bytes an entry beside them (a value of 1 KiB or more stays in the log).
+// Maintenance scales with the backlog and holds its laws at any size: a step is a sixteenth of
+// it, a store of `S` bytes keeps `log3(S / BACKLOG) + 1` levels and rewrites each byte once a
+// level, and a commit pays twice the levels in work a byte, so each threefold shrink of the
+// backlog costs one more rewrite of each byte; a 200 MB store keeps 4 levels at 4 MiB, 3 at
+// 8 MiB, and the browser's 48 file handles hold a store of ten levels either way. Every budget is
+// a whole number of pages: 64 KiB in WebAssembly, 16 KiB on iOS, 4 or 16 KiB on Android.
+//
+// The browser: linear memory only grows (WebAssembly `Memory.grow`, MDN), so every byte the
+// engine ever holds stays the worker's until the page goes, in a renderer the OS reclaims under
+// pressure (iOS Safari's WebContent process runs under jetsam). iOS: jetsam ends an app whose
+// footprint passes a limit Apple does not publish, far lower for extensions and in the background
+// ("Identifying high-memory use with jetsam event reports", "Reducing your app's memory use",
+// Apple Developer Documentation). Android: the low-memory killer ends processes by
+// `oom_score_adj` under pressure, background and cached first, native heap counted in their PSS,
+// and `ActivityManager.getMemoryClass` grants as little as a 16 MiB heap on the smallest devices
+// ("Overview of memory management", "Manage your app's memory", Android Developers). On each the
+// store is one library inside an application that owns the rest of the memory: a quarter of the
+// desktop cache and half its backlog.
+#[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
+const BACKLOG: u64 = 4 * 1024 * 1024;
+#[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
+const CACHE: usize = 8 * 1024 * 1024;
+// Desktop and Node: memory backed by swap or compression, in a process the OS does not end for
+// its footprint; a deeper cache and backlog buy fewer reads and one level less of rewriting.
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+const BACKLOG: u64 = 8 * 1024 * 1024;
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+const CACHE: usize = 32 * 1024 * 1024;
+
 /// Bytes of engine work one frame of a host's step budget stands for.
 const FRAME: u64 = 2048;
 
@@ -107,12 +139,13 @@ impl Driver {
     }
 
     fn named(io: Arc<dyn lsm::Io>, name: &str) -> Result<Self, StorageError> {
-        let engine = lsm::Engine::open(io, name).map_err(|error| match error {
-            lsm::Error::Corrupt { .. } => {
-                StorageError::IncompatibleStore(format!("{error}; the store was preserved"))
-            }
-            other => engine(other),
-        })?;
+        let engine =
+            lsm::Engine::open_with(io, name, Self::options()).map_err(|error| match error {
+                lsm::Error::Corrupt { .. } => {
+                    StorageError::IncompatibleStore(format!("{error}; the store was preserved"))
+                }
+                other => engine(other),
+            })?;
         Ok(Self {
             engine: Arc::new(engine),
             open: Guarded::new(Open {
@@ -123,6 +156,15 @@ impl Driver {
             ended: AtomicBool::new(false),
             full: AtomicBool::new(false),
         })
+    }
+
+    /// The engine's memory budgets on this host ([`BACKLOG`], [`CACHE`]).
+    fn options() -> lsm::Options {
+        lsm::Options {
+            backlog: BACKLOG,
+            cache: CACHE,
+            ..lsm::Options::default()
+        }
     }
 
     /// The engine's version, which every commit moves: two reads under one read one state.
@@ -221,10 +263,11 @@ impl Driver {
         }
         self.live()?;
         if durable {
-            self.engine.close().map_err(|error| self.failed(error))
+            self.engine.close()
         } else {
-            Ok(())
+            self.engine.discard()
         }
+        .map_err(|error| self.failed(error))
     }
 
     pub(crate) fn ended(&self) -> bool {

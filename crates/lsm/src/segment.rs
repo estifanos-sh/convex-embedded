@@ -21,9 +21,8 @@ use crate::cache::Cache;
 use crate::checksum::Checksum;
 use crate::codec::Codec;
 use crate::filter::{self, Filter};
-use crate::frame::{length, take, varint, Item, Source};
-use crate::index::Index;
-use crate::pages::Pages;
+use crate::frame::{length, take, varint, Item, Source, SEPARATE};
+use crate::index::{Index, Keys};
 use crate::range::Ranges;
 use crate::{Error, File, Io};
 
@@ -69,12 +68,18 @@ pub(crate) struct Builder {
     at: u64,
     out: Vec<u8>,
     index: Index,
+    /// Each block's last key, which the file's index holds beside its first.
+    lasts: Keys,
     block: Vec<u8>,
     /// The open block's first key, while it holds an entry.
     first: Vec<u8>,
     /// The key pushed last into the open block, which the next one shares its prefix with.
     last: Vec<u8>,
-    hashes: Pages<u64>,
+    /// Every key's bits, set as it is pushed into a filter sized for the most keys the builder
+    /// was opened for, and folded to the keys pushed once they are all in.
+    filter: Filter,
+    /// Keys pushed.
+    count: usize,
     work: u64,
     codec: Codec,
     /// The open block as it is written: compressed, or whole when compression would not pay.
@@ -95,7 +100,8 @@ pub(crate) struct Builder {
 struct Tail {
     stage: Stage,
     ranges: Ranges,
-    filter: Filter,
+    /// The lines the filter folds to.
+    lines: usize,
     checksum: Checksum,
     /// Table bytes written so far.
     written: u64,
@@ -107,7 +113,7 @@ struct Tail {
 /// spends on a segment's table what it spends on its entries, however large the segment.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
-    /// A word-at-a-time pass over the filter, from this word or key on.
+    /// A pass over the filter, from this line or word on.
     Words(Words, usize),
     /// Encoding the block index from this block on.
     Index(usize),
@@ -120,11 +126,9 @@ enum Stage {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Words {
-    /// Growing the filter to its size.
-    Grow,
-    /// Setting the bits of each key.
-    Hash,
-    /// Writing the filter.
+    /// Folding the filter's lines to the size its keys call for, a line at a time.
+    Fold,
+    /// Writing the filter, a word at a time.
     Write,
 }
 
@@ -133,7 +137,8 @@ enum Words {
 const SYNC_EVERY: u64 = 8 * 1024 * 1024;
 
 impl Builder {
-    pub(crate) fn open(io: &dyn Io, base: &str, id: u64) -> Result<Self, Error> {
+    /// A builder of segment `id`, which will hold at most `keys` keys.
+    pub(crate) fn open(io: &dyn Io, base: &str, id: u64, keys: usize) -> Result<Self, Error> {
         let file = io.open(&Segment::name(base, id))?;
         file.truncate(0)?;
         Ok(Self {
@@ -142,10 +147,12 @@ impl Builder {
             at: 0,
             out: Vec::with_capacity(BLOCK * 4),
             index: Index::default(),
+            lasts: Keys::default(),
             block: Vec::with_capacity(BLOCK + 1024),
             first: Vec::new(),
             last: Vec::new(),
-            hashes: Pages::default(),
+            filter: Filter::sized(keys),
+            count: 0,
             work: 0,
             codec: Codec::default(),
             packed: Vec::new(),
@@ -167,7 +174,7 @@ impl Builder {
             return None;
         }
         let number = self.index.len().checked_sub(1)?;
-        Some((number, self.index.first(number), self.index.last(number)))
+        Some((number, self.index.first(number), self.lasts.get(number)))
     }
 
     /// Caches the block closed last under this segment, as a block reads keep hitting, so the
@@ -183,7 +190,8 @@ impl Builder {
 
     /// Appends an entry; entries come sorted and unique by key.
     pub(crate) fn push(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<(), Error> {
-        self.hashes.push(filter::hash(key));
+        self.filter.insert(filter::hash(key));
+        self.count += 1;
         self.work += (key.len() + value.map_or(0, <[u8]>::len) + 9) as u64;
         let before = self.block.len();
         if before == 0 {
@@ -232,10 +240,10 @@ impl Builder {
         }
         self.index.push(
             &self.first,
-            &self.last,
             self.at + self.out.len() as u64,
             length(packed.len() + 8),
         );
+        self.lasts.push(&self.last);
         self.out
             .extend_from_slice(&length(packed.len()).to_le_bytes());
         self.out
@@ -273,9 +281,9 @@ impl Builder {
             self.close_block()?;
             self.flush()?;
             self.tail = Some(Tail {
-                stage: Stage::Words(Words::Grow, 0),
+                stage: Stage::Words(Words::Fold, 0),
                 ranges: ranges.clone(),
-                filter: Filter::default(),
+                lines: self.filter.folded(self.count),
                 checksum: Checksum::new(),
                 written: 0,
                 chunk: Vec::new(),
@@ -294,30 +302,40 @@ impl Builder {
         while spent < budget && tail.stage != Stage::Whole {
             let left = budget - spent;
             spent += match tail.stage {
-                Stage::Words(pass, from) => {
-                    let total = match pass {
-                        Words::Grow => Filter::lines(self.hashes.len()) * filter::WORDS,
-                        Words::Hash => self.hashes.len(),
-                        Words::Write => tail.filter.words(),
+                Stage::Words(Words::Fold, from) => {
+                    let read = self.filter.gather(tail.lines) * filter::LINE;
+                    let end = if read > filter::LINE {
+                        tail.lines.min(from + left.div_ceil(read))
+                    } else {
+                        tail.lines
                     };
+                    if read > filter::LINE {
+                        self.filter.fold(tail.lines, from, end);
+                    }
+                    tail.stage = if end < tail.lines {
+                        Stage::Words(Words::Fold, end)
+                    } else {
+                        self.filter.truncate(tail.lines);
+                        let count = length(self.index.len()).to_le_bytes();
+                        tail.chunk.extend_from_slice(&count);
+                        Stage::Index(0)
+                    };
+                    if read > filter::LINE {
+                        (end - from) * read
+                    } else {
+                        1
+                    }
+                }
+                Stage::Words(Words::Write, from) => {
+                    let total = self.filter.words();
                     let end = total.min(from + left.div_ceil(8));
                     for at in from..end {
-                        match pass {
-                            Words::Grow => tail.filter.grow(),
-                            Words::Hash => tail.filter.insert(self.hashes[at]),
-                            Words::Write => tail.filter.write_word(at, &mut tail.chunk),
-                        }
+                        self.filter.write_word(at, &mut tail.chunk);
                     }
-                    tail.stage = match pass {
-                        _ if end < total => Stage::Words(pass, end),
-                        Words::Grow => Stage::Words(Words::Hash, 0),
-                        Words::Hash => {
-                            self.hashes = Pages::default();
-                            let count = length(self.index.len()).to_le_bytes();
-                            tail.chunk.extend_from_slice(&count);
-                            Stage::Index(0)
-                        }
-                        Words::Write => Stage::Footer,
+                    tail.stage = if end < total {
+                        Stage::Words(Words::Write, end)
+                    } else {
+                        Stage::Footer
                     };
                     (end - from) * 8
                 }
@@ -325,13 +343,13 @@ impl Builder {
                     let start = tail.chunk.len();
                     let mut at = from;
                     while at < self.index.len() && tail.chunk.len() - start < left {
-                        let index = &self.index;
+                        let (index, lasts) = (&self.index, &self.lasts);
                         let previous = at
                             .checked_sub(1)
-                            .map_or(&[][..], |before| index.last(before));
+                            .map_or(&[][..], |before| lasts.get(before));
                         varint(&mut tail.chunk, index.size(at) as usize);
                         write_key(&mut tail.chunk, previous, index.first(at));
-                        write_key(&mut tail.chunk, index.first(at), index.last(at));
+                        write_key(&mut tail.chunk, index.first(at), lasts.get(at));
                         at += 1;
                     }
                     tail.stage = if at == self.index.len() {
@@ -351,7 +369,7 @@ impl Builder {
                             chunk.extend_from_slice(bound);
                         }
                     }
-                    chunk.extend_from_slice(&length(tail.filter.bytes()).to_le_bytes());
+                    chunk.extend_from_slice(&length(self.filter.bytes()).to_le_bytes());
                     tail.stage = Stage::Words(Words::Write, 0);
                     chunk.len() - start
                 }
@@ -409,7 +427,7 @@ impl Builder {
             table: Table {
                 index: self.index,
                 ranges: tail.ranges,
-                filter: tail.filter,
+                filter: self.filter,
             },
             cache: Arc::clone(cache),
         })
@@ -601,6 +619,18 @@ impl Block {
         self.slots.len()
     }
 
+    /// Whether every entry holds a value of `SEPARATE` bytes or more: a file's or an image's
+    /// chunk, or a large row. Such a block costs more held than a read costs to fetch, as such a
+    /// value does in the memtable, and a stream of them would displace every block reads keep
+    /// hitting, so the cache never holds one.
+    pub(crate) fn large(&self) -> bool {
+        !self.slots.is_empty()
+            && self.slots.iter().all(|slot| {
+                slot.value
+                    .is_some_and(|(_, size)| size as usize >= SEPARATE)
+            })
+    }
+
     /// The bytes a decoded block holds, as the cache counts them: what it allocated.
     pub(crate) fn size(&self) -> usize {
         std::mem::size_of::<Self>()
@@ -649,17 +679,13 @@ impl Block {
 }
 
 impl Table {
-    /// The first block whose first key, or with `last` its last key, is past `key`, or is `key`
-    /// itself unless `inclusive`: the end of the blocks before it.
-    fn bound(&self, key: &[u8], last: bool, inclusive: bool) -> usize {
+    /// The first block whose first key is past `key`, or is `key` itself unless `inclusive`:
+    /// the end of the blocks before it.
+    fn bound(&self, key: &[u8], inclusive: bool) -> usize {
         let (mut low, mut high) = (0, self.index.len());
         while low < high {
             let middle = low + (high - low) / 2;
-            let held = if last {
-                self.index.last(middle)
-            } else {
-                self.index.first(middle)
-            };
+            let held = self.index.first(middle);
             if held < key || (inclusive && held == key) {
                 low = middle + 1;
             } else {
@@ -669,27 +695,20 @@ impl Table {
         low
     }
 
-    /// The last block whose first key is at most `key`, if any is.
-    fn preceding(&self, key: &[u8]) -> Option<usize> {
-        self.bound(key, false, true).checked_sub(1)
-    }
-
-    /// The block whose first and last keys enclose `key`, if any does.
+    /// The block that would hold `key`: the last whose first key is at most `key`, if any is.
     fn containing(&self, key: &[u8]) -> Option<usize> {
-        self.preceding(key)
-            .filter(|&number| key <= self.index.last(number))
+        self.bound(key, true).checked_sub(1)
     }
 
-    /// The blocks holding a key within the bounds, `first..=last`, or `None` when none can.
+    /// The blocks that may hold a key within the bounds, `first..=last`, or `None` when none can.
     fn overlapping(&self, lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> Option<(usize, usize)> {
         let first = match lower {
-            Bound::Included(key) => self.bound(key, true, false),
-            Bound::Excluded(key) => self.bound(key, true, true),
+            Bound::Included(key) | Bound::Excluded(key) => self.containing(key).unwrap_or(0),
             Bound::Unbounded => 0,
         };
         let end = match upper {
-            Bound::Included(key) => self.bound(key, false, true),
-            Bound::Excluded(key) => self.bound(key, false, false),
+            Bound::Included(key) => self.bound(key, true),
+            Bound::Excluded(key) => self.bound(key, false),
             Bound::Unbounded => self.index.len(),
         };
         (first < end).then(|| (first, end - 1))
@@ -704,6 +723,41 @@ impl Table {
     fn covers(&self, number: usize, key: &[u8]) -> bool {
         self.index.first(number) <= key
             && (number + 1 == self.index.len() || key < self.index.first(number + 1))
+    }
+}
+
+/// Consecutive blocks of one segment a batched read decoded together, from block `first`, and
+/// the one its keys, which ascend, have reached.
+pub(crate) struct Run {
+    first: usize,
+    blocks: Vec<Arc<Block>>,
+    at: usize,
+}
+
+impl Run {
+    fn new(first: usize, blocks: Vec<Arc<Block>>) -> Self {
+        Self {
+            first,
+            blocks,
+            at: 0,
+        }
+    }
+
+    /// The block of the run whose range holds `key`, moving on past the blocks before it; `None`
+    /// when `key` lies before the block reached or past the run.
+    fn reach(&mut self, table: &Table, key: &[u8]) -> Option<&Arc<Block>> {
+        while self.at < self.blocks.len() {
+            let number = self.first + self.at;
+            if !table.covers(number, key) {
+                if table.index.first(number) > key {
+                    return None;
+                }
+                self.at += 1;
+                continue;
+            }
+            return self.blocks.get(self.at);
+        }
+        None
     }
 }
 
@@ -767,7 +821,7 @@ impl Segment {
                 .ok_or_else(|| corrupt("index"))?;
             read_key(rest, &mut at_key, &last, &mut first).ok_or_else(|| corrupt("index"))?;
             read_key(rest, &mut at_key, &first, &mut last).ok_or_else(|| corrupt("index"))?;
-            index.push(&first, &last, at, size);
+            index.push(&first, at, size);
             at += u64::from(size);
             rest = &rest[at_key..];
         }
@@ -814,6 +868,11 @@ impl Segment {
         })
     }
 
+    /// The most keys it holds, as its filter's size bounds them.
+    pub(crate) fn keys(&self) -> usize {
+        self.table.filter.keys()
+    }
+
     pub(crate) fn ranges(&self) -> &Ranges {
         &self.table.ranges
     }
@@ -841,22 +900,22 @@ impl Segment {
         }))
     }
 
-    /// [`Self::read`] for one key of an ascending batch: a key within `held`, the block the
-    /// batch last decoded here, is found there without the filter, the block index or the cache.
-    /// A block the batch decodes becomes `held`, and costs one seek.
+    /// [`Self::read`] for one key of an ascending batch: a key within `held`, the blocks the
+    /// batch last read here, is found there without the filter, the block index or the cache.
+    /// The blocks the batch reads become `held`, and cost one seek.
     pub(crate) fn read_near(
         &self,
         key: &[u8],
         hash: u64,
-        held: &mut Option<(usize, Arc<Block>)>,
+        held: &mut Option<Run>,
         reach: Reach<'_>,
         seeks: &mut usize,
         visit: &mut dyn FnMut(Option<&[u8]>),
     ) -> Result<bool, Error> {
         let table = &self.table;
         let near = held
-            .as_ref()
-            .is_some_and(|(number, _)| table.covers(*number, key));
+            .as_mut()
+            .is_some_and(|run| run.reach(table, key).is_some());
         if !near {
             if !table.filter.may_hold(hash) {
                 return Ok(false);
@@ -865,9 +924,9 @@ impl Segment {
                 return Ok(false);
             };
             *seeks += 1;
-            *held = Some((number, self.ahead(table, number, reach)?));
+            *held = Some(self.ahead(table, number, reach)?);
         }
-        let Some((_, block)) = held.as_ref() else {
+        let Some(block) = held.as_mut().and_then(|run| run.reach(table, key)) else {
             return Ok(false);
         };
         Ok(block.find(key).is_some_and(|at| {
@@ -878,12 +937,13 @@ impl Segment {
 
     /// Block `number`, read with the uncached blocks after it that the batch will reach when it
     /// has at least one key left for each: a batch of neighbouring keys reads its blocks in one
-    /// file read, and a sparse one reads only the blocks it needs.
-    fn ahead(&self, table: &Table, number: usize, reach: Reach<'_>) -> Result<Arc<Block>, Error> {
+    /// file read, and a sparse one reads only the blocks it needs. The batch holds the run, so a
+    /// block the cache does not keep is still decoded once.
+    fn ahead(&self, table: &Table, number: usize, reach: Reach<'_>) -> Result<Run, Error> {
         if let Some(block) = self.cache.read(self.id, number) {
-            return Ok(block);
+            return Ok(Run::new(number, vec![block]));
         }
-        let end = table.preceding(reach.last).unwrap_or(number).max(number);
+        let end = table.containing(reach.last).unwrap_or(number).max(number);
         let mut last = number;
         let index = &table.index;
         if end - number < reach.remaining {
@@ -897,7 +957,7 @@ impl Segment {
             }
         }
         if last == number {
-            return self.block(table, number);
+            return Ok(Run::new(number, vec![self.block(table, number)?]));
         }
         let start = index.at(number);
         let mut buffer = vec![
@@ -906,7 +966,7 @@ impl Segment {
                 .unwrap_or(0)
         ];
         self.file.read(start, &mut buffer)?;
-        let mut first = None;
+        let mut blocks = Vec::with_capacity(last - number + 1);
         for at in number..=last {
             let from = usize::try_from(index.at(at) - start).unwrap_or(0);
             let bytes = buffer
@@ -914,9 +974,9 @@ impl Segment {
                 .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?;
             let block = Block::decode(bytes).map(Arc::new)?;
             self.cache.write(self.id, at, &block, false);
-            first.get_or_insert(block);
+            blocks.push(block);
         }
-        first.ok_or_else(|| Error::corrupt("segment", "an empty read"))
+        Ok(Run::new(number, blocks))
     }
 
     fn block(&self, table: &Table, number: usize) -> Result<Arc<Block>, Error> {

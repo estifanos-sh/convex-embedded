@@ -1,17 +1,17 @@
-use std::collections::{btree_map, BTreeMap};
-use std::iter::Peekable;
+use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::cache::Cache;
 use crate::filter;
-use crate::frame::{Held, Item, Op, Source};
+use crate::frame::{Item, Op, Source};
 use crate::log::Log;
 use crate::maintenance::{Maintenance, Phase};
 use crate::manifest::{Manifest, Slots};
+use crate::memtable::{Held, Memtable, Spot};
 use crate::merge::Merge;
 use crate::range::{Layer, Ranges};
-use crate::segment::{Block, Builder, Reach, Segment};
+use crate::segment::{Builder, Reach, Run, Segment};
 use crate::{Error, Io};
 
 /// Bytes of fold and merge work a commit pays for each byte it appends, at least: tiering
@@ -134,7 +134,7 @@ struct Job {
 /// written into a segment in slices, and reads see it between the two.
 struct Frozen {
     log: Log,
-    memtable: Layer<Held>,
+    memtable: Memtable,
     generation: u64,
     fold: Option<Fold>,
 }
@@ -151,7 +151,7 @@ struct Fold {
 
 pub(crate) struct State {
     /// Where in the current log each key's newest value sits.
-    memtable: Layer<Held>,
+    memtable: Memtable,
     frozen: Option<Frozen>,
     /// Newest first.
     segments: Vec<Segment>,
@@ -324,17 +324,16 @@ impl Engine {
             .as_ref()
             .map(|frozen| (&frozen.memtable, &frozen.log));
         for (layer, log) in std::iter::once((&state.memtable, &state.log)).chain(frozen) {
-            match layer.points.get(key) {
+            match layer.get(key) {
                 Some(None) => return Ok(false),
                 Some(Some(Held::Value(value))) => {
                     visit(value);
                     return Ok(true);
                 }
                 Some(Some(Held::At(place))) => {
-                    visit(&log.read(*place)?);
+                    visit(&log.read(place)?);
                     return Ok(true);
                 }
-                None if layer.ranges.covers(key) => return Ok(false),
                 None => {}
             }
         }
@@ -373,8 +372,7 @@ impl Engine {
         if let Some(frozen) = &state.frozen {
             walks.push(Walk::new(&frozen.memtable, &frozen.log));
         }
-        let mut held: Vec<Option<(usize, Arc<Block>)>> =
-            state.segments.iter().map(|_| None).collect();
+        let mut held: Vec<Option<Run>> = state.segments.iter().map(|_| None).collect();
         let last = keys.last().copied().unwrap_or_default();
         let mut seeks = 0;
         let mut logged = Vec::new();
@@ -399,7 +397,7 @@ impl Engine {
                         continue 'keys;
                     }
                     Some(Some(Held::At(place))) => {
-                        walk.log.read_into(*place, &mut logged)?;
+                        walk.log.read_into(place, &mut logged)?;
                         visit(at, &logged);
                         continue 'keys;
                     }
@@ -472,12 +470,12 @@ impl Engine {
         let descending = order == Order::Desc;
         let mut sources = vec![
             Self::ordered(&overlay.points, lower, upper, descending),
-            Self::logged(&state.memtable.points, &state.log, lower, upper, descending),
+            Self::logged(&state.memtable, &state.log, lower, upper, descending),
         ];
         let mut ranges = vec![&overlay.ranges, &state.memtable.ranges];
         if let Some(frozen) = &state.frozen {
             sources.push(Self::logged(
-                &frozen.memtable.points,
+                &frozen.memtable,
                 &frozen.log,
                 lower,
                 upper,
@@ -506,24 +504,21 @@ impl Engine {
 
     /// The memtable's entries within the bounds, each value read from the log.
     fn logged<'a>(
-        entries: &'a BTreeMap<Box<[u8]>, Option<Held>>,
+        memtable: &'a Memtable,
         log: &'a Log,
         lower: Bound<&'a [u8]>,
         upper: Bound<&'a [u8]>,
         descending: bool,
     ) -> Source<'a> {
-        let range = entries
-            .range::<[u8], _>((lower, upper))
-            .map(move |(key, held)| match held {
-                None => Ok(Item::Borrowed(key, None)),
-                Some(Held::Value(value)) => Ok(Item::Borrowed(key, Some(value))),
-                Some(Held::At(place)) => Ok(Item::Logged(key, Some(log.read(*place)?))),
-            });
-        if descending {
-            Box::new(range.rev())
-        } else {
-            Box::new(range)
-        }
+        Box::new(
+            memtable
+                .range(lower, upper, descending)
+                .map(move |(key, held)| match held {
+                    None => Ok(Item::Borrowed(key, None)),
+                    Some(Held::Value(value)) => Ok(Item::Borrowed(key, Some(value))),
+                    Some(Held::At(place)) => Ok(Item::Logged(key, Some(log.read(place)?))),
+                }),
+        )
     }
 
     fn ordered<'a>(
@@ -561,7 +556,10 @@ impl Engine {
         state.commits += 1;
         let State { log, memtable, .. } = &mut *state;
         let before = log.size();
-        if let Err(error) = log.append(batch.ops, memtable, durable) {
+        let appended = log.append(&batch.ops, memtable, durable);
+        // The memtable holds its own copy, so the batch goes before maintenance runs.
+        drop(batch);
+        if let Err(error) = appended {
             if error == Error::Indeterminate {
                 state.ended = true;
             }
@@ -783,9 +781,10 @@ impl Engine {
         }
         let inputs = members.iter().map(|segment| segment.id).collect();
         let total = members.iter().map(|segment| segment.work).sum();
+        let keys = members.iter().map(Segment::keys).sum();
         let id = state.next;
         state.next += 1;
-        let builder = match Builder::open(self.io.as_ref(), &self.name, id) {
+        let builder = match Builder::open(self.io.as_ref(), &self.name, id, keys) {
             Ok(builder) => builder,
             Err(error) => {
                 self.io.delete(&Segment::name(&self.name, id)).ok();
@@ -1043,13 +1042,14 @@ impl Engine {
         if frozen.fold.is_none() {
             let id = state.next;
             state.next += 1;
-            let builder = match Builder::open(self.io.as_ref(), &self.name, id) {
-                Ok(builder) => builder,
-                Err(error) => {
-                    self.io.delete(&Segment::name(&self.name, id)).ok();
-                    return Err(error);
-                }
-            };
+            let builder =
+                match Builder::open(self.io.as_ref(), &self.name, id, frozen.memtable.len()) {
+                    Ok(builder) => builder,
+                    Err(error) => {
+                        self.io.delete(&Segment::name(&self.name, id)).ok();
+                        return Err(error);
+                    }
+                };
             frozen.fold = Some(Fold {
                 builder,
                 after: None,
@@ -1075,7 +1075,7 @@ impl Engine {
             let mut last = None;
             let mut exhausted = true;
             let mut logged = Vec::new();
-            for (key, held) in memtable.points.range::<[u8], _>((lower, Bound::Unbounded)) {
+            for (key, held) in memtable.range(lower, Bound::Unbounded, false) {
                 let size = held.as_ref().map_or(0, |held| match held {
                     Held::Value(value) => value.len(),
                     Held::At(place) => place.len as usize,
@@ -1089,7 +1089,7 @@ impl Engine {
                     None => fold.builder.push(key, None)?,
                     Some(Held::Value(value)) => fold.builder.push(key, Some(value))?,
                     Some(Held::At(place)) => {
-                        log.read_into(*place, &mut logged)?;
+                        log.read_into(place, &mut logged)?;
                         fold.builder.push(key, Some(&logged))?;
                     }
                 }
@@ -1151,6 +1151,20 @@ impl Engine {
         Ok(())
     }
 
+    /// Ends the engine without making anything durable, for a store that keeps nothing past its
+    /// close: lets go of its memtables, segments and cache, and deletes its files, so a store in
+    /// memory frees what it held. Later calls answer as after a close.
+    pub fn discard(&self) -> Result<(), Error> {
+        let mut state = self.state()?;
+        self.abandon(&mut state);
+        state.phase = Phase::Closed;
+        state.memtable = Memtable::default();
+        state.frozen = None;
+        state.segments = Vec::new();
+        self.cache.clear();
+        Self::delete(self.io.as_ref(), &self.name)
+    }
+
     /// Captures the close target and syncs the log to it: answers the target, or the one an
     /// earlier close captured.
     pub(crate) fn close_capture(state: &mut State) -> Result<(u64, u64), Error> {
@@ -1195,21 +1209,22 @@ enum Progress {
 /// Entries a batched read steps a memtable walk forward before it seeks instead.
 const STEPS: usize = 8;
 
-type Cursor<'a> = Peekable<btree_map::Range<'a, Box<[u8]>, Option<Held>>>;
-
-/// A batched read's place in one memtable: the entries at and after the last key it looked up.
+/// A batched read's place in one memtable: the entry at or after the last key it looked up.
 struct Walk<'a> {
-    layer: &'a Layer<Held>,
+    memtable: &'a Memtable,
     log: &'a Log,
-    cursor: Option<Cursor<'a>>,
+    cursor: Option<Spot>,
+    /// Whether the walk has sought yet: before it has, `cursor` is no place.
+    placed: bool,
 }
 
 impl<'a> Walk<'a> {
-    fn new(layer: &'a Layer<Held>, log: &'a Log) -> Self {
+    fn new(memtable: &'a Memtable, log: &'a Log) -> Self {
         Self {
-            layer,
+            memtable,
             log,
             cursor: None,
+            placed: false,
         }
     }
 
@@ -1219,38 +1234,36 @@ impl<'a> Walk<'a> {
         clippy::option_option,
         reason = "a layer that deletes a key and one that says nothing of it differ"
     )]
-    fn find(&mut self, key: &[u8], ascending: bool, seeks: &mut usize) -> Option<Option<&'a Held>> {
-        let points = &self.layer.points;
-        if !points.is_empty() {
+    fn find(&mut self, key: &[u8], ascending: bool, seeks: &mut usize) -> Option<Option<Held<'a>>> {
+        let memtable = self.memtable;
+        if !memtable.is_empty() {
             let seek = |seeks: &mut usize| {
                 *seeks += 1;
-                points
-                    .range::<[u8], _>((Bound::Included(key), Bound::Unbounded))
-                    .peekable()
+                memtable.seek(key)
             };
-            let mut cursor = match self.cursor.take() {
-                Some(cursor) if ascending => cursor,
-                _ => seek(seeks),
+            let mut cursor = if ascending && self.placed {
+                self.cursor
+            } else {
+                seek(seeks)
             };
             let mut steps = 0;
-            while cursor.peek().is_some_and(|(held, _)| &***held < key) {
+            while let Some(spot) = cursor.filter(|spot| memtable.entry(*spot).0 < key) {
                 if steps == STEPS {
                     cursor = seek(seeks);
                     break;
                 }
-                cursor.next();
+                cursor = memtable.after(spot);
                 steps += 1;
             }
-            let hit = cursor
-                .peek()
-                .filter(|(held, _)| &***held == key)
-                .map(|(_, value)| value.as_ref());
-            self.cursor = Some(cursor);
-            if hit.is_some() {
-                return hit;
+            self.cursor = cursor;
+            self.placed = true;
+            if let Some((held, value)) = cursor.map(|spot| memtable.entry(spot)) {
+                if held == key {
+                    return Some(value);
+                }
             }
         }
-        self.layer.ranges.covers(key).then_some(None)
+        memtable.ranges.covers(key).then_some(None)
     }
 }
 

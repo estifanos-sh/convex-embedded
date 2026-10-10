@@ -25,6 +25,7 @@ mod log;
 mod maintenance;
 mod manifest;
 mod memory;
+mod memtable;
 mod merge;
 mod pages;
 mod pool;

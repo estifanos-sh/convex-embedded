@@ -83,26 +83,17 @@ impl Ranges {
     }
 }
 
-/// Writes and deletions at one level of recency: the transaction overlay, which holds values, or
-/// the memtable, which holds where in the log each value sits. Every point entry is newer than any
-/// of the layer's ranges that covers it, since a range deletion drops the points it covers. Keys
+/// A transaction's writes and deletions over the engine. Every point entry is newer than any of
+/// the layer's ranges that covers it, since a range deletion drops the points it covers. Keys
 /// and values are boxed at their length, so a layer keeps none of a writer's spare capacity.
-pub(crate) struct Layer<V = Box<[u8]>> {
-    pub(crate) points: BTreeMap<Box<[u8]>, Option<V>>,
+#[derive(Default)]
+pub(crate) struct Layer {
+    pub(crate) points: BTreeMap<Box<[u8]>, Option<Box<[u8]>>>,
     pub(crate) ranges: Ranges,
 }
 
-impl<V> Default for Layer<V> {
-    fn default() -> Self {
-        Self {
-            points: BTreeMap::new(),
-            ranges: Ranges::default(),
-        }
-    }
-}
-
-impl<V: Clone> Layer<V> {
-    pub(crate) fn write(&mut self, key: Box<[u8]>, value: V) {
+impl Layer {
+    pub(crate) fn write(&mut self, key: Box<[u8]>, value: Box<[u8]>) {
         self.points.insert(key, Some(value));
     }
 
@@ -131,7 +122,7 @@ impl<V: Clone> Layer<V> {
         clippy::option_option,
         reason = "a layer that deletes a key and one that says nothing of it differ"
     )]
-    pub(crate) fn read(&self, key: &[u8]) -> Option<Option<V>> {
+    pub(crate) fn read(&self, key: &[u8]) -> Option<Option<Box<[u8]>>> {
         if let Some(value) = self.points.get(key) {
             return Some(value.clone());
         }
@@ -141,9 +132,7 @@ impl<V: Clone> Layer<V> {
     pub(crate) fn is_empty(&self) -> bool {
         self.points.is_empty() && self.ranges.is_empty()
     }
-}
 
-impl Layer {
     /// The layer as operations that rebuild it: its ranges, then its points.
     pub(crate) fn into_ops(self) -> Vec<Op> {
         self.ranges

@@ -26,13 +26,6 @@ pub(crate) enum Op {
 /// costs less held than a file read does to fetch.
 pub(crate) const SEPARATE: usize = 1024;
 
-/// Where the memtable finds one value: held, or at its place in the log.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Held {
-    Value(Box<[u8]>),
-    At(Place),
-}
-
 /// Where one value sits in the log: its offset and length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Place {
