@@ -1,6 +1,7 @@
 import { EmbeddedInvariantError, storageError } from "../lib/error";
 import { Host } from "../storage/host";
 import { AddonTransport, type NativeArtifactStore, NativeStore } from "../storage/native";
+import type { Transfer } from "../storage/transfer";
 import type { RemoteTransportIngress } from "../storage/types";
 import { WasmAddon } from "./addon";
 
@@ -9,8 +10,8 @@ export class WasmStore extends NativeStore {
   readonly remoteIngress: RemoteTransportIngress | undefined;
   readonly remoteRun: (() => Promise<void>) | undefined;
 
-  private constructor(addon: WasmAddon, host: Host) {
-    super(AddonTransport.open(addon, host), host);
+  private constructor(addon: WasmAddon, host: Host, transfer: Transfer) {
+    super(AddonTransport.open(addon, host), host, transfer);
     this.remoteRun = () => addon.remoteRun();
     this.remoteIngress = {
       closed: (reason) => addon.transportClosed(reason),
@@ -21,6 +22,7 @@ export class WasmStore extends NativeStore {
 
   static override async open(
     Store: NativeArtifactStore,
+    transfer: Transfer,
     name: string,
     selectorKey?: string,
     defaultIdentityKey?: string,
@@ -29,7 +31,7 @@ export class WasmStore extends NativeStore {
       const addon = await Store.open(name, selectorKey, defaultIdentityKey);
       if (!(addon instanceof WasmAddon))
         throw new EmbeddedInvariantError("the store is not the browser module's");
-      return new WasmStore(addon, new Host());
+      return new WasmStore(addon, new Host(), transfer);
     } catch (error) {
       throw storageError(error);
     }

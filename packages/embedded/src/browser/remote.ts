@@ -1,3 +1,6 @@
+import { UploadToken } from "../runtime/upload-token";
+import type { Incoming, Outgoing } from "../storage/transfer";
+import { BrowserTransfer } from "./transfer";
 import type { Standing } from "../runtime/runner";
 import type { EmbeddedReplicationConnectionState } from "../runtime/connection";
 import { Backoff } from "../lib/backoff";
@@ -125,6 +128,8 @@ export class WorkerRemote {
   private startTimer?: ReturnType<typeof setTimeout>;
   private authPending?: Map<number, RemoteAuthPending>;
   private authRequestId = 0;
+
+  private readonly transfer = new BrowserTransfer();
 
   constructor(private readonly host: Worker) {}
 
@@ -669,22 +674,31 @@ export class WorkerRemote {
     else close();
   }
 
-  /** The streamed transfer is lane files-b2's; until it lands, every one fails. */
-  private upload(_args: {
-    content: number;
-    size: number;
-    contentType?: string;
-    uploadUrl: string;
-  }): Promise<{ status: number; body: string }> {
-    return Promise.reject(
-      new EmbeddedError("EMBEDDED_REPLICATION", "upload transfer is not available yet"),
-    );
+  /** An embedded upload URL hands the file's Blob to the runner, answering as the deployment would. */
+  private async upload(upload: Outgoing): Promise<{ status: number; body: string }> {
+    this.host.recovery?.active();
+    const { file } = this.host.store;
+    if (UploadToken.decode(upload.uploadUrl) !== undefined) {
+      const stored = await this.host.runner.upload(
+        upload.uploadUrl,
+        await this.transfer.blob(file, upload),
+      );
+      return { status: 200, body: JSON.stringify(stored) };
+    }
+    const answer = await this.transfer.upload(file, upload, this.transfers.signal);
+    this.host.recovery?.active();
+    return answer;
   }
 
-  private download(_args: { url: string; stage: number }): Promise<number> {
-    return Promise.reject(
-      new EmbeddedError("EMBEDDED_REPLICATION", "download transfer is not available yet"),
+  private async download(download: Incoming): Promise<number> {
+    this.host.recovery?.active();
+    const status = await this.transfer.download(
+      this.host.store.file,
+      download,
+      this.transfers.signal,
     );
+    this.host.recovery?.active();
+    return status;
   }
 
   private get open(): boolean {

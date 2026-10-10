@@ -1,6 +1,7 @@
 import { EmbeddedError } from "../lib/error";
 import { getTimerTime, getWallTime } from "../lib/time";
-import type { RemoteStartOptions, RemoteTransportHost } from "./types";
+import type { Incoming, Outgoing, Transfer } from "./transfer";
+import type { FileSurface, RemoteStartOptions, RemoteTransportHost } from "./types";
 
 /** The actor reading this socket's frames has ended, so nothing reads them any more. */
 const ACTOR_ENDED = "the replication actor ended";
@@ -35,6 +36,8 @@ export class SocketTransport implements RemoteTransportHost {
   constructor(
     private readonly ingress: SocketIngress,
     private readonly options: Pick<RemoteStartOptions, "operationTimeoutMs">,
+    private readonly file: Pick<FileSurface, "append" | "chunk">,
+    private readonly transfer: Transfer,
   ) {}
 
   private get timeoutMs(): number {
@@ -135,22 +138,12 @@ export class SocketTransport implements RemoteTransportHost {
 
   runStoreJob(): void {}
 
-  /** The streamed transfer is `Transfer`'s (lane files-b2); until it lands, every one fails. */
-  upload(_args: {
-    content: number;
-    size: number;
-    contentType?: string;
-    uploadUrl: string;
-  }): Promise<{ status: number; body: string }> {
-    return Promise.reject(
-      new EmbeddedError("EMBEDDED_REPLICATION", "upload transfer is not available yet"),
-    );
+  upload(args: Outgoing): Promise<{ status: number; body: string }> {
+    return this.transfer.upload(this.file, args, this.transfers.signal);
   }
 
-  download(_args: { url: string; stage: number }): Promise<number> {
-    return Promise.reject(
-      new EmbeddedError("EMBEDDED_REPLICATION", "download transfer is not available yet"),
-    );
+  download(args: Incoming): Promise<number> {
+    return this.transfer.download(this.file, args, this.transfers.signal);
   }
 
   /** The ingress calls run one at a time, in order; one that fails is the client's to report. */

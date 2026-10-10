@@ -607,6 +607,6 @@ export const BINDING_DECLARATION = {
     close: {},
     upload: { args: { upload: "Upload" }, returns: "UploadReply" },
     // The host appends the response body to `stage` and answers the HTTP status.
-    download: { args: { url: "str", stage: "i64" }, returns: "u32" },
+    download: { args: { url: "str", stage: "i64", chunk: "u32" }, returns: "u32" },
   },
 } as const;

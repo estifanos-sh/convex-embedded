@@ -10,6 +10,7 @@ import {
 } from "./call";
 import { Host } from "./host";
 import { SocketTransport } from "./socket";
+import type { Transfer } from "./transfer";
 import {
   decodeCandidate,
   decodeCommit,
@@ -128,10 +129,14 @@ export class NativeStore implements StoreBinding {
   /** The socket the replication client runs over, when this store opened it. */
   private socket?: SocketTransport;
 
-  /** @param urls Where a file's local URL comes from: object URLs, unless the host has its own. */
+  /**
+   * @param transfer How the host moves a file's bytes between the store and the deployment.
+   * @param urls Where a file's local URL comes from: object URLs, unless the host has its own.
+   */
   constructor(
     protected readonly native: NativeBinding,
-    readonly host: Host = new Host(),
+    readonly host: Host,
+    private readonly transfer: Transfer,
     urls?: BlobUrlSurface,
   ) {
     const identity = native.identity();
@@ -311,6 +316,8 @@ export class NativeStore implements StoreBinding {
                 options.operationTimeoutMs === undefined
                   ? {}
                   : { operationTimeoutMs: options.operationTimeoutMs },
+                this.file,
+                this.transfer,
               )
             : undefined;
         this.socket = socket;
@@ -350,6 +357,7 @@ export class NativeStore implements StoreBinding {
 
   static async open(
     Store: NativeArtifactStore,
+    transfer: Transfer,
     name: string,
     selectorKey?: string,
     defaultIdentityKey?: string,
@@ -357,7 +365,7 @@ export class NativeStore implements StoreBinding {
     try {
       const host = new Host();
       const addon = await Store.open(name, selectorKey, defaultIdentityKey);
-      return new NativeStore(AddonTransport.open(addon, host), host);
+      return new NativeStore(AddonTransport.open(addon, host), host, transfer);
     } catch (error) {
       throw storageError(error);
     }

@@ -768,8 +768,11 @@ export interface RemoteTransportHost {
     contentType?: string;
     uploadUrl: string;
   }): Promise<{ status: number; body: string }>;
-  /** Appends the body of the file the deployment answered `url` for to `stage`; answers the status. */
-  download(args: { url: string; stage: number }): Promise<number>;
+  /**
+   * Appends the body of the file the deployment answered `url` for to `stage`, in appends of at
+   * most `chunk` bytes; answers the status.
+   */
+  download(args: { url: string; stage: number; chunk: number }): Promise<number>;
 }
 
 export interface ClockSurface {

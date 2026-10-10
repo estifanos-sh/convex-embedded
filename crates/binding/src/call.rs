@@ -4136,8 +4136,8 @@ impl<P: HostPort> Host<P> {
         read_upload(&self.port.call(host_upload(upload)).await?)
     }
 
-    pub async fn download(&self, url: &str, stage: i64) -> Result<u32, Failure> {
-        read_download(&self.port.call(host_download(url, stage)).await?)
+    pub async fn download(&self, url: &str, stage: i64, chunk: u32) -> Result<u32, Failure> {
+        read_download(&self.port.call(host_download(url, stage, chunk)).await?)
     }
 }
 
@@ -4261,11 +4261,12 @@ fn read_upload(reply: &[u8]) -> Result<UploadReply, Failure> {
     Reply::decode(reply, &mut |input| UploadReply::decode(input))
 }
 
-fn host_download(url: &str, stage: i64) -> Vec<u8> {
+fn host_download(url: &str, stage: i64, chunk: u32) -> Vec<u8> {
     let encode = |out: &mut Writer| {
         out.u64(8);
         out.str(url);
         out.i64(stage);
+        out.u32(chunk);
     };
     let mut size = Writer::measure();
     encode(&mut size);

@@ -110,12 +110,12 @@ impl Downloads {
         {
             return Ok(Some(true));
         }
-        let stage = session
-            .store
-            .write(|store| Ok(store.stage().open()?.stage))?;
+        let opened = session.store.write(|store| Ok(store.stage().open()?))?;
+        let stage = opened.stage;
+        let chunk = u32::try_from(opened.chunk).unwrap_or(u32::MAX);
         let status = self
             .downloader
-            .download(download.file.url.clone(), stage)
+            .download(download.file.url.clone(), stage, chunk)
             .await;
         if !matches!(status, Ok(200..=299)) {
             session

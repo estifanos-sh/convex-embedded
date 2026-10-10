@@ -57,8 +57,8 @@ export class Host implements HostHandler {
     });
   }
 
-  download(url: string, stage: number): Promise<number> {
-    return this.transport().download({ url, stage });
+  download(url: string, stage: number, chunk: number): Promise<number> {
+    return this.transport().download({ url, stage, chunk });
   }
 
   private transport(): RemoteTransportHost {

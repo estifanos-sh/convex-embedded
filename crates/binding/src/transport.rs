@@ -154,8 +154,14 @@ impl<P> Downloader<P> {
 }
 
 impl<P: HostPort + Send + Sync> RemoteDownloader for Downloader<P> {
-    fn download(&mut self, url: String, stage: u64) -> RemoteDownloadFuture<'_> {
+    fn download(&mut self, url: String, stage: u64, chunk: u32) -> RemoteDownloadFuture<'_> {
         let stage = i64::try_from(stage).unwrap_or(i64::MAX);
-        async move { self.host.download(&url, stage).await.map_err(transport) }.boxed()
+        async move {
+            self.host
+                .download(&url, stage, chunk)
+                .await
+                .map_err(transport)
+        }
+        .boxed()
     }
 }

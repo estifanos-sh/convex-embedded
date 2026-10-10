@@ -1,3 +1,4 @@
+import { NodeTransfer } from "./transfer";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { EmbeddedInvariantError, storageError } from "../lib/error";
 import type { EmbeddedClientOptions } from "../runtime/client";
@@ -52,6 +53,7 @@ export class NativeHost {
           new Store(
             await NativeStore.open(
               artifact.module.Store,
+              new NodeTransfer(),
               options.path,
               options.path,
               EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,

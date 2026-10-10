@@ -3239,7 +3239,7 @@ export interface HostHandler {
   armWake(delayMs: number): void;
   close(): Promise<void>;
   upload(upload: Upload): Promise<UploadReply>;
-  download(url: string, stage: number): Promise<number>;
+  download(url: string, stage: number, chunk: number): Promise<number>;
 }
 
 /** The host's side of the calls the artifact makes to it. */
@@ -3316,8 +3316,9 @@ export class HostCalls {
       case 8: {
         const $url = input.str();
         const $stage = input.i64();
+        const $chunk = input.u32();
         input.finish();
-        return Writer.reply(await handler.download($url, $stage), (out, value) => {
+        return Writer.reply(await handler.download($url, $stage, $chunk), (out, value) => {
           out.u32(value);
         });
       }

@@ -6,6 +6,7 @@ import { NativeStore } from "../storage/native";
 import { Store } from "../storage/store";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
 import { ExpoBinding } from "./store";
+import { ExpoTransfer } from "./transfer";
 import { ExpoUrls } from "./urls";
 
 /** A reply as the module hands it over: Android's `ArrayBuffer` over the library's buffer. */
@@ -80,7 +81,14 @@ export class ExpoRuntime {
     try {
       const host = new Host();
       const native = await this.native.open(path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY);
-      return new Store(new NativeStore(new ExpoBinding(native, host), host, new ExpoUrls(native)));
+      return new Store(
+        new NativeStore(
+          new ExpoBinding(native, host),
+          host,
+          new ExpoTransfer(native),
+          new ExpoUrls(native),
+        ),
+      );
     } catch (error) {
       throw storageError(error);
     }

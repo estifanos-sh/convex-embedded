@@ -20,6 +20,7 @@ import type { Recovery } from "./recovery";
 import { Opfs, type OpfsDebug } from "./opfs";
 import { Program } from "./program";
 import { Store } from "../storage/store";
+import { BrowserTransfer } from "./transfer";
 import { WasmStore } from "./store";
 import type { InitRequest, WorkerResponse } from "./protocol";
 import { WorkerRemote } from "./remote";
@@ -245,6 +246,7 @@ export class Worker {
       const opened = new Store(
         await WasmStore.open(
           wasm.module.Store,
+          new BrowserTransfer(),
           storagePath,
           storagePath,
           EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,

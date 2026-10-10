@@ -7,6 +7,7 @@ import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
 import { NativeHost } from "../../src/node/host";
+import { NodeTransfer } from "../../src/node/transfer";
 import { EmbeddedClient } from "../../src/runtime/client";
 import { NativeStore } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
@@ -45,6 +46,7 @@ export class NativeSubject implements Subject {
           new Store(
             await NativeStore.open(
               artifact.module.Store,
+              new NodeTransfer(),
               path,
               path,
               EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
