@@ -254,6 +254,58 @@ const sequenceOrder = (operations: readonly Located[]) => {
 };
 
 /**
+ * Each node's selected candidate under the cycle law, by index into its descending candidates
+ * (past the end when the law refused every one). Demoting the lowest placement of each cycle
+ * until none is left selects exactly what a greedy in descending priority does: a candidate is
+ * refused when its node and parent are already joined by placements of higher priority. Each
+ * forest tree has one node without a selected parent, and only it is connected, so a union-find
+ * decides each candidate in near-constant time.
+ */
+const resolveCycles = (
+  values: ReadonlyMap<string, unknown>,
+  candidates: ReadonlyMap<string, readonly TreePlacement[]>,
+): Map<string, number> => {
+  const ids = new Map([...values.keys()].map((node, index) => [node, index]));
+  const up = Array.from({ length: ids.size }, (_, index) => index);
+  const size = Array.from({ length: ids.size }, () => 1);
+  const root = (node: number): number => {
+    let cursor = node;
+    for (;;) {
+      const above = up[cursor] ?? cursor;
+      if (above === cursor) return cursor;
+      const next = up[above] ?? above;
+      up[cursor] = next;
+      cursor = next;
+    }
+  };
+  const ordered = descending(
+    [...candidates].flatMap(([node, bucket]) => (ids.has(node) ? bucket : [])),
+  );
+  const indexes = new Map<string, number>();
+  const refused = new Map<string, number>();
+  for (const placement of ordered) {
+    const node = ids.get(placement.node);
+    if (node === undefined || indexes.has(placement.node)) continue;
+    const parent = placement.parent === null ? undefined : ids.get(placement.parent);
+    if (parent !== undefined) {
+      let left = root(node);
+      let right = root(parent);
+      if (left === right) {
+        refused.set(placement.node, (refused.get(placement.node) ?? 0) + 1);
+        continue;
+      }
+      if ((size[left] ?? 0) < (size[right] ?? 0)) [left, right] = [right, left];
+      up[right] = left;
+      size[left] = (size[left] ?? 0) + (size[right] ?? 0);
+    }
+    indexes.set(placement.node, refused.get(placement.node) ?? 0);
+  }
+  for (const [node, bucket] of candidates)
+    if (ids.has(node) && !indexes.has(node)) indexes.set(node, bucket.length);
+  return indexes;
+};
+
+/**
  * A tree, with cycles broken by demoting the lowest-priority placement in the cycle.
  *
  * Concurrent moves can each be individually legal and jointly form a cycle, so one has to give
@@ -277,53 +329,24 @@ const treeLayout = (operations: readonly Located[]) => {
     ofType(operations, "treeRetract").map(({ operation }) => operation.nodeId),
   );
 
-  const selectedIndex = new Map([...candidates.keys()].map((node) => [node, 0]));
+  const selectedIndex = resolveCycles(values, candidates);
   const selected = (node: string): TreePlacement | undefined =>
     candidates.get(node)?.[selectedIndex.get(node) ?? 0];
-
-  for (;;) {
-    let cycle: string[] | undefined;
-    for (const start of candidates.keys()) {
-      const path: string[] = [];
-      const positions = new Map<string, number>();
-      let cursor: string | null = start;
-      while (cursor !== null && values.has(cursor)) {
-        const position = positions.get(cursor);
-        if (position !== undefined) {
-          cycle = path.slice(position);
-          break;
-        }
-        positions.set(cursor, path.length);
-        path.push(cursor);
-        cursor = selected(cursor)?.parent ?? null;
-      }
-      if (cycle !== undefined) break;
-    }
-    if (cycle === undefined) break;
-    let loser: { node: string; placement: TreePlacement } | undefined;
-    for (const node of cycle) {
-      const placement = selected(node);
-      if (placement === undefined) continue;
-      if (
-        loser === undefined ||
-        comparePriority(loser.placement.priority, placement.priority) > 0
-      ) {
-        loser = { node, placement };
-      }
-    }
-    if (loser === undefined) break;
-    selectedIndex.set(loser.node, (selectedIndex.get(loser.node) ?? 0) + 1);
-  }
 
   const parents = new Map<string, string | null>();
   for (const node of values.keys()) parents.set(node, selected(node)?.parent ?? null);
 
+  const byParent = new Map<string | null, TreePlacement[]>();
+  for (const bucket of candidates.values())
+    for (const placement of bucket) {
+      const under = byParent.get(placement.parent);
+      if (under === undefined) byParent.set(placement.parent, [placement]);
+      else under.push(placement);
+    }
+
   const children = (parent: string | null): string[] => {
-    const under = [...candidates.values()]
-      .flat()
-      .filter((placement) => placement.parent === parent);
     const ordered = walk(
-      under,
+      byParent.get(parent) ?? [],
       (placement) => placement.operation.afterPositionId,
       (placement) =>
         selected(placement.node)?.operation.id === placement.operation.id &&
@@ -342,15 +365,26 @@ const treeLayout = (operations: readonly Located[]) => {
   };
 
   /** Retraction is inherited: a retracted node takes its descendants with it. */
+  const hiddenNodes = new Map<string, boolean>();
   const hidden = (node: string): boolean => {
-    const seen = new Set<string>();
+    const path: string[] = [];
     let cursor: string | null = node;
-    while (cursor !== null && !seen.has(cursor)) {
-      if (retracted.has(cursor)) return true;
-      seen.add(cursor);
+    let answer = false;
+    while (cursor !== null) {
+      const known = hiddenNodes.get(cursor);
+      if (known !== undefined) {
+        answer = known;
+        break;
+      }
+      path.push(cursor);
+      if (retracted.has(cursor)) {
+        answer = true;
+        break;
+      }
       cursor = parents.get(cursor) ?? null;
     }
-    return false;
+    for (const visited of path) hiddenNodes.set(visited, answer);
+    return answer;
   };
 
   const roots = forest(

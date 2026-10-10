@@ -208,18 +208,21 @@ export class Nested {
     const target: Target<"text"> = ref ?? editor.root;
     const base = marked ? rich(before) : { text: before, marks: [] };
     const written = marked ? rich(after) : { text: after, marks: [] };
-    // Where each written character came from: a base character, or one this write inserted. Only
-    // a rich text's marks read it.
-    const origin: (
-      | { base: number }
-      | { operationId: OperationId<unknown>; offset: number; at: number }
-    )[] = [];
+    // Where each run of written characters came from: base characters, or ones this write
+    // inserted. Only a rich text's marks read it.
+    const pieces: Piece[] = [];
     let kept = 0;
+    let at = 0;
+    const keep = (until: number) => {
+      if (until <= kept) return;
+      pieces.push({ at, base: kept, length: until - kept });
+      at += until - kept;
+    };
     const diff = new Diff("text", base.text, written.text);
     const located = await this.base.locate(ref, Patch.indexes(diff));
     for (const change of diff.changes) {
       if (change.type !== "splice") continue;
-      if (marked) for (; kept < change.index; kept += 1) origin.push({ base: kept });
+      if (marked) keep(change.index);
       if (change.remove > 0) {
         const scalars: ScalarRun<unknown>[] = [];
         for (let index = change.index; index < change.index + change.remove; index += 1)
@@ -236,35 +239,57 @@ export class Nested {
       });
       if (!marked) continue;
       const length = Array.from(change.insert).length;
-      for (let offset = 0; offset < length; offset += 1)
-        origin.push({ operationId: inserted.id, offset, at: change.index });
+      pieces.push({ at, length, operationId: inserted.id, anchor: change.index });
+      at += length;
     }
     if (!marked) return;
-    const length = Array.from(String(base.text)).length;
-    for (let index = kept; index < length; index += 1) origin.push({ base: index });
-    const had = marksAt(base.marks, length);
-    const has = marksAt(written.marks, origin.length);
+    keep(Array.from(String(base.text)).length);
+    const had = spans(base.marks);
+    const has = spans(written.marks);
     const valued = new Map(written.marks.map(({ value }) => [convexKey(value), value]));
     const insertions = [
-      ...new Set(origin.flatMap((from) => ("at" in from && from.at > 0 ? [from.at] : []))),
+      ...new Set(
+        pieces.flatMap((piece) => ("anchor" in piece && piece.anchor > 0 ? [piece.anchor] : [])),
+      ),
     ];
     const carried = await this.base.carried(ref, insertions);
     const keys = [
       ...new Set([
-        ...had.flatMap((at) => [...at.keys()]),
-        ...has.flatMap((at) => [...at.keys()]),
-        ...[...carried.values()].flatMap((at) => [...at]),
+        ...had.keys(),
+        ...has.keys(),
+        ...[...carried.values()].flatMap((held) => [...held]),
       ]),
     ].toSorted();
+    // Per key, the runs of characters whose mark the write changes. A run is cut only where a
+    // piece or a span of that key starts or ends, so the work is the marks and the characters
+    // that change, never the characters times the keys.
+    const changes = new Map<string, Change[]>();
+    for (const key of keys) {
+      const after = has.get(key) ?? [];
+      const before = had.get(key) ?? [];
+      const found: Change[] = [];
+      for (const piece of pieces) {
+        const end = piece.at + piece.length;
+        if ("base" in piece) {
+          for (const cut of cuts(piece.at, end, after, before, piece.at - piece.base))
+            if (cut.wanted !== cut.had) found.push({ ...cut, piece });
+          continue;
+        }
+        const carries = carried.get(piece.anchor)?.has(key) === true;
+        for (const cut of cuts(piece.at, end, after, [], 0))
+          if (cut.wanted !== undefined || carries) found.push({ ...cut, piece });
+      }
+      changes.set(key, found);
+    }
     // Every base scalar whose marks change is located in one read, before any is marked.
     const changed = new Set<number>();
-    for (const key of keys)
-      for (const [index, from] of origin.entries())
-        if ("base" in from && has[index]?.get(key) !== had[from.base]?.get(key))
-          changed.add(from.base);
+    for (const found of changes.values())
+      for (const { from, to, piece } of found)
+        if ("base" in piece)
+          for (let index = from; index < to; index += 1) changed.add(piece.base + index - piece.at);
     const marking = await this.base.locate(ref, [...changed]);
     const affinity = { start: "fixed", end: "fixed" } as const;
-    for (const key of keys) {
+    for (const [key, found] of changes) {
       let open: { value: string | undefined; scalars: ScalarRun<unknown>[] } | undefined;
       const flush = async () => {
         if (open === undefined) return;
@@ -280,24 +305,18 @@ export class Nested {
             affinity,
           });
       };
-      for (const [index, from] of origin.entries()) {
-        const wanted = has[index]?.get(key);
-        const differs =
-          "base" in from
-            ? wanted !== had[from.base]?.get(key)
-            : wanted !== undefined || carried.get(from.at)?.has(key) === true;
-        if (!differs) {
-          await flush();
-          continue;
-        }
-        if (open !== undefined && open.value !== wanted) await flush();
+      let reached = -1;
+      for (const { from, to, wanted, piece } of found) {
+        if (from !== reached || (open !== undefined && open.value !== wanted)) await flush();
         open ??= { value: wanted, scalars: [] };
-        runOf(
-          open.scalars,
-          "base" in from
-            ? scalarAt(marking, from.base)
-            : { operationId: from.operationId, scalarOffset: from.offset },
-        );
+        for (let index = from; index < to; index += 1)
+          runOf(
+            open.scalars,
+            "base" in piece
+              ? scalarAt(marking, piece.base + index - piece.at)
+              : { operationId: piece.operationId, scalarOffset: index - piece.at },
+          );
+        reached = to;
       }
       await flush();
     }
@@ -341,8 +360,8 @@ export class Nested {
     }
     for (const [key, { element }] of elements)
       if (!kept.has(key)) await editor.sequence.retract({ target, element });
-    const order = [...elements.keys()];
-    const stays = stable(keys.flatMap((key) => (elements.has(key) ? [order.indexOf(key)] : [])));
+    const order = ranks(elements.keys());
+    const stays = stable(keys.flatMap((key) => order.get(key) ?? []));
     let at: PlacementAnchor<"sequence"> = { type: "start" };
     let rank = 0;
     for (const [index, key] of keys.entries()) {
@@ -379,9 +398,9 @@ export class Nested {
         throw new EmbeddedInvalidArgumentError(`A list item names _id ${id}, which it never held`);
     for (const [id, { element }] of elements)
       if (!kept.has(id)) await editor.sequence.retract({ target, element });
-    const order = [...elements.keys()];
+    const order = ranks(elements.keys());
     const stays = stable(
-      written.flatMap(({ id }) => (id === undefined ? [] : [order.indexOf(id)])),
+      written.flatMap(({ id }) => (id === undefined ? [] : (order.get(id) ?? []))),
     );
     let at: PlacementAnchor<"sequence"> = { type: "start" };
     let rank = 0;
@@ -437,17 +456,17 @@ export class Nested {
       }
       all.push(...node.children);
     }
-    const order = [...nodes.keys()];
+    const order = ranks(nodes.keys());
     const pending: {
       parent: string | null;
       parentNode: NodeId<unknown> | null;
       siblings: Written[];
     }[] = [{ parent: null, parentNode: null, siblings: forest(after) }];
-    for (let level = pending.shift(); level !== undefined; level = pending.shift()) {
+    for (let next = 0, level = pending[0]; level !== undefined; level = pending[++next]) {
       const { parent, parentNode, siblings } = level;
       const stays = stable(
         siblings.flatMap(({ id }) =>
-          id !== undefined && nodes.get(id)?.parent === parent ? [order.indexOf(id)] : [],
+          id !== undefined && nodes.get(id)?.parent === parent ? (order.get(id) ?? []) : [],
         ),
       );
       let at: PlacementAnchor<"tree"> = { type: "start" };
@@ -551,12 +570,155 @@ function rich(value: unknown): { text: string; marks: readonly Mark[] } {
   };
 }
 
-/** Each character's marks, key to its value's Convex index key. */
-function marksAt(marks: readonly Mark[], length: number): Map<string, string>[] {
-  const at = Array.from({ length }, () => new Map<string, string>());
-  for (const { from, to, key, value } of marks)
-    for (let index = from; index < to; index += 1) at[index]?.set(key, convexKey(value));
-  return at;
+/**
+ * A run of written characters: `length` base characters from `base` kept in place, or `length`
+ * characters this write inserted at base index `anchor`. `at` is where the run starts in the
+ * written text.
+ */
+type Piece =
+  | { at: number; length: number; base: number }
+  | { at: number; length: number; operationId: OperationId<unknown>; anchor: number };
+
+/** Characters `from` up to `to` of one piece, which hold `wanted` of a key and held `had`. */
+type Cut = { from: number; to: number; wanted: string | undefined; had: string | undefined };
+
+type Change = Cut & { piece: Piece };
+
+/** One key's value, its Convex index key, over characters `from` up to `to`. */
+type Span = { from: number; to: number; value: string };
+
+/**
+ * Each key's marks as disjoint ascending spans, a later mark winning where marks of a key
+ * overlap: a sweep over the marks' ends that keeps the covering marks in a heap by their order.
+ */
+function spans(marks: readonly Mark[]): Map<string, Span[]> {
+  const byKey = new Map<string, { index: number; from: number; to: number; value: string }[]>();
+  for (const [index, { from, to, key, value }] of marks.entries()) {
+    if (from >= to) continue;
+    const entry = { index, from, to, value: convexKey(value) };
+    const held = byKey.get(key);
+    if (held === undefined) byKey.set(key, [entry]);
+    else held.push(entry);
+  }
+  const out = new Map<string, Span[]>();
+  for (const [key, entries] of byKey) {
+    const bounds = [...new Set(entries.flatMap(({ from, to }) => [from, to]))].toSorted(
+      (left, right) => left - right,
+    );
+    const starts = entries.toSorted((left, right) => left.from - right.from);
+    const covering: typeof entries = [];
+    const found: Span[] = [];
+    let next = 0;
+    for (const [rank, from] of bounds.entries()) {
+      const to = bounds[rank + 1];
+      if (to === undefined) break;
+      for (
+        let entry = starts[next];
+        entry !== undefined && entry.from <= from;
+        entry = starts[next]
+      ) {
+        rise(covering, entry);
+        next += 1;
+      }
+      for (let top = covering[0]; top !== undefined && top.to <= from; top = covering[0])
+        sink(covering);
+      const top = covering[0];
+      if (top === undefined) continue;
+      const last = found.at(-1);
+      if (last !== undefined && last.to === from && last.value === top.value) last.to = to;
+      else found.push({ from, to, value: top.value });
+    }
+    out.set(key, found);
+  }
+  return out;
+}
+
+/** Pushes onto a max-heap by `index`. */
+function rise<T extends { index: number }>(heap: T[], entry: T): void {
+  heap.push(entry);
+  let at = heap.length - 1;
+  for (let parent = (at - 1) >> 1; at > 0; parent = (at - 1) >> 1) {
+    const above = heap[parent];
+    if (above === undefined || above.index >= entry.index) break;
+    heap[at] = above;
+    at = parent;
+  }
+  heap[at] = entry;
+}
+
+/** Pops the top of a max-heap by `index`. */
+function sink<T extends { index: number }>(heap: T[]): void {
+  const last = heap.pop();
+  if (last === undefined || heap.length === 0) return;
+  let at = 0;
+  for (;;) {
+    let child = 2 * at + 1;
+    const right = heap[child + 1];
+    if (right !== undefined && right.index > (heap[child]?.index ?? -1)) child += 1;
+    const below = heap[child];
+    if (below === undefined || below.index <= last.index) break;
+    heap[at] = below;
+    at = child;
+  }
+  heap[at] = last;
+}
+
+/**
+ * Characters `from` up to `to` cut wherever a span of `after` (written positions) or of
+ * `before` (base positions, `shift` added to reach written ones) starts or ends, each cut with
+ * the value each holds there. It reads only the spans overlapping the range.
+ */
+function cuts(
+  from: number,
+  to: number,
+  after: readonly Span[],
+  before: readonly Span[],
+  shift: number,
+): Cut[] {
+  const wanted = overlapping(after, from, to, 0);
+  const had = overlapping(before, from, to, shift);
+  const bounds = [
+    ...new Set([from, to, ...[...wanted, ...had].flatMap((span) => [span.from, span.to])]),
+  ].toSorted((left, right) => left - right);
+  const found: Cut[] = [];
+  let left = 0;
+  let right = 0;
+  for (const [rank, start] of bounds.entries()) {
+    const end = bounds[rank + 1];
+    if (end === undefined) break;
+    while ((wanted[left]?.to ?? Infinity) <= start) left += 1;
+    while ((had[right]?.to ?? Infinity) <= start) right += 1;
+    found.push({
+      from: start,
+      to: end,
+      wanted: valueAt(wanted[left], start),
+      had: valueAt(had[right], start),
+    });
+  }
+  return found;
+}
+
+function valueAt(span: Span | undefined, at: number): string | undefined {
+  return span !== undefined && span.from <= at ? span.value : undefined;
+}
+
+/** The spans overlapping `from` up to `to` once `shift` is added, clipped to it. */
+function overlapping(held: readonly Span[], from: number, to: number, shift: number): Span[] {
+  let low = 0;
+  let high = held.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if ((held[middle]?.to ?? 0) + shift <= from) low = middle + 1;
+    else high = middle;
+  }
+  const found: Span[] = [];
+  for (let span = held[low]; span !== undefined && span.from + shift < to; span = held[++low])
+    found.push({
+      from: Math.max(from, span.from + shift),
+      to: Math.min(to, span.to + shift),
+      value: span.value,
+    });
+  return found;
 }
 
 /** A tree node as written: its `_id`, its own keys, and its children in order. */
@@ -589,6 +751,13 @@ function items(value: unknown): { id: string | undefined; value: Record<string, 
       throw new EmbeddedInvalidArgumentError("A list item's _id is the string it was read with.");
     return { id, value: rest };
   });
+}
+
+/** Each key's position in `keys`. */
+function ranks(keys: Iterable<string>): Map<string, number> {
+  const ranked = new Map<string, number>();
+  for (const key of keys) ranked.set(key, ranked.size);
+  return ranked;
 }
 
 /**
