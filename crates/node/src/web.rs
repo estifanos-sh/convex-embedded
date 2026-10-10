@@ -8,6 +8,7 @@ pub mod heap;
 pub mod host;
 pub mod memory;
 pub(crate) mod resident;
+pub(crate) mod stack;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 

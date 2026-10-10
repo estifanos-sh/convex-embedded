@@ -93,6 +93,19 @@ class Binding:
     def shape(self, name: str) -> Shape:
         return next(shape for shape in self.shapes if shape.name == name)
 
+    @property
+    def recursive(self) -> set[str]:
+        """Return the declared types that name themselves, directly or through others."""
+        return {
+            shape.name
+            for shape in self.shapes
+            if shape.name
+            in self.reached(
+                [e for _, e in shape.fields]
+                + [e for _, fields in shape.variants for _, e in fields],
+            )
+        }
+
     def reached(self, roots: Iterable[Expression]) -> set[str]:
         """Return the declared types `roots` name, and every type those name in turn."""
         shapes = {shape.name: shape for shape in self.shapes}

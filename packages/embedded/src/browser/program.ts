@@ -12,8 +12,6 @@ export interface WasmMetadata {
   readonly files: readonly string[];
 }
 
-const MEMORY_HEADROOM_PAGES = 256;
-
 /**
  * The packaged artifact's compiled module with its sidecar, and whether it compiled while it
  * streamed in. It needs nothing the worker's runtime holds, so the owner page compiles it while
@@ -74,13 +72,13 @@ export class Program {
       pages === undefined ||
       !Number.isSafeInteger(pages) ||
       pages <= 0 ||
-      pages > Program.MAX_MEMORY_PAGES - MEMORY_HEADROOM_PAGES ||
+      pages > Program.MAX_MEMORY_PAGES ||
       !Array.isArray(files) ||
       files[0] !== "" ||
       !files.every((file) => typeof file === "string")
     ) {
       throw new EmbeddedError("EMBEDDED_RUNTIME", "browser WASM memory metadata is invalid");
     }
-    return { initialPages: pages + MEMORY_HEADROOM_PAGES, files: files.map(String) };
+    return { initialPages: pages, files: files.map(String) };
   }
 }

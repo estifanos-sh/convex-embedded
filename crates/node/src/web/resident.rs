@@ -112,6 +112,7 @@ impl Resident {
         let end = driver.end();
         std::thread::Builder::new()
             .name("convex-embedded-remote".to_owned())
+            .stack_size(crate::web::stack::STACK_BYTES)
             .spawn(move || {
                 remote::executor::block_on(driver.run(|tick: RemoteTick| {
                     binding::Host { port: Port }.notify(&Tick::from(tick));

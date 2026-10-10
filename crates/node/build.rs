@@ -1,3 +1,5 @@
+include!("src/web/stack.rs");
+
 fn main() {
     // The browser artifact exports its own calls; only the N-API addon links N-API.
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
@@ -12,6 +14,5 @@ fn main() {
 /// worker's imports.
 fn reactor() {
     println!("cargo:rustc-cdylib-link-arg=--import-undefined");
-    // The store's statement engine recurses deeply on the owner worker's stack.
-    println!("cargo:rustc-cdylib-link-arg=-zstack-size=64000000");
+    println!("cargo:rustc-cdylib-link-arg=-zstack-size={STACK_BYTES}");
 }

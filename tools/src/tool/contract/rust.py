@@ -108,15 +108,27 @@ class Rust:
     def read(self, expression: Expression) -> str:
         return f"{self.result(expression)}?"
 
-    def result(self, expression: Expression) -> str:
-        """Return the expression reading one value from `input`, as a `Result`."""
+    def nest(self, expression: Expression) -> str:
+        """Return `read` inside a recursive type's decoder, which carries its `depth`."""
+        return f"{self.result(expression, 0)}?"
+
+    def result(self, expression: Expression, level: int | None = None) -> str:
+        """Return the expression reading one value from `input`, as a `Result`.
+
+        With a `level`, a recursive type is read `level` lists or maps below `depth`.
+        """
         match expression.kind:
             case "scalar":
                 return self.READ[expression.name]
+            case "named" if level is not None and expression.name in self.binding.recursive:
+                depth = f"depth + {level}" if level else "depth"
+                return f"{expression.name}::nested(input, {depth})"
             case "named":
                 return f"{expression.name}::decode(input)"
             case _:
-                return f"input.{expression.kind}(&mut |input| {self.result(expression.wrapped)})"
+                inner = None if level is None else level + (expression.kind != "option")
+                read = self.result(expression.wrapped, inner)
+                return f"input.{expression.kind}(&mut |input| {read})"
 
     def members(self, fields: Fields) -> str:
         return "".join(f"    pub {self.field(name)}: {self.type(e)},\n" for name, e in fields)
@@ -166,12 +178,33 @@ class Rust:
             f"impl {shape.name} {{\n"
             + self.codec(
                 f"    pub fn encode(&self, out: &mut Writer) {{\n{encodes}    }}\n",
-                "    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {\n"
-                f"        Ok(Self{self.literal(shape.fields, 'read')})\n    }}\n",
+                self.decoder(shape, f"Self{self.literal(shape.fields, self.render(shape))}"),
                 writes=writes,
                 reads=reads,
             )
             + "}\n"
+        )
+
+    def render(self, shape: Shape) -> str:
+        return "nest" if shape.name in self.binding.recursive else "read"
+
+    def decoder(self, shape: Shape, body: str) -> str:
+        """Return the decoder reading `Self` as `body` spells it.
+
+        A type that names itself recurses once a level its input nests, so its decoder carries
+        the depth and refuses past `value::MAX_DEPTH`, as a value's own decoder does: the stack
+        it may take is then bounded by that limit, never by the input.
+        """
+        signature = "    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {\n"
+        if shape.name not in self.binding.recursive:
+            return f"{signature}        Ok({body})\n    }}\n"
+        return (
+            f"{signature}        Self::nested(input, 0)\n    }}\n\n"
+            "    fn nested(input: &mut Reader<'_>, depth: usize) -> Result<Self, Refusal> {\n"
+            "        if depth > value::MAX_DEPTH {\n"
+            "            return Err(input.refusal_at(input.at(), "
+            '"a value nested within the depth limit"));\n'
+            f"        }}\n        Ok({body})\n    }}\n"
         )
 
     @staticmethod
@@ -193,7 +226,8 @@ class Rust:
             + "            }\n"
             for index, (name, fields) in enumerate(variants)
         )
-        decodes = self.arms([(name, self.literal(fields, "read")) for name, fields in variants])
+        render = self.render(shape)
+        decodes = self.arms([(name, self.literal(fields, render)) for name, fields in variants])
         count = len(variants)
         return (
             f"#[derive(Clone, Debug, PartialEq)]\npub enum {shape.name} {{\n{declared}}}\n\n"
@@ -201,8 +235,7 @@ class Rust:
             + self.codec(
                 f"    pub fn encode(&self, out: &mut Writer) {{\n        match self {{\n{encodes}"
                 "        }\n    }\n",
-                "    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {\n"
-                f"        Ok(match input.tag({count})? {{\n{decodes}        }})\n    }}\n",
+                self.decoder(shape, f"match input.tag({count})? {{\n{decodes}        }}"),
                 writes=writes,
                 reads=reads,
             )
@@ -228,8 +261,7 @@ class Rust:
             + self.codec(
                 "    pub fn encode(&self, out: &mut Writer) {\n"
                 f"        out.u64(match self {{\n{encodes}        }});\n    }}\n",
-                "    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {\n"
-                f"        Ok(match input.tag({count})? {{\n{decodes}        }})\n    }}\n",
+                self.decoder(shape, f"match input.tag({count})? {{\n{decodes}        }}"),
                 writes=writes,
                 reads=reads,
             )

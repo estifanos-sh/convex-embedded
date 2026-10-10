@@ -39,7 +39,7 @@ pub(crate) fn project_shaped(
     let mut projector = Projector {
         engine,
         observed: HashMap::default(),
-        path: Vec::new(),
+        path: HashSet::default(),
         rich: HashSet::default(),
     };
     if let Some(shape) = shape {
@@ -61,7 +61,7 @@ struct Projector<'a> {
     engine: &'a Engine,
     /// Each container the walk has read, so the shape's walk and the render read it once.
     observed: HashMap<Address, Option<Arc<Observed>>>,
-    path: Vec<Address>,
+    path: HashSet<Address>,
     /// The text containers the field's shape declares rich.
     rich: HashSet<Address>,
 }
@@ -129,23 +129,46 @@ impl Projector<'_> {
 
     /// `id` rendered at `depth`, the nesting level its own array or object would take.
     fn container(&mut self, id: Address, depth: usize) -> Result<Value, StorageError> {
-        let Some(observed) = self.observed(id) else {
-            return Ok(Value::Null);
-        };
-        if self.path.contains(&id) {
-            return Ok(Value::Null);
+        let mut chain = Vec::new();
+        let value = self.resolve(id, depth, &mut chain);
+        for id in &chain {
+            self.path.remove(id);
         }
-        let nests = matches!(
-            &*observed,
-            Observed::Map(_) | Observed::Set(_) | Observed::Sequence(_) | Observed::Tree(_)
-        );
-        if nests && depth > FIELD_DEPTH {
-            return Ok(Value::Null);
-        }
-        self.path.push(id);
-        let value = self.observe(id, &observed, depth);
-        self.path.pop();
         value
+    }
+
+    /// `id` rendered at `depth`, each container it passes through recorded in `chain`.
+    ///
+    /// A cell holding a reference renders what it names at its own depth, so nothing but the
+    /// field's containers bounds a chain of cells: it is followed in a loop, never on the stack.
+    fn resolve(
+        &mut self,
+        mut id: Address,
+        depth: usize,
+        chain: &mut Vec<Address>,
+    ) -> Result<Value, StorageError> {
+        loop {
+            let Some(observed) = self.observed(id) else {
+                return Ok(Value::Null);
+            };
+            if !self.path.insert(id) {
+                return Ok(Value::Null);
+            }
+            chain.push(id);
+            if let Observed::Cell(Some(CanonicalValue::Container { container_id, .. })) = &*observed
+            {
+                id = Address::Created(*container_id);
+                continue;
+            }
+            let nests = matches!(
+                &*observed,
+                Observed::Map(_) | Observed::Set(_) | Observed::Sequence(_) | Observed::Tree(_)
+            );
+            if nests && depth > FIELD_DEPTH {
+                return Ok(Value::Null);
+            }
+            return self.observe(id, &observed, depth);
+        }
     }
 
     fn observe(
