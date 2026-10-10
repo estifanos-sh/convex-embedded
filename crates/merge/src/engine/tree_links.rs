@@ -5,6 +5,7 @@
 //!
 //! Each node keeps, over its splay subtree, the node of lowest key on its preferred path.
 
+use super::super::arena::Arena;
 use super::Priority;
 
 const NONE: usize = usize::MAX;
@@ -22,7 +23,7 @@ struct Link {
 
 #[derive(Clone, Default)]
 pub(super) struct Links {
-    links: Vec<Link>,
+    links: Arena<Link>,
 }
 
 impl Links {

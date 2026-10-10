@@ -22,6 +22,7 @@ mod clock_tree;
 mod container;
 pub(crate) mod context;
 pub use context::{empty_context_root, rescoped_roots};
+mod arena;
 mod few;
 mod fold;
 mod later;

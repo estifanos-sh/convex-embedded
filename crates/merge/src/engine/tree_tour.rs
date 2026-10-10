@@ -12,6 +12,7 @@
 //! out of its tree whole, and every token whose `y` is outside it is taken out first, so the
 //! token a treap node keeps stays the right one.
 
+use super::super::arena::Arena;
 use super::Priority;
 
 const NONE: usize = usize::MAX;
@@ -37,10 +38,10 @@ pub(super) struct Token {
 
 #[derive(Clone, Default)]
 pub(super) struct Tour {
-    elements: Vec<Element>,
-    free: Vec<usize>,
-    open: Vec<usize>,
-    close: Vec<usize>,
+    elements: Arena<Element>,
+    free: imbl::Vector<usize>,
+    open: imbl::Vector<usize>,
+    close: imbl::Vector<usize>,
     minted: u64,
     /// Elements whose children changed, to recompute once the treaps are whole again.
     touched: Vec<usize>,
@@ -50,8 +51,8 @@ impl Tour {
     pub(super) fn push(&mut self) {
         let open = self.element(None);
         let close = self.element(None);
-        self.open.push(open);
-        self.close.push(close);
+        self.open.push_back(open);
+        self.close.push_back(close);
         self.merge(open, close);
         self.finish();
     }
@@ -98,7 +99,7 @@ impl Tour {
         let (_, right) = self.split(rest, 1);
         self.merge(left, right);
         self.finish();
-        self.free.push(token);
+        self.free.push_back(token);
         self.elements[token].token.take()
     }
 
@@ -145,8 +146,8 @@ impl Tour {
             first: NONE,
             token,
         };
-        if let Some(at) = self.free.pop() {
-            self.elements[at] = element;
+        if let Some(at) = self.free.pop_back() {
+            self.elements.set(at, element);
             self.touched.push(at);
             at
         } else {

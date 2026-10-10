@@ -14,9 +14,11 @@
 //! A placement whose anchor is not a placement under the same parent anchors nothing and renders
 //! nowhere, as the walk that never reaches it.
 
-use crate::hash::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet, PersistentMap, PersistentSet};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+
+use super::super::arena::Arena;
 
 use super::super::few::Few;
 use super::super::order::{Chunk, Item, Order};
@@ -26,22 +28,22 @@ use crate::OperationId;
 #[derive(Default, Clone)]
 pub(in crate::engine) struct Membership {
     /// Every node named so far, by id, as an index into `records`.
-    pub(super) nodes: HashMap<OperationId, usize>,
-    pub(super) records: Vec<Node>,
+    pub(super) nodes: PersistentMap<OperationId, usize>,
+    pub(super) records: Arena<Node>,
     /// The parent each reachable placement places under: an anchor is a gap under that parent.
-    placements: HashMap<OperationId, Parent>,
+    placements: PersistentMap<OperationId, Parent>,
     /// Placements whose anchor is not a reachable placement under their parent.
-    unreachable: HashSet<OperationId>,
+    unreachable: PersistentSet<OperationId>,
     /// The insert operations of the rendered nodes.
-    pub(super) visible: HashSet<OperationId>,
+    pub(super) visible: PersistentSet<OperationId>,
     /// Insert operations whose node's rendering flipped since activation last asked.
     pub(super) moved: HashSet<OperationId>,
     /// Every reachable placement by the gap it names, highest priority first.
-    gaps: HashMap<(Parent, Option<OperationId>), Gap>,
+    gaps: PersistentMap<(Parent, Option<OperationId>), Gap>,
     /// Unreachable placements by the parent and anchor they wait on.
-    stranded: HashMap<(Parent, OperationId), Vec<Waiting>>,
+    stranded: PersistentMap<(Parent, OperationId), Vec<Waiting>>,
     /// Each parent's reachable placements in walk order.
-    pub(super) siblings: HashMap<Parent, Siblings>,
+    pub(super) siblings: PersistentMap<Parent, Siblings>,
     /// Nodes every candidate of which the cycle law refused, unretracted: they render at the top,
     /// after the walked roots, in id order.
     pub(super) fallback: Fallback,
@@ -80,7 +82,7 @@ pub(super) struct Node {
     pub(super) selected: Option<Priority>,
     /// Where the selected placement puts the node.
     pub(super) parent: Parent,
-    children: HashSet<usize>,
+    children: PersistentSet<usize>,
     retracts: usize,
     pub(super) rendered: bool,
     /// The node's entry while it renders, kept so a read borrows it.
@@ -99,7 +101,7 @@ impl Node {
             candidates: Few::default(),
             selected: None,
             parent: Parent::default(),
-            children: HashSet::default(),
+            children: PersistentSet::default(),
             retracts: 0,
             rendered: false,
             entry: None,
@@ -165,7 +167,7 @@ impl Item for Placed {
 #[derive(Clone, Default)]
 pub(super) struct Fallback {
     pub(super) order: Order<Fallen>,
-    held: HashSet<usize>,
+    held: PersistentSet<usize>,
 }
 
 #[derive(Clone)]
@@ -187,7 +189,7 @@ impl Item for Fallen {
 
 impl Fallback {
     fn insert(&mut self, id: OperationId, node: usize) {
-        if !self.held.insert(node) {
+        if self.held.insert(node).is_some() {
             return;
         }
         match self.order.seek(|held| held.id.cmp(&id)) {
@@ -205,7 +207,7 @@ impl Fallback {
     }
 
     fn remove(&mut self, id: OperationId, node: usize) {
-        if !self.held.remove(&node) {
+        if self.held.remove(&node).is_none() {
             return;
         }
         if let Some((label, at)) = self.order.seek(|held| held.id.cmp(&id)) {
