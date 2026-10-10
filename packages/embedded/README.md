@@ -390,22 +390,46 @@ apps, which need none).
 
 ## Revisions
 
-`revisions(table)` returns a replicated table's revision functions, ready to export:
+`revisions(table)` returns the revision helpers of a replicated table. They are not functions of
+their own: the application calls them from inside its own replicated queries and mutations, after
+checking that the caller may reach the row, as it checks any other read or write.
 
 <!-- sample: demos/quickstart/convex/history.ts -->
 
 ```ts
-import { revisions } from "./embedded";
+const history = revisions("notes");
 
-export const { create, get, list, restore, remove } = revisions("notes");
+// Every note is shared in the quickstart, so a caller may reach the revisions of any note that
+// exists. An application with owners checks them where each handler checks this.
+
+export const restore = replicated.mutation({
+  args: { id: v.id("notes"), revId: v.string() },
+  handler: async (ctx, { id, revId }) => {
+    if ((await ctx.db.get(id)) === null) throw new Error("Note not found.");
+    return await history.restore(ctx, id, revId);
+  },
+});
 ```
 
-`create({ id })` keeps the row's values as they stand, collaborative ones included (a savepoint,
-by value: an empty or never-written field is kept as its empty value).
-`list({ where: { id }, paginationOpts })` and `get({ id, revId })` read what is kept, including
-every write the deployment refused (its `origin` is `rejected`). `restore({ id, revId })` patches a
-revision's values back over the row as an ordinary replicated mutation, so a collaborative field
-merges with whatever other writers changed since. All of them work offline.
+Every helper takes `ctx` first and the row's `Id<table>`:
+
+- `create(ctx, id)` keeps the row's values as they stand, collaborative ones as a read renders
+  them (an empty or never-written field is kept as its empty value). A revision is named by the
+  hash of that state, the row and every id in its values named as every replica names them, so
+  one state of a row is kept once and has one `revId` on the device and the deployment.
+- `list(ctx, id, paginationOpts)` returns a `PaginationResult` of the row's revisions, newest
+  first, as `.paginate()` does, and `get(ctx, id, revId)` one of them or `null`. They include
+  every write the deployment refused (its `origin` is `rejected`), which the device keeps on its
+  own. A page of a query that lists them discloses them, so they read offline and reactively.
+- `restore(ctx, id, revId)` patches a revision's values back over the row with `ctx.db.patch`,
+  keeping the row as it stood as a `displaced` revision, so a collaborative field merges with
+  whatever other writers changed since and the restore is itself undoable. It replays as the
+  replicated mutation that called it.
+- `remove(ctx, id, revId)` deletes a retained revision. Nothing else does: a revision is kept until
+  it is removed.
+
+Each throws a `ConvexError` whose `data.code` is `EMBEDDED_INVALID_ARGUMENT` for a missing row or
+revision, or an id of another table. All of them work offline.
 
 ## Files
 
@@ -519,7 +543,7 @@ acknowledged write means.
 | `/bun/native`                                             | `native`, the addon a `bun build --compile` binary passes as `native` to embed it                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `/schema`                                                 | `defineEmbeddedSchema`, `replicatedTable`, `localTable`, `EmbeddedSchema`; the data models `DeviceDataModel`, `ReplicatedDataModel` and `ServerDataModel` of a schema; `EmbeddedTableValidator`                                                                                                                                                                                                                                                                                                      |
 | `/values`                                                 | `e` (`text`, `count`, `set`, `doc`, `list`, `tree`, `cell`); `EmbeddedValue`, `RichText`                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `/server`                                                 | `defineEmbedded` and the `Embedded` it returns (`replicated`, `revisions`, `page`, `pull`, `push`), `DefineEmbeddedOptions`; `Replicated`, `EmbeddedQueryCtx`, `EmbeddedMutationCtx`; `Pull`, `Push`; `revisionValidator`, `revisionPageValidator`, `revisionOriginValidator`, `revisionStatusValidator`, `EmbeddedRevision`                                                                                                                                                                         |
+| `/server`                                                 | `defineEmbedded` and the `Embedded` it returns (`replicated`, `revisions`, `page`, `pull`, `push`), `DefineEmbeddedOptions`; `Replicated`, `EmbeddedQueryCtx`, `EmbeddedMutationCtx`; `Revisions`, `Revision`; `Pull`, `Push`; `revisionValidator`, `revisionPageValidator`, `revisionOriginValidator`, `revisionStatusValidator`, `EmbeddedRevision`                                                                                                                                                |
 | `/local`                                                  | types of device-only functions: `Local`, `LocalQuery`, `LocalMutation`, `LocalAction`, `LocalQueryCtx`, `LocalMutationCtx`, `LocalActionCtx`, `LocalFunction`, `LocalFunctionArgs`, `LocalFunctionReturns`, `LocalBuilder`, `PublicLocalQuery`, `PublicLocalMutation`                                                                                                                                                                                                                                |
 | `/vite`                                                   | `convexEmbedded` (also the default export), `ConvexEmbeddedPluginOptions`                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `/metro`                                                  | `withConvexEmbedded`, `ConvexEmbeddedMetroOptions`                                                                                                                                                                                                                                                                                                                                                                                                                                                   |

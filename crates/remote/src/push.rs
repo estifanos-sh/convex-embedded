@@ -499,6 +499,8 @@ pub struct RevisionCheckpoint {
     pub operation: String,
     pub table: String,
     pub row_id: String,
+    /// The content address a `create` or `retain` names its revision by, which the replay keeps.
+    pub rev_id: Option<String>,
     /// The revision a restore of a refused write carries: the deployment never held one it denied.
     pub revision: Option<Value>,
     /// Where `revision` names a local id; dispatch maps each to its hosted id.
@@ -512,6 +514,10 @@ impl RevisionCheckpoint {
             .text("operation", &self.operation)
             .text("table", &self.table)
             .text("rowId", &self.row_id);
+        let object = match &self.rev_id {
+            Some(rev_id) => object.text("revId", rev_id),
+            None => object,
+        };
         match &self.revision {
             Some(revision) => object.value("revision", revision.clone()),
             None => object,
@@ -526,6 +532,7 @@ impl RevisionCheckpoint {
             operation: checkpoint.operation,
             table: checkpoint.table,
             row_id: checkpoint.row_id,
+            rev_id: checkpoint.rev_id,
             revision: checkpoint.revision,
             id_paths: checkpoint.id_paths,
         }

@@ -5,7 +5,8 @@
  * and `mobile` identities. The push endpoint's JSON is built from it only as the request is sent.
  *
  * An insert's, schedule's, upload's and revision checkpoint's ordinal is its place in its list,
- * and each names the record's own mutation.
+ * and each names the record's own mutation. A `create` or `retain` checkpoint names the revision
+ * by the content address its device gave it, which the replay keeps.
  */
 export const PUSH_DECLARATION = {
   root: "Push",
@@ -32,6 +33,7 @@ export const PUSH_DECLARATION = {
         operation: "str",
         table: "str",
         rowId: "str",
+        revId: "str?",
         revision: "value?",
         idPaths: "str[]",
       },

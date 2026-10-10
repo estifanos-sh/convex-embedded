@@ -14,7 +14,8 @@ import { record, text } from "../lib/record";
 import { getTimerTime } from "../lib/time";
 import type { CommitOptions, ScheduledFunctionKind } from "../storage/types";
 import { mapped, type Writer } from "./database";
-import { owner } from "./doc";
+import { alias, owner } from "./doc";
+import { revisionAddress } from "../lib/hash";
 import { Pointer } from "../lib/pointer";
 import { validatorIdReferences } from "../schema/id";
 import type { Core } from "./core";
@@ -39,6 +40,7 @@ interface RevisionReplay {
     operation: "create" | "retain" | "restore";
     rowId: string;
     table: string;
+    revId?: string;
     revision?: Record<string, unknown>;
     /** Where `revision` names a local id, which the push maps to its hosted one. */
     idPaths?: string[];
@@ -167,9 +169,9 @@ export class Mutations {
       pending: tx !== undefined,
     });
     if (revision === "create" || revision === "retain") {
+      const expected = revisionRestore(checked);
       if (revision === "create") {
         const current = await revisionCurrent(root.writer(core.scope), checked);
-        const expected = revisionRestore(checked);
         if (
           current.deleted !== expected.deleted ||
           (!expected.deleted && !Value.equal(current.value, expected.value))
@@ -179,6 +181,8 @@ export class Mutations {
           );
         }
       }
+      const revId = await revisionAddressed(core, expected);
+      checked = { ...checked, revId };
       if (replay) {
         const ordinal = replay.nextCheckpointOrdinal;
         replay.checkpoints.push({
@@ -186,6 +190,7 @@ export class Mutations {
           operation: revision,
           rowId: String(checked.rowId),
           table: String(checked.table),
+          revId,
         });
         replay.nextCheckpointOrdinal += 1;
         checked = {
@@ -390,6 +395,7 @@ export class Mutations {
             operation: checkpoint.operation,
             table: checkpoint.table,
             rowId: checkpoint.rowId,
+            ...(checkpoint.revId === undefined ? {} : { revId: checkpoint.revId }),
             ...(checkpoint.revision === undefined
               ? {}
               : { revision: Value.check(checkpoint.revision) }),
@@ -503,6 +509,32 @@ function revisionRestore(fields: Record<string, unknown>): RevisionRestore {
     deleted,
     ...(!deleted && { value: Value.plain(fields.value) }),
   };
+}
+
+/** The revision's content address, its row and each id in its values named by lineage id. */
+async function revisionAddressed(core: Core, row: RevisionRestore): Promise<string> {
+  const document = core.scope.schema.get(row.table)?.document;
+  let value: unknown = row.value === undefined ? undefined : structuredClone(row.value);
+  if (value !== undefined && document !== undefined)
+    for (const { path, table, id } of validatorIdReferences(document, value))
+      value = Pointer.write(value, path, await lineage(core, table, id));
+  return await revisionAddress({
+    table: row.table,
+    lineage: await lineage(core, row.table, row.rowId),
+    deleted: row.deleted,
+    value,
+  });
+}
+
+/**
+ * The id every replica names a row by: a row pulled from the deployment under the id a pull gives
+ * it by its hosted id, any other by the id this replica holds it under (`Database.#lineage`).
+ */
+async function lineage(core: Core, table: string, id: string): Promise<string> {
+  if (owner(id) !== table) return id;
+  const mapping = await core.store.id.read(table, id);
+  const convexId = mapping?.mapping === "mapped" ? mapping.convexId : undefined;
+  return convexId !== undefined && id === alias(table, convexId) ? convexId : id;
 }
 
 function refused(revision: Record<string, unknown> | undefined): boolean {

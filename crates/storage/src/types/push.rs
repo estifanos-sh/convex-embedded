@@ -157,6 +157,7 @@ pub struct Checkpoint {
     pub operation: String,
     pub table: String,
     pub row_id: String,
+    pub rev_id: Option<String>,
     pub revision: Option<Value>,
     pub id_paths: Vec<String>,
 }
@@ -166,6 +167,9 @@ impl Checkpoint {
         out.str(&self.operation);
         out.str(&self.table);
         out.str(&self.row_id);
+        out.option(self.rev_id.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
         out.option(self.revision.as_ref(), &mut |out, v0| {
             Value::write(v0, out);
         });
@@ -179,6 +183,7 @@ impl Checkpoint {
             operation: input.str()?,
             table: input.str()?,
             row_id: input.str()?,
+            rev_id: input.option(&mut |input| input.str())?,
             revision: input.option(&mut |input| Value::read(input))?,
             id_paths: input.list(&mut |input| input.str())?,
         })

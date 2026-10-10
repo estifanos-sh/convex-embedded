@@ -168,7 +168,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replicaId: string;
                 replicaRoot: string;
                 runtime: {
-                  contractId: "sha256:3432b156326325bfa84e6a02cb8ca20bb0df72f4284a4d2b52a825f523e7ebf9";
+                  contractId: "sha256:cc7305bb54e11ce6d4af5fd0242c0b177eb06493f52625f058e6122b4e065117";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -219,7 +219,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:3432b156326325bfa84e6a02cb8ca20bb0df72f4284a4d2b52a825f523e7ebf9";
+                  contractId: "sha256:cc7305bb54e11ce6d4af5fd0242c0b177eb06493f52625f058e6122b4e065117";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -606,6 +606,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           deleted: boolean;
           replay?: { createdAt: number; mutationId: string; ordinal: number };
+          revId?: string;
           rowId: string;
           table: string;
           value?: any;
@@ -709,6 +710,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           deleted: boolean;
           origin: "savepoint" | "rejected" | "displaced" | "delete";
           replay?: { createdAt: number; mutationId: string; ordinal: number };
+          revId?: string;
           rowId: string;
           table: string;
           value?: any;

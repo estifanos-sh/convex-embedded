@@ -3,7 +3,6 @@ import type { PaginationOptions } from "convex/server";
 import type { internal } from "./_generated/api";
 import { errorMessage, hostedError } from "../lib/error";
 import { Reference } from "../lib/reference";
-import { hashValue } from "../lib/hash";
 import { pagination } from "../merge/wire";
 import type { Doc, MutationCtx, QueryCtx } from "./server";
 import { RevisionCursor } from "./cursor";
@@ -69,8 +68,10 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * Retain a revision of the row's value; with `idempotent`, a revision already holding the same
-   * value is returned instead.
+   * Retain a revision of the row's value under `revId`, the content address its caller derived
+   * from the row and value as every replica names them (`server/revision.ts`,
+   * `runtime/mutation.ts`). A revision already held under it is that revision: one state is held
+   * once.
    */
   async create(
     this: Revisions<MutationCtx>,
@@ -80,31 +81,19 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       value?: unknown;
       deleted: boolean;
       origin: Origin;
+      revId?: string;
       replay?: { mutationId: string; ordinal: number; createdAt: number };
-      idempotent?: boolean;
       groupId?: string;
     },
   ) {
-    const fingerprint = await hashValue({
-      deleted: args.deleted,
-      value: args.deleted ? null : args.value,
-    });
-    if (args.idempotent) {
-      const existing = await this.ctx.db
-        .query("revisions")
-        .withIndex("by_table_and_rowid_and_fingerprint", (q) =>
-          q.eq("table", args.table).eq("rowId", args.rowId).eq("fingerprint", fingerprint),
-        )
-        .take(1);
-      if (existing[0]) return Revisions.#value(existing[0]);
-    }
-    // A replayed revision's id is the one its device minted from the mutation and ordinal.
-    const revId =
-      args.replay === undefined
-        ? crypto.randomUUID()
-        : (
-            await hashValue({ mutationId: args.replay.mutationId, ordinal: args.replay.ordinal })
-          ).slice(0, 32);
+    const { revId } = args;
+    if (revId === undefined)
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "A revision is created only inside a replicated function.",
+      );
+    const existing = await this.#read(args.table, args.rowId, revId);
+    if (existing) return Revisions.#value(existing);
     await this.ctx.db.insert("revisions", {
       revId,
       groupId: args.groupId ?? args.replay?.mutationId ?? crypto.randomUUID(),
@@ -114,7 +103,6 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       status: "retained",
       ...(args.value === undefined ? {} : { value: args.value }),
       deleted: args.deleted,
-      fingerprint,
       createdAt: args.replay?.createdAt ?? readTime(),
     });
     await this.#changed(args.table, args.rowId);

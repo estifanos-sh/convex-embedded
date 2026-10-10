@@ -87,6 +87,8 @@ const replayValidator = v.object({
         operation: v.union(v.literal("create"), v.literal("retain")),
         table: v.string(),
         rowId: v.string(),
+        /** The content address the device named the revision by, which the replay keeps. */
+        revId: v.string(),
       }),
       // A restore of a refused write carries the revision its device restored: the deployment
       // never holds a write it denied.

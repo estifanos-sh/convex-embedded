@@ -258,7 +258,7 @@ export function App(): ReactElement {
       selectedDocumentId === null || !historyOpen
         ? null
         : client.watch(api.rev.list, {
-            where: { id: selectedDocumentId },
+            id: selectedDocumentId,
             paginationOpts: { cursor: null, numItems: 64 },
           }),
     [historyOpen, selectedDocumentId],

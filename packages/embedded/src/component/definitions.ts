@@ -21,8 +21,9 @@ const row = {
   deleted: v.boolean(),
 };
 const replay = v.object({ mutationId: v.string(), ordinal: v.number(), createdAt: v.number() });
-const created = { ...row, replay: replay.optional() };
-const retained = { ...row, origin: revisionOriginValidator, replay: replay.optional() };
+// `revId` is the content address the replicated function's runtime derives and adds to the call.
+const created = { ...row, revId: v.optional(v.string()), replay: replay.optional() };
+const retained = { ...created, origin: revisionOriginValidator };
 const listed = {
   where: v.object({ table: v.string(), rowId: v.string() }),
   paginationOpts: paginationOptsValidator,
@@ -36,19 +37,12 @@ const disclosed = v.object({
 const disclosedPage = v.object({ ...revisionPageValidator.fields, page: v.array(disclosed) });
 
 export const revisionFunctions = {
-  /**
-   * Retain a savepoint of the row's value. One without a replay identity dedups against an equal
-   * one; a replayed one is recorded under the identity its device gave it.
-   */
+  /** Retain a savepoint of the row's value, under the content address the call names. */
   create: {
     args: created,
     returns: revisionValidator,
     handler: (ctx: MutationCtx, args: ObjectType<typeof created>, holder?: Holder) =>
-      new Revisions(ctx, holder).create({
-        ...args,
-        origin: "savepoint",
-        idempotent: args.replay === undefined,
-      }),
+      new Revisions(ctx, holder).create({ ...args, origin: "savepoint" }),
   },
 
   /**
@@ -59,7 +53,7 @@ export const revisionFunctions = {
     args: retained,
     returns: revisionValidator,
     handler: (ctx: MutationCtx, args: ObjectType<typeof retained>, holder?: Holder) =>
-      new Revisions(ctx, holder).create({ ...args, idempotent: args.origin === "displaced" }),
+      new Revisions(ctx, holder).create(args),
   },
 
   get: {

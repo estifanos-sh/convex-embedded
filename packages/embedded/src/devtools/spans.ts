@@ -119,7 +119,7 @@ export function alerts(events: readonly Span[]): Alert[] {
     found.push({
       at: ticks.find((span) => retainedRevisions(span).length > 0)?.start ?? 0,
       detail:
-        "The deployment refused a local edit, which was kept as a rejected revision. The document no longer shows it; read it back through rev.list.",
+        "The deployment refused a local edit, which was kept as a rejected revision. The document no longer shows it; read it back through the list helper of revisions(table).",
       kind: "retained-revisions",
       severity: "alarm",
       title:

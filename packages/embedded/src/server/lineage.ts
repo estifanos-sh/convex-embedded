@@ -36,6 +36,36 @@ export class Lineages {
   async lineage<T>(table: string, field: string, value: T): Promise<T> {
     const references = this.#references(table, field, value);
     if (references.length === 0) return value;
+    const named = await this.#named(references);
+    return Lineages.#rewrite(field, value, references, named);
+  }
+
+  /**
+   * A row and its values as every replica names them: the row by its lineage id, and each id its
+   * table's validator types inside the values by its lineage id.
+   */
+  async row(
+    table: string,
+    id: string,
+    value: Record<string, unknown> | undefined,
+  ): Promise<{ id: string; value: Record<string, unknown> | undefined }> {
+    const document = this.installation.documents.get(table);
+    const references =
+      document === undefined || value === undefined ? [] : validatorIdReferences(document, value);
+    const named = await this.#named([...references, { table, id }]);
+    if (value === undefined || references.length === 0) return { id: named({ table, id }), value };
+    const copy = structuredClone(value);
+    for (const reference of references) {
+      const next = named(reference);
+      if (next !== reference.id) Pointer.write(copy, reference.path, next);
+    }
+    return { id: named({ table, id }), value: copy };
+  }
+
+  /** The lineage id of each hosted row `references` names, looking up only those not yet known. */
+  async #named(
+    references: readonly { table: string; id: string }[],
+  ): Promise<(reference: { table: string; id: string }) => string> {
     const pending = references.filter(
       ({ table: owner, id }) =>
         !this.#inserted.has(`${owner}\u0000${id}`) && !this.#read.has(`${owner}\u0000${id}`),
@@ -49,10 +79,10 @@ export class Lineages {
     const answered = new Map(
       pending.map(({ table: owner, id }, index) => [`${owner}\u0000${id}`, found[index] ?? id]),
     );
-    return Lineages.#rewrite(field, value, references, ({ table: owner, id }) => {
+    return ({ table: owner, id }) => {
       const key = `${owner}\u0000${id}`;
       return this.#inserted.get(key) ?? this.#read.get(key) ?? answered.get(key) ?? id;
-    });
+    };
   }
 
   /**

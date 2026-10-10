@@ -234,7 +234,6 @@ impl Txn<'_> {
         row.insert("rowId".to_owned(), text(local_id));
         row.insert("origin".to_owned(), text(origin));
         row.insert("status".to_owned(), text("retained"));
-        row.insert("fingerprint".to_owned(), text(&revision.archived_rev_id));
         // The deployment dates its copy by when the device ran the write; so does this one.
         row.insert(
             "createdAt".to_owned(),

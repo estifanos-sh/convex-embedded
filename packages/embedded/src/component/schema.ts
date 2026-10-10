@@ -516,11 +516,9 @@ export default defineSchema({
     parentRevId: v.string().optional(),
     value: v.any().optional(),
     deleted: v.boolean(),
-    fingerprint: v.string(),
     createdAt: v.number(),
   })
     .index("by_revid", ["revId"])
-    .index("by_table_and_rowid_and_fingerprint", ["table", "rowId", "fingerprint"])
     .index("by_table_and_rowid_and_status", ["table", "rowId", "status"])
     .index("by_table_and_rowid_and_createdat_and_revid", ["table", "rowId", "createdAt", "revId"]),
 });

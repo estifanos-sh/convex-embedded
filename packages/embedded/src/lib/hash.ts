@@ -11,6 +11,23 @@ export async function hashValue(value: unknown): Promise<string> {
   return sha256Bytes(out.finish());
 }
 
+/**
+ * A revision's content address: the hash of its row and values as every replica names them, the
+ * row and each id inside its values by lineage id, so one state of one row has one id on the
+ * device and the deployment alike.
+ */
+export async function revisionAddress(row: {
+  table: string;
+  lineage: string;
+  deleted: boolean;
+  value?: unknown;
+}): Promise<string> {
+  const value = row.deleted ? null : (row.value ?? null);
+  return (
+    await hashValue({ table: row.table, row: row.lineage, deleted: row.deleted, value })
+  ).slice(0, 32);
+}
+
 /** The SHA-256 of bytes, as a Convex `v.bytes()` value holds it. */
 export function bytesHash(bytes: BufferSource): ArrayBuffer {
   return sha256Digest(

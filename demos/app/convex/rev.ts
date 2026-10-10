@@ -1,15 +1,43 @@
 import { revisionValidator } from "@estifanos-sh/convex-embedded/server";
+import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
 import { components } from "./_generated/api";
 import { replicated, revisions } from "./embedded";
 
-export const { get, list, remove } = revisions("documents");
-
+const history = revisions("documents");
 const { rev } = components.embedded;
 
 /** A revision as a result: its row named by the table's id, so a replay maps it as the device's. */
 const revisionResult = v.object({ ...revisionValidator.fields, rowId: v.id("documents") });
+
+// The demo's access rule: every document is shared, so a caller may reach the revisions of any
+// document that exists. An application with owners checks them where each handler checks this.
+export const get = replicated.query({
+  args: { id: v.id("documents"), revId: v.string() },
+  returns: v.union(revisionResult, v.null()),
+  handler: async (ctx, { id, revId }) => {
+    if ((await ctx.db.get(id)) === null) throw new Error("Document not found.");
+    return await history.get(ctx, id, revId);
+  },
+});
+
+export const list = replicated.query({
+  args: { id: v.id("documents"), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { id, paginationOpts }) => {
+    if ((await ctx.db.get(id)) === null) throw new Error("Document not found.");
+    return await history.list(ctx, id, paginationOpts);
+  },
+});
+
+export const remove = replicated.mutation({
+  args: { id: v.id("documents"), revId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { id, revId }) => {
+    if ((await ctx.db.get(id)) === null) throw new Error("Document not found.");
+    return await history.remove(ctx, id, revId);
+  },
+});
 
 /**
  * Saves a document and its blocks in one transaction: a revision of the document row, and each
@@ -19,22 +47,15 @@ export const create = replicated.mutation({
   args: { id: v.id("documents") },
   returns: revisionResult,
   handler: async (ctx, { id }) => {
-    const document = await ctx.db.get(id);
-    if (document === null) throw new Error("Document not found.");
-    const { _id, _creationTime, ...value } = document;
-    const created = await ctx.runMutation(rev.create, {
-      table: "documents",
-      rowId: id,
-      value,
-      deleted: false,
-    });
+    if ((await ctx.db.get(id)) === null) throw new Error("Document not found.");
+    const created = await history.create(ctx, id);
     const blocks = await ctx.db
       .query("blocks")
       .withIndex("by_documentId", (q) => q.eq("documentId", id))
       .collect();
     for (const { _id: block, _creationTime: _, ...saved } of blocks)
       await ctx.db.insert("savedBlocks", { ...saved, revId: created.revId, block });
-    return { ...created, rowId: id };
+    return created;
   },
 });
 
@@ -46,6 +67,7 @@ export const restore = replicated.mutation({
   args: { id: v.id("documents"), revId: v.string() },
   returns: revisionResult,
   handler: async (ctx, { id, revId }) => {
+    if ((await ctx.db.get(id)) === null) throw new Error("Document not found.");
     const revision = await ctx.runMutation(rev.restore, { table: "documents", rowId: id, revId });
     if (revision.deleted) {
       await ctx.db.delete(id);

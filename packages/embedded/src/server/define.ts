@@ -1,6 +1,4 @@
-import { paginationOptsValidator, type TableNamesInDataModel } from "convex/server";
-import { hostedError } from "../lib/error";
-import { v } from "convex/values";
+import type { TableNamesInDataModel } from "convex/server";
 
 import type { ComponentApi } from "../component/_generated/component";
 import type { EmbeddedSchema, MergeField, ReplicatedDataModel } from "../schema/define";
@@ -10,8 +8,7 @@ import { Push } from "./push";
 import type { FunctionManifest } from "./query";
 import { Installation } from "./installation";
 import { Replicated } from "./replicated";
-import { Restored } from "./restored";
-import { revisionPageValidator, revisionValidator } from "../contract/revision";
+import { Revisions } from "./revisions";
 
 export type EmbeddedComponent = ComponentApi<string | undefined>;
 export type MergeFields = ReadonlyMap<string, ReadonlyMap<string, MergeField>>;
@@ -31,8 +28,8 @@ export type DefineEmbeddedOptions<Schema extends EmbeddedSchema> = {
 
 /**
  * The server builders and transport functions of one embedded application: `replicated` for
- * functions that can execute on a device, `revisions` for a table's retained rows, and the `pull`,
- * `push` and `page` endpoints a client replicates through.
+ * functions that can execute on a device, `revisions` for the helpers over a table's retained rows,
+ * and the `pull`, `push` and `page` endpoints a client replicates through.
  *
  * @typeParam Schema The schema supplied to {@link defineEmbedded}.
  */
@@ -55,112 +52,31 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
     // code beside the replicated builders.
     for (const endpoint of [this.pull, this.push, this.page])
       Object.assign(endpoint, { __embeddedPlacement: "transport" });
-    this.revisions = this.revisions.bind(this);
   }
 
   /**
-   * The revision functions of one replicated table, ready to export from a module: `create`
-   * retains the row's values as they stand, collaborative ones included, `get` and `list` read
-   * what is retained, `restore` patches a retained revision's values back over the row, and
-   * `remove` deletes one. Each is replicated: a device
-   * reads and restores its own revisions offline, among them the version of every write the
-   * deployment refused, and the deployment replays each restore as an ordinary mutation.
+   * The revisions of one replicated table, as helpers the application calls from inside its own
+   * replicated queries and mutations after checking access: `create` retains the row's values as
+   * they stand, `get` and `list` read what is retained, `restore` patches a retained revision's
+   * values back over the row, and `remove` deletes one, which is how a revision leaves: nothing
+   * else collects it. None is a function of its own, so a
+   * revision is reached only through the application's authorization.
    *
    * @example
    * ```ts
-   * export const { create, get, list, restore, remove } = embedded.revisions("documents");
+   * const history = embedded.revisions("documents");
+   * export const restore = replicated.mutation({
+   *   args: { id: v.id("documents"), revId: v.string() },
+   *   handler: async (ctx, { id, revId }) => {
+   *     await authorize(ctx, id);
+   *     return await history.restore(ctx, id, revId);
+   *   },
+   * });
    * ```
    */
-  revisions<Table extends TableNamesInDataModel<ReplicatedDataModel<Schema>>>(table: Table) {
-    const { query, mutation } = this.replicated;
-    const { rev } = this.#installation.component;
-    // A revision names its row by the table's id, so a device's result and the deployment's
-    // replay of it name one row.
-    const revision = v.object({ ...revisionValidator.fields, rowId: v.id(table) });
-    const page = v.object({ ...revisionPageValidator.fields, page: v.array(revision) });
-    const merged = this.#installation.mergeFields.get(table);
-    return {
-      create: mutation({
-        args: { id: v.id(table) },
-        returns: revision,
-        handler: async (ctx, args) => {
-          const document = await ctx.db.get(args.id);
-          if (!document) throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table} row not found.`);
-          const value = Object.fromEntries(
-            Object.entries(document).filter(([key]) => !key.startsWith("_")),
-          );
-          const created = await ctx.runMutation(rev.create, {
-            table,
-            rowId: args.id,
-            value,
-            deleted: false,
-          });
-          return { ...created, rowId: args.id };
-        },
-      }),
-      get: query({
-        args: { id: v.id(table), revId: v.string() },
-        returns: v.union(revision, v.null()),
-        handler: async (ctx, args) => {
-          const held = await ctx.runQuery(rev.get, { table, rowId: args.id, revId: args.revId });
-          return held === null ? null : { ...held, rowId: args.id };
-        },
-      }),
-      list: query({
-        args: { where: v.object({ id: v.id(table) }), paginationOpts: paginationOptsValidator },
-        returns: page,
-        handler: async (ctx, args) => {
-          const listed = await ctx.runQuery(rev.list, {
-            where: { table, rowId: args.where.id },
-            paginationOpts: args.paginationOpts,
-          });
-          return {
-            ...listed,
-            page: listed.page.map((held) => ({ ...held, rowId: args.where.id })),
-          };
-        },
-      }),
-      restore: mutation({
-        args: { id: v.id(table), revId: v.string() },
-        returns: revision,
-        handler: async (ctx, args) => {
-          const current = await ctx.db.get(args.id);
-          if (!current) throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table} row not found.`);
-          // The restore is taken first: a device's replay carries a refused write the deployment
-          // never held, and the restore is what answers it.
-          const revision = await ctx.runMutation(rev.restore, {
-            table,
-            rowId: args.id,
-            revId: args.revId,
-          });
-          if (revision.deleted) {
-            await ctx.db.delete(args.id);
-            return { ...revision, rowId: args.id };
-          }
-          // A revision is written again as a new write: a patch of its values, every plain field
-          // it leaves out cleared, and each collaborative value diffed against the field as it
-          // stands now, so what landed since stays where the value does not touch it.
-          if (revision.value !== undefined)
-            await ctx.db.patch(args.id, {
-              ...Object.fromEntries(
-                Object.keys(current)
-                  .filter((key) => !key.startsWith("_") && !merged?.has(key))
-                  .map((key) => [key, undefined]),
-              ),
-              ...revision.value,
-              ...Restored.fields(revision.value, current, new Set(merged?.keys())),
-            });
-          return { ...revision, rowId: args.id };
-        },
-      }),
-      remove: mutation({
-        args: { id: v.id(table), revId: v.string() },
-        returns: v.null(),
-        handler: async (ctx, args) =>
-          await ctx.runMutation(rev.remove, { table, rowId: args.id, revId: args.revId }),
-      }),
-    };
-  }
+  readonly revisions = <Table extends TableNamesInDataModel<ReplicatedDataModel<Schema>>>(
+    table: Table,
+  ): Revisions<ReplicatedDataModel<Schema>, Table> => new Revisions(table, this.#installation);
 }
 
 /**

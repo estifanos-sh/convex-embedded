@@ -36,6 +36,7 @@ export interface Checkpoint {
   operation: string;
   table: string;
   rowId: string;
+  revId?: string;
   revision?: ConvexValue;
   idPaths: string[];
 }
@@ -176,6 +177,11 @@ function writeCheckpoint(out: Writer, value: Checkpoint): void {
   out.str(value.operation);
   out.str(value.table);
   out.str(value.rowId);
+  if (value.revId === undefined || value.revId === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.str(value.revId);
+  }
   if (value.revision === undefined) out.byte(0);
   else {
     out.byte(1);
@@ -190,6 +196,7 @@ function readCheckpoint(input: Reader): Checkpoint {
   const $operation = input.str();
   const $table = input.str();
   const $rowId = input.str();
+  const $revId = input.bool() ? input.str() : undefined;
   const $revision = input.bool() ? input.value() : undefined;
   const $idPaths = input.list(() => input.str());
   const result: Checkpoint = {
@@ -198,6 +205,7 @@ function readCheckpoint(input: Reader): Checkpoint {
     rowId: $rowId,
     idPaths: $idPaths,
   };
+  if ($revId !== undefined) result.revId = $revId;
   if ($revision !== undefined) result.revision = $revision;
   return result;
 }

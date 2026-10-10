@@ -63,11 +63,18 @@ optimistic row outlives an applied settlement.
 
 Each such revision holds the row's after-image, collaborative values included, as the device
 rendered it after the write. The device lists its copy in the transaction that settles the write, so
-`revisions(table).list` and `get`, which are replicated, read it offline and reactively. A revision
+the `list` and `get` helpers of `revisions(table)`, called from the application's own replicated
+queries after its access check, read it offline and reactively. No revision is reached any other
+way: `revisions(table)` registers no function, and each helper runs inside the application's
+query or mutation. A revision is named by its content: the hash of its row and values with the row
+and every id in them named by lineage id, so one state of a row is one revision with one `revId`
+on every replica, and a replayed `create` keeps the `revId` its device gave it. A refused write's
+revision is named by the write and the row instead (it lives on its device alone), and a revision
+stays until the application `remove`s it. A revision
 the deployment holds replicates like any row: a page of the application's query that reads a row's
 revisions discloses each one it returns, and any revision of the row written, restored or removed
 re-runs that page, so every replica that reads the row's history pulls it and holds one row per
-`revId`. `restore` of any revision is an ordinary replicated mutation: it marks
+`revId`. `restore` of any revision is an ordinary replicated mutation's write: it marks
 the revision `active` on the device and wherever the deployment keeps it, and writes the revision's
 value over the row with `ctx.db.patch`, first keeping the row it overwrites as a `displaced`
 revision when the two differ, so a restore is itself undoable: plain fields it leaves out

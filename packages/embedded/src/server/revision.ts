@@ -1,7 +1,7 @@
 import type { FunctionReference, GenericDataModel, GenericMutationCtx } from "convex/server";
 import { hostedError } from "../lib/error";
 
-import { canonicalJson } from "../lib/hash";
+import { canonicalJson, revisionAddress } from "../lib/hash";
 import { record } from "../lib/record";
 import type { Capture } from "./capture";
 import { componentPath } from "./hosted";
@@ -87,12 +87,12 @@ export class RevisionCapture {
         );
       }
       const replay = this.replayed();
-      this.captured(operation, requested);
+      const revId = await this.addressed(operation, requested);
       const { value: _value, ...rest } = args;
       return this.project(
         await this.invoked(
           replay && operation === "create" ? this.installation.component.rev.create : ref,
-          { ...rest, ...requested, ...(replay ? { replay } : {}) },
+          { ...rest, ...requested, revId, ...(replay ? { replay } : {}) },
         ),
       );
     }
@@ -114,10 +114,11 @@ export class RevisionCapture {
     const displaced = await this.current(args);
     if (!same(displaced, this.row(selected))) {
       const replay = this.replayed();
-      this.captured("retain", displaced);
+      const revId = await this.addressed("retain", displaced);
       await this.invoked(this.installation.component.rev.retain, {
         ...displaced,
         origin: "displaced",
+        revId,
         ...(replay ? { replay } : {}),
       });
     }
@@ -198,9 +199,37 @@ export class RevisionCapture {
       : undefined;
   }
 
+  /**
+   * The content address a create or retain names its revision by: the one a replay's checkpoint
+   * carries, which its device derived and the replay keeps whatever its own run snapshots, so the
+   * revision is one row on every replica; else the row and its values as every replica names
+   * them, hashed.
+   */
+  private async addressed(operation: "create" | "retain", row: RevisionRow): Promise<string> {
+    const checkpoint = this.captured(operation, row);
+    if (checkpoint !== undefined) {
+      if (!("revId" in checkpoint))
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          `Revision checkpoint ${checkpoint.ordinal} names no revision.`,
+        );
+      return checkpoint.revId;
+    }
+    const named = await this.capture.lineages.row(row.table, row.rowId, row.value);
+    return await revisionAddress({
+      table: row.table,
+      lineage: named.id,
+      deleted: row.deleted,
+      value: named.value,
+    });
+  }
+
   /** Takes the replay's next revision checkpoint, which must name this operation on this row. */
-  private captured(operation: Checkpoint["operation"], revision: RevisionRow): void {
-    if (!this.replay) return;
+  private captured(
+    operation: Checkpoint["operation"],
+    revision: RevisionRow,
+  ): Checkpoint | undefined {
+    if (!this.replay) return undefined;
     const ordinal = this.nextCheckpointOrdinal++;
     const checkpoint = this.checkpoints.get(ordinal);
     if (!checkpoint)
@@ -221,6 +250,7 @@ export class RevisionCapture {
         `Revision checkpoint ${ordinal} targets the wrong row.`,
       );
     }
+    return checkpoint;
   }
 }
 
