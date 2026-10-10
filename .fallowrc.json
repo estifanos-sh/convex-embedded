@@ -15,7 +15,6 @@
     "packages/embedded/src/component/rev.ts",
     "packages/embedded/src/component/rows.ts",
     "packages/embedded/src/component/schema.ts",
-    "packages/embedded/src/component/tables.ts",
     "packages/embedded/src/devtools.ts",
     "packages/embedded/src/node.ts",
     "packages/embedded/src/bun.ts",
@@ -90,7 +89,6 @@
           "packages/embedded/src/component/merge/**",
           "packages/embedded/src/component/rev.ts",
           "packages/embedded/src/component/rows.ts",
-          "packages/embedded/src/component/tables.ts",
           "packages/embedded/src/component/file.ts",
           "packages/embedded/src/component/mutation.ts"
         ]

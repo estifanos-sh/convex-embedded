@@ -1,4 +1,6 @@
 use super::{scoped, subviews};
+use std::collections::HashMap;
+
 use crate::store::{IdMapping, Ident, StorageError, TablePlacement};
 
 /// The shortest hosted id, a deployment table numbered below 128.
@@ -99,8 +101,8 @@ impl Local<'_> {
 impl Hosted<'_> {
     /// The length of the hosted ids `table`'s rows hold or will hold: every id of one deployment
     /// table has the same length, its table number's, which the deployment names when a session
-    /// starts ([`Hosted::learn`]) or any hosted id a mapping of the table holds shows. Before
-    /// either, and for a device table, which the deployment never holds, it is the shortest, so a
+    /// starts ([`Hosted::learn`]) for each table holding a row. Before that, for a table still
+    /// empty, and for a device table, which the deployment never holds, it is the shortest, so a
     /// bound measured with it never refuses what the deployment accepts.
     pub fn length(&self, table: &str) -> Result<usize, StorageError> {
         self.store.read(|txn| {
@@ -108,38 +110,34 @@ impl Hosted<'_> {
             if txn.store().def(table)?.placement != TablePlacement::Replicated {
                 return Ok(SHORTEST_HOSTED_ID);
             }
-            if let Some(number) = txn.read_meta(&format!("{HOSTED_TABLE_META}{table}"))? {
-                let number = <[u8; 4]>::try_from(number.as_slice()).map_err(|_| {
-                    StorageError::Invariant(format!(
-                        "hosted table number of {table} is not 4 bytes"
-                    ))
-                })?;
-                return Ok(hosted_id_length(u32::from_le_bytes(number)));
-            }
-            let identity = txn.identity_key.read();
-            let held = txn
-                .driver
-                .keys(&mut |keys| keys.id_mapping_any(&identity, table))?;
-            Ok(held.map_or(SHORTEST_HOSTED_ID, |id| id.len()))
+            let Some(number) = txn.read_meta(&format!("{HOSTED_TABLE_META}{table}"))? else {
+                return Ok(SHORTEST_HOSTED_ID);
+            };
+            let number = <[u8; 4]>::try_from(number.as_slice()).map_err(|_| {
+                StorageError::Invariant(format!("hosted table number of {table} is not 4 bytes"))
+            })?;
+            Ok(hosted_id_length(u32::from_le_bytes(number)))
         })
     }
 
-    /// Keeps the table numbers the deployment named for its tables, each of a replicated table
-    /// this store holds; a table the store does not declare is not its to keep.
+    /// Replaces the table numbers kept with those the deployment named: the whole current set,
+    /// one for each replicated table holding a row, so a table it leaves out (empty, or
+    /// recreated and empty again) keeps no number.
     pub fn learn(&self, tables: &[(String, u32)]) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
-                for (table, number) in tables {
-                    Ident::decode(table)?;
-                    let replicated = txn
-                        .store()
-                        .def(table)
-                        .is_ok_and(|def| def.placement == TablePlacement::Replicated);
-                    if replicated {
-                        txn.write_meta(
-                            &format!("{HOSTED_TABLE_META}{table}"),
-                            &number.to_le_bytes(),
-                        )?;
+                let named: HashMap<&str, u32> = tables
+                    .iter()
+                    .map(|(table, number)| (table.as_str(), *number))
+                    .collect();
+                for def in txn.defs() {
+                    if def.placement != TablePlacement::Replicated {
+                        continue;
+                    }
+                    let key = format!("{HOSTED_TABLE_META}{}", def.name);
+                    match named.get(def.name.as_str()) {
+                        Some(number) => txn.write_meta(&key, &number.to_le_bytes())?,
+                        None => txn.delete_meta(&key)?,
                     }
                 }
                 Ok(())

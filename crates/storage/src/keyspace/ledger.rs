@@ -97,6 +97,11 @@ impl Keys<'_> {
         self.write(key, value.to_vec());
     }
 
+    pub(crate) fn meta_delete(&mut self, identity: &str, key: &str) {
+        let key = self.meta_key(identity, key);
+        self.delete(key);
+    }
+
     fn mutation_key(&self, identity: &str, mutation_id: &str) -> Vec<u8> {
         self.key(Table::Mutations, &[identity, mutation_id])
             .into_bytes()

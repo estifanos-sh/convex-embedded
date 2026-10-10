@@ -17,7 +17,6 @@ import { currentRuntime } from "../contract/wire";
 import type { AdmissionCode } from "../merge/refusal";
 import type { Installation } from "./installation";
 import { wireChange } from "./capture";
-import { Numbers } from "./numbers";
 import { assertReplicated } from "./query";
 import {
   REPLAY_FIELD,
@@ -85,10 +84,7 @@ export class Push {
     Promise<Settlement | UploadAnswer | null>
   >;
 
-  private readonly numbers: Numbers;
-
   constructor(private readonly installation: Installation) {
-    this.numbers = new Numbers(installation);
     this.mutation = mutationGeneric({
       args: { request: pushRequestValidator },
       returns: v.union(settlementValidator, uploadAnswerValidator, v.null()),
@@ -167,7 +163,6 @@ export class Push {
     args: Exclude<Infer<typeof pushRequestValidator>, { kind: "upload" | "uploaded" }>,
   ): Promise<Settlement | null> {
     const { component, manifest } = this.installation;
-    await this.numbers.fill(ctx);
     if (args.kind === "progress") {
       if (ReplicaId.decode(args.replicaId) === undefined) throw replicaIdRefused();
       currentRuntime(args.runtime);

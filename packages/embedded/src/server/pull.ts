@@ -135,11 +135,9 @@ export class Pull {
   >;
 
   readonly #page: Page;
-  readonly #numbers: Numbers;
 
   constructor(private readonly installation: Installation) {
     this.#page = new Page(installation);
-    this.#numbers = new Numbers(installation);
     this.query = queryGeneric({
       args: { request: pullRequestValidator },
       returns: pullReturnsValidator,
@@ -163,7 +161,15 @@ export class Pull {
         });
       }
       const identity = await ctx.auth.getUserIdentity();
-      const tables = await this.#numbers.read(ctx);
+      // The whole current set: a device replaces what it kept with it.
+      const tables = (
+        await Promise.all(
+          this.installation.tableNames.map(async (table) => {
+            const number = await Numbers.of(ctx.db, table);
+            return number === undefined ? [] : [{ table, number }];
+          }),
+        )
+      ).flat();
       return {
         identity,
         ...(identity ? { identityKey: await hashValue(identity.tokenIdentifier) } : {}),

@@ -872,20 +872,4 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
-    tables: {
-      read: FunctionReference<
-        "query",
-        "internal",
-        {},
-        Array<{ number: number; table: string }>,
-        Name
-      >;
-      write: FunctionReference<
-        "mutation",
-        "internal",
-        { entries: Array<{ number: number; table: string }> },
-        null,
-        Name
-      >;
-    };
   };

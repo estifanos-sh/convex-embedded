@@ -535,13 +535,13 @@ checked at runtime as well as by brand; one from another field, container, or ki
   text and bytes their length plus 2, each field its UTF-8 name plus 1), with `_creationTime` and
   the `_id` the deployment gives the row, at most 1 MiB (`src/lib/size.ts`, and the binding's
   `sized` in Rust, which agree). Every hosted id of one table has its table number's length (31
-  to 37 characters, `lib/table.ts`): the deployment finds each replicated table's number by
-  `normalizeId` once, in the first push after the table exists, and keeps it in the component's
-  `tableNumbers` (`server/numbers.ts`), finding it again once its id no longer normalizes for a
-  recreated table; the session's identity answer names every kept number, which the store keeps
-  (`Hosted::learn`), so a device measures exactly from then on, offline included. Until then,
-  and for a device table, a row is measured with the shortest id, which never refuses what the
-  deployment accepts. A hosted insert reads its table's kept number, else finds it; at most 1,024
+  to 37 characters, `lib/table.ts`), read off the `_id` of the table's first row: the session's
+  identity answer names the number of every replicated table holding a row (one `first()` each),
+  and the store replaces what it kept with that set (`Hosted::learn`), so a device measures
+  exactly from then on, offline included. A table with no row yet has no number to read: until
+  its first row exists and a later answer names it, before the first connection, and for a device
+  table, a row is measured with the shortest id, which never refuses what the deployment accepts.
+  A hosted insert reads its table's first row when the bound depends on it; at most 1,024
   top-level
   fields with `_id` and `_creationTime` among them; no other top-level field starting with `_`;
   and 16 levels of nesting, where any other value (a function's arguments, inside their one array,
