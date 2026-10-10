@@ -50,27 +50,33 @@ export class Holders {
     private readonly allowance = new Allowance(ctx),
   ) {}
 
-  /** Files `held` for `pageId` under `generation`, merging every cluster it overlaps into one. */
+  /**
+   * Files `held` for `pageId` under `generation`, merging every cluster it overlaps into one;
+   * whether it did. Once the allowance is spent it files nothing, not even a pending holder.
+   */
   async place(
     replicaId: string,
     pageId: Id<"pages">,
     held: Held,
     generation: number,
-  ): Promise<void> {
+  ): Promise<boolean> {
+    if (await this.allowance.spent()) return false;
     const document = { ...held, replicaId, pageId, generation, digest: Holders.digest(held) };
     if (held.lo.byteLength === 0) {
       await this.#insert(document);
-      return;
+      return true;
     }
     const cluster = await this.#join(replicaId, held);
     if (cluster !== undefined) {
       await this.#insert({ ...document, cluster });
-      return;
+      return true;
     }
+    if (await this.allowance.spent()) return false;
     await this.#insert({ ...document, pending: true });
-    if (this.#waiting.has(pageId)) return;
+    if (this.#waiting.has(pageId)) return true;
     this.#waiting.add(pageId);
     await this.ctx.scheduler.runAfter(0, internal.rows.place, { pageId, settled: false });
+    return true;
   }
 
   async #insert(document: WithoutSystemFields<Holder>): Promise<void> {

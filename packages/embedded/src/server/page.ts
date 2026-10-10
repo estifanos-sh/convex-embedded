@@ -802,7 +802,10 @@ export class Page {
     // write that would cross it; it registers nothing, and the device asks for it again.
     const oversize =
       refused === undefined
-        ? Pages.oversize(resolved.map(({ topic, table, lo, hi }) => ({ topic, table, lo, hi })))
+        ? Pages.oversize(
+            resolved.map(({ topic, table, lo, hi }) => ({ topic, table, lo, hi })),
+            resolved.flatMap(({ shape }) => (shape === undefined ? [] : [shape])),
+          )
         : undefined;
     if (oversize !== undefined) {
       return {

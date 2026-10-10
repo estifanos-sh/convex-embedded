@@ -111,6 +111,13 @@ const MAX_HOLDERS = 1_024 + 512;
 export const PAGE_READ_BYTES = 512 * 1024;
 
 /**
+ * Index ranges one page's registration may spend: a lookup and a placement for each read, and a
+ * lookup for each shape. A page is registered in a transaction that has run its query, up to
+ * `PAGE_LIMITS`' 512 ranges, so this keeps a page re-run alone within Convex's 4,096.
+ */
+export const PAGE_READ_RANGES = 3_000;
+
+/**
  * The pages a replica holds and the holders that let a write find them. Every call is scoped to
  * one replica of one identity: a page of another is answered as absent.
  */
@@ -178,17 +185,33 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * The refusal of a page whose reads hold more than one page may register, naming the limit, or
-   * `undefined` when they fit.
+   * The refusal of a page whose reads cannot be registered in one transaction beside its own
+   * query, naming the limit, or `undefined` when they fit: their index-key bytes, and the ranges
+   * a read's lookup and placement and a shape's lookup spend.
    */
-  static oversize(reads: readonly PageInput["holders"][number][]): string | undefined {
+  static oversize(
+    reads: readonly PageInput["holders"][number][],
+    shapes: readonly PageInput["shapes"][number][],
+  ): string | undefined {
     const bytes = reads.reduce((total, read) => total + Allowance.size(read), 0);
-    if (bytes <= PAGE_READ_BYTES) return undefined;
+    if (bytes > PAGE_READ_BYTES) {
+      return (
+        `The page's reads hold ${bytes} bytes of index keys, past the ${PAGE_READ_BYTES} one ` +
+        "page may register within Convex's limit of 16 MiB of data written in one transaction: " +
+        "https://docs.convex.dev/production/state/limits"
+      );
+    }
+    const ranges = 2 * reads.length + new Set(shapes.map(Pages.#shape)).size;
+    if (ranges <= PAGE_READ_RANGES) return undefined;
     return (
-      `The page's reads hold ${bytes} bytes of index keys, past the ${PAGE_READ_BYTES} one page ` +
-      "may register within Convex's limit of 16 MiB of data written in one transaction: " +
+      `The page's reads take ${ranges} index ranges to register, past the ${PAGE_READ_RANGES} ` +
+      "one page may spend within Convex's limit of 4,096 index ranges read in one transaction: " +
       "https://docs.convex.dev/production/state/limits"
     );
+  }
+
+  static #shape(this: void, shape: PageInput["shapes"][number]): string {
+    return `${shape.table}\u0000${shape.index}\u0000${shape.length}`;
   }
 
   /**
@@ -207,11 +230,14 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     const allowance = new Allowance(this.ctx);
     const placing = new Holders(this.ctx, allowance);
     const flags = new Flags(this.ctx);
+    const shapes = new Set<string>();
+    // Once the allowance is spent, each page left is written dirty and registers nothing, so the
+    // device runs it again, alone, in a transaction of its own.
+    let registering = true;
     for (const [index, input] of pages.entries()) {
-      const { holders, shapes, dirty, ...page } = input;
+      const { holders, shapes: read, dirty, ...page } = input;
       if (holders.length > MAX_HOLDERS)
         throw hostedError("EMBEDDED_INVARIANT", "An embedded page holds too many topics.");
-      await this.#shapes(shapes);
       const document = { ...scope, ...page };
       const existing =
         index === 0 && replaces !== undefined ? await this.#owned(scope, replaces) : null;
@@ -227,30 +253,58 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
         id = existing._id;
         await this.ctx.db.replace("pages", id, document);
       }
-      const { generation, existed } = await flags.write({ _id: id, ...scope }, dirty);
-      const reads = new Map(holders.map((holder) => [Holders.key(holder), holder]));
-      for (const holder of reads.values()) {
-        if (existed && (await this.#keep(allowance, id, holder, generation))) continue;
-        await placing.place(scope.replicaId, id, holder, generation);
-      }
+      const { generation, existed } = await flags.write(
+        { _id: id, ...scope },
+        dirty || !registering,
+      );
       if (existed) await this.ctx.scheduler.runAfter(0, internal.rows.prune, { pageId: id });
       ids.push(id);
+      if (!registering) continue;
+      registering =
+        (await this.#shapes(allowance, shapes, read)) &&
+        (await this.#register(
+          allowance,
+          placing,
+          scope.replicaId,
+          id,
+          holders,
+          generation,
+          existed,
+        ));
+      if (!registering) await flags.mark(id, generation);
     }
     return ids;
   }
 
+  /** Files the page's reads under `generation`; whether its allowance held out for all of them. */
+  async #register(
+    this: Pages<MutationCtx>,
+    allowance: Allowance,
+    placing: Holders,
+    replicaId: string,
+    pageId: Id<"pages">,
+    holders: readonly Holder[],
+    generation: number,
+    existed: boolean,
+  ): Promise<boolean> {
+    const reads = new Map(holders.map((holder) => [Holders.key(holder), holder]));
+    for (const holder of reads.values()) {
+      if (await allowance.spent()) return false;
+      if (existed && (await this.#keep(pageId, holder, generation))) continue;
+      if (!(await placing.place(replicaId, pageId, holder, generation))) return false;
+    }
+    return true;
+  }
+
   /**
-   * Moves the page's holder of `read` to `generation`; whether it held one. A lookup its allowance
-   * cannot pay for files the read again instead, and the copy it leaves is pruned.
+   * Moves the page's holder of `read` to `generation`; whether it held one.
    */
   async #keep(
     this: Pages<MutationCtx>,
-    allowance: Allowance,
     pageId: Id<"pages">,
     read: Holder,
     generation: number,
   ): Promise<boolean> {
-    if (await allowance.spent()) return false;
     const held = await this.ctx.db
       .query("holders")
       .withIndex("by_pageid_and_digest", (q) =>
@@ -274,11 +328,19 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     return true;
   }
 
-  async #shapes(this: Pages<MutationCtx>, shapes: PageInput["shapes"]): Promise<void> {
-    const seen = new Set<string>();
+  /**
+   * Registers each shape the call has not yet, as its allowance admits; whether it held out.
+   */
+  async #shapes(
+    this: Pages<MutationCtx>,
+    allowance: Allowance,
+    seen: Set<string>,
+    shapes: PageInput["shapes"],
+  ): Promise<boolean> {
     for (const shape of shapes) {
-      const name = `${shape.table}\u0000${shape.index}\u0000${shape.length}`;
+      const name = Pages.#shape(shape);
       if (seen.has(name)) continue;
+      if (await allowance.spent()) return false;
       seen.add(name);
       const known = await this.ctx.db
         .query("shapes")
@@ -288,5 +350,6 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
         .first();
       if (known === null) await this.ctx.db.insert("shapes", shape);
     }
+    return true;
   }
 }
