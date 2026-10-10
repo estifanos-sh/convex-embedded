@@ -54,7 +54,10 @@ export function afterImages(
  * replay waits until the deployment holds what each read saw.
  */
 export class ReadSet implements ReadTracker {
-  private readonly points = new Map<string, BaseVersion>();
+  private readonly points = new Map<
+    string,
+    { table: string; id: string; merge: Map<string, BaseVersion["merge"][number]> }
+  >();
   /** Each collaborative field the mutation writes, which no merge witness names. */
   private readonly unwitnessed = new Set<string>();
 
@@ -64,14 +67,13 @@ export class ReadSet implements ReadTracker {
 
   point(base: BaseVersion): void {
     const key = `${base.table}\u0000${base.id}`;
-    const prior = this.points.get(key);
-    if (prior === undefined) {
-      this.points.set(key, base);
-      return;
+    let held = this.points.get(key);
+    if (held === undefined) {
+      held = { table: base.table, id: base.id, merge: new Map() };
+      this.points.set(key, held);
     }
-    for (const witness of base.merge) {
-      if (!prior.merge.some(({ field }) => field === witness.field)) prior.merge.push(witness);
-    }
+    for (const witness of base.merge)
+      if (!held.merge.has(witness.field)) held.merge.set(witness.field, witness);
   }
 
   written(table: string, id: string, field: string): void {
@@ -81,7 +83,7 @@ export class ReadSet implements ReadTracker {
   /** Every row whose collaborative fields the mutation read, as the push envelope carries it. */
   witnesses(): Array<{ table: string; rowId: string; merge: BaseVersion["merge"] }> {
     return [...this.points.values()].flatMap(({ table, id, merge }) => {
-      const read = merge.filter(
+      const read = [...merge.values()].filter(
         ({ field }) => !this.unwitnessed.has(`${table}\u0000${id}\u0000${field}`),
       );
       return read.length === 0 ? [] : [{ table, rowId: id, merge: read }];

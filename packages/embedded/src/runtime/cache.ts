@@ -41,24 +41,40 @@ export class Retained {
    * written into a copy of the skeleton, which the entry keeps as the store answered it.
    */
   async reconstruct(scope: { tables: readonly string[]; returns?: unknown }): Promise<unknown> {
-    let root = Value.clone(this.skeleton);
-    for (const row of this.rows) {
-      const localId = (await this.local(row.table, row.rowId))?.localId;
+    // Every mapping is asked for at once, and every row read in one batch from one snapshot.
+    const locals = await Promise.all(this.rows.map((row) => this.local(row.table, row.rowId)));
+    const reads = this.rows.map((row, index) => {
+      const localId = locals[index]?.localId;
       if (localId === undefined) {
         throw new EmbeddedInvariantError(
           `retained result references unmapped row ${row.table}/${row.rowId}: storage invariant`,
         );
       }
-      const current =
-        (await this.store.doc.read(row.table, localId)) ??
-        (await this.store.doc.base.read(row.table, localId));
-      if (current === undefined) {
-        throw new EmbeddedInvariantError(
-          `retained result references absent non-dirty-deleted row ${row.table}/${localId}: storage invariant`,
-        );
-      }
-      root = Pointer.write(root, row.path, current);
-    }
+      return { kind: "doc" as const, table: row.table, id: localId };
+    });
+    const answers = reads.length === 0 ? [] : await this.store.doc.batch.read(reads);
+    const documents = await Promise.all(
+      reads.map(async (read, index) => {
+        const answer = answers[index];
+        if (answer === undefined || answer.kind === "error") {
+          throw (
+            answer?.error ?? new EmbeddedInvariantError("document batch answered too few reads")
+          );
+        }
+        const current =
+          (answer.kind === "doc" ? answer.doc : undefined) ??
+          (await this.store.doc.base.read(read.table, read.id));
+        if (current === undefined) {
+          throw new EmbeddedInvariantError(
+            `retained result references absent non-dirty-deleted row ${read.table}/${read.id}: storage invariant`,
+          );
+        }
+        return current;
+      }),
+    );
+    let root = Value.clone(this.skeleton);
+    for (const [index, row] of this.rows.entries())
+      root = Pointer.write(root, row.path, documents[index]);
     return await this.localizeIds(root, scope);
   }
 
@@ -77,8 +93,8 @@ export class Retained {
     const members = new Set<string>();
     const deleted = new Set<string>();
     let unmapped = 0;
-    for (const row of this.rows) {
-      const local = await this.local(row.table, row.rowId);
+    const locals = await Promise.all(this.rows.map((row) => this.local(row.table, row.rowId)));
+    for (const local of locals) {
       if (local === undefined) {
         unmapped += 1;
         continue;
@@ -122,13 +138,24 @@ export class Retained {
     for (const reference of validatorIdReferences(scope.returns, root)) {
       if (replicated.has(reference.table)) positions.set(reference.path, reference.table);
     }
-    let value = root;
-    for (const [path, typed] of positions) {
+    const named = [...positions].flatMap(([path, typed]) => {
       const id = Pointer.read(root, path);
-      if (typeof id !== "string" || owner(id) !== undefined) continue;
+      if (typeof id !== "string" || owner(id) !== undefined) return [];
       const member = this.members.get(id);
       const table = typed ?? (member !== undefined && replicated.has(member) ? member : undefined);
-      const localId = table === undefined ? undefined : (await this.local(table, id))?.localId;
+      return [
+        {
+          path,
+          id,
+          member,
+          local: table === undefined ? Promise.resolve(undefined) : this.local(table, id),
+        },
+      ];
+    });
+    const locals = await Promise.all(named.map(({ local }) => local));
+    let value = root;
+    for (const [index, { path, id, member }] of named.entries()) {
+      const localId = locals[index]?.localId;
       if (localId === undefined) {
         if (member === undefined) {
           throw new UnattributableIdError(

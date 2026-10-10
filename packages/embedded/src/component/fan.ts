@@ -97,6 +97,7 @@ export class Fan {
         held = true;
       }
       if (changed.keys.length === 0) continue;
+      const keys = new Map(changed.keys.map(({ field, key }) => [field, key]));
       if (await this.#allowance.spent())
         return { row, held, shape, replica, ...(walk && { walk }) };
       let described = await (shape === null
@@ -104,7 +105,7 @@ export class Fan {
         : this.#exact(changed.table, shape));
       for (; described !== null; replica = null) {
         shape = { index: described.index, length: described.length };
-        const target = Fan.#target(changed, described);
+        const target = Fan.#target(keys, described);
         while (target !== undefined) {
           if (await this.#allowance.spent())
             return { row, held, shape, replica, ...(walk && { walk }) };
@@ -272,14 +273,14 @@ export class Fan {
     await this.#flags.mark(holder.pageId, holder.generation);
   }
 
-  /** The topic a row falls in under `shape`, and its key there. */
+  /** The topic a row, by its key for each field, falls in under `shape`, and its key there. */
   static #target(
-    changed: ChangedRow,
+    keys: ReadonlyMap<string, ArrayBuffer>,
     shape: Doc<"shapes">,
   ): { topic: ArrayBuffer; key: ArrayBuffer } | undefined {
     const parts: Uint8Array[] = [];
     for (const field of shape.fields) {
-      const key = changed.keys.find((entry) => entry.field === field)?.key;
+      const key = keys.get(field);
       if (key === undefined) return undefined;
       parts.push(new Uint8Array(key));
     }
