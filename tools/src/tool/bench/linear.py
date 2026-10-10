@@ -118,25 +118,36 @@ class Linear:
     def measured(self) -> str:
         """Return what a memory cell holds, as its table's title names it."""
         if self.browser == "node":
-            return "MiB: rss / external / arrayBuffers / maxRSS"
-        return "peak MiB: WASM linear memory / heap peak"
+            return "MiB: rss / external / arrayBuffers / maxRSS, then the addon's heap peak"
+        return "MiB: WASM linear memory, the module's heap peak, the page's JS (Chromium)"
 
     @classmethod
     def peak(cls, memory: object) -> str | None:
-        """Return a row's memory in MiB as a cell's text, or `None` when it read none."""
+        """Return a row's memory in MiB as a cell's text, or `None` when it read none.
+
+        A Node row is its process's four readings; a browser row the module's linear memory,
+        `heap` and its counted peak where the module counts one, and `js` and the page's
+        JavaScript where Chromium measures it.
+        """
         if not isinstance(memory, dict):
             return None
+        parts: list[str] = []
         process = memory.get("process")
         if isinstance(process, dict):
             fields = ("rss", "external", "arrayBuffers", "maxRss")
-            return " / ".join(f"{float(process.get(name, 0)) / cls.MIB:.1f}" for name in fields)
-        if not isinstance(memory.get("wasmBytes"), int | float):
-            return None
-        text = f"{memory['wasmBytes'] / cls.MIB:.1f}"
+            parts.append(" / ".join(cls.mib(process.get(name)) for name in fields))
+        elif isinstance(memory.get("wasmBytes"), int | float):
+            parts.append(cls.mib(memory["wasmBytes"]))
         heap = memory.get("heap")
         if isinstance(heap, dict) and isinstance(heap.get("peak"), int | float):
-            text += f" / {heap['peak'] / cls.MIB:.1f}"
-        return text
+            parts.append(f"heap {cls.mib(heap['peak'])}")
+        if isinstance(memory.get("jsBytes"), int | float):
+            parts.append(f"js {cls.mib(memory['jsBytes'])}")
+        return " ".join(parts) or None
+
+    @classmethod
+    def mib(cls, value: object) -> str:
+        return f"{value / cls.MIB:.1f}" if isinstance(value, int | float) else "-"
 
     def compared(
         self,

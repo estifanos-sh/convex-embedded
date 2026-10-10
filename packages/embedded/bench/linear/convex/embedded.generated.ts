@@ -4,6 +4,24 @@
 import { defineLocal } from "@estifanos-sh/convex-embedded/internal/local";
 import schema from "./schema.js";
 
-export const embeddedManifest = {} as const;
+export const embeddedManifest = {
+  notes: {
+    append: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    create: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    type: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+  },
+} as const;
 
 export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(schema);

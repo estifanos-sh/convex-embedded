@@ -1,9 +1,27 @@
+import type { GenericId } from "convex/values";
+
 import type { Dataset } from "./data";
 import type { IoCount, Memory } from "./probe";
+
+/**
+ * What the field and file workloads run through a subject's own client: the replicated mutations
+ * that grow a note's rich text and list, by name, and the device actions that store and read a file.
+ */
+export interface Fields {
+  mutation(
+    name: "notes:create" | "notes:type" | "notes:append",
+    args: Record<string, string | number>,
+  ): Promise<unknown>;
+  fileStore(bytes: number): Promise<GenericId<"_storage">>;
+  fileGet(id: GenericId<"_storage">): Promise<unknown>;
+  fileUrl(id: GenericId<"_storage">): Promise<unknown>;
+}
 
 /** One store under comparison, driven through the same workloads. Positions index the dataset. */
 export interface Subject {
   readonly name: string;
+  /** Where the subject runs the field and file workloads, when it holds collaborative fields. */
+  readonly fields?: Fields;
   open(): Promise<void>;
   load(dataset: Dataset, batch: number): Promise<void>;
   hydrate(): Promise<number>;

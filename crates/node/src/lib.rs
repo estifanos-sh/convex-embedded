@@ -8,6 +8,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod addon;
+#[cfg(all(feature = "heap", not(target_arch = "wasm32")))]
+pub mod counted;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lane;
 #[cfg(not(target_arch = "wasm32"))]

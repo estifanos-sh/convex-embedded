@@ -102,6 +102,10 @@ strip = "none"
 [profile.release-wasm-heap]
 inherits = "release-wasm"
 
+# The Node addon with the counting allocator, for the same reports on Node; never packed.
+[profile.release-native-heap]
+inherits = "release-native"
+
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"

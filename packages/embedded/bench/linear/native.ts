@@ -1,6 +1,7 @@
-import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
+import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
@@ -11,25 +12,56 @@ import { NodeTransfer } from "../../src/node/transfer";
 import { EmbeddedClient } from "../../src/runtime/client";
 import { NativeStore } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
+import type { HeapCounter } from "./counter";
 import type { Dataset } from "./data";
+import * as files from "./local/files";
 import * as functions from "./local/linear";
 import type { IoCount, Memory } from "./probe";
-import type { Subject } from "./subject";
+import type { Fields, Subject } from "./subject";
 
 /**
  * The embedded store in a Node process, through the addon an application loads: the client the
  * Node entry builds, over the module graph and stamped device-only modules the bundler generates,
  * which this build carries the way an application's own build would.
  */
-export class NativeSubject implements Subject {
-  readonly name = "embedded";
+export class NativeSubject implements Subject, Fields {
+  readonly name: string;
   private readonly artifact = NativeHost.artifact();
   private client: EmbeddedClient | undefined;
   private issueIds: GenericId<"issues">[] = [];
   private labelIds: GenericId<"labels">[] = [];
+  readonly fields: Fields = this;
 
-  /** `path` is the store's file; its engine keeps its other files beside it. */
-  constructor(private readonly path: string) {}
+  /**
+   * `path` is the store's file; its engine keeps its other files beside it. With `counter`, the
+   * addon counts its heap and the subject is `embedded-heap`.
+   */
+  constructor(
+    private readonly path: string,
+    private readonly counter?: HeapCounter,
+  ) {
+    this.name = counter === undefined ? "embedded" : "embedded-heap";
+  }
+
+  /** Where the ids the load minted are kept, for a later process that runs one workload. */
+  private get ids(): string {
+    return join(dirname(this.path), `ids-${basename(this.path)}.json`);
+  }
+
+  /** Keeps the ids the load minted, so a workload in another process finds its rows. */
+  async save(): Promise<void> {
+    await writeFile(this.ids, JSON.stringify({ issues: this.issueIds, labels: this.labelIds }));
+  }
+
+  /** The ids an earlier process's load kept. */
+  async restore(): Promise<void> {
+    const kept = JSON.parse(await readFile(this.ids, "utf8")) as {
+      issues: GenericId<"issues">[];
+      labels: GenericId<"labels">[];
+    };
+    this.issueIds = kept.issues;
+    this.labelIds = kept.labels;
+  }
 
   async open(): Promise<void> {
     await mkdir(dirname(this.path), { recursive: true });
@@ -131,6 +163,25 @@ export class NativeSubject implements Subject {
     });
   }
 
+  mutation(
+    name: "notes:create" | "notes:type" | "notes:append",
+    args: Record<string, string | number>,
+  ): Promise<unknown> {
+    return this.opened().mutation(makeFunctionReference<"mutation">(name), args);
+  }
+
+  async fileStore(bytes: number): Promise<GenericId<"_storage">> {
+    return (await this.opened().action(files.fileStore, { bytes })) as GenericId<"_storage">;
+  }
+
+  fileGet(id: GenericId<"_storage">): Promise<unknown> {
+    return this.opened().action(files.fileGet, { id });
+  }
+
+  fileUrl(id: GenericId<"_storage">): Promise<unknown> {
+    return this.opened().action(files.fileUrl, { id });
+  }
+
   async close(): Promise<void> {
     await this.client?.close();
     this.client = undefined;
@@ -142,15 +193,23 @@ export class NativeSubject implements Subject {
     return total;
   }
 
+  /** Counts no IO; starts the next workload's heap count, where the addon counts one. */
   io(): Promise<IoCount | undefined> {
+    this.counter?.start();
     return Promise.resolve(undefined);
   }
 
-  /** The process's memory as Node reads it; `maxRSS` is kibibytes, its peak since it started. */
+  /**
+   * The process's memory as Node reads it, `maxRSS` (kibibytes) its peak since it started, and
+   * the addon's counted heap over the workload where it counts one.
+   */
   memory(): Promise<Memory> {
     const { rss, external, arrayBuffers } = process.memoryUsage();
     const maxRss = process.resourceUsage().maxRSS * 1024;
-    return Promise.resolve({ process: { rss, external, arrayBuffers, maxRss } });
+    return Promise.resolve({
+      process: { rss, external, arrayBuffers, maxRss },
+      ...(this.counter === undefined ? {} : { heap: this.counter.read() }),
+    });
   }
 
   async destroy(): Promise<void> {
@@ -161,6 +220,7 @@ export class NativeSubject implements Subject {
   private async delete(): Promise<void> {
     await this.artifact.module.Store.delete?.(this.path);
     for (const file of await this.files()) await rm(file, { force: true });
+    await rm(this.ids, { force: true });
   }
 
   /** The store's file and every file its engine keeps beside it. */

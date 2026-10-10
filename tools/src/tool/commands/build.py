@@ -47,6 +47,7 @@ class Build(Command):
         ("tool build native", "the Node addon into dist/native"),
         ("tool build wasm", "the browser module into dist/wasm"),
         ("tool build wasm --heap", "the browser module counting its heap, for the bench"),
+        ("tool build native --heap", "the Node addon counting its heap, for the bench"),
         ("tool build mobile ios --prepare", "the iOS library, toolchain first"),
         ("tool build all", "everything npm pack ships"),
     )
@@ -104,7 +105,7 @@ class Build(Command):
             typer.Option(
                 "--heap",
                 help="Count every allocation, read by the bench's embedded-heap; never packed.",
-                rich_help_panel="wasm",
+                rich_help_panel="wasm and native",
             ),
         ] = False,
         prepare: Annotated[
@@ -128,7 +129,7 @@ class Build(Command):
             case Artifact.TS:
                 self.ts()
             case Artifact.NATIVE:
-                self.built(self.native())
+                self.built(self.native(heap=heap))
             case Artifact.WASM:
                 if names and heap:
                     raise InvalidError(what="--names with --heap", expected="one of them")
@@ -163,11 +164,16 @@ class Build(Command):
         """Build the package's JavaScript and declarations into `dist` (`build:ts`, cached)."""
         self.shell.run(self.workspace.vp, "run", "build:ts", cwd=self.workspace.package)
 
-    def native(self) -> Path:
-        """Build the Node addon and copy it into `dist/native/<target>`."""
-        profile = "release-native"
-        target_dir = self.workspace.target_dir
-        log = self.log("native")
+    def native(self, *, heap: bool = False) -> Path:
+        """Build the Node addon and copy it into `dist/native/<target>`.
+
+        `heap` links the counting allocator and exports its readings, for the bench: that addon
+        builds under its own profile and target directory, lands outside `dist`, and is never
+        packed.
+        """
+        profile = "release-native-heap" if heap else "release-native"
+        target_dir = self.workspace.target_dir / profile if heap else self.workspace.target_dir
+        log = self.log(f"native-{profile}" if heap else "native")
         self.shell.logged(log).run(
             "cargo",
             "rustc",
@@ -177,6 +183,7 @@ class Build(Command):
             "cdylib",
             "--profile",
             profile,
+            *(("--features", "heap") if heap else ()),
             "--locked",
             env={"CARGO_TARGET_DIR": str(target_dir)},
         )
@@ -189,7 +196,9 @@ class Build(Command):
                 detail=f"produced no {profile} artifact at {source}",
             )
         destination = (
-            self.workspace.package / "dist/native" / self.target() / "convex-embedded.node"
+            self.workspace.scratch / "heap/native" / "convex-embedded.node"
+            if heap
+            else self.workspace.package / "dist/native" / self.target() / "convex-embedded.node"
         )
         destination.parent.mkdir(parents=True, exist_ok=True)
         # macOS caches a code signature per file, so an addon rewritten in place is killed

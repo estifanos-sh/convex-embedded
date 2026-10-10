@@ -1,3 +1,5 @@
+import type { GenericId } from "convex/values";
+
 import type { Dataset, Plan } from "./data";
 import type { IoCount, Memory } from "./probe";
 import type { Subject } from "./subject";
@@ -38,18 +40,51 @@ export interface Venue {
 }
 
 const LIMIT = 50;
+const LETTERS = "abcdefghijklmnopqrstuvwxyz";
+
+/** How much the field and file workloads write: keystrokes, list items, a file and its reads. */
+export interface Sizes {
+  readonly keystrokes: number;
+  readonly items: number;
+  readonly fileBytes: number;
+  readonly fileReads: number;
+}
 
 /** One venue's race: every subject through the same Linear plan, each workload a row. */
 export class Race {
+  /** Every workload after `load`, in the order a race runs them. */
+  static readonly WORKLOADS = [
+    "first-list",
+    "hydrate",
+    "list",
+    "filter",
+    "point",
+    "detail",
+    "write",
+    "text",
+    "items",
+    "files",
+  ] as const;
+
   readonly rows: Row[] = [];
 
   /** `batch` is the rows each load transaction writes. */
   constructor(
     private readonly venue: Venue,
     private readonly batch: number,
+    private readonly sizes: Sizes,
   ) {}
 
+  /** The subject loaded, then every wanted workload over what it loaded. */
   async measure(subject: Subject, dataset: Dataset, plan: Plan, scale: number): Promise<void> {
+    await this.load(subject, dataset, scale);
+    for (const workload of Race.WORKLOADS) {
+      if (this.wanted(workload)) await this.run(subject, dataset, plan, scale, workload);
+    }
+  }
+
+  /** Loads the dataset, then records the bytes the subject's files hold. */
+  async load(subject: Subject, dataset: Dataset, scale: number): Promise<void> {
     const size = await this.venue.usage();
     await subject.open();
     const total =
@@ -72,43 +107,78 @@ export class Race {
       io: undefined,
       memory: undefined,
     });
+  }
+
+  /** One workload over what `load` left, opened and closed around it. */
+  async run(
+    subject: Subject,
+    dataset: Dataset,
+    plan: Plan,
+    scale: number,
+    workload: (typeof Race.WORKLOADS)[number],
+  ): Promise<void> {
     const [team, state] = plan.lists[0]!;
-    const workloads: [string, number, () => Promise<unknown>][] = [
-      ["first-list", 1, () => subject.list(team, state, LIMIT)],
-      ["hydrate", dataset.issues.length, () => subject.hydrate()],
-      [
-        "list",
-        plan.lists.length,
-        () => sequence(plan.lists, ([t, s]) => subject.list(t, s, LIMIT)),
-      ],
-      [
-        "filter",
-        plan.filters.length,
-        () => sequence(plan.filters, (l) => subject.byLabel(l, LIMIT)),
-      ],
-      ["point", plan.points.length, () => sequence(plan.points, (p) => subject.get(p))],
-      ["detail", plan.details.length, () => sequence(plan.details, (p) => subject.detail(p))],
-    ];
-    for (const [workload, ops, work] of workloads) {
-      if (!this.wanted(workload)) continue;
+    const reads: Record<string, [number, () => Promise<unknown>]> = {
+      "first-list": [1, () => subject.list(team, state, LIMIT)],
+      hydrate: [dataset.issues.length, () => subject.hydrate()],
+      list: [plan.lists.length, () => sequence(plan.lists, ([t, s]) => subject.list(t, s, LIMIT))],
+      filter: [plan.filters.length, () => sequence(plan.filters, (l) => subject.byLabel(l, LIMIT))],
+      point: [plan.points.length, () => sequence(plan.points, (p) => subject.get(p))],
+      detail: [plan.details.length, () => sequence(plan.details, (p) => subject.detail(p))],
+    };
+    const read = reads[workload];
+    if (read !== undefined) {
+      const [ops, work] = read;
       await this.record(subject, scale, "open", "cold", 1, () => subject.open());
       await this.record(subject, scale, workload, "cold", ops, work);
       await this.record(subject, scale, workload, "warm", ops, work);
       await subject.close();
-    }
-    if (this.wanted("first-list")) {
+      if (workload !== "first-list") return;
       await subject.open();
       await subject.detail(warmup(dataset, team));
       await this.record(subject, scale, "first-list", "cold-excl-compile", 1, () =>
         subject.list(team, state, LIMIT),
       );
       await subject.close();
+      return;
     }
-    if (!this.wanted("write")) return;
+    if (workload === "write") {
+      await subject.open();
+      await this.record(subject, scale, "write", "once", plan.writes.length, () =>
+        sequence(plan.writes, (p, index) => subject.update(p, index % 5, Date.now())),
+      );
+      await subject.close();
+      return;
+    }
+    const fields = subject.fields;
+    if (fields === undefined) return;
+    const { keystrokes, items, fileBytes, fileReads } = this.sizes;
     await subject.open();
-    await this.record(subject, scale, "write", "once", plan.writes.length, () =>
-      sequence(plan.writes, (p, index) => subject.update(p, index % 5, Date.now())),
-    );
+    if (workload === "text") {
+      await this.record(subject, scale, "text", "once", keystrokes, async () => {
+        const id = String(await fields.mutation("notes:create", {}));
+        for (let at = 0; at < keystrokes; at += 1) {
+          await fields.mutation("notes:type", { id, text: LETTERS[at % LETTERS.length]! });
+        }
+      });
+    } else if (workload === "items") {
+      await this.record(subject, scale, "items", "once", items, async () => {
+        const id = String(await fields.mutation("notes:create", {}));
+        for (let n = 0; n < items; n += 1) await fields.mutation("notes:append", { id, n });
+      });
+    } else {
+      const stored: GenericId<"_storage">[] = [];
+      await this.record(subject, scale, "file-store", "once", 1, async () => {
+        stored.push(await fields.fileStore(fileBytes));
+      });
+      const reads = Array.from({ length: fileReads }, () => stored[0]!);
+      await this.record(subject, scale, "file-get", "once", fileReads, () =>
+        sequence(reads, (id) => fields.fileGet(id)),
+      );
+      await this.record(subject, scale, "file-url", "once", fileReads, () =>
+        sequence(reads, (id) => fields.fileUrl(id)),
+      );
+    }
     await subject.close();
   }
 

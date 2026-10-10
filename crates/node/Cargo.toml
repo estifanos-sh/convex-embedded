@@ -12,7 +12,8 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [features]
-# The counting allocator and its exports, for `tool build wasm --heap`; never packed.
+# The counting allocator and its exports, for `tool build wasm --heap` and `tool build native
+# --heap`; never packed.
 heap = ["dep:heap"]
 
 [dependencies]

@@ -4,7 +4,7 @@ pub const CURRENT_WIRE_CONTRACT_ID: &str =
 pub const CURRENT_MOBILE_BRIDGE_CONTRACT_ID: &str =
     "sha256:e504936794bfad3164a28039e55a7043fc2d0af573aad4b0b44500ab2ce4c0ec";
 pub const CURRENT_STORAGE_BINDING_CONTRACT_ID: &str =
-    "sha256:0fcb2a8b588472692ff84c91e7c15b600c27fdc72a0dcaad3139b4c96ad75e21";
+    "sha256:4093ca6b2cebb4843ad29d2c3d676d2869eae0b12b450781ebe635419a5dcd82";
 pub const WIRE_BLOB_CHUNK_BYTES: usize = 196_608;
 pub const WIRE_PAGE_ROWS: usize = 64;
 pub const WIRE_PAGE_BATCH: usize = 6;

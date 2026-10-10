@@ -2,7 +2,9 @@ import type { GenericId } from "convex/values";
 
 import type { Dataset } from "./data";
 import type { IoCount, Memory } from "./probe";
-import { opfsBytes, type Subject } from "./subject";
+import { makeFunctionReference } from "convex/server";
+
+import { opfsBytes, type Fields, type Subject } from "./subject";
 import storeWorkerUrl from "./worker/store.ts?worker&url";
 
 /**
@@ -28,13 +30,14 @@ type Client = InstanceType<Kit["ConvexEmbeddedClient"]>;
  * IO probe in front of the package's worker entry, or the dev server's module graph (`dev`), whose
  * worker is swapped for one that loads the probe.
  */
-export class StoreSubject implements Subject {
+export class StoreSubject implements Subject, Fields {
   readonly name: string;
   private kit: Kit | undefined;
   private client: Client | undefined;
   private issueIds: GenericId<"issues">[] = [];
   private labelIds: GenericId<"labels">[] = [];
   private readonly NativeWorker = globalThis.Worker;
+  readonly fields: Fields = this;
   private readonly workers = new Set<Worker>();
 
   constructor(
@@ -145,6 +148,25 @@ export class StoreSubject implements Subject {
       priority,
       updatedAt,
     });
+  }
+
+  mutation(
+    name: "notes:create" | "notes:type" | "notes:append",
+    args: Record<string, string | number>,
+  ): Promise<unknown> {
+    return this.opened().mutation(makeFunctionReference<"mutation">(name), args);
+  }
+
+  async fileStore(bytes: number): Promise<GenericId<"_storage">> {
+    return await this.opened().action(this.functions().fileStore, { bytes });
+  }
+
+  fileGet(id: GenericId<"_storage">): Promise<unknown> {
+    return this.opened().action(this.functions().fileGet, { id });
+  }
+
+  fileUrl(id: GenericId<"_storage">): Promise<unknown> {
+    return this.opened().action(this.functions().fileUrl, { id });
   }
 
   async close(): Promise<void> {

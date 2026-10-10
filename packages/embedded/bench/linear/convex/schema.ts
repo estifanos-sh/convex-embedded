@@ -1,4 +1,9 @@
-import { defineEmbeddedSchema, localTable } from "@estifanos-sh/convex-embedded/schema";
+import {
+  defineEmbeddedSchema,
+  localTable,
+  replicatedTable,
+} from "@estifanos-sh/convex-embedded/schema";
+import { e } from "@estifanos-sh/convex-embedded/values";
 import { v } from "convex/values";
 
 export default defineEmbeddedSchema({
@@ -26,4 +31,10 @@ export default defineEmbeddedSchema({
     body: v.string(),
     createdAt: v.number(),
   }).index("by_issue", ["issue", "createdAt"]),
+  // The collaborative fields the `text` and `items` workloads write: device functions cannot
+  // write one, so these are replicated, and with no deployment their writes stay on the device.
+  notes: replicatedTable({
+    body: e.text({ marks: true }),
+    doc: e.doc(v.object({ items: v.optional(e.list(v.object({ n: v.number() }))) })),
+  }),
 });

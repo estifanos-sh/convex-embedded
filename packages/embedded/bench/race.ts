@@ -5,7 +5,7 @@ import { Linear, type Dataset, type Plan } from "./linear/data";
 import { EngineSubject } from "./linear/engine";
 import { FloorSubject } from "./linear/floor";
 import { IdbSubject } from "./linear/idb";
-import { Race, sequence } from "./linear/measure";
+import { Race, sequence, type Sizes } from "./linear/measure";
 import type { Memory } from "./linear/probe";
 import { StoreSubject } from "./linear/store";
 import { TursoSubject } from "./linear/turso";
@@ -30,6 +30,7 @@ declare const __LINEAR_BENCH__: {
   readonly trace: string | null;
   /** The workloads to measure beside `load`, which runs untraced unless named; all when null. */
   readonly workloads: readonly string[] | null;
+  readonly sizes: Sizes;
 };
 
 /** Chromium's measurement of the page's agent cluster, its workers included. */
@@ -57,6 +58,7 @@ const race = new Race(
     usage,
   },
   config.batch,
+  config.sizes,
 );
 
 test(

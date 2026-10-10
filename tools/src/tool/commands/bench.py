@@ -1,9 +1,11 @@
 from enum import StrEnum
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 from typing import Annotated, ClassVar
+import uuid
 
 import typer
 
@@ -43,13 +45,30 @@ class Bench(Command):
     name = "bench"
     summary = "Race the embedded store against browser stores on Linear data."
     panel = "Measure"
-    greedy = ("--scales", "--subjects", "--browsers")
+    greedy = ("--scales", "--subjects", "--browsers", "--workloads")
     examples = (
         ("tool bench --scales 1000 --browsers chromium", "a quick race, every subject"),
         ("tool bench --subjects embedded indexeddb", "two subjects, both browsers"),
         ("tool bench --host node --scales 1000", "the embedded store on the Node addon"),
+        (
+            "tool bench --host node --workloads load hydrate",
+            "one Node process per workload, so each maxRSS is its own",
+        ),
     )
     TRACE_TOP = 25
+    # The workloads after load, in the order `Race.WORKLOADS` (bench/linear/measure.ts) runs them.
+    WORKLOADS: ClassVar[tuple[str, ...]] = (
+        "first-list",
+        "hydrate",
+        "list",
+        "filter",
+        "point",
+        "detail",
+        "write",
+        "text",
+        "items",
+        "files",
+    )
     # Work that skews a wall-clock race when another lane runs it beside the bench.
     HEAVY: ClassVar[re.Pattern[str]] = re.compile(
         r"(^|/)(cargo|rustc|wasm-opt)( |$)|vitest|playwright",
@@ -103,12 +122,23 @@ class Bench(Command):
             Host,
             typer.Option(
                 help=(
-                    "Where to race: browsers, or a Node process running the embedded store on "
-                    "the addon, whose memory table reads the process's (subjects, browsers and "
-                    "trace apply to browsers only)."
+                    "Where to race: browsers, or Node processes running the embedded store on the "
+                    "addon, one a workload so each maxRSS is that workload's (browsers and trace "
+                    "apply to browsers only; embedded-heap names the addon counting its heap)."
                 ),
             ),
         ] = Host.BROWSER,
+        workloads: Annotated[
+            list[str] | None,
+            typer.Option(
+                metavar="WORKLOAD...",
+                help=(
+                    "The workloads to measure after load: first-list, hydrate, list, filter, "
+                    "point, detail, write, text, items, files."
+                ),
+                show_default="all",
+            ),
+        ] = None,
     ) -> None:
         """Race the stores on Linear-shaped data in each browser, then show the reports."""
         prefix = (out or self.workspace.scratch / "bench/linear").resolve()
@@ -117,12 +147,14 @@ class Bench(Command):
                 raise FailureError(what="tool bench --host node", detail="traces are Chromium's")
             self.node(
                 self.flags(
-                    EMBEDDED_LINEAR_SCALES=scales,
                     EMBEDDED_LINEAR_OPERATIONS=operations,
                     EMBEDDED_LINEAR_BATCH=batch,
                     EMBEDDED_LINEAR_OUT=str(prefix),
                 ),
                 prefix,
+                scales=scales or [10_000, 100_000],
+                workloads=workloads,
+                heap=Subject.EMBEDDED_HEAP in (subjects or ()),
             )
             return
         flags = self.flags(
@@ -132,6 +164,7 @@ class Bench(Command):
             EMBEDDED_LINEAR_SUBJECTS=subjects,
             EMBEDDED_LINEAR_OUT=str(prefix),
             EMBEDDED_LINEAR_TRACE=str(trace.resolve()) if trace else None,
+            EMBEDDED_LINEAR_WORKLOADS=workloads,
         )
         names = [browser.value for browser in browsers or (Browser.CHROMIUM, Browser.WEBKIT)]
         flags |= self.prepare(flags, traced=trace is not None)
@@ -156,15 +189,26 @@ class Bench(Command):
             for path in sorted(trace.glob("*.json")):
                 self.output.result(Profile.open(path).render(self.TRACE_TOP))
 
-    def node(self, flags: dict[str, str], prefix: Path) -> None:
-        """Race the embedded store in a Node process on the addon, then show its report.
+    def node(
+        self,
+        flags: dict[str, str],
+        prefix: Path,
+        *,
+        scales: list[int],
+        workloads: list[str] | None,
+        heap: bool,
+    ) -> None:
+        """Race the embedded store in Node processes on the addon, then show the report.
 
-        The race is built as an application's server build is, through the embedded plugin
-        (`bench/node.config.ts`), and loads the addon `tool build native` wrote.
+        Each scale loads in a process of its own, then each workload runs in its own over the
+        store the load left, so every row's `maxRss` is its phase's alone. The race is built as an
+        application's server build is, through the embedded plugin (`bench/node.config.ts`), and
+        loads the addon `tool build native` wrote, or with `heap` the one counting its heap.
         """
         workspace = self.workspace
         self.shell.run(workspace.vp, "pack", cwd=workspace.package)
-        addon = Build(workspace, self.shell, self.output).native()
+        build = Build(workspace, self.shell, self.output)
+        addon = build.native(heap=heap)
         self.shell.run(
             workspace.vp,
             "build",
@@ -173,21 +217,45 @@ class Bench(Command):
             cwd=workspace.package,
         )
         stores = workspace.scratch / "bench/linear-node"
-        stores.mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(stores, ignore_errors=True)
+        stores.mkdir(parents=True)
+        runner = workspace.package / "node_modules/.cache/linear-node-build/node.mjs"
+        env = {
+            **workspace.environment(),
+            **flags,
+            "CONVEX_EMBEDDED_NATIVE": str(addon),
+            "EMBEDDED_LINEAR_STORES": str(stores),
+            "EMBEDDED_LINEAR_RUN": uuid.uuid4().hex[:8],
+            **({"EMBEDDED_LINEAR_HEAP": "1"} if heap else {}),
+        }
         before = self.others()
-        self.shell.run(
-            "node",
-            str(workspace.package / "node_modules/.cache/linear-node-build/node.mjs"),
-            cwd=workspace.package,
-            env={
-                **workspace.environment(),
-                **flags,
-                "CONVEX_EMBEDDED_NATIVE": str(addon),
-                "EMBEDDED_LINEAR_STORES": str(stores),
-            },
+        written: list[Path] = []
+        for scale in scales:
+            for phase in ("load", *(workloads or self.WORKLOADS)):
+                self.shell.run(
+                    "node",
+                    str(runner),
+                    cwd=workspace.package,
+                    env={
+                        **env,
+                        "EMBEDDED_LINEAR_SCALES": str(scale),
+                        "EMBEDDED_LINEAR_PHASE": phase,
+                    },
+                )
+                written.append(prefix.with_name(f"{prefix.name}.node.{scale}.{phase}.json"))
+        shutil.rmtree(stores, ignore_errors=True)
+        rows = [row for path in written for row in self.rows(path)]
+        prefix.with_name(f"{prefix.name}.node.json").write_text(
+            json.dumps({"browser": "node", "rows": rows}, indent=2),
         )
         self.show(prefix, "node")
         self.quiet(before)
+
+    @staticmethod
+    def rows(path: Path) -> list[object]:
+        """Return the rows one phase's process wrote, or none when it wrote no report."""
+        report = Linear.open(path)
+        return [] if report is None else list(report.rows)
 
     def show(self, prefix: Path, name: str) -> None:
         """Show the report the race in `name` wrote: its timings, then its memory."""

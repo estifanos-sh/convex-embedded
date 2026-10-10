@@ -9,6 +9,7 @@ import type { TestProjectInlineConfiguration } from "vitest/config";
 import { convexEmbedded } from "../src/bundler/vite.js";
 import { aliases } from "./aliases.js";
 import { linearCommands } from "./linear/commands.js";
+import { linearSizes } from "./linear/sizes.js";
 import schema from "./linear/convex/schema.js";
 
 const convexDir = fileURLToPath(new URL("./linear/convex", import.meta.url));
@@ -145,6 +146,7 @@ const projects = (["chromium", "webkit", "firefox"] as const).map(
           out: process.env.EMBEDDED_LINEAR_OUT ?? null,
           trace: process.env.EMBEDDED_LINEAR_TRACE ?? null,
           workloads: process.env.EMBEDDED_LINEAR_WORKLOADS?.split(",") ?? null,
+          sizes: linearSizes(process.env),
         }),
       },
       plugins: [convexEmbedded({ convexDir, local: localDir, schema }), shipped()],
