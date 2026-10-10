@@ -28,12 +28,47 @@ export class Ids {
   }
 }
 
-// Convex encodes a hosted id as base32 text: a table number, sixteen random bytes, a checksum.
-const HOSTED_ID_SHAPE = /^[0-9a-z]{28,40}$/;
+const BASE32 = "0123456789abcdefghjkmnpqrstvwxyz";
 
-/** The id when it has the shape of a hosted Convex id, or `undefined` for anything else. */
+/**
+ * The id when it decodes as a hosted Convex id, or `undefined` for anything else: base32 text of a
+ * varint table number, sixteen bytes and their Fletcher-16 checksum, in its one canonical spelling
+ * (convex-backend `crates/value/src/id_v6.rs`, `DeveloperDocumentId::decode`).
+ */
 export function hosted(id: string): string | undefined {
-  return HOSTED_ID_SHAPE.test(id) ? id : undefined;
+  if (id.length < 31 || id.length > 37) return undefined;
+  const bytes: number[] = [];
+  let held = 0;
+  let bits = 0;
+  for (const char of id) {
+    const digit = BASE32.indexOf(char);
+    if (digit < 0) return undefined;
+    held = ((held << 5) | digit) & 0xfff;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((held >> bits) & 0xff);
+    }
+  }
+  if (bits >= 5 || (held & ((1 << bits) - 1)) !== 0) return undefined;
+  let table = 0;
+  let at = 0;
+  for (;;) {
+    const byte = bytes[at];
+    if (byte === undefined || at >= 5) return undefined;
+    table += (byte & 0x7f) * 2 ** (7 * at);
+    at += 1;
+    if (byte < 0x80) break;
+  }
+  if (table === 0 || table > 0xffffffff || (at > 1 && bytes[at - 1] === 0)) return undefined;
+  if (bytes.length !== at + 18) return undefined;
+  let low = 0;
+  let high = 0;
+  for (const byte of bytes.slice(0, at + 16)) {
+    low = (low + byte) & 0xff;
+    high = (high + low) & 0xff;
+  }
+  return bytes[at + 16] === low && bytes[at + 17] === high ? id : undefined;
 }
 
 /** The table a local id was minted for, or `undefined` for anything that is not a local id. */
@@ -42,11 +77,18 @@ export function owner(id: string): string | undefined {
 }
 
 /**
- * The id when `table` knows it, or `null` when it was minted for another table or is no local id.
- * The one place a string earns the table's id brand: the table name is minted into the id.
+ * The id as `table`'s, or `null` when it is none: a local id minted for `table` or for `held`, the
+ * name the store holds the table under, or a hosted id, whose table only the deployment can read
+ * and only a mapping resolves. The one place a string earns the table's id brand.
  */
-export function known<T extends string>(table: T, id: string): GenericId<T> | null {
-  return owner(id) === table ? (id as GenericId<T>) : null;
+export function known<T extends string>(
+  table: T,
+  id: string,
+  held: string = table,
+): GenericId<T> | null {
+  const minted = owner(id);
+  if (minted === undefined) return hosted(id) === undefined ? null : (id as GenericId<T>);
+  return minted === table || minted === held ? (id as GenericId<T>) : null;
 }
 
 function randomHex64(): string {

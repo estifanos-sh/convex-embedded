@@ -283,6 +283,7 @@ export class Transaction {
         root ? this.options.tracker : undefined,
         this.options.placement === "local" ? "device" : "replicated",
         this.meter,
+        this.effects,
       );
       this.writers.set(scope.instancePath, existing);
     }

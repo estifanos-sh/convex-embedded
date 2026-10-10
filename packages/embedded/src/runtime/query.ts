@@ -1,4 +1,3 @@
-import type { StoreBinding } from "../storage/binding";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 import type {
   DocumentByName as Doc,
@@ -24,6 +23,7 @@ import {
   type Bound,
   type ColValue,
   type DocPage,
+  type DocSurface,
   type IndexDef,
   PENDING_COMMIT_TS,
   type StoredDoc,
@@ -101,6 +101,11 @@ export interface Paged {
   pinned: boolean;
   fields: readonly string[];
   signature: string;
+}
+
+/** What a query reads its rows through: the store, or a system table's own rows. */
+export interface QueryStore {
+  readonly doc: Pick<DocSurface, "read" | "page" | "count" | "search">;
 }
 
 /** The rows a mutation staged over one table, as its queries read them. */
@@ -323,7 +328,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   private readonly scores = new Map<string, number>();
 
   constructor(
-    private readonly store: StoreBinding,
+    private readonly store: QueryStore,
     private readonly def: TableDef,
     private readonly overlay: () => QueryOverlay | undefined,
     private readonly tracker?: ReadTracker,

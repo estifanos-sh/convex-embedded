@@ -11,13 +11,11 @@ import type {
   GenericDatabaseReader,
   GenericDatabaseWriter,
   GenericDataModel,
-  SystemDataModel,
   TableNamesInDataModel,
   WithoutSystemFields,
 } from "convex/server";
 import type { GenericId as Id, ValidatorJSON } from "convex/values";
 import type { ColEntries, MergeOp, StoreSchema, StoredDoc, TableDef } from "../storage/types";
-import { fileMetadata, sha256Base64 } from "../storage/file";
 import { record } from "../lib/record";
 import { root, type Disclosure } from "../schema/disclosure";
 import { emptyMergeValue, fieldValue } from "../schema/field";
@@ -50,6 +48,8 @@ import type { ContainerKind } from "../merge/operation";
 import { commitTsPlaceholder } from "../lib/commit";
 import type { ContainerRef, ScalarSelector } from "../merge/binding";
 import { Value, type RowData } from "./value";
+import type { Effects } from "./effects";
+import { System } from "./system";
 
 export type Schema = Map<string, TableDef>;
 
@@ -188,16 +188,15 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     return false;
   }
 
-  /** Only `_storage` is answered, from the store's file metadata. */
-  get system(): Reader<SystemDataModel> {
-    return new Reader<SystemDataModel>(
-      this.store,
-      this.schema,
-      this.tracker,
-      this.view,
-      this.disclosure,
-      this.meter,
-    );
+  #system: System | undefined;
+
+  get system(): System {
+    return (this.#system ??= new System(this.store, this.tracker, this.effects(), this.meter));
+  }
+
+  /** What a mutation defers to its commit, which its system table reads see: a query has none. */
+  protected effects(): Effects | undefined {
+    return undefined;
   }
 
   get<T extends TableNamesInDataModel<DM>>(
@@ -205,15 +204,27 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     maybeId?: Id<T>,
   ): Promise<Doc<DM, T> | null> {
     const { table, id } = getArgs(tableOrId, maybeId);
-    if (table === "_storage") return this.metadata(id);
+    userTable(table);
     return typed<DM, T>(this.read(table, id, "observed", true, true));
   }
 
+  /** A hosted id earns the brand by its encoding; only a read through its mapping finds its row. */
   normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
-    return known(table, id);
+    if (table.startsWith("_"))
+      throw new EmbeddedInvalidArgumentError(
+        "System tables can only be accessed from db.system.normalizeId().",
+      );
+    const def = this.schema.get(table);
+    if (def === undefined || (owner(id) === undefined && this.store.remote === undefined))
+      return null;
+    return known(table, id, def.name);
   }
 
   query<T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> {
+    if (table.startsWith("_"))
+      throw new EmbeddedInvalidArgumentError(
+        "System tables can only be accessed from db.system.query().",
+      );
     const def = tableDef(this.schema, table, this.view);
     return new Query<DM, T>(
       this.store,
@@ -359,27 +370,6 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
         }),
     );
   }
-
-  private async metadata<T extends TableNamesInDataModel<DM>>(
-    id: string,
-  ): Promise<Doc<DM, T> | null> {
-    this.tracker?.table("_storage");
-    const local = (owner(id) === undefined ? await mapped(this.store, "_storage", id) : id) ?? id;
-    const metadata = await this.store.file.read(local);
-    if (!metadata) {
-      // A hosted file a held page names stays mapped until its bytes land: the run waits for it.
-      if ((await this.store.id.read("_storage", local))?.mapping === "mapped")
-        this.tracker?.wait?.();
-      return null;
-    }
-    const { storageId: _id, sha256, ...file } = fileMetadata(metadata);
-    return typed<DM, T>({
-      _id,
-      _creationTime: metadata.createdTime,
-      sha256: sha256Base64(sha256),
-      ...file,
-    });
-  }
 }
 
 /**
@@ -400,8 +390,24 @@ export class Writer<DM extends GenericDataModel>
     tracker?: ReadTracker,
     view: StoreView = "replicated",
     meter?: Meter,
+    private readonly deferred?: Effects,
   ) {
     super(store, schema, tracker, view, undefined, meter);
+  }
+
+  protected override effects(): Effects | undefined {
+    return this.deferred;
+  }
+
+  /**
+   * The device's id for a row a write names: a local id as it is, a hosted id as the row its
+   * mapping names, or `undefined` when no mapping knows it.
+   */
+  private async target(table: string, id: string): Promise<string | undefined> {
+    userTable(table);
+    if (owner(id) !== undefined || hosted(id) === undefined) return id;
+    const def = tableDef(this.schema, table, this.view);
+    return await mapped(this.store, def.name, id);
   }
 
   protected override staged(table: string, id: string): StoredDoc | null | undefined {
@@ -423,6 +429,8 @@ export class Writer<DM extends GenericDataModel>
     table: T,
     value: WithoutSystemFields<Doc<DM, T>>,
   ): Promise<Id<T>> {
+    if (table.startsWith("_"))
+      throw new EmbeddedInvalidArgumentError("System tables (prefixed with `_`) are read-only.");
     const { view, writes } = this;
     const id = this.ids.fresh(table);
     const def = tableDef(this.schema, table, view);
@@ -457,7 +465,10 @@ export class Writer<DM extends GenericDataModel>
     idOrPartial: Id<T> | Patch<Doc<DM, T>>,
     maybePartial?: Patch<Doc<DM, T>>,
   ): Promise<void> {
-    const { table, id, value: partial } = writeArgs(tableOrId, idOrPartial, maybePartial);
+    const { table, id: named, value: partial } = writeArgs(tableOrId, idOrPartial, maybePartial);
+    const id = await this.target(table, named);
+    if (id === undefined)
+      throw new EmbeddedInvalidArgumentError(`Update on nonexistent document ID ${named}`);
     if (!belongs(this.schema, table, id))
       throw new EmbeddedInvalidArgumentError(`patch: id does not belong to table ${table}`);
     const current = await this.read(table, id, "none", false, true);
@@ -509,7 +520,10 @@ export class Writer<DM extends GenericDataModel>
     idOrValue: Id<T> | WithoutSystemFields<Doc<DM, T>>,
     maybeValue?: WithoutSystemFields<Doc<DM, T>>,
   ): Promise<void> {
-    const { table, id, value } = writeArgs(tableOrId, idOrValue, maybeValue);
+    const { table, id: named, value } = writeArgs(tableOrId, idOrValue, maybeValue);
+    const id = await this.target(table, named);
+    if (id === undefined)
+      throw new EmbeddedInvalidArgumentError(`Replace on nonexistent document ID ${named}`);
     if (!belongs(this.schema, table, id))
       throw new EmbeddedInvalidArgumentError(`replace: id does not belong to table ${table}`);
     const current = await this.read(table, id, "observed", false, true);
@@ -533,7 +547,10 @@ export class Writer<DM extends GenericDataModel>
     tableOrId: TableNamesInDataModel<DM> | Id<TableNamesInDataModel<DM>>,
     maybeId?: Id<TableNamesInDataModel<DM>>,
   ): Promise<void> {
-    const { table, id } = getArgs(tableOrId, maybeId);
+    const { table, id: named } = getArgs(tableOrId, maybeId);
+    const id = await this.target(table, named);
+    if (id === undefined)
+      throw new EmbeddedInvalidArgumentError(`Delete on nonexistent document ID ${named}`);
     const { view, writes } = this;
     const def = tableDef(this.schema, table, view);
     if (view === "device" && def.placement === "replicated") {
@@ -1027,6 +1044,12 @@ function writeArgs<V extends Record<string, unknown>>(
     return { table: tableOrId, id: idOrValue, value: maybeValue };
   }
   return { table: owner(tableOrId) ?? "", id: tableOrId, value: idOrValue };
+}
+
+/** Refuses a system table through `ctx.db`, as convex-backend's `system_table_guard` does. */
+function userTable(table: string): void {
+  if (table.startsWith("_"))
+    throw new EmbeddedInvalidArgumentError("System tables can only be accessed with db.system.");
 }
 
 /** The local id a hosted id is mapped to, or `undefined` when no mapping knows it. */

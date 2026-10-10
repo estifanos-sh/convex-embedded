@@ -2237,70 +2237,74 @@ function requestScheduleList(out: Writer, after: string | undefined, limit: numb
   }
   out.u32(limit);
 }
-function requestScheduleWakeRead(out: Writer, local: boolean): void {
+function requestScheduleJobRead(out: Writer, jobId: string): void {
   out.u32(54);
+  out.str(jobId);
+}
+function requestScheduleWakeRead(out: Writer, local: boolean): void {
+  out.u32(55);
   out.bool(local);
 }
 function requestScheduleLeaseWrite(out: Writer, nowMs: number, local: boolean): void {
-  out.u32(55);
+  out.u32(56);
   out.i64(nowMs);
   out.bool(local);
 }
 function requestScheduleComplete(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(56);
-  out.str(jobId);
-  out.i64(nowMs);
-}
-function requestScheduleFail(out: Writer, jobId: string, nowMs: number): void {
   out.u32(57);
   out.str(jobId);
   out.i64(nowMs);
 }
-function requestScheduleCancel(out: Writer, jobId: string, nowMs: number, local: boolean): void {
+function requestScheduleFail(out: Writer, jobId: string, nowMs: number): void {
   out.u32(58);
+  out.str(jobId);
+  out.i64(nowMs);
+}
+function requestScheduleCancel(out: Writer, jobId: string, nowMs: number, local: boolean): void {
+  out.u32(59);
   out.str(jobId);
   out.i64(nowMs);
   out.bool(local);
 }
 function requestFenceWrite(out: Writer): void {
-  out.u32(59);
+  out.u32(60);
 }
 function requestRemoteStart(out: Writer, options: RemoteOptions): void {
-  out.u32(60);
+  out.u32(61);
   writeRemoteOptions(out, options);
 }
 function requestRemoteClose(out: Writer): void {
-  out.u32(61);
+  out.u32(62);
 }
 function requestRemotePull(out: Writer, localProgress: boolean): void {
-  out.u32(62);
+  out.u32(63);
   out.bool(localProgress);
 }
 function requestRemoteIdentity(out: Writer): void {
-  out.u32(63);
+  out.u32(64);
 }
 function requestRemoteScopeWrite(out: Writer, scope: Scope): void {
-  out.u32(64);
+  out.u32(65);
   writeScope(out, scope);
 }
 function requestRemoteNext(out: Writer): void {
-  out.u32(65);
+  out.u32(66);
 }
 function requestRemoteAnswer(out: Writer, id: number, reply: Uint8Array): void {
-  out.u32(66);
+  out.u32(67);
   out.u32(id);
   out.bytes(reply);
 }
 function requestRemoteFrame(out: Writer, message: string): void {
-  out.u32(67);
+  out.u32(68);
   out.str(message);
 }
 function requestRemoteClosed(out: Writer, reason: string): void {
-  out.u32(68);
+  out.u32(69);
   out.str(reason);
 }
 function requestRemoteWake(out: Writer): void {
-  out.u32(69);
+  out.u32(70);
 }
 
 export interface NativeClock {
@@ -2774,6 +2778,7 @@ class UploadCalls implements NativeUpload {
 export interface NativeSchedule {
   write(job: ScheduledJob): Promise<void>;
   list(after: string | undefined, limit: number): Promise<ScheduledJob[]>;
+  jobRead(jobId: string): Promise<ScheduledJob | null>;
   wakeRead(local: boolean): Promise<number | null>;
   leaseWrite(nowMs: number, local: boolean): Promise<ScheduledJob | null>;
   complete(jobId: string, nowMs: number): Promise<ScheduledJob | null>;
@@ -2793,6 +2798,13 @@ class ScheduleCalls implements NativeSchedule {
     requestScheduleList(out, after, limit);
     return Reader.reply(await this.transport.call(out.finish()), (input) =>
       input.list(() => readScheduledJob(input)),
+    );
+  }
+  async jobRead(jobId: string): Promise<ScheduledJob | null> {
+    const out = new Writer();
+    requestScheduleJobRead(out, jobId);
+    return Reader.reply(await this.transport.call(out.finish()), (input) =>
+      input.bool() ? readScheduledJob(input) : null,
     );
   }
   async wakeRead(local: boolean): Promise<number | null> {

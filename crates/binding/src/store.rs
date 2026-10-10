@@ -1176,6 +1176,10 @@ impl Handler for EmbeddedStore {
             .collect()
     }
 
+    fn schedule_job_read(&self, job_id: String) -> Result<Option<ScheduledJob>, Failure> {
+        job(self.schedule().read(&job_id)?)
+    }
+
     fn schedule_wake_read(&self, local: bool) -> Result<Option<i64>, Failure> {
         Ok(self.schedule().wake(local)?)
     }

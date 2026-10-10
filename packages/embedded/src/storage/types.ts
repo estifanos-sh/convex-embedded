@@ -473,6 +473,7 @@ export interface ScheduleSurface {
   write(job: ScheduledJob): Promise<void>;
   /** Up to `limit` jobs past the job `after`, by id. */
   read(after: string | null, limit: number): Promise<ScheduledJob[]>;
+  job: { read(jobId: string): Promise<ScheduledJob | undefined> };
   /** With `local`, of the jobs of device-only functions alone: a replicating device runs no other. */
   wake: { read(local: boolean): Promise<number | undefined> };
   lease: { write(nowMs: number, local: boolean): Promise<ScheduledJob | undefined> };

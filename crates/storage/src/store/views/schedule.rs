@@ -29,6 +29,10 @@ impl Schedule<'_> {
         })
     }
 
+    pub fn read(&self, job_id: &str) -> Result<Option<ScheduledJob>, StorageError> {
+        self.store.read(|txn| txn.schedule_read(job_id))
+    }
+
     /// Up to `limit` jobs past the job `after`, by id.
     pub fn page(
         &self,

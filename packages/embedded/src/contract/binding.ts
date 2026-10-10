@@ -541,6 +541,7 @@ export const BINDING_DECLARATION = {
     "upload.list": { args: { after: "str?", limit: "u32" }, returns: "PendingUpload[]" },
     "schedule.write": { args: { job: "ScheduledJob" } },
     "schedule.list": { args: { after: "str?", limit: "u32" }, returns: "ScheduledJob[]" },
+    "schedule.jobRead": { args: { jobId: "str" }, returns: "ScheduledJob?" },
     "schedule.wakeRead": { args: { local: "bool" }, returns: "i64?" },
     "schedule.leaseWrite": { args: { nowMs: "i64", local: "bool" }, returns: "ScheduledJob?" },
     "schedule.complete": { args: { jobId: "str", nowMs: "i64" }, returns: "ScheduledJob?" },

@@ -410,8 +410,8 @@ merges with whatever other writers changed since. All of them work offline.
 ## Files
 
 Convex's file storage works on the device, offline included: `ctx.storage.generateUploadUrl`,
-`getUrl`, `delete` and `getMetadata` in replicated functions, and `ctx.db.system.get` on
-`_storage`. A file stored offline has its `Id<"_storage">` at once and
+`getUrl`, `delete` and `getMetadata` in replicated functions, and `ctx.db.system.get` and
+`ctx.db.system.query` on `_storage` and `_scheduled_functions`. A file stored offline has its `Id<"_storage">` at once and
 uploads when the device reconnects, before any replay that names it. Upload through
 `UploadFetch`, a `fetch` that fulfills a device-local upload URL and forwards every other request:
 

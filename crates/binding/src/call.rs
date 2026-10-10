@@ -2293,6 +2293,7 @@ pub trait Handler {
         after: Option<String>,
         limit: u32,
     ) -> Result<Vec<ScheduledJob>, Failure>;
+    fn schedule_job_read(&self, job_id: String) -> Result<Option<ScheduledJob>, Failure>;
     fn schedule_wake_read(&self, local: bool) -> Result<Option<i64>, Failure>;
     fn schedule_lease_write(
         &self,
@@ -2318,9 +2319,9 @@ pub trait Handler {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=2 | 4..=38 | 40..=59 => Mode::Lane,
+        0..=2 | 4..=38 | 40..=60 => Mode::Lane,
         3 | 39 => Mode::Sync,
-        60..=69 => Mode::Remote,
+        61..=70 => Mode::Remote,
         _ => return None,
     })
 }
@@ -2385,12 +2386,13 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Vec<u8> {
             51 => answer_upload_list(handler, &mut input),
             52 => answer_schedule_write(handler, &mut input),
             53 => answer_schedule_list(handler, &mut input),
-            54 => answer_schedule_wake_read(handler, &mut input),
-            55 => answer_schedule_lease_write(handler, &mut input),
-            56 => answer_schedule_complete(handler, &mut input),
-            57 => answer_schedule_fail(handler, &mut input),
-            58 => answer_schedule_cancel(handler, &mut input),
-            59 => answer_fence_write(handler, &mut input),
+            54 => answer_schedule_job_read(handler, &mut input),
+            55 => answer_schedule_wake_read(handler, &mut input),
+            56 => answer_schedule_lease_write(handler, &mut input),
+            57 => answer_schedule_complete(handler, &mut input),
+            58 => answer_schedule_fail(handler, &mut input),
+            59 => answer_schedule_cancel(handler, &mut input),
+            60 => answer_fence_write(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -3254,6 +3256,26 @@ fn answer_schedule_list<H: Handler>(
 }
 
 #[inline(never)]
+fn answer_schedule_job_read<H: Handler>(
+    handler: &H,
+    input: &mut Reader<'_>,
+) -> Result<Vec<u8>, Refusal> {
+    let job_id = input.str()?;
+    input.finish()?;
+    Ok(match handler.schedule_job_read(job_id) {
+        Ok(value) => {
+            let mut reply = Reply::ok();
+            let out = &mut reply;
+            out.option(value.as_ref(), &mut |out, v1| {
+                v1.encode(out);
+            });
+            reply.finish()
+        }
+        Err(failure) => Reply::failed(failure),
+    })
+}
+
+#[inline(never)]
 fn answer_schedule_wake_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
@@ -3416,29 +3438,29 @@ impl RemoteCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            60 => Self::RemoteStart {
+            61 => Self::RemoteStart {
                 options: RemoteOptions::decode(input)?,
             },
-            61 => Self::RemoteClose,
-            62 => Self::RemotePull {
+            62 => Self::RemoteClose,
+            63 => Self::RemotePull {
                 local_progress: input.bool()?,
             },
-            63 => Self::RemoteIdentity,
-            64 => Self::RemoteScopeWrite {
+            64 => Self::RemoteIdentity,
+            65 => Self::RemoteScopeWrite {
                 scope: Scope::decode(input)?,
             },
-            65 => Self::RemoteNext,
-            66 => Self::RemoteAnswer {
+            66 => Self::RemoteNext,
+            67 => Self::RemoteAnswer {
                 id: input.u32()?,
                 reply: input.bytes()?,
             },
-            67 => Self::RemoteFrame {
+            68 => Self::RemoteFrame {
                 message: input.str()?,
             },
-            68 => Self::RemoteClosed {
+            69 => Self::RemoteClosed {
                 reason: input.str()?,
             },
-            69 => Self::RemoteWake,
+            70 => Self::RemoteWake,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;
