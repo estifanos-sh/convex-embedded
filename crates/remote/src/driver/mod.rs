@@ -28,6 +28,7 @@ mod history;
 pub(crate) mod rows;
 mod scope;
 pub(crate) mod session;
+pub(crate) mod staged;
 mod subscription;
 mod uploads;
 mod verdict;
@@ -1003,10 +1004,9 @@ impl RemoteDriver {
                 // The store refused a page's rows: the page is dropped and its entry reads it
                 // whole once more, then holds as failed (`RowsLane::refuse`).
                 let error = RemoteError::from(error);
-                if let Some(active) = self.subscriptions.writes.active.take() {
-                    self.subscriptions.writes.orphan(active.images);
-                }
-                self.subscriptions.writes.discard(&self.session)?;
+                // The refused write drops here, its images' owners with it.
+                self.subscriptions.writes.active = None;
+                self.session.discards.run(&self.session)?;
                 self.rows
                     .refuse(&self.session, &mut self.subscriptions, page_id, &error)?;
                 self.pushes.replay = self.pushes.replay.release_remote_write_wait();
@@ -1019,7 +1019,7 @@ impl RemoteDriver {
             (_, applied) => applied,
         };
         let completed = self.subscriptions.complete_write(&mut self.pushes, applied);
-        self.subscriptions.writes.discard(&self.session)?;
+        self.session.discards.run(&self.session)?;
         let tick = completed?;
         // A file the page left waiting is read on the next turn, which nothing else may announce.
         if downloads {

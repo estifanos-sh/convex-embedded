@@ -1689,12 +1689,14 @@ impl RowsLane {
             ..Self::empty()
         };
         let key = format!("{ORPHAN_KEY}{scope}");
-        let (write, _) = PullLane::prepare_page(session, page, Vec::new(), &key, Some(descriptor))?;
+        let (write, _, images) =
+            PullLane::prepare_page(session, page, Vec::new(), &key, Some(descriptor))?;
         pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
             read_at: None,
             subscription: key,
             write: RemoteWrite::Result(Box::new(write)),
+            images,
         });
         Ok(())
     }
@@ -2025,11 +2027,15 @@ impl RowsLane {
         Box::pin(async move {
             let replica = session.replica()?;
             let held_by = (replica.as_str().to_owned(), self.epoch);
-            match Self::merges(session, pushes, pulls, &held_by, &answers).await {
+            let taken = match Self::merges(session, pushes, pulls, &held_by, &answers).await {
                 Ok(merges) => self.apply(session, pulls, answers, merges),
                 Err((_, error)) if error.is_transient() => Err(error),
                 Err((index, error)) => self.abandon(session, pulls, &answers, index, error),
-            }
+            };
+            // Whatever the take-up let go of, failed or not, is discarded by a store job now, so
+            // pulls that keep failing never pile staged images up.
+            session.discards.run(session)?;
+            taken
         })
     }
 
@@ -2064,16 +2070,9 @@ impl RowsLane {
                     query,
                     &page.merge,
                 ));
-                match prepared.await {
-                    Ok(prepared) => merges.push(prepared),
-                    Err(error) => {
-                        // The answers before it are dropped unstaged: their images go with them.
-                        let staged = super::history::images(merges.iter().flatten());
-                        super::history::discard(session, staged)
-                            .map_err(|discarded| (index, discarded))?;
-                        return Err((index, error));
-                    }
-                }
+                // On failure the answers prepared before it drop here, their images' owners with
+                // them.
+                merges.push(prepared.await.map_err(|error| (index, error))?);
             }
             Ok(merges)
         })
@@ -2206,7 +2205,8 @@ impl RowsLane {
                     Some((page_id, Self::empty(), merge))
                 }
                 PageAnswer::Closed { page_id } => {
-                    super::history::discard(session, super::history::images(&merge))?;
+                    // Its merge, and the owners of the images it staged, drop unwritten.
+                    drop(merge);
                     if self.forget(&page_id) {
                         Self::release(session, pulls, Self::key(&page_id))?;
                     }
@@ -2409,7 +2409,8 @@ impl RowsLane {
             result_key: held.result_key.clone(),
         };
         let read_at = page.read_at;
-        let (write, pull_changes) = PullLane::prepare_page(session, page, merge, &key, descriptor)?;
+        let (write, pull_changes, images) =
+            PullLane::prepare_page(session, page, merge, &key, descriptor)?;
         let receipt = WriteQueue::receipt();
         Ok(pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes,
@@ -2420,6 +2421,7 @@ impl RowsLane {
                 receipt,
                 record,
             })),
+            images,
         }))
     }
 
@@ -2430,6 +2432,7 @@ impl RowsLane {
             read_at: None,
             subscription: key,
             write: RemoteWrite::SubscriptionDelete { now_ms },
+            images: Vec::new(),
         });
         Ok(())
     }

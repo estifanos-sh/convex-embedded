@@ -11,6 +11,7 @@ use super::{
     history::{History, PreparedMerge},
     scope::Scope,
     session::Session,
+    staged::StagedImage,
     RemoteSubscription, WriteAdmission,
 };
 use crate::{
@@ -24,6 +25,9 @@ pub(crate) struct PendingRemoteWrite {
     pub read_at: Option<f64>,
     pub subscription: String,
     pub write: RemoteWrite,
+    /// The owners of the images it installs: a write superseded or dropped before it lands
+    /// drops them, which discards the images.
+    pub images: Vec<StagedImage>,
 }
 
 pub(crate) enum RemoteWrite {
@@ -34,21 +38,6 @@ pub(crate) enum RemoteWrite {
     SubscriptionDelete {
         now_ms: i64,
     },
-}
-
-impl PendingRemoteWrite {
-    /// The images it would install, which go with it when it never lands.
-    fn images(&self) -> Vec<[u8; 16]> {
-        let page = match &self.write {
-            RemoteWrite::Held(held) => &held.page,
-            RemoteWrite::Result(page) => page,
-            RemoteWrite::SubscriptionDelete { .. } => return Vec::new(),
-        };
-        page.merge
-            .iter()
-            .filter_map(|change| Some(change.checkpoint.as_ref()?.staged))
-            .collect()
-    }
 }
 
 /// A row-sync page's write, and the record a restarted replica knows the page by.
@@ -69,8 +58,9 @@ pub(crate) struct ActiveRemoteWrite {
     pub subscription: String,
     /// The generation it was staged as.
     pub generation: u64,
-    /// The images it installs, which go with it when the store refuses it.
-    pub images: Vec<[u8; 16]>,
+    /// The owners of the images it installs: consumed once the store commits the write (or may
+    /// have), dropped, and so discarded, when the store refuses it.
+    pub images: Vec<StagedImage>,
 }
 
 /// The page writes a turn owes the store: at most one active, the rest queued per subscription.
@@ -84,9 +74,6 @@ pub(crate) struct WriteQueue {
     order: VecDeque<(String, u64)>,
     pub pending: BTreeMap<String, (u64, PendingRemoteWrite)>,
     generation: u64,
-    /// Images staged for writes that will never land, superseded or refused: the next store job
-    /// discards them, so none outlives its write but across a crash.
-    orphaned: Vec<[u8; 16]>,
 }
 
 impl WriteQueue {
@@ -106,32 +93,10 @@ impl WriteQueue {
         self.generation += 1;
         self.order
             .push_back((pending.subscription.clone(), self.generation));
-        if let Some((_, superseded)) = self
-            .pending
-            .insert(pending.subscription.clone(), (self.generation, pending))
-        {
-            self.orphaned.extend(superseded.images());
-        }
+        // A write this one supersedes is dropped, and its images with their owners.
+        self.pending
+            .insert(pending.subscription.clone(), (self.generation, pending));
         self.generation
-    }
-
-    /// Keeps `images` to discard: their write will never land.
-    pub(crate) fn orphan(&mut self, images: Vec<[u8; 16]>) {
-        self.orphaned.extend(images);
-    }
-
-    /// Discards the images of writes that will never land, now.
-    pub(crate) fn discard(&mut self, session: &Session) -> RemoteResult<()> {
-        if self.orphaned.is_empty() {
-            return Ok(());
-        }
-        let orphaned = std::mem::take(&mut self.orphaned);
-        session.store.write(move |store| {
-            for image in &orphaned {
-                store.remote().image().discard(image)?;
-            }
-            Ok(())
-        })
     }
 
     /// Whether a write under a key starting with `prefix` is queued or being applied: one ordered
@@ -185,7 +150,7 @@ impl PullLane {
         merge: Vec<PreparedMerge>,
         subscription: &str,
         descriptor: Option<&RemoteSubscription>,
-    ) -> RemoteResult<(storage::RemotePageWrite, usize)> {
+    ) -> RemoteResult<(storage::RemotePageWrite, usize, Vec<StagedImage>)> {
         let members = page
             .members
             .into_iter()
@@ -226,16 +191,25 @@ impl PullLane {
             })
             .transpose()?;
         let pull_changes = projections.len();
+        let mut images = Vec::new();
+        let merge = merge
+            .into_iter()
+            .flatten()
+            .map(|prepared| {
+                images.extend(prepared.image);
+                prepared.change
+            })
+            .collect();
         let page = storage::RemotePageWrite {
             subscription: subscription.to_owned(),
             members,
             projections,
-            merge: merge.into_iter().flatten().collect(),
+            merge,
             files: page.files,
             received_time: pulled_at,
             result: result_entry.map(Box::new),
         };
-        Ok((page, pull_changes))
+        Ok((page, pull_changes, images))
     }
 
     /// The retained result a writing page carries: its skeleton and the rows it splices in,
@@ -297,8 +271,9 @@ impl PullLane {
         };
         let subscription = pending.subscription.clone();
         let held = matches!(pending.write, RemoteWrite::Held(..));
-        let images = pending.images();
-        let orphaned = std::mem::take(&mut self.writes.orphaned);
+        let images = pending.images;
+        // The images owners let go of since the last store job are discarded by this one.
+        let orphaned = session.discards.take();
         let discard = move |store: &storage::EmbeddedStore| -> Result<(), storage::StorageError> {
             for image in &orphaned {
                 store.remote().image().discard(image)?;
@@ -353,12 +328,15 @@ impl PullLane {
         let apply = match apply {
             Ok(apply) => apply,
             Err(error @ storage::StorageError::CommitIndeterminate(_)) => {
+                // The write may have installed its images: nothing discards them.
+                active.images.into_iter().for_each(StagedImage::consumed);
                 return Err(error.into());
             }
             // The store refused this write and rolled it back: a diagnostic on this tick, so the
             // other pages, the settlements, and the push lane keep their turn.
+            // A refused write drops its images' owners here, which discards them.
             Err(error) if !error.is_transient() => {
-                self.writes.orphaned.extend(active.images);
+                drop(active.images);
                 if active.held {
                     pushes.replay = pushes.replay.release_remote_write_wait();
                 }
@@ -369,10 +347,13 @@ impl PullLane {
                 });
             }
             Err(error) => {
-                self.writes.orphaned.extend(active.images);
+                drop(active.images);
                 return Err(error.into());
             }
         };
+        // The store took the write: it installed its images, or, taking nothing of a stale page,
+        // discarded them in the same transaction.
+        active.images.into_iter().for_each(StagedImage::consumed);
         let mut tick = RemoteTick::default();
         tick.pull_snapshots += 1;
         tick.pull_changes_applied += active.pull_changes;

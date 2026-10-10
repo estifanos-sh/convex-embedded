@@ -8,6 +8,7 @@ use storage::{WIRE_ENDPOINT_PULL, WIRE_HISTORY_FIELDS};
 use super::{
     dispatch::PushLane,
     session::{function_result_error, Session},
+    staged::StagedImage,
     MAX_CHECKPOINT_CHUNK_BYTES, MAX_CONCURRENT_HISTORY_REQUESTS,
 };
 use crate::{
@@ -16,8 +17,15 @@ use crate::{
     ConvexArgs, RemoteError, RemoteResult,
 };
 
+/// The page's write for one merge field, and the owner of the image it installs when it installs
+/// one.
+pub(crate) struct Prepared {
+    pub change: storage::RemoteMergeChange,
+    pub image: Option<StagedImage>,
+}
+
 /// The page's write for one merge field, or `None` for a field the manifest already holds.
-pub(super) type PreparedMerge = Option<storage::RemoteMergeChange>;
+pub(crate) type PreparedMerge = Option<Prepared>;
 
 /// What the durable manifest read decided for one merge field, before any round trip.
 pub(super) enum MergePlan {
@@ -43,31 +51,11 @@ pub(super) struct MergeFetch {
     pub effect_ids: BTreeSet<storage::EffectId>,
 }
 
-/// The images `merges` staged, which the write carrying them installs.
-pub(super) fn images<'m>(merges: impl IntoIterator<Item = &'m PreparedMerge>) -> Vec<[u8; 16]> {
-    merges
-        .into_iter()
-        .filter_map(|merge| Some(merge.as_ref()?.checkpoint.as_ref()?.staged))
-        .collect()
-}
-
-/// Drops `images` from the store: what no write will install.
-pub(super) fn discard(session: &Session, images: Vec<[u8; 16]>) -> RemoteResult<()> {
-    if images.is_empty() {
-        return Ok(());
-    }
-    session.store.write(move |store| {
-        for image in &images {
-            store.remote().image().discard(image)?;
-        }
-        Ok(())
-    })
-}
-
-/// An image being fetched: the store staging its verified chunks are written to as they arrive,
-/// how many bytes they hold, and the hash over them so far. No fetch holds an image in memory.
+/// An image being fetched: the owner of the store staging its verified chunks are written to as
+/// they arrive, from the first, how many bytes they hold, and the hash over them so far. No fetch
+/// holds an image in memory, and a fetch dropped on any path queues its staging's discard.
 pub(super) struct Staged {
-    pub id: [u8; 16],
+    pub image: Option<StagedImage>,
     pub size: usize,
     pub hash: Sha256,
 }
@@ -75,7 +63,7 @@ pub(super) struct Staged {
 impl Staged {
     pub(super) fn new() -> Self {
         Self {
-            id: *uuid::Uuid::new_v4().as_bytes(),
+            image: None,
             size: 0,
             hash: Sha256::new(),
         }
@@ -141,7 +129,12 @@ impl History {
         for ((index, merge), local) in merges.iter().enumerate().zip(manifests) {
             match plan(merge, local.as_ref())? {
                 MergePlan::Converged => prepared[index] = Some(None),
-                MergePlan::Inline(inline) => prepared[index] = Some(Some(inline)),
+                MergePlan::Inline(change) => {
+                    prepared[index] = Some(Some(Prepared {
+                        change,
+                        image: None,
+                    }));
+                }
                 MergePlan::Fetch(fetch) => {
                     fetches.insert(index, fetch);
                 }
@@ -159,17 +152,8 @@ impl History {
             let driven = window.await;
             self.retire_window(session);
             let flushed = session.flush_outbound().await;
-            if let Err(error) = driven.and(flushed) {
-                // No write will install what the fetch staged: it goes now.
-                let staged = fetches
-                    .values()
-                    .filter(|fetch| fetch.ordinal > 0)
-                    .map(|fetch| fetch.staged.id)
-                    .chain(images(prepared.iter().flatten()))
-                    .collect();
-                discard(session, staged)?;
-                return Err(error);
-            }
+            // On failure, every fetch and prepared field drops here with its image's owner.
+            driven.and(flushed)?;
         }
         prepared
             .into_iter()
@@ -342,7 +326,7 @@ impl History {
                     let fetch = fetches
                         .remove(&index)
                         .expect("the settled fetch was just borrowed");
-                    prepared[index] = Some(Some(prepared_merge(&merges[index], fetch)));
+                    prepared[index] = Some(Some(prepared_merge(session, &merges[index], fetch)));
                 } else {
                     window.queue.push_front(index);
                 }
@@ -547,13 +531,8 @@ pub(super) fn apply_checkpoint_page(
             let fold = offered.ok_or(RemoteError::StaleCheckpoint)?;
             effects.clear();
             effect_ids.clear();
-            if *ordinal > 0 {
-                let id = staged.id;
-                session
-                    .store
-                    .write(move |store| Ok(store.remote().image().discard(&id)?))?;
-            }
             *ordinal = 0;
+            // The image staged so far is dropped with its owner.
             *staged = Staged::new();
             install(fold, slot, cursor, image);
             return Ok(false);
@@ -614,18 +593,26 @@ fn manifest_only_plan(merge: &pull::PullMerge, held: bool) -> MergePlan {
     })
 }
 
-fn prepared_merge(merge: &pull::PullMerge, fetch: MergeFetch) -> storage::RemoteMergeChange {
+fn prepared_merge(session: &Session, merge: &pull::PullMerge, fetch: MergeFetch) -> Prepared {
     let MergeFetch {
         checkpoint,
         staged,
         effects,
         ..
     } = fetch;
-    let checkpoint = checkpoint.map(|checkpoint| storage::RemoteMergeCheckpoint {
-        staged: staged.id,
-        size: staged.size,
-        hash: checkpoint.hash,
-        through_cursor: checkpoint.through_cursor,
+    let mut image = None;
+    let checkpoint = checkpoint.map(|checkpoint| {
+        let owner = staged
+            .image
+            .unwrap_or_else(|| StagedImage::new(&session.discards));
+        let id = owner.id();
+        image = Some(owner);
+        storage::RemoteMergeCheckpoint {
+            staged: id,
+            size: staged.size,
+            hash: checkpoint.hash,
+            through_cursor: checkpoint.through_cursor,
+        }
     });
     // The history fetch reads the live tail, which may already run past the cursor the
     // subscription result named when the page was planned. Observation is what was actually
@@ -636,7 +623,10 @@ fn prepared_merge(merge: &pull::PullMerge, fetch: MergeFetch) -> storage::Remote
         (Some(latest), Some(fetched)) => Some(latest.max(fetched)),
         (latest, fetched) => latest.or(fetched),
     };
-    change(merge, checkpoint, effects, accepted_cursor)
+    Prepared {
+        change: change(merge, checkpoint, effects, accepted_cursor),
+        image,
+    }
 }
 
 fn change(
@@ -683,7 +673,11 @@ pub(super) fn append_checkpoint_chunks(
         }
         staged.hash.update(&chunk.bytes);
         staged.size += chunk.bytes.len();
-        let (id, at, bytes) = (staged.id, *ordinal, chunk.bytes);
+        let id = staged
+            .image
+            .get_or_insert_with(|| StagedImage::new(&session.discards))
+            .id();
+        let (at, bytes) = (*ordinal, chunk.bytes);
         session
             .store
             .write(move |store| Ok(store.remote().image().stage(&id, at, &bytes)?))?;
