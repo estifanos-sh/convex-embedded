@@ -16,13 +16,21 @@ pub(crate) struct Held {
     jobs: Vec<StoreJob>,
 }
 
+impl Held {
+    /// Whether a device mutation's run holds the gate.
+    pub(crate) const fn held(&self) -> bool {
+        self.holders > 0
+    }
+}
+
 impl Gate<'_> {
     /// Adds a holder.
     pub fn write(&self) {
         self.store.gate.lock().holders += 1;
     }
 
-    /// Removes a holder; the last one out runs the jobs the gate held, in the order they came.
+    /// Removes a holder; the last one out runs the jobs the gate held, in the order they came,
+    /// and ends the runs' hold on the fields they hydrated.
     pub fn delete(&self) {
         let jobs = {
             let mut gate = self.store.gate.lock();
@@ -35,6 +43,7 @@ impl Gate<'_> {
         for job in jobs {
             job(self.store);
         }
+        self.store.read(|_| ());
     }
 
     /// Runs `job` now, or once the last holder leaves.
