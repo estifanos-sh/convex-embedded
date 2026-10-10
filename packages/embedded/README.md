@@ -418,7 +418,8 @@ Every helper takes `ctx` first and the row's `Id<table>`:
   hash of that state, the row and every id in its values named as every replica names them, so
   one state of a row is kept once and has one `revId` on the device and the deployment.
 - `list(ctx, id, paginationOpts)` returns a `PaginationResult` of the row's revisions, newest
-  first, as `.paginate()` does, and `get(ctx, id, revId)` one of them or `null`. They include
+  first, as `.paginate()` does: `maximumRowsRead`, `maximumBytesRead`, `endCursor`,
+  `splitCursor` and `pageStatus` included, and a cursor from another row is refused, and `get(ctx, id, revId)` one of them or `null`. They include
   every write the deployment refused (its `origin` is `rejected`), which the device keeps on its
   own. A page of a query that lists them discloses them, so they read offline and reactively.
 - `restore(ctx, id, revId)` patches a revision's values back over the row with `ctx.db.patch`,

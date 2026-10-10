@@ -71,7 +71,7 @@ queries after its access check, read it offline and reactively. No revision is r
 way: `revisions(table)` registers no function, and each helper runs inside the application's
 query or mutation. A revision is named by its content: the hash of its row and values with the row
 and every id in them named by lineage id, so one state of a row is one revision with one `revId`
-on every replica, and a replayed `create` keeps the `revId` its device gave it. A refused write's
+on every replica; the deployment derives it from what its run holds, and a device copy the run did not make leaves the device when the write settles. A refused write's
 revision is named by the write and the row instead (it lives on its device alone), and a revision
 stays until the application `remove`s it. A revision
 the deployment holds replicates like any row: a page of the application's query that reads a row's

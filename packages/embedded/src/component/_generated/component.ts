@@ -168,7 +168,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replicaId: string;
                 replicaRoot: string;
                 runtime: {
-                  contractId: "sha256:41038b2822ae0b395b960eb2bf2d02aa609f600ad8dc142bebea1e28e9bfa29a";
+                  contractId: "sha256:e30bcc3a060e9e29f45781d563cef1dd660e16b1e9f33f03f0d7b3f64ce77960";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -181,6 +181,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   mutationId: string;
                   outcome: "applied";
                   result: any;
+                  revisions: Array<{ ordinal: number; revId: string }>;
                   schedules: Array<{ id: string; ordinal: number }>;
                   uploads: Array<{ ordinal: number; url: string }>;
                 };
@@ -219,7 +220,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:41038b2822ae0b395b960eb2bf2d02aa609f600ad8dc142bebea1e28e9bfa29a";
+                  contractId: "sha256:e30bcc3a060e9e29f45781d563cef1dd660e16b1e9f33f03f0d7b3f64ce77960";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -275,6 +276,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       }>;
                       mutationId: string;
                       outcome: "rejected";
+                      revisions: Array<{ ordinal: number; revId: string }>;
                       schedules: Array<{ id: string; ordinal: number }>;
                       uploads: Array<{ ordinal: number; url: string }>;
                     }
@@ -287,6 +289,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       }>;
                       mutationId: string;
                       outcome: "rebase";
+                      revisions: Array<{ ordinal: number; revId: string }>;
                       schedules: Array<{ id: string; ordinal: number }>;
                       uploads: Array<{ ordinal: number; url: string }>;
                     };
@@ -317,6 +320,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             mutationId: string;
             outcome: "applied";
             result: any;
+            revisions: Array<{ ordinal: number; revId: string }>;
             schedules: Array<{ id: string; ordinal: number }>;
             uploads: Array<{ ordinal: number; url: string }>;
           }
@@ -382,6 +386,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             mutationId: string;
             outcome: "rejected";
+            revisions: Array<{ ordinal: number; revId: string }>;
             schedules: Array<{ id: string; ordinal: number }>;
             uploads: Array<{ ordinal: number; url: string }>;
           }
@@ -409,6 +414,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             mutationId: string;
             outcome: "rebase";
+            revisions: Array<{ ordinal: number; revId: string }>;
             schedules: Array<{ id: string; ordinal: number }>;
             uploads: Array<{ ordinal: number; url: string }>;
           },
@@ -679,6 +685,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
             value?: any;
           }>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
         },
         Name
       >;

@@ -519,6 +519,7 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_revid", ["revId"])
+    .index("by_table_and_rowid_and_revid", ["table", "rowId", "revId"])
     .index("by_table_and_rowid_and_status", ["table", "rowId", "status"])
     .index("by_table_and_rowid_and_createdat_and_revid", ["table", "rowId", "createdAt", "revId"]),
 });

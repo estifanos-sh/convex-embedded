@@ -6,6 +6,7 @@ import { Reference } from "../lib/reference";
 import { pagination } from "../merge/wire";
 import type { Doc, MutationCtx, QueryCtx } from "./server";
 import { RevisionCursor } from "./cursor";
+import { Scan } from "../runtime/scan";
 import { read as readTime } from "./time";
 
 type Revision = Doc<"revisions">;
@@ -60,11 +61,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", errorMessage(error));
     }
     const page = await this.#page(where, paginationOpts);
-    return {
-      page: page.page.map((row) => Revisions.#value(row, disclose)),
-      isDone: page.isDone,
-      continueCursor: page.continueCursor,
-    };
+    return { ...page, page: page.page.map((row) => Revisions.#value(row, disclose)) };
   }
 
   /**
@@ -155,11 +152,12 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   }
 
   async #read(table: string, rowId: string, revId: string): Promise<Revision | null> {
-    const row = await this.ctx.db
+    return await this.ctx.db
       .query("revisions")
-      .withIndex("by_revid", (q) => q.eq("revId", revId))
+      .withIndex("by_table_and_rowid_and_revid", (q) =>
+        q.eq("table", table).eq("rowId", rowId).eq("revId", revId),
+      )
       .unique();
-    return row?.table === table && row.rowId === rowId ? row : null;
   }
 
   /** Dirties the pages holding the row's revisions; a replica's own pages are its runtime's. */
@@ -194,18 +192,31 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
 
   /**
    * One page of a row's revisions, newest first, walked on the creation index alone so the
-   * component and a replica's store read it alike. A cursor names the last row a page returned,
-   * and the page resumes past it by index: the rest of its creation time, then every earlier one.
-   * With `endCursor`, the page runs to that row whatever `numItems` asks, as Convex's reactive
-   * pagination expects.
+   * component and a replica's store read it alike, as Convex's `paginate` reads a range: held to
+   * `maximumRowsRead` and `maximumBytesRead` and answering `splitCursor` and `pageStatus` by the
+   * runtime's `Scan`, and, with `endCursor`, running to that position whatever `numItems` asks. A
+   * cursor names the last row a page read, and the page resumes past it by index: the rest of its
+   * creation time, then every earlier one; a done page answers the end, which reads the range's
+   * rest. A cursor naming another row's revision is refused as Convex refuses one from another
+   * query.
    */
   async #page({ table, rowId }: Where, opts: PaginationOptions) {
-    const after = RevisionCursor.decode(opts.cursor);
-    const end = RevisionCursor.decode(opts.endCursor ?? null);
-    const limit = end === undefined ? opts.numItems : Number.POSITIVE_INFINITY;
+    const refusal = Scan.refusal(opts);
+    if (refusal !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refusal);
+    const after = await this.#cursor(table, rowId, opts.cursor);
+    const end = await this.#cursor(table, rowId, opts.endCursor ?? null);
+    if (after?.end === true)
+      return {
+        page: [],
+        isDone: true,
+        continueCursor: opts.endCursor ?? RevisionCursor.END,
+        splitCursor: null,
+        pageStatus: null,
+      };
     const index = "by_table_and_rowid_and_createdat_and_revid";
+    const position = after?.position;
     const ranges =
-      after === undefined
+      position === undefined
         ? [
             this.ctx.db
               .query("revisions")
@@ -219,36 +230,67 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
                 q
                   .eq("table", table)
                   .eq("rowId", rowId)
-                  .eq("createdAt", after.createdAt)
-                  .lt("revId", after.revId),
+                  .eq("createdAt", position.createdAt)
+                  .lt("revId", position.revId),
               )
               .order("desc"),
             this.ctx.db
               .query("revisions")
               .withIndex(index, (q) =>
-                q.eq("table", table).eq("rowId", rowId).lt("createdAt", after.createdAt),
+                q.eq("table", table).eq("rowId", rowId).lt("createdAt", position.createdAt),
               )
               .order("desc"),
           ];
+    const scan = new Scan<Revision>(opts, end !== undefined);
     const page: Revision[] = [];
-    let isDone = true;
+    let exhausted = true;
     walk: for (const rows of ranges) {
       for await (const row of rows) {
-        if (end !== undefined && end.before(row)) break walk;
-        if (page.length >= limit) {
-          isDone = false;
+        if (end?.before(row) === true || scan.spent) {
+          exhausted = false;
           break walk;
         }
+        scan.read(row);
         page.push(row);
+        if (end === undefined && page.length >= opts.numItems) {
+          exhausted = false;
+          break walk;
+        }
       }
     }
+    if (exhausted) scan.drained();
+    // A page a limit cut ends after the last row it read.
+    if (scan.cut) exhausted = false;
     const last = page.at(-1);
     const continueCursor =
-      end === undefined
-        ? last === undefined
-          ? (opts.cursor ?? "")
-          : RevisionCursor.of(last).encode()
-        : (opts.endCursor ?? "");
-    return { page, isDone: end === undefined ? isDone : false, continueCursor };
+      end !== undefined
+        ? (opts.endCursor ?? RevisionCursor.END)
+        : exhausted || last === undefined
+          ? RevisionCursor.END
+          : RevisionCursor.of(last).encode();
+    return {
+      page,
+      isDone: end === undefined ? exhausted : end.end && exhausted,
+      continueCursor,
+      ...scan.split(page.length, (row) => RevisionCursor.of(row).encode()),
+    };
+  }
+
+  /** The cursor a page of this row's revisions carries; one naming another row's is refused. */
+  async #cursor(table: string, rowId: string, text: string | null) {
+    const cursor = RevisionCursor.decode(text);
+    const revId = cursor?.position?.revId;
+    if (revId === undefined) return cursor;
+    // A revision id digests its row, so a revision held under it anywhere names that row.
+    const named = await this.ctx.db
+      .query("revisions")
+      .withIndex("by_revid", (q) => q.eq("revId", revId))
+      .first();
+    if (named !== null && (named.table !== table || named.rowId !== rowId))
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "Tried to run a query starting from a cursor, but it looks like this cursor is from a different query.",
+      );
+    return cursor;
   }
 }

@@ -86,7 +86,7 @@ impl PushLane {
         let Validated {
             queued,
             envelope,
-            response,
+            mut response,
             ids,
             dropped,
             schedules,
@@ -119,6 +119,7 @@ impl PushLane {
                     projections,
                     merge,
                     refused,
+                    revisions: std::mem::take(&mut response.revisions),
                     committed_at,
                 }
             }

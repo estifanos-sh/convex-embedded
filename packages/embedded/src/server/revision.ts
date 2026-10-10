@@ -29,13 +29,15 @@ type RevisionRow = {
 };
 
 /**
- * The revision calls a replicated mutation makes through `ctx.runMutation`: a create or retain is
- * named by the replay's next checkpoint ordinal, so device and deployment hold it under one id,
- * and a restore of a refused write takes the revision its replay carried.
+ * The revision calls a replicated mutation makes through `ctx.runMutation`: each create and each
+ * restore's retain decision takes the replay's next checkpoint, so the settlement can name the
+ * revision the run made for it, and a restore of a refused write takes the revision its replay
+ * carried.
  */
 export class RevisionCapture {
   private readonly checkpoints = new Map<number, Checkpoint>();
   private nextCheckpointOrdinal = 0;
+  readonly #named: Array<{ ordinal: number; revId: string }> = [];
 
   constructor(
     private readonly capture: Capture,
@@ -88,7 +90,9 @@ export class RevisionCapture {
         );
       }
       const replay = this.replayed();
-      const revId = await this.addressed(operation, requested);
+      const slot = this.captured(operation, requested);
+      const revId = await this.addressed(requested);
+      if (slot !== undefined) this.#named.push({ ordinal: slot.ordinal, revId });
       const { value: _value, ...rest } = args;
       return this.project(
         await this.invoked(
@@ -98,24 +102,20 @@ export class RevisionCapture {
       );
     }
     if (operation !== "restore") return await this.invoked(ref, args);
-    const carried = this.carried(args);
-    if (carried !== undefined) {
-      // The device restored a refused write it holds: the deployment marks its own copy active
-      // when it keeps one, and a write it denied it never held.
-      if ((await this.inspect(this.installation.component.rev.get, args)) !== null)
-        await this.invoked(ref, args);
-      return this.project(carried);
-    }
-    const selected = record(
-      this.project(await this.inspect(this.installation.component.rev.get, args)),
-    );
-    if (selected === undefined)
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision not found.");
-    if (selected.origin === "rejected") return this.project(await this.invoked(ref, args));
+    // Every restore keeps the row it overwrites when the two differ, a refused write's included,
+    // so a restore is itself undone by restoring that copy. A replay names that decision first,
+    // then the refused revision it carries.
     const displaced = await this.current(args);
-    if (!same(displaced, this.row(selected))) {
-      const replay = this.replayed();
-      const revId = await this.addressed("retain", displaced);
+    const replay = this.replayed();
+    const slot = this.captured("retain", displaced);
+    const carried = this.carried(args);
+    const target =
+      carried ??
+      record(this.project(await this.inspect(this.installation.component.rev.get, args)));
+    if (target === undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision not found.");
+    if (!same(displaced, this.row(target))) {
+      const revId = await this.addressed(displaced);
+      if (slot !== undefined) this.#named.push({ ordinal: slot.ordinal, revId });
       await this.invoked(this.installation.component.rev.retain, {
         ...displaced,
         origin: "displaced",
@@ -123,7 +123,12 @@ export class RevisionCapture {
         ...(replay ? { replay } : {}),
       });
     }
-    return this.project(await this.invoked(ref, args));
+    if (carried === undefined) return this.project(await this.invoked(ref, args));
+    // The device restored a refused write it holds: the deployment marks its own copy active
+    // when it keeps one, and a write it denied it never held.
+    if ((await this.inspect(this.installation.component.rev.get, args)) !== null)
+      await this.invoked(ref, args);
+    return this.project(carried);
   });
 
   /**
@@ -201,21 +206,11 @@ export class RevisionCapture {
   }
 
   /**
-   * The content address a create or retain names its revision by: the one a replay's checkpoint
-   * carries, which its device derived and the replay keeps whatever its own run snapshots, so the
-   * revision is one row on every replica; else the row and its values as every replica names
-   * them, hashed.
+   * The content address a create or retain names its revision by: the row and its values as every
+   * replica names them, hashed by the deployment from what its own run holds, never taken from a
+   * replay, so no device names a revision by what it does not hold.
    */
-  private async addressed(operation: "create" | "retain", row: RevisionRow): Promise<string> {
-    const checkpoint = this.captured(operation, row);
-    if (checkpoint !== undefined) {
-      if (!("revId" in checkpoint))
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          `Revision checkpoint ${checkpoint.ordinal} names no revision.`,
-        );
-      return checkpoint.revId;
-    }
+  private async addressed(row: RevisionRow): Promise<string> {
     const named = await this.capture.lineages.row(row.table, row.rowId, row.value);
     return await revisionAddress({
       table: row.table,
@@ -223,6 +218,14 @@ export class RevisionCapture {
       deleted: row.deleted,
       value: named.value,
     });
+  }
+
+  /**
+   * The revision the run made for each create and retain checkpoint of the replay, which the
+   * settlement answers: a device whose own copy the run did not make drops it, as the run wins.
+   */
+  named(): ReadonlyArray<{ ordinal: number; revId: string }> {
+    return this.#named;
   }
 
   /** Takes the replay's next revision checkpoint, which must name this operation on this row. */

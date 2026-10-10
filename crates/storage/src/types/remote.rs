@@ -299,6 +299,14 @@ pub struct RemoteScheduleMapping {
     pub server_id: String,
 }
 
+/// The revision a deployment's run made for one create or retain checkpoint of a push, by the
+/// checkpoint's ordinal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteRevisionMapping {
+    pub ordinal: usize,
+    pub rev_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RemoteRowTarget {
     pub table: String,
@@ -329,6 +337,9 @@ pub enum RemoteSettlementOutcome {
         /// The effect id of each group the deployment's run did not take: the device keeps it
         /// `Rejected`, bytes and all, and lists its row's after-image as a `rejected` revision.
         refused: Vec<super::mutation::EffectId>,
+        /// The revision the run made for each create and retain checkpoint: a revision this
+        /// device wrote for a checkpoint the run made none or another for leaves the device.
+        revisions: Vec<RemoteRevisionMapping>,
         /// The deployment's commit timestamp, the clock its rows carry: a page read before it
         /// never takes back what the push wrote.
         committed_at: Option<f64>,

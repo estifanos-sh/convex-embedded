@@ -499,7 +499,8 @@ pub struct RevisionCheckpoint {
     pub operation: String,
     pub table: String,
     pub row_id: String,
-    /// The content address a `create` or `retain` names its revision by, which the replay keeps.
+    /// The content address this device named its revision by for a `create` or `retain`, which
+    /// the settlement's revisions confirm or drop; the deployment derives its own.
     pub rev_id: Option<String>,
     /// The revision a restore of a refused write carries: the deployment never held one it denied.
     pub revision: Option<Value>,
@@ -514,10 +515,6 @@ impl RevisionCheckpoint {
             .text("operation", &self.operation)
             .text("table", &self.table)
             .text("rowId", &self.row_id);
-        let object = match &self.rev_id {
-            Some(rev_id) => object.text("revId", rev_id),
-            None => object,
-        };
         match &self.revision {
             Some(revision) => object.value("revision", revision.clone()),
             None => object,
@@ -685,6 +682,7 @@ pub struct PushResponse {
     pub inserts: Vec<SettledInsert>,
     pub schedules: Vec<SettledSchedule>,
     pub uploads: Vec<SettledUpload>,
+    pub revisions: Vec<storage::RemoteRevisionMapping>,
     pub merge: Vec<SettledMerge>,
     pub authoritative: Vec<AuthoritativeChange>,
 }
@@ -702,6 +700,7 @@ impl PushResponse {
                 "inserts",
                 "schedules",
                 "uploads",
+                "revisions",
                 "merge",
                 "authoritative",
             ],
@@ -748,6 +747,13 @@ impl PushResponse {
                 url: fields.string("url")?,
             })
         })?;
+        let revisions = each(wire.array("revisions")?, |value| {
+            let mut fields = Fields::open(value, "settled revision")?;
+            Ok(storage::RemoteRevisionMapping {
+                ordinal: fields.index("ordinal")?,
+                rev_id: fields.string("revId")?,
+            })
+        })?;
         let merge = each(wire.array("merge")?, |value| {
             let mut fields = Fields::open(value, "settled merge")?;
             Ok(SettledMerge {
@@ -777,6 +783,7 @@ impl PushResponse {
             inserts,
             schedules,
             uploads,
+            revisions,
             merge,
             authoritative,
         })

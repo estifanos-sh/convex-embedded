@@ -34,6 +34,7 @@ pub(super) struct Applied<'a> {
     projections: &'a [AuthoritativeRow],
     merge: &'a [crate::types::MergeRemoteWrite],
     refused: &'a [crate::types::EffectId],
+    revisions: &'a [crate::types::RemoteRevisionMapping],
 }
 
 impl EmbeddedStore {
@@ -739,6 +740,7 @@ impl Txn<'_> {
                 projections,
                 merge,
                 refused,
+                revisions,
                 ..
             } => self.remote_push_apply(
                 settlement,
@@ -750,6 +752,7 @@ impl Txn<'_> {
                     projections,
                     merge,
                     refused,
+                    revisions,
                 },
             )?,
             RemoteSettlementOutcome::Rejected {
@@ -812,6 +815,7 @@ impl Txn<'_> {
             projections,
             merge,
             refused,
+            revisions,
         } = *applied;
         self.schedule_remote_complete(schedules, settlement.now_ms)?;
         let retained = self.remote_push_refuse(settlement, refused)?;
@@ -827,6 +831,7 @@ impl Txn<'_> {
             )?;
             dropped_rows.extend(removed);
         }
+        dropped_rows.extend(self.rev_unmade(settlement, revisions)?);
         for mapping in ids {
             self.projection_map_remote_id(
                 &mapping.table,

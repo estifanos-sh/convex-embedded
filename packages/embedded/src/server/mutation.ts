@@ -211,6 +211,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         inserts: inserts.taken.map(({ ordinal, table, id }) => ({ ordinal, table, id })),
         schedules: schedules.list().map((id, ordinal) => ({ ordinal, id })),
         uploads: uploads.list().map((url, ordinal) => ({ ordinal, url })),
+        revisions: [...revisions.named()],
       };
       await fan(ctx, installation, capture);
       const committed = await ctx

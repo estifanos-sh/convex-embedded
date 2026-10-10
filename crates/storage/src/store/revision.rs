@@ -111,6 +111,47 @@ impl Txn<'_> {
         })
     }
 
+    /// Drops each revision this device wrote for a create or retain checkpoint of the settling push
+    /// that the deployment's run made no revision for, or another: the run wins, as it does on a
+    /// row the device inserted and the run did not make, and the deployment's own copy reaches the
+    /// device through the pages that list it.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn rev_unmade(
+        &self,
+        settlement: &crate::types::RemoteSettlementWrite,
+        made: &[crate::types::RemoteRevisionMapping],
+    ) -> Result<Vec<CommitResult>, StorageError> {
+        let Some(push) = self.queued_push(&settlement.mutation_id)? else {
+            return Ok(Vec::new());
+        };
+        let mut committed = Vec::new();
+        for (ordinal, checkpoint) in push.revision_checkpoints.iter().enumerate() {
+            let Some(rev_id) = checkpoint.rev_id.as_deref() else {
+                continue;
+            };
+            if made
+                .iter()
+                .any(|made| made.ordinal == ordinal && made.rev_id == rev_id)
+            {
+                continue;
+            }
+            let target = crate::types::RemoteRowTarget {
+                table: REVISIONS.to_owned(),
+                local_document_id: self.rev_local_id(rev_id)?,
+                retain: false,
+            };
+            let (_, removed) = self.remote_settle_rejected_dirty(
+                &settlement.mutation_id,
+                &target,
+                settlement.expected_commit_seq,
+                settlement.now_ms,
+            )?;
+            committed.extend(removed);
+        }
+        Ok(committed)
+    }
+
     /// Settles this device's own writes of revisions that the push at `commit_seq` carried. A
     /// pulled copy waits beneath such a write while the push is queued. Once it settles, a refused
     /// push leaves the deployment's last copy; an applied one leaves the copy read at or after its

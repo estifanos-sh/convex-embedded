@@ -214,12 +214,14 @@ export class Mutations {
         };
       }
     } else if (revision === "restore") {
+      // Every restore keeps the row it overwrites when the two differ, a refused write's included,
+      // so a restore is undone by restoring that copy. A replay names that decision as a retain
+      // checkpoint, with the copy's address or none, before the refused revision it may carry.
       const displaced = await revisionCurrent(root.writer(core.scope), checked);
       const held = record(await query.run(embeddedComponentReference("rev/get"), checked, nested));
       const target = revisionRestore(held ?? {});
       if (
         target.table !== "" &&
-        !refused(held) &&
         (target.deleted !== displaced.deleted || !Value.equal(target.value, displaced.value))
       ) {
         await this.run(
@@ -227,6 +229,14 @@ export class Mutations {
           { ...displaced, origin: "displaced" },
           { ...nested, argsChecked: false },
         );
+      } else if (replay) {
+        replay.checkpoints.push({
+          ordinal: replay.nextCheckpointOrdinal,
+          operation: "retain",
+          rowId: displaced.rowId,
+          table: displaced.table,
+        });
+        replay.nextCheckpointOrdinal += 1;
       }
     }
     phase("prepare_ms");

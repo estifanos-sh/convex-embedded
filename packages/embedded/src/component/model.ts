@@ -265,6 +265,8 @@ const settlementInputFields = {
   inserts: v.array(v.object({ ordinal: v.number(), table: v.string(), id: v.string() })),
   schedules: v.array(v.object({ ordinal: v.number(), id: v.string() })),
   uploads: v.array(v.object({ ordinal: v.number(), url: v.string() })),
+  /** The revision the run made for each create and retain checkpoint it was carried. */
+  revisions: v.array(v.object({ ordinal: v.number(), revId: v.string() })),
 };
 
 const [appliedSettlementInputValidator, ...failureSettlementInputMembers] =

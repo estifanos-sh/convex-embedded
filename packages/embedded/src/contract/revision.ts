@@ -33,6 +33,10 @@ export const revisionPageValidator = v.object({
   page: v.array(revisionValidator),
   isDone: v.boolean(),
   continueCursor: v.string(),
+  splitCursor: v.optional(v.union(v.string(), v.null())),
+  pageStatus: v.optional(
+    v.union(v.literal("SplitRecommended"), v.literal("SplitRequired"), v.null()),
+  ),
 });
 
 /** One retained revision of a replicated row. */

@@ -334,7 +334,7 @@ function failureSettlement(
   mutationId: string,
   { code, reason, refusal, ...failure }: ReplayFailure,
 ): FailureSettlementInput {
-  const base = { mutationId, inserts: [], schedules: [], uploads: [] };
+  const base = { mutationId, inserts: [], schedules: [], uploads: [], revisions: [] };
   if (code === "EMBEDDED_REBASE") return { ...base, outcome: "rebase", error: { code } };
   const bounded = boundedRejectionReason(reason);
   const detail = bounded === undefined ? {} : { reason: bounded };
