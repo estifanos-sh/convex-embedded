@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as allowance from "../allowance.js";
 import type * as blob from "../blob.js";
 import type * as bounds from "../bounds.js";
 import type * as collection from "../collection.js";
@@ -68,6 +69,7 @@ import type {
 import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
+  allowance: typeof allowance;
   blob: typeof blob;
   bounds: typeof bounds;
   collection: typeof collection;

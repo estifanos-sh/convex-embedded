@@ -2,6 +2,7 @@ import { v } from "convex/values";
 
 import { hostedError } from "../lib/error";
 import { api, internal } from "./_generated/api";
+import { Allowance } from "./allowance";
 import { Collection, collectionValidator } from "./collection";
 import { FAN_ROWS, Fan, changedRowValidator, fanCursorValidator } from "./fan";
 import { Flags } from "./flags";
@@ -11,8 +12,8 @@ import { internalMutation, mutation, query } from "./server";
 
 /** Pending holders one `rows.place` step reads; each scans the roots it bridges. */
 const PENDING_HOLDERS = 256;
-/** Empty clusters one `rows.sweep` step deletes: each a delete, a read and a write. */
-const SWEPT_CLUSTERS = 1_000;
+/** Stale holders one `rows.prune` step reads, as its allowance admits. */
+const PRUNED_HOLDERS = 256;
 
 /** A re-run mutation reads and writes at most this many pages. */
 const MAX_PAGES = 6;
@@ -97,24 +98,30 @@ export const place = internalMutation({
   args: { pageId: v.id("pages"), settled: v.boolean() },
   returns: v.null(),
   handler: async (ctx, { pageId, settled }) => {
-    const holders = new Holders(ctx);
+    const allowance = new Allowance();
+    const holders = new Holders(ctx, allowance);
+    const flags = new Flags(ctx, allowance);
+    const flag = await flags.read(pageId);
+    const room = allowance.room(PENDING_HOLDERS);
     const waiting = await ctx.db
       .query("holders")
       .withIndex("by_pageid_and_pending", (q) => q.eq("pageId", pageId).eq("pending", true))
-      .take(PENDING_HOLDERS);
-    let filed = 0;
+      .take(room);
+    allowance.read(waiting);
+    let filed = false;
+    let done = 0;
     for (const holder of waiting) {
-      if (!(await holders.settle(holder))) break;
-      filed += 1;
+      if (allowance.spent) break;
+      if (flag === null || holder.generation < flag.generation) await holders.remove(holder);
+      else if (await holders.settle(holder)) filed = true;
+      else break;
+      done += 1;
     }
-    if (filed < waiting.length || waiting.length === PENDING_HOLDERS) {
-      await ctx.scheduler.runAfter(0, internal.rows.place, {
-        pageId,
-        settled: settled || filed > 0,
-      });
+    if (done < waiting.length || waiting.length === room) {
+      await ctx.scheduler.runAfter(0, internal.rows.place, { pageId, settled: settled || filed });
       return null;
     }
-    if (settled || filed > 0) await new Flags(ctx).mark(pageId);
+    if (flag !== null && (settled || filed)) await flags.mark(pageId, flag.generation);
     return null;
   },
 });
@@ -124,8 +131,40 @@ export const sweep = internalMutation({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
-    if (await new Holders(ctx).sweep(SWEPT_CLUSTERS)) {
+    if (await new Holders(ctx).sweep()) {
       await ctx.scheduler.runAfter(0, internal.rows.sweep, {});
+    }
+    return null;
+  },
+});
+
+/**
+ * Deletes a page's holders of generations before its flag's, or all of them once the page is
+ * gone, one slice at a time.
+ */
+export const prune = internalMutation({
+  args: { pageId: v.id("pages") },
+  returns: v.null(),
+  handler: async (ctx, { pageId }) => {
+    const allowance = new Allowance();
+    const holders = new Holders(ctx, allowance);
+    const flag = await new Flags(ctx, allowance).read(pageId);
+    const room = allowance.room(PRUNED_HOLDERS);
+    const stale = await ctx.db
+      .query("holders")
+      .withIndex("by_pageid_and_generation", (q) =>
+        flag === null
+          ? q.eq("pageId", pageId)
+          : q.eq("pageId", pageId).lt("generation", flag.generation),
+      )
+      .take(room);
+    allowance.read(stale);
+    for (const holder of stale) {
+      if (allowance.spent) break;
+      await holders.remove(holder);
+    }
+    if (room === 0 || stale.length > 0) {
+      await ctx.scheduler.runAfter(0, internal.rows.prune, { pageId });
     }
     return null;
   },

@@ -29,6 +29,8 @@ export default defineSchema({
     replicaId: v.string(),
     epoch: v.number(),
     dirty: v.boolean(),
+    /** The page's run its current holders were filed under. */
+    generation: v.number(),
   })
     .index("by_pageid", ["pageId"])
     .index("by_replicaid_and_identity_and_epoch_and_dirty", [
@@ -54,9 +56,15 @@ export default defineSchema({
     cluster: v.optional(v.id("clusters")),
     pending: v.optional(v.literal(true)),
     pageId: v.id("pages"),
+    /** The page's generation that filed it; an earlier one than its flag's is stale. */
+    generation: v.number(),
+    /** The digest of its topic, table and range (`Holders.digest`). */
+    digest: v.string(),
   })
     .index("by_topic_and_replicaid_and_lo_and_hi", ["topic", "replicaId", "lo", "hi"])
     .index("by_pageid_and_pending", ["pageId", "pending"])
+    .index("by_pageid_and_digest", ["pageId", "digest"])
+    .index("by_pageid_and_generation", ["pageId", "generation"])
     .index("by_cluster", ["cluster"])
     .index("by_table", ["table"]),
 

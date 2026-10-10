@@ -1,6 +1,8 @@
 import { v, type Infer } from "convex/values";
 
 import { hostedError } from "../lib/error";
+import { internal } from "./_generated/api";
+import { Allowance } from "./allowance";
 import { Flags } from "./flags";
 import { Holders } from "./holders";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
@@ -93,6 +95,7 @@ export const scopeValidator = {
 export type PageInput = Infer<typeof pageInputValidator>;
 type Scope = { identity?: string; replicaId: string; epoch: number };
 type Page = Doc<"pages"> & { dirty: boolean };
+type Holder = PageInput["holders"][number];
 
 /** Dirty page ids one inbox read answers. */
 export const INBOX_PAGES = WIRE_INBOX_PAGES;
@@ -167,19 +170,11 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       : null;
   }
 
-  async #holders(id: Id<"pages">): Promise<Doc<"holders">[]> {
-    const held = await this.ctx.db
-      .query("holders")
-      .withIndex("by_pageid_and_pending", (q) => q.eq("pageId", id))
-      .take(MAX_HOLDERS + 1);
-    if (held.length > MAX_HOLDERS)
-      throw hostedError("EMBEDDED_INVARIANT", "An embedded page holds too many topics.");
-    return held;
-  }
-
   /**
    * Writes `pages`, the first over `replaces` when given, and answers their ids in order. A page
-   * keeps each holder it still reads, gains the ones it now reads, and drops the rest.
+   * re-run moves to its flag's next generation and keeps each holder it still reads, found by its
+   * digest, under it; `rows.prune` then deletes the holders of earlier generations, which a write
+   * fanned meanwhile reaches without marking the page.
    */
   async write(
     this: Pages<MutationCtx>,
@@ -188,10 +183,13 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     pages: readonly PageInput[],
   ): Promise<Id<"pages">[]> {
     const ids: Id<"pages">[] = [];
-    const placing = new Holders(this.ctx);
-    const flags = new Flags(this.ctx);
+    const allowance = new Allowance();
+    const placing = new Holders(this.ctx, allowance);
+    const flags = new Flags(this.ctx, allowance);
     for (const [index, input] of pages.entries()) {
       const { holders, shapes, dirty, ...page } = input;
+      if (holders.length > MAX_HOLDERS)
+        throw hostedError("EMBEDDED_INVARIANT", "An embedded page holds too many topics.");
       await this.#shapes(shapes);
       const document = { ...scope, ...page };
       const existing =
@@ -202,31 +200,60 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
           "An embedded page re-ran a page its replica does not hold.",
         );
       }
-      const reads = new Map(holders.map((holder) => [Holders.key(holder), holder]));
+      allowance.read(existing === null ? [] : [existing]);
       let id: Id<"pages">;
       if (existing === null) id = await this.ctx.db.insert("pages", document);
       else {
         id = existing._id;
         await this.ctx.db.replace("pages", id, document);
-        for (const held of await this.#holders(id)) {
-          if (!reads.delete(Holders.key(held))) await placing.remove(held);
-        }
       }
-      await flags.write({ _id: id, ...scope }, dirty);
-      for (const holder of reads.values()) await placing.place(scope.replicaId, id, holder);
+      allowance.wrote(document);
+      const { generation, existed } = await flags.write({ _id: id, ...scope }, dirty);
+      const reads = new Map(holders.map((holder) => [Holders.key(holder), holder]));
+      for (const holder of reads.values()) {
+        if (existed && (await this.#keep(allowance, id, holder, generation))) continue;
+        await placing.place(scope.replicaId, id, holder, generation);
+      }
+      if (existed) await this.ctx.scheduler.runAfter(0, internal.rows.prune, { pageId: id });
       ids.push(id);
     }
     return ids;
   }
 
-  /** Deletes a page and its holders; a page the replica does not hold is already closed. */
+  /**
+   * Moves the page's holder of `read` to `generation`; whether it held one. A lookup its allowance
+   * cannot pay for files the read again instead, and the copy it leaves is pruned.
+   */
+  async #keep(
+    this: Pages<MutationCtx>,
+    allowance: Allowance,
+    pageId: Id<"pages">,
+    read: Holder,
+    generation: number,
+  ): Promise<boolean> {
+    if (allowance.spent) return false;
+    const held = await this.ctx.db
+      .query("holders")
+      .withIndex("by_pageid_and_digest", (q) =>
+        q.eq("pageId", pageId).eq("digest", Holders.digest(read)),
+      )
+      .first();
+    allowance.read(held === null ? [] : [held]);
+    if (held === null || Holders.key(held) !== Holders.key(read)) return false;
+    if (held.generation < generation) {
+      await this.ctx.db.patch("holders", held._id, { generation });
+      allowance.wrote(held);
+    }
+    return true;
+  }
+
+  /** Deletes a page; `rows.prune` deletes its holders. A page the replica does not hold is already closed. */
   async delete(this: Pages<MutationCtx>, scope: Scope, id: Id<"pages">): Promise<boolean> {
     const page = await this.#owned(scope, id);
     if (page === null) return false;
-    const placing = new Holders(this.ctx);
-    for (const held of await this.#holders(id)) await placing.remove(held);
     await new Flags(this.ctx).delete(id);
     await this.ctx.db.delete("pages", id);
+    await this.ctx.scheduler.runAfter(0, internal.rows.prune, { pageId: id });
     return true;
   }
 

@@ -1,10 +1,11 @@
 import { v, type Infer } from "convex/values";
 
+import { Allowance } from "./allowance";
 import { Holders } from "./holders";
 import type { Doc, MutationCtx } from "./server";
 
-/** Documents one collection slice reads and deletes, well under a mutation's limits. */
-export const COLLECT_DOCUMENTS = 4_000;
+/** Holders one range of a collection slice reads. */
+const COLLECT_HOLDERS = 256;
 
 /** What a collection pass removes: every page of a retired epoch, or of a removed replica. */
 export const collectionValidator = v.union(
@@ -15,51 +16,61 @@ export const collectionValidator = v.union(
 type Selection = Infer<typeof collectionValidator>;
 
 /**
- * Deletes the selected pages and their holders in slices. A page goes only once its last holder
- * has, so a slice that stops inside a page leaves the rest for the next one to find by the same
- * read, and no cursor is kept.
+ * Deletes the selected pages and their holders in slices, each within its allowance. A page goes
+ * only once its last holder has, so a slice that stops inside a page leaves the rest for the next
+ * one to find by the same read, and no cursor is kept.
  */
 export class Collection {
-  #spent = 0;
+  readonly #allowance = new Allowance();
   readonly #holders: Holders;
 
   constructor(private readonly ctx: MutationCtx) {
-    this.#holders = new Holders(ctx);
+    this.#holders = new Holders(ctx, this.#allowance);
   }
 
-  /** Collects until the slice's budget is spent; whether any selected page remains. */
+  /** Collects until the slice's allowance is spent; whether any selected page remains. */
   async run(selection: Selection): Promise<boolean> {
     for (;;) {
-      if (this.#spent >= COLLECT_DOCUMENTS) return true;
+      if (this.#allowance.spent) return true;
       const flag = await this.#next(selection);
       if (flag === null) return false;
-      // Each holder costs its own document and its cluster's.
-      const room = Math.ceil((COLLECT_DOCUMENTS - this.#spent) / 2);
-      const held = await this.ctx.db
-        .query("holders")
-        .withIndex("by_pageid_and_pending", (q) => q.eq("pageId", flag.pageId))
-        .take(room);
-      for (const holder of held) await this.#holders.remove(holder);
-      this.#spent += 2 * held.length + 1;
-      if (held.length === room) return true;
+      for (;;) {
+        const room = this.#allowance.room(COLLECT_HOLDERS);
+        if (room === 0) return true;
+        const held = await this.ctx.db
+          .query("holders")
+          .withIndex("by_pageid_and_pending", (q) => q.eq("pageId", flag.pageId))
+          .take(room);
+        this.#allowance.read(held);
+        for (const holder of held) {
+          if (this.#allowance.spent) return true;
+          await this.#holders.remove(holder);
+        }
+        if (held.length < room) break;
+      }
+      if (this.#allowance.spent) return true;
       await this.ctx.db.delete("pages", flag.pageId);
+      this.#allowance.wrote();
       await this.ctx.db.delete("flags", flag._id);
+      this.#allowance.wrote(flag);
     }
   }
 
   /** The flag of a selected page, found without reading the page and its members. */
   async #next(selection: Selection): Promise<Doc<"flags"> | null> {
-    if ("epoch" in selection) {
-      return await this.ctx.db
-        .query("flags")
-        .withIndex("by_epoch", (q) => q.eq("epoch", selection.epoch))
-        .first();
-    }
-    return await this.ctx.db
-      .query("flags")
-      .withIndex("by_replicaid_and_identity_and_epoch_and_dirty", (q) =>
-        q.eq("replicaId", selection.replicaId).eq("identity", selection.identity),
-      )
-      .first();
+    const flag =
+      "epoch" in selection
+        ? await this.ctx.db
+            .query("flags")
+            .withIndex("by_epoch", (q) => q.eq("epoch", selection.epoch))
+            .first()
+        : await this.ctx.db
+            .query("flags")
+            .withIndex("by_replicaid_and_identity_and_epoch_and_dirty", (q) =>
+              q.eq("replicaId", selection.replicaId).eq("identity", selection.identity),
+            )
+            .first();
+    this.#allowance.read(flag === null ? [] : [flag]);
+    return flag;
   }
 }
