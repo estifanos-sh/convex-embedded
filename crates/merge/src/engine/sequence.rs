@@ -44,7 +44,8 @@ impl Item for Slot {
 
 #[derive(Clone, Default)]
 struct Element {
-    inserts: PersistentOrdMap<Priority, OperationId>,
+    /// The insert introducing the element: its own operation, so there is at most one.
+    insert: Option<(Priority, OperationId)>,
     placements: PersistentOrdMap<Priority, OperationId>,
     retractions: usize,
     /// The placement it renders at now.
@@ -52,9 +53,9 @@ struct Element {
 }
 
 impl Element {
-    /// The insert supplying the element's value: the last, as the walk reads them.
+    /// The insert supplying the element's value.
     fn insert(&self) -> Option<&OperationId> {
-        self.inserts.get_max().map(|(_, insert)| insert)
+        self.insert.as_ref().map(|(_, insert)| insert)
     }
 }
 
@@ -93,7 +94,7 @@ impl SequenceState {
                 let held = self.elements.entry(element).or_default();
                 held.placements.insert(op.priority(), placement);
                 if matches!(op.operation(), Operation::SequenceInsert { .. }) {
-                    held.inserts.insert(op.priority(), placement);
+                    held.insert = Some((op.priority(), placement));
                 }
                 match *after_position_id {
                     Some(anchor) if !self.locations.contains_key(&anchor) => {
@@ -132,7 +133,13 @@ impl SequenceState {
                 }
                 if let Some(held) = self.elements.get_mut(&element) {
                     held.placements.remove(&op.priority());
-                    held.inserts.remove(&op.priority());
+                    if held
+                        .insert
+                        .as_ref()
+                        .is_some_and(|(priority, _)| *priority == op.priority())
+                    {
+                        held.insert = None;
+                    }
                 }
                 if self.locations.contains_key(&placement) {
                     if let Some(siblings) = self.children.get_mut(after_position_id) {
@@ -364,6 +371,10 @@ impl SequenceState {
     }
 
     /// The inserts whose rendering flipped since the last time activation asked.
+    pub(super) fn unmoved(&self) -> bool {
+        self.moved.is_empty()
+    }
+
     pub(super) fn take_moved(&mut self) -> HashSet<OperationId> {
         std::mem::take(&mut self.moved)
     }

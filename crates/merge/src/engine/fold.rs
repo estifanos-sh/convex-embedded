@@ -14,12 +14,13 @@ use crate::protocol::{Address, CanonicalValue, ContainerKind, Group, TextMarkAff
 use crate::{GroupId, OperationId, ScalarId};
 
 impl Engine {
-    pub(super) fn enqueue(&mut self, group: &Group, trusted: bool) {
-        self.withheld.insert(group.id, group.clone());
+    pub(super) fn enqueue(&mut self, group: Arc<Group>, trusted: bool) {
+        let id = group.id;
+        self.withheld.insert(id, group);
         if trusted {
-            self.trusted.insert(group.id);
+            self.trusted.insert(id);
         }
-        self.schedule(group.id);
+        self.schedule(id);
     }
 
     /// Queue one withheld group, or park it on whatever it is still waiting for.
@@ -95,11 +96,15 @@ impl Engine {
 
     // Kept out of line: inlined through `drain`, it put `deliver_as` past the size gate's 16 KiB.
     #[inline(never)]
-    fn admit_group(&mut self, mut group: Group) {
+    fn admit_group(&mut self, mut group: Arc<Group>) {
         // Admission is judged for the whole group before anything folds: a snapshot to restore
         // would pin every container the group touches and force it to be copied.
         let chain = self.chain_intact;
-        let operations = std::mem::take(&mut group.operations);
+        // A group only this engine holds gives its operations up; one its caller shares is copied.
+        let operations = match Arc::get_mut(&mut group) {
+            Some(owned) => std::mem::take(&mut owned.operations),
+            None => group.operations.clone(),
+        };
         let Some(record) = self.record(&group, operations) else {
             return;
         };
@@ -275,14 +280,19 @@ impl Engine {
         if let Operation::TextInsert { container_id, .. } = operation {
             let container = *container_id;
             self.ensure_slot(container, ContainerKind::Text);
-            if let Some(KindState::Text(state)) = self.slots.get_mut(&container).map(|s| &mut s.out)
+            if let Some(KindState::Text(state)) = self
+                .slots
+                .get_mut(&container)
+                .map(|slot| &mut Arc::make_mut(slot).out)
             {
                 state.insert(op);
             }
         }
         if let Operation::TextRetract { container_id, .. } = operation {
-            if let Some(KindState::Text(state)) =
-                self.slots.get_mut(container_id).map(|s| &mut s.out)
+            if let Some(KindState::Text(state)) = self
+                .slots
+                .get_mut(container_id)
+                .map(|slot| &mut Arc::make_mut(slot).out)
             {
                 state.retract(op);
             }
@@ -304,7 +314,7 @@ impl Engine {
                     return;
                 }
                 let covered = self.set_members(*container_id, value, frozen.of(op));
-                self.coverage.insert(*id, covered);
+                self.coverage.insert(*id, covered.into());
             }
             Operation::MapRetract {
                 id,
@@ -315,7 +325,7 @@ impl Engine {
                     return;
                 }
                 let covered = self.map_members(*container_id, key, frozen.of(op));
-                self.coverage.insert(*id, covered);
+                self.coverage.insert(*id, covered.into());
             }
             Operation::TextMarkAssign {
                 id,

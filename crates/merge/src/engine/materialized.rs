@@ -163,6 +163,6 @@ impl<'a> Materialized<'a> {
         let container = self.engine.container(container_id);
         (container.activity() == Some(super::ContainerActivity::Active)
             && container.kind() == Some(kind))
-        .then(|| &self.engine.slots[&container_id])
+        .then(|| &*self.engine.slots[&container_id])
     }
 }

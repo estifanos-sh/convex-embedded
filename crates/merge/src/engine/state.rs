@@ -42,6 +42,10 @@ impl CellState {
         }
     }
 
+    pub(super) fn unmoved(&self) -> bool {
+        self.moved.is_empty()
+    }
+
     pub(super) fn take_moved(&mut self) -> HashSet<OperationId> {
         std::mem::take(&mut self.moved)
     }
@@ -110,7 +114,7 @@ fn parse_delta(delta: &str) -> BigInt {
 #[derive(Default, Clone)]
 pub(super) struct SetState {
     adds: crate::hash::PersistentMap<OperationId, OpRef>,
-    retracts: crate::hash::PersistentMap<OperationId, Vec<OperationId>>,
+    retracts: crate::hash::PersistentMap<OperationId, std::sync::Arc<[OperationId]>>,
     covered: crate::hash::PersistentMap<OperationId, usize>,
     /// The retractions covering each contribution, so a concurrent author's view of one is
     /// answered by asking which of them it had seen.
@@ -123,7 +127,7 @@ pub(super) struct SetState {
 }
 
 impl SetState {
-    pub(super) fn add(&mut self, op: &OpRef, coverage: &[OperationId]) {
+    pub(super) fn add(&mut self, op: &OpRef, coverage: &std::sync::Arc<[OperationId]>) {
         match op.operation() {
             Operation::SetAdd { id, value, .. } => {
                 self.adds.insert(*id, op.clone());
@@ -135,8 +139,8 @@ impl SetState {
                 }
             }
             Operation::SetRetract { id, .. } => {
-                self.retracts.insert(*id, coverage.to_vec());
-                for target in coverage {
+                self.retracts.insert(*id, std::sync::Arc::clone(coverage));
+                for target in coverage.iter() {
                     self.coverers.entry(*target).or_default().push(op.clone());
                     let count = self.covered.entry(*target).or_insert(0);
                     *count += 1;
@@ -164,7 +168,7 @@ impl SetState {
                 let Some(coverage) = self.retracts.remove(id) else {
                     return;
                 };
-                for target in &coverage {
+                for target in coverage.iter() {
                     if let Some(coverers) = self.coverers.get_mut(target) {
                         coverers.retain(|coverer| coverer.id() != *id);
                     }
@@ -180,6 +184,10 @@ impl SetState {
             }
             _ => {}
         }
+    }
+
+    pub(super) fn unmoved(&self) -> bool {
+        self.moved.is_empty()
     }
 
     pub(super) fn take_moved(&mut self) -> HashSet<OperationId> {
@@ -303,9 +311,10 @@ fn edit(entry: &mut KeyEntry, moved: &mut HashSet<OperationId>, edit: impl FnOnc
 /// copies the path to what it touches rather than every key the map has ever held.
 #[derive(Default, Clone)]
 pub(super) struct MapState {
-    assigns: crate::hash::PersistentMap<OperationId, (String, Priority)>,
-    keys: imbl::OrdMap<String, KeyEntry>,
-    retracts: crate::hash::PersistentMap<OperationId, Vec<OperationId>>,
+    /// Each assignment's key, shared with the key's entry rather than copied per assignment.
+    assigns: crate::hash::PersistentMap<OperationId, (std::sync::Arc<str>, Priority)>,
+    keys: imbl::OrdMap<std::sync::Arc<str>, KeyEntry>,
+    retracts: crate::hash::PersistentMap<OperationId, std::sync::Arc<[OperationId]>>,
     covered: crate::hash::PersistentMap<OperationId, usize>,
     coverers: crate::hash::PersistentMap<OperationId, Vec<OpRef>>,
     /// Assignments whose winning flipped since activation last asked.
@@ -313,17 +322,26 @@ pub(super) struct MapState {
 }
 
 impl MapState {
+    pub(super) fn unmoved(&self) -> bool {
+        self.moved.is_empty()
+    }
+
     pub(super) fn take_moved(&mut self) -> HashSet<OperationId> {
         std::mem::take(&mut self.moved)
     }
 
-    pub(super) fn add(&mut self, op: &OpRef, coverage: &[OperationId]) {
+    pub(super) fn add(&mut self, op: &OpRef, coverage: &std::sync::Arc<[OperationId]>) {
         match op.operation() {
             Operation::MapAssign { id, key, .. } => {
                 let priority = op.priority();
-                self.assigns.insert(*id, (key.clone(), priority.clone()));
+                let shared = self.keys.get_key_value(key.as_str()).map_or_else(
+                    || std::sync::Arc::from(key.as_str()),
+                    |(held, _)| held.clone(),
+                );
+                self.assigns
+                    .insert(*id, (std::sync::Arc::clone(&shared), priority.clone()));
                 let live = self.covered.get(id).copied().unwrap_or(0) == 0;
-                let entry = self.keys.entry(key.clone()).or_default();
+                let entry = self.keys.entry(shared).or_default();
                 edit(entry, &mut self.moved, |entry| {
                     if live {
                         entry.live.insert(priority, op.clone());
@@ -333,8 +351,8 @@ impl MapState {
                 });
             }
             Operation::MapRetract { id, .. } => {
-                self.retracts.insert(*id, coverage.to_vec());
-                for target in coverage {
+                self.retracts.insert(*id, std::sync::Arc::clone(coverage));
+                for target in coverage.iter() {
                     self.coverers.entry(*target).or_default().push(op.clone());
                     let count = self.covered.entry(*target).or_insert(0);
                     *count += 1;
@@ -367,7 +385,7 @@ impl MapState {
                 let Some(coverage) = self.retracts.remove(id) else {
                     return;
                 };
-                for target in &coverage {
+                for target in coverage.iter() {
                     if let Some(coverers) = self.coverers.get_mut(target) {
                         coverers.retain(|coverer| coverer.id() != *id);
                     }
@@ -449,7 +467,9 @@ impl MapState {
                 .filter_map(|(key, entry)| {
                     let (_, op) = entry.live.last_key_value()?;
                     match op.operation() {
-                        Operation::MapAssign { value, .. } => Some((key.clone(), value.clone())),
+                        Operation::MapAssign { value, .. } => {
+                            Some((key.to_string(), value.clone()))
+                        }
                         _ => None,
                     }
                 })

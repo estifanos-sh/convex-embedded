@@ -47,7 +47,7 @@ impl Engine {
             self.ensure_slot(container, kind);
             self.op_container.insert(operation.id(), container);
             let coverage = self.frozen_coverage(operation);
-            if let Some(slot) = self.slots.get_mut(&container) {
+            if let Some(slot) = self.slots.get_mut(&container).map(Arc::make_mut) {
                 add_raw(slot, op, &coverage);
             }
             self.activity_dirty.insert(container);
@@ -63,12 +63,12 @@ impl Engine {
 
     /// Bring one operation's rendered membership back in line with what activation now says.
     pub(super) fn resync(&mut self, key: &OpKey) {
-        let Some(record) = self.reachable.get(&key.0).cloned() else {
+        let Some(record) = self.reachable.get(&key.group()).cloned() else {
             return;
         };
         let op = OpRef {
             group: record,
-            ordinal: key.1,
+            ordinal: usize::from(key.ordinal()),
         };
         let operation = op.operation();
         let Some(container) = operation.container_id() else {
@@ -83,7 +83,7 @@ impl Engine {
         }
         let coverage = self.frozen_coverage(operation);
         let window = self.frozen_mark(operation);
-        let Some(slot) = self.slots.get_mut(&container) else {
+        let Some(slot) = self.slots.get_mut(&container).map(Arc::make_mut) else {
             return;
         };
         if wanted {
@@ -119,10 +119,17 @@ impl Engine {
             // Only activation reads which operations moved, and it reads `raw`'s; `out` notes its
             // own moves the same way and is drained here too, or it would keep every one for the
             // life of the field and copy them on every fork.
-            let moved = self.slots.get_mut(&container).and_then(|slot| {
-                let _ = slot.out.take_moved();
-                slot.raw.take_moved()
-            });
+            // A slot no write moved is read, not written, so a fork sharing it keeps sharing it.
+            let moved = match self.slots.get(&container) {
+                Some(slot) if slot.raw.unmoved() && slot.out.unmoved() => {
+                    slot.raw.owns().then(HashSet::default)
+                }
+                _ => self.slots.get_mut(&container).and_then(|slot| {
+                    let slot = Arc::make_mut(slot);
+                    let _ = slot.out.take_moved();
+                    slot.raw.take_moved()
+                }),
+            };
             let mut activation = Activation {
                 creates: &self.creates,
                 op_container: &self.op_container,
@@ -200,11 +207,10 @@ impl Engine {
             .unwrap_or(ContainerKind::Cell)
     }
 
-    fn frozen_coverage(&self, operation: &Operation) -> Vec<OperationId> {
+    fn frozen_coverage(&self, operation: &Operation) -> Arc<[OperationId]> {
         self.coverage
             .get(&operation.id())
-            .cloned()
-            .unwrap_or_default()
+            .map_or_else(|| Arc::from([]), Arc::clone)
     }
 
     fn frozen_mark(&self, operation: &Operation) -> Option<Arc<MarkWindow>> {
@@ -229,7 +235,7 @@ fn rendering_references(operation: &Operation) -> Vec<Address> {
 struct Activation<'a> {
     creates: &'a PersistentMap<OperationId, CreateRecord>,
     op_container: &'a PersistentMap<OperationId, Address>,
-    slots: &'a PersistentMap<Address, Slot>,
+    slots: &'a PersistentMap<Address, Arc<Slot>>,
     active: &'a mut PersistentSet<Address>,
     changed: &'a mut Vec<Address>,
 }
@@ -268,7 +274,7 @@ impl Activation<'_> {
     }
 }
 
-fn add_raw(slot: &mut Slot, op: &OpRef, coverage: &[OperationId]) {
+fn add_raw(slot: &mut Slot, op: &OpRef, coverage: &Arc<[OperationId]>) {
     match &mut slot.raw {
         KindState::Cell(state) => state.add(op),
         KindState::Set(state) => state.add(op, coverage),
@@ -282,7 +288,7 @@ fn add_raw(slot: &mut Slot, op: &OpRef, coverage: &[OperationId]) {
 fn add_out(
     state: &mut KindState,
     op: &OpRef,
-    coverage: &[OperationId],
+    coverage: &Arc<[OperationId]>,
     window: Option<Arc<MarkWindow>>,
 ) {
     match state {

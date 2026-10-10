@@ -66,6 +66,10 @@ impl TreeState {
     }
 
     /// The inserts whose rendering flipped since the last time activation asked.
+    pub(super) fn unmoved(&self) -> bool {
+        self.membership.moved.is_empty()
+    }
+
     pub(super) fn take_moved(&mut self) -> HashSet<OperationId> {
         std::mem::take(&mut self.membership.moved)
     }

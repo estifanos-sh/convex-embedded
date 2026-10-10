@@ -62,13 +62,16 @@ pub enum ContainerActivity {
 }
 
 /// The priority order of the rule: height, then the group's identity (its actor's bytes, then
-/// its counter), then the ordinal.
+/// its counter), then the ordinal. A height past `u32::MAX` saturates there, as a `usize` one
+/// already does in the browser module.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Priority {
-    height: usize,
+    height: u32,
     group: GroupId,
-    ordinal: usize,
+    ordinal: u16,
 }
+
+const _: () = assert!(size_of::<Priority>() <= 32);
 
 /// What a group's author had already merged.
 ///
@@ -90,11 +93,15 @@ struct GroupRecord {
 }
 
 impl GroupRecord {
-    const fn priority(&self, ordinal: usize) -> Priority {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a group holds at most 256 operations"
+    )]
+    fn priority(&self, ordinal: usize) -> Priority {
         Priority {
-            height: self.height,
+            height: u32::try_from(self.height).unwrap_or(u32::MAX),
             group: self.identity,
-            ordinal,
+            ordinal: ordinal as u16,
         }
     }
 
@@ -124,7 +131,10 @@ enum Wait {
     Unlearned,
 }
 
-type OpKey = (GroupId, usize);
+/// An operation as membership sets key it: its identity, which orders as its group and ordinal.
+type OpKey = OperationId;
+
+const _: () = assert!(size_of::<OpKey>() <= 26);
 
 #[derive(Clone)]
 struct OpRef {
@@ -143,7 +153,7 @@ impl OpRef {
     }
 
     fn key(&self) -> OpKey {
-        (self.group.identity, self.ordinal)
+        self.id()
     }
 
     fn id(&self) -> OperationId {
@@ -262,6 +272,23 @@ impl KindState {
         }
     }
 
+    /// Whether the container owns operations activation reads: every kind but count and text.
+    const fn owns(&self) -> bool {
+        !matches!(self, Self::Count(_) | Self::Text(_))
+    }
+
+    /// Whether no operation's rendering flipped since activation last asked.
+    fn unmoved(&self) -> bool {
+        match self {
+            Self::Cell(state) => state.unmoved(),
+            Self::Set(state) => state.unmoved(),
+            Self::Map(state) => state.unmoved(),
+            Self::Sequence(state) => state.unmoved(),
+            Self::Tree(state) => state.unmoved(),
+            Self::Count(_) | Self::Text(_) => true,
+        }
+    }
+
     /// The operations whose rendering flipped since activation last asked; a kind that owns
     /// nothing answers `None`.
     fn take_moved(&mut self) -> Option<HashSet<OperationId>> {
@@ -276,6 +303,7 @@ impl KindState {
     }
 }
 
+/// A slot is shared between forks and copied only when one of them writes it.
 #[derive(Clone)]
 struct Slot {
     /// Membership as the container-activation fixpoint reads it: every visible operation, before
@@ -309,7 +337,7 @@ struct CreateRecord {
 pub struct Engine {
     lineage: [u8; 32],
     root_kind: ContainerKind,
-    withheld: PersistentMap<GroupId, Group>,
+    withheld: PersistentMap<GroupId, Arc<Group>>,
     blocked: PersistentMap<GroupId, HashSet<Wait>>,
     waiters: PersistentMap<Wait, Vec<GroupId>>,
     /// What a ready group's context root resolved to when it was scheduled, for its promotion.
@@ -320,11 +348,11 @@ pub struct Engine {
     ready: Vec<GroupId>,
     reachable: PersistentMap<GroupId, Arc<GroupRecord>>,
     order: PersistentVector<Arc<GroupRecord>>,
-    coverage: PersistentMap<OperationId, Vec<OperationId>>,
+    coverage: PersistentMap<OperationId, Arc<[OperationId]>>,
     windows: PersistentMap<OperationId, Arc<MarkWindow>>,
     /// Marks whose named run skips a scalar their author held: admitted, applying nothing.
     skipped: PersistentMap<OperationId, OpRef>,
-    slots: PersistentMap<Address, Slot>,
+    slots: PersistentMap<Address, Arc<Slot>>,
     creates: PersistentMap<OperationId, CreateRecord>,
     op_container: PersistentMap<OperationId, Address>,
     references: PersistentMap<Address, PersistentSet<OpKey>>,
@@ -392,6 +420,12 @@ impl Engine {
     /// image carries, never the history behind it.
     pub fn install(kind: ContainerKind, bytes: &[u8]) -> Result<Self, Refusal> {
         let image = crate::image::Image::decode(bytes).map_err(|error| error.refusal())?;
+        Self::installed(kind, image)
+    }
+
+    /// The field a decoded state image describes, as [`Self::install`] reads it: a caller that
+    /// already decoded the image hands its groups over instead of decoding them again.
+    pub fn installed(kind: ContainerKind, image: crate::image::Image<'_>) -> Result<Self, Refusal> {
         let mut engine = Self::new(kind).scoped(image.lineage);
         engine.learn_clock(&image.contexts, &image.nodes)?;
         engine.context.install(&image.clock);
@@ -401,7 +435,7 @@ impl Engine {
         }
         for (container, sum) in &image.counts {
             engine.ensure_slot(*container, ContainerKind::Count);
-            if let Some(slot) = engine.slots.get_mut(container) {
+            if let Some(slot) = engine.slots.get_mut(container).map(Arc::make_mut) {
                 for state in [&mut slot.raw, &mut slot.out] {
                     if let KindState::Count(state) = state {
                         state.start(sum);
@@ -544,7 +578,7 @@ impl Engine {
     /// Record that a projection of the text `container_id` as it stands has been written, so
     /// [`Materialized::text_unprojected`] reports only changes after it.
     pub fn text_projected(&mut self, container_id: Address) {
-        if let Some(slot) = self.slots.get_mut(&container_id) {
+        if let Some(slot) = self.slots.get_mut(&container_id).map(Arc::make_mut) {
             if let KindState::Text(state) = &mut slot.out {
                 state.projected();
             }
@@ -567,13 +601,31 @@ impl Engine {
         self.deliver_as(group, trusted, later);
     }
 
+    /// [`Self::deliver_in`] for a group the caller already holds shared: a withheld group is kept
+    /// as that one copy rather than a clone of it.
+    pub fn deliver_shared(&mut self, group: &Arc<Group>, trusted: bool, later: Later<'_>) {
+        if self.accepts(group, later) {
+            self.enqueue(Arc::clone(group), trusted);
+            self.drain();
+        }
+    }
+
     fn deliver_as(&mut self, group: &Group, trusted: bool, later: Later<'_>) {
+        if self.accepts(group, later) {
+            self.enqueue(Arc::new(group.clone()), trusted);
+            self.drain();
+        }
+    }
+
+    /// Whether a delivered group is new and passes the judgement of its delivery, recording the
+    /// refusal when it does not.
+    fn accepts(&mut self, group: &Group, later: Later<'_>) -> bool {
         let (actor, counter) = (group.id.actor(), group.id.counter());
         if self.reachable.contains_key(&group.id)
             || self.withheld.contains_key(&group.id)
             || self.context.installed(&actor, counter)
         {
-            return;
+            return false;
         }
         // A refusal claims no identity: the refused bytes may have forged this id, so every
         // delivery is judged on its own bytes and answers only for itself.
@@ -585,10 +637,9 @@ impl Engine {
         };
         if let Err(refusal) = verdict {
             self.refuse(&group.id, refusal);
-            return;
+            return false;
         }
-        self.enqueue(group, trusted);
-        self.drain();
+        true
     }
 
     #[cold]
@@ -625,6 +676,6 @@ impl Engine {
         if self.slots.contains_key(&container_id) {
             return;
         }
-        self.slots.insert(container_id, Slot::new(kind));
+        self.slots.insert(container_id, Arc::new(Slot::new(kind)));
     }
 }
