@@ -344,17 +344,20 @@ export class WorkerRunner implements EmbeddedRunner {
     return this.invoke("action", [functionName(ref), args, { auth: options.auth }]);
   }
 
-  upload(url: string, blob: Blob) {
-    return this.invoke("upload", [url, blob]);
+  upload(url: string, blob: Blob, options: RunOptions = {}) {
+    return this.invoke("upload", [url, blob, { auth: options.auth }]);
   }
 
   readonly schema: Runner["schema"] = { read: () => this.invoke("schema.read", []) };
 
   readonly rows: Runner["rows"] = {
-    read: (table, cursor) => this.invoke("rows.read", [table, cursor]),
-    write: (table, id, fields) => this.invoke("rows.write", [table, id, fields]),
-    delete: (table, id) => this.invoke("rows.delete", [table, id]),
-    clear: () => this.invoke("rows.clear", []),
+    read: (table, cursor, options = {}) =>
+      this.invoke("rows.read", [table, cursor, { auth: options.auth }]),
+    write: (table, id, fields, options = {}) =>
+      this.invoke("rows.write", [table, id, fields, { auth: options.auth }]),
+    delete: (table, id, options = {}) =>
+      this.invoke("rows.delete", [table, id, { auth: options.auth }]),
+    clear: (options = {}) => this.invoke("rows.clear", [{ auth: options.auth }]),
   };
 
   /** One trace across worker generations; the worker forwards its spans while anyone listens. */

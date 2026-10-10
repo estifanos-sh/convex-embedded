@@ -32,6 +32,11 @@ interface SchedulerOptions {
   effects?: Effects;
   /** A mutation's transaction meter, which bounds what it schedules. */
   meter?: Meter;
+  /**
+   * An action's: runs a write in the store queue only while the store stands in the partition
+   * the action began in.
+   */
+  fenced?: <T>(work: () => Promise<T>) => Promise<T>;
 }
 
 const MAX_SCHEDULER_TIMER_MS = 2_147_483_647;
@@ -93,7 +98,8 @@ export class Scheduler {
       });
       return;
     }
-    const job = await schedule.cancel(jobId, this.host.now(), local === true);
+    const cancel = () => schedule.cancel(jobId, this.host.now(), local === true);
+    const job = await (this.options.fenced?.(cancel) ?? cancel());
     if (job) jobSpan(this.host.trace);
     this.options.wake?.(0);
   }
@@ -128,7 +134,8 @@ export class Scheduler {
       effects.schedule(job);
       effects.after(armed);
     } else {
-      await schedule.write(job);
+      const write = () => schedule.write(job);
+      await (this.options.fenced?.(write) ?? write());
       armed();
     }
     return job.jobId;
@@ -217,8 +224,18 @@ export class Pump {
     const { core, calls } = this;
     for (;;) {
       if (this.state !== "run") return;
-      const job = await schedule.lease.write(core.now(), this.local);
+      // A job belongs to the identity partition it is leased in: its run, completion and failure
+      // are fenced to that partition, and a move away ends the drain as a crash would, leaving
+      // the job to its partition's next lease.
+      const { job, partition } = await core.queue(async () => ({
+        job: await schedule.lease.write(core.now(), this.local),
+        partition: core.partition,
+      }));
       if (!job) break;
+      const fenced = <T>(work: () => Promise<T>): Promise<{ value: T } | undefined> =>
+        core.queue(async () =>
+          core.partition === partition ? { value: await work() } : undefined,
+        );
       jobSpan(core.trace);
       try {
         const args = Value.plain(job.args);
@@ -226,17 +243,19 @@ export class Pump {
           throw new EmbeddedInvariantError("scheduled job arguments must be an object");
         if (job.kind === "mutation") {
           // The run's own commit completes the job, so a crash leaves it unrun or complete.
-          await calls.mutation(job.name, args, job.jobId);
+          await calls.mutation(job.name, args, job.jobId, partition);
         } else {
           // An action commits nothing of its own; a crash before it completes fails it on the
           // next lease, so it runs at most once.
-          await calls.action(job.name, args);
-          await schedule.complete(job.jobId, core.now());
+          await calls.action(job.name, args, partition);
+          if ((await fenced(() => schedule.complete(job.jobId, core.now()))) === undefined) return;
         }
         jobSpan(core.trace);
       } catch (error) {
-        const failed = await schedule.fail(job.jobId, core.now(), uncaught(error));
-        if (failed) jobSpan(core.trace);
+        if (core.partition !== partition) return;
+        const failed = await fenced(() => schedule.fail(job.jobId, core.now(), uncaught(error)));
+        if (failed === undefined) return;
+        if (failed.value) jobSpan(core.trace);
       }
     }
   }

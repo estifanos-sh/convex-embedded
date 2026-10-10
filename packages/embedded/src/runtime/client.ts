@@ -20,6 +20,7 @@ import {
   type RuntimeFunctionManifest,
 } from "./registry";
 import type { RunMutationOptions } from "./mutation";
+import type { RunOptions } from "./execute";
 import type { StopOnUpdate } from "./watch";
 import type {
   LocalFunctionArgs,
@@ -290,11 +291,12 @@ export class EmbeddedClient {
     store: {
       schema: () => this.ready((runner) => runner.schema.read()),
       rows: (table: string, cursor: string | null) =>
-        this.ready((runner) => runner.rows.read(table, cursor)),
+        this.ready(async (runner) => runner.rows.read(table, cursor, await this.admitted())),
       write: (table: string, id: string, fields: Record<string, unknown>) =>
-        this.ready((runner) => runner.rows.write(table, id, fields)),
-      remove: (table: string, id: string) => this.ready((runner) => runner.rows.delete(table, id)),
-      clear: () => this.ready((runner) => runner.rows.clear()),
+        this.ready(async (runner) => runner.rows.write(table, id, fields, await this.admitted())),
+      remove: (table: string, id: string) =>
+        this.ready(async (runner) => runner.rows.delete(table, id, await this.admitted())),
+      clear: () => this.ready(async (runner) => runner.rows.clear(await this.admitted())),
     },
   };
 
@@ -519,7 +521,7 @@ export class EmbeddedClient {
     const runner = await this.runner();
     return this.record("upload", "storage.upload", { url }, async (live) => {
       live.set({ size: blob.size, content_type: blob.type || undefined });
-      const result = await runner.upload(url, blob);
+      const result = await runner.upload(url, blob, { auth: await this.currentAuth() });
       live.set({ storage_id: result.storageId });
       return result;
     });
@@ -1287,6 +1289,11 @@ export class EmbeddedClient {
     } catch {
       return false;
     }
+  }
+
+  /** What the store's devtools window runs as: the identity the client runs as. */
+  private async admitted(): Promise<RunOptions> {
+    return { auth: await this.currentAuth() };
   }
 
   /** The identity the client runs as, once the latest provider change is settled. */

@@ -481,7 +481,13 @@ checked at runtime as well as by brand; one from another field, container, or ki
   moved the store (`Fenced`, `crates/remote/src/store.rs`), so it never pushes, uploads or pulls
   one partition's data under another identity's token. The runtime answers a call or watch only
   while its store stands in the partition of the identity it was made as: a call waits, and a
-  watch neither runs nor answers, until it does. The tabs of one origin share one store and so
+  watch neither runs nor answers, until it does. Every entry point is fenced the same way, each check and the
+  store work it guards in one store-queue operation: an upload (its URL keeps the partition it
+  was minted in, and a move spends every URL of the partition left and revokes its files' object
+  URLs), devtools' rows, a local action's `runMutation`, `runQuery`, `ctx.storage` and
+  `ctx.scheduler` (fenced to the partition the action began in), and a scheduled job, whose run,
+  completion and failure are fenced to the partition it was leased in; a query or watch run that
+  spans a move is read again. The tabs of one origin share one store and so
   one partition: the session takes its tokens from the page that last installed or cleared a
   provider (its `claim`), or, once that page is gone, another replicating page; every move of the
   partition reaches every page, and a page that has installed or cleared a provider runs only

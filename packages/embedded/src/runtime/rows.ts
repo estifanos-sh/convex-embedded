@@ -42,8 +42,13 @@ export class Rows {
   }
 
   /** Replaces the document's fields; a field the editor dropped is gone, not kept by a merge. */
-  write(table: string, id: string, fields: Record<string, unknown>): Promise<void> {
-    return this.commit(table, async (writer) => {
+  write(
+    table: string,
+    id: string,
+    fields: Record<string, unknown>,
+    guard: () => void,
+  ): Promise<void> {
+    return this.commit(table, guard, async (writer) => {
       const typed = writer.normalizeId(table, id);
       if (typed === null)
         throw new EmbeddedInvalidArgumentError(`replace: id does not belong to table ${table}`);
@@ -55,8 +60,8 @@ export class Rows {
     });
   }
 
-  delete(table: string, id: string): Promise<void> {
-    return this.commit(table, async (writer) => {
+  delete(table: string, id: string, guard: () => void): Promise<void> {
+    return this.commit(table, guard, async (writer) => {
       const typed = writer.normalizeId(table, id);
       if (typed !== null && (await writer.get(table, typed)) !== null) {
         await writer.delete(table, typed);
@@ -64,9 +69,11 @@ export class Rows {
     });
   }
 
-  clear(): Promise<void> {
+  /** `guard` throws, in the store queue, when the store left the partition the caller runs in. */
+  clear(guard: () => void): Promise<void> {
     const { core, watch } = this;
     return core.queue(async () => {
+      guard();
       const clear = core.store.clear.bind(core.store);
       const tables = [...core.schema.tables.map((table) => table.name), ...SYSTEM_TABLES];
       await core.trace.span("store.commit", { source: "local", tables }, clear);
@@ -76,12 +83,14 @@ export class Rows {
 
   private commit(
     table: string,
+    guard: () => void,
     stage: (writer: Writer<GenericDataModel>) => Promise<void>,
   ): Promise<void> {
     const { core } = this;
     const { schema } = core.scope;
     const device = schema.get(table)?.placement === "device";
     return core.queue(async () => {
+      guard();
       if (!schema.has(table))
         throw new EmbeddedInvalidArgumentError(`devtools may only write app table rows: ${table}`);
       const staged = new Staged();

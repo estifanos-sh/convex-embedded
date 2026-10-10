@@ -36,7 +36,11 @@ import {
   type OnUpdateErrorCallback,
   type StopOnUpdate,
 } from "./watch";
-import { EmbeddedInvalidArgumentError, EmbeddedUnsupportedError } from "../lib/error";
+import {
+  EmbeddedError,
+  EmbeddedInvalidArgumentError,
+  EmbeddedUnsupportedError,
+} from "../lib/error";
 import { randomId } from "../lib/random";
 
 export type RunnerRoute =
@@ -73,14 +77,21 @@ export interface Runner {
     args?: Record<string, unknown>,
     options?: RunOptions,
   ): Promise<unknown>;
-  upload(url: string, blob: Blob): Promise<{ storageId: string }>;
+  /** Stores a blob behind a local upload URL, as `options.auth`, in that identity's partition. */
+  upload(url: string, blob: Blob, options?: RunOptions): Promise<{ storageId: string }>;
   /** Devtools' window into the store: the app tables it may page, edit, erase, and wipe. */
   readonly schema: { read(): Promise<TableDef[]> };
+  /** Each runs as `options.auth`, in that identity's partition, as a call does. */
   readonly rows: {
-    read(table: string, cursor: string | null): Promise<RowPage>;
-    write(table: string, id: string, fields: Record<string, unknown>): Promise<void>;
-    delete(table: string, id: string): Promise<void>;
-    clear(): Promise<void>;
+    read(table: string, cursor: string | null, options?: RunOptions): Promise<RowPage>;
+    write(
+      table: string,
+      id: string,
+      fields: Record<string, unknown>,
+      options?: RunOptions,
+    ): Promise<void>;
+    delete(table: string, id: string, options?: RunOptions): Promise<void>;
+    clear(options?: RunOptions): Promise<void>;
   };
   close?(): void;
   /** The store's merge port. */
@@ -217,7 +228,7 @@ export class LocalRunner implements Runner {
   readonly trace: Trace;
   readonly changes: Source<Commit>;
   readonly turns = new Signal<number>(0);
-  readonly rows: Rows;
+  readonly rows: Runner["rows"];
   readonly schema: Runner["schema"];
   private readonly core: Core;
   private readonly queries: Queries;
@@ -232,6 +243,8 @@ export class LocalRunner implements Runner {
    * serves one page's identity the partition another page moved it to.
    */
   private active: { identity: UserIdentity | null } | undefined;
+  /** Counts the store's moves between partitions; a read that spans one is read again. */
+  private moves = 0;
   private readonly entered = new Signal<void>(undefined);
 
   constructor(
@@ -247,7 +260,29 @@ export class LocalRunner implements Runner {
     this.queries = new Queries(core);
     this.watches = new Watch(core, this.queries);
     this.changes = this.watches.changes;
-    this.rows = new Rows(core, this.watches);
+    const rows = new Rows(core, this.watches);
+    this.rows = {
+      read: async (table, cursor, { auth } = {}) => {
+        for (;;) {
+          await this.served(auth);
+          const moves = this.moves;
+          const page = await rows.read(table, cursor);
+          if (moves === this.moves) return page;
+        }
+      },
+      write: async (table, id, fields, { auth } = {}) => {
+        await this.served(auth);
+        await rows.write(table, id, fields, () => this.guard(auth));
+      },
+      delete: async (table, id, { auth } = {}) => {
+        await this.served(auth);
+        await rows.delete(table, id, () => this.guard(auth));
+      },
+      clear: async ({ auth } = {}) => {
+        await this.served(auth);
+        await rows.clear(() => this.guard(auth));
+      },
+    };
     this.schema = { read: async () => [...core.scope.schema.values()] };
     this.mutations = new Mutations(core, {
       query: this.queries,
@@ -268,13 +303,70 @@ export class LocalRunner implements Runner {
 
   /** Records the active partition's identity and reruns every watch against it. */
   private async enter(): Promise<void> {
-    this.active = { identity: (await this.partition().read()).identity };
+    const { identity, identityKey } = await this.partition().read();
+    if (identityKey !== this.core.partition) this.leave(identityKey);
+    this.active = { identity };
     this.watches.admit((auth) => this.serves(auth));
     this.invalidate(
       this.storeSchema.tables.map((table) => table.name),
       "local",
     );
     this.entered.write(undefined);
+  }
+
+  /**
+   * Moves the runtime to partition `entered`: the upload URLs minted in any other partition are
+   * spent, and the object URLs of its files revoked, so nothing the left partition handed out
+   * reaches the one entered.
+   */
+  private leave(entered: string): void {
+    const { core } = this;
+    core.partition = entered;
+    this.moves += 1;
+    for (const [token, upload] of core.uploads)
+      if (upload.partition !== entered) core.uploads.delete(token);
+    if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function")
+      for (const url of core.objects.values()) URL.revokeObjectURL(url);
+    core.objects.clear();
+  }
+
+  /**
+   * Runs `work` in the store queue once the store stands in the partition of `auth`, waiting for
+   * it as long as that takes: the check and the work see one partition.
+   */
+  private async within<T>(
+    auth: UserIdentity | null | undefined,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    for (;;) {
+      await this.served(auth);
+      const done = await this.core.queue(async () =>
+        this.serves(auth) ? { value: await work() } : undefined,
+      );
+      if (done !== undefined) return done.value;
+    }
+  }
+
+  /**
+   * Runs `work` in the store queue only while the store still stands in `partition`, the one the
+   * work began in: an action, or a scheduled job, whose store has left it writes nothing there.
+   */
+  private fence<T>(partition: string | undefined, work: () => Promise<T>): Promise<T> {
+    return this.core.queue(async () => {
+      if (partition !== this.core.partition) throw LocalRunner.left();
+      return work();
+    });
+  }
+
+  private guard(auth: UserIdentity | null | undefined): void {
+    if (!this.serves(auth)) throw LocalRunner.left();
+  }
+
+  private static left(): EmbeddedError {
+    return new EmbeddedError(
+      "EMBEDDED_RUNTIME",
+      "The store moved to another identity partition while this work ran; it was not applied.",
+    );
   }
 
   private serves(auth: UserIdentity | null | undefined): boolean {
@@ -385,9 +477,18 @@ export class LocalRunner implements Runner {
     return { execution: "hosted", args: hosted };
   }
 
+  /** A query reads outside the store queue: one whose run spanned a move runs again. */
   async query(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
-    await this.served(options.auth);
-    return this.queries.run(ref, args, { ...options, argsChecked: true });
+    for (;;) {
+      await this.served(options.auth);
+      const moves = this.moves;
+      try {
+        const result = await this.queries.run(ref, args, { ...options, argsChecked: true });
+        if (moves === this.moves) return result;
+      } catch (error) {
+        if (moves === this.moves) throw error;
+      }
+    }
   }
 
   async mutation(
@@ -395,8 +496,7 @@ export class LocalRunner implements Runner {
     args = {},
     options: RunMutationOptions = {},
   ): Promise<unknown> {
-    await this.served(options.auth);
-    const result = await this.core.queue(() =>
+    const result = await this.within(options.auth, () =>
       this.mutations.run(ref, args, { ...options, argsChecked: true }),
     );
     // A write resolves only once every watch it changed has answered at or after it.
@@ -405,12 +505,16 @@ export class LocalRunner implements Runner {
   }
 
   async action(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
-    await this.served(options.auth);
-    return this.act(ref, args, this.core.scope, options);
+    do await this.served(options.auth);
+    while (!this.serves(options.auth));
+    return this.act(ref, args, this.core.scope, { ...options, partition: this.core.partition });
   }
 
-  async upload(url: string, blob: Blob): Promise<{ storageId: string }> {
-    const stored = await new FileWriter(this.core)._handleUpload(url, blob);
+  async upload(url: string, blob: Blob, options: RunOptions = {}): Promise<{ storageId: string }> {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const stored = await this.within(options.auth, () =>
+      new FileWriter(this.core)._handleUpload(url, bytes, blob.type),
+    );
     this.watches.invalidate(Change.wholesale(STORAGE_TABLES));
     return stored;
   }
@@ -522,16 +626,24 @@ export class LocalRunner implements Runner {
   private calls(scope: RuntimeScope, options: RunOptions): RuntimeCalls {
     return {
       kind: (ref) => this.kind(ref, "replicated"),
-      mutation: (ref, args = {}, job) =>
-        this.core.queue(() =>
+      mutation: (ref, args = {}, job, partition = options.partition) =>
+        this.fence(partition, () =>
           this.mutations.run(ref, args, {
             ...options,
             scope,
             ...(job === undefined ? {} : { job }),
           }),
         ),
-      query: (ref, args = {}) => this.queries.run(ref, args, { ...options, scope }),
-      action: (ref, args = {}) => this.act(ref, args, scope, options),
+      query: async (ref, args = {}) => {
+        const { partition } = options;
+        const moves = this.moves;
+        if (partition !== this.core.partition) throw LocalRunner.left();
+        const result = await this.queries.run(ref, args, { ...options, scope });
+        if (moves !== this.moves) throw LocalRunner.left();
+        return result;
+      },
+      action: (ref, args = {}, partition = options.partition) =>
+        this.act(ref, args, scope, { ...options, partition }),
     };
   }
 
@@ -559,7 +671,7 @@ export class LocalRunner implements Runner {
     }
     const checked = await fn.resolve(store, args);
     const { auth = null } = options;
-    const child: RunOptions = { auth, allowInternal: true };
+    const child: RunOptions = { auth, allowInternal: true, partition: options.partition };
     const nested = this.calls(resolved.scope, child);
     let scheduler: Scheduler | undefined;
     let storage: FileActions | undefined;
@@ -576,11 +688,19 @@ export class LocalRunner implements Runner {
           return (scheduler ??= new Scheduler(
             core,
             { kind: (target) => runner.kind(target, "local") },
-            { local: true, wake: (delayMs) => runner.pump.wake(delayMs) },
+            {
+              local: true,
+              wake: (delayMs) => runner.pump.wake(delayMs),
+              fenced: (work) => runner.fence(child.partition, work),
+            },
           ));
         },
         get storage(): FileActions {
-          return (storage ??= new FileActions(core, () => runner.stored()));
+          return (storage ??= new FileActions(
+            core,
+            () => runner.stored(),
+            (work) => runner.fence(child.partition, work),
+          ));
         },
       },
       checked,
@@ -602,7 +722,9 @@ export class LocalRunner implements Runner {
       run.mutationId = randomId("action");
       run.pushCall = { fn: resolved.name, rngSeed: randomId("rng") };
     }
-    const result = await this.core.queue(() => this.mutations.run(ref, args, { ...run, scope }));
+    const result = await this.fence(options.partition, () =>
+      this.mutations.run(ref, args, { ...run, scope }),
+    );
     await this.watches.fresh();
     return result;
   }

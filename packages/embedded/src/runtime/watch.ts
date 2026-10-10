@@ -214,6 +214,8 @@ export class Watch {
    * when the partition moves.
    */
   private serves: (auth: UserIdentity | null | undefined) => boolean = () => false;
+  /** Counts `admit`s: a run that spans one read across a partition move and answers nothing. */
+  private admissions = 0;
 
   constructor(
     private readonly core: Core,
@@ -368,6 +370,7 @@ export class Watch {
   /** Installs the partition judge and runs every watcher again under it. */
   admit(serves: (auth: UserIdentity | null | undefined) => boolean): void {
     this.serves = serves;
+    this.admissions += 1;
     for (const watcher of this.watchers.values()) this.rerun(watcher);
   }
 
@@ -386,6 +389,10 @@ export class Watch {
       let reads = new Reads();
       try {
         do {
+          if (!this.serves(watcher.options.auth)) {
+            this.paid(watcher);
+            return;
+          }
           watcher.dirty = false;
           watcher.notified = this.notified;
           reads = new Reads(watcher);
@@ -396,12 +403,17 @@ export class Watch {
           if (core.store.remote !== undefined && this.rescope(watcher)) {
             reads.authority = new ReadAuthority();
           }
+          const admissions = this.admissions;
           try {
             const value = await query.run(watcher.ref, watcher.args, {
               ...watcher.options,
               tracker: reads,
             });
             if (!watchers.has(watcher.key)) return;
+            if (admissions !== this.admissions) {
+              watcher.dirty = true;
+              continue;
+            }
             watcher.pending = false;
             this.healing.delete(watcher);
             const key = watcher.described?.descriptor?.resultCacheKey;

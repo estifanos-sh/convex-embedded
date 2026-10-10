@@ -15,6 +15,8 @@ export interface RunOptions {
   auth?: UserIdentity | null;
   callerPlacement?: FunctionPlacement;
   remoteScope?: () => boolean;
+  /** The identity partition the work began in; each store operation it makes is fenced to it. */
+  partition?: string;
 }
 
 interface QueryRun extends RunOptions {

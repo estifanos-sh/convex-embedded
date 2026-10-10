@@ -12,6 +12,8 @@ import { owner } from "./doc";
 
 export interface UploadUrl {
   expiresAt: number;
+  /** The identity partition the URL was minted in: it stores only into that partition. */
+  partition: string | undefined;
   source: string;
   used: boolean;
 }
@@ -90,8 +92,12 @@ export class FileReader {
     return new Blob([owned(bytes)], { type: metadata.contentType });
   }
 
-  protected async write(blob: Blob, source?: string, digest?: string): Promise<string> {
-    const bytes = new Uint8Array(await blob.arrayBuffer());
+  protected async write(
+    bytes: Uint8Array,
+    contentType: string,
+    source?: string,
+    digest?: string,
+  ): Promise<string> {
     const storageId = localStorageId();
     const now = this.core.now();
     const sha256 = await sha256Hex(bytes);
@@ -104,7 +110,7 @@ export class FileReader {
       storageId,
       sha256,
       size: bytes.byteLength,
-      contentType: blob.type || undefined,
+      contentType: contentType || undefined,
       ...(source === undefined ? {} : { source }),
       createdTime: now,
       updatedTime: now,
@@ -164,6 +170,7 @@ export class FileWriter extends FileReader {
     const token = randomId("upload");
     this.core.uploads.set(token, {
       expiresAt: getTimerTime() + 5 * 60_000,
+      partition: this.core.partition,
       source: "generateUploadUrl",
       used: false,
     });
@@ -172,16 +179,29 @@ export class FileWriter extends FileReader {
     return url;
   }
 
-  async _handleUpload(url: string, blob: Blob): Promise<{ storageId: string }> {
+  /**
+   * Stores an upload's bytes behind a URL minted in the partition the store stands in; run in
+   * the store queue, so the check, the hash and the write see one partition.
+   */
+  async _handleUpload(
+    url: string,
+    bytes: Uint8Array,
+    contentType: string,
+  ): Promise<{ storageId: string }> {
     const token = UploadToken.decode(url);
     if (!token)
       throw new EmbeddedInvalidArgumentError("Embedded upload URL is not local to this runtime.");
     const entry = this.core.uploads.get(token);
-    if (!entry || entry.used || entry.expiresAt < getTimerTime()) {
+    if (
+      !entry ||
+      entry.used ||
+      entry.expiresAt < getTimerTime() ||
+      entry.partition !== this.core.partition
+    ) {
       throw new EmbeddedInvalidArgumentError("Embedded upload URL is expired or already used.");
     }
     entry.used = true;
-    return { storageId: await this.write(blob, entry.source) };
+    return { storageId: await this.write(bytes, contentType, entry.source) };
   }
 }
 
@@ -191,25 +211,41 @@ export class FileWriter extends FileReader {
  * and the upload loop.
  */
 export class FileActions extends FileWriter {
+  /**
+   * @param fenced Runs a store operation in the store queue while the store still stands in the
+   * partition the action began in, and refuses it once the store has left.
+   */
   constructor(
     core: Core,
     private readonly changed: () => void,
+    private readonly fenced: <T>(work: () => Promise<T>) => Promise<T>,
   ) {
     super(core);
   }
 
   get(storageId: string): Promise<Blob | null> {
-    return this.blob(storageId);
+    return this.fenced(() => this.blob(storageId));
+  }
+
+  override getMetadata(storageId: string): Promise<ReturnType<typeof fileMetadata> | null> {
+    return this.fenced(() => super.getMetadata(storageId));
+  }
+
+  override getUrl(storageId: string): Promise<string | null> {
+    return this.fenced(() => super.getUrl(storageId));
   }
 
   async store(blob: Blob, options?: { sha256?: string }): Promise<string> {
-    const storageId = await this.write(blob, undefined, options?.sha256);
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const storageId = await this.fenced(() =>
+      this.write(bytes, blob.type, undefined, options?.sha256),
+    );
     this.changed();
     return storageId;
   }
 
   override async delete(storageId: string): Promise<void> {
-    await super.delete(storageId);
+    await this.fenced(() => super.delete(storageId));
     this.changed();
   }
 }
