@@ -2,7 +2,7 @@
 //! inbox subscription, and the re-runs that bring its dirty pages current. Every page write goes
 //! through the pull lane's write queue, one batch at a time.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::ops::Bound;
 use std::pin::Pin;
@@ -130,6 +130,7 @@ impl HeldPage {
 /// Where a scope entry's first page opens: at its query's start, after the held page its cursor
 /// continues (with the hosted cursor in its arguments), alone from its hosted cursor or its local
 /// cursor's boundary row when no held page ends there, or never, when its cursor names neither.
+/// A lone start names the endpoint whose holding would let it open after a page instead.
 enum Start {
     First,
     After {
@@ -139,8 +140,16 @@ enum Start {
     Lone {
         args: Value,
         boundary: Option<Value>,
+        wants: Endpoint,
     },
     Orphan,
+}
+
+/// Where a later page continues a held one, as `ends` and `lasts` file it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Endpoint {
+    End(String),
+    Last(String),
 }
 
 /// The replica's one inbox subscription.
@@ -248,6 +257,11 @@ pub(crate) struct RowsLane {
     pendings: BTreeSet<(String, String)>,
     /// Whether the scope was ever written.
     scoped: bool,
+    /// While the lane opens the scope, the entries waiting on an endpoint no held page offers
+    /// yet, by that endpoint, and those a page held since offers it to: holding a page wakes its
+    /// dependents alone, so opening a chain never rescans every waiting entry.
+    blocked: BTreeMap<Endpoint, Vec<String>>,
+    unblocked: Vec<String>,
     /// The entries a scope written this session named. Only such an entry's leaving closes its
     /// pages: a page restored at open stays held, its rows kept, until the app subscribes to its
     /// query and drops it again.
@@ -368,11 +382,13 @@ impl RowsLane {
                 self.opening.extend(std::mem::take(&mut self.orphans));
                 self.reopening = true;
             }
-            self.ends
-                .insert((format!("{}\0{cursor}", page.function), page_id.to_owned()));
+            let end = format!("{}\0{cursor}", page.function);
+            let last = last.map(|last| format!("{}\0{last}", page.function));
+            self.wake(&Endpoint::End(end.clone()));
+            self.ends.insert((end, page_id.to_owned()));
             if let Some(last) = last {
-                self.lasts
-                    .insert((format!("{}\0{last}", page.function), page_id.to_owned()));
+                self.wake(&Endpoint::Last(last.clone()));
+                self.lasts.insert((last, page_id.to_owned()));
             }
         }
         if !self.watches.contains_key(page_id) {
@@ -380,6 +396,13 @@ impl RowsLane {
         }
         self.unheld.remove(page_id);
         self.pages.insert(page_id.to_owned(), page);
+    }
+
+    /// Readies the entries waiting on `endpoint`.
+    fn wake(&mut self, endpoint: &Endpoint) {
+        if let Some(keys) = self.blocked.remove(endpoint) {
+            self.unblocked.extend(keys);
+        }
     }
 
     /// Drops a held page; an entry in the scope left with no page opens one again.
@@ -567,6 +590,7 @@ impl RowsLane {
                 return Start::Lone {
                     args: subscription.pull_args.clone(),
                     boundary: Some(cursor.boundary.clone()),
+                    wants: Endpoint::Last(key),
                 };
             };
             let mut args = subscription.pull_args.clone();
@@ -593,6 +617,7 @@ impl RowsLane {
             None => Start::Lone {
                 args: subscription.pull_args.clone(),
                 boundary: None,
+                wants: Endpoint::End(key),
             },
         }
     }
@@ -1404,11 +1429,11 @@ impl RowsLane {
         }
     }
 
-    /// Opens each entry that holds no page, a later page once the page it continues is held, in
-    /// rounds while a round opens one. Once a round opens none, a later page whose cursor still
-    /// continues no held page opens alone from its cursor, unless a pending page of its query may
-    /// yet hold the page it continues; one whose cursor names nothing it could start from stays
-    /// orphaned, refused on its own query once.
+    /// Opens each entry that holds no page, a later page once the page it continues is held: an
+    /// entry waiting on a page is opened when holding that page wakes it. Once none is ready, a
+    /// later page whose cursor still continues no held page opens alone from its cursor, unless a
+    /// pending page of its query may yet hold the page it continues; one whose cursor names
+    /// nothing it could start from stays orphaned, refused on its own query once.
     fn open_all<'a>(
         &'a mut self,
         session: &'a mut Session,
@@ -1417,60 +1442,62 @@ impl RowsLane {
     ) -> Step<'a, RemoteTick> {
         Box::pin(async move {
             let mut tick = RemoteTick::default();
-            let mut opening = std::mem::take(&mut self.opening)
+            let mut ready = std::mem::take(&mut self.opening)
                 .into_iter()
-                .collect::<Vec<_>>();
-            loop {
-                let mut waiting = Vec::new();
-                let asked = opening.len();
-                let mut keys = opening.into_iter();
-                while let Some(key) = keys.next() {
-                    let Some(subscription) = self.openable(pulls, &key) else {
+                .collect::<VecDeque<_>>();
+            let mut waiting = Vec::new();
+            while let Some(key) = ready.pop_front() {
+                let Some(subscription) = self.openable(pulls, &key) else {
+                    continue;
+                };
+                let start = match self.start(&subscription) {
+                    Start::Lone { wants, .. } => {
+                        self.blocked.entry(wants).or_default().push(key);
                         continue;
-                    };
-                    let start = self.start(&subscription);
-                    if matches!(start, Start::Lone { .. } | Start::Orphan) {
+                    }
+                    Start::Orphan => {
                         waiting.push(key);
                         continue;
                     }
-                    if let Err(error) = self
-                        .begin(session, pushes, pulls, &mut tick, &key, subscription, start)
-                        .await
-                    {
-                        self.opening.insert(key);
-                        self.opening.extend(keys);
-                        self.opening.extend(waiting);
-                        return Err(error);
-                    }
+                    start => start,
+                };
+                let begun = self
+                    .begin(session, pushes, pulls, &mut tick, &key, subscription, start)
+                    .await;
+                ready.extend(self.unblocked.drain(..));
+                if let Err(error) = begun {
+                    self.opening.insert(key);
+                    self.opening.extend(ready);
+                    self.opening.extend(waiting);
+                    self.opening
+                        .extend(std::mem::take(&mut self.blocked).into_values().flatten());
+                    return Err(error);
                 }
-                if !waiting.is_empty() && waiting.len() < asked {
-                    opening = waiting;
+            }
+            waiting.extend(std::mem::take(&mut self.blocked).into_values().flatten());
+            let mut keys = waiting.into_iter();
+            while let Some(key) = keys.next() {
+                let Some(subscription) = self.openable(pulls, &key) else {
+                    continue;
+                };
+                if self.awaits(&subscription) {
+                    self.orphans.insert(key);
                     continue;
                 }
-                let mut keys = waiting.into_iter();
-                while let Some(key) = keys.next() {
-                    let Some(subscription) = self.openable(pulls, &key) else {
-                        continue;
-                    };
-                    if self.awaits(&subscription) {
-                        self.orphans.insert(key);
-                        continue;
-                    }
-                    let start = self.start(&subscription);
-                    let begun = if matches!(start, Start::Orphan) {
-                        self.abandoned(session, pulls, &key)
-                    } else {
-                        self.begin(session, pushes, pulls, &mut tick, &key, subscription, start)
-                            .await
-                    };
-                    if let Err(error) = begun {
-                        self.opening.insert(key);
-                        self.opening.extend(keys);
-                        return Err(error);
-                    }
+                let start = self.start(&subscription);
+                let begun = if matches!(start, Start::Orphan) {
+                    self.abandoned(session, pulls, &key)
+                } else {
+                    self.begin(session, pushes, pulls, &mut tick, &key, subscription, start)
+                        .await
+                };
+                if let Err(error) = begun {
+                    self.opening.insert(key);
+                    self.opening.extend(keys);
+                    return Err(error);
                 }
-                return Ok(tick);
             }
+            Ok(tick)
         })
     }
 
@@ -1501,7 +1528,7 @@ impl RowsLane {
         let (after, args, boundary) = match start {
             Start::First | Start::Orphan => (None, subscription.pull_args, None),
             Start::After { page_id, args } => (Some(page_id), args, None),
-            Start::Lone { args, boundary } => (None, args, boundary),
+            Start::Lone { args, boundary, .. } => (None, args, boundary),
         };
         let held = HeldPage {
             function: subscription.pull_fn,
