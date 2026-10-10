@@ -1,8 +1,10 @@
 import { IndexKey } from "../server/key";
+import { internal } from "./_generated/api";
 import type { Doc, Id, MutationCtx } from "./server";
 
 type Holder = Doc<"holders">;
 type Cluster = Doc<"clusters">;
+type Held = { topic: ArrayBuffer; table: string } & Range;
 
 /** A range `lo < key <= hi` of index keys on one topic; an empty `lo` reads from its beginning. */
 export interface Range {
@@ -10,85 +12,147 @@ export interface Range {
   readonly hi: ArrayBuffer;
 }
 
+const INDEX = "by_topic_and_replicaid_and_parent_and_lo";
+
+/**
+ * Clusters one transaction merges: each reads and rewrites one cluster, well under Convex's
+ * 16,000 writes and 32,000 documents scanned beside a page's 1,536 holders.
+ */
+const TRANSACTION_MERGES = 1_024;
+
 /**
  * A replica's holders on one topic, kept so the fan can find every one whose page holds a key.
- * Each holder keeps its page's own range and belongs to a cluster (`clusters`): the union of the
- * ranges of the replica's holders it overlaps, transitively. Clusters on a topic are disjoint, so
- * the fan finds a key's one cluster by the nearest `lo` below it, and then dirties only the
- * members whose range holds the key. A cluster keeps its range while any member remains, which
- * keeps clusters disjoint and only widens the walk, never what is dirtied. A read of a whole
- * prefix (empty `lo`) belongs to no cluster: the fan always reads it.
+ * The holders whose ranges overlap, transitively, share a tree of clusters (`clusters`): its
+ * root spans them all and the roots on a topic are disjoint, so the fan finds a key's one tree by
+ * the nearest root `lo` below it. A merge sets the merged roots' `parent` and rewrites no holder;
+ * a merged node keeps its range, which its siblings' never cross, so from the root the fan
+ * descends only into the one child whose range holds the key, a walk as long as the tree's
+ * rank. A cluster keeps its range while anything beneath it remains, which only widens the walk,
+ * never what is dirtied. A read of a whole prefix (empty `lo`) belongs to no cluster: the fan
+ * always reads it.
  *
- * A placement merges the clusters it crosses into the largest of them and moves only the members
- * of the smaller ones, so a holder moves each time its cluster at least doubles: placing `n`
- * holders costs `O(n log n)` moves, never a rewrite of every member at every placement.
+ * A placement that bridges more roots than its transaction may merge merges a contiguous run of
+ * them and is filed `pending`, out of every cluster; `rows.place` merges the rest in bounded
+ * steps, files it, and then dirties its page, since a write fanned meanwhile could not find it.
  */
 export class Holders {
+  #merges = TRANSACTION_MERGES;
+  readonly #waiting = new Set<Id<"pages">>();
+  #sweeping = false;
+
   constructor(private readonly ctx: MutationCtx) {}
 
-  /** Files `range` on `topic` for `pageId`, merging every cluster it overlaps into one. */
-  async place(
-    replicaId: string,
-    pageId: Id<"pages">,
-    held: { topic: ArrayBuffer; table: string } & Range,
-  ): Promise<void> {
+  /** Files `held` for `pageId`, merging every cluster it overlaps into one. */
+  async place(replicaId: string, pageId: Id<"pages">, held: Held): Promise<void> {
     if (held.lo.byteLength === 0) {
       await this.ctx.db.insert("holders", { ...held, replicaId, pageId });
       return;
     }
-    let range: Range = { lo: held.lo, hi: held.hi };
-    const crossed: Cluster[] = [];
-    const below = this.ctx.db
-      .query("clusters")
-      .withIndex("by_topic_and_replicaid_and_lo", (q) =>
-        q.eq("topic", held.topic).eq("replicaId", replicaId).lt("lo", held.hi),
-      )
-      .order("desc");
-    // Disjoint clusters descend in `hi` as in `lo`, so the ones the range reaches, transitively,
-    // are a run from the top that ends at the first one it does not cross.
-    for await (const other of below) {
-      if (!Holders.crosses(other, range)) break;
-      crossed.push(other);
-      range = Holders.union(range, other);
-    }
-    const survivor = crossed.reduce<Cluster | undefined>(
-      (largest, other) => (largest === undefined || other.size > largest.size ? other : largest),
-      undefined,
-    );
-    if (survivor === undefined) {
-      const cluster = await this.ctx.db.insert("clusters", {
-        topic: held.topic,
-        replicaId,
-        ...range,
-        size: 1,
-      });
+    const cluster = await this.#join(replicaId, held);
+    if (cluster !== undefined) {
       await this.ctx.db.insert("holders", { ...held, replicaId, pageId, cluster });
       return;
     }
-    let size = survivor.size + 1;
-    for (const other of crossed) {
-      if (other._id === survivor._id) continue;
-      const members = await this.ctx.db
-        .query("holders")
-        .withIndex("by_cluster", (q) => q.eq("cluster", other._id))
-        .collect();
-      for (const member of members)
-        await this.ctx.db.patch("holders", member._id, { cluster: survivor._id });
-      size += other.size;
-      await this.ctx.db.delete("clusters", other._id);
-    }
-    await this.ctx.db.patch("clusters", survivor._id, { lo: range.lo, hi: range.hi, size });
-    await this.ctx.db.insert("holders", { ...held, replicaId, pageId, cluster: survivor._id });
+    await this.ctx.db.insert("holders", { ...held, replicaId, pageId, pending: true });
+    if (this.#waiting.has(pageId)) return;
+    this.#waiting.add(pageId);
+    await this.ctx.scheduler.runAfter(0, internal.rows.place, { pageId, settled: false });
   }
 
-  /** Deletes `holder`, and its cluster with its last member. */
+  /** Files a `pending` holder once its transaction can merge the rest; whether it did. */
+  async settle(holder: Holder): Promise<boolean> {
+    const cluster = await this.#join(holder.replicaId, holder);
+    if (cluster === undefined) return false;
+    await this.ctx.db.patch("holders", holder._id, { cluster, pending: undefined });
+    return true;
+  }
+
+  /**
+   * Merges the roots `held` crosses and answers the one that now holds it, counting it; or, when
+   * more remain than this transaction may merge, merges the run it can and answers nothing.
+   */
+  async #join(replicaId: string, held: Held): Promise<Id<"clusters"> | undefined> {
+    const take = this.#merges + 1;
+    const run: Cluster[] = [];
+    let reach: Range = { lo: held.lo, hi: held.hi };
+    let complete = true;
+    const below = this.ctx.db
+      .query("clusters")
+      .withIndex(INDEX, (q) =>
+        q.eq("topic", held.topic).eq("replicaId", replicaId).eq("parent", null).lt("lo", held.hi),
+      )
+      .order("desc");
+    // Disjoint roots descend in `hi` as in `lo`, so the ones the range reaches, transitively,
+    // are a run from the top that ends at the first one it does not cross. Any prefix of that run
+    // is contiguous among the roots, so merging it alone keeps the roots disjoint.
+    for await (const other of below) {
+      if (!Holders.crosses(other, reach)) break;
+      if (run.length === take) {
+        complete = false;
+        break;
+      }
+      run.push(other);
+      reach = Holders.union(reach, other);
+    }
+    const [first, ...rest] = run;
+    if (first === undefined) {
+      return await this.ctx.db.insert("clusters", {
+        topic: held.topic,
+        replicaId,
+        parent: null,
+        lo: held.lo,
+        hi: held.hi,
+        count: 1,
+        rank: 0,
+      });
+    }
+    if (!complete && rest.length === 0) return undefined;
+    const root = rest.reduce((top, other) => (other.rank > top.rank ? other : top), first);
+    let range: Range = complete ? { lo: held.lo, hi: held.hi } : root;
+    let count = root.count + (complete ? 1 : 0);
+    let rank = root.rank;
+    for (const other of run) {
+      range = Holders.union(range, other);
+      if (other._id === root._id) continue;
+      await this.ctx.db.patch("clusters", other._id, { parent: root._id });
+      count += 1;
+      if (other.rank === root.rank) rank = root.rank + 1;
+    }
+    this.#merges -= rest.length;
+    await this.ctx.db.patch("clusters", root._id, { lo: range.lo, hi: range.hi, count, rank });
+    return complete ? root._id : undefined;
+  }
+
+  /**
+   * Deletes `holder` and releases its place in its cluster. A cluster left empty is deleted by
+   * `rows.sweep`, which releases it from its parent in turn, so a removal reads one cluster
+   * whatever the tree's height.
+   */
   async remove(holder: Holder): Promise<void> {
     await this.ctx.db.delete("holders", holder._id);
     if (holder.cluster === undefined) return;
     const cluster = await this.ctx.db.get("clusters", holder.cluster);
     if (cluster === null) return;
-    if (cluster.size <= 1) await this.ctx.db.delete("clusters", cluster._id);
-    else await this.ctx.db.patch("clusters", cluster._id, { size: cluster.size - 1 });
+    await this.ctx.db.patch("clusters", cluster._id, { count: cluster.count - 1 });
+    if (cluster.count > 1 || this.#sweeping) return;
+    this.#sweeping = true;
+    await this.ctx.scheduler.runAfter(0, internal.rows.sweep, {});
+  }
+
+  /** Deletes up to `limit` empty clusters, releasing each from its parent; whether any were. */
+  async sweep(limit: number): Promise<boolean> {
+    const empty = await this.ctx.db
+      .query("clusters")
+      .withIndex("by_count", (q) => q.eq("count", 0))
+      .take(limit);
+    for (const cluster of empty) {
+      await this.ctx.db.delete("clusters", cluster._id);
+      if (cluster.parent === null) continue;
+      const parent = await this.ctx.db.get("clusters", cluster.parent);
+      if (parent !== null)
+        await this.ctx.db.patch("clusters", parent._id, { count: parent.count - 1 });
+    }
+    return empty.length > 0;
   }
 
   /** Whether `key` lies in `range`: past its `lo`, up to its `hi`. */

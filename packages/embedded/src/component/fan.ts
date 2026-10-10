@@ -3,7 +3,7 @@ import { v, type Infer } from "convex/values";
 import { sha256Digest } from "../lib/sha";
 import { IndexKey } from "../server/key";
 import { Holders, type Range } from "./holders";
-import type { Doc, MutationCtx } from "./server";
+import type { Doc, Id, MutationCtx } from "./server";
 
 /** Rows one fan job takes; a write of more schedules one job per this many. */
 export const FAN_ROWS = 1_024;
@@ -12,7 +12,12 @@ export const FAN_ROWS = 1_024;
  * 4,096; a replica whose one page the row reaches costs four.
  */
 export const FAN_RANGES = 3_000;
-/** Row holders one range reads at a time. */
+/**
+ * Holder documents one fan job reads, hit or not, before it hands the rest to the next: under
+ * Convex's 32,000 documents scanned and 16 MiB read.
+ */
+const FAN_DOCUMENTS = 8_000;
+/** Row holders, or cluster members, one range reads at a time. */
 const ROW_HOLDERS = 64;
 /** Holders one `rows.touch` slice dirties: each reads and deletes it and reads its page. */
 export const TOUCH_HOLDERS = 1_000;
@@ -28,21 +33,36 @@ export const changedRowValidator = v.object({
 });
 
 /**
+ * Where a replica's walk of a topic resumes: the cluster whose members it was reading (`null`
+ * once it reads the holders from the topic's beginning) and the creation time of the last member
+ * read.
+ */
+const walkValidator = v.object({
+  replicaId: v.string(),
+  cluster: v.union(v.id("clusters"), v.null()),
+  after: v.union(v.number(), v.null()),
+});
+
+/**
  * Where a fan job resumes: the row, the stage within it (`-1` its id's holders, else the index
- * of the table's shape), and the last replica that shape's topic was scanned past. Shapes are
- * only ever inserted, so an index resumed after one lands revisits a shape and never skips one.
+ * of the table's shape), the last replica that shape's topic was scanned past, and the walk of
+ * the replica after it when one was cut short. Shapes are only ever inserted, so an index
+ * resumed after one lands revisits a shape and never skips one.
  */
 export const fanCursorValidator = v.object({
   row: v.number(),
   shape: v.number(),
   replica: v.union(v.string(), v.null()),
+  walk: v.optional(walkValidator),
 });
 
 export type ChangedRow = Infer<typeof changedRowValidator>;
 type FanCursor = Infer<typeof fanCursorValidator>;
+type Walk = Omit<Infer<typeof walkValidator>, "replicaId">;
 type Holder = Doc<"holders">;
 
 const INDEX = "by_topic_and_replicaid_and_lo_and_hi";
+const CLUSTERS = "by_topic_and_replicaid_and_parent_and_lo";
 const EMPTY = new ArrayBuffer(0);
 
 /**
@@ -52,6 +72,7 @@ const EMPTY = new ArrayBuffer(0);
  */
 export class Fan {
   #ranges = 0;
+  #scanned = 0;
   readonly #shapes = new Map<string, Doc<"shapes">[]>();
   readonly #holders: Holders;
 
@@ -61,7 +82,7 @@ export class Fan {
 
   /** Runs from `at` until every row is fanned, or answers where the next job resumes. */
   async run(rows: readonly ChangedRow[], at: FanCursor | undefined): Promise<FanCursor | null> {
-    let { row, shape, replica } = at ?? { row: 0, shape: -1, replica: null };
+    let { row, shape, replica, walk } = at ?? { row: 0, shape: -1, replica: null };
     for (; row < rows.length; row += 1, shape = -1, replica = null) {
       const changed = rows[row];
       if (changed === undefined) break;
@@ -76,21 +97,25 @@ export class Fan {
         const target = described === undefined ? undefined : Fan.#target(changed, described);
         if (target === undefined) continue;
         for (;;) {
-          if (this.#spent) return { row, shape, replica };
-          const next = await this.ctx.db
-            .query("holders")
-            .withIndex(INDEX, (q) =>
-              replica === null
-                ? q.eq("topic", target.topic)
-                : q.eq("topic", target.topic).gt("replicaId", replica),
-            )
-            .first();
-          this.#ranges += 1;
-          if (next === null) break;
-          if (!(await this.#containing(target.topic, next.replicaId, target.key))) {
-            return { row, shape, replica };
+          if (this.#spent) return { row, shape, replica, ...(walk && { walk }) };
+          let replicaId = walk?.replicaId;
+          if (replicaId === undefined) {
+            const next = await this.ctx.db
+              .query("holders")
+              .withIndex(INDEX, (q) =>
+                replica === null
+                  ? q.eq("topic", target.topic)
+                  : q.eq("topic", target.topic).gt("replicaId", replica),
+              )
+              .first();
+            this.#ranges += 1;
+            if (next === null) break;
+            replicaId = next.replicaId;
           }
-          replica = next.replicaId;
+          const left = await this.#containing(target.topic, replicaId, target.key, walk);
+          walk = undefined;
+          if (left !== null) return { row, shape, replica, walk: { replicaId, ...left } };
+          replica = replicaId;
         }
       }
     }
@@ -112,7 +137,7 @@ export class Fan {
   }
 
   get #spent(): boolean {
-    return this.#ranges >= FAN_RANGES;
+    return this.#ranges >= FAN_RANGES || this.#scanned >= FAN_DOCUMENTS;
   }
 
   /** Every holder of the row's own topic; false when the budget ran out first. */
@@ -125,50 +150,77 @@ export class Fan {
         .withIndex(INDEX, (q) => q.eq("topic", topic))
         .take(ROW_HOLDERS);
       this.#ranges += 1;
+      this.#scanned += held.length;
       for (const holder of held) await this.#hit(holder);
       if (held.length < ROW_HOLDERS) return true;
     }
   }
 
   /**
-   * Each of one replica's holders on `topic` whose own range contains `key`: the members of the
-   * cluster starting nearest below it, and those reading from the topic's beginning. A replica's
-   * clusters on one topic are disjoint, so the nearest is the only one that can hold the key.
-   * False when the budget ran out first.
+   * Dirties each of one replica's holders on `topic` whose own range contains `key`: those in the
+   * tree whose root starts nearest below it, found by descending from that root into the one
+   * child whose range holds the key, and those reading from the topic's beginning. A replica's
+   * roots on one topic are disjoint, and so are a node's children, so no other node can hold a
+   * holder of the key. Answers where the walk resumes when the budget ran out first, else `null`.
    */
-  async #containing(topic: ArrayBuffer, replicaId: string, key: ArrayBuffer): Promise<boolean> {
+  async #containing(
+    topic: ArrayBuffer,
+    replicaId: string,
+    key: ArrayBuffer,
+    from: Walk | undefined,
+  ): Promise<Walk | null> {
     const reached = (range: Range): boolean =>
       IndexKey.compare(new Uint8Array(key), new Uint8Array(range.hi)) <= 0;
-    if (this.#spent) return false;
-    const nearest = await this.ctx.db
-      .query("clusters")
-      .withIndex("by_topic_and_replicaid_and_lo", (q) =>
-        q.eq("topic", topic).eq("replicaId", replicaId).lt("lo", key),
-      )
-      .order("desc")
-      .first();
-    this.#ranges += 1;
-    if (nearest !== null && reached(nearest)) {
-      const members = await this.ctx.db
-        .query("holders")
-        .withIndex("by_cluster", (q) => q.eq("cluster", nearest._id))
-        .collect();
+    // The node whose range holds the key among the children of `parent`, or among the roots.
+    const below = async (parent: Id<"clusters"> | null): Promise<Id<"clusters"> | null> => {
+      const nearest = await this.ctx.db
+        .query("clusters")
+        .withIndex(CLUSTERS, (q) =>
+          q.eq("topic", topic).eq("replicaId", replicaId).eq("parent", parent).lt("lo", key),
+        )
+        .order("desc")
+        .first();
       this.#ranges += 1;
-      for (const member of members) if (Holders.holds(member, key)) await this.#hit(member);
+      return nearest !== null && reached(nearest) ? nearest._id : null;
+    };
+    let cluster = from === undefined ? await below(null) : from.cluster;
+    let after = from?.after ?? null;
+    while (cluster !== null) {
+      const node = cluster;
+      for (;;) {
+        if (this.#spent) return { cluster: node, after };
+        const start = after;
+        const members = await this.ctx.db
+          .query("holders")
+          .withIndex("by_cluster", (q) =>
+            start === null
+              ? q.eq("cluster", node)
+              : q.eq("cluster", node).gt("_creationTime", start),
+          )
+          .take(ROW_HOLDERS);
+        this.#ranges += 1;
+        this.#scanned += members.length;
+        for (const member of members) {
+          if (this.#spent) return { cluster: node, after };
+          if (Holders.holds(member, key)) await this.#hit(member);
+          after = member._creationTime;
+        }
+        if (members.length < ROW_HOLDERS) break;
+      }
+      cluster = await below(node);
+      after = null;
     }
     // Reads from the topic's beginning, widest first: each one whose `hi` reaches the key holds it.
-    const whole = async () => {
-      this.#ranges += 1;
-      return await this.ctx.db
+    for (;;) {
+      if (this.#spent) return { cluster: null, after: null };
+      const next = await this.ctx.db
         .query("holders")
         .withIndex(INDEX, (q) => q.eq("topic", topic).eq("replicaId", replicaId).eq("lo", EMPTY))
         .order("desc")
         .first();
-    };
-    for (let next = await whole(); ; next = await whole()) {
-      if (next === null || !reached(next)) return true;
+      this.#ranges += 1;
+      if (next === null || !reached(next)) return null;
       await this.#hit(next);
-      if (this.#spent) return false;
     }
   }
 

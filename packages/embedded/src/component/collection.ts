@@ -37,7 +37,7 @@ export class Collection {
       const room = Math.ceil((COLLECT_DOCUMENTS - this.#spent) / 2);
       const held = await this.ctx.db
         .query("holders")
-        .withIndex("by_pageid", (q) => q.eq("pageId", page._id))
+        .withIndex("by_pageid_and_pending", (q) => q.eq("pageId", page._id))
         .take(room);
       for (const holder of held) await this.#holders.remove(holder);
       this.#spent += 2 * held.length + 1;

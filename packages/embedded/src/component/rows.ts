@@ -4,8 +4,14 @@ import { hostedError } from "../lib/error";
 import { api, internal } from "./_generated/api";
 import { Collection, collectionValidator } from "./collection";
 import { FAN_ROWS, Fan, changedRowValidator, fanCursorValidator } from "./fan";
+import { Holders } from "./holders";
 import { Pages, pageInputValidator, pageValidator, scopeValidator } from "./pages";
 import { internalMutation, mutation, query } from "./server";
+
+/** Pending holders one `rows.place` step reads; each scans the roots it bridges. */
+const PENDING_HOLDERS = 256;
+/** Empty clusters one `rows.sweep` step deletes: each a delete, a read and a write. */
+const SWEPT_CLUSTERS = 1_000;
 
 /** A re-run mutation reads and writes at most this many pages. */
 const MAX_PAGES = 6;
@@ -77,6 +83,50 @@ export const fan = internalMutation({
         rows: rows.slice(rest.row),
         at: { ...rest, row: 0 },
       });
+    }
+    return null;
+  },
+});
+
+/**
+ * Files a page's `pending` holders as the clusters they bridge merge, in bounded steps, then
+ * dirties the page: a write fanned while one was pending could not reach it.
+ */
+export const place = internalMutation({
+  args: { pageId: v.id("pages"), settled: v.boolean() },
+  returns: v.null(),
+  handler: async (ctx, { pageId, settled }) => {
+    const holders = new Holders(ctx);
+    const waiting = await ctx.db
+      .query("holders")
+      .withIndex("by_pageid_and_pending", (q) => q.eq("pageId", pageId).eq("pending", true))
+      .take(PENDING_HOLDERS);
+    let filed = 0;
+    for (const holder of waiting) {
+      if (!(await holders.settle(holder))) break;
+      filed += 1;
+    }
+    if (filed < waiting.length || waiting.length === PENDING_HOLDERS) {
+      await ctx.scheduler.runAfter(0, internal.rows.place, {
+        pageId,
+        settled: settled || filed > 0,
+      });
+      return null;
+    }
+    const page = await ctx.db.get("pages", pageId);
+    if ((settled || filed > 0) && page !== null && !page.dirty)
+      await ctx.db.patch("pages", pageId, { dirty: true });
+    return null;
+  },
+});
+
+/** Deletes the clusters their last holder left, one slice at a time. */
+export const sweep = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    if (await new Holders(ctx).sweep(SWEPT_CLUSTERS)) {
+      await ctx.scheduler.runAfter(0, internal.rows.sweep, {});
     }
     return null;
   },

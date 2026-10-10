@@ -28,8 +28,8 @@ export default defineSchema({
 
   /**
    * One topic a clean page's reads depend on and the keys `lo < key <= hi` it covered there, in
-   * the cluster of the replica's holders on the topic it overlaps (`Holders`); a read from the
-   * topic's beginning (empty `lo`) has none.
+   * a cluster of the replica's holders on the topic (`Holders`). A read from the topic's beginning
+   * (empty `lo`) has none, and a `pending` one has none until the clusters it bridges are merged.
    */
   holders: defineTable({
     topic: v.bytes(),
@@ -39,24 +39,31 @@ export default defineSchema({
     lo: v.bytes(),
     hi: v.bytes(),
     cluster: v.optional(v.id("clusters")),
+    pending: v.optional(v.literal(true)),
     pageId: v.id("pages"),
   })
     .index("by_topic_and_replicaid_and_lo_and_hi", ["topic", "replicaId", "lo", "hi"])
-    .index("by_pageid", ["pageId"])
+    .index("by_pageid_and_pending", ["pageId", "pending"])
     .index("by_cluster", ["cluster"])
     .index("by_table", ["table"]),
 
   /**
-   * The union `lo < key <= hi` of a replica's overlapping holders on one topic, transitively, and
-   * how many holders it has; a replica's clusters on a topic are disjoint.
+   * A node of a replica's cluster forest on one topic. A root (`parent` null) spans the union
+   * `lo < key <= hi` of every holder beneath it, and the roots on a topic are disjoint; a node
+   * merged under another keeps the range it had, which its siblings' do not cross. `count` is its
+   * holders and child nodes, and `rank` bounds its height (union by rank).
    */
   clusters: defineTable({
     topic: v.bytes(),
     replicaId: v.string(),
+    parent: v.union(v.id("clusters"), v.null()),
     lo: v.bytes(),
     hi: v.bytes(),
-    size: v.number(),
-  }).index("by_topic_and_replicaid_and_lo", ["topic", "replicaId", "lo"]),
+    count: v.number(),
+    rank: v.number(),
+  })
+    .index("by_topic_and_replicaid_and_parent_and_lo", ["topic", "replicaId", "parent", "lo"])
+    .index("by_count", ["count"]),
 
   /**
    * The row-sync epoch, one document once `rows.rotate` first runs (epoch 0 before): every page

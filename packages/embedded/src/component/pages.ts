@@ -154,7 +154,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
   async #holders(id: Id<"pages">): Promise<Doc<"holders">[]> {
     const held = await this.ctx.db
       .query("holders")
-      .withIndex("by_pageid", (q) => q.eq("pageId", id))
+      .withIndex("by_pageid_and_pending", (q) => q.eq("pageId", id))
       .take(MAX_HOLDERS + 1);
     if (held.length > MAX_HOLDERS)
       throw hostedError("EMBEDDED_INVARIANT", "An embedded page holds too many topics.");
@@ -172,6 +172,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     pages: readonly PageInput[],
   ): Promise<Id<"pages">[]> {
     const ids: Id<"pages">[] = [];
+    const placing = new Holders(this.ctx);
     for (const [index, input] of pages.entries()) {
       const { holders, shapes, ...page } = input;
       await this.#shapes(shapes);
@@ -184,7 +185,6 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
           "An embedded page re-ran a page its replica does not hold.",
         );
       }
-      const placing = new Holders(this.ctx);
       const reads = new Map(holders.map((holder) => [Holders.key(holder), holder]));
       let id: Id<"pages">;
       if (existing === null) id = await this.ctx.db.insert("pages", document);
