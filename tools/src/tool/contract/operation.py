@@ -18,7 +18,7 @@ class Operation:
     (`None` for nothing).
     """
 
-    MODES: ClassVar[frozenset[str]] = frozenset({"lane", "sync", "remote", "host", "post"})
+    MODES: ClassVar[frozenset[str]] = frozenset({"lane", "sync", "remote", "host"})
 
     path: str
     mode: str

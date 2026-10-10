@@ -2,8 +2,8 @@
 //! thread pushes a message and rings the host (`binding_notify`, a worker import that posts to
 //! the owner, or schedules a drain there); the owner drains the queue with `host_next` and
 //! answers a host call with `host_reply`. A message is its kind, a token, and its bytes: a host
-//! call awaiting a reply, a host call posted without one, a store job to run with `job_run`, or
-//! the settled reply of a call the worker made.
+//! call awaiting a reply, a store job to run with `job_run`, or the settled reply of a call the
+//! worker made.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -16,7 +16,6 @@ use futures_channel::oneshot;
 use crate::web::memory;
 
 const CALL: u8 = 0;
-const POST: u8 = 1;
 const JOB: u8 = 2;
 const SETTLED: u8 = 3;
 
@@ -102,10 +101,6 @@ impl binding::HostPort for Port {
                 .await
                 .map_err(|_| Failure("the host dropped a call".to_owned()))
         }
-    }
-
-    fn post(&self, request: Vec<u8>) {
-        Queue::push(POST, 0, request, |_| {});
     }
 }
 

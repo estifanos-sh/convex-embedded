@@ -2,6 +2,7 @@
 //! the Node and Bun addon's JavaScript, or the mobile bridge's. What the host's socket receives
 //! returns through the actor's [`HostIngress`](remote::HostIngress).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::{select, BoxFuture, Either, FutureExt};
@@ -13,7 +14,7 @@ use remote::{
     HostIngressReceiver, RemoteError, RemoteResult, RemoteTransport,
 };
 
-use crate::{Failure, Host, HostPort, Upload};
+use crate::{Failure, Host, HostPort, Outbox, Upload};
 
 #[cold]
 #[inline(never)]
@@ -28,13 +29,17 @@ fn millis(duration: Duration) -> u32 {
 pub struct Transport<P> {
     host: Host<P>,
     signals: HostIngressReceiver,
+    outbox: Arc<Outbox>,
 }
 
 impl<P> Transport<P> {
-    pub const fn new(port: P, signals: HostIngressReceiver) -> Self {
+    /// The actor's socket over `port`, its frames arriving on `signals` and the wakes it arms
+    /// leaving through `outbox`.
+    pub const fn new(port: P, signals: HostIngressReceiver, outbox: Arc<Outbox>) -> Self {
         Self {
             host: Host { port },
             signals,
+            outbox,
         }
     }
 }
@@ -91,7 +96,7 @@ impl<P: HostPort + Send + Sync> RemoteTransport for Transport<P> {
     }
 
     fn arm_wake(&mut self, delay: Duration) {
-        self.host.arm_wake(millis(delay));
+        self.outbox.arm(millis(delay));
     }
 
     fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>> {

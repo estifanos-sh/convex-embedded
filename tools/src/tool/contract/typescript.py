@@ -342,9 +342,7 @@ export class HostCalls {
         """Return the case answering one host operation."""
         reads = "".join(f"const ${n} = {self.read(e, 'undefined')};\n" for n, e in operation.args)
         call = f"handler.{operation.path}({', '.join(f'${name}' for name, _ in operation.args)})"
-        if operation.mode == "post":
-            answer = f"{call};\nreturn Writer.done();"
-        elif operation.returns is None:
+        if operation.returns is None:
             answer = f"await {call};\nreturn Writer.done();"
         else:
             write = self.write(operation.returns, "value")
@@ -353,8 +351,7 @@ export class HostCalls {
 
     def host(self) -> str:
         methods = "".join(
-            f"{self.signature(op)}: {'void' if op.mode == 'post' else self.returns(op)};\n"
-            for op in self.binding.host
+            f"{self.signature(op)}: {self.returns(op)};\n" for op in self.binding.host
         )
         cases = "\n".join(self.dispatch(number, op) for number, op in enumerate(self.binding.host))
         return (

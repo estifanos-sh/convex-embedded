@@ -527,7 +527,7 @@ export interface Tick {
   pending?: Pending;
 }
 export interface HostRequest {
-  id?: number;
+  id: number;
   call: Uint8Array;
 }
 export interface Upload {
@@ -1961,10 +1961,9 @@ function readTick(input: Reader): Tick {
   return result;
 }
 function readHostRequest(input: Reader): HostRequest {
-  const $id = input.bool() ? input.u32() : undefined;
+  const $id = input.u32();
   const $call = input.bytes();
-  const result: HostRequest = { call: $call };
-  if ($id !== undefined) result.id = $id;
+  const result: HostRequest = { id: $id, call: $call };
   return result;
 }
 function readUpload(input: Reader): Upload {
@@ -3241,11 +3240,11 @@ export class CallBinding implements NativeBinding {
 /** What answers the artifact's calls to its host. */
 export interface HostHandler {
   auth(forceRefreshToken: boolean): Promise<string | null>;
-  notify(tick: Tick): void;
+  notify(ticks: readonly Tick[]): Promise<void>;
   connect(url: string, convexClientHeader: string): Promise<void>;
   send(message: string): Promise<void>;
   sleep(timeoutMs: number): Promise<void>;
-  armWake(delayMs: number): void;
+  armWake(delayMs: number): Promise<void>;
   close(): Promise<void>;
   upload(upload: Upload): Promise<UploadReply>;
   download(url: string, stage: number, chunk: number): Promise<number>;
@@ -3280,9 +3279,9 @@ export class HostCalls {
         });
       }
       case 1: {
-        const $tick = readTick(input);
+        const $ticks = input.list(() => readTick(input));
         input.finish();
-        handler.notify($tick);
+        await handler.notify($ticks);
         return Writer.done();
       }
       case 2: {
@@ -3307,7 +3306,7 @@ export class HostCalls {
       case 5: {
         const $delayMs = input.u32();
         input.finish();
-        handler.armWake($delayMs);
+        await handler.armWake($delayMs);
         return Writer.done();
       }
       case 6: {

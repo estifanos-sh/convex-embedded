@@ -25,8 +25,8 @@ export class Host implements HostHandler {
     return (await auth({ forceRefreshToken })) ?? null;
   }
 
-  notify(tick: Tick): void {
-    this.options?.notify?.(decodeTick(tick));
+  async notify(ticks: readonly Tick[]): Promise<void> {
+    for (const tick of ticks) this.options?.notify?.(decodeTick(tick));
   }
 
   connect(url: string, convexClientHeader: string): Promise<void> {
@@ -41,7 +41,7 @@ export class Host implements HostHandler {
     return this.transport().sleep({ timeoutMs });
   }
 
-  armWake(delayMs: number): void {
+  async armWake(delayMs: number): Promise<void> {
     this.transport().armWake({ delayMs });
   }
 

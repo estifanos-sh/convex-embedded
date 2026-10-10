@@ -448,12 +448,6 @@ class Rust:
                 "    encode(&mut writer);\n    writer.finish()\n}\n\n",
             )
             args = f", {params}" if params else ""
-            if op.mode == "post":
-                methods.append(
-                    f"    pub fn {name}(&self{args}) {{\n"
-                    f"        self.port.post(host_{name}({names}));\n    }}\n",
-                )
-                continue
             returns = "()" if op.returns is None else self.type(op.returns)
             read = "|_| Ok(())" if op.returns is None else f"|input| {self.result(op.returns)}"
             # An answer of bytes alone is taken in place rather than copied out of its reply.

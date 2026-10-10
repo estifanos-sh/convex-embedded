@@ -68,34 +68,28 @@ impl RemoteEvents {
         })))
     }
 
-    fn notify(&self, tick: RemoteTick) {
-        self.host().notify(&Tick::from(tick));
-    }
-
-    /// Reports a failing driver exit, the one `Resident::open` hands its exit: a background
-    /// driver failure has no other route to the device, since command errors travel back on their
-    /// own response channel, so an actor that dies between commands is silent otherwise.
-    fn actor_exit(&self, error: String) {
-        self.notify(RemoteTick {
+    /// The tick that reports a failing driver exit, the one `Resident::open` hands its exit: a
+    /// background driver failure has no other route to the device, since command errors travel
+    /// back on their own response channel, so an actor that dies between commands is silent
+    /// otherwise.
+    fn actor_exit(error: String) -> RemoteTick {
+        RemoteTick {
             pull_diagnostics: 1,
             pull_error: Some(error),
             ..RemoteTick::default()
-        });
+        }
     }
 
     /// Queue a call for the device. The actor calls this from inside its runtime, so it never
-    /// waits: a full queue would park the actor thread and stall its sockets. The queue is
-    /// unbounded like Node's non-blocking callback queue, and the device drains it in batches.
-    fn push(&self, call: Vec<u8>, answer: Option<oneshot::Sender<Vec<u8>>>) -> bool {
+    /// waits. The queue holds only calls whose answers someone awaits, the outbox's among them one
+    /// at a time, so it is bounded by what the actor has in flight.
+    fn push(&self, call: Vec<u8>, answer: oneshot::Sender<Vec<u8>>) -> bool {
         let mut state = lock(&self.inner.state);
         if state.closed {
             return false;
         }
-        let id = answer.map(|answer| {
-            let id = self.inner.next_call.fetch_add(1, Ordering::Relaxed);
-            state.pending.insert(id, answer);
-            id
-        });
+        let id = self.inner.next_call.fetch_add(1, Ordering::Relaxed);
+        state.pending.insert(id, answer);
         state.calls.push_back(HostRequest { id, call });
         self.inner.changed.notify_one();
         true
@@ -136,7 +130,7 @@ impl RemoteEvents {
 impl binding::HostPort for RemoteEvents {
     fn call(&self, request: Vec<u8>) -> impl Future<Output = Result<Vec<u8>, Failure>> + Send {
         let (tx, rx) = oneshot::channel();
-        let queued = self.push(request, Some(tx));
+        let queued = self.push(request, tx);
         async move {
             if !queued {
                 return Err(Failure("mobile remote is closed".to_owned()));
@@ -144,10 +138,6 @@ impl binding::HostPort for RemoteEvents {
             rx.await
                 .map_err(|_| Failure("the host call was cancelled".to_owned()))
         }
-    }
-
-    fn post(&self, request: Vec<u8>) {
-        self.push(request, None);
     }
 }
 
@@ -162,12 +152,11 @@ impl RemoteHost {
         let mut config = RemoteConfig::try_from(options)?;
         let events = RemoteEvents::new();
         config.auth = events.auth();
-        let exit = events.clone();
         let resident = Resident::open(
             config,
             binding::LaneStore::from(jobs),
             events.clone(),
-            move |error| exit.actor_exit(error.to_string()),
+            |error| Some(RemoteEvents::actor_exit(error.to_string())),
         )?;
         Ok(Self { resident, events })
     }

@@ -15,7 +15,7 @@
  * transport that cannot call its host (the mobile bridge), which polls for them instead;
  * `remote.frame`, `remote.closed` and `remote.wake` hand the client what its host's socket and
  * timers produced. `host` operations run the other way: the artifact calls the host and
- * awaits its answer, or posts to it (`mode: "post"`) without waiting.
+ * awaits its answer.
  */
 export const BINDING_DECLARATION = {
   types: {
@@ -476,8 +476,8 @@ export const BINDING_DECLARATION = {
         pending: "Pending?",
       },
     },
-    // A call's `id` is what `remote.answer` names; a post has none and awaits no answer.
-    HostRequest: { fields: { id: "u32?", call: "bytes" } },
+    // A call's `id` is what `remote.answer` names.
+    HostRequest: { fields: { id: "u32", call: "bytes" } },
     // The host reads the bytes it POSTs a chunk at a time, `file.chunk` of `content`.
     Upload: {
       fields: { content: "i64", size: "i64", contentType: "str?", uploadUrl: "str" },
@@ -600,11 +600,12 @@ export const BINDING_DECLARATION = {
   },
   host: {
     auth: { args: { forceRefreshToken: "bool" }, returns: "str?" },
-    notify: { mode: "post", args: { tick: "Tick" } },
+    // The ticks the actor settled since the host's last answer, applied in order.
+    notify: { args: { ticks: "Tick[]" } },
     connect: { args: { url: "str", convexClientHeader: "str" } },
     send: { args: { message: "str" } },
     sleep: { args: { timeoutMs: "u32" } },
-    armWake: { mode: "post", args: { delayMs: "u32" } },
+    armWake: { args: { delayMs: "u32" } },
     close: {},
     upload: { args: { upload: "Upload" }, returns: "UploadReply" },
     // The host appends the response body to `stage` and answers the HTTP status.

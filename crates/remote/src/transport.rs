@@ -78,6 +78,9 @@ pub struct HostIngress {
 impl HostIngress {
     /// An ingress channel holding every frame the host offers until the actor reads it, as a
     /// socket holds what its peer sent: the deployment sends only what the actor subscribed to.
+    /// It has no bound because no host can hold its socket back (the WHATWG `WebSocket` of the
+    /// browser, Node, Bun and React Native has no way to pause reading), and a bound would drop
+    /// frames; each frame waits here as the one string the host handed over, never copied again.
     #[must_use]
     pub fn new() -> (Self, HostIngressReceiver) {
         let (tx, rx) = channel::unbounded();

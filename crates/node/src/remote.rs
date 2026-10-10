@@ -63,13 +63,6 @@ impl binding::HostPort for Host {
             Ok(reply.to_vec())
         }
     }
-
-    fn post(&self, request: Vec<u8>) {
-        self.function.call(
-            Uint8Array::from(request),
-            ThreadsafeFunctionCallMode::NonBlocking,
-        );
-    }
 }
 
 /// The host's auth, answered through its port for every token the client fetches.
@@ -208,7 +201,7 @@ impl Lane {
             config,
             binding::LaneStore::from(inner.jobs.clone()),
             host,
-            |_| {},
+            |_| None,
         )?);
         Ok(())
     }

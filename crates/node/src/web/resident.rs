@@ -13,7 +13,7 @@ use remote::{
 use storage::EmbeddedStore;
 
 use crate::web::host::Port;
-use binding::{Downloader, Transport, Uploader};
+use binding::{Downloader, Outbox, Transport, Uploader};
 
 /// The lane of a store the owner worker alone can reach: each job is queued for it.
 fn lane(store: Arc<EmbeddedStore>) -> binding::LaneStore {
@@ -28,10 +28,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The resident actor: its ingress channel, and the driver until `run` claims it.
+/// The resident actor: its ingress channel, its outbox, and the driver until `run` claims it.
 #[derive(Clone)]
 pub(crate) struct Resident {
     pub(crate) ingress: Arc<HostIngress>,
+    outbox: Arc<Outbox>,
     state: Arc<Mutex<ActorState>>,
 }
 
@@ -59,16 +60,18 @@ impl Resident {
             })));
         }
         let (ingress, signals) = HostIngress::new();
+        let outbox = Outbox::new();
         let driver = RemoteDriver::open(
             config,
             lane(Arc::clone(store)),
-            Transport::new(Port, signals),
+            Transport::new(Port, signals, Arc::clone(&outbox)),
             remote::SystemClock::default(),
             Uploader::new(Port),
             Downloader::new(Port),
         );
         Ok(Self {
             ingress: Arc::new(ingress),
+            outbox,
             state: Arc::new(Mutex::new(ActorState {
                 handle: Some(driver.handle()),
                 driver: Some(driver),
@@ -110,14 +113,14 @@ impl Resident {
             .take()
             .ok_or_else(|| Failure("browser remote actor is already running".to_owned()))?;
         let end = driver.end();
+        let outbox = Arc::clone(&self.outbox);
+        outbox.deliver(binding::Host { port: Port });
         std::thread::Builder::new()
             .name("convex-embedded-remote".to_owned())
             .stack_size(remote::stack::STACK_BYTES)
             .spawn(move || {
-                remote::executor::block_on(driver.run(|tick: RemoteTick| {
-                    binding::Host { port: Port }.notify(&Tick::from(tick));
-                }))
-                .ok();
+                remote::executor::block_on(driver.run(|tick: RemoteTick| outbox.tick(tick))).ok();
+                outbox.close();
             })
             .map_err(|error| Failure(error.to_string()))?;
         Ok(async move { end.finished().await })

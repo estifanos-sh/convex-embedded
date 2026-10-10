@@ -2218,15 +2218,13 @@ impl Tick {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostRequest {
-    pub id: Option<u32>,
+    pub id: u32,
     pub call: Vec<u8>,
 }
 
 impl HostRequest {
     pub fn encode(&self, out: &mut Writer) {
-        out.option(self.id.as_ref(), &mut |out, v0| {
-            out.u32(*v0);
-        });
+        out.u32(self.id);
         out.bytes(&self.call);
     }
 }
@@ -4123,8 +4121,8 @@ impl<P: HostPort> Host<P> {
         read_auth(&self.port.call(host_auth(force_refresh_token)).await?)
     }
 
-    pub fn notify(&self, tick: &Tick) {
-        self.port.post(host_notify(tick));
+    pub async fn notify(&self, ticks: &[Tick]) -> Result<(), Failure> {
+        read_notify(&self.port.call(host_notify(ticks)).await?)
     }
 
     pub async fn connect(&self, url: &str, convex_client_header: &str) -> Result<(), Failure> {
@@ -4144,8 +4142,8 @@ impl<P: HostPort> Host<P> {
         read_sleep(&self.port.call(host_sleep(timeout_ms)).await?)
     }
 
-    pub fn arm_wake(&self, delay_ms: u32) {
-        self.port.post(host_arm_wake(delay_ms));
+    pub async fn arm_wake(&self, delay_ms: u32) -> Result<(), Failure> {
+        read_arm_wake(&self.port.call(host_arm_wake(delay_ms)).await?)
     }
 
     pub async fn close(&self) -> Result<(), Failure> {
@@ -4177,16 +4175,22 @@ fn read_auth(reply: &[u8]) -> Result<Option<String>, Failure> {
     Reply::decode(reply, &mut |input| input.option(&mut |input| input.str()))
 }
 
-fn host_notify(tick: &Tick) -> Vec<u8> {
+fn host_notify(ticks: &[Tick]) -> Vec<u8> {
     let encode = |out: &mut Writer| {
         out.u64(1);
-        tick.encode(out);
+        out.list(ticks, &mut |out, v0| {
+            v0.encode(out);
+        });
     };
     let mut size = Writer::measure();
     encode(&mut size);
     let mut writer = Writer::with_capacity(size.size() + FRAME);
     encode(&mut writer);
     writer.finish()
+}
+
+fn read_notify(reply: &[u8]) -> Result<(), Failure> {
+    Reply::decode(reply, &mut |_| Ok(()))
 }
 
 fn host_connect(url: &str, convex_client_header: &str) -> Vec<u8> {
@@ -4248,6 +4252,10 @@ fn host_arm_wake(delay_ms: u32) -> Vec<u8> {
     let mut writer = Writer::with_capacity(size.size() + FRAME);
     encode(&mut writer);
     writer.finish()
+}
+
+fn read_arm_wake(reply: &[u8]) -> Result<(), Failure> {
+    Reply::decode(reply, &mut |_| Ok(()))
 }
 
 fn host_close() -> Vec<u8> {

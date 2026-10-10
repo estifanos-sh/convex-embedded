@@ -11,6 +11,7 @@
 
 mod call;
 mod lane;
+mod outbox;
 mod remote;
 #[cfg(not(target_arch = "wasm32"))]
 mod resident;
@@ -21,6 +22,7 @@ use std::future::Future;
 
 pub use call::*;
 pub use lane::LaneStore;
+pub use outbox::Outbox;
 #[cfg(not(target_arch = "wasm32"))]
 pub use resident::Resident;
 pub use transport::{Downloader, Transport, Uploader};
@@ -172,8 +174,7 @@ impl Reply {
     }
 }
 
-/// How the artifact reaches its host: a call it awaits the reply to, and one it only posts.
+/// How the artifact reaches its host: a call it awaits the reply to.
 pub trait HostPort {
     fn call(&self, request: Vec<u8>) -> impl Future<Output = Result<Vec<u8>, Failure>> + Send;
-    fn post(&self, request: Vec<u8>);
 }

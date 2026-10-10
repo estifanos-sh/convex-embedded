@@ -10,7 +10,7 @@ use remote::{
 };
 
 use crate::transport::{Downloader, Transport, Uploader};
-use crate::{Failure, Host, HostPort, Tick};
+use crate::{Failure, Host, HostPort, Outbox};
 
 #[derive(Clone)]
 pub struct Resident {
@@ -20,22 +20,23 @@ pub struct Resident {
 }
 
 impl Resident {
-    /// Starts the actor. It posts every tick it settles to the host; `exit` sees the error it
-    /// ended with, if any.
+    /// Starts the actor. It hands every tick it settles to the host through its outbox; `exit`
+    /// sees the error it ended with, if any, and answers a tick the host must see of it.
     pub fn open<P>(
         config: RemoteConfig,
         store: impl RemoteStore + Send + 'static,
         port: P,
-        exit: impl FnOnce(&RemoteError) + Send + 'static,
+        exit: impl FnOnce(&RemoteError) -> Option<RemoteTick> + Send + 'static,
     ) -> Result<Self, Failure>
     where
         P: HostPort + Clone + Send + Sync + 'static,
     {
         let (ingress, signals) = HostIngress::new();
+        let outbox = Outbox::new();
         let driver = RemoteDriver::open(
             config,
             store,
-            Transport::new(port.clone(), signals),
+            Transport::new(port.clone(), signals, Arc::clone(&outbox)),
             SystemClock::default(),
             Uploader::new(port.clone()),
             Downloader::new(port.clone()),
@@ -45,14 +46,17 @@ impl Resident {
             handle: driver.handle(),
             end: driver.end(),
         };
-        let host = Host { port };
+        outbox.deliver(Host { port });
         std::thread::Builder::new()
             .name("convex-embedded-remote".to_owned())
             .spawn(move || {
-                let observe = |tick: RemoteTick| host.notify(&Tick::from(tick));
+                let observe = |tick: RemoteTick| outbox.tick(tick);
                 if let Err(error) = executor::block_on(driver.run(observe)) {
-                    exit(&error);
+                    if let Some(tick) = exit(&error) {
+                        outbox.tick(tick);
+                    }
                 }
+                outbox.close();
             })
             .map_err(|error| {
                 Failure(format!(

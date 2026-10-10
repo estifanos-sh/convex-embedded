@@ -256,6 +256,29 @@ pub struct RemoteTick {
 }
 
 impl RemoteTick {
+    /// Folds `later`, observed after this tick, into it when the two carry the same state and
+    /// differ only in their events, and answers `later` back otherwise.
+    ///
+    /// A tick is events (rows, results, refusals, revisions and settlements, in order, and
+    /// counters) and state (connectivity, a reconnect, a diagnostic, an error, a pending
+    /// snapshot). Two ticks with no connectivity, reconnect, diagnostic or error and the same
+    /// pending snapshot fold into one that appends the second's events after the first's, which is
+    /// what a host applying them in turn sees, whatever it makes of their state.
+    pub fn fold(&mut self, later: Self) -> Option<Self> {
+        let quiet = |tick: &Self| {
+            tick.connected.is_none()
+                && !tick.reconnected
+                && tick.pull_diagnostics == 0
+                && tick.pull_error.is_none()
+                && tick.push_error.is_none()
+        };
+        if !(quiet(self) && quiet(&later) && self.pending == later.pending) {
+            return Some(later);
+        }
+        self.merge(later);
+        None
+    }
+
     pub(crate) fn has_observable_progress(&self) -> bool {
         !self.changed_rows.is_empty()
             || self.connected.is_some()

@@ -24,7 +24,6 @@ interface Exports {
 
 const PENDING = 2;
 const CALL = 0;
-const POST = 1;
 const JOB = 2;
 const SETTLED = 3;
 
@@ -230,9 +229,6 @@ export class WasmInstance {
             if (this.fault === undefined)
               this.exports.host_reply(token, this.put(reply), reply.length);
           });
-          break;
-        case POST:
-          void this.answer(bytes);
           break;
         case JOB:
           try {

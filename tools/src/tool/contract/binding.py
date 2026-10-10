@@ -22,7 +22,7 @@ class Binding:
 
     PATH: ClassVar[re.Pattern[str]] = re.compile(r"[a-z][A-Za-z]*(\.[a-z][A-Za-z]*)?")
     TABLE: ClassVar[frozenset[str]] = frozenset({"lane", "sync", "remote"})
-    HOST: ClassVar[frozenset[str]] = frozenset({"host", "post"})
+    HOST: ClassVar[frozenset[str]] = frozenset({"host"})
 
     shapes: tuple[Shape, ...]
     operations: tuple[Operation, ...]
@@ -65,7 +65,6 @@ class Binding:
             and all(self.PATH.fullmatch(path) for path in paths)
             and all(operation.mode in self.TABLE for operation in self.operations)
             and all(operation.mode in self.HOST for operation in self.host)
-            and all(op.returns is None for op in self.host if op.mode == "post")
             and all(self.flags(fields) for fields in self.members)
         )
 
