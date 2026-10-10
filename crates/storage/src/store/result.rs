@@ -81,7 +81,7 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    /// Deletes every part of the result at `key`.
+    /// Deletes every part of the result at `key`, and every mark of a part whose page left.
     pub(crate) fn result_delete(&self, key: &str) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         let positions = self
@@ -90,7 +90,12 @@ impl Txn<'_> {
         for position in positions {
             self.result_part_delete(key, &position)?;
         }
-        Ok(())
+        self.driver.keys(&mut |keys| {
+            for position in keys.results_left(&identity, key)? {
+                keys.result_left_delete(&identity, key, &position);
+            }
+            Ok(())
+        })
     }
 
     /// Deletes the part of the result at `key` the page at `position` holds; whether it held one.

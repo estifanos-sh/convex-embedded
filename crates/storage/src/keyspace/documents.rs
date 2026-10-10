@@ -829,41 +829,57 @@ impl Documents<'_, '_> {
             return Err(error);
         }
         if path != Path::Ids {
-            // Bodies are read in scan order, in batches that double, until the budget is spent:
-            // a page of large documents stops early, and one of small ones reads in few batches.
-            let read = bodies.min(out.len());
-            let (mut start, mut width, mut spent) = (0, 1, 0usize);
-            while start < read && spent < scan.budget {
-                let end = start.saturating_add(width).min(read);
-                spent = spent.saturating_add(self.bodies(&prefix, &mut out[start..end])?);
-                start = end;
-                width = width.saturating_mul(2);
-            }
-            if start < read {
-                out.truncate(start + 1);
-            }
+            self.page_bodies(&prefix, &mut out, bodies, scan.budget)?;
         }
         Ok(out)
     }
 
+    /// Reads the bodies of the first `bodies` hits of `out` in its order, in batches that double,
+    /// until `budget` bytes are spent: a page of large documents stops early, and one of small ones
+    /// reads in few batches. It reads at least one, and keeps the hit past the last body it read,
+    /// which tells there are more.
+    fn page_bodies(
+        &mut self,
+        prefix: &Key,
+        out: &mut Vec<(Hit, Option<Doc>)>,
+        bodies: usize,
+        budget: usize,
+    ) -> Result<(), StorageError> {
+        let read = bodies.min(out.len());
+        let (mut start, mut width, mut spent) = (0, 1, 0usize);
+        while start < read && spent < budget {
+            let end = start.saturating_add(width).min(read);
+            spent = spent.saturating_add(self.bodies(prefix, &mut out[start..end])?);
+            start = end;
+            width = width.saturating_mul(2);
+        }
+        if start < read {
+            out.truncate(start + 1);
+        }
+        Ok(())
+    }
+
     /// The documents a default-order scan bounded on `_id` finds, up to `limit`, in creation
-    /// order: the rows whose ids lie within `lower` and `upper` (each a text id) are read in id
-    /// order, then ordered by creation time and cut past the scan's cursor. A named id is its
+    /// order, the first `bodies` of them with their bodies: the rows whose ids lie within `lower`
+    /// and `upper` (each a text id) are found in id order as heads alone, ordered by creation time
+    /// and cut past the scan's cursor and to its limit, and only then are bodies read, in result
+    /// order and under the scan's byte budget, as every other scan reads them. A named id is its
     /// text, so its range is exact; a minted id is its sixteen bytes, and a bound that is not one
     /// narrows the minted ids only where the text order decides it, so `admits` keeps exactly the
-    /// ids the bound holds. The work is the rows within the bound, never the table.
+    /// ids the bound holds. The work is the heads within the bound and the bodies the page holds,
+    /// never the table.
     pub(crate) fn scan_id_bounded(
         &mut self,
         scan: &Scan,
         lower: Option<(&str, bool)>,
         upper: Option<(&str, bool)>,
         admits: &dyn Fn(&str) -> bool,
-        bodies: bool,
+        bodies: usize,
     ) -> Result<Vec<(Hit, Option<Doc>)>, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(Vec::new());
         };
-        let rows = prefix.tag(ROWS);
+        let rows = prefix.clone().tag(ROWS);
         let skip = rows.as_bytes().len();
         let table = self.table;
         let columns = [ID, CREATION_TIME];
@@ -883,16 +899,8 @@ impl Documents<'_, '_> {
                     if failed.is_some() {
                         return;
                     }
-                    let read = hit(key, value, skip, table, &columns, Path::Ids).and_then(|hit| {
-                        let doc = if bodies {
-                            Some(Doc::decode(value)?)
-                        } else {
-                            None
-                        };
-                        Ok((hit, doc))
-                    });
-                    match read {
-                        Ok((hit, doc)) if admits(hit.id()) => found.push((hit, doc)),
+                    match hit(key, value, skip, table, &columns, Path::Ids) {
+                        Ok(hit) if admits(hit.id()) => found.push(hit),
                         Ok(_) => {}
                         Err(error) => failed = Some(error),
                     }
@@ -911,9 +919,9 @@ impl Documents<'_, '_> {
             )
             .into_bytes()
         };
-        let mut keyed: Vec<(Vec<u8>, Hit, Option<Doc>)> = found
+        let mut keyed: Vec<(Vec<u8>, Hit)> = found
             .into_iter()
-            .map(|(hit, doc)| {
+            .map(|hit| {
                 let hit = Hit {
                     creation_time: hit.creation_time,
                     columns: vec![
@@ -922,7 +930,7 @@ impl Documents<'_, '_> {
                     ],
                     id_at: 1,
                 };
-                (order(&hit), hit, doc)
+                (order(&hit), hit)
             })
             .collect();
         keyed.sort_unstable_by(|left, right| left.0.cmp(&right.0));
@@ -938,9 +946,9 @@ impl Documents<'_, '_> {
                 })
                 .into_bytes()
         });
-        Ok(keyed
+        let mut out: Vec<(Hit, Option<Doc>)> = keyed
             .into_iter()
-            .filter(|(key, _, _)| {
+            .filter(|(key, _)| {
                 after.as_ref().is_none_or(|after| {
                     if scan.descending {
                         key < after
@@ -950,8 +958,10 @@ impl Documents<'_, '_> {
                 })
             })
             .take(scan.limit)
-            .map(|(_, hit, doc)| (hit, doc))
-            .collect())
+            .map(|(_, hit)| (hit, None))
+            .collect();
+        self.page_bodies(&prefix, &mut out, bodies, scan.budget)?;
+        Ok(out)
     }
 
     /// The base of the search index `index`'s keys; `None` when it has none and `create` is not

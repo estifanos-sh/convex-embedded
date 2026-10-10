@@ -267,7 +267,7 @@ pub(super) fn doc_scan_run(
                 lower.and_then(|(value, inclusive)| Some((id_text(value)?, inclusive))),
                 upper.and_then(|(value, inclusive)| Some((id_text(value)?, inclusive))),
                 &admits,
-                bodies > 0,
+                bodies,
             )
     })
 }

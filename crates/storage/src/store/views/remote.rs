@@ -93,8 +93,14 @@ impl Subscription<'_> {
                 // next write of the result replaces or drops it.
                 let identity = txn.identity_key.read();
                 txn.driver.keys(&mut |keys| {
+                    // Only a part that still stands is marked: one its result's delete already
+                    // took leaves no mark behind it.
                     if let Some(held) = keys.held_page_read(&identity, subscription)? {
-                        if !held.result_key.is_empty() {
+                        if !held.result_key.is_empty()
+                            && keys
+                                .result_part_digest(&identity, &held.result_key, &held.position)?
+                                .is_some()
+                        {
                             keys.result_left_write(&identity, &held.result_key, &held.position);
                         }
                     }
