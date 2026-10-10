@@ -12,7 +12,8 @@ import {
   consumeRemoteTick,
   remotePendingIsEmpty,
   remotePendingOwesPull,
-  REMOTE_PULL_DIAGNOSTIC_ERROR,
+  remoteDiagnostics,
+  remotePullError,
   remoteTickChangesStore,
   remoteTickHasLiveness,
 } from "../runtime/rev";
@@ -807,8 +808,7 @@ export class WorkerRemote {
     if (tick.pending !== undefined) this.pending = tick.pending;
     // A refusal is reported on the tick it happens; afterwards the driver holds it and the
     // connection reads as it is, since everything else keeps replicating.
-    this.pullDiagnostic =
-      tick.pullDiagnostics > 0 ? (tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR) : undefined;
+    this.pullDiagnostic = remotePullError(tick);
     if (remoteTickHasLiveness(tick)) host.recovery?.progress("pull");
     this.arm();
   }
@@ -821,6 +821,16 @@ export class WorkerRemote {
       return;
     }
     describe(this.host.trace, tick, () => consumeRemoteTick(tick, this.host.runner));
+    // A diagnostic a later turn of the same delivery already cleared is still reported once.
+    const cleared =
+      remotePullError(tick) === undefined ? remoteDiagnostics(tick).at(-1) : undefined;
+    if (cleared !== undefined) {
+      this.emit("error", {
+        generation: eventGeneration,
+        tick,
+        error: new EmbeddedError("EMBEDDED_REPLICATION", cleared),
+      });
+    }
     this.apply(tick);
     this.emit(this.status(), {
       generation: eventGeneration,

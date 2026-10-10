@@ -25,8 +25,8 @@ export class Host implements HostHandler {
     return (await auth({ forceRefreshToken })) ?? null;
   }
 
-  async notify(ticks: readonly Tick[]): Promise<void> {
-    for (const tick of ticks) this.options?.notify?.(decodeTick(tick));
+  async notify(tick: Tick): Promise<void> {
+    this.options?.notify?.(decodeTick(tick));
   }
 
   connect(url: string, convexClientHeader: string): Promise<void> {

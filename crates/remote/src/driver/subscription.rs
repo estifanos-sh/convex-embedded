@@ -339,11 +339,9 @@ impl PullLane {
                 if active.held {
                     pushes.replay = pushes.replay.release_remote_write_wait();
                 }
-                return Ok(RemoteTick {
-                    pull_diagnostics: 1,
-                    pull_error: Some(RemoteError::from(error).describe()),
-                    ..RemoteTick::default()
-                });
+                let mut tick = RemoteTick::default();
+                tick.diagnostic(RemoteError::from(error).describe());
+                return Ok(tick);
             }
             Err(error) => {
                 drop(active.images);
@@ -357,26 +355,26 @@ impl PullLane {
         tick.pull_snapshots += 1;
         tick.pull_changes_applied += active.pull_changes;
         tick.rows_applied += apply.projection.committed.len();
-        tick.retained_revisions.extend(apply.projection.reroots);
+        tick.revisions(apply.projection.reroots);
         for commit in &apply.projection.committed {
-            tick.changed_rows.extend(ChangedRow::committed(commit));
+            tick.committed(commit);
         }
         for id in apply.files {
-            tick.changed_rows.push(ChangedRow {
+            tick.row(ChangedRow {
                 table: "_storage".to_owned(),
                 id,
                 fields: Vec::new(),
             });
         }
         for change in apply.merge {
-            tick.changed_rows.push(ChangedRow {
+            tick.row(ChangedRow {
                 table: change.row.table,
                 id: change.row.document_id,
                 fields: vec![change.field],
             });
         }
         if let Some(key) = apply.result_changed {
-            tick.changed_results.push(key);
+            tick.result(key);
         }
         if active.held && pushes.rebased.is_none() {
             pushes.replay = pushes.replay.release_remote_write_wait();

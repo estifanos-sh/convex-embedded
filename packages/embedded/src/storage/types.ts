@@ -638,9 +638,24 @@ export interface ChangedRow {
   fields: string[];
 }
 
+/** One thing the actor's turns did that the runtime acts on, in the order they did it. */
+export type RemoteTickEvent =
+  | { kind: "row"; row: ChangedRow }
+  | { kind: "result"; key: string }
+  | { kind: "refusal"; refusal: RemoteQueryRefusal }
+  | { kind: "revision"; reroot: RemoteReroot }
+  | { kind: "settlement"; settlement: RemoteMutationSettlement }
+  | { kind: "diagnostic"; error: string }
+  | { kind: "pushError"; cause: string };
+
+/**
+ * What the actor's turns did since the host last heard: their events in order, their counters
+ * added, and the state they carry (connectivity, pending work, the latest turn's diagnostics)
+ * current.
+ */
 export interface RemoteTick {
+  events: RemoteTickEvent[];
   connected?: boolean;
-  changedRows: ChangedRow[];
   rowsApplied: number;
   pullAttempted: number;
   pullChangesApplied: number;
@@ -652,8 +667,6 @@ export interface RemoteTick {
   reconnected: boolean;
   pushed: number;
   pushFailed: number;
-  retainedRevisions: RemoteReroot[];
-  settlements: RemoteMutationSettlement[];
   sent: number;
   storeJobs: number;
   /** Milliseconds the remote actor spent blocked on store jobs this tick. */
@@ -670,12 +683,8 @@ export interface RemoteTick {
   pageWriteMs: number;
   /** Milliseconds the turn parked on the deployment: a new subscription's first result or an upload round trip. */
   hostedWaitMs: number;
+  /** The diagnostics the latest turn reported: the connection is held in error while not zero. */
   pullDiagnostics: number;
-  pullError?: string;
-  pushError?: string;
-  changedResults: string[];
-  /** Replicated queries whose refusal this tick began (with why) or ended, by result key. */
-  refusals: RemoteQueryRefusal[];
   pending?: RemotePending;
   /** Rows the actor wrote this tick; the local store's caches are stale by that much. */
   storeWrites?: number;

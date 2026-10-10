@@ -423,8 +423,15 @@ export function encodeScope(scope: RemoteScope): Call.Scope {
 }
 
 export function decodeTick(tick: Call.Tick): RemoteTick {
-  const { settlements, ...rest } = tick;
-  return { ...rest, settlements: settlements.map((each) => settlement(each)) };
+  const { events, ...rest } = tick;
+  return {
+    ...rest,
+    events: events.map((event) =>
+      event.kind === "settlement"
+        ? { kind: "settlement", settlement: settlement(event.settlement) }
+        : event,
+    ),
+  };
 }
 
 export function encodeDocRead(read: DocRead): Call.DocReadRequest {

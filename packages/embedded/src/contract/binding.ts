@@ -439,10 +439,25 @@ export const BINDING_DECLARATION = {
         uploads: "u32",
       },
     },
+    // What the actor's turns did that a host acts on, in the order they did it.
+    TickEvent: {
+      tag: "kind",
+      variants: {
+        row: { row: "ChangedRow" },
+        result: { key: "str" },
+        refusal: { refusal: "QueryRefusal" },
+        revision: { reroot: "Reroot" },
+        settlement: { settlement: "Settlement" },
+        diagnostic: { error: "str" },
+        pushError: { cause: "str" },
+      },
+    },
+    // Events in order, counters summed, and the state (connectivity, pending, the latest turn's
+    // diagnostics) current.
     Tick: {
       fields: {
+        events: "TickEvent[]",
         connected: "bool?",
-        changedRows: "ChangedRow[]",
         rowsApplied: "u32",
         pullAttempted: "u32",
         pullChangesApplied: "u32",
@@ -456,8 +471,6 @@ export const BINDING_DECLARATION = {
         received: "u32",
         reconnected: "bool",
         sent: "u32",
-        retainedRevisions: "Reroot[]",
-        settlements: "Settlement[]",
         storeJobs: "u32",
         storeWrites: "u32",
         storeWaitMs: "f64",
@@ -469,10 +482,6 @@ export const BINDING_DECLARATION = {
         planMs: "f64",
         pageWriteMs: "f64",
         hostedWaitMs: "f64",
-        pullError: "str?",
-        pushError: "str?",
-        changedResults: "str[]",
-        refusals: "QueryRefusal[]",
         pending: "Pending?",
       },
     },
@@ -601,8 +610,8 @@ export const BINDING_DECLARATION = {
   },
   host: {
     auth: { args: { forceRefreshToken: "bool" }, returns: "str?" },
-    // The ticks the actor settled since the host's last answer, applied in order.
-    notify: { args: { ticks: "Tick[]" } },
+    // What the actor's turns did since the host's last answer, as one tick.
+    notify: { args: { tick: "Tick" } },
     connect: { args: { url: "str", convexClientHeader: "str" } },
     send: { args: { message: "str" } },
     sleep: { args: { timeoutMs: "u32" } },

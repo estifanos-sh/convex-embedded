@@ -491,9 +491,17 @@ export interface Pending {
   settlements: number;
   uploads: number;
 }
+export type TickEvent =
+  | { kind: "row"; row: ChangedRow }
+  | { kind: "result"; key: string }
+  | { kind: "refusal"; refusal: QueryRefusal }
+  | { kind: "revision"; reroot: Reroot }
+  | { kind: "settlement"; settlement: Settlement }
+  | { kind: "diagnostic"; error: string }
+  | { kind: "pushError"; cause: string };
 export interface Tick {
+  events: TickEvent[];
   connected?: boolean;
-  changedRows: ChangedRow[];
   rowsApplied: number;
   pullAttempted: number;
   pullChangesApplied: number;
@@ -507,8 +515,6 @@ export interface Tick {
   received: number;
   reconnected: boolean;
   sent: number;
-  retainedRevisions: Reroot[];
-  settlements: Settlement[];
   storeJobs: number;
   storeWrites: number;
   storeWaitMs: number;
@@ -520,10 +526,6 @@ export interface Tick {
   planMs: number;
   pageWriteMs: number;
   hostedWaitMs: number;
-  pullError?: string;
-  pushError?: string;
-  changedResults: string[];
-  refusals: QueryRefusal[];
   pending?: Pending;
 }
 export interface HostRequest {
@@ -1889,9 +1891,63 @@ function readPending(input: Reader): Pending {
   };
   return result;
 }
+function readTickEvent(input: Reader): TickEvent {
+  switch (input.tag(7)) {
+    case 0: {
+      const $row = readChangedRow(input);
+      const result: Extract<TickEvent, { kind: "row" }> = { kind: "row", row: $row };
+      return result;
+    }
+    case 1: {
+      const $key = input.str();
+      const result: Extract<TickEvent, { kind: "result" }> = { kind: "result", key: $key };
+      return result;
+    }
+    case 2: {
+      const $refusal = readQueryRefusal(input);
+      const result: Extract<TickEvent, { kind: "refusal" }> = {
+        kind: "refusal",
+        refusal: $refusal,
+      };
+      return result;
+    }
+    case 3: {
+      const $reroot = readReroot(input);
+      const result: Extract<TickEvent, { kind: "revision" }> = {
+        kind: "revision",
+        reroot: $reroot,
+      };
+      return result;
+    }
+    case 4: {
+      const $settlement = readSettlement(input);
+      const result: Extract<TickEvent, { kind: "settlement" }> = {
+        kind: "settlement",
+        settlement: $settlement,
+      };
+      return result;
+    }
+    case 5: {
+      const $error = input.str();
+      const result: Extract<TickEvent, { kind: "diagnostic" }> = {
+        kind: "diagnostic",
+        error: $error,
+      };
+      return result;
+    }
+    default: {
+      const $cause = input.str();
+      const result: Extract<TickEvent, { kind: "pushError" }> = {
+        kind: "pushError",
+        cause: $cause,
+      };
+      return result;
+    }
+  }
+}
 function readTick(input: Reader): Tick {
+  const $events = input.list(() => readTickEvent(input));
   const $connected = input.bool() ? input.bool() : undefined;
-  const $changedRows = input.list(() => readChangedRow(input));
   const $rowsApplied = input.u32();
   const $pullAttempted = input.u32();
   const $pullChangesApplied = input.u32();
@@ -1905,8 +1961,6 @@ function readTick(input: Reader): Tick {
   const $received = input.u32();
   const $reconnected = input.bool();
   const $sent = input.u32();
-  const $retainedRevisions = input.list(() => readReroot(input));
-  const $settlements = input.list(() => readSettlement(input));
   const $storeJobs = input.u32();
   const $storeWrites = input.u32();
   const $storeWaitMs = input.f64();
@@ -1918,13 +1972,9 @@ function readTick(input: Reader): Tick {
   const $planMs = input.f64();
   const $pageWriteMs = input.f64();
   const $hostedWaitMs = input.f64();
-  const $pullError = input.bool() ? input.str() : undefined;
-  const $pushError = input.bool() ? input.str() : undefined;
-  const $changedResults = input.list(() => input.str());
-  const $refusals = input.list(() => readQueryRefusal(input));
   const $pending = input.bool() ? readPending(input) : undefined;
   const result: Tick = {
-    changedRows: $changedRows,
+    events: $events,
     rowsApplied: $rowsApplied,
     pullAttempted: $pullAttempted,
     pullChangesApplied: $pullChangesApplied,
@@ -1938,8 +1988,6 @@ function readTick(input: Reader): Tick {
     received: $received,
     reconnected: $reconnected,
     sent: $sent,
-    retainedRevisions: $retainedRevisions,
-    settlements: $settlements,
     storeJobs: $storeJobs,
     storeWrites: $storeWrites,
     storeWaitMs: $storeWaitMs,
@@ -1951,12 +1999,8 @@ function readTick(input: Reader): Tick {
     planMs: $planMs,
     pageWriteMs: $pageWriteMs,
     hostedWaitMs: $hostedWaitMs,
-    changedResults: $changedResults,
-    refusals: $refusals,
   };
   if ($connected !== undefined) result.connected = $connected;
-  if ($pullError !== undefined) result.pullError = $pullError;
-  if ($pushError !== undefined) result.pushError = $pushError;
   if ($pending !== undefined) result.pending = $pending;
   return result;
 }
@@ -3240,7 +3284,7 @@ export class CallBinding implements NativeBinding {
 /** What answers the artifact's calls to its host. */
 export interface HostHandler {
   auth(forceRefreshToken: boolean): Promise<string | null>;
-  notify(ticks: readonly Tick[]): Promise<void>;
+  notify(tick: Tick): Promise<void>;
   connect(url: string, convexClientHeader: string): Promise<void>;
   send(message: string): Promise<void>;
   sleep(timeoutMs: number): Promise<void>;
@@ -3279,9 +3323,9 @@ export class HostCalls {
         });
       }
       case 1: {
-        const $ticks = input.list(() => readTick(input));
+        const $tick = readTick(input);
         input.finish();
-        await handler.notify($ticks);
+        await handler.notify($tick);
         return Writer.done();
       }
       case 2: {

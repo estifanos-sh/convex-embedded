@@ -1168,7 +1168,7 @@ impl RowsLane {
     ) -> Step<'a, RemoteTick> {
         Box::pin(async move {
             let mut tick = self.reconcile(session, pushes, pulls).await?;
-            tick.refusals.extend(self.reported(pulls));
+            tick.refusals(self.reported(pulls));
             Ok(tick)
         })
     }
@@ -1793,7 +1793,7 @@ impl RowsLane {
             if self.rebased || self.reopening {
                 tick.merge(self.sync(session, pushes, pulls).await?);
             }
-            tick.refusals.extend(self.reported(pulls));
+            tick.refusals(self.reported(pulls));
             Ok(tick)
         })
     }

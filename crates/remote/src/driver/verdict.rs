@@ -14,7 +14,7 @@ use crate::{
     codec,
     push::{PushEnvelope, PushOutcome},
     sync::Value,
-    ChangedRow, RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
+    RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
     RemoteResult, RemoteTick,
 };
 
@@ -105,10 +105,10 @@ impl PushLane {
             };
             RemoteMutationCause::new(code, reason)
         });
-        let mut tick = RemoteTick {
-            push_error: cause.as_ref().map(RemoteMutationCause::describe),
-            ..RemoteTick::default()
-        };
+        let mut tick = RemoteTick::default();
+        if let Some(cause) = &cause {
+            tick.push_error(cause.describe());
+        }
         let outcome = match response_outcome {
             PushOutcome::Applied => {
                 let (merge, refused) = applied_merge_writes(&queued, &envelope, &response)?;
@@ -159,7 +159,7 @@ impl PushLane {
             PushOutcome::Rebase => unreachable!("a rebase verdict never settles"),
         }
         let retained_revisions = absorb_settlement(&mut tick, settled);
-        tick.settlements.push(RemoteMutationSettlement {
+        tick.settlement(RemoteMutationSettlement {
             mutation_id: envelope.mutation_id.clone(),
             function: envelope.function.clone(),
             outcome: settled_outcome,
@@ -237,7 +237,7 @@ impl PushLane {
         for (mutation_id, function, written) in settled {
             let retained_revisions = absorb_settlement(&mut tick, written);
             tick.push_failed += 1;
-            tick.settlements.push(RemoteMutationSettlement {
+            tick.settlement(RemoteMutationSettlement {
                 mutation_id,
                 function,
                 outcome: RemoteMutationOutcome::Rejected(crate::push::RejectionCode::Reclaimed),
@@ -310,10 +310,10 @@ impl PushLane {
         let mut tick = result_tick;
         let retained_revisions = absorb_settlement(&mut tick, settled);
         tick.push_failed += 1;
-        if tick.push_error.is_none() {
-            tick.push_error = cause.map(RemoteMutationCause::describe);
+        if let Some(cause) = cause {
+            tick.push_error(cause.describe());
         }
-        tick.settlements.push(RemoteMutationSettlement {
+        tick.settlement(RemoteMutationSettlement {
             mutation_id: envelope.mutation_id.clone(),
             function: envelope.function.clone(),
             outcome: RemoteMutationOutcome::Rejected(code),
@@ -568,10 +568,10 @@ fn absorb_settlement(
 ) -> Vec<storage::RetainedRevision> {
     tick.rows_applied += settled.projection.committed.len();
     for commit in &settled.projection.committed {
-        tick.changed_rows.extend(ChangedRow::committed(commit));
+        tick.committed(commit);
     }
     let retained = settled.projection.reroots;
-    tick.retained_revisions.extend(retained.iter().cloned());
+    tick.revisions(retained.iter().cloned());
     retained
 }
 

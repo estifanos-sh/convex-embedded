@@ -1,7 +1,7 @@
 import { remoteClosed } from "../lib/error";
 import { Backoff } from "../lib/backoff";
 import { getTimerTime } from "../lib/time";
-import { consumeRemoteTick, remotePendingIsEmpty, REMOTE_PULL_DIAGNOSTIC_ERROR } from "./rev";
+import { consumeRemoteTick, remoteDiagnostics, remotePendingIsEmpty, remotePullError } from "./rev";
 import {
   connectionError,
   type ConnectionFrame,
@@ -133,16 +133,19 @@ export class Replication {
   // A pull diagnostic holds the connection in error until a tick reports none. A query the
   // deployment or the replica refused is not one: it reaches that query's watchers alone.
   private settle(tick: RemoteTick): void {
-    if (tick.pullDiagnostics === 0) this.diagnostic = undefined;
-    if (tick.pullDiagnostics > 0) {
-      this.diagnostic = {
-        status: "error",
-        error: connectionError(
-          tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR,
-          "EMBEDDED_REPLICATION",
-        ),
-      };
+    const held = remotePullError(tick);
+    // A diagnostic a later turn of the same delivery already cleared is still reported once.
+    const cleared = held === undefined ? remoteDiagnostics(tick).at(-1) : undefined;
+    if (cleared !== undefined) {
+      this.frame(
+        { status: "error", error: connectionError(cleared, "EMBEDDED_REPLICATION") },
+        tick,
+      );
     }
+    this.diagnostic =
+      held === undefined
+        ? undefined
+        : { status: "error", error: connectionError(held, "EMBEDDED_REPLICATION") };
     consumeRemoteTick(tick, this.runner);
     if (this.diagnostic) this.frame(this.diagnostic, tick);
     else if (tick.connected === false) this.frame({ status: "offline" }, tick);
@@ -290,14 +293,11 @@ export function describe(trace: Trace, tick: RemoteTick, run?: (live: Live) => v
   trace.close(live);
 }
 
-/** The pull outcome's own error, kept as an attribute: the span itself completed. */
-function pullError(tick: RemoteTick): string | undefined {
-  return tick.pullDiagnostics > 0 ? (tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR) : undefined;
-}
-
 function tickAttributes(tick: RemoteTick): Attributes {
+  const events = tick.events;
   return {
-    error: pullError(tick),
+    // The pull outcome's own error, kept as an attribute: the span itself completed.
+    error: remotePullError(tick),
     "pull.attempted": tick.pullAttempted,
     "pull.changes": tick.pullChangesApplied,
     "pull.snapshots": tick.pullSnapshots,
@@ -306,13 +306,15 @@ function tickAttributes(tick: RemoteTick): Attributes {
     "push.accepted": tick.pushAccepted,
     "push.rebases": tick.pushRebases,
     "push.failed": tick.pushFailed,
-    "push.error": tick.pushError,
+    "push.error": events.find((event) => event.kind === "pushError")?.cause,
     rows_applied: tick.rowsApplied,
-    changed_tables: [...new Set(tick.changedRows.map((row) => row.table))],
+    changed_tables: [
+      ...new Set(events.flatMap((event) => (event.kind === "row" ? [event.row.table] : []))),
+    ],
     received: tick.received,
     sent: tick.sent,
     pushed: tick.pushed,
-    retained_revisions: tick.retainedRevisions.length,
+    retained_revisions: events.filter((event) => event.kind === "revision").length,
     "store.jobs": tick.storeJobs,
     "store.wait_ms": tick.storeWaitMs,
     turn_ms: tick.turnMs,
@@ -334,22 +336,37 @@ function tickAttributes(tick: RemoteTick): Attributes {
 }
 
 function tickEvents(tick: RemoteTick, live: Live): void {
-  for (const refusal of tick.refusals) {
-    live.event("refused", { result: refusal.resultCacheKey, cause: refusal.message });
-  }
-  for (const reroot of tick.retainedRevisions) {
-    live.event("retained", { table: reroot.table, id: reroot.id, rev: reroot.revId });
-  }
-  for (const settlement of tick.settlements) {
-    live.event("settled", {
-      mutation: settlement.mutationId,
-      function: settlement.functionName,
-      outcome: settlement.outcome,
-      hosted_ms: settlement.hostedMs,
-      ...(settlement.outcome === "applied"
-        ? {}
-        : { code: settlement.code, cause: settlement.cause?.message }),
-      ...("refusal" in settlement ? { refusal: settlement.refusal } : {}),
-    });
+  for (const event of tick.events) {
+    switch (event.kind) {
+      case "refusal":
+        live.event("refused", {
+          result: event.refusal.resultCacheKey,
+          cause: event.refusal.message,
+        });
+        break;
+      case "revision":
+        live.event("retained", {
+          table: event.reroot.table,
+          id: event.reroot.id,
+          rev: event.reroot.revId,
+        });
+        break;
+      case "settlement": {
+        const settlement = event.settlement;
+        live.event("settled", {
+          mutation: settlement.mutationId,
+          function: settlement.functionName,
+          outcome: settlement.outcome,
+          hosted_ms: settlement.hostedMs,
+          ...(settlement.outcome === "applied"
+            ? {}
+            : { code: settlement.code, cause: settlement.cause?.message }),
+          ...("refusal" in settlement ? { refusal: settlement.refusal } : {}),
+        });
+        break;
+      }
+      default:
+        break;
+    }
   }
 }

@@ -74,11 +74,9 @@ impl RemoteEvents {
     /// back on their own response channel, so an actor that dies between commands is silent
     /// otherwise.
     fn actor_exit(error: String) -> RemoteTick {
-        RemoteTick {
-            pull_diagnostics: 1,
-            pull_error: Some(error),
-            ..RemoteTick::default()
-        }
+        let mut tick = RemoteTick::default();
+        tick.diagnostic(error);
+        tick
     }
 
     /// Queue a call for the device. The actor calls this from inside its runtime, so it never

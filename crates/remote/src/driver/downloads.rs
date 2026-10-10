@@ -76,7 +76,7 @@ impl Downloads {
             };
             if installed {
                 installed_any = true;
-                tick.changed_rows.push(ChangedRow {
+                tick.row(ChangedRow {
                     table: "_storage".to_owned(),
                     id: local,
                     fields: Vec::new(),

@@ -9,7 +9,7 @@ use remote::{
 
 use crate::{
     ChangedRow, Failure, Pending, QueryRefusal, RemoteIdentity, RemoteOptions, Reroot, Scope,
-    Settlement, Subscription, Tick,
+    Settlement, Subscription, Tick, TickEvent,
 };
 
 impl From<RemoteError> for Failure {
@@ -128,19 +128,40 @@ impl From<remote::RemoteMutationSettlement> for Settlement {
     }
 }
 
-impl From<RemoteTick> for Tick {
-    fn from(tick: RemoteTick) -> Self {
-        Self {
-            connected: tick.connected,
-            changed_rows: tick
-                .changed_rows
-                .into_iter()
-                .map(|row| ChangedRow {
+impl From<remote::TickEvent> for TickEvent {
+    fn from(event: remote::TickEvent) -> Self {
+        match event {
+            remote::TickEvent::Row(row) => Self::Row {
+                row: ChangedRow {
                     table: row.table,
                     id: row.id,
                     fields: row.fields,
-                })
-                .collect(),
+                },
+            },
+            remote::TickEvent::Result(key) => Self::Result { key },
+            remote::TickEvent::Refusal(refusal) => Self::Refusal {
+                refusal: QueryRefusal {
+                    result_cache_key: refusal.result_cache_key,
+                    message: refusal.message,
+                },
+            },
+            remote::TickEvent::Revision(revision) => Self::Revision {
+                reroot: revision.into(),
+            },
+            remote::TickEvent::Settlement(settlement) => Self::Settlement {
+                settlement: settlement.into(),
+            },
+            remote::TickEvent::Diagnostic(error) => Self::Diagnostic { error },
+            remote::TickEvent::PushError(cause) => Self::PushError { cause },
+        }
+    }
+}
+
+impl From<RemoteTick> for Tick {
+    fn from(tick: RemoteTick) -> Self {
+        Self {
+            events: tick.events.into_iter().map(Into::into).collect(),
+            connected: tick.connected,
             rows_applied: count(tick.rows_applied),
             pull_attempted: count(tick.pull_attempted),
             pull_changes_applied: count(tick.pull_changes_applied),
@@ -154,12 +175,6 @@ impl From<RemoteTick> for Tick {
             received: count(tick.received),
             reconnected: tick.reconnected,
             sent: count(tick.sent),
-            retained_revisions: tick
-                .retained_revisions
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-            settlements: tick.settlements.into_iter().map(Into::into).collect(),
             store_jobs: count(tick.store_jobs),
             store_writes: count(tick.store_writes),
             store_wait_ms: ms(tick.store_wait_ms),
@@ -171,17 +186,6 @@ impl From<RemoteTick> for Tick {
             plan_ms: ms(tick.plan_ms),
             page_write_ms: ms(tick.page_write_ms),
             hosted_wait_ms: ms(tick.hosted_wait_ms),
-            pull_error: tick.pull_error,
-            push_error: tick.push_error,
-            changed_results: tick.changed_results.into_keys(),
-            refusals: tick
-                .refusals
-                .into_iter()
-                .map(|refusal| QueryRefusal {
-                    result_cache_key: refusal.result_cache_key,
-                    message: refusal.message,
-                })
-                .collect(),
             pending: tick.pending.map(|pending| Pending {
                 inflight: count(pending.inflight),
                 mutations: count(pending.mutations),

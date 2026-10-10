@@ -64,7 +64,7 @@ impl RemoteError {
         }
     }
 
-    /// The single-line form carried on [`crate::RemoteTick::pull_error`], the pull lane's
+    /// The single-line form carried on [`crate::TickEvent::Diagnostic`], the pull lane's
     /// equivalent of [`crate::RemoteMutationCause::describe`].
     ///
     /// The `Storage` arm renders the inner [`storage::StorageError`] rather than `self`: this
@@ -74,7 +74,7 @@ impl RemoteError {
     /// The message is bounded like a mutation cause. A pull failure is not always driver-authored:
     /// `function_result_error(WIRE_ENDPOINT_PULL, …)` interpolates a hosted `ConvexError`'s message
     /// and data into [`Self::Protocol`], so untrusted application text of any length can reach
-    /// this lane exactly as it can reach `push_error`.
+    /// this lane exactly as it can reach [`crate::TickEvent::PushError`].
     #[must_use]
     pub fn describe(&self) -> String {
         let message = match self {

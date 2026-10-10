@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use storage::RetainedRevision;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -85,7 +83,7 @@ impl RemoteMutationCause {
         }
     }
 
-    /// The single-line form carried on [`RemoteTick::push_error`].
+    /// The single-line form carried on [`TickEvent::PushError`].
     #[must_use]
     pub fn describe(&self) -> String {
         match &self.code {
@@ -149,159 +147,163 @@ impl ChangedRow {
     }
 }
 
-/// Retained-result keys in the order a turn first changed them, each once.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ChangedResults {
-    keys: Vec<String>,
-    held: HashSet<String>,
-}
-
-impl ChangedResults {
-    pub(crate) fn push(&mut self, key: String) {
-        if !self.held.contains(&key) {
-            self.held.insert(key.clone());
-            self.keys.push(key);
-        }
-    }
-
-    fn extend(&mut self, other: Self) {
-        for key in other.keys {
-            self.push(key);
-        }
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.keys.is_empty()
-    }
-
-    #[must_use]
-    pub fn into_keys(self) -> Vec<String> {
-        self.keys
-    }
+/// One thing a turn did that a host acts on, in the order the turns did them: a host applies a
+/// tick's events in turn, so a row's invalidation never overtakes a result rerun before it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TickEvent {
+    /// A row the turn changed, named so a reader of others is not run again.
+    Row(ChangedRow),
+    /// A retained result's cache key whose entry the turn durably rewrote. These watches are
+    /// table-invisible by construction (a scalar, aggregate or transformed result changed
+    /// server-side with no member or projection row), so the runtime reruns them by key.
+    Result(String),
+    /// A replicated query whose refusal began or ended.
+    Refusal(QueryRefusal),
+    /// A local after-image retained because an authoritative row displaced it.
+    Revision(RetainedRevision),
+    /// A terminal mutation settlement, after its local durable transaction committed.
+    Settlement(RemoteMutationSettlement),
+    /// A subscription that failed permanently: a retained result whose checkpoint manifest is
+    /// incompatible, corrupt or unsatisfiable, or a hosted cursor boundary the deployment
+    /// evicted. Each is reported once and then held without re-attempt until its input changes
+    /// (the remote protocol "reports a diagnostic, and does not silently choose or delete
+    /// either").
+    Diagnostic(String),
+    /// A rejected replay's cause, as `code: message`.
+    PushError(String),
 }
 
 /// What one driver turn did, reported to the host once the turn's durable work has committed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemoteTick {
-    /// Transport connectivity transition observed by the native actor.
+    /// What the turns did that a host acts on, in order.
+    pub events: Vec<TickEvent>,
+    /// The latest connectivity transition observed by the native actor.
     pub connected: Option<bool>,
-    /// The rows the turn changed, each named so a reader of others is not run again.
-    pub changed_rows: Vec<ChangedRow>,
     pub rows_applied: usize,
     pub pull_attempted: usize,
     pub push_accepted: usize,
     pub push_attempted: usize,
-    /// Server messages the transport delivered this tick. It counts transport frames only: rows a
-    /// page write applied are reported by `rows_applied`, `pull_changes_applied` and
-    /// `pull_snapshots`, never here.
+    /// Server messages the transport delivered. It counts transport frames only: rows a page
+    /// write applied are reported by `rows_applied`, `pull_changes_applied` and `pull_snapshots`,
+    /// never here.
     pub received: usize,
     pub reconnected: bool,
-    /// Durable replays the server applied and the local store settled this tick. It counts the
-    /// push lane's completed work only: a pull that sweeps projections out of a narrowed
-    /// membership set is reported by `rows_applied` and `pull_snapshots`, never here.
+    /// Durable replays the server applied and the local store settled. It counts the push lane's
+    /// completed work only: a pull that sweeps projections out of a narrowed membership set is
+    /// reported by `rows_applied` and `pull_snapshots`, never here.
     pub pushed: usize,
-    /// Replays the server rejected this tick; skipped so one poison record cannot wedge the pump.
+    /// Replays the server rejected; skipped so one poison record cannot wedge the pump.
     pub push_failed: usize,
     /// Push calls whose merge witness must be refreshed before replay can continue.
     pub push_rebases: usize,
-    /// Local after-images retained because an authoritative row displaced them.
-    pub retained_revisions: Vec<RetainedRevision>,
-    /// Ordered terminal mutation settlements produced by durable local transactions this tick.
-    pub settlements: Vec<RemoteMutationSettlement>,
     pub sent: usize,
     pub store_jobs: usize,
     pub store_writes: usize,
-    /// Milliseconds the actor spent blocked on store jobs this tick.
+    /// Milliseconds the actor spent blocked on store jobs.
     pub store_wait_ms: u64,
     /// Wall milliseconds from the start of the actor turn to its release.
     pub turn_ms: u64,
-    /// Longest hosted round trip among the settlements this tick.
+    /// Longest hosted round trip among the settlements.
     pub push_hosted_ms_max: u64,
-    /// Actor milliseconds spent receiving and decoding transport frames this tick.
+    /// Actor milliseconds spent receiving and decoding transport frames.
     pub receive_ms: u64,
-    /// Actor milliseconds spent writing settlements this tick.
+    /// Actor milliseconds spent writing settlements.
     pub settle_ms: u64,
-    /// Actor milliseconds spent arbitrating, preparing, and sending pushes this tick.
+    /// Actor milliseconds spent arbitrating, preparing, and sending pushes.
     pub dispatch_ms: u64,
-    /// Actor milliseconds spent planning changed subscription results this tick.
+    /// Actor milliseconds spent planning changed subscription results.
     pub plan_ms: u64,
-    /// Milliseconds the actor waited on page writes (the async store lane) this tick.
+    /// Milliseconds the actor waited on page writes (the async store lane).
     pub page_write_ms: u64,
-    /// Milliseconds the turn parked on the deployment this tick: a new subscription's first
-    /// result, or the upload lane's round trip. Pushes and progress reports never park a turn.
+    /// Milliseconds the turn parked on the deployment: a new subscription's first result, or the
+    /// upload lane's round trip. Pushes and progress reports never park a turn.
     pub hosted_wait_ms: u64,
-    /// `RowChange` events applied from the remote pull stream this tick.
+    /// `RowChange` events applied from the remote pull stream.
     pub pull_changes_applied: usize,
-    /// Complete membership snapshots committed this tick.
+    /// Complete membership snapshots committed.
     pub pull_snapshots: usize,
-    /// Subscriptions this tick that failed permanently (non-transiently) — a retained result whose
-    /// checkpoint manifest is incompatible, corrupt, or unsatisfiable, or a hosted cursor boundary
-    /// the deployment has evicted. Each is reported once and then held without re-attempt until the
-    /// input that produced it changes, so one bad subscription cannot hot-loop the one-shot pull lane
-    /// (the remote protocol "reports a diagnostic, and does not silently choose or delete either").
+    /// The diagnostics the latest turn reported ([`TickEvent::Diagnostic`]): a host holds its
+    /// connection in error while it is not zero, and the turn after clears it.
     pub pull_diagnostics: usize,
-    /// First permanent pull-application failure observed in this merged tick.
-    pub pull_error: Option<String>,
-    /// First rejected replay cause observed in this merged tick, as `code: message`.
-    pub push_error: Option<String>,
-    /// Retained-result cache keys whose entry this tick durably rewrote (Cut 7 §5). These watches
-    /// are table-invisible by construction — a scalar/aggregate/transformed result changed server-side
-    /// with no member/projection row — so the runtime reruns them by key, bypassing table invalidation.
-    pub changed_results: ChangedResults,
-    /// Replicated queries whose refusal this tick began or ended, the latest per query last.
-    pub refusals: Vec<QueryRefusal>,
-    /// Authoritative durable and actor-owned work remaining after this turn.
+    /// Authoritative durable and actor-owned work remaining after the latest turn.
     pub pending: Option<RemotePending>,
 }
 
 impl RemoteTick {
-    /// Folds `later`, observed after this tick, into it when the two carry the same state and
-    /// differ only in their events, and answers `later` back otherwise.
-    ///
-    /// A tick is events (rows, results, refusals, revisions and settlements, in order, and
-    /// counters) and state (connectivity, a reconnect, a diagnostic, an error, a pending
-    /// snapshot). Two ticks with no connectivity, reconnect, diagnostic or error and the same
-    /// pending snapshot fold into one that appends the second's events after the first's, which is
-    /// what a host applying them in turn sees, whatever it makes of their state.
-    pub fn fold(&mut self, later: Self) -> Option<Self> {
-        let quiet = |tick: &Self| {
-            tick.connected.is_none()
-                && !tick.reconnected
-                && tick.pull_diagnostics == 0
-                && tick.pull_error.is_none()
-                && tick.push_error.is_none()
-        };
-        if !(quiet(self) && quiet(&later) && self.pending == later.pending) {
-            return Some(later);
-        }
+    /// A row the turn changed.
+    pub(crate) fn row(&mut self, row: ChangedRow) {
+        self.events.push(TickEvent::Row(row));
+    }
+
+    /// Every row `commit` wrote or deleted, whole.
+    pub(crate) fn committed(&mut self, commit: &storage::CommitResult) {
+        self.events
+            .extend(ChangedRow::committed(commit).map(TickEvent::Row));
+    }
+
+    pub(crate) fn result(&mut self, key: String) {
+        self.events.push(TickEvent::Result(key));
+    }
+
+    pub(crate) fn refusals(&mut self, refusals: impl IntoIterator<Item = QueryRefusal>) {
+        self.events
+            .extend(refusals.into_iter().map(TickEvent::Refusal));
+    }
+
+    pub(crate) fn revisions(&mut self, revisions: impl IntoIterator<Item = RetainedRevision>) {
+        self.events
+            .extend(revisions.into_iter().map(TickEvent::Revision));
+    }
+
+    pub(crate) fn settlement(&mut self, settlement: RemoteMutationSettlement) {
+        self.events.push(TickEvent::Settlement(settlement));
+    }
+
+    /// A permanent pull failure the turn reports.
+    pub fn diagnostic(&mut self, error: String) {
+        self.pull_diagnostics += 1;
+        self.events.push(TickEvent::Diagnostic(error));
+    }
+
+    pub(crate) fn push_error(&mut self, cause: String) {
+        self.events.push(TickEvent::PushError(cause));
+    }
+
+    pub(crate) fn settled(&self) -> bool {
+        self.events
+            .iter()
+            .any(|event| matches!(event, TickEvent::Settlement(_)))
+    }
+
+    /// Folds a later turn's tick into this one, as a host applying the two in turn would see
+    /// them: its events after this one's, its counters added, and the state it carries (its
+    /// connectivity, pending snapshot and diagnostics) the latest.
+    pub fn then(&mut self, later: Self) {
+        let diagnostics = later.pull_diagnostics;
         self.merge(later);
-        None
+        self.pull_diagnostics = diagnostics;
     }
 
     pub(crate) fn has_observable_progress(&self) -> bool {
-        !self.changed_rows.is_empty()
+        !self.events.is_empty()
             || self.connected.is_some()
             || self.rows_applied > 0
             || self.push_accepted > 0
             || self.push_failed > 0
             || self.push_rebases > 0
             || self.pushed > 0
-            || !self.retained_revisions.is_empty()
-            || !self.settlements.is_empty()
             || self.pull_changes_applied > 0
             || self.pull_snapshots > 0
             || self.pull_diagnostics > 0
-            || !self.changed_results.is_empty()
-            || !self.refusals.is_empty()
             || self.reconnected
             || self.store_writes > 0
     }
 
+    /// Folds what the same turn did later into this tick: its events after this one's and its
+    /// counters added.
     pub(crate) fn merge(&mut self, other: Self) {
-        self.changed_rows.extend(other.changed_rows);
-        self.changed_results.extend(other.changed_results);
-        self.refusals.extend(other.refusals);
+        self.events.extend(other.events);
         self.rows_applied += other.rows_applied;
         if other.connected.is_some() {
             self.connected = other.connected;
@@ -314,8 +316,6 @@ impl RemoteTick {
         self.pushed += other.pushed;
         self.push_failed += other.push_failed;
         self.push_rebases += other.push_rebases;
-        self.retained_revisions.extend(other.retained_revisions);
-        self.settlements.extend(other.settlements);
         self.sent += other.sent;
         self.store_jobs += other.store_jobs;
         self.store_writes += other.store_writes;
@@ -331,12 +331,6 @@ impl RemoteTick {
         self.pull_changes_applied += other.pull_changes_applied;
         self.pull_snapshots += other.pull_snapshots;
         self.pull_diagnostics += other.pull_diagnostics;
-        if self.pull_error.is_none() {
-            self.pull_error = other.pull_error;
-        }
-        if self.push_error.is_none() {
-            self.push_error = other.push_error;
-        }
         if other.pending.is_some() {
             self.pending = other.pending;
         }

@@ -17,7 +17,7 @@ use crate::{
     sync::Value,
     transport::{RemoteTransport, TransportEvent},
     upload::RemoteUploader,
-    ChangedRow, RemoteError, RemotePending, RemoteResult, RemoteTick,
+    RemoteError, RemotePending, RemoteResult, RemoteTick,
 };
 
 mod backlog;
@@ -683,7 +683,7 @@ impl RemoteDriver {
     /// Carried work is merged ahead of this tick's own, because it happened first and
     /// `RemoteTick::merge` keeps settlements in completion order.
     fn tick_release(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
-        if !tick.settlements.is_empty() {
+        if tick.settled() {
             self.settled_waiting = true;
         }
         self.settled_release(tick)?;
@@ -749,9 +749,9 @@ impl RemoteDriver {
         })?;
         self.settled_waiting = remaining;
         tick.rows_applied += released.committed.len();
-        tick.retained_revisions.extend(released.reroots);
+        tick.revisions(released.reroots);
         for commit in &released.committed {
-            tick.changed_rows.extend(ChangedRow::committed(commit));
+            tick.committed(commit);
         }
         Ok(())
     }
@@ -834,7 +834,7 @@ impl RemoteDriver {
                 // later turn reported it: the host observes it before the exit, so no settlement
                 // ends with the actor unseen, whether the actor closed or failed.
                 let carried = std::mem::take(&mut self.session.carried_tick);
-                if !carried.settlements.is_empty() {
+                if carried.settled() {
                     observe(carried);
                 }
                 self.exit
@@ -1007,11 +1007,9 @@ impl RemoteDriver {
                 self.rows
                     .refuse(&self.session, &mut self.subscriptions, page_id, &error)?;
                 self.pushes.replay = self.pushes.replay.release_remote_write_wait();
-                return Ok(RemoteTick {
-                    pull_diagnostics: 1,
-                    pull_error: Some(error.describe()),
-                    ..RemoteTick::default()
-                });
+                let mut tick = RemoteTick::default();
+                tick.diagnostic(error.describe());
+                return Ok(tick);
             }
             (_, applied) => applied,
         };

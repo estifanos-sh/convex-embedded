@@ -2124,9 +2124,55 @@ impl Pending {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum TickEvent {
+    Row { row: ChangedRow },
+    Result { key: String },
+    Refusal { refusal: QueryRefusal },
+    Revision { reroot: Reroot },
+    Settlement { settlement: Settlement },
+    Diagnostic { error: String },
+    PushError { cause: String },
+}
+
+impl TickEvent {
+    pub fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Row { row } => {
+                out.u64(0);
+                row.encode(out);
+            }
+            Self::Result { key } => {
+                out.u64(1);
+                out.str(key);
+            }
+            Self::Refusal { refusal } => {
+                out.u64(2);
+                refusal.encode(out);
+            }
+            Self::Revision { reroot } => {
+                out.u64(3);
+                reroot.encode(out);
+            }
+            Self::Settlement { settlement } => {
+                out.u64(4);
+                settlement.encode(out);
+            }
+            Self::Diagnostic { error } => {
+                out.u64(5);
+                out.str(error);
+            }
+            Self::PushError { cause } => {
+                out.u64(6);
+                out.str(cause);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tick {
+    pub events: Vec<TickEvent>,
     pub connected: Option<bool>,
-    pub changed_rows: Vec<ChangedRow>,
     pub rows_applied: u32,
     pub pull_attempted: u32,
     pub pull_changes_applied: u32,
@@ -2140,8 +2186,6 @@ pub struct Tick {
     pub received: u32,
     pub reconnected: bool,
     pub sent: u32,
-    pub retained_revisions: Vec<Reroot>,
-    pub settlements: Vec<Settlement>,
     pub store_jobs: u32,
     pub store_writes: u32,
     pub store_wait_ms: f64,
@@ -2153,20 +2197,16 @@ pub struct Tick {
     pub plan_ms: f64,
     pub page_write_ms: f64,
     pub hosted_wait_ms: f64,
-    pub pull_error: Option<String>,
-    pub push_error: Option<String>,
-    pub changed_results: Vec<String>,
-    pub refusals: Vec<QueryRefusal>,
     pub pending: Option<Pending>,
 }
 
 impl Tick {
     pub fn encode(&self, out: &mut Writer) {
+        out.list(&self.events, &mut |out, v0| {
+            v0.encode(out);
+        });
         out.option(self.connected.as_ref(), &mut |out, v0| {
             out.bool(*v0);
-        });
-        out.list(&self.changed_rows, &mut |out, v0| {
-            v0.encode(out);
         });
         out.u32(self.rows_applied);
         out.u32(self.pull_attempted);
@@ -2181,12 +2221,6 @@ impl Tick {
         out.u32(self.received);
         out.bool(self.reconnected);
         out.u32(self.sent);
-        out.list(&self.retained_revisions, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.settlements, &mut |out, v0| {
-            v0.encode(out);
-        });
         out.u32(self.store_jobs);
         out.u32(self.store_writes);
         out.f64(self.store_wait_ms);
@@ -2198,18 +2232,6 @@ impl Tick {
         out.f64(self.plan_ms);
         out.f64(self.page_write_ms);
         out.f64(self.hosted_wait_ms);
-        out.option(self.pull_error.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-        out.option(self.push_error.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-        out.list(&self.changed_results, &mut |out, v0| {
-            out.str(v0);
-        });
-        out.list(&self.refusals, &mut |out, v0| {
-            v0.encode(out);
-        });
         out.option(self.pending.as_ref(), &mut |out, v0| {
             v0.encode(out);
         });
@@ -4121,8 +4143,8 @@ impl<P: HostPort> Host<P> {
         read_auth(&self.port.call(host_auth(force_refresh_token)).await?)
     }
 
-    pub async fn notify(&self, ticks: &[Tick]) -> Result<(), Failure> {
-        read_notify(&self.port.call(host_notify(ticks)).await?)
+    pub async fn notify(&self, tick: &Tick) -> Result<(), Failure> {
+        read_notify(&self.port.call(host_notify(tick)).await?)
     }
 
     pub async fn connect(&self, url: &str, convex_client_header: &str) -> Result<(), Failure> {
@@ -4175,12 +4197,10 @@ fn read_auth(reply: &[u8]) -> Result<Option<String>, Failure> {
     Reply::decode(reply, &mut |input| input.option(&mut |input| input.str()))
 }
 
-fn host_notify(ticks: &[Tick]) -> Vec<u8> {
+fn host_notify(tick: &Tick) -> Vec<u8> {
     let encode = |out: &mut Writer| {
         out.u64(1);
-        out.list(ticks, &mut |out, v0| {
-            v0.encode(out);
-        });
+        tick.encode(out);
     };
     let mut size = Writer::measure();
     encode(&mut size);

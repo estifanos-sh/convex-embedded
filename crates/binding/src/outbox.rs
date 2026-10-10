@@ -1,11 +1,10 @@
-//! What the actor tells its host without waiting for it: the ticks it settles and the wake it
-//! arms. Each has one slot, delivered as one host call at a time, so a host slower than the actor
-//! is handed what accumulated since its last answer, never a queue of every post: a tick carrying
-//! the same state as the one before it folds its events into it ([`RemoteTick::fold`]), so the
-//! slot grows only with changes of state, and a wake replaces the one before it, which
+//! What the actor tells its host without waiting for it: what its turns did and the wake it arms.
+//! Each has one slot, delivered as one host call at a time, so a host slower than the actor is
+//! handed what accumulated since its last answer: one tick holding every turn's events in order,
+//! their counters added and the state they carry the latest ([`RemoteTick::then`]), so it holds
+//! no more than the events the actor produced; and a wake replacing the one before it, which
 //! `Session::wake_at` only ever arms earlier.
 
-use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
@@ -16,7 +15,7 @@ use crate::{Host, HostPort, Tick};
 
 #[derive(Default)]
 struct State {
-    ticks: VecDeque<RemoteTick>,
+    tick: Option<RemoteTick>,
     wake: Option<u32>,
     closed: bool,
     /// The delivery waiting for something to deliver.
@@ -46,15 +45,12 @@ impl Outbox {
         }
     }
 
-    /// A tick the actor settled, folded into the last one waiting when they carry the same state.
+    /// A turn's tick, after everything waiting.
     pub fn tick(&self, tick: RemoteTick) {
         let mut state = self.lock();
-        let later = match state.ticks.back_mut() {
-            Some(last) => last.fold(tick),
-            None => Some(tick),
-        };
-        if let Some(later) = later {
-            state.ticks.push_back(later);
+        match &mut state.tick {
+            Some(waiting) => waiting.then(tick),
+            None => state.tick = Some(tick),
         }
         Self::changed(state);
     }
@@ -73,12 +69,12 @@ impl Outbox {
         Self::changed(state);
     }
 
-    async fn next(&self) -> Option<(Vec<Tick>, Option<u32>)> {
+    async fn next(&self) -> Option<(Option<Tick>, Option<u32>)> {
         poll_fn(|cx| {
             let mut state = self.lock();
-            if !state.ticks.is_empty() || state.wake.is_some() {
-                let ticks = state.ticks.drain(..).map(Tick::from).collect();
-                return Poll::Ready(Some((ticks, state.wake.take())));
+            if state.tick.is_some() || state.wake.is_some() {
+                let tick = state.tick.take().map(Tick::from);
+                return Poll::Ready(Some((tick, state.wake.take())));
             }
             if state.closed {
                 return Poll::Ready(None);
@@ -95,9 +91,9 @@ impl Outbox {
     pub fn deliver<P: HostPort + Send + Sync + 'static>(self: &Arc<Self>, host: Host<P>) {
         let outbox = Arc::clone(self);
         executor::spawn(Box::pin(async move {
-            while let Some((ticks, wake)) = outbox.next().await {
-                if !ticks.is_empty() {
-                    host.notify(&ticks).await.ok();
+            while let Some((tick, wake)) = outbox.next().await {
+                if let Some(tick) = tick {
+                    host.notify(&tick).await.ok();
                 }
                 if let Some(delay) = wake {
                     host.arm_wake(delay).await.ok();
