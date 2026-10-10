@@ -474,6 +474,11 @@ export interface IdSurface {
     peek(table: string, convexId: string): IdMapping | undefined;
     /** A hosted id of `table` some mapping names: it carries the table's number. */
     any(table: string): string | undefined;
+    /**
+     * The length of the hosted ids `table`'s rows hold on the deployment, answered on the calling
+     * thread (`crates/storage/src/store/views/id.rs` `Hosted::length`).
+     */
+    length(table: string): number;
   };
   /** Up to `limit` of `table`'s mappings past the local id `after`, by local id. */
   page: { read(table: string, after: string | null, limit: number): Promise<IdMapping[]> };

@@ -532,9 +532,17 @@ checked at runtime as well as by brand; one from another field, container, or ki
   otherwise reads what it changes. A row is one Convex document, held to Convex's own document
   limits measured Convex's way (`fits` is the projection's bound alone): its size by convex-js
   `getDocumentSize` and convex-backend `size.rs` (a scalar's marker, 9 bytes a number or int64,
-  text and bytes their length plus 2, each field its UTF-8 name plus 1), with `_id` and
-  `_creationTime` counted as `getDocumentSize` counts them for a document without them yet, at most
-  1 MiB (`src/lib/size.ts`, and the binding's `document` in Rust, which agree); at most 1,024 top-level
+  text and bytes their length plus 2, each field its UTF-8 name plus 1), with `_creationTime` and
+  the `_id` the deployment gives the row, at most 1 MiB (`src/lib/size.ts`, and the binding's
+  `sized` in Rust, which agree). Every hosted id of one table has its table number's length (31
+  to 37 characters, `lib/table.ts`): the deployment finds each replicated table's number by
+  `normalizeId` once, in the first push after the table exists, and keeps it in the component's
+  `tableNumbers` (`server/numbers.ts`), finding it again once its id no longer normalizes for a
+  recreated table; the session's identity answer names every kept number, which the store keeps
+  (`Hosted::learn`), so a device measures exactly from then on, offline included. Until then,
+  and for a device table, a row is measured with the shortest id, which never refuses what the
+  deployment accepts. A hosted insert reads its table's kept number, else finds it; at most 1,024
+  top-level
   fields with `_id` and `_creationTime` among them; no other top-level field starting with `_`;
   and 16 levels of nesting, where any other value (a function's arguments, inside their one array,
   and its return) holds 64. Every object key follows convex-js `validateObjectField` (at most 1,024

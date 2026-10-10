@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use super::{dispatch::PushLane, server_ts_ms};
 use crate::{
+    codec::Number,
     config::{RemoteAuth, RemoteConfig, RemoteFunction, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY},
     protocol,
     push::ReplicaId,
@@ -29,12 +30,14 @@ use crate::{
 const AUTH_CONFIRMATION_ATTEMPTS: u32 = 2;
 
 /// What `embedded:identity` answered: the wire contract it accepted, the partition key it names
-/// (the unauthenticated one when it names none), and the user identity it holds, if any.
+/// (the unauthenticated one when it names none), the user identity it holds, if any, and the
+/// table number of each replicated table the deployment holds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcceptedIdentity {
     pub identity: Option<Value>,
     pub identity_key: String,
     pub contract_id: String,
+    pub tables: Vec<(String, u32)>,
 }
 
 pub(crate) fn parse_identity_response(
@@ -74,10 +77,32 @@ pub(crate) fn parse_identity_response(
             Some(identity.clone())
         }
     };
+    let tables = answer
+        .get("tables")
+        .and_then(Value::as_array)
+        .ok_or_else(|| RemoteError::protocol("embedded:identity result missing tables"))?
+        .iter()
+        .map(|entry| {
+            let table = entry.get("table").and_then(Value::as_str);
+            let number = match entry.get("number") {
+                Some(Value::Float64(number)) => Number::decode(*number)
+                    .and_then(|number| u32::try_from(number).ok())
+                    .filter(|number| *number > 0),
+                _ => None,
+            };
+            match (table, number) {
+                (Some(table), Some(number)) => Ok((table.to_owned(), number)),
+                _ => Err(RemoteError::protocol(
+                    "embedded:identity table entry is not a table and its number",
+                )),
+            }
+        })
+        .collect::<RemoteResult<Vec<_>>>()?;
     Ok(AcceptedIdentity {
         identity,
         identity_key,
         contract_id,
+        tables,
     })
 }
 
@@ -274,8 +299,11 @@ impl Session {
             .clone_from(&accepted.contract_id);
         let key = accepted.identity_key.clone();
         let identity = accepted.identity.clone();
-        self.store
-            .write(move |store| Ok(store.identity().write(&key, identity.as_ref())?))?;
+        let tables = accepted.tables.clone();
+        self.store.write(move |store| {
+            store.identity().write(&key, identity.as_ref())?;
+            Ok(store.id().hosted().learn(&tables)?)
+        })?;
         if let Ok(mut partition) = self.partition.lock() {
             *partition = Some(accepted.identity_key.clone());
         }

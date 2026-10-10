@@ -168,7 +168,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replicaId: string;
                 replicaRoot: string;
                 runtime: {
-                  contractId: "sha256:fba88817ce34a9bdea793546de214f40b05280b5ca493062ff06b39159c22904";
+                  contractId: "sha256:77db13ca20784f3a77e547bf2cee23f1cd96317bedf2c34ec89ba8de6439e0fc";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -219,7 +219,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:fba88817ce34a9bdea793546de214f40b05280b5ca493062ff06b39159c22904";
+                  contractId: "sha256:77db13ca20784f3a77e547bf2cee23f1cd96317bedf2c34ec89ba8de6439e0fc";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -869,6 +869,22 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           replicaId: string;
         },
         Array<string>,
+        Name
+      >;
+    };
+    tables: {
+      read: FunctionReference<
+        "query",
+        "internal",
+        {},
+        Array<{ number: number; table: string }>,
+        Name
+      >;
+      write: FunctionReference<
+        "mutation",
+        "internal",
+        { entries: Array<{ number: number; table: string }> },
+        null,
         Name
       >;
     };

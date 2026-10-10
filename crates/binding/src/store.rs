@@ -1181,6 +1181,11 @@ impl Handler for EmbeddedStore {
         Ok(self.id().hosted().any(&table)?)
     }
 
+    fn id_hosted_length(&self, table: String) -> Result<u32, Failure> {
+        let length = self.id().hosted().length(&table)?;
+        u32::try_from(length).map_err(|_| invalid("hosted id length"))
+    }
+
     fn id_list(
         &self,
         table: String,

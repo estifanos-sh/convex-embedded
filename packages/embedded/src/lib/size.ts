@@ -13,13 +13,6 @@ const UNITS = ["B", "KiB", "MiB", "GiB"] as const;
  * `getConvexSize`), added one node at a time as a walk visits them.
  */
 export class DocumentSize {
-  /**
-   * The shortest hosted id, a deployment table numbered below 128 (convex-backend
-   * `crates/value/src/id_v6.rs`: base32 of a one-byte varint, sixteen bytes and a two-byte
-   * checksum); a longer table number spells up to 37 characters. A bound measured with it never
-   * refuses what the deployment accepts.
-   */
-  static readonly SHORTEST_ID = 31;
   bytes = 0;
 
   /** Adds what `value` holds itself: an object's keys are added by {@link key}, its entries apart. */
@@ -64,7 +57,7 @@ export class DocumentSize {
    * else an `_id` of a hosted id `id` characters long and a `_creationTime`. Walked without
    * recursion.
    */
-  static measure(row: Record<string, unknown>, id = DocumentSize.SHORTEST_ID): number {
+  static measure(row: Record<string, unknown>, id: number): number {
     const size = new DocumentSize();
     const stack: unknown[] = [row];
     while (stack.length > 0) {

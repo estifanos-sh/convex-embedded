@@ -15,6 +15,7 @@ use merge::checkpoint::CausalScope;
 use super::lineage::{InsertProvenance, LineageRecord};
 use super::migration::copy::CandidateMergeCursor;
 use super::migration::materialize::DeviceCursor;
+use super::views::id::HOSTED_TABLE_META;
 use super::writer_state::MergeWriterState;
 use crate::driver::Driver;
 use crate::error::StorageError;
@@ -702,6 +703,11 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 tables: tables_declared(),
             };
             keys.meta_write(IDENTITY, "schema_manifest", &schema.encode());
+            keys.meta_write(
+                IDENTITY,
+                &format!("{HOSTED_TABLE_META}{TABLE}"),
+                &10_001_u32.to_le_bytes(),
+            );
         }
         Table::Mutations => {
             let rows = statuses()

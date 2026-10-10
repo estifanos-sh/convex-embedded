@@ -33,7 +33,6 @@ import {
   alias,
   known,
   hosted,
-  hostedIdLength,
   localized,
   owner,
 } from "./doc";
@@ -617,7 +616,7 @@ export class Writer<DM extends GenericDataModel>
     if (def.document)
       validateJson(data, ordinaryDocument(def.document, mergeFields(def)), def.name);
     const oversized = DocumentSize.refusal(
-      visible.bytes + DocumentSize.id(hostedIdLength(this.store, def)),
+      visible.bytes + DocumentSize.id(this.store.id.hosted.length(def.name)),
     );
     if (oversized !== undefined) throw new EmbeddedInvalidArgumentError(oversized);
     const { writes } = this;

@@ -544,6 +544,7 @@ export const BINDING_DECLARATION = {
       returns: "IdMapping?",
     },
     "id.hostedAny": { mode: "sync", args: { table: "str" }, returns: "str?" },
+    "id.hostedLength": { mode: "sync", args: { table: "str" }, returns: "u32" },
     "id.list": { args: { table: "str", after: "str?", limit: "u32" }, returns: "IdMapping[]" },
     "file.write": { args: { input: "FileStore" } },
     "file.read": { args: { storageId: "str" }, returns: "FileMetadata?" },

@@ -19,6 +19,8 @@ import { SYNC_FIELD, decodeSync } from "../schema/sync";
 import { Effects } from "../component/merge/effect";
 import { ProjectedQuery } from "./hosted";
 import { DocumentSize } from "../lib/size";
+import { TableNumber } from "../lib/table";
+import { Numbers } from "./numbers";
 import { IndexKey } from "./key";
 import { Lineages } from "./lineage";
 import { Reads } from "./reads";
@@ -42,6 +44,8 @@ export function memberKey(table: string, rowId: string): string {
  */
 export class Capture implements HostedWriter {
   private readonly real: HostedReader;
+  private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">;
+  private readonly numbers: Numbers;
   private readonly tables: readonly string[];
   private readonly touched = new Map<
     string,
@@ -93,6 +97,8 @@ export class Capture implements HostedWriter {
     recording = false,
   ) {
     this.real = ctx.db;
+    this.ctx = ctx;
+    this.numbers = new Numbers(installation);
     this.lineages = new Lineages(ctx, installation);
     this.tables = [...installation.tableNames, ...installation.placements.remoteTables];
     this.reads = recording && writes === undefined ? new Reads(installation.indexes) : undefined;
@@ -129,10 +135,27 @@ export class Capture implements HostedWriter {
     return new ProjectedQuery(this, table, this.real.query(table), () => this.real.query(table));
   }
 
+  /**
+   * The length of the id the deployment will give `row` in `table`: its table number's, as the
+   * component keeps it, else found by `normalizeId` (a push keeps it). Only a row whose size lies
+   * between what the shortest and the longest id make of it depends on which, so only that row
+   * looks the number up; every other answer is the same.
+   */
+  private async idLength(table: string, row: Record<string, unknown>): Promise<number> {
+    const shortest = DocumentSize.measure(row, TableNumber.SHORTEST_ID);
+    const longest = shortest - TableNumber.SHORTEST_ID + TableNumber.LONGEST_ID;
+    if (DocumentSize.refusal(shortest) !== undefined || DocumentSize.refusal(longest) === undefined)
+      return TableNumber.SHORTEST_ID;
+    const kept = (await this.numbers.read(this.ctx)).find((entry) => entry.table === table);
+    const number =
+      kept?.number ?? TableNumber.find((id) => this.real.normalizeId(table, id) !== null);
+    return number === undefined ? TableNumber.SHORTEST_ID : TableNumber.length(number);
+  }
+
   async insert<T extends string>(table: T, value: GenericDocument): Promise<GenericId<T>> {
     assertReplicatedTable(this.installation.tableNames, table);
     const plain = this.plainValue(table, value);
-    bounded(plain);
+    bounded(plain, await this.idLength(table, plain));
     const id = await this.writer().insert(table, plain);
     this.recordInitialMerge(table, id, value);
     const key = memberKey(table, id);
@@ -161,7 +184,7 @@ export class Capture implements HostedWriter {
     this.track(table, id, true);
     const plain = this.plainValue(table, value);
     const current = await this.row(table, id);
-    bounded({ ...current, ...plain });
+    bounded({ ...current, ...plain }, id.length);
     await this.writer().patch(table, id, plain);
     this.rows.delete(memberKey(table, id));
   }
@@ -182,7 +205,7 @@ export class Capture implements HostedWriter {
       const copy = current?.[field];
       if (copy !== undefined) next[field] = copy;
     }
-    bounded(next);
+    bounded(next, id.length);
     await this.writer().replace(table, id, next);
     this.rows.delete(memberKey(table, id));
   }
@@ -624,11 +647,11 @@ const DELETE_FIELD = Symbol("delete field");
  * Refuses a row past Convex's document size with Convex's own text, typed, as the device refuses
  * it.
  */
-function bounded(row: Record<string, unknown>): void {
+function bounded(row: Record<string, unknown>, id: number): void {
   const stored = Object.fromEntries(
     Object.entries(row).filter(([, value]) => value !== undefined && value !== DELETE_FIELD),
   );
-  const oversized = DocumentSize.refusal(DocumentSize.measure(stored));
+  const oversized = DocumentSize.refusal(DocumentSize.measure(stored, id));
   if (oversized !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", oversized);
 }
 

@@ -1,10 +1,25 @@
 use super::{scoped, subviews};
 use crate::store::{IdMapping, Ident, StorageError, TablePlacement};
 
-/// The shortest hosted id, a deployment table numbered below 128 (convex-backend
-/// `crates/value/src/id_v6.rs`: base32 of a one-byte varint, sixteen bytes and a two-byte
-/// checksum).
+/// The shortest hosted id, a deployment table numbered below 128.
 const SHORTEST_HOSTED_ID: usize = 31;
+
+/// The meta key a deployment table's number is kept under, once the deployment named it.
+pub(crate) const HOSTED_TABLE_META: &str = "hosted_table:";
+
+/// The length of every hosted id of deployment table `number` (convex-backend
+/// `crates/value/src/id_v6.rs`): base32 of the number's varint, sixteen bytes and a two-byte
+/// checksum.
+fn hosted_id_length(number: u32) -> usize {
+    let varint: usize = match number {
+        0..0x80 => 1,
+        0x80..0x4000 => 2,
+        0x4000..0x20_0000 => 3,
+        0x20_0000..0x1000_0000 => 4,
+        _ => 5,
+    };
+    ((varint + 18) * 8).div_ceil(5)
+}
 
 scoped! { Id, Local, Hosted }
 
@@ -83,20 +98,52 @@ impl Local<'_> {
 
 impl Hosted<'_> {
     /// The length of the hosted ids `table`'s rows hold or will hold: every id of one deployment
-    /// table has the same length, its table number's. A table no mapping names yet, and a device
-    /// table, which the deployment never holds, take the shortest, so a bound measured with it
-    /// never refuses what the deployment accepts.
+    /// table has the same length, its table number's, which the deployment names when a session
+    /// starts ([`Hosted::learn`]) or any hosted id a mapping of the table holds shows. Before
+    /// either, and for a device table, which the deployment never holds, it is the shortest, so a
+    /// bound measured with it never refuses what the deployment accepts.
     pub fn length(&self, table: &str) -> Result<usize, StorageError> {
         self.store.read(|txn| {
             Ident::decode(table)?;
             if txn.store().def(table)?.placement != TablePlacement::Replicated {
                 return Ok(SHORTEST_HOSTED_ID);
             }
+            if let Some(number) = txn.read_meta(&format!("{HOSTED_TABLE_META}{table}"))? {
+                let number = <[u8; 4]>::try_from(number.as_slice()).map_err(|_| {
+                    StorageError::Invariant(format!(
+                        "hosted table number of {table} is not 4 bytes"
+                    ))
+                })?;
+                return Ok(hosted_id_length(u32::from_le_bytes(number)));
+            }
             let identity = txn.identity_key.read();
             let held = txn
                 .driver
                 .keys(&mut |keys| keys.id_mapping_any(&identity, table))?;
             Ok(held.map_or(SHORTEST_HOSTED_ID, |id| id.len()))
+        })
+    }
+
+    /// Keeps the table numbers the deployment named for its tables, each of a replicated table
+    /// this store holds; a table the store does not declare is not its to keep.
+    pub fn learn(&self, tables: &[(String, u32)]) -> Result<(), StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                for (table, number) in tables {
+                    Ident::decode(table)?;
+                    let replicated = txn
+                        .store()
+                        .def(table)
+                        .is_ok_and(|def| def.placement == TablePlacement::Replicated);
+                    if replicated {
+                        txn.write_meta(
+                            &format!("{HOSTED_TABLE_META}{table}"),
+                            &number.to_le_bytes(),
+                        )?;
+                    }
+                }
+                Ok(())
+            })
         })
     }
 

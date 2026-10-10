@@ -60,6 +60,7 @@ import type * as rev from "../rev.js";
 import type * as revision from "../revision.js";
 import type * as rows from "../rows.js";
 import type * as server from "../server.js";
+import type * as tables from "../tables.js";
 import type * as time from "../time.js";
 import type * as uploads from "../uploads.js";
 
@@ -123,6 +124,7 @@ const fullApi: ApiFromModules<{
   revision: typeof revision;
   rows: typeof rows;
   server: typeof server;
+  tables: typeof tables;
   time: typeof time;
   uploads: typeof uploads;
 }> = anyApi as any;

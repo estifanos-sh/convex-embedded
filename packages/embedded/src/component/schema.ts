@@ -13,6 +13,12 @@ import {
 
 export default defineSchema({
   /**
+   * The table number of each app table the deployment found by `normalizeId`, which never changes
+   * while the table lives; one a recreated table no longer normalizes is found again.
+   */
+  tableNumbers: defineTable({ table: v.string(), number: v.number() }).index("by_table", ["table"]),
+
+  /**
    * One run of a replicated query a replica holds: a `paginate` window pinned by `cursor` and
    * `endCursor` (open-ended once `null`), or a whole unpaginated query. `lo`, `hi` and `edge` are
    * its paginated read's coverage and the boundary its successor starts from.

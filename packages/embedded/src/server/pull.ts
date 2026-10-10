@@ -18,6 +18,7 @@ import { hashValue } from "../lib/hash";
 import { hostedError } from "../lib/error";
 import { WIRE_HISTORY_FIELDS } from "../contract/generated";
 import type { Installation } from "./installation";
+import { Numbers } from "./numbers";
 import {
   Page,
   openValidator,
@@ -87,6 +88,8 @@ const pullReturnsValidator = v.union(
     identity: v.any(),
     identityKey: v.string().optional(),
     contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
+    /** Each replicated table's deployment table number, which sizes every id it gives a row. */
+    tables: v.array(v.object({ table: v.string(), number: v.number() })),
   }),
   v.object({ pageIds: v.array(v.string()) }),
   rebaseValidator,
@@ -132,9 +135,11 @@ export class Pull {
   >;
 
   readonly #page: Page;
+  readonly #numbers: Numbers;
 
   constructor(private readonly installation: Installation) {
     this.#page = new Page(installation);
+    this.#numbers = new Numbers(installation);
     this.query = queryGeneric({
       args: { request: pullRequestValidator },
       returns: pullReturnsValidator,
@@ -158,10 +163,12 @@ export class Pull {
         });
       }
       const identity = await ctx.auth.getUserIdentity();
+      const tables = await this.#numbers.read(ctx);
       return {
         identity,
         ...(identity ? { identityKey: await hashValue(identity.tokenIdentifier) } : {}),
         contractId,
+        tables,
       };
     }
     if (args.kind === "watch") return await this.#page.watch(ctx, args);

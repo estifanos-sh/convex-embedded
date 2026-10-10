@@ -4,7 +4,6 @@ import { EmbeddedInadmissibleError } from "../lib/error";
 import { DocumentSize } from "../lib/size";
 import type { StoreBinding } from "../storage/binding";
 import type { TableDef } from "../storage/types";
-import { hostedIdLength } from "./doc";
 import { FIRST, type Interval, Intervals, LAST, type End } from "./intervals";
 import { Journal } from "./journal";
 
@@ -48,7 +47,7 @@ interface Span {
  * A system table's documents (`_storage`, `_scheduled_functions`) count toward its index ranges
  * and never toward the documents and bytes read, which Convex counts for user tables alone
  * (`reads.rs` `record_read_document` keeps them in `system_tx_size`, unchecked). A document is
- * measured with the hosted `_id` its table's rows hold on the deployment (`hostedIdLength`).
+ * measured with the hosted `_id` its table's rows hold on the deployment (`id.hosted.length`).
  *
  * Reads stay counted when a nested mutation rolls back, as Convex keeps a sub-transaction's read
  * set; writes and schedules roll back with it, through the transaction's journal. A nested
@@ -205,7 +204,8 @@ export class Meter {
     const value = Meter.convex(row);
     const id = value["_id"];
     let length = this.ids.get(def.name);
-    if (length === undefined) this.ids.set(def.name, (length = hostedIdLength(this.store, def)));
+    if (length === undefined)
+      this.ids.set(def.name, (length = this.store.id.hosted.length(def.name)));
     const size = getConvexSize(value) + DocumentSize.id(length);
     return typeof id === "string" ? size - DocumentSize.id(id.length) : size;
   }

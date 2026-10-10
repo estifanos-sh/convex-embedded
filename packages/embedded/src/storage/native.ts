@@ -242,6 +242,7 @@ export class NativeStore implements StoreBinding {
           return mapping === null ? undefined : decodeMapping(mapping);
         },
         any: (table) => maybe(id.hostedAny(table)),
+        length: (table) => id.hostedLength(table),
       },
       page: {
         read: async (table, after, limit) =>
