@@ -36,15 +36,10 @@ export class Flags<Ctx extends QueryCtx = QueryCtx> {
     this: Flags<MutationCtx>,
     page: Pick<Doc<"pages">, "_id" | "identity" | "replicaId" | "epoch">,
     dirty: boolean,
-    grant?: string,
   ): Promise<Doc<"flags">> {
     const flag = await this.read(page._id);
     if (flag !== null) {
-      if (flag.dirty !== dirty || (grant !== undefined && flag.grant !== grant))
-        await this.ctx.db.patch("flags", flag._id, {
-          dirty,
-          ...(grant === undefined ? {} : { grant }),
-        });
+      if (flag.dirty !== dirty) await this.ctx.db.patch("flags", flag._id, { dirty });
       return { ...flag, dirty };
     }
     const { identity, replicaId, epoch } = page;
@@ -55,21 +50,12 @@ export class Flags<Ctx extends QueryCtx = QueryCtx> {
       epoch,
       dirty,
       generation: -1,
-      ...(grant === undefined ? {} : { grant }),
     };
     const id = await this.ctx.db.insert("flags", document);
     const created = await this.ctx.db.get("flags", id);
     if (created === null)
       throw hostedError("EMBEDDED_INVARIANT", "A page flag vanished in the write that made it.");
     return created;
-  }
-
-  /** The page a granted registration's piece wrote, when one did. */
-  async granted(grant: string): Promise<Doc<"flags"> | null> {
-    return await this.ctx.db
-      .query("flags")
-      .withIndex("by_grant", (q) => q.eq("grant", grant))
-      .first();
   }
 
   /** Publishes `generation` as the page's read set, ending its registration. */

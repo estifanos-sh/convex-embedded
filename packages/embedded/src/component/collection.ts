@@ -34,7 +34,7 @@ export class Collection {
     for (;;) {
       if (await this.#allowance.spent()) return true;
       const flag = await this.#next(selection);
-      if (flag === null) return false;
+      if (flag === null) return "epoch" in selection && (await this.#redemptions(selection.epoch));
       for (;;) {
         const room = await this.#allowance.room(COLLECT_HOLDERS);
         if (room === 0) return true;
@@ -52,6 +52,18 @@ export class Collection {
       await this.ctx.db.delete("pages", flag.pageId);
       await this.ctx.db.delete("flags", flag._id);
     }
+  }
+
+  /** Deletes a slice of a retired epoch's redemptions; whether any remain. */
+  async #redemptions(epoch: number): Promise<boolean> {
+    const room = await this.#allowance.room(COLLECT_HOLDERS);
+    if (room === 0) return true;
+    const spent = await this.ctx.db
+      .query("redemptions")
+      .withIndex("by_epoch", (q) => q.eq("epoch", epoch))
+      .take(room);
+    for (const redemption of spent) await this.ctx.db.delete("redemptions", redemption._id);
+    return spent.length === room;
   }
 
   /** The flag of a selected page, found without reading the page and its members. */

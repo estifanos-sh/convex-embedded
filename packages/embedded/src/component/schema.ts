@@ -26,6 +26,19 @@ export default defineSchema({
   /** The deployment's secret, which keys its grants of page registrations (`Grants`). */
   keys: defineTable({ secret: v.bytes() }),
 
+  /**
+   * Each granted registration group a hold spent, and the pages it wrote, kept apart from the
+   * pages so closing one never makes its grant spendable again; collected with its epoch, whose
+   * rotation invalidates every grant read under it.
+   */
+  redemptions: defineTable({
+    grant: v.string(),
+    epoch: v.number(),
+    pages: v.array(v.id("pages")),
+  })
+    .index("by_grant", ["grant"])
+    .index("by_epoch", ["epoch"]),
+
   flags: defineTable({
     pageId: v.id("pages"),
     identity: v.optional(v.string()),
@@ -38,11 +51,8 @@ export default defineSchema({
     building: v.optional(
       v.object({ generation: v.number(), set: v.string(), through: v.string() }),
     ),
-    /** The granted registration group and piece that wrote the page, when a hold did. */
-    grant: v.optional(v.string()),
   })
     .index("by_pageid", ["pageId"])
-    .index("by_grant", ["grant"])
     .index("by_replicaid_and_identity_and_epoch_and_dirty", [
       "replicaId",
       "identity",

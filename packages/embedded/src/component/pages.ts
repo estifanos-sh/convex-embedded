@@ -231,8 +231,11 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
   ): Promise<Id<"pages">[]> {
     const flags = new Flags(this.ctx);
     if (grant !== undefined) {
-      const written = await this.#granted(flags, scope, grant, pages.length);
-      if (written !== undefined) return written;
+      const redeemed = await this.ctx.db
+        .query("redemptions")
+        .withIndex("by_grant", (q) => q.eq("grant", grant))
+        .first();
+      if (redeemed !== null) return redeemed.pages;
     }
     const ids: Id<"pages">[] = [];
     const allowance = new Allowance(this.ctx);
@@ -260,11 +263,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
         id = existing._id;
         await this.ctx.db.replace("pages", id, document);
       }
-      const flag = await flags.open(
-        { _id: id, ...scope },
-        dirty || !registering,
-        grant === undefined ? undefined : `${grant}:${index}`,
-      );
+      const flag = await flags.open({ _id: id, ...scope }, dirty || !registering);
       ids.push(id);
       if (!registering) continue;
       const reads = [
@@ -293,31 +292,8 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
         registering = false;
       }
     }
-    return ids;
-  }
-
-  /**
-   * The pages a granted group already wrote, in order, when every one of them is still held: a
-   * replay of a granted registration answers them and writes nothing.
-   */
-  async #granted(
-    flags: Flags,
-    scope: Scope,
-    grant: string,
-    count: number,
-  ): Promise<Id<"pages">[] | undefined> {
-    const ids: Id<"pages">[] = [];
-    for (let index = 0; index < count; index += 1) {
-      const flag = await flags.granted(`${grant}:${index}`);
-      if (
-        flag === null ||
-        flag.replicaId !== scope.replicaId ||
-        flag.identity !== scope.identity ||
-        flag.epoch !== scope.epoch
-      )
-        return undefined;
-      ids.push(flag.pageId);
-    }
+    if (grant !== undefined)
+      await this.ctx.db.insert("redemptions", { grant, epoch: scope.epoch, pages: ids });
     return ids;
   }
 
