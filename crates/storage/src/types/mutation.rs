@@ -90,26 +90,6 @@ impl MergeFieldManifest {
     }
 }
 
-/// One immutable checkpoint payload of a field.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MergeCheckpoint {
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub kind: MergeFieldKind,
-    pub hash: Digest,
-    pub through_cursor: Option<i64>,
-    pub bytes: Vec<u8>,
-    pub created_time: i64,
-}
-
-impl MergeCheckpoint {
-    #[must_use]
-    pub(crate) fn at(&self) -> FieldAt<'_> {
-        FieldAt::new(&self.table, &self.row_id, &self.field)
-    }
-}
-
 /// One canonical write request for the immutable merge repository.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MergeRepositoryIntent {
@@ -615,43 +595,6 @@ impl MergeRepositoryIntent {
             ));
         }
         Ok(request)
-    }
-}
-
-impl MergeCheckpoint {
-    /// Refuses a checkpoint whose key, creation time, or cursor is malformed. Whether the hash
-    /// names the bytes is checked once, where they enter the store: a pull checks every hash it
-    /// carries before anything is written.
-    pub(crate) fn decode(checkpoint: &Self) -> Result<&Self, StorageError> {
-        Self::valid(
-            &checkpoint.at(),
-            checkpoint.created_time,
-            checkpoint.through_cursor,
-        )?;
-        Ok(checkpoint)
-    }
-
-    /// Refuses a checkpoint head to be written at `at` whose key, creation time, or cursor is
-    /// malformed.
-    pub(crate) fn decode_head(
-        at: &FieldAt<'_>,
-        head: &crate::keyspace::merge::CheckpointHead,
-    ) -> Result<(), StorageError> {
-        Self::valid(at, head.created_time, head.through_cursor)
-    }
-
-    fn valid(
-        at: &FieldAt<'_>,
-        created_time: i64,
-        through_cursor: Option<i64>,
-    ) -> Result<(), StorageError> {
-        FieldAt::decode(at)?;
-        if created_time < 0 || through_cursor.is_some_and(|cursor| cursor <= 0) {
-            return Err(StorageError::Unsatisfiable(
-                "merge checkpoint creation time or cursor is invalid".to_owned(),
-            ));
-        }
-        Ok(())
     }
 }
 

@@ -347,7 +347,7 @@ fn result() -> ResultEntry {
             row_id: ROW.to_owned(),
         }],
         members: vec![member("hosted")],
-        skeleton_hash: "skeleton".to_owned(),
+        skeleton_hash: [9; 32],
     }
 }
 
@@ -830,19 +830,21 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     let field = format!("{kind:?}:{full}");
                     keys.checkpoint_head_write(
                         place(&field),
+                        &[7; 16],
                         &CheckpointHead {
                             kind,
                             hash: [6; 32],
                             through_cursor: cursor(full, 7),
                             size: 3,
                             created_time: 2,
+                            image: [8; 16],
                         },
-                    );
+                    )?;
                 }
             }
         }
-        Table::MergeCheckpointChunks => keys.checkpoint_chunk_write(place(FIELD), 0, &[1, 2, 3]),
-        Table::MergeImageStaging => keys.staging_write(IDENTITY, &[7; 16], &[8; 16], 1, &[1, 2, 3]),
+        Table::MergeImageChunks => keys.image_chunk_write(IDENTITY, &[8; 16], 0, &[1, 2, 3]),
+        Table::MergeImageStaging => keys.staging_mark(IDENTITY, &[7; 16], &[8; 16])?,
         Table::MergeLearned => keys.learned_write(place(FIELD), Some(&[1, 2, 3])),
         Table::MergeRendered => keys.rendered_write(place(FIELD), 3, &value()),
         Table::ProjectionRoots => {

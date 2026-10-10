@@ -171,23 +171,19 @@ impl Engine {
     /// not carried: what it saw of the image's other groups is already settled in what the image
     /// keeps, and every later group is judged by its own context, so it knows none of them.
     #[inline(never)]
-    pub(super) fn install_group(&mut self, kept: crate::image::Kept, held: Option<&Arc<Group>>) {
-        let crate::image::Kept {
-            height,
-            group,
-            windows,
-        } = kept;
-        let group = held.map_or_else(|| Arc::new(group), Arc::clone);
+    pub(super) fn install_group(&mut self, kept: &crate::image::Kept) {
+        let group = Arc::clone(&kept.group);
         let record = Arc::new(GroupRecord {
             identity: group.id,
-            height: usize::try_from(height).unwrap_or(usize::MAX),
+            height: usize::try_from(kept.height).unwrap_or(usize::MAX),
             sequence: self.order.len(),
             source: group,
             closure: Closure::Clock(super::clock_tree::ClockTree::default()),
         });
         self.reachable.insert(record.identity, Arc::clone(&record));
         self.order.push_back(Arc::clone(&record));
-        for (ordinal, window) in windows {
+        for (ordinal, window) in &kept.windows {
+            let (ordinal, window) = (*ordinal, window.clone());
             if ordinal >= record.operations().len() {
                 continue;
             }

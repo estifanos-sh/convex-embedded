@@ -75,6 +75,41 @@ impl Shape {
         }
     }
 
+    /// The fields `wanted` names of the row `bytes` encode under this shape, every other field
+    /// read past without being built: a row's index keys read its indexed columns alone.
+    pub fn select(
+        &self,
+        bytes: &[u8],
+        wanted: &dyn Fn(&str) -> bool,
+    ) -> Result<BTreeMap<String, Value>, Refusal> {
+        let mut input = Reader::new(bytes);
+        let width = self.names.len().div_ceil(8);
+        let mut bitmap = Vec::with_capacity(width);
+        for _ in 0..width {
+            bitmap.push(input.byte()?);
+        }
+        let mut fields = BTreeMap::new();
+        for (index, name) in self.names.iter().enumerate() {
+            if bitmap[index / 8] & (1 << (index % 8)) == 0 {
+                continue;
+            }
+            if wanted(name) {
+                fields.insert(name.clone(), Value::read(&mut input)?);
+            } else {
+                Value::skip(&mut input)?;
+            }
+        }
+        for _ in 0..input.count()? {
+            let name = input.text()?;
+            if wanted(name) {
+                fields.insert(name.to_owned(), Value::read(&mut input)?);
+            } else {
+                Value::skip(&mut input)?;
+            }
+        }
+        Ok(fields)
+    }
+
     pub fn read(&self, input: &mut Reader<'_>) -> Result<BTreeMap<String, Value>, Refusal> {
         let width = self.names.len().div_ceil(8);
         let mut bitmap = Vec::with_capacity(width);

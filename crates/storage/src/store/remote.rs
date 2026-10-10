@@ -296,18 +296,20 @@ fn validate_pull_merge_change(
 fn pull_image_check(
     change: &crate::types::RemoteMergeChange,
     checkpoint: &crate::types::RemoteMergeCheckpoint,
-    bytes: &[u8],
-) -> Result<(), StorageError> {
-    if crate::types::payload_digest(bytes) != checkpoint.hash {
+    size: usize,
+    hash: crate::types::Digest,
+    image: Result<merge::image::Image, merge::WireError>,
+) -> Result<merge::image::Image, StorageError> {
+    if size != checkpoint.size || hash != checkpoint.hash {
         return Err(StorageError::Unsatisfiable(
             "remote checkpoint is invalid".to_owned(),
         ));
     }
-    let image = merge::image::Image::decode(bytes).map_err(|_| malformed())?;
+    let image = image.map_err(|_| malformed())?;
     if image.lineage != change.lineage {
         return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
     }
-    Ok(())
+    Ok(image)
 }
 
 /// One pulled update's frames, each beside the group it decodes to.
@@ -497,40 +499,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// The image staged under `id`, read into one buffer of `size` bytes, and where each of its
-    /// chunks ends in it.
-    fn image_staged(
-        &self,
-        id: &[u8; 16],
-        size: usize,
-    ) -> Result<(Vec<u8>, Vec<usize>), StorageError> {
-        let identity = self.identity_key.read();
-        let owner = self.store().open_id;
-        let mut bytes = Vec::with_capacity(size);
-        let mut ends = Vec::new();
-        self.driver.keys(&mut |keys| {
-            keys.staging_chunks(&identity, &owner, id, &mut |chunk| {
-                bytes.extend_from_slice(chunk);
-                ends.push(bytes.len());
-            })
-        })?;
-        if bytes.len() != size {
-            return Err(StorageError::Unsatisfiable(
-                "a staged merge image does not hold the size it declares".to_owned(),
-            ));
-        }
-        Ok((bytes, ends))
-    }
-
-    pub(super) fn image_discard(&self, id: &[u8; 16]) -> Result<(), StorageError> {
-        let identity = self.identity_key.read();
-        let owner = self.store().open_id;
-        self.driver.keys(&mut |keys| {
-            keys.staging_discard(&identity, &owner, id);
-            Ok(())
-        })
-    }
-
     // A checkpoint the manifest does not already reference replaces the materialized field.
     fn admit_pull_checkpoint(
         &self,
@@ -553,20 +521,24 @@ impl Txn<'_> {
             self.image_discard(&pulled.staged)?;
             return Ok(false);
         }
-        // The engine admits an image whole, so it is read once into a buffer of its size; the
-        // field's checkpoint keeps the chunks it arrived in.
-        let (bytes, ends) = self.image_staged(&pulled.staged, pulled.size)?;
-        pull_image_check(change, pulled, &bytes)?;
-        materialized.admit_image(manifest.kind, &bytes)?;
-        let chunks = ends
-            .iter()
-            .scan(0, |start, end| {
-                let chunk = bytes.get(*start..*end);
-                *start = *end;
-                chunk
-            })
-            .collect::<Vec<_>>();
-        self.merge_checkpoint_write(
+        // The staged chunks are read a chunk at a time into the image they spell and hashed as
+        // they are read; nothing is admitted until the hash names exactly those bytes, and a
+        // failure rolls the page write back. The checkpoint names the chunks where they lie.
+        let mut hash = <sha2::Sha256 as sha2::Digest>::new();
+        let mut size = 0usize;
+        let image = self.merge_image_read(&pulled.staged, &mut |chunk| {
+            sha2::Digest::update(&mut hash, chunk);
+            size += chunk.len();
+        })?;
+        let image = pull_image_check(
+            change,
+            pulled,
+            size,
+            sha2::Digest::finalize(hash).into(),
+            image,
+        )?;
+        materialized.admit_image(manifest.kind, image, size)?;
+        let written = self.merge_checkpoint_write(
             &FieldAt::new(&change.table, local_id, &change.field),
             &crate::keyspace::merge::CheckpointHead {
                 kind: change.kind,
@@ -574,12 +546,12 @@ impl Txn<'_> {
                 through_cursor: pulled.through_cursor,
                 size: pulled.size,
                 created_time: now_ms,
+                image: pulled.staged,
             },
-            &chunks,
         )?;
-        drop(chunks);
-        drop(bytes);
-        self.image_discard(&pulled.staged)?;
+        if !written {
+            self.image_discard(&pulled.staged)?;
+        }
         self.merge_checkpoint_learn(&manifest.at(), materialized)?;
         manifest.checkpoint = Some(reference);
         if !state.new {

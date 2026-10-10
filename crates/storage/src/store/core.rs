@@ -572,7 +572,7 @@ impl Txn<'_> {
                     Table::MergeEffectsUnplaced,
                     Table::MergeEffectsApplied,
                     Table::MergeCheckpoint,
-                    Table::MergeCheckpointChunks,
+                    Table::MergeImageChunks,
                     Table::MergeLearned,
                     Table::Replicas,
                     Table::RemoteRetiredReplicas,

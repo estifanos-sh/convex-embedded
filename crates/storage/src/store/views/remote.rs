@@ -595,7 +595,10 @@ impl Image<'_> {
             let owner = txn.store().open_id;
             txn.atomic(|| {
                 txn.driver.keys(&mut |keys| {
-                    keys.staging_write(&identity, &owner, id, ordinal, bytes);
+                    if ordinal == 0 {
+                        keys.staging_mark(&identity, &owner, id)?;
+                    }
+                    keys.image_chunk_write(&identity, id, ordinal, bytes);
                     Ok(())
                 })
             })

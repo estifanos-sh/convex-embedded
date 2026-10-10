@@ -8,9 +8,7 @@
 use crate::error::StorageError;
 use crate::field::state::{empty_shaped, MergeField, SEED_ACTOR};
 use crate::field::MergeAuthorPlan;
-use crate::types::{
-    MergeCheckpoint, MergeFieldKind, MergeFieldManifest, MergeOperation, MergeRepositoryIntentKind,
-};
+use crate::types::{MergeFieldKind, MergeFieldManifest, MergeOperation, MergeRepositoryIntentKind};
 use merge::{checkpoint::Checkpoint, protocol::CanonicalValue, AuthoredOperation};
 
 /// A field standing on its checkpoint and what it learned beside it, before the effects past it are replayed with
@@ -21,14 +19,12 @@ use merge::{checkpoint::Checkpoint, protocol::CanonicalValue, AuthoredOperation}
 pub(crate) fn hydrate_field(
     manifest: &MergeFieldManifest,
     lineage: [u8; 32],
-    checkpoint: Option<&MergeCheckpoint>,
+    image: Option<(merge::image::Image, usize)>,
     learned: Option<&[u8]>,
 ) -> Result<MergeField, StorageError> {
     let mut field = MergeField::default().scoped(lineage);
-    if let Some(checkpoint) = checkpoint {
-        if !checkpoint.bytes.is_empty() {
-            field.admit_hydrated(manifest.kind, &checkpoint.bytes)?;
-        }
+    if let Some((image, size)) = image {
+        field.install_image(manifest.kind, image, size)?;
     }
     if let Some(learned) = learned {
         field.learn_encoded(manifest.kind, learned)?;

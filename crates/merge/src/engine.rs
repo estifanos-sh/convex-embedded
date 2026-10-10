@@ -429,25 +429,23 @@ impl Engine {
     /// image carries, never the history behind it.
     pub fn install(kind: ContainerKind, bytes: &[u8], seed: [u8; 16]) -> Result<Self, Refusal> {
         let image = crate::image::Image::decode(bytes).map_err(|error| error.refusal())?;
-        Self::installed(kind, image, seed, &[])
+        Self::installed(kind, &image, seed)
     }
 
-    /// The field a decoded state image describes, as [`Self::install`] reads it. `held` are the
-    /// image's groups the caller already keeps decoded, in the image's order: the engine shares
-    /// those rather than keep a second copy of each.
+    /// The field a decoded state image describes, as [`Self::install`] reads it: a caller that
+    /// already decoded the image, or read it a piece at a time, installs from what it holds, and
+    /// the engine shares the image's groups rather than keep a second copy of each.
     pub fn installed(
         kind: ContainerKind,
-        image: crate::image::Image<'_>,
+        image: &crate::image::Image,
         seed: [u8; 16],
-        held: &[Arc<Group>],
     ) -> Result<Self, Refusal> {
         let mut engine = Self::new(kind, seed).scoped(image.lineage);
-        engine.learn_clock(&image.contexts, &image.nodes)?;
+        engine.learn_clock(&image.filed(), &image.bodies())?;
         engine.context.install(&image.clock);
         engine.chain_intact = false;
-        for (at, kept) in image.groups.into_iter().enumerate() {
-            let shared = held.get(at).filter(|group| group.id == kept.group.id);
-            engine.install_group(kept, shared);
+        for kept in &image.groups {
+            engine.install_group(kept);
         }
         for (container, sum) in &image.counts {
             engine.ensure_slot(*container, ContainerKind::Count);

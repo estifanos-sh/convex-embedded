@@ -77,7 +77,8 @@ pub struct ResultEntry {
     pub rows: Vec<ResultRow>,
     /// Every row the page holds, in table and id order; the store sets them from the page.
     pub members: Vec<RemoteMember>,
-    pub skeleton_hash: String,
+    /// A digest of the skeleton and the rows it splices in.
+    pub skeleton_hash: Digest,
 }
 
 /// A retained result as its digest, the SHA-256 of the record the store holds, and its entry
@@ -107,7 +108,7 @@ impl ResultEntry {
         for member in &self.members {
             record = record.text(&member.table).text(&member.server_document_id);
         }
-        record.text(&self.skeleton_hash)
+        record.bytes(&self.skeleton_hash)
     }
 
     pub(crate) fn decode(key: String, values: &mut Values<'_>) -> Result<Self, StorageError> {
@@ -134,7 +135,14 @@ impl ResultEntry {
             skeleton,
             rows,
             members,
-            skeleton_hash: values.text()?,
+            skeleton_hash: values
+                .bytes()?
+                .try_into()
+                .map_err(|_| StorageError::Decode {
+                    expected: "a skeleton digest",
+                    index: 0,
+                    got: "another width".to_owned(),
+                })?,
         })
     }
 

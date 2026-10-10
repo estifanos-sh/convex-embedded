@@ -2064,7 +2064,16 @@ impl RowsLane {
                     query,
                     &page.merge,
                 ));
-                merges.push(prepared.await.map_err(|error| (index, error))?);
+                match prepared.await {
+                    Ok(prepared) => merges.push(prepared),
+                    Err(error) => {
+                        // The answers before it are dropped unstaged: their images go with them.
+                        let staged = super::history::images(merges.iter().flatten());
+                        super::history::discard(session, staged)
+                            .map_err(|discarded| (index, discarded))?;
+                        return Err((index, error));
+                    }
+                }
             }
             Ok(merges)
         })
@@ -2197,6 +2206,7 @@ impl RowsLane {
                     Some((page_id, Self::empty(), merge))
                 }
                 PageAnswer::Closed { page_id } => {
+                    super::history::discard(session, super::history::images(&merge))?;
                     if self.forget(&page_id) {
                         Self::release(session, pulls, Self::key(&page_id))?;
                     }

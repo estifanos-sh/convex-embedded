@@ -75,7 +75,7 @@ pub(crate) enum Table {
     FileHoldersByFile = 61,
     FilesByCreated = 62,
     SchedulesByCreated = 63,
-    MergeCheckpointChunks = 64,
+    MergeImageChunks = 64,
     MergeImageStaging = 65,
 }
 
@@ -136,7 +136,7 @@ impl Table {
         Self::FileHoldersByFile,
         Self::FilesByCreated,
         Self::SchedulesByCreated,
-        Self::MergeCheckpointChunks,
+        Self::MergeImageChunks,
         Self::MergeImageStaging,
     ];
 

@@ -3,13 +3,15 @@
 //! - manifest: `[MergeManifest]…` → the field's kind, version, accepted cursor and checkpoint;
 //! - rendered: `[MergeRendered]…` → the manifest version and the value the field renders at it,
 //!   written with every version, so a row read reads the value and never the field's history;
-//! - checkpoint: `[MergeCheckpoint]…` → its kind, hash, cursor, size and creation time, and
-//!   `[MergeCheckpointChunks]…[ordinal]` → its bytes in the chunks they arrived in, so no write or
-//!   copy of an image holds it in one record;
-//! - image staging: `[MergeImageStaging][identity][owner][staging id][ordinal]` → the verified
-//!   chunks of an image a pull is still fetching, written as they arrive and moved into the
-//!   field's checkpoint by the page write that installs it; `owner` is the store instance that
-//!   staged them, and staging under any other is left over from an instance that ended;
+//! - checkpoint: `[MergeCheckpoint]…` → its kind, hash, cursor, size, creation time and the id
+//!   of the image holding its bytes;
+//! - images: `[MergeImageChunks][identity][image id][ordinal]` → an image's bytes in the chunks
+//!   they arrived in, so no write, copy or read holds an image in one record; a pull writes them as
+//!   it verifies them, and the checkpoint that installs the image names them where they lie;
+//! - image staging: `[MergeImageStaging][identity][owner][image id]` → empty, for each image a
+//!   store instance (`owner`) is staging and no checkpoint names yet: what the write that would
+//!   install it refuses, supersedes or loses goes with it, and staging under any other owner is
+//!   left over from an instance that ended;
 //! - learned: `[MergeLearned]…` → what the field learned beside the image its checkpoint holds,
 //!   apart from the checkpoint so a pull that learns more never rewrites the image;
 //! - effects: `[MergeEffects]…[created time][effect id]` → the effect, in append order,
@@ -25,8 +27,8 @@ use super::Keys;
 use crate::error::StorageError;
 use crate::store::FieldAt;
 use crate::types::{
-    Digest, EffectId, MergeCheckpoint, MergeCheckpointRef, MergeEffectRecord, MergeEffectStatus,
-    MergeFieldKind, MergeFieldManifest,
+    Digest, EffectId, MergeCheckpointRef, MergeEffectRecord, MergeEffectStatus, MergeFieldKind,
+    MergeFieldManifest,
 };
 
 type Payload<'v> = dyn FnMut(&EffectId, &[u8]) -> Result<bool, StorageError> + 'v;
@@ -131,9 +133,23 @@ pub(crate) struct CheckpointHead {
     pub(crate) through_cursor: Option<i64>,
     pub(crate) size: usize,
     pub(crate) created_time: i64,
+    /// The image whose chunks hold the checkpoint's bytes.
+    pub(crate) image: [u8; 16],
 }
 
 impl CheckpointHead {
+    /// Refuses a head to stand at `at` whose key, creation time, or cursor is malformed. Whether
+    /// the hash names the bytes is checked once, where they enter the store.
+    pub(crate) fn check(&self, at: &crate::store::FieldAt<'_>) -> Result<(), StorageError> {
+        crate::store::FieldAt::decode(at)?;
+        if self.created_time < 0 || self.through_cursor.is_some_and(|cursor| cursor <= 0) {
+            return Err(StorageError::Unsatisfiable(
+                "merge checkpoint creation time or cursor is invalid".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     fn encode(&self) -> Vec<u8> {
         Record::default()
             .text(self.kind.as_wire())
@@ -141,6 +157,7 @@ impl CheckpointHead {
             .opt_int(self.through_cursor)
             .int(i64::try_from(self.size).unwrap_or(i64::MAX))
             .int(self.created_time)
+            .bytes(&self.image)
             .into_bytes()
     }
 
@@ -152,25 +169,11 @@ impl CheckpointHead {
             through_cursor: values.opt_int()?,
             size: usize::try_from(values.int()?).map_err(|_| invalid("merge checkpoint size"))?,
             created_time: values.int()?,
+            image: values
+                .bytes()?
+                .try_into()
+                .map_err(|_| invalid("merge checkpoint image"))?,
         })
-    }
-
-    /// The checkpoint this head describes, holding `bytes`.
-    pub(crate) fn checkpoint(
-        self,
-        (table, row_id, field): (String, String, String),
-        bytes: Vec<u8>,
-    ) -> MergeCheckpoint {
-        MergeCheckpoint {
-            table,
-            row_id,
-            field,
-            kind: self.kind,
-            hash: self.hash,
-            through_cursor: self.through_cursor,
-            bytes,
-            created_time: self.created_time,
-        }
     }
 }
 
@@ -379,26 +382,23 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// Writes `head` as the checkpoint at `place`, dropping the chunks of the one it replaces:
-    /// its own chunks are written after.
-    pub(crate) fn checkpoint_head_write(&mut self, place: Place<'_>, head: &CheckpointHead) {
-        let key = self.field_key(Table::MergeCheckpoint, place).into_bytes();
-        self.write(key, head.encode());
-        let chunks = self.field_key(Table::MergeCheckpointChunks, place);
-        self.clear(&chunks);
-    }
-
-    pub(crate) fn checkpoint_chunk_write(
+    /// Writes `head` as the checkpoint at `place`. The image it names is no longer staged; the
+    /// image of the checkpoint it replaces, if another, goes.
+    pub(crate) fn checkpoint_head_write(
         &mut self,
         place: Place<'_>,
-        ordinal: usize,
-        bytes: &[u8],
-    ) {
-        let key = self
-            .field_key(Table::MergeCheckpointChunks, place)
-            .ordinal(ordinal as u64)
-            .into_bytes();
-        self.write(key, bytes.to_vec());
+        owner: &[u8; 16],
+        head: &CheckpointHead,
+    ) -> Result<(), StorageError> {
+        if let Some(replaced) = self.checkpoint_head_read(place)? {
+            if replaced.image != head.image {
+                self.image_clear(place.identity, &replaced.image);
+            }
+        }
+        let key = self.field_key(Table::MergeCheckpoint, place).into_bytes();
+        self.write(key, head.encode());
+        self.staging_unmark(place.identity, owner, &head.image);
+        Ok(())
     }
 
     pub(crate) fn checkpoint_head_read(
@@ -406,51 +406,57 @@ impl Keys<'_> {
         place: Place<'_>,
     ) -> Result<Option<CheckpointHead>, StorageError> {
         let key = self.field_key(Table::MergeCheckpoint, place);
-        self.read(key.as_bytes())?
-            .map(|bytes| CheckpointHead::decode(&bytes))
-            .transpose()
+        let mut head = None;
+        self.read_with(key.as_bytes(), &mut |bytes| {
+            head = Some(CheckpointHead::decode(bytes));
+        })?;
+        head.transpose()
     }
 
-    /// Hands each chunk of the checkpoint at `place` to `visit`, in order.
-    pub(crate) fn checkpoint_chunks(
+    fn image_key(&self, identity: &str, image: &[u8; 16]) -> Key {
+        self.table(Table::MergeImageChunks)
+            .text(identity)
+            .fixed(image)
+    }
+
+    pub(crate) fn image_chunk_write(
         &mut self,
-        place: Place<'_>,
-        visit: &mut dyn FnMut(&[u8]),
+        identity: &str,
+        image: &[u8; 16],
+        ordinal: usize,
+        bytes: &[u8],
+    ) {
+        let key = self
+            .image_key(identity, image)
+            .ordinal(ordinal as u64)
+            .into_bytes();
+        self.write(key, bytes.to_vec());
+    }
+
+    /// Hands each chunk of `image` to `visit`, in order, borrowed where the engine keeps it, until
+    /// `visit` fails.
+    pub(crate) fn image_chunks(
+        &mut self,
+        identity: &str,
+        image: &[u8; 16],
+        visit: &mut dyn FnMut(&[u8]) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
-        let prefix = self.field_key(Table::MergeCheckpointChunks, place);
+        let prefix = self.image_key(identity, image);
         self.range(
             &prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
             &mut |_, value| {
-                visit(value);
+                visit(value)?;
                 Ok(true)
             },
         )
     }
 
-    /// The checkpoint at `place` with its bytes, read into one buffer of the size it records.
-    pub(crate) fn checkpoint_read(
-        &mut self,
-        place: Place<'_>,
-    ) -> Result<Option<MergeCheckpoint>, StorageError> {
-        let Some(head) = self.checkpoint_head_read(place)? else {
-            return Ok(None);
-        };
-        let mut bytes = Vec::with_capacity(head.size);
-        self.checkpoint_chunks(place, &mut |chunk| bytes.extend_from_slice(chunk))?;
-        if bytes.len() != head.size {
-            return Err(invalid("merge checkpoint chunks"));
-        }
-        Ok(Some(head.checkpoint(
-            (
-                place.table.to_owned(),
-                place.row.to_owned(),
-                place.field.to_owned(),
-            ),
-            bytes,
-        )))
+    pub(crate) fn image_clear(&mut self, identity: &str, image: &[u8; 16]) {
+        let prefix = self.image_key(identity, image);
+        self.clear(&prefix);
     }
 
     fn staging_key(&self, identity: &str, owner: &[u8; 16]) -> Key {
@@ -459,54 +465,44 @@ impl Keys<'_> {
             .fixed(owner)
     }
 
-    /// Stages one verified chunk of an image under `owner`'s staging `id`. The first chunk an
-    /// owner stages drops whatever an ended instance left staged.
-    pub(crate) fn staging_write(
+    /// Marks `image` as staged by `owner`, and drops every image staged by any other owner: a
+    /// store instance that ended left them, and no checkpoint names them.
+    pub(crate) fn staging_mark(
         &mut self,
         identity: &str,
         owner: &[u8; 16],
-        id: &[u8; 16],
-        ordinal: usize,
-        bytes: &[u8],
-    ) {
-        if ordinal == 0 {
-            let all = self.table(Table::MergeImageStaging).text(identity);
-            let own = self.staging_key(identity, owner);
-            self.delete_range(all.as_bytes().to_vec(), own.as_bytes().to_vec());
-            self.delete_range(own.end(), all.end());
-        }
-        let key = self
-            .staging_key(identity, owner)
-            .fixed(id)
-            .ordinal(ordinal as u64)
-            .into_bytes();
-        self.write(key, bytes.to_vec());
-    }
-
-    /// Hands each chunk `owner` staged under `id` to `visit`, in order.
-    pub(crate) fn staging_chunks(
-        &mut self,
-        identity: &str,
-        owner: &[u8; 16],
-        id: &[u8; 16],
-        visit: &mut dyn FnMut(&[u8]),
+        image: &[u8; 16],
     ) -> Result<(), StorageError> {
-        let prefix = self.staging_key(identity, owner).fixed(id);
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |_, value| {
-                visit(value);
-                Ok(true)
-            },
-        )
+        let all = self.table(Table::MergeImageStaging).text(identity);
+        let own = self.staging_key(identity, owner);
+        let skip = all.as_bytes().len();
+        let mut left = Vec::new();
+        for (lower, upper) in [
+            (all.as_bytes().to_vec(), own.as_bytes().to_vec()),
+            (own.end(), all.end()),
+        ] {
+            self.visit(
+                std::ops::Bound::Included(lower.as_slice()),
+                std::ops::Bound::Excluded(upper.as_slice()),
+                lsm::Order::Asc,
+                usize::MAX,
+                &mut |key, _| left.push(key.get(skip..).unwrap_or_default().to_vec()),
+            )?;
+            self.delete_range(lower, upper);
+        }
+        for marker in left {
+            if let Some(Ok(image)) = marker.get(16..32).map(<[u8; 16]>::try_from) {
+                self.image_clear(identity, &image);
+            }
+        }
+        let key = self.staging_key(identity, owner).fixed(image).into_bytes();
+        self.write(key, Vec::new());
+        Ok(())
     }
 
-    pub(crate) fn staging_discard(&mut self, identity: &str, owner: &[u8; 16], id: &[u8; 16]) {
-        let prefix = self.staging_key(identity, owner).fixed(id);
-        self.clear(&prefix);
+    pub(crate) fn staging_unmark(&mut self, identity: &str, owner: &[u8; 16], image: &[u8; 16]) {
+        let key = self.staging_key(identity, owner).fixed(image).into_bytes();
+        self.delete(key);
     }
 
     pub(crate) fn learned_read(

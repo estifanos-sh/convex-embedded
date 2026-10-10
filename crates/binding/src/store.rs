@@ -647,36 +647,20 @@ impl From<storage::ResultEntry> for ResultEntry {
                     row_id: member.server_document_id,
                 })
                 .collect(),
-            skeleton_hash: entry.skeleton_hash,
+            skeleton_hash: hex(&entry.skeleton_hash),
         }
     }
 }
 
-impl From<ResultEntry> for storage::ResultEntry {
-    fn from(entry: ResultEntry) -> Self {
-        Self {
-            key: entry.key,
-            skeleton: entry.skeleton,
-            rows: entry
-                .rows
-                .into_iter()
-                .map(|row| storage::ResultRow {
-                    path: row.path,
-                    table: row.table,
-                    row_id: row.row_id,
-                })
-                .collect(),
-            members: entry
-                .members
-                .into_iter()
-                .map(|member| storage::RemoteMember {
-                    table: member.table,
-                    server_document_id: member.row_id,
-                })
-                .collect(),
-            skeleton_hash: entry.skeleton_hash,
-        }
+/// A digest as the lowercase hex the binding carries it in.
+fn hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(char::from(HEX[usize::from(byte >> 4)]));
+        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
     }
+    out
 }
 
 impl TryFrom<storage::MutationRecord> for MutationRecord {

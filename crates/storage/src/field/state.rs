@@ -81,13 +81,15 @@ pub(crate) struct MergeField {
     base: Option<Base>,
 }
 
-/// The state image a field stands on, and what it reads off it.
+/// The state image a field stands on, decoded once and kept as it decoded, and what it reads
+/// off it.
 #[derive(Debug)]
 struct Image {
-    /// The image as it was installed, as `merge::image` spells it.
-    bytes: Vec<u8>,
-    /// Its groups, each operation it does not carry elided: what an author reads of the cut.
-    groups: Vec<Arc<Group>>,
+    /// The image, its groups each with every operation it does not carry elided: what an author
+    /// reads of the cut, and what an engine standing on it installs.
+    decoded: merge::image::Image,
+    /// The bytes it was read from, as a hydration of it would read them.
+    size: usize,
     /// Each actor's counter at the cut: every group of that actor through it is placed.
     through: std::collections::BTreeMap<[u8; 16], u64>,
 }
@@ -110,22 +112,16 @@ struct Base {
 }
 
 impl Base {
-    fn decode(bytes: Vec<u8>) -> Result<Self, StorageError> {
-        let image = merge::image::Image::decode(&bytes).map_err(|error| codec(&error))?;
-        let groups = image
-            .groups
-            .into_iter()
-            .map(|kept| Arc::new(kept.group))
-            .collect();
+    fn new(image: merge::image::Image, size: usize) -> Self {
         let through = image
             .clock
             .iter()
             .map(|fact| (fact.actor, fact.counter))
             .collect();
-        Ok(Self {
+        Self {
             image: Arc::new(Image {
-                bytes,
-                groups,
+                decoded: image,
+                size,
                 through,
             }),
             facts: PersistentVector::new(),
@@ -134,7 +130,7 @@ impl Base {
             roots: PersistentSet::new(),
             nodes: PersistentVector::new(),
             node_keys: PersistentSet::new(),
-        })
+        }
     }
 
     fn facts(&self) -> Vec<merge::image::Fact> {
@@ -154,12 +150,9 @@ impl Base {
 
     /// An engine of `kind` standing on this image and what was learned beside it.
     fn engine(&self, kind: MergeFieldKind) -> Result<Engine, StorageError> {
-        let image = merge::image::Image::decode(&self.image.bytes)
-            .map_err(|error| StorageError::Inadmissible(error.refusal()))?;
-        // The engine shares the image's groups this base already keeps decoded.
-        let mut engine =
-            Engine::installed(root_kind(kind), image, engine_seed(), &self.image.groups)
-                .map_err(StorageError::Inadmissible)?;
+        // The engine shares the image's groups this base keeps decoded.
+        let mut engine = Engine::installed(root_kind(kind), &self.image.decoded, engine_seed())
+            .map_err(StorageError::Inadmissible)?;
         engine
             .learn(&self.facts(), &self.contexts(), &self.nodes())
             .map_err(StorageError::Inadmissible)?;
@@ -286,7 +279,8 @@ impl MergeField {
         bytes: &[u8],
     ) -> Result<(), StorageError> {
         if bytes.first() == Some(&merge::image::IMAGE_TAG) {
-            return self.install_image(kind, bytes);
+            let image = merge::image::Image::decode(bytes).map_err(|error| codec(&error))?;
+            return self.install_image(kind, image, bytes.len());
         }
         self.admit_update(kind, bytes, true)
     }
@@ -446,9 +440,8 @@ impl MergeField {
             Arc::new(merge::AuthorHistory::from_groups(
                 self.base
                     .iter()
-                    .flat_map(|base| base.image.groups.iter())
-                    .chain(self.groups.iter())
-                    .map(AsRef::as_ref),
+                    .flat_map(|base| base.image.decoded.groups.iter().map(|kept| &*kept.group))
+                    .chain(self.groups.iter().map(AsRef::as_ref)),
             ))
         }))
     }
@@ -582,7 +575,7 @@ impl MergeField {
     pub(crate) fn frame_bytes(&self) -> usize {
         self.frames.iter().map(|frame| frame.len()).sum::<usize>()
             + self.base.as_ref().map_or(0, |base| {
-                base.image.bytes.len() + base.nodes.iter().map(|node| node.len()).sum::<usize>()
+                base.image.size + base.nodes.iter().map(|node| node.len()).sum::<usize>()
             })
     }
 
@@ -591,14 +584,15 @@ impl MergeField {
     pub(crate) fn install_image(
         &mut self,
         kind: MergeFieldKind,
-        bytes: &[u8],
+        image: merge::image::Image,
+        size: usize,
     ) -> Result<(), StorageError> {
         if !self.is_empty() {
             return Err(StorageError::Unsatisfiable(
                 "a state image installs only into an empty field".to_owned(),
             ));
         }
-        let base = Base::decode(bytes.to_vec())?;
+        let base = Base::new(image, size);
         let engine = base.engine(kind)?;
         if engine.lineage() != self.lineage {
             return Err(StorageError::Inadmissible(Refusal::ForeignField));
@@ -703,9 +697,14 @@ impl MergeField {
     /// field, then admit each held group the image's cut does not cover, having learned what its
     /// witness names from this field's own clock. It costs the image and the held groups past the
     /// cut, never this field's history.
-    fn rebase(&mut self, kind: MergeFieldKind, image: &[u8]) -> Result<(), StorageError> {
+    fn rebase(
+        &mut self,
+        kind: MergeFieldKind,
+        image: merge::image::Image,
+        size: usize,
+    ) -> Result<(), StorageError> {
         let mut rebased = Self::default().scoped(self.lineage);
-        rebased.install_image(kind, image)?;
+        rebased.install_image(kind, image, size)?;
         let past: Vec<(Arc<Group>, Arc<[u8]>)> = self
             .past(&rebased)
             .into_iter()
@@ -738,12 +737,13 @@ impl MergeField {
     pub(crate) fn admit_image(
         &mut self,
         kind: MergeFieldKind,
-        image: &[u8],
+        image: merge::image::Image,
+        size: usize,
     ) -> Result<(), StorageError> {
         if !self.is_empty() {
-            return self.rebase(kind, image);
+            return self.rebase(kind, image, size);
         }
-        self.install_image(kind, image)
+        self.install_image(kind, image, size)
     }
 
     /// Install the engine for this kind, without rendering anything through it.

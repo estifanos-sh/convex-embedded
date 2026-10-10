@@ -43,6 +43,27 @@ pub(super) struct MergeFetch {
     pub effect_ids: BTreeSet<storage::EffectId>,
 }
 
+/// The images `merges` staged, which the write carrying them installs.
+pub(super) fn images<'m>(merges: impl IntoIterator<Item = &'m PreparedMerge>) -> Vec<[u8; 16]> {
+    merges
+        .into_iter()
+        .filter_map(|merge| Some(merge.as_ref()?.checkpoint.as_ref()?.staged))
+        .collect()
+}
+
+/// Drops `images` from the store: what no write will install.
+pub(super) fn discard(session: &Session, images: Vec<[u8; 16]>) -> RemoteResult<()> {
+    if images.is_empty() {
+        return Ok(());
+    }
+    session.store.write(move |store| {
+        for image in &images {
+            store.remote().image().discard(image)?;
+        }
+        Ok(())
+    })
+}
+
 /// An image being fetched: the store staging its verified chunks are written to as they arrive,
 /// how many bytes they hold, and the hash over them so far. No fetch holds an image in memory.
 pub(super) struct Staged {
@@ -138,7 +159,17 @@ impl History {
             let driven = window.await;
             self.retire_window(session);
             let flushed = session.flush_outbound().await;
-            driven.and(flushed)?;
+            if let Err(error) = driven.and(flushed) {
+                // No write will install what the fetch staged: it goes now.
+                let staged = fetches
+                    .values()
+                    .filter(|fetch| fetch.ordinal > 0)
+                    .map(|fetch| fetch.staged.id)
+                    .chain(images(prepared.iter().flatten()))
+                    .collect();
+                discard(session, staged)?;
+                return Err(error);
+            }
         }
         prepared
             .into_iter()

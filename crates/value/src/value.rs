@@ -97,6 +97,47 @@ impl Value {
         Self::nested(input, 0)
     }
 
+    /// Reads past one value without building it: a caller that wants a few fields of a row skips
+    /// the rest at the cost of their bytes, never of their allocations.
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        // Each open array or object, with how many values it has left; an object's values each
+        // follow their name.
+        let mut open: Vec<(bool, usize)> = vec![(false, 1)];
+        while let Some((named, left)) = open.last_mut() {
+            if *left == 0 {
+                open.pop();
+                continue;
+            }
+            *left -= 1;
+            if *named {
+                input.slice()?;
+            }
+            let at = input.at();
+            match input.byte()? {
+                NULL | FALSE | TRUE | COMMIT_TS => {}
+                INT64 => {
+                    input.i64()?;
+                }
+                FLOAT64 => {
+                    input.f64()?;
+                }
+                STRING | BYTES => {
+                    input.slice()?;
+                }
+                ARRAY => {
+                    let count = input.count()?;
+                    open.push((false, count));
+                }
+                OBJECT => {
+                    let count = input.count()?;
+                    open.push((true, count));
+                }
+                _ => return Err(input.refusal_at(at, "a value tag")),
+            }
+        }
+        Ok(())
+    }
+
     fn nested(input: &mut Reader<'_>, depth: usize) -> Result<Self, Refusal> {
         let at = input.at();
         Ok(match input.byte()? {

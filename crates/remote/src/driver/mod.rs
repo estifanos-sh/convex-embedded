@@ -1003,7 +1003,10 @@ impl RemoteDriver {
                 // The store refused a page's rows: the page is dropped and its entry reads it
                 // whole once more, then holds as failed (`RowsLane::refuse`).
                 let error = RemoteError::from(error);
-                self.subscriptions.writes.active = None;
+                if let Some(active) = self.subscriptions.writes.active.take() {
+                    self.subscriptions.writes.orphan(active.images);
+                }
+                self.subscriptions.writes.discard(&self.session)?;
                 self.rows
                     .refuse(&self.session, &mut self.subscriptions, page_id, &error)?;
                 self.pushes.replay = self.pushes.replay.release_remote_write_wait();
@@ -1015,9 +1018,9 @@ impl RemoteDriver {
             }
             (_, applied) => applied,
         };
-        let tick = self
-            .subscriptions
-            .complete_write(&mut self.pushes, applied)?;
+        let completed = self.subscriptions.complete_write(&mut self.pushes, applied);
+        self.subscriptions.writes.discard(&self.session)?;
+        let tick = completed?;
         // A file the page left waiting is read on the next turn, which nothing else may announce.
         if downloads {
             let now = self.session.clock.monotonic_ms();

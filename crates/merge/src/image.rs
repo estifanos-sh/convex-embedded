@@ -85,26 +85,28 @@ pub enum Window {
 #[derive(Clone, Debug)]
 pub struct Kept {
     pub height: u64,
-    /// The group with every operation the image does not carry elided.
-    pub group: Group,
+    /// The group with every operation the image does not carry elided, shared by whatever keeps
+    /// the image and every engine installed from it.
+    pub group: std::sync::Arc<Group>,
     /// Each mark's frozen window, by its ordinal in the group.
     pub windows: Vec<(usize, Window)>,
 }
 
-/// A decoded image.
+/// A decoded image, owning what it holds: an image is read a piece at a time
+/// ([`ImageReader`]), so nothing it decodes borrows the bytes it came in.
 #[derive(Clone, Debug)]
-pub struct Image<'a> {
+pub struct Image {
     pub lineage: [u8; 32],
     pub clock: Vec<Fact>,
-    pub contexts: Vec<([u8; 32], &'a [u8])>,
-    pub nodes: Vec<&'a [u8]>,
+    pub contexts: Vec<([u8; 32], Box<[u8]>)>,
+    pub nodes: Vec<Box<[u8]>>,
     pub groups: Vec<Kept>,
     /// Each count's sum by container, the root as `""`.
     pub counts: Vec<(crate::protocol::Address, crate::integer::Integer)>,
 }
 
 /// The operations of one group an image keeps, gathered from their records.
-type Gathered<'a> = (u64, Vec<(usize, &'a [u8], Option<Window>)>);
+type Gathered = (u64, Vec<(usize, Box<[u8]>, Option<Window>)>);
 
 struct Cursor<'a>(Reader<'a>);
 
@@ -197,58 +199,156 @@ const fn varint(error: crate::bytes::VarintError) -> WireError {
     }
 }
 
-impl<'a> Image<'a> {
+impl Image {
     /// The image `bytes` spell, or the first way they do not spell one.
-    pub fn decode(bytes: &'a [u8]) -> Result<Self, WireError> {
-        let mut cursor = Cursor(Reader::new(bytes));
-        if cursor.byte()? != IMAGE_TAG {
-            return Err(WireError::UnknownTag);
+    pub fn decode(bytes: &[u8]) -> Result<Self, WireError> {
+        let mut reader = ImageReader::default();
+        reader.feed(bytes)?;
+        reader.finish()
+    }
+
+    /// Each context the image files, as a learner reads them.
+    #[must_use]
+    pub fn filed(&self) -> Vec<Filed<'_>> {
+        self.contexts
+            .iter()
+            .map(|(root, summary)| (*root, &**summary))
+            .collect()
+    }
+
+    /// Each trie node the image carries.
+    #[must_use]
+    pub fn bodies(&self) -> Vec<&[u8]> {
+        self.nodes.iter().map(|node| &**node).collect()
+    }
+}
+
+/// An image read as its bytes arrive, in pieces of any length: each whole record is decoded as
+/// soon as it is held, and only a record a piece cuts short waits for the next, so a reader
+/// holds what the image decodes to and one piece, never the image's bytes whole. The records
+/// arrive in whatever order the writer met them; [`Self::finish`] orders them.
+#[derive(Debug, Default)]
+pub struct ImageReader {
+    /// The bytes of the record a piece cut short, and the header until it is whole.
+    pending: Vec<u8>,
+    lineage: Option<[u8; 32]>,
+    ended: bool,
+    clock: Vec<Fact>,
+    contexts: Vec<([u8; 32], Box<[u8]>)>,
+    nodes: Vec<Box<[u8]>>,
+    gathered: crate::hash::HashMap<[u8; 24], Gathered>,
+    counts: Vec<(crate::protocol::Address, crate::integer::Integer)>,
+}
+
+impl ImageReader {
+    /// Reads the next piece of the image.
+    pub fn feed(&mut self, piece: &[u8]) -> Result<(), WireError> {
+        if self.pending.is_empty() {
+            let used = self.records(piece)?;
+            self.pending.extend_from_slice(&piece[used..]);
+            return Ok(());
         }
-        let lineage = cursor.array()?;
-        let mut clock: Vec<Fact> = Vec::new();
-        let mut contexts = Vec::new();
-        let mut nodes = Vec::new();
-        let mut gathered: crate::hash::HashMap<[u8; 24], Gathered<'a>> =
-            crate::hash::HashMap::default();
-        let mut counts = Vec::new();
+        self.pending.extend_from_slice(piece);
+        let held = std::mem::take(&mut self.pending);
+        let used = self.records(&held)?;
+        self.pending = held;
+        self.pending.drain(..used);
+        Ok(())
+    }
+
+    /// Decodes every whole record at the start of `bytes`; answers how many bytes they took.
+    fn records(&mut self, bytes: &[u8]) -> Result<usize, WireError> {
+        let mut at = 0;
         loop {
-            match cursor.byte()? {
-                END => break,
-                FACT => clock.push(cursor.fact()?),
-                CONTEXT => contexts.push((cursor.array()?, cursor.framed()?)),
-                NODE => nodes.push(cursor.framed()?),
-                KEPT => {
-                    let id: [u8; 24] = cursor.array()?;
-                    let height = cursor.vu64()?;
-                    let ordinal = cursor.count()?;
-                    let operation = cursor.framed()?;
-                    let window = cursor.window()?;
-                    let group = gathered.entry(id).or_insert_with(|| (height, Vec::new()));
-                    if group.0 != height {
-                        return Err(WireError::NonCanonical);
-                    }
-                    group.1.push((ordinal, operation, window));
-                }
-                COUNT => {
-                    let container = match cursor.byte()? {
-                        0x00 => crate::protocol::Address::Root,
-                        0x01 => crate::protocol::Address::Created(crate::wire::operation_name(
-                            &cursor.array()?,
-                        )?),
-                        _ => return Err(WireError::UnknownTag),
-                    };
-                    // A sum is the signed magnitude the arena keeps, as many bytes as its descriptor
-                    // spells.
-                    let sum = crate::integer::Integer::decode(cursor.framed()?, 0x7f)
-                        .ok_or(WireError::NonCanonical)?;
-                    counts.push((container, sum));
-                }
-                _ => return Err(WireError::UnknownTag),
+            if self.ended {
+                return if bytes[at..].is_empty() {
+                    Ok(at)
+                } else {
+                    Err(WireError::TrailingBytes)
+                };
+            }
+            let mut cursor = Cursor(Reader::new(&bytes[at..]));
+            match self.record(&mut cursor) {
+                Ok(()) => at = bytes.len() - cursor.0.rest().len(),
+                Err(WireError::Truncated) => return Ok(at),
+                Err(error) => return Err(error),
             }
         }
-        if !cursor.0.rest().is_empty() {
-            return Err(WireError::TrailingBytes);
+    }
+
+    /// Decodes the header, or one record, from `cursor`.
+    fn record(&mut self, cursor: &mut Cursor<'_>) -> Result<(), WireError> {
+        if self.lineage.is_none() {
+            if cursor.byte()? != IMAGE_TAG {
+                return Err(WireError::UnknownTag);
+            }
+            self.lineage = Some(cursor.array()?);
+            return Ok(());
         }
+        match cursor.byte()? {
+            END => self.ended = true,
+            FACT => {
+                let fact = cursor.fact()?;
+                self.clock.push(fact);
+            }
+            CONTEXT => {
+                let root = cursor.array()?;
+                let summary = cursor.framed()?;
+                self.contexts.push((root, summary.into()));
+            }
+            NODE => {
+                let node = cursor.framed()?;
+                self.nodes.push(node.into());
+            }
+            KEPT => {
+                let id: [u8; 24] = cursor.array()?;
+                let height = cursor.vu64()?;
+                let ordinal = cursor.count()?;
+                let operation = cursor.framed()?;
+                let window = cursor.window()?;
+                let group = self
+                    .gathered
+                    .entry(id)
+                    .or_insert_with(|| (height, Vec::new()));
+                if group.0 != height {
+                    return Err(WireError::NonCanonical);
+                }
+                group.1.push((ordinal, operation.into(), window));
+            }
+            COUNT => {
+                let container = match cursor.byte()? {
+                    0x00 => crate::protocol::Address::Root,
+                    0x01 => crate::protocol::Address::Created(crate::wire::operation_name(
+                        &cursor.array()?,
+                    )?),
+                    _ => return Err(WireError::UnknownTag),
+                };
+                // A sum is the signed magnitude the arena keeps, as many bytes as its descriptor
+                // spells.
+                let sum = crate::integer::Integer::decode(cursor.framed()?, 0x7f)
+                    .ok_or(WireError::NonCanonical)?;
+                self.counts.push((container, sum));
+            }
+            _ => return Err(WireError::UnknownTag),
+        }
+        Ok(())
+    }
+
+    /// The image the pieces spelled, once its end was read.
+    pub fn finish(self) -> Result<Image, WireError> {
+        let Self {
+            pending,
+            lineage,
+            ended,
+            mut clock,
+            contexts,
+            nodes,
+            gathered,
+            mut counts,
+        } = self;
+        let Some(lineage) = lineage.filter(|_| ended && pending.is_empty()) else {
+            return Err(WireError::Truncated);
+        };
         counts.sort_unstable_by_key(|(container, _)| *container);
         if counts.windows(2).any(|pair| pair[0].0 == pair[1].0) {
             return Err(WireError::NonCanonical);
@@ -257,27 +357,27 @@ impl<'a> Image<'a> {
         if clock.windows(2).any(|pair| pair[0].actor == pair[1].actor) {
             return Err(WireError::NonCanonical);
         }
-        let mut ordered: Vec<([u8; 24], Gathered<'a>)> = gathered.into_iter().collect();
+        let mut ordered: Vec<([u8; 24], Gathered)> = gathered.into_iter().collect();
         ordered.sort_unstable_by(|(left, (lh, _)), (right, (rh, _))| (lh, left).cmp(&(rh, right)));
         let mut groups = Vec::with_capacity(ordered.len());
         for (id, (height, mut operations)) in ordered {
             operations.sort_unstable_by_key(|(ordinal, _, _)| *ordinal);
             let mut kept = Vec::with_capacity(operations.len());
             let mut windows = Vec::new();
-            for (ordinal, operation, window) in operations {
-                if let Some(window) = window {
-                    windows.push((ordinal, window));
+            for (ordinal, operation, window) in &mut operations {
+                if let Some(window) = window.take() {
+                    windows.push((*ordinal, window));
                 }
-                kept.push((ordinal, operation));
+                kept.push((*ordinal, &**operation));
             }
             let group = decode_kept(&id, lineage, &kept)?;
             groups.push(Kept {
                 height,
-                group,
+                group: std::sync::Arc::new(group),
                 windows,
             });
         }
-        Ok(Self {
+        Ok(Image {
             lineage,
             clock,
             contexts,

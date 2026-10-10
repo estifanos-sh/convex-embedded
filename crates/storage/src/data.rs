@@ -64,6 +64,21 @@ impl Data {
         self.shape.encode(fields)
     }
 
+    /// The fields of a stored row its declared columns read, every other field read past.
+    pub(crate) fn columns(&self, table: &TableDef, bytes: &[u8]) -> Result<Fields, StorageError> {
+        let heads = table
+            .columns
+            .iter()
+            .map(|column| {
+                let field = column.field.as_deref().unwrap_or(&column.name);
+                field.split('.').next().unwrap_or(field)
+            })
+            .collect::<Vec<_>>();
+        self.shape
+            .select(bytes, &|name| heads.contains(&name))
+            .map_err(refused)
+    }
+
     pub(crate) fn decode(&self, bytes: &[u8]) -> Result<Fields, StorageError> {
         self.shape.decode(bytes).map_err(refused)
     }

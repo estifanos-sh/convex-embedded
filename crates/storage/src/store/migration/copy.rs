@@ -213,13 +213,20 @@ impl Txn<'_> {
                     .collect::<Result<Vec<_>, _>>()?;
                 self.driver.generation_write(candidate_generation);
                 let written = self.atomic(|| {
+                    let identity = self.identity_key.read();
                     for (checkpoint, learned) in page.iter().zip(&learned) {
-                        let chunks = checkpoint
-                            .chunks
-                            .iter()
-                            .map(Vec::as_slice)
-                            .collect::<Vec<_>>();
-                        self.merge_checkpoint_write(&checkpoint.at(), &checkpoint.head, &chunks)?;
+                        self.driver.keys(&mut |keys| {
+                            for (ordinal, chunk) in checkpoint.chunks.iter().enumerate() {
+                                keys.image_chunk_write(
+                                    &identity,
+                                    &checkpoint.head.image,
+                                    ordinal,
+                                    chunk,
+                                );
+                            }
+                            Ok(())
+                        })?;
+                        self.merge_checkpoint_write(&checkpoint.at(), &checkpoint.head)?;
                         self.merge_learned_write(&checkpoint.at(), learned.as_deref())?;
                     }
                     self.candidate_merge_copy_cursor_write(&next, CopyState::Checkpoints)
@@ -445,12 +452,12 @@ impl Txn<'_> {
                     break;
                 }
                 let at = FieldAt::new(&table, &row_id, &field);
-                crate::types::MergeCheckpoint::decode_head(&at, &head)?;
+                head.check(&at)?;
                 let mut chunks = Vec::new();
-                keys.checkpoint_chunks(
-                    crate::keyspace::merge::Place::new(&identity, &at),
-                    &mut |chunk| chunks.push(chunk.to_vec()),
-                )?;
+                keys.image_chunks(&identity, &head.image, &mut |chunk| {
+                    chunks.push(chunk.to_vec());
+                    Ok(())
+                })?;
                 bytes = bytes.saturating_add(head.size);
                 page.push(CopiedCheckpoint {
                     table,

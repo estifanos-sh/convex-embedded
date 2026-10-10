@@ -15,15 +15,15 @@ fn fold_advances(existing: Option<i64>, incoming: Option<i64>) -> bool {
 }
 
 impl Txn<'_> {
-    /// The checkpoint a manifest references, verified to be the one it describes.
+    /// The head of the checkpoint a manifest references, verified to be the one it describes.
     pub(super) fn merge_manifest_checkpoint(
         &self,
         manifest: &crate::types::MergeFieldManifest,
-    ) -> Result<Option<crate::types::MergeCheckpoint>, StorageError> {
+    ) -> Result<Option<CheckpointHead>, StorageError> {
         let Some(reference) = &manifest.checkpoint else {
             return Ok(None);
         };
-        let checkpoint = self.merge_checkpoint_read(&manifest.at())?.ok_or_else(|| {
+        let checkpoint = self.merge_checkpoint_head(&manifest.at())?.ok_or_else(|| {
             StorageError::Unsatisfiable("merge manifest references a missing checkpoint".to_owned())
         })?;
         if checkpoint.kind != manifest.kind
@@ -117,16 +117,16 @@ impl Txn<'_> {
         Ok(manifests)
     }
 
-    /// Writes the checkpoint `head` describes at `at`, its bytes the `chunks` in order. A
-    /// checkpoint is told apart from the one stored by its kind, cursor and hash, read from the
-    /// stored head alone, never by its bytes.
+    /// Writes the checkpoint `head` describes at `at`, its bytes the chunks of the image it names,
+    /// which already lie in the store. A checkpoint is told apart from the one stored by its kind,
+    /// cursor and hash, read from the stored head alone, never by its bytes; answers whether it
+    /// was written.
     pub(super) fn merge_checkpoint_write(
         &self,
         at: &FieldAt<'_>,
         head: &CheckpointHead,
-        chunks: &[&[u8]],
     ) -> Result<bool, StorageError> {
-        crate::types::MergeCheckpoint::decode_head(at, head)?;
+        head.check(at)?;
         let identity = self.identity_key.read();
         let existing = self
             .driver
@@ -165,13 +165,9 @@ impl Txn<'_> {
                 }
             }
         }
+        let owner = self.store().open_id;
         self.driver.keys(&mut |keys| {
-            let place = Place::new(&identity, at);
-            keys.checkpoint_head_write(place, checkpoint);
-            for (ordinal, chunk) in chunks.iter().enumerate() {
-                keys.checkpoint_chunk_write(place, ordinal, chunk);
-            }
-            Ok(())
+            keys.checkpoint_head_write(Place::new(&identity, at), &owner, checkpoint)
         })?;
         Ok(true)
     }
@@ -208,18 +204,53 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.learned_read(Place::new(&identity, at)))
     }
 
-    pub(super) fn merge_checkpoint_read(
+    pub(super) fn merge_checkpoint_head(
         &self,
         at: &FieldAt<'_>,
-    ) -> Result<Option<crate::types::MergeCheckpoint>, StorageError> {
+    ) -> Result<Option<CheckpointHead>, StorageError> {
         let identity = self.identity_key.read();
-        let checkpoint = self
+        let head = self
             .driver
-            .keys(&mut |keys| keys.checkpoint_read(Place::new(&identity, at)))?;
-        if let Some(checkpoint) = &checkpoint {
-            crate::types::MergeCheckpoint::decode(checkpoint)?;
+            .keys(&mut |keys| keys.checkpoint_head_read(Place::new(&identity, at)))?;
+        if let Some(head) = &head {
+            head.check(at)?;
         }
-        Ok(checkpoint)
+        Ok(head)
+    }
+
+    /// The image `image` names, read a chunk at a time into the image it decodes to, every chunk
+    /// handed to `seen` as it is read, whether or not the bytes so far decode: no read holds the
+    /// image's bytes whole, and a caller that checks them sees all of them first.
+    pub(super) fn merge_image_read(
+        &self,
+        image: &[u8; 16],
+        seen: &mut dyn FnMut(&[u8]),
+    ) -> Result<Result<merge::image::Image, merge::WireError>, StorageError> {
+        let identity = self.identity_key.read();
+        let mut reader = Ok(merge::image::ImageReader::default());
+        self.driver.keys(&mut |keys| {
+            keys.image_chunks(&identity, image, &mut |chunk| {
+                seen(chunk);
+                if let Ok(held) = &mut reader {
+                    if let Err(error) = held.feed(chunk) {
+                        reader = Err(error);
+                    }
+                }
+                Ok(())
+            })
+        })?;
+        Ok(reader.and_then(merge::image::ImageReader::finish))
+    }
+
+    /// Drops an image no checkpoint names: one staged for a write that is not installing it.
+    pub(super) fn image_discard(&self, image: &[u8; 16]) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        let owner = self.store().open_id;
+        self.driver.keys(&mut |keys| {
+            keys.image_clear(&identity, image);
+            keys.staging_unmark(&identity, &owner, image);
+            Ok(())
+        })
     }
 
     pub(super) fn merge_materialized_cursor_key(&self) -> Result<[u8; 32], StorageError> {
@@ -391,13 +422,24 @@ impl Txn<'_> {
             Some(_) => self.merge_learned_read(&manifest.at())?,
             None => None,
         };
+        // The image is read a chunk at a time into what the field keeps of it.
+        let image = checkpoint
+            .as_ref()
+            .filter(|head| head.size > 0)
+            .map(|head| {
+                let image = self
+                    .merge_image_read(&head.image, &mut |_| {})?
+                    .map_err(|error| StorageError::Inadmissible(error.refusal()))?;
+                Ok::<_, StorageError>((image, head.size))
+            })
+            .transpose()?;
         let mut doc = crate::field::hydrate_field(
             manifest,
             self.merge_lineage_key(&manifest.at())?,
-            checkpoint.as_ref(),
+            image,
             learned.as_deref(),
         )?;
-        let mut bytes = checkpoint.as_ref().map_or(0, |value| value.bytes.len());
+        let mut bytes = checkpoint.as_ref().map_or(0, |value| value.size);
         let after = checkpoint.as_ref().and_then(|value| value.through_cursor);
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
