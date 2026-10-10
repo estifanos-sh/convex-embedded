@@ -26,6 +26,10 @@ use cycle::CycleForest;
 mod links;
 use links::Links;
 
+#[path = "tree_tour.rs"]
+mod tour;
+use tour::{Token, Tour};
+
 #[path = "tree_view.rs"]
 mod view;
 pub use view::{TreeList, TreeView};

@@ -9,17 +9,17 @@
 //! which every node holds its first candidate not joined to it through placements of higher
 //! priority, so a change is settled where it lands: a new candidate that closes a cycle wins and
 //! the lowest placement on the cycle loses, the loser's own candidates are settled next, and every
-//! demoted node whose refused candidate a moved placement was refusing is settled again.
+//! refused candidate whose refusal ran through a placement that moved is judged again.
 //!
 //! A placement whose anchor is not a placement under the same parent anchors nothing and renders
 //! nowhere, as the walk that never reaches it.
 
 use crate::hash::{HashMap, HashSet};
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::order::{Chunk, Item, Order};
-use super::{after_of, Links, MaterializedTreeEntry, OpRef, Operation, Priority};
+use super::{after_of, Links, MaterializedTreeEntry, OpRef, Operation, Priority, Token, Tour};
 use crate::OperationId;
 
 #[derive(Default, Clone)]
@@ -47,9 +47,20 @@ pub(in crate::engine) struct Membership {
     /// The forest of selected placements, keyed by each node's selection and weighted by whether
     /// it is demoted.
     links: Links,
-    /// Nodes to settle again before an operation is done: a placement that moved may have been
-    /// what refused one of their candidates.
+    /// The forest again as an Euler tour, holding a token for every refused candidate.
+    tour: Tour,
+    /// Refused candidates to judge again before an operation is done, by node: a placement that
+    /// moved was on the path that refused them.
+    waiting: HashMap<usize, BTreeSet<Priority>>,
+    /// The nodes `waiting` holds candidates of, in the order they were queued.
     pending: Vec<usize>,
+}
+
+/// What the cycle law makes of one candidate.
+enum Verdict {
+    Refused,
+    /// Accepted, displacing the lowest placement of the cycle it closes, if it closes one.
+    Accepted(Option<usize>),
 }
 
 /// One gap's placements, highest priority first, each with the node it places.
@@ -75,6 +86,8 @@ pub(super) struct Node {
     pub(super) entry: Option<MaterializedTreeEntry>,
     /// Whether the cycle law refused a candidate above the selected one.
     demoted: bool,
+    /// The tour token of each refused candidate whose refusal holds, by priority.
+    refused: BTreeMap<Priority, usize>,
 }
 
 impl Node {
@@ -90,6 +103,7 @@ impl Node {
             rendered: false,
             entry: None,
             demoted: false,
+            refused: BTreeMap::new(),
         }
     }
 
@@ -281,7 +295,7 @@ impl Membership {
                 for (parent, placement) in dormant {
                     self.enter(&placement, node, parent);
                 }
-                self.settle_on(node, None);
+                self.settle_on(node);
                 self.drain();
             }
             Operation::TreeMove {
@@ -321,6 +335,7 @@ impl Membership {
         }
         self.records.push(Node::new(id));
         self.links.push();
+        self.tour.push();
         let node = self.records.len() - 1;
         self.nodes.insert(id, node);
         node
@@ -404,86 +419,117 @@ impl Membership {
             self.refresh_demoted(node);
             return;
         }
-        self.settle_on(node, None);
+        // Every candidate above the selected one is refused and stays so: only the new one is
+        // judged.
+        match self.judge(node, priority) {
+            Verdict::Accepted(loser) => self.take(node, priority.clone(), loser),
+            Verdict::Refused => {
+                self.refuse(node, priority);
+                self.refresh_demoted(node);
+            }
+        }
         self.drain();
     }
 
-    /// Settle every node a moved placement may have unblocked, until none is left: the forest is
-    /// then the one the priority-ordered greedy selects, since a forest in which every node holds
-    /// its first candidate not joined to it through placements of higher priority, and no cycle,
-    /// is unique.
+    /// Judge again every refused candidate whose refusal ran through a placement that moved, each
+    /// node's from the highest, until none is left: the forest is then the one the
+    /// priority-ordered greedy selects, since a forest in which every node holds its first
+    /// candidate not joined to it through placements of higher priority, and no cycle, is unique.
     fn drain(&mut self) {
         while let Some(node) = self.pending.pop() {
-            self.settle_on(node, None);
-        }
-    }
-
-    /// Queue every node whose refused candidate `node`'s placement, about to move, may have been
-    /// refusing. A candidate `(y → u)` was refused because `u` was below `y` through placements
-    /// of higher priority; taking `node` out from under its ancestors can break that only when the
-    /// path from `u` up to `y` runs through `node`'s own placement: `y` a demoted ancestor of
-    /// `node` and `u` at or below it. Joining `node` under a new parent only adds paths, so it
-    /// refuses nothing beyond the cycle it may close, which [`Self::settle_on`] settles. Its cost
-    /// is the demoted ancestors' refused candidates times a logarithm.
-    fn unblock(&mut self, node: usize) {
-        let mut cursor = node;
-        while let Some(above) = self.links.demoted_above(cursor) {
-            let refused: Vec<usize> = match &self.records[above].selected {
-                Some(selected) => self.records[above]
-                    .candidates
-                    .range(selected..)
-                    .skip(1)
-                    .filter_map(|(_, (parent, _))| match parent {
-                        Parent::Node(target) => Some(*target),
-                        _ => None,
-                    })
-                    .collect(),
-                None => self.records[above]
-                    .candidates
-                    .values()
-                    .filter_map(|(parent, _)| match parent {
-                        Parent::Node(target) => Some(*target),
-                        _ => None,
-                    })
-                    .collect(),
+            let Some(candidates) = self.waiting.remove(&node) else {
+                continue;
             };
-            if refused
-                .into_iter()
-                .any(|target| self.links.holds(node, target))
-            {
-                self.pending.push(above);
+            for priority in candidates.into_iter().rev() {
+                let record = &self.records[node];
+                if record
+                    .selected
+                    .as_ref()
+                    .is_some_and(|selected| priority <= *selected)
+                    || record.refused.contains_key(&priority)
+                {
+                    continue;
+                }
+                match self.judge(node, &priority) {
+                    Verdict::Accepted(loser) => {
+                        self.take(node, priority, loser);
+                        break;
+                    }
+                    Verdict::Refused => self.refuse(node, &priority),
+                }
             }
-            cursor = above;
         }
     }
 
-    /// Settle `node` on its first candidate below `below` (all of them when `None`) that the
-    /// cycle law accepts, as the priority-ordered greedy would once every placement above is
-    /// decided. A candidate whose parent is joined to the node only through a placement of lower
-    /// priority wins, and that lowest placement on the cycle loses; its node is settled next.
-    fn settle_on(&mut self, mut node: usize, mut below: Option<Priority>) {
-        loop {
-            match self.choose(node, below.as_ref()) {
+    /// Queue every refused candidate whose refusal runs through `node`'s placement, about to
+    /// move: a candidate `(y → u)` is refused because `u` is below `y` through placements of
+    /// higher priority, and that path runs through `node`'s placement exactly when `u` is in
+    /// `node`'s subtree and `y` is not. The tour finds those alone, a logarithm squared each.
+    fn release(&mut self, node: usize) {
+        for token in self.tour.crossing(node) {
+            let Some(Token {
+                node: owner,
+                priority,
+            }) = self.tour.take(token)
+            else {
+                continue;
+            };
+            self.records[owner].refused.remove(&priority);
+            let queued = self.waiting.entry(owner).or_default();
+            if queued.is_empty() {
+                self.pending.push(owner);
+            }
+            queued.insert(priority);
+        }
+    }
+
+    /// Record `node`'s candidate at `priority` as refused by the path to its parent below it.
+    fn refuse(&mut self, node: usize, priority: &Priority) {
+        if self.records[node].refused.contains_key(priority) {
+            return;
+        }
+        let Parent::Node(target) = self.records[node].candidates[priority].0 else {
+            return;
+        };
+        let token = self.tour.refuse(node, priority.clone(), target);
+        self.records[node].refused.insert(priority.clone(), token);
+    }
+
+    /// Settle `node` on its first candidate that the cycle law accepts, as the priority-ordered
+    /// greedy would once every placement above is decided. A candidate whose parent is joined to
+    /// the node only through a placement of lower priority wins, and that lowest placement on the
+    /// cycle loses; its node is settled next.
+    fn settle_on(&mut self, node: usize) {
+        match self.choose(node, None) {
+            None => self.adopt(node, None),
+            Some((priority, loser)) => self.take(node, priority, loser),
+        }
+    }
+
+    /// Put `node` on its candidate at `priority`, and when that closes a cycle, settle the loser
+    /// below the placement it lost, which the cycle now refuses.
+    fn take(&mut self, mut node: usize, mut priority: Priority, mut loser: Option<usize>) {
+        while let Some(lowest) = loser {
+            let lost = self.records[lowest]
+                .selected
+                .clone()
+                .expect("a node on a cycle is placed");
+            self.adopt(lowest, None);
+            self.adopt(node, Some(priority));
+            self.refuse(lowest, &lost);
+            match self.choose(lowest, Some(&lost)) {
                 None => {
-                    self.adopt(node, None);
+                    self.adopt(lowest, None);
                     return;
                 }
-                Some((priority, None)) => {
-                    self.adopt(node, Some(priority));
-                    return;
-                }
-                Some((priority, Some(loser))) => {
-                    let lost = self.records[loser]
-                        .selected
-                        .clone()
-                        .expect("a node on a cycle is placed");
-                    self.adopt(loser, None);
-                    self.adopt(node, Some(priority));
-                    node = loser;
-                    below = Some(lost);
+                Some((next, displaced)) => {
+                    node = lowest;
+                    priority = next;
+                    loser = displaced;
                 }
             }
         }
+        self.adopt(node, Some(priority));
     }
 
     /// The first acceptable candidate of `node` below `below`, and the node whose placement it
@@ -507,38 +553,53 @@ impl Membership {
                 .map(|(priority, (parent, _))| (priority.clone(), *parent))
                 .collect(),
         };
-        for (priority, parent) in candidates {
-            let Parent::Node(target) = parent else {
-                return Some((priority, None));
-            };
-            if self.records[target].insert.is_none() {
-                return Some((priority, None));
-            }
-            if !self.links.holds(node, target) {
-                return Some((priority, None));
-            }
-            match self.links.lowest(target, node) {
-                Some(lowest)
-                    if self.records[lowest]
-                        .selected
-                        .as_ref()
-                        .is_some_and(|lowest| *lowest < priority) =>
-                {
-                    return Some((priority, Some(lowest)));
-                }
-                _ => {}
+        for (priority, _) in candidates {
+            match self.judge(node, &priority) {
+                Verdict::Accepted(loser) => return Some((priority, loser)),
+                Verdict::Refused => self.refuse(node, &priority),
             }
         }
         None
+    }
+
+    /// Whether the cycle law accepts `node`'s candidate at `priority`, and if so the node whose
+    /// placement it displaces from a cycle: refused when its parent is below `node` through
+    /// placements of higher priority alone.
+    fn judge(&mut self, node: usize, priority: &Priority) -> Verdict {
+        let Parent::Node(target) = self.records[node].candidates[priority].0 else {
+            return Verdict::Accepted(None);
+        };
+        if self.records[target].insert.is_none() || !self.links.holds(node, target) {
+            return Verdict::Accepted(None);
+        }
+        match self.links.lowest(target, node) {
+            Some(lowest)
+                if self.records[lowest]
+                    .selected
+                    .as_ref()
+                    .is_some_and(|lowest| lowest < priority) =>
+            {
+                Verdict::Accepted(Some(lowest))
+            }
+            _ => Verdict::Refused,
+        }
     }
 
     /// Change a node's selection, relinking it and reweighting its placements.
     fn adopt(&mut self, node: usize, selection: Option<Priority>) {
         if self.records[node].selected != selection {
             if self.records[node].selected.is_some() {
-                self.unblock(node);
+                self.release(node);
             }
             self.show(node, false);
+        }
+        if let Some(selected) = &selection {
+            let above = self.records[node].refused.split_off(selected);
+            let below = std::mem::replace(&mut self.records[node].refused, above);
+            let at = self.records[node].refused.remove(selected);
+            for token in below.into_values().chain(at) {
+                self.tour.take(token);
+            }
         }
         let parent = selection.as_ref().map_or(Parent::Unplaced, |priority| {
             self.records[node].candidates[priority].0
@@ -563,10 +624,12 @@ impl Membership {
         if let Parent::Node(previous) = before {
             self.records[previous].children.remove(&node);
             self.links.cut(node);
+            self.tour.cut(node);
         }
         if let Parent::Node(next) = parent {
             self.records[next].children.insert(node);
             self.links.link(node, next);
+            self.tour.link(node, next);
         }
         self.records[node].parent = parent;
         self.refresh_fallback(node);
@@ -592,7 +655,6 @@ impl Membership {
         let demoted = !record.candidates.is_empty()
             && record.selected.as_ref() != record.candidates.keys().next_back();
         self.records[node].demoted = demoted;
-        self.links.set_demoted(node, demoted);
     }
 
     /// Weight the node's selected placement in its parent's order.

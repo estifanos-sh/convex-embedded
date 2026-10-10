@@ -1,10 +1,9 @@
 //! The forest of selected placements as a link-cut tree (Sleator and Tarjan), so the cycle law's
 //! questions about a node's ancestry cost a logarithm amortized rather than the tree's depth: the
-//! top of a node's tree, whether one node is below another, the lowest selected placement on a
-//! path, and the nearest demoted ancestor. The forest is never re-rooted, so no path is reversed.
+//! top of a node's tree, whether one node is below another, and the lowest selected placement on
+//! a path. The forest is never re-rooted, so no path is reversed.
 //!
-//! Each node keeps, over its splay subtree, the demoted nodes on its preferred path and the node
-//! of lowest key on it.
+//! Each node keeps, over its splay subtree, the node of lowest key on its preferred path.
 
 use super::Priority;
 
@@ -16,9 +15,6 @@ struct Link {
     right: usize,
     /// The splay parent, or for a splay root the path parent.
     up: usize,
-    demoted: bool,
-    /// Demoted nodes in the splay subtree.
-    path: usize,
     key: Option<Priority>,
     /// The node of lowest key in the splay subtree.
     lowest: usize,
@@ -36,8 +32,6 @@ impl Links {
             left: NONE,
             right: NONE,
             up: NONE,
-            demoted: false,
-            path: 0,
             key: None,
             lowest: at,
         });
@@ -58,15 +52,6 @@ impl Links {
             self.links[child].left = NONE;
             self.pull(child);
         }
-    }
-
-    pub(super) fn set_demoted(&mut self, node: usize, demoted: bool) {
-        if self.links[node].demoted == demoted {
-            return;
-        }
-        self.access(node);
-        self.links[node].demoted = demoted;
-        self.pull(node);
     }
 
     pub(super) fn set_key(&mut self, node: usize, key: Option<Priority>) {
@@ -109,27 +94,6 @@ impl Links {
         (below != NONE).then(|| self.links[below].lowest)
     }
 
-    /// The nearest strict ancestor of `node` that is demoted.
-    pub(super) fn demoted_above(&mut self, node: usize) -> Option<usize> {
-        self.access(node);
-        let mut cursor = self.links[node].left;
-        if cursor == NONE || self.links[cursor].path == 0 {
-            return None;
-        }
-        loop {
-            let right = self.links[cursor].right;
-            if right != NONE && self.links[right].path > 0 {
-                cursor = right;
-            } else if self.links[cursor].demoted {
-                break;
-            } else {
-                cursor = self.links[cursor].left;
-            }
-        }
-        self.splay(cursor);
-        Some(cursor)
-    }
-
     fn leftmost(&self, mut node: usize) -> usize {
         while self.links[node].left != NONE {
             node = self.links[node].left;
@@ -143,27 +107,18 @@ impl Links {
     }
 
     fn pull(&mut self, node: usize) {
-        let Link {
-            left,
-            right,
-            demoted,
-            ..
-        } = self.links[node];
-        let mut path = usize::from(demoted);
+        let Link { left, right, .. } = self.links[node];
         let mut lowest = node;
         for child in [left, right] {
             if child == NONE {
                 continue;
             }
-            let held = &self.links[child];
-            path += held.path;
-            if self.links[held.lowest].key < self.links[lowest].key {
-                lowest = held.lowest;
+            let held = self.links[child].lowest;
+            if self.links[held].key < self.links[lowest].key {
+                lowest = held;
             }
         }
-        let link = &mut self.links[node];
-        link.path = path;
-        link.lowest = lowest;
+        self.links[node].lowest = lowest;
     }
 
     fn rotate(&mut self, node: usize) {
