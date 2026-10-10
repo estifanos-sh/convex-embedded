@@ -5,7 +5,7 @@ use super::{StorageError, Txn};
 use std::collections::BTreeMap;
 
 use crate::keyspace::search::{
-    self, sort, Entry, Hit, Ranked, Ranking, Terms, Tiebreak, RESULTS, UNIQUE_TERMS,
+    self, rank, sort, Entry, Ranked, Ranking, Terms, Weight, UNIQUE_TERMS,
 };
 use crate::store::Page;
 use crate::types::{SearchRanked, SearchRow, SearchSpec};
@@ -28,16 +28,6 @@ impl Staged<'_> {
                 .binary_search_by(|held| held.as_str().cmp(id))
                 .is_ok()
     }
-}
-
-/// Relevance order, as Convex's `PostingListMatch` sorts descending: the higher score first, then
-/// the newer row, then the greater internal id.
-fn rank(left: &Ranked, right: &Ranked) -> Ordering {
-    right
-        .1
-        .total_cmp(&left.1)
-        .then_with(|| right.2.total_cmp(&left.2))
-        .then_with(|| Tiebreak::new(&right.0).cmp(&Tiebreak::new(&left.0)))
 }
 
 #[cold]
@@ -91,14 +81,10 @@ impl Txn<'_> {
             entries,
             deleted: &spec.deleted,
         };
-        let mut ranked =
+        // Only the first `RESULTS` are ever answered: the ranking keeps no more while it scores.
+        let (mut ranked, offered) =
             self.search_ranked(&runtime, &spec.index, &spec.query, &wanted, &staged)?;
-        let capped = ranked.len() >= RESULTS;
-        // Only the first `RESULTS` are ever answered: they are selected before any sort.
-        if ranked.len() > RESULTS {
-            ranked.select_nth_unstable_by(RESULTS - 1, rank);
-            ranked.truncate(RESULTS);
-        }
+        let capped = offered >= search::RESULTS;
         sort(&mut ranked, &mut rank);
         let start = spec.after.as_ref().map_or(0, |after| {
             #[expect(
@@ -183,7 +169,7 @@ impl Txn<'_> {
         query: &str,
         wanted: &[(usize, Vec<u8>)],
         staged: &Staged<'_>,
-    ) -> Result<Vec<Ranked>, StorageError> {
+    ) -> Result<(Vec<Ranked>, usize), StorageError> {
         let terms = Terms::new(query);
         let excluded = |id: &str| staged.holds(id);
         let filters = wanted
@@ -195,25 +181,19 @@ impl Txn<'_> {
                     .any(|(other, held)| other == field && held == key)
             })
             .count();
-        // The staged rows' hits of every term the query may score, by term.
-        let mut staged_hits: BTreeMap<&str, Vec<Hit>> = BTreeMap::new();
+        // The staged rows' frequency of every term the query may score, by term.
+        let mut staged_terms: BTreeMap<&str, usize> = BTreeMap::new();
         let mut totals_staged = Vec::with_capacity(staged.entries.len());
-        for (row, entry) in staged.rows.iter().zip(&staged.entries) {
+        for entry in &staged.entries {
             totals_staged.push(&entry.head);
-            for (term, frequency) in &entry.terms {
-                if !terms.exact(term) && !terms.expands(term) {
-                    continue;
+            for (term, _) in &entry.terms {
+                if terms.exact(term) || terms.expands(term) {
+                    *staged_terms.entry(term.as_str()).or_default() += 1;
                 }
-                staged_hits.entry(term.as_str()).or_default().push(Hit {
-                    id: row.id.clone(),
-                    frequency: *frequency,
-                    creation_time: entry.head.creation_time,
-                    length: entry.head.length,
-                    admitted: entry.head.admits(wanted),
-                });
             }
         }
         let mut ranking = Ranking::default();
+        let mut scored: Vec<(String, Weight)> = Vec::new();
         let mut empty = false;
         let identity = self.identity_key.read();
         self.documents_run(runtime, &identity, &mut |documents| {
@@ -241,7 +221,7 @@ impl Txn<'_> {
                     // terms to its cap.
                     let mut chosen = Vec::new();
                     for term in &terms.exact {
-                        if staged_hits.contains_key(term.as_str())
+                        if staged_terms.contains_key(term.as_str())
                             || search.holds(term, &excluded)?
                         {
                             chosen.push((term.clone(), true));
@@ -251,7 +231,7 @@ impl Txn<'_> {
                     let needed = UNIQUE_TERMS.saturating_sub(chosen.len() + filters);
                     let mut expanding = search.expansions(&terms, bound, &excluded)?;
                     expanding.extend(
-                        staged_hits
+                        staged_terms
                             .keys()
                             .filter(|term| terms.expands(term))
                             .map(|term| (*term).to_owned()),
@@ -260,26 +240,21 @@ impl Txn<'_> {
                     expanding.dedup();
                     chosen.extend(expanding.into_iter().take(needed).map(|term| (term, false)));
                     chosen.sort_unstable();
-                    for (term, exact) in &chosen {
-                        let mut stored = Vec::new();
-                        search.postings(term, &excluded, &mut stored)?;
-                        let staged = staged_hits
-                            .get(term.as_str())
-                            .map_or(&[][..], Vec::as_slice);
-                        ranking.fold(totals, *exact, stored, staged, &mut |id| {
-                            let head = search
-                                .head(id)?
-                                .ok_or_else(|| unsatisfiable("a posting has no head", id))?;
-                            Ok((head.creation_time, head.length, head.admits(wanted)))
-                        })?;
+                    for (term, exact) in chosen {
+                        let frequency = search.frequency(&term, &excluded)?.saturating_add(
+                            u64::try_from(staged_terms.get(term.as_str()).copied().unwrap_or(0))
+                                .unwrap_or(u64::MAX),
+                        );
+                        scored.push((term, Weight::new(totals, exact, frequency)));
                     }
-                    Ok(())
+                    merged(search, &scored, &excluded, wanted, &mut ranking)
                 })
                 .map(|_| ())
         })?;
         if empty {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), 0));
         }
+        staged_offer(staged, &scored, wanted, &mut ranking);
         Ok(ranking.ranked())
     }
 
@@ -354,5 +329,93 @@ impl Txn<'_> {
         self.documents_run(&runtime, &identity, &mut |documents| {
             documents.search_text(&manifest.field, &manifest.row_id, &text)
         })
+    }
+}
+
+/// Scores every stored row the `scored` terms' postings hold, document at a time: the terms'
+/// postings merged in row order, each row's head read once and its score summed over its terms in
+/// byte order, as Tantivy's sum adds it, and offered to `ranking`, which keeps its best.
+fn merged(
+    search: &mut search::Search<'_, '_>,
+    scored: &[(String, Weight)],
+    excluded: &dyn Fn(&str) -> bool,
+    wanted: &[(usize, Vec<u8>)],
+    ranking: &mut Ranking,
+) -> Result<(), StorageError> {
+    let mut cursors = scored
+        .iter()
+        .map(|(term, _)| search.cursor(term))
+        .collect::<Vec<_>>();
+    let mut heads = Vec::with_capacity(cursors.len());
+    for cursor in &mut cursors {
+        heads.push(search.next(cursor, excluded)?);
+    }
+    while let Some(row) = heads
+        .iter()
+        .filter_map(|head| head.as_ref().map(|(row, _)| row))
+        .min()
+        .cloned()
+    {
+        let mut id = None;
+        let mut frequencies = Vec::new();
+        for (at, head) in heads.iter_mut().enumerate() {
+            if head.as_ref().is_some_and(|(held, _)| *held == row) {
+                if let Some((_, hit)) = head.take() {
+                    frequencies.push((at, hit.frequency));
+                    id = Some(hit.id);
+                }
+                if let Some(cursor) = cursors.get_mut(at) {
+                    *head = search.next(cursor, excluded)?;
+                }
+            }
+        }
+        let Some(id) = id else { break };
+        let head = search
+            .head(&id)?
+            .ok_or_else(|| unsatisfiable("a posting has no head", &id))?;
+        if !head.admits(wanted) {
+            continue;
+        }
+        let mut score: Option<f32> = None;
+        for (at, frequency) in frequencies {
+            if let Some((_, weight)) = scored.get(at) {
+                let part = weight.part(head.length, frequency);
+                score = Some(score.map_or(part, |score| score + part));
+            }
+        }
+        if let Some(score) = score {
+            ranking.offer((id, score, head.creation_time));
+        }
+    }
+    Ok(())
+}
+
+/// Scores the staged rows, which no posting holds, over the same terms in the same order, and
+/// offers each to `ranking`.
+fn staged_offer(
+    staged: &Staged<'_>,
+    scored: &[(String, Weight)],
+    wanted: &[(usize, Vec<u8>)],
+    ranking: &mut Ranking,
+) {
+    for (row, entry) in staged.rows.iter().zip(&staged.entries) {
+        if !entry.head.admits(wanted) {
+            continue;
+        }
+        let held = entry
+            .terms
+            .iter()
+            .map(|(term, frequency)| (term.as_str(), *frequency))
+            .collect::<rustc_hash::FxHashMap<_, _>>();
+        let mut score: Option<f32> = None;
+        for (term, weight) in scored {
+            if let Some(frequency) = held.get(term.as_str()) {
+                let part = weight.part(entry.head.length, *frequency);
+                score = Some(score.map_or(part, |score| score + part));
+            }
+        }
+        if let Some(score) = score {
+            ranking.offer((row.id.clone(), score, entry.head.creation_time));
+        }
     }
 }

@@ -671,7 +671,11 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   table.
 - Cost: a search reads the postings of the terms it scores (the prefix scan stops at the first
   row of the 65th term), the head of each row they name, the index's totals and the rows it
-  returns, never the table; a row's write costs its own terms.
+  returns, never the table; a row's write costs its own terms. It ranks document at a time:
+  each scored term's document frequency is counted first, then the terms' postings are merged in
+  row order, a chunk of each at a time, each row's score summed over its terms in byte order, and
+  only the best 1024 rows (`MAX_CANDIDATE_REVISIONS`) are held, so its memory is the terms and
+  those rows, never every row it matches.
   The index keeps postings `[term][row] → frequency`, each row's terms `[row][term] → frequency`
   and its head (creation time, length, filter values), so a rewrite moves only the terms whose
   frequency changed.

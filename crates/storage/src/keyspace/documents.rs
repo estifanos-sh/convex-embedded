@@ -108,6 +108,9 @@ pub(crate) struct Scan {
     pub(crate) after: Option<Vec<ColValue>>,
     pub(crate) descending: bool,
     pub(crate) limit: usize,
+    /// The bytes of documents a scan reads before it stops reading bodies: it reads at least one,
+    /// and the hit past the last body it read tells there are more.
+    pub(crate) budget: usize,
 }
 
 /// One document a scan found: its creation time, and the path's column values, which hold its id.
@@ -791,18 +794,27 @@ impl Documents<'_, '_> {
         let (table, path) = (self.table, scan.path);
         let mut out = Vec::new();
         let mut failed = None;
+        let mut spent = 0usize;
+        let mut cut = false;
         self.keys.visit(
             as_slice(&lower),
             as_slice(&upper),
             order,
             scan.limit,
             &mut |key, value| {
-                if failed.is_some() {
+                if failed.is_some() || cut {
                     return;
                 }
                 let found = hit(key, value, skip, table, &columns, path).and_then(|hit| {
                     let doc = match path {
-                        Path::Ids if bodies > 0 => Some(Doc::decode(value)?),
+                        Path::Ids if bodies > 0 && spent < scan.budget => {
+                            spent = spent.saturating_add(value.len());
+                            Some(Doc::decode(value)?)
+                        }
+                        Path::Ids if bodies > 0 => {
+                            cut = true;
+                            None
+                        }
                         _ => None,
                     };
                     Ok((hit, doc))
@@ -817,8 +829,19 @@ impl Documents<'_, '_> {
             return Err(error);
         }
         if path != Path::Ids {
+            // Bodies are read in scan order, in batches that double, until the budget is spent:
+            // a page of large documents stops early, and one of small ones reads in few batches.
             let read = bodies.min(out.len());
-            self.bodies(&prefix, &mut out[..read])?;
+            let (mut start, mut width, mut spent) = (0, 1, 0usize);
+            while start < read && spent < scan.budget {
+                let end = start.saturating_add(width).min(read);
+                spent = spent.saturating_add(self.bodies(&prefix, &mut out[start..end])?);
+                start = end;
+                width = width.saturating_mul(2);
+            }
+            if start < read {
+                out.truncate(start + 1);
+            }
         }
         Ok(out)
     }
@@ -1122,9 +1145,14 @@ impl Documents<'_, '_> {
     /// Reads the document each hit names in one batched read, its keys in ascending order so
     /// neighbouring rows share their engine seeks. The keys share one buffer, so a row costs no
     /// allocation of its own here.
-    fn bodies(&mut self, prefix: &Key, out: &mut [(Hit, Option<Doc>)]) -> Result<(), StorageError> {
+    /// Reads the body of each hit of `out`; the bytes they were stored as.
+    fn bodies(
+        &mut self,
+        prefix: &Key,
+        out: &mut [(Hit, Option<Doc>)],
+    ) -> Result<usize, StorageError> {
         if out.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let mut key = prefix.clone().tag(ROWS);
         let width = key.as_bytes().len();
@@ -1151,11 +1179,14 @@ impl Documents<'_, '_> {
         }
         let sorted: Vec<&[u8]> = order.iter().map(|at| keys[*at]).collect();
         let mut failed = None;
-        self.keys
-            .read_many(&sorted, &mut |at, value| match Doc::decode(value) {
+        let mut read = 0usize;
+        self.keys.read_many(&sorted, &mut |at, value| {
+            read = read.saturating_add(value.len());
+            match Doc::decode(value) {
                 Ok(doc) => out[order[at]].1 = Some(doc),
                 Err(error) => failed = Some(error),
-            })?;
+            }
+        })?;
         if let Some(error) = failed {
             return Err(error);
         }
@@ -1164,7 +1195,7 @@ impl Documents<'_, '_> {
                 "an index entry names a missing document {}",
                 hit.id()
             ))),
-            None => Ok(()),
+            None => Ok(read),
         }
     }
 }

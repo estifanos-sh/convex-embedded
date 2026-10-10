@@ -139,6 +139,7 @@ pub(super) fn doc_scan(
         after: None,
         descending,
         limit: usize::MAX,
+        budget: usize::MAX,
     };
     if index.is_none() && !bounds.is_empty() {
         if bounds.len() > 1 {
@@ -300,7 +301,10 @@ impl Txn<'_> {
             spec.order == crate::types::Order::Desc,
         )?;
         scan.after = cursor_values;
-        // The hit past the page only tells whether more follow, so its body is never read.
+        // A page ends at `page_size` rows or once its rows hold a store step's bytes, whichever
+        // comes first, and at least one row: the hit past the last body read only tells whether
+        // more follow, so its body is never read.
+        scan.budget = self.driver.step_bytes();
         let hits = doc_scan_run(
             self,
             &runtime,
@@ -309,17 +313,20 @@ impl Txn<'_> {
             page_size + 1,
             page_size,
         )?;
-        let more = hits.len() > page_size;
-        let cursor = if more {
-            let (last, _) = &hits[page_size - 1];
-            Some(super::cursor::encode_cursor(
+        let read = hits
+            .iter()
+            .take(page_size)
+            .take_while(|(_, doc)| doc.is_some())
+            .count();
+        let more = hits.len() > read;
+        let cursor = match read.checked_sub(1).and_then(|last| hits.get(last)) {
+            Some((last, _)) if more => Some(super::cursor::encode_cursor(
                 &super::cursor::read_page_shape(spec),
                 &last.columns,
-            ))
-        } else {
-            None
+            )),
+            _ => None,
         };
-        let kept = &hits[..hits.len().min(page_size)];
+        let kept = &hits[..read];
         self.page_of(&runtime, spec.merge.as_deref(), kept, cursor)
     }
 

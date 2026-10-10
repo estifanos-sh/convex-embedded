@@ -2,7 +2,10 @@ use super::{OriginKind, Txn};
 
 use rustc_hash::FxHashSet;
 
+use sha2::{Digest as _, Sha256};
+
 use crate::error::StorageError;
+use crate::keyspace::record::Record;
 use crate::types::{RemoteMember, ResultEntry, ResultSince};
 
 pub(super) fn result_disclosed_rows(result: Option<&ResultEntry>) -> FxHashSet<RemoteMember> {
@@ -37,24 +40,34 @@ impl Txn<'_> {
     }
 
     /// Writes one part of a result, the one `entry.position` names; whether it changed.
+    /// A part whose stored record has the same digest is unchanged, and is not read at all.
     pub(crate) fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
-        let stored = self
+        let record = entry.record(Record::default()).into_bytes();
+        let digest: [u8; 32] = Sha256::digest(&record).into();
+        let held = self
             .driver
-            .keys(&mut |keys| keys.result_part_read(&identity, &entry.key, &entry.position))?;
-        if let Some(stored) = &stored {
-            if (&stored.skeleton_hash, &stored.rows, &stored.members)
-                == (&entry.skeleton_hash, &entry.rows, &entry.members)
-            {
-                self.origin_remote_result_write(stored)?;
-                return Ok(false);
-            }
+            .keys(&mut |keys| keys.result_part_digest(&identity, &entry.key, &entry.position))?;
+        if held == Some(digest) {
+            self.driver.keys(&mut |keys| {
+                keys.result_left_delete(&identity, &entry.key, &entry.position);
+                Ok(())
+            })?;
+            self.origin_remote_result_write(entry)?;
+            return Ok(false);
         }
+        let stored = match held {
+            Some(_) => self
+                .driver
+                .keys(&mut |keys| keys.result_part_read(&identity, &entry.key, &entry.position))?,
+            None => None,
+        };
         let before = result_disclosed_rows(stored.as_ref());
         let after = entry.disclosed();
         let part = entry.part();
+        let mut record = Some(record);
         self.driver.keys(&mut |keys| {
-            keys.result_write(&identity, entry);
+            keys.result_write(&identity, entry, record.take().unwrap_or_default(), &digest);
             keys.result_left_delete(&identity, &entry.key, &entry.position);
             for member in before.difference(&after) {
                 keys.result_member_write(&identity, member, &part, false);

@@ -878,7 +878,17 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 );
             }
         }
-        Table::Results => keys.result_write(IDENTITY, &result()),
+        Table::Results => {
+            let entry = result();
+            keys.result_write(
+                IDENTITY,
+                &entry,
+                entry
+                    .record(crate::keyspace::record::Record::default())
+                    .into_bytes(),
+                &[5; 32],
+            );
+        }
         Table::ResultsLeft => keys.result_left_write(IDENTITY, "result", "0001"),
         Table::ResultsByMember => {
             keys.result_member_write(IDENTITY, &member("hosted"), "result", true);
@@ -984,6 +994,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         }
         Table::FileHolders => keys.file_holder_write(IDENTITY, "subscription", "hosted"),
         Table::FileHoldersByFile
+        | Table::ResultDigests
         | Table::MutationsByOwner
         | Table::DirtyHeadsBySeq
         | Table::MergeEffectsById

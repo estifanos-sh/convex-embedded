@@ -250,51 +250,126 @@ impl Terms {
     }
 }
 
-/// One row holding a term: its id and the term's frequency in it, then, once its head is read,
-/// its creation time and length and whether it passes the query's filters.
+/// One row holding a term: its id and the term's frequency in it.
 #[derive(Clone, Debug)]
 pub(crate) struct Hit {
     pub(crate) id: String,
     pub(crate) frequency: u32,
-    pub(crate) creation_time: f64,
-    pub(crate) length: u32,
-    pub(crate) admitted: bool,
 }
 
 impl Hit {
-    pub(crate) fn new(id: String, frequency: u32) -> Self {
-        Self {
-            id,
-            frequency,
-            creation_time: 0.0,
-            length: 0,
-            admitted: false,
-        }
+    pub(crate) const fn new(id: String, frequency: u32) -> Self {
+        Self { id, frequency }
     }
-}
-
-/// Reads a stored row's head for a ranking: its creation time, length, and whether the query's
-/// filters admit it.
-pub(crate) type HeadRead<'r> = dyn FnMut(&str) -> Result<(f64, u32, bool), StorageError> + 'r;
-
-/// A query's ranking, folded one scored term at a time in byte order: each row's head as first
-/// read, and its score summed over the terms in that order, as Tantivy's sum adds it. It holds
-/// one entry per row a term reaches, never the postings of every term at once.
-#[derive(Debug, Default)]
-pub(crate) struct Ranking {
-    rows: rustc_hash::FxHashMap<String, Scored>,
-}
-
-#[derive(Debug)]
-struct Scored {
-    creation_time: f64,
-    length: u32,
-    admitted: bool,
-    score: Option<f32>,
 }
 
 /// A ranked row: its id, score and creation time.
 pub(crate) type Ranked = (String, f32, f64);
+
+/// Relevance order, as Convex's `PostingListMatch` sorts descending: the higher score first, then
+/// the newer row, then the greater internal id.
+pub(crate) fn rank(left: &Ranked, right: &Ranked) -> Ordering {
+    right
+        .1
+        .total_cmp(&left.1)
+        .then_with(|| right.2.total_cmp(&left.2))
+        .then_with(|| Tiebreak::new(&right.0).cmp(&Tiebreak::new(&left.0)))
+}
+
+/// One query term's BM25 weight, as Tantivy's `Bm25Weight` computes it in `f32`: `idf × (1 + k1) ×
+/// boost`, the document frequency every row holding the term, over the index's totals.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Weight {
+    weight: f32,
+    average: f32,
+}
+
+impl Weight {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "Tantivy converts its counts to f32 exactly so"
+    )]
+    pub(crate) fn new(totals: Totals, exact: bool, frequency: u64) -> Self {
+        let rows = totals.rows as f32;
+        let idf = (1.0
+            + (totals.rows.saturating_sub(frequency) as f32 + 0.5) / (frequency as f32 + 0.5))
+            .ln();
+        Self {
+            weight: idf * (1.0 + K1) * if exact { 1.0 } else { PREFIX_BOOST },
+            average: totals.tokens as f32 / rows,
+        }
+    }
+
+    /// The term's part of a row's score: `weight × tf / (tf + k1 × (1 − b + b × norm / avg))`.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "Tantivy converts its counts to f32 exactly so"
+    )]
+    pub(crate) fn part(self, length: u32, frequency: u32) -> f32 {
+        let norm = K1 * (1.0 - B + B * fieldnorm(length) as f32 / self.average);
+        let frequency = frequency as f32;
+        self.weight * (frequency / (frequency + norm))
+    }
+}
+
+/// The best [`RESULTS`] rows a ranking has offered, in [`rank`] order once read, and how many it
+/// offered: a ranking holds its best rows, never every row it matches.
+#[derive(Debug, Default)]
+pub(crate) struct Ranking {
+    best: std::collections::BinaryHeap<Kept>,
+    offered: usize,
+}
+
+/// A kept row, ordered by [`rank`], so the heap's top is the worst it keeps.
+#[derive(Debug)]
+struct Kept(Ranked);
+
+impl PartialEq for Kept {
+    fn eq(&self, other: &Self) -> bool {
+        rank(&self.0, &other.0) == Ordering::Equal
+    }
+}
+
+impl Eq for Kept {}
+
+impl PartialOrd for Kept {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Kept {
+    fn cmp(&self, other: &Self) -> Ordering {
+        rank(&self.0, &other.0)
+    }
+}
+
+impl Ranking {
+    /// Offers one scored row: kept while it is among the best [`RESULTS`].
+    pub(crate) fn offer(&mut self, ranked: Ranked) {
+        self.offered += 1;
+        if self.best.len() < RESULTS {
+            self.best.push(Kept(ranked));
+            return;
+        }
+        if self
+            .best
+            .peek()
+            .is_some_and(|worst| rank(&ranked, &worst.0) == Ordering::Less)
+        {
+            self.best.pop();
+            self.best.push(Kept(ranked));
+        }
+    }
+
+    /// The rows kept, unsorted, and how many rows were offered.
+    pub(crate) fn ranked(self) -> (Vec<Ranked>, usize) {
+        (
+            self.best.into_iter().map(|kept| kept.0).collect(),
+            self.offered,
+        )
+    }
+}
 
 /// Sorts `ranked` stably by `by`: the one sort every ranking shares.
 pub(crate) fn sort(ranked: &mut [Ranked], by: &mut dyn FnMut(&Ranked, &Ranked) -> Ordering) {
@@ -327,75 +402,6 @@ pub(crate) fn fieldnorm(length: u32) -> u32 {
         }
     }
     decode(low)
-}
-
-impl Ranking {
-    /// Folds one term's rows into the ranking: `stored`, whose heads `head` reads the first time
-    /// a row is met, and `staged`, which carry theirs. Its weight is BM25's as Tantivy's
-    /// `Bm25Weight` computes it in `f32`: `idf × (1 + k1) × boost × tf / (tf + k1 × (1 − b + b ×
-    /// norm / avg))`, the document frequency every row holding the term.
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "Tantivy converts its counts to f32 exactly so"
-    )]
-    pub(crate) fn fold(
-        &mut self,
-        totals: Totals,
-        exact: bool,
-        stored: Vec<Hit>,
-        staged: &[Hit],
-        head: &mut HeadRead<'_>,
-    ) -> Result<(), StorageError> {
-        let rows = totals.rows as f32;
-        let average = totals.tokens as f32 / rows;
-        let frequency = u64::try_from(stored.len() + staged.len()).unwrap_or(u64::MAX);
-        let idf = (1.0
-            + (totals.rows.saturating_sub(frequency) as f32 + 0.5) / (frequency as f32 + 0.5))
-            .ln();
-        let weight = idf * (1.0 + K1) * if exact { 1.0 } else { PREFIX_BOOST };
-        let add = |row: &mut Scored, frequency: u32| {
-            if !row.admitted {
-                return;
-            }
-            let norm = K1 * (1.0 - B + B * fieldnorm(row.length) as f32 / average);
-            let frequency = frequency as f32;
-            let part = weight * (frequency / (frequency + norm));
-            row.score = Some(row.score.map_or(part, |score| score + part));
-        };
-        for hit in stored {
-            let row = match self.rows.entry(hit.id) {
-                std::collections::hash_map::Entry::Occupied(row) => row.into_mut(),
-                std::collections::hash_map::Entry::Vacant(row) => {
-                    let (creation_time, length, admitted) = head(row.key())?;
-                    row.insert(Scored {
-                        creation_time,
-                        length,
-                        admitted,
-                        score: None,
-                    })
-                }
-            };
-            add(row, hit.frequency);
-        }
-        for hit in staged {
-            let row = self.rows.entry(hit.id.clone()).or_insert(Scored {
-                creation_time: hit.creation_time,
-                length: hit.length,
-                admitted: hit.admitted,
-                score: None,
-            });
-            add(row, hit.frequency);
-        }
-        Ok(())
-    }
-
-    /// Every row some term scored, with its score and creation time.
-    pub(crate) fn ranked(self) -> Vec<Ranked> {
-        self.rows
-            .into_iter()
-            .filter_map(|(id, row)| Some((id, row.score?, row.creation_time)))
-            .collect()
-    }
 }
 
 /// A row id's place among equal scores and creation times: a deployment id by its internal id's
@@ -437,6 +443,16 @@ impl<'i> Tiebreak<'i> {
 }
 
 /// One search index of one partition of a table's documents.
+/// One term's postings, read a chunk at a time by [`Search::next`].
+pub(crate) struct Postings {
+    lower: Vec<u8>,
+    upper: Vec<u8>,
+    skip: usize,
+    from: Option<Vec<u8>>,
+    buffer: std::collections::VecDeque<(Vec<u8>, Hit)>,
+    done: bool,
+}
+
 pub(crate) struct Search<'k, 't> {
     keys: &'k mut Keys<'t>,
     base: Key,
@@ -613,20 +629,89 @@ impl<'k, 't> Search<'k, 't> {
         Ok(())
     }
 
-    /// Every row holding exactly `term`, skipping the rows `excluded` names.
-    pub(crate) fn postings(
+    /// How many rows `excluded` does not name hold exactly `term`: its document frequency.
+    pub(crate) fn frequency(
         &mut self,
         term: &str,
         excluded: &dyn Fn(&str) -> bool,
-        out: &mut Vec<Hit>,
-    ) -> Result<(), StorageError> {
+    ) -> Result<u64, StorageError> {
         let key = self.base.clone().tag(POSTINGS).text(term);
         let end = key.end();
         let lower = key.into_bytes();
-        self.scan(&lower, &end, excluded, &mut |_, hit| {
-            out.push(hit);
+        let mut count = 0u64;
+        self.scan(&lower, &end, excluded, &mut |_, _| {
+            count += 1;
             true
-        })
+        })?;
+        Ok(count)
+    }
+
+    /// `term`'s postings, to read in row order with [`Search::next`].
+    pub(crate) fn cursor(&self, term: &str) -> Postings {
+        let key = self.base.clone().tag(POSTINGS).text(term);
+        let upper = key.end();
+        let lower = key.into_bytes();
+        let skip = lower.len();
+        Postings {
+            lower,
+            upper,
+            skip,
+            from: None,
+            buffer: std::collections::VecDeque::new(),
+            done: false,
+        }
+    }
+
+    /// The next posting of `postings` whose row `excluded` does not name: the row's key past the
+    /// term, by which every term's postings are ordered alike, and its hit. A chunk of keys is
+    /// read at a time, so a cursor holds a chunk, never a term's postings.
+    pub(crate) fn next(
+        &mut self,
+        postings: &mut Postings,
+        excluded: &dyn Fn(&str) -> bool,
+    ) -> Result<Option<(Vec<u8>, Hit)>, StorageError> {
+        const CHUNK: usize = 256;
+        let table = self.table;
+        while postings.buffer.is_empty() && !postings.done {
+            let start = postings
+                .from
+                .as_deref()
+                .map_or(Bound::Included(postings.lower.as_slice()), Bound::Excluded);
+            let (mut seen, mut last, mut failed) = (0usize, None, None);
+            let skip = postings.skip;
+            let buffer = &mut postings.buffer;
+            self.keys.visit(
+                start,
+                Bound::Excluded(postings.upper.as_slice()),
+                lsm::Order::Asc,
+                CHUNK,
+                &mut |key, value| {
+                    seen += 1;
+                    if failed.is_some() {
+                        return;
+                    }
+                    last = Some(key.to_vec());
+                    let row = key.get(skip..).unwrap_or_default().to_vec();
+                    let mut fields = Fields::new(key, skip);
+                    let read = super::documents::read_id(&mut fields, table).and_then(|id| {
+                        if excluded(&id) {
+                            return Ok(());
+                        }
+                        buffer.push_back((row, Hit::new(id, frequency(value)?)));
+                        Ok(())
+                    });
+                    if let Err(error) = read {
+                        failed = Some(error);
+                    }
+                },
+            )?;
+            if let Some(error) = failed {
+                return Err(error);
+            }
+            postings.done = seen < CHUNK;
+            postings.from = last;
+        }
+        Ok(postings.buffer.pop_front())
     }
 
     /// Whether a row `excluded` does not name holds exactly `term`.

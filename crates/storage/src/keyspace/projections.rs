@@ -266,24 +266,54 @@ impl Keys<'_> {
         .map(Some)
     }
 
-    /// The retained result at `key` as its digest, the SHA-256 of its stored parts and their
-    /// positions, and the joined entry decoded only when that digest is not `known`.
+    fn result_digest_key(&self, identity: &str, key: &str, position: &str) -> Key {
+        self.key(Table::ResultDigests, &[identity, key, position])
+    }
+
+    /// The SHA-256 of the record one part of the result at `key` is stored as, kept beside it.
+    pub(crate) fn result_part_digest(
+        &mut self,
+        identity: &str,
+        key: &str,
+        position: &str,
+    ) -> Result<Option<[u8; 32]>, StorageError> {
+        Ok(self
+            .read(self.result_digest_key(identity, key, position).as_bytes())?
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok()))
+    }
+
+    /// The retained result at `key` as its digest, combined from each part's position and the
+    /// digest stored beside it, and the joined entry decoded only when that digest is not
+    /// `known`: an unchanged result reads its parts' digests and nothing else.
     pub(crate) fn result_since(
         &mut self,
         identity: &str,
         key: &str,
         known: Option<&[u8]>,
     ) -> Result<Option<ResultSince>, StorageError> {
-        let parts = self.result_parts(identity, key)?;
-        if parts.is_empty() {
-            return Ok(None);
-        }
+        let prefix = self.key(Table::ResultDigests, &[identity, key]);
         let mut hash = Sha256::new();
-        for (position, bytes) in &parts {
-            hash.update((position.len() as u64).to_le_bytes());
-            hash.update(position.as_bytes());
-            hash.update((bytes.len() as u64).to_le_bytes());
-            hash.update(bytes);
+        let mut held = false;
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, digest| {
+                let position = fields.text()?;
+                hash.update(
+                    u64::try_from(position.len())
+                        .unwrap_or(u64::MAX)
+                        .to_le_bytes(),
+                );
+                hash.update(position.as_bytes());
+                hash.update(digest);
+                held = true;
+                Ok(true)
+            },
+        )?;
+        if !held {
+            return Ok(None);
         }
         let digest: [u8; 32] = hash.finalize().into();
         if known == Some(digest.as_slice()) {
@@ -292,25 +322,38 @@ impl Keys<'_> {
                 entry: None,
             }));
         }
+        let parts = self.result_parts(identity, key)?;
         Ok(Some(ResultSince {
             digest,
             entry: Self::result_decode(key, parts)?,
         }))
     }
 
-    /// Writes one part of a result: the one `entry.position` names.
-    pub(crate) fn result_write(&mut self, identity: &str, entry: &ResultEntry) {
-        let record = entry.record(Record::default());
+    /// Writes one part of a result, the one `entry.position` names, as `record`, and its digest
+    /// beside it.
+    pub(crate) fn result_write(
+        &mut self,
+        identity: &str,
+        entry: &ResultEntry,
+        record: Vec<u8>,
+        digest: &[u8; 32],
+    ) {
         let key = self
             .result_key(identity, &entry.key, &entry.position)
             .into_bytes();
-        self.write(key, record.into_bytes());
+        self.write(key, record);
+        let key = self
+            .result_digest_key(identity, &entry.key, &entry.position)
+            .into_bytes();
+        self.write(key, digest.to_vec());
     }
 
-    /// Deletes one part of the result at `key`.
+    /// Deletes one part of the result at `key`, and its digest.
     pub(crate) fn result_part_delete(&mut self, identity: &str, key: &str, position: &str) {
-        let key = self.result_key(identity, key, position).into_bytes();
-        self.delete(key);
+        let part = self.result_key(identity, key, position).into_bytes();
+        self.delete(part);
+        let digest = self.result_digest_key(identity, key, position).into_bytes();
+        self.delete(digest);
     }
 
     /// Marks the part of the result at `key` at `position` as one whose page left: it stays, and
