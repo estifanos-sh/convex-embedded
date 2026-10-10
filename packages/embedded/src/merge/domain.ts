@@ -1,6 +1,6 @@
 const encoder = new TextEncoder();
 
-const registered = (text: string): Uint8Array => encoder.encode(`${text}\0`);
+const registered = (text: string): Uint8Array<ArrayBuffer> => encoder.encode(`${text}\0`);
 
 export const AUTHENTICATED_IDENTITY = registered("convex-embedded/merge/authenticated-identity");
 export const UNAUTHENTICATED_IDENTITY = registered(

@@ -1,4 +1,4 @@
-import type { Infer } from "convex/values";
+import { compareValues, type Infer } from "convex/values";
 
 import { hostedError } from "../../lib/error";
 import type { mergeEffectValidator } from "../model";
@@ -294,7 +294,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
       sameBytes(row.hash, effect.hash) &&
       compareBytes(new Uint8Array(row.actorId), unbinary(actor)) === 0 &&
       row.rowId === effect.rowId &&
-      JSON.stringify(row.intent) === JSON.stringify(effect.intent)
+      compareValues(row.intent, effect.intent) === 0
     );
   }
 

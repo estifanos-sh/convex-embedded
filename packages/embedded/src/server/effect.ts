@@ -2,7 +2,9 @@ import { ConvexError, type Infer, type ValidatorJSON } from "convex/values";
 import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
 import type { cutValidator, mergeEffectValidator } from "../component/model";
-import { bytesHash, canonicalJson } from "../lib/hash";
+import { bytesHash } from "../lib/hash";
+import { Addresses } from "../lib/address";
+import { Value as RuntimeValue } from "../runtime/value";
 import { SEED_ACTOR, sameBytes } from "../merge/identity";
 import { Editor, type LocatedScalar } from "../merge/editor";
 import type { Diff } from "../merge/diff";
@@ -58,7 +60,8 @@ export class EffectCursor {
   private readonly boundRows = new Set<string>();
   private readonly operated = new Set<string>();
   /** Each carried group by the field it edits, with the base its author held. */
-  readonly #carried = new Map<string, Carried>();
+  readonly #addresses = new Addresses();
+  readonly #carried = new Map<number, Carried>();
   /** The editor a revision restore authored a carried group through, by the field it edits. */
   private readonly mergeFields: MergeFields;
   /**
@@ -98,7 +101,7 @@ export class EffectCursor {
 
   /** Whether a carried group edits the field: the replay reads it at the group's cut, unwitnessed. */
   carries(table: string, rowId: string, field: string): boolean {
-    return this.#carried.has(JSON.stringify([table, rowId, field]));
+    return this.#carried.has(this.#addresses.get(table, rowId, field));
   }
 
   /**
@@ -142,8 +145,10 @@ export class EffectCursor {
         !fields.has(effect.field) ||
         effect.kind !== kind ||
         !seeded(effect.payload) ||
-        canonicalJson("value" in effect.intent ? effect.intent.value : undefined) !==
-          canonicalJson(fields.get(effect.field)) ||
+        !RuntimeValue.equal(
+          "value" in effect.intent ? effect.intent.value : undefined,
+          fields.get(effect.field),
+        ) ||
         !this.bindRow(effect, effect.table, rowId)
       ) {
         throw refused("merge initializer does not match its logical insert value.");
@@ -171,8 +176,10 @@ export class EffectCursor {
       const key = `${id}\u0000${effect.field}`;
       return (
         values.has(key) &&
-        canonicalJson("value" in effect.intent ? effect.intent.value : undefined) ===
-          canonicalJson(values.get(key))
+        RuntimeValue.equal(
+          "value" in effect.intent ? effect.intent.value : undefined,
+          values.get(key),
+        )
       );
     });
   }
@@ -189,7 +196,7 @@ export class EffectCursor {
   async prepare(): Promise<void> {
     for (const effect of this.intentEffects) {
       const declared = this.mergeFields.get(effect.table)?.get(effect.field);
-      const key = JSON.stringify([effect.table, effect.rowId, effect.field]);
+      const key = this.#addresses.get(effect.table, effect.rowId, effect.field);
       if (
         declared === undefined ||
         effect.kind !== declared.kind ||
@@ -238,7 +245,7 @@ export class EffectCursor {
     const written = new Map(
       this.capture
         .merged()
-        .map((write) => [JSON.stringify([write.table, write.id, write.field]), write]),
+        .map((write) => [this.#addresses.get(write.table, write.id, write.field), write]),
     );
     for (const [key, write] of written)
       if (!this.#carried.has(key) && (await this.#moves(write))) return false;

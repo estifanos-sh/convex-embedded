@@ -8,6 +8,7 @@ import { Editor, type FieldKind, type LocatedScalar } from "../merge/editor";
 import { Patch } from "../merge/patch";
 import { documentShape } from "../schema/shape";
 import { record } from "../lib/record";
+import { Addresses } from "../lib/address";
 import { emptyMergeValue } from "../schema/field";
 import type { ContainerKind } from "../merge/operation";
 import { Token } from "../merge/token";
@@ -79,10 +80,11 @@ export class HostedField {
  * authors nothing.
  */
 export class Edits {
-  readonly #edits = new Map<string, { at: At; editor: Editor }>();
-  readonly #documents = new Map<string, Document>();
+  readonly #edits = new Map<number, { at: At; editor: Editor }>();
+  readonly #addresses = new Addresses();
+  readonly #documents = new Map<number, Document>();
   /** Each document or rich text this mutation's write moved, with the value it now renders. */
-  readonly #rendered = new Map<string, { at: At; rendered: Value | undefined }>();
+  readonly #rendered = new Map<number, { at: At; rendered: Value | undefined }>();
 
   constructor(
     private readonly ctx: GenericMutationCtx<GenericDataModel>,
@@ -134,7 +136,7 @@ export class Edits {
       if (declared.kind === "doc" || (declared.kind === "text" && declared.marks === true)) {
         // A later write of the field replaces an earlier one: its group runs from the base to the
         // last value written.
-        this.#documents.set(JSON.stringify([table, id, field]), {
+        this.#documents.set(this.#addresses.get(table, id, field), {
           at,
           value,
           ...(declared.kind === "doc"
@@ -152,7 +154,7 @@ export class Edits {
       const stored = this.capture.inserted(table, id) ? undefined : await this.#stored(at);
       const diff = diffed(declared.kind, stored ?? emptyMergeValue(declared.kind), value);
       if (diff.empty) continue;
-      const key = JSON.stringify([table, id, field]);
+      const key = this.#addresses.get(table, id, field);
       const editor = this.#edits.get(key)?.editor ?? this.#editor(at);
       this.#edits.set(key, { at, editor });
       await hostedWrite(() => new Patch(editor).write(diff));

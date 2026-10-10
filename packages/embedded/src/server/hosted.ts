@@ -13,6 +13,7 @@ import { jsonToConvex, type JSONValue } from "convex/values";
 
 import { canonicalJson } from "../lib/hash";
 import { Filter } from "../runtime/filter";
+import { Value } from "../runtime/value";
 import { Scan } from "../runtime/scan";
 import { assertReplicatedIndex } from "../schema/define";
 import { fieldValue } from "../schema/field";
@@ -379,9 +380,7 @@ export class ProjectedQuery implements HostedQuery {
     const row = id === null ? null : await this.capture.row(this.table, id);
     if (
       row !== null &&
-      boundary.values.every(
-        ({ field }) => canonicalJson(fieldValue(row, field)) === canonicalJson(named.get(field)),
-      )
+      boundary.values.every(({ field }) => Value.equal(fieldValue(row, field), named.get(field)))
     )
       return {
         at: IndexKey.encode(fields.map((field) => fieldValue(row, field))),

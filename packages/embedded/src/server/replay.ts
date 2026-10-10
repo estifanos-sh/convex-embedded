@@ -7,7 +7,7 @@ import {
   settlementValidator,
 } from "../component/model";
 import { ADMISSION_CODES, type AdmissionCode } from "../merge/refusal";
-import { canonicalJson, hashValue } from "../lib/hash";
+import { hashValue } from "../lib/hash";
 import { record } from "../lib/record";
 import { unbuffer } from "../merge/identity";
 import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
@@ -174,9 +174,7 @@ export function assertWireAfterImages(
         message: `After-image for ${candidate.table} is not a document.`,
       });
     }
-    if (
-      canonicalJson(projectWireDoc(placements, candidate.table, value)) !== canonicalJson(value)
-    ) {
+    if (!Value.equal(projectWireDoc(placements, candidate.table, value), value)) {
       throw new ConvexError({
         code: "EMBEDDED_AFTER_IMAGE",
         message: `After-image contains non-replicated fields for ${candidate.table}.`,

@@ -12,6 +12,7 @@ import {
 } from "../../merge/frame";
 import { operationAdmits } from "./engine";
 import { compareBytes, concat } from "../../merge/identity";
+import { compareText } from "../../merge/priority";
 import {
   decodeCommands,
   type Affinity,
@@ -451,9 +452,7 @@ export class Edit {
           key: entry.key,
           value: this.#value(entry.value),
         }));
-        entries.sort((left, right) =>
-          compareBytes(encoder.encode(left.key), encoder.encode(right.key)),
-        );
+        entries.sort((left, right) => compareText(left.key, right.key));
         return { kind: "object", entries };
       }
       case "container": {

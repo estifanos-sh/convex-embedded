@@ -32,7 +32,6 @@ export class UploadFetch {
   readonly fetch: ConvexEmbeddedUploadFetch = async (input, init) => {
     if (UploadToken.decode(input) === undefined) return this.forward(input, init);
     const request = new Request(input, init);
-    if (UploadToken.decode(request.url) === undefined) return this.forward(input, init);
     if (request.method.toUpperCase() !== "POST") {
       return json({ error: "Embedded upload URLs only accept POST." }, 405);
     }

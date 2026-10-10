@@ -2,6 +2,7 @@ import { framed, u64be, u8, vu32, type ByteReader } from "./bytes.js";
 import { compareBytes, concat, hex } from "./identity.js";
 import { record } from "../lib/record";
 import { refuse } from "./refusal.js";
+import { compareText } from "./priority.js";
 
 /**
  * The `merge` production value body codec.
@@ -219,7 +220,7 @@ export const mergeValue = (json: unknown): MergeValue => {
     .map(([key, value]) => ({ key, value: mergeValue(value) }))
     // Ordered by the key's raw UTF-8 bytes, because that is the only order the decoder accepts and
     // the order the client's own map gives it.
-    .sort((left, right) => compareBytes(encoder.encode(left.key), encoder.encode(right.key)));
+    .sort((left, right) => compareText(left.key, right.key));
   return { kind: "object", entries };
 };
 

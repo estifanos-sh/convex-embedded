@@ -4,6 +4,7 @@ import type { Observation } from "./state.js";
 import { unbase64 } from "../lib/base64";
 import { EmbeddedInvariantError } from "../lib/error";
 import { record } from "../lib/record";
+import { CommitTsPlaceholder, compareValues, type Value as ConvexValue } from "convex/values";
 
 /** Every active container's observation, keyed by container id. */
 export type ObservationTable = Readonly<Record<string, Observation>>;
@@ -46,37 +47,45 @@ export function forest<Node, Value>(
   return roots.map((root) => node(id(root)));
 }
 
+type Fields = { [key: string]: ConvexValue | undefined };
+
+const fieldsOf = (value: ConvexValue): Fields | undefined =>
+  value === null ||
+  typeof value !== "object" ||
+  Array.isArray(value) ||
+  value instanceof ArrayBuffer ||
+  value instanceof CommitTsPlaceholder
+    ? undefined
+    : value;
+
 /**
  * A list item or tree node as it renders: an object value carries its engine identity under the
  * reserved key `_id`, as a Convex document carries its own; any other value renders as `value`
  * beside it for a node, and as itself in a list, which then has no identity to diff by.
  */
-function item(id: string, value: unknown): unknown {
-  if (
-    value === null ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    value instanceof ArrayBuffer
-  )
-    return value;
-  const object: Record<string, unknown> = { _id: itemId(id) };
-  for (const [key, entry] of Object.entries(value))
+function item(id: string, value: ConvexValue): ConvexValue {
+  return identified(id, value) ?? value;
+}
+
+function identified(id: string, value: ConvexValue): Fields | undefined {
+  const fields = fieldsOf(value);
+  if (fields === undefined) return undefined;
+  const object: Record<string, ConvexValue> = { _id: itemId(id) };
+  for (const [key, entry] of Object.entries(fields))
     if (key !== "_id") assignOwn(object, key, entry);
   return object;
 }
 
 /** A tree node's own fields: its object value with `_id`, or `_id` beside any other value. */
-function nodeFields(id: string, value: unknown): Record<string, unknown> {
-  const rendered = item(id, value);
-  return rendered !== null &&
-    typeof rendered === "object" &&
-    !Array.isArray(rendered) &&
-    !(rendered instanceof ArrayBuffer)
-    ? { ...rendered }
-    : { _id: itemId(id), value };
+function nodeFields(id: string, value: ConvexValue): Fields {
+  return identified(id, value) ?? { _id: itemId(id), value };
 }
 
-const assignOwn = (object: Record<string, unknown>, key: string, value: unknown): void => {
+const assignOwn = (
+  object: Record<string, ConvexValue>,
+  key: string,
+  value: ConvexValue | undefined,
+): void => {
   Object.defineProperty(object, key, {
     value,
     enumerable: true,
@@ -132,7 +141,7 @@ export class Materialized {
    * One container's observation, resolved into the value an application reads: a text the
    * field's `shape` declares rich reads as `{ text, marks }`, every other one as its string.
    */
-  project(id: string, shape?: unknown): unknown {
+  project(id: string, shape?: unknown): ConvexValue {
     this.#rich = shape === undefined ? new Set() : this.#richTexts(id, shape);
     return this.#container(id, [], 1, { list: [], seen: new Set() });
   }
@@ -190,7 +199,7 @@ export class Materialized {
     owners: readonly string[],
     depth: number,
     inert: Recorded,
-  ): unknown[] {
+  ): ConvexValue[] {
     const at = new Map(view.scalars.map((id, index) => [id, index]));
     const held = view.marks
       .flatMap((mark) => {
@@ -202,14 +211,14 @@ export class Materialized {
       .toSorted((left, right) =>
         left.key < right.key ? -1 : left.key > right.key ? 1 : left.index - right.index,
       );
-    const runs: { from: number; to: number; key: string; value: unknown }[] = [];
+    const runs: { from: number; to: number; key: string; value: ConvexValue }[] = [];
     for (const { key, index, value } of held) {
       const open = runs.at(-1);
       if (
         open !== undefined &&
         open.key === key &&
         open.to === index &&
-        JSON.stringify(open.value) === JSON.stringify(value)
+        compareValues(open.value, value) === 0
       ) {
         open.to = index + 1;
         continue;
@@ -232,7 +241,7 @@ export class Materialized {
   }
 
   /** `id` rendered at `depth`, the nesting level its own array or object would take. */
-  #container(id: string, path: readonly string[], depth: number, inert: Recorded): unknown {
+  #container(id: string, path: readonly string[], depth: number, inert: Recorded): ConvexValue {
     const view = this.table[id];
     if (view === undefined) return this.#inert(inert, id, "unknownReference");
     if (path.includes(id)) return this.#inert(inert, id, "ownershipCycle");
@@ -255,7 +264,7 @@ export class Materialized {
       case "set":
         return view.values.map((value) => this.#scalar(value, owners, depth + 1, inert));
       case "map": {
-        const object: Record<string, unknown> = {};
+        const object: Record<string, ConvexValue> = {};
         for (const entry of view.entries) {
           assignOwn(object, entry.key, this.#scalar(entry.value, owners, depth + 1, inert));
         }
@@ -280,7 +289,7 @@ export class Materialized {
     owners: readonly string[],
     depth: number,
     inert: Recorded,
-  ): unknown[] {
+  ): ConvexValue[] {
     return nodes.map((node) =>
       depth + 1 > FIELD_DEPTH
         ? this.#inert(inert, tree, "limitExceeded")
@@ -297,7 +306,12 @@ export class Materialized {
    * Dispatch is on the referenced observation's own kind. The reference kind is consistency
    * metadata resolved from its container creation, while the observation is the projection source.
    */
-  #scalar(value: MergeScalar, path: readonly string[], depth: number, inert: Recorded): unknown {
+  #scalar(
+    value: MergeScalar,
+    path: readonly string[],
+    depth: number,
+    inert: Recorded,
+  ): ConvexValue {
     switch (value.type) {
       case "container":
         return this.#container(value.containerId, path, depth, inert);
@@ -306,7 +320,7 @@ export class Materialized {
         return value.items.map((item) => this.#scalar(item, path, depth + 1, inert));
       case "object": {
         if (depth > FIELD_DEPTH) return this.#inert(inert, path.at(-1) ?? "", "limitExceeded");
-        const object: Record<string, unknown> = {};
+        const object: Record<string, ConvexValue> = {};
         for (const entry of value.entries) {
           assignOwn(object, entry.key, this.#scalar(entry.value, path, depth + 1, inert));
         }

@@ -1,7 +1,8 @@
 import type { FunctionReference, GenericDataModel, GenericMutationCtx } from "convex/server";
 import { hostedError } from "../lib/error";
 
-import { canonicalJson, revisionAddress } from "../lib/hash";
+import { revisionAddress } from "../lib/hash";
+import { Value } from "../runtime/value";
 import { record } from "../lib/record";
 import type { Capture } from "./capture";
 import { componentPath } from "./hosted";
@@ -259,6 +260,6 @@ function same(left: RevisionRow, right: RevisionRow): boolean {
     left.table === right.table &&
     left.rowId === right.rowId &&
     left.deleted === right.deleted &&
-    (left.deleted || canonicalJson(left.value) === canonicalJson(right.value))
+    (left.deleted || Value.equal(left.value, right.value))
   );
 }

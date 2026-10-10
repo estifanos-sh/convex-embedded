@@ -21,7 +21,8 @@ import {
 } from "convex/values";
 
 import { changeValidator, mergeKindValidator, pullMergeValidator } from "../component/model";
-import { canonicalJson, hashDocument } from "../lib/hash";
+import { hashDocument } from "../lib/hash";
+import { Value } from "../runtime/value";
 import { currentRuntime } from "../contract/wire";
 import { pointerPart } from "../schema/id";
 import { syncWireValidator } from "../schema/sync";
@@ -603,11 +604,9 @@ function matchResult(
   authored: unknown,
   rows: QueryRow[],
 ): { result: unknown; resultRows: ResultRow[] } {
-  const byId = new Map<string, { table: string; canonical: string }>();
+  const byId = new Map<string, QueryRow>();
   for (const row of rows) {
-    if (!byId.has(row.rowId)) {
-      byId.set(row.rowId, { table: row.table, canonical: canonicalJson(row.fields) });
-    }
+    if (!byId.has(row.rowId)) byId.set(row.rowId, row);
   }
   const resultRows: ResultRow[] = [];
   const encode = (value: unknown, path: string): unknown => {
@@ -616,7 +615,7 @@ function matchResult(
     if (fields === undefined || value instanceof ArrayBuffer) return value;
     if (typeof fields._id === "string" && typeof fields._creationTime === "number") {
       const candidate = byId.get(fields._id);
-      if (candidate !== undefined && canonicalJson(fields) === candidate.canonical) {
+      if (candidate !== undefined && Value.equal(fields, candidate.fields)) {
         resultRows.push({ path, table: candidate.table, rowId: fields._id });
         return null;
       }

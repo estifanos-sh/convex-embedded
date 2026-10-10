@@ -10,7 +10,8 @@ import type {
 } from "convex/server";
 
 import type { ChangedRow } from "../component/fan";
-import { canonicalJson, hashDocument, hashValue } from "../lib/hash";
+import { hashDocument, hashValue } from "../lib/hash";
+import { Value as RuntimeValue } from "../runtime/value";
 import { record } from "../lib/record";
 import { assertReplicatedTable, projectWireDoc } from "../schema/define";
 import type { Disclosure } from "../schema/disclosure";
@@ -577,7 +578,7 @@ export class Capture implements HostedWriter {
       const initialValue = fieldValue(value, field);
       if (initialValue === undefined) continue;
       const empty = emptyMergeValue(kind, merge.kind === "text" && merge.marks === true);
-      if (canonicalJson(initialValue) === canonicalJson(empty)) empties.set(field, empty);
+      if (RuntimeValue.equal(initialValue, empty)) empties.set(field, empty);
       else initial.set(field, initialValue);
     }
     if (initial.size > 0) this.initialMerge.set(memberKey(table, id), initial);

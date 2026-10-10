@@ -7,6 +7,7 @@ import { Nested } from "../merge/nested";
 import { Structure } from "../merge/structure";
 import { Arena } from "./merge/arena";
 import { bytesHash } from "../lib/hash";
+import { Addresses } from "../lib/address";
 import { Ledger } from "./ledger";
 import { Effects } from "./merge/effect";
 import {
@@ -105,10 +106,11 @@ export class Commit {
     this.#bounds(request);
     // The fields the effects address are independent of the replay checks, so their rows are
     // read in the same round as the ledger rather than one round later, effect by effect.
-    const fields = new Map<string, Promise<Field | null>>();
+    const addresses = new Addresses();
+    const fields = new Map<number, Promise<Field | null>>();
     if (request.kind === "apply") {
       for (const effect of request.merge) {
-        const key = JSON.stringify([effect.table, effect.rowId, effect.field]);
+        const key = addresses.get(effect.table, effect.rowId, effect.field);
         if (!fields.has(key)) fields.set(key, this.#fields.read(effect));
       }
     }
@@ -164,12 +166,12 @@ export class Commit {
       const targets = request.changes.map(({ table, rowId }) => ({ table, rowId }));
       await this.#witness(owner, request.witnesses, targets);
       await this.#fields.detach(request.changes.filter((change) => change.op === "del"));
-      const ordinals = new Map<string, number>();
+      const ordinals = new Map<number, number>();
       const carried = request.merge.map(({ payload }) => framesOf(payload));
       // Each group a field's effects carry, by the last effect that carries it.
-      const last = new Map<string, Map<string, number>>();
+      const last = new Map<number, Map<string, number>>();
       for (const [index, effect] of request.merge.entries()) {
-        const key = JSON.stringify([effect.table, effect.rowId, effect.field]);
+        const key = addresses.get(effect.table, effect.rowId, effect.field);
         const groups = last.get(key) ?? new Map<string, number>();
         last.set(key, groups);
         const frames = carried[index];
@@ -187,7 +189,7 @@ export class Commit {
             "merge effect hash does not match its causal bytes.",
           );
         }
-        const key = JSON.stringify([effect.table, effect.rowId, effect.field]);
+        const key = addresses.get(effect.table, effect.rowId, effect.field);
         const ordinal = ordinals.get(key) ?? 0;
         ordinals.set(key, ordinal + 1);
         const groups = last.get(key);
@@ -323,7 +325,8 @@ export class Commit {
         "EMBEDDED_INVALID_ARGUMENT",
         "Embedded commit carries too many merge effects.",
       );
-    const targets = new Set<string>();
+    const addresses = new Addresses();
+    const targets = new Set<number>();
     let previous = -1;
     for (const insert of request.settlement.inserts) {
       // The device inserts the run made a row for: a subset of its ordinals, ascending.
@@ -334,7 +337,7 @@ export class Commit {
         );
       }
       previous = insert.ordinal;
-      const target = JSON.stringify([insert.table, insert.id]);
+      const target = addresses.get(insert.table, insert.id);
       if (targets.has(target))
         throw hostedError(
           "EMBEDDED_INVALID_ARGUMENT",
@@ -386,10 +389,11 @@ export class Commit {
         `Embedded commit accepts at most ${MAX_MERGE_WITNESSES} merge witnesses; this mutation read ${witnesses.length} collaborative fields, so read fewer per mutation or split it.`,
       );
     }
-    const seen = new Set<string>();
+    const addresses = new Addresses();
+    const seen = new Set<number>();
     let stale = false;
     for (const witness of witnesses) {
-      const key = JSON.stringify([witness.table, witness.rowId, witness.field]);
+      const key = addresses.get(witness.table, witness.rowId, witness.field);
       if (seen.has(key))
         throw hostedError(
           "EMBEDDED_INVALID_ARGUMENT",

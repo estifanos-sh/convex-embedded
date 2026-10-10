@@ -12,6 +12,7 @@ import type { Placed } from "./merge/admission";
 import type { Doc, QueryCtx } from "./server";
 import { MAX_MATERIALIZE_FIELDS, MAX_MATERIALIZE_ROWS } from "./bounds";
 import { hostedError } from "../lib/error";
+import { Addresses } from "../lib/address";
 
 /**
  * Frames read on top of a field's tail: placed as admission placed them, or, without
@@ -113,8 +114,9 @@ export class Materialize {
       shapes?: Readonly<Record<string, unknown>>;
     }[],
   ) {
+    const addresses = new Addresses();
     const requests = new Map<
-      string,
+      number,
       {
         table: string;
         rowId: string;
@@ -123,7 +125,7 @@ export class Materialize {
       }
     >();
     for (const row of rows) {
-      const key = JSON.stringify([row.table, row.rowId]);
+      const key = addresses.get(row.table, row.rowId);
       const request = requests.get(key) ?? {
         table: row.table,
         rowId: row.rowId,
