@@ -68,8 +68,6 @@ export const list = local.query({
   handler: (ctx, { team, state, limit }) =>
     ctx.db
       .query("issues")
-      // @ts-expect-error -- a collaborative field elsewhere in the schema (the `notes` table)
-      // types this index's range as finished after its first field; the range is valid.
       .withIndex("by_team_state", (q) => q.eq("team", team).eq("state", state))
       .take(limit),
 });
