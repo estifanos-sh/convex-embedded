@@ -1,4 +1,3 @@
-import { Allowance } from "./allowance";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 
 /**
@@ -8,17 +7,13 @@ import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
  * and a holder of an earlier generation is stale, pruned after the write (`rows.prune`).
  */
 export class Flags<Ctx extends QueryCtx = QueryCtx> {
-  constructor(
-    private readonly ctx: Ctx,
-    private readonly allowance = new Allowance(),
-  ) {}
+  constructor(private readonly ctx: Ctx) {}
 
   async read(pageId: Id<"pages">): Promise<Doc<"flags"> | null> {
     const flag = await this.ctx.db
       .query("flags")
       .withIndex("by_pageid", (q) => q.eq("pageId", pageId))
       .first();
-    this.allowance.read(flag === null ? [] : [flag]);
     return flag;
   }
 
@@ -43,12 +38,10 @@ export class Flags<Ctx extends QueryCtx = QueryCtx> {
         generation: 0,
       };
       await this.ctx.db.insert("flags", document);
-      this.allowance.wrote(document);
       return { generation: 0, existed: false };
     }
     const generation = flag.generation + 1;
     await this.ctx.db.patch("flags", flag._id, { dirty, generation });
-    this.allowance.wrote(flag);
     return { generation, existed: true };
   }
 
@@ -57,13 +50,11 @@ export class Flags<Ctx extends QueryCtx = QueryCtx> {
     const flag = await this.read(pageId);
     if (flag === null || flag.dirty || generation < flag.generation) return;
     await this.ctx.db.patch("flags", flag._id, { dirty: true });
-    this.allowance.wrote(flag);
   }
 
   async delete(this: Flags<MutationCtx>, pageId: Id<"pages">): Promise<void> {
     const flag = await this.read(pageId);
     if (flag === null) return;
     await this.ctx.db.delete("flags", flag._id);
-    this.allowance.wrote(flag);
   }
 }

@@ -47,7 +47,7 @@ export class Holders {
 
   constructor(
     private readonly ctx: MutationCtx,
-    private readonly allowance = new Allowance(),
+    private readonly allowance = new Allowance(ctx),
   ) {}
 
   /** Files `held` for `pageId` under `generation`, merging every cluster it overlaps into one. */
@@ -75,7 +75,6 @@ export class Holders {
 
   async #insert(document: WithoutSystemFields<Holder>): Promise<void> {
     await this.ctx.db.insert("holders", document);
-    this.allowance.wrote(document);
   }
 
   /** Files a `pending` holder once its transaction can merge the rest; whether it did. */
@@ -83,7 +82,6 @@ export class Holders {
     const cluster = await this.#join(holder.replicaId, holder);
     if (cluster === undefined) return false;
     await this.ctx.db.patch("holders", holder._id, { cluster, pending: undefined });
-    this.allowance.wrote(holder);
     return true;
   }
 
@@ -103,7 +101,7 @@ export class Holders {
     let reach: Range = { lo: held.lo, hi: held.hi };
     let below = held.hi;
     for (;;) {
-      const room = this.allowance.room(Math.min(ROOTS, take - run.length + 1));
+      const room = await this.allowance.room(Math.min(ROOTS, take - run.length + 1));
       if (room === 0) return { run, complete: false };
       const bound = below;
       const roots = await this.ctx.db
@@ -113,7 +111,6 @@ export class Holders {
         )
         .order("desc")
         .take(room);
-      this.allowance.read(roots);
       for (const other of roots) {
         if (!Holders.crosses(other, reach)) return { run, complete: true };
         if (run.length === take) return { run, complete: false };
@@ -144,7 +141,6 @@ export class Holders {
         count: 1,
         rank: 0,
       };
-      this.allowance.wrote(document);
       return await this.ctx.db.insert("clusters", document);
     }
     if (!complete && rest.length === 0) return undefined;
@@ -156,14 +152,12 @@ export class Holders {
       range = Holders.union(range, other);
       if (other._id === root._id) continue;
       await this.ctx.db.patch("clusters", other._id, { parent: root._id });
-      this.allowance.wrote(other);
       count += 1;
       if (other.rank === root.rank) rank = root.rank + 1;
     }
     this.#merges -= rest.length;
     const merged = { lo: range.lo, hi: range.hi, count, rank };
     await this.ctx.db.patch("clusters", root._id, merged);
-    this.allowance.wrote({ ...root, ...merged });
     return complete ? root._id : undefined;
   }
 
@@ -174,13 +168,10 @@ export class Holders {
    */
   async remove(holder: Holder): Promise<void> {
     await this.ctx.db.delete("holders", holder._id);
-    this.allowance.wrote(holder);
     if (holder.cluster === undefined) return;
     const cluster = await this.ctx.db.get("clusters", holder.cluster);
-    this.allowance.read(cluster === null ? [] : [cluster]);
     if (cluster === null) return;
     await this.ctx.db.patch("clusters", cluster._id, { count: cluster.count - 1 });
-    this.allowance.wrote(cluster);
     if (cluster.count > 1 || this.#sweeping) return;
     this.#sweeping = true;
     await this.ctx.scheduler.runAfter(0, internal.rows.sweep, {});
@@ -188,23 +179,19 @@ export class Holders {
 
   /** Deletes the empty clusters its allowance admits, releasing each from its parent; whether any were. */
   async sweep(): Promise<boolean> {
-    const room = this.allowance.room(ROOTS);
+    const room = await this.allowance.room(ROOTS);
     if (room === 0) return true;
     const empty = await this.ctx.db
       .query("clusters")
       .withIndex("by_count", (q) => q.eq("count", 0))
       .take(room);
-    this.allowance.read(empty);
     for (const cluster of empty) {
-      if (this.allowance.spent) return true;
+      if (await this.allowance.spent()) return true;
       await this.ctx.db.delete("clusters", cluster._id);
-      this.allowance.wrote(cluster);
       if (cluster.parent === null) continue;
       const parent = await this.ctx.db.get("clusters", cluster.parent);
-      this.allowance.read(parent === null ? [] : [parent]);
       if (parent === null) continue;
       await this.ctx.db.patch("clusters", parent._id, { count: parent.count - 1 });
-      this.allowance.wrote(parent);
     }
     return empty.length > 0;
   }

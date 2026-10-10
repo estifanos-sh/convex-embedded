@@ -2,6 +2,7 @@ import type { Infer } from "convex/values";
 
 import { hostedError } from "../../lib/error";
 import type { mergeEffectValidator } from "../model";
+import { Allowance } from "../allowance";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { read as readTime } from "../time";
 import type { Placed } from "./admission";
@@ -97,16 +98,20 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * One page of a field's log past `after`, oldest first. The effects one mutation applied share a
-   * cursor, and a cursor is the only place a page can end: a page that would end inside such a run
-   * carries the rest of the run too, so the cursor it continues from names a boundary every replica
-   * agrees on.
+   * One page of a field's log past `after`, oldest first: up to `limit` effects, and fewer when
+   * the transaction's allowance (`Allowance`) admits fewer, since an effect carries its group's
+   * bytes. The effects one mutation applied share a cursor, and a cursor is the only place a page
+   * can end: a page that would end inside such a run ends before the run instead, and only a run
+   * that fills the page alone is read whole, which its one commit bounds, as Convex bounds what
+   * one transaction writes.
    */
   async page(field: Field, after: bigint | undefined, limit: number, image?: Standing) {
-    const page = await this.log(field, after).take(limit + 1);
-    const effects = page.slice(0, limit);
+    const room = await new Allowance(this.ctx).room(limit + 1);
+    const size = Math.max(1, Math.min(limit, room - 1));
+    const page = await this.log(field, after).take(size + 1);
+    const effects = page.slice(0, size);
     const last = effects.at(-1);
-    const next = page[limit];
+    const next = page[size];
     if (last === undefined || next === undefined) {
       return {
         effects: await this.#wired(field, effects, image),
@@ -116,6 +121,16 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     }
     const cursor = Effects.cursor(last);
     if (Effects.cursor(next) === cursor) {
+      const start = effects.findIndex((effect) => Effects.cursor(effect) === cursor);
+      if (start > 0) {
+        const kept = effects.slice(0, start);
+        const end = kept.at(-1);
+        return {
+          effects: await this.#wired(field, kept, image),
+          continueCursor: end === undefined ? null : Effects.encode(Effects.cursor(end)),
+          isDone: false,
+        };
+      }
       const rest = await this.ctx.db
         .query("effects")
         .withIndex("by_fieldid_and_appendcursor", (q) =>

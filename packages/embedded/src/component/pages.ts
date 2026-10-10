@@ -104,6 +104,13 @@ export const INBOX_PAGES = WIRE_INBOX_PAGES;
 const MAX_HOLDERS = 1_024 + 512;
 
 /**
+ * Bytes of reads one page may register. A re-run writes up to six pages in one transaction, each
+ * its own document of up to a mebibyte and its holders twice over (a holder, and a cluster
+ * spanning it), so this keeps the write within Convex's 16 MiB of data written.
+ */
+export const PAGE_READ_BYTES = 512 * 1024;
+
+/**
  * The pages a replica holds and the holders that let a write find them. Every call is scoped to
  * one replica of one identity: a page of another is answered as absent.
  */
@@ -171,6 +178,20 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
+   * The refusal of a page whose reads hold more than one page may register, naming the limit, or
+   * `undefined` when they fit.
+   */
+  static oversize(reads: readonly PageInput["holders"][number][]): string | undefined {
+    const bytes = reads.reduce((total, read) => total + Allowance.size(read), 0);
+    if (bytes <= PAGE_READ_BYTES) return undefined;
+    return (
+      `The page's reads hold ${bytes} bytes of index keys, past the ${PAGE_READ_BYTES} one page ` +
+      "may register within Convex's limit of 16 MiB of data written in one transaction: " +
+      "https://docs.convex.dev/production/state/limits"
+    );
+  }
+
+  /**
    * Writes `pages`, the first over `replaces` when given, and answers their ids in order. A page
    * re-run moves to its flag's next generation and keeps each holder it still reads, found by its
    * digest, under it; `rows.prune` then deletes the holders of earlier generations, which a write
@@ -183,9 +204,9 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     pages: readonly PageInput[],
   ): Promise<Id<"pages">[]> {
     const ids: Id<"pages">[] = [];
-    const allowance = new Allowance();
+    const allowance = new Allowance(this.ctx);
     const placing = new Holders(this.ctx, allowance);
-    const flags = new Flags(this.ctx, allowance);
+    const flags = new Flags(this.ctx);
     for (const [index, input] of pages.entries()) {
       const { holders, shapes, dirty, ...page } = input;
       if (holders.length > MAX_HOLDERS)
@@ -200,14 +221,12 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
           "An embedded page re-ran a page its replica does not hold.",
         );
       }
-      allowance.read(existing === null ? [] : [existing]);
       let id: Id<"pages">;
       if (existing === null) id = await this.ctx.db.insert("pages", document);
       else {
         id = existing._id;
         await this.ctx.db.replace("pages", id, document);
       }
-      allowance.wrote(document);
       const { generation, existed } = await flags.write({ _id: id, ...scope }, dirty);
       const reads = new Map(holders.map((holder) => [Holders.key(holder), holder]));
       for (const holder of reads.values()) {
@@ -231,18 +250,16 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     read: Holder,
     generation: number,
   ): Promise<boolean> {
-    if (allowance.spent) return false;
+    if (await allowance.spent()) return false;
     const held = await this.ctx.db
       .query("holders")
       .withIndex("by_pageid_and_digest", (q) =>
         q.eq("pageId", pageId).eq("digest", Holders.digest(read)),
       )
       .first();
-    allowance.read(held === null ? [] : [held]);
     if (held === null || Holders.key(held) !== Holders.key(read)) return false;
     if (held.generation < generation) {
       await this.ctx.db.patch("holders", held._id, { generation });
-      allowance.wrote(held);
     }
     return true;
   }

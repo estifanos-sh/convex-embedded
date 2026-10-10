@@ -3,6 +3,7 @@ import type { Infer } from "convex/values";
 import { hostedError } from "../lib/error";
 import type { internal } from "./_generated/api";
 import { Reference } from "../lib/reference";
+import { Allowance } from "./allowance";
 import { CHUNK_SLICE } from "./blob";
 import { Fields } from "./merge/field";
 import type { collectedValidator, retentionReasonValidator, sweptValidator } from "./model";
@@ -186,20 +187,28 @@ export class Retention {
     return [phase, after];
   }
 
-  /** The unexpired holds on one field, whole-field holds and checkpoint holds alike. */
-  async holds(fieldId: Id<"fields">): Promise<Hold[]> {
+  /**
+   * An unexpired hold naming `checkpointId`, or the whole field when it is `undefined`: one index
+   * range, however many holds the field has.
+   */
+  async #hold(
+    fieldId: Id<"fields">,
+    checkpointId: Id<"checkpoints"> | undefined,
+  ): Promise<Hold | null> {
     const now = readTime();
     return await this.ctx.db
       .query("holds")
-      .withIndex("by_fieldid_and_expiresat", (q) => q.eq("fieldId", fieldId).gte("expiresAt", now))
-      .collect();
+      .withIndex("by_fieldid_and_checkpointid_and_expiresat", (q) =>
+        q.eq("fieldId", fieldId).eq("checkpointId", checkpointId).gte("expiresAt", now),
+      )
+      .first();
   }
 
   /** Whether an unexpired hold names this checkpoint or its whole field. */
   async protects(checkpoint: Doc<"checkpoints">): Promise<boolean> {
-    const holds = await this.holds(checkpoint.fieldId);
-    return holds.some(
-      (hold) => hold.checkpointId === undefined || hold.checkpointId === checkpoint._id,
+    return (
+      (await this.#hold(checkpoint.fieldId, undefined)) !== null ||
+      (await this.#hold(checkpoint.fieldId, checkpoint._id)) !== null
     );
   }
 
@@ -282,22 +291,23 @@ export class Retention {
     field: Doc<"fields">,
     spent: { budget: number; held: Collected["held"]; invalidated: Collected["invalidated"] },
   ): Promise<"done" | "held" | "starved"> {
-    const holds = await this.holds(field._id);
-    const pinned = new Set(holds.flatMap((hold) => hold.checkpointId ?? []));
-    for (const hold of holds) {
-      spent.held.push({
-        reason: hold.reason,
-        ...(hold.checkpointId === undefined ? {} : { checkpointId: hold.checkpointId }),
-      });
+    const whole = await this.#hold(field._id, undefined);
+    if (whole !== null) {
+      spent.held.push({ reason: whole.reason });
+      return "held";
     }
-    if (holds.some((hold) => hold.checkpointId === undefined)) return "held";
     const latest = await this.#fields.checkpoint(field);
-    const checkpoints = await this.ctx.db
+    const allowance = new Allowance(this.ctx);
+    for await (const checkpoint of this.ctx.db
       .query("checkpoints")
-      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", field._id))
-      .take(pinned.size + spent.budget + 2);
-    for (const checkpoint of checkpoints) {
-      if (checkpoint._id === latest?._id || pinned.has(checkpoint._id)) continue;
+      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", field._id))) {
+      if (await allowance.spent()) return "starved";
+      if (checkpoint._id === latest?._id) continue;
+      const hold = await this.#hold(field._id, checkpoint._id);
+      if (hold !== null) {
+        spent.held.push({ reason: hold.reason, checkpointId: checkpoint._id });
+        continue;
+      }
       if (spent.budget <= 0) return "starved";
       const removed = await this.#fields.checkpointRemove(checkpoint, spent.budget);
       spent.budget -= removed.deleted;
@@ -318,13 +328,15 @@ export class Retention {
     field: Doc<"fields">,
     spent: { budget: number; held: Collected["held"]; invalidated: Collected["invalidated"] },
   ): Promise<bigint | undefined | "starved"> {
-    const remaining = await this.ctx.db
+    // What remains is the latest checkpoint and those a hold names, read as the allowance admits.
+    const allowance = new Allowance(this.ctx);
+    const cuts: (bigint | undefined)[] = [];
+    for await (const checkpoint of this.ctx.db
       .query("checkpoints")
-      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", field._id))
-      .collect();
-    const cuts = remaining.map((checkpoint) =>
-      checkpoint.image === undefined ? undefined : Fields.cut(checkpoint.image),
-    );
+      .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", field._id))) {
+      if (await allowance.spent()) return "starved";
+      cuts.push(checkpoint.image === undefined ? undefined : Fields.cut(checkpoint.image));
+    }
     if (cuts.length === 0 || cuts.some((cut) => cut === undefined)) return undefined;
     const floor = cuts.reduce<bigint>(
       (low, cut) => (cut !== undefined && cut < low ? cut : low),

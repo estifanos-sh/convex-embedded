@@ -1,72 +1,51 @@
+import type { QueryMeta } from "convex/server";
+
 /** The most one Convex document can hold (https://docs.convex.dev/production/state/limits). */
 const DOCUMENT_BYTES = 1024 * 1024;
 
-/** Documents one step past a check reads or writes at most: a hit's holder, cluster and flag. */
-const STEP_DOCUMENTS = 4;
-
-/** What one transaction may read and write. */
-export interface Limits {
-  readonly ranges: number;
-  readonly documents: number;
-  readonly read: number;
-  readonly written: number;
-}
+/**
+ * What a check keeps back for the step it admits and the writes and schedules after it: a few
+ * whole documents read and written, and the ranges and documents they cost.
+ */
+const RESERVE = { ranges: 64, documents: 256, bytes: 4 * DOCUMENT_BYTES };
 
 /**
- * What one transaction may still read and write, kept under Convex's limits: 4,096 index ranges,
- * 32,000 documents scanned, 16 MiB read and 16 MiB written. A component cannot bound a read by
- * bytes (`paginate`, the one read that takes `maximumBytesRead`, is refused outside the app as
- * `PaginationUnsupportedInComponents`), so each read takes only as many documents as fit what is
- * left were each as large as a document may be, and then counts what it read. A document whose
- * fields hold application keys may hold a mebibyte, so the bound holds whatever they hold.
+ * What one transaction may still read and write, as Convex itself counts it
+ * (`ctx.meta.getTransactionMetrics`), kept under its limits: index ranges, documents scanned,
+ * bytes read, and documents and bytes written. A component cannot bound a read by bytes
+ * (`paginate`, the one read that takes `maximumBytesRead`, is refused outside the app as
+ * `PaginationUnsupportedInComponents`), so a range takes only as many documents as fit what is
+ * left were each as large as a document may be. A document whose fields hold application keys
+ * may hold a mebibyte, so the bound holds whatever they hold.
  */
 export class Allowance {
-  #ranges = 0;
-  #documents = 0;
-  #read = 0;
-  #written = 0;
-
-  constructor(
-    private readonly limits: Limits = {
-      ranges: 3_000,
-      documents: 16_000,
-      read: 12 * DOCUMENT_BYTES,
-      written: 12 * DOCUMENT_BYTES,
-    },
-  ) {}
+  constructor(private readonly ctx: { meta: QueryMeta }) {}
 
   /** How many documents the next range may take, up to `want`; 0 once the allowance is spent. */
-  room(want: number): number {
-    if (this.#ranges >= this.limits.ranges) return 0;
+  async room(want: number): Promise<number> {
+    const metrics = await this.ctx.meta.getTransactionMetrics();
+    const bytes = (remaining: number) => Math.floor((remaining - RESERVE.bytes) / DOCUMENT_BYTES);
     return Math.max(
       0,
       Math.min(
         want,
-        this.limits.documents - this.#documents,
-        Math.floor((this.limits.read - this.#read) / DOCUMENT_BYTES),
-        Math.floor((this.limits.written - this.#written) / DOCUMENT_BYTES),
+        metrics.databaseQueries.remaining > RESERVE.ranges ? Number.POSITIVE_INFINITY : 0,
+        metrics.documentsRead.remaining - RESERVE.documents,
+        metrics.documentsWritten.remaining - RESERVE.documents,
+        bytes(metrics.bytesRead.remaining),
+        bytes(metrics.bytesWritten.remaining),
       ),
     );
   }
 
+  /** The bytes the transaction has read so far. */
+  async read(): Promise<number> {
+    return (await this.ctx.meta.getTransactionMetrics()).bytesRead.used;
+  }
+
   /** Whether a step that reads and writes a few whole documents may no longer start. */
-  get spent(): boolean {
-    return this.room(STEP_DOCUMENTS) < STEP_DOCUMENTS;
-  }
-
-  /** Counts one index range or get and the documents it read. */
-  read(documents: readonly object[]): void {
-    this.#ranges += 1;
-    this.#documents += documents.length;
-    for (const document of documents) this.#read += Allowance.size(document);
-  }
-
-  /**
-   * Counts a document written: inserted, replaced, patched to, or deleted; one not read counts
-   * as large as a document may be.
-   */
-  wrote(document?: object): void {
-    this.#written += document === undefined ? DOCUMENT_BYTES : Allowance.size(document);
+  async spent(): Promise<boolean> {
+    return (await this.room(1)) === 0;
   }
 
   /**

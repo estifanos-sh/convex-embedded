@@ -9,7 +9,7 @@ import {
 } from "convex/server";
 
 import { ReplicaId } from "../component/ledger";
-import { boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
+import { Pages, boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
 import { currentRuntime } from "../contract/wire";
 import { WIRE_PAGE_BATCH, WIRE_PAGE_ROWS } from "../contract/generated";
 import { hashDocument } from "../lib/hash";
@@ -798,6 +798,26 @@ export class Page {
         ...(read.shape ? { shape: read.shape } : {}),
       };
     });
+    // A page whose reads cannot be registered is refused, typed and naming the limit, before the
+    // write that would cross it; it registers nothing, and the device asks for it again.
+    const oversize =
+      refused === undefined
+        ? Pages.oversize(resolved.map(({ topic, table, lo, hi }) => ({ topic, table, lo, hi })))
+        : undefined;
+    if (oversize !== undefined) {
+      return {
+        span,
+        numItems,
+        result: null,
+        rows: [],
+        reads: [],
+        paged,
+        count,
+        continueCursor,
+        isDone,
+        refused: oversize,
+      };
+    }
     return {
       span,
       numItems,

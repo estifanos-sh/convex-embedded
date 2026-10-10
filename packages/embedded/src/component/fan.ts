@@ -71,13 +71,14 @@ const EMPTY = new ArrayBuffer(0);
  * next resumes.
  */
 export class Fan {
-  readonly #allowance = new Allowance();
+  readonly #allowance: Allowance;
   readonly #holders: Holders;
   readonly #flags: Flags<MutationCtx>;
 
   constructor(private readonly ctx: MutationCtx) {
+    this.#allowance = new Allowance(ctx);
     this.#holders = new Holders(ctx, this.#allowance);
-    this.#flags = new Flags(ctx, this.#allowance);
+    this.#flags = new Flags(ctx);
   }
 
   /** Runs from `at` until every row is fanned, or answers where the next job resumes. */
@@ -96,7 +97,8 @@ export class Fan {
         held = true;
       }
       if (changed.keys.length === 0) continue;
-      if (this.#spent) return { row, held, shape, replica, ...(walk && { walk }) };
+      if (await this.#allowance.spent())
+        return { row, held, shape, replica, ...(walk && { walk }) };
       let described = await (shape === null
         ? this.#shape(changed.table, undefined)
         : this.#exact(changed.table, shape));
@@ -104,7 +106,8 @@ export class Fan {
         shape = { index: described.index, length: described.length };
         const target = Fan.#target(changed, described);
         while (target !== undefined) {
-          if (this.#spent) return { row, held, shape, replica, ...(walk && { walk }) };
+          if (await this.#allowance.spent())
+            return { row, held, shape, replica, ...(walk && { walk }) };
           let replicaId = walk?.replicaId;
           if (replicaId === undefined) {
             const next = await this.ctx.db
@@ -115,7 +118,6 @@ export class Fan {
                   : q.eq("topic", target.topic).gt("replicaId", replica),
               )
               .first();
-            this.#allowance.read(next === null ? [] : [next]);
             if (next === null) break;
             replicaId = next.replicaId;
           }
@@ -124,7 +126,7 @@ export class Fan {
           if (left !== null) return { row, held, shape, replica, walk: { replicaId, ...left } };
           replica = replicaId;
         }
-        if (this.#spent) return { row, held, shape, replica };
+        if (await this.#allowance.spent()) return { row, held, shape, replica };
         described = await this.#shape(changed.table, shape);
       }
     }
@@ -141,7 +143,6 @@ export class Fan {
           q.eq("table", table).eq("index", after.index).gt("length", after.length),
         )
         .first();
-      this.#allowance.read(next === null ? [] : [next]);
       if (next !== null) return next;
     }
     next = await this.ctx.db
@@ -150,7 +151,6 @@ export class Fan {
         after === undefined ? q.eq("table", table) : q.eq("table", table).gt("index", after.index),
       )
       .first();
-    this.#allowance.read(next === null ? [] : [next]);
     return next;
   }
 
@@ -162,7 +162,6 @@ export class Fan {
         q.eq("table", table).eq("index", key.index).eq("length", key.length),
       )
       .first();
-    this.#allowance.read(shape === null ? [] : [shape]);
     return shape;
   }
 
@@ -172,37 +171,31 @@ export class Fan {
    * the next slice starts where this one stopped with no cursor.
    */
   async touch(table: string): Promise<boolean> {
-    const room = this.#allowance.room(TOUCH_HOLDERS);
+    const room = await this.#allowance.room(TOUCH_HOLDERS);
     if (room === 0) return true;
     const held = await this.ctx.db
       .query("holders")
       .withIndex("by_table", (q) => q.eq("table", table))
       .take(room);
-    this.#allowance.read(held);
     for (const holder of held) {
-      if (this.#spent) return true;
+      if (await this.#allowance.spent()) return true;
       await this.#hit(holder);
     }
     return held.length === room;
-  }
-
-  get #spent(): boolean {
-    return this.#allowance.spent;
   }
 
   /** Every holder of the row's own topic; false when the budget ran out first. */
   async #held(changed: ChangedRow): Promise<boolean> {
     const topic = IndexKey.topic([changed.table, null, changed.id]).slice().buffer;
     for (;;) {
-      const room = this.#allowance.room(ROW_HOLDERS);
+      const room = await this.#allowance.room(ROW_HOLDERS);
       if (room === 0) return false;
       const held = await this.ctx.db
         .query("holders")
         .withIndex(INDEX, (q) => q.eq("topic", topic))
         .take(room);
-      this.#allowance.read(held);
       for (const holder of held) {
-        if (this.#spent) return false;
+        if (await this.#allowance.spent()) return false;
         await this.#hit(holder);
       }
       if (held.length < room) return true;
@@ -233,7 +226,6 @@ export class Fan {
         )
         .order("desc")
         .first();
-      this.#allowance.read(nearest === null ? [] : [nearest]);
       return nearest !== null && reached(nearest) ? nearest._id : null;
     };
     let cluster = from === undefined ? await below(null) : from.cluster;
@@ -241,8 +233,8 @@ export class Fan {
     while (cluster !== null) {
       const node = cluster;
       for (;;) {
-        const room = this.#allowance.room(ROW_HOLDERS);
-        if (room === 0 || this.#spent) return { cluster: node, after };
+        const room = await this.#allowance.room(ROW_HOLDERS);
+        if (room === 0 || (await this.#allowance.spent())) return { cluster: node, after };
         const start = after;
         const members = await this.ctx.db
           .query("holders")
@@ -252,9 +244,8 @@ export class Fan {
               : q.eq("cluster", node).gt("_creationTime", start),
           )
           .take(room);
-        this.#allowance.read(members);
         for (const member of members) {
-          if (this.#spent) return { cluster: node, after };
+          if (await this.#allowance.spent()) return { cluster: node, after };
           if (Holders.holds(member, key)) await this.#hit(member);
           after = member._creationTime;
         }
@@ -265,13 +256,12 @@ export class Fan {
     }
     // Reads from the topic's beginning, widest first: each one whose `hi` reaches the key holds it.
     for (;;) {
-      if (this.#spent) return { cluster: null, after: null };
+      if (await this.#allowance.spent()) return { cluster: null, after: null };
       const next = await this.ctx.db
         .query("holders")
         .withIndex(INDEX, (q) => q.eq("topic", topic).eq("replicaId", replicaId).eq("lo", EMPTY))
         .order("desc")
         .first();
-      this.#allowance.read(next === null ? [] : [next]);
       if (next === null || !reached(next)) return null;
       await this.#hit(next);
     }

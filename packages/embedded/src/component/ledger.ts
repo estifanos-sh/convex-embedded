@@ -1,5 +1,6 @@
 import { ConvexError, type Infer } from "convex/values";
 
+import { Allowance } from "./allowance";
 import type { settlementValidator } from "./model";
 import type { Doc, MutationCtx, QueryCtx } from "./server";
 import { hostedError } from "../lib/error";
@@ -10,6 +11,8 @@ type Replay = Doc<"replays">;
 
 /** How many consumed settlements one push reclaims; the rest go with the pushes after it. */
 const PRUNE_SLICE = 64;
+/** Bytes one progress's reclaim reads of its push's transaction, past which it stops. */
+const PRUNE_BYTES = 1024 * 1024;
 
 /** A replica's delivery identity: a nonzero lowercase 32-hex string. */
 export class ReplicaId {
@@ -155,15 +158,20 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
       });
     }
     // Reclaim a slice of what the replica has consumed, on every progress, so a consumed jump
-    // past one slice is reclaimed over the pushes after it.
-    const consumed = await this.ctx.db
-      .query("mutations")
-      .withIndex("by_identity_and_replica_and_commitseq", (q) =>
-        q.eq("identity", identity).eq("replicaId", replicaId).lte("commitSeq", nextConsumed),
-      )
-      .take(PRUNE_SLICE);
-    for (const mutation of consumed) {
-      await this.ctx.db.delete("mutations", mutation._id);
+    // past one slice is reclaimed over the pushes after it. A settlement carries the rows its run
+    // wrote, so the slice also stops once it has read `PRUNE_BYTES` of the push's transaction, a
+    // mutation at a time, and a mutation goes only once its tokens have.
+    const allowance = new Allowance(this.ctx);
+    const start = await allowance.read();
+    for (let pruned = 0; pruned < PRUNE_SLICE; pruned += 1) {
+      if ((await allowance.read()) - start >= PRUNE_BYTES || (await allowance.spent())) return;
+      const mutation = await this.ctx.db
+        .query("mutations")
+        .withIndex("by_identity_and_replica_and_commitseq", (q) =>
+          q.eq("identity", identity).eq("replicaId", replicaId).lte("commitSeq", nextConsumed),
+        )
+        .first();
+      if (mutation === null) return;
       // A consumed mutation's request has ended, and Convex never reuses a request's id, so no
       // later push can name its token.
       const tokens = await this.ctx.db
@@ -171,8 +179,10 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
         .withIndex("by_replicaid_and_mutationid", (q) =>
           q.eq("replicaId", replicaId).eq("mutationId", mutation.mutationId),
         )
-        .collect();
+        .take(PRUNE_SLICE);
       for (const token of tokens) await this.ctx.db.delete("replays", token._id);
+      if (tokens.length === PRUNE_SLICE) return;
+      await this.ctx.db.delete("mutations", mutation._id);
     }
   }
 }

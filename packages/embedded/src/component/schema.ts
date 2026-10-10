@@ -362,9 +362,7 @@ export default defineSchema({
     reason: retentionReasonValidator,
     checkpointId: v.id("checkpoints").optional(),
     expiresAt: v.number(),
-  })
-    .index("by_fieldid_and_expiresat", ["fieldId", "expiresAt"])
-    .index("by_checkpointid", ["checkpointId"]),
+  }).index("by_fieldid_and_checkpointid_and_expiresat", ["fieldId", "checkpointId", "expiresAt"]),
 
   /** One field's collection pass in flight, so a second schedule starts no second pass. */
   passes: defineTable({ fieldId: v.id("fields"), limit: v.number() }).index("by_fieldid", [

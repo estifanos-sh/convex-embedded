@@ -21,38 +21,36 @@ type Selection = Infer<typeof collectionValidator>;
  * one to find by the same read, and no cursor is kept.
  */
 export class Collection {
-  readonly #allowance = new Allowance();
+  readonly #allowance: Allowance;
   readonly #holders: Holders;
 
   constructor(private readonly ctx: MutationCtx) {
+    this.#allowance = new Allowance(ctx);
     this.#holders = new Holders(ctx, this.#allowance);
   }
 
   /** Collects until the slice's allowance is spent; whether any selected page remains. */
   async run(selection: Selection): Promise<boolean> {
     for (;;) {
-      if (this.#allowance.spent) return true;
+      if (await this.#allowance.spent()) return true;
       const flag = await this.#next(selection);
       if (flag === null) return false;
       for (;;) {
-        const room = this.#allowance.room(COLLECT_HOLDERS);
+        const room = await this.#allowance.room(COLLECT_HOLDERS);
         if (room === 0) return true;
         const held = await this.ctx.db
           .query("holders")
           .withIndex("by_pageid_and_pending", (q) => q.eq("pageId", flag.pageId))
           .take(room);
-        this.#allowance.read(held);
         for (const holder of held) {
-          if (this.#allowance.spent) return true;
+          if (await this.#allowance.spent()) return true;
           await this.#holders.remove(holder);
         }
         if (held.length < room) break;
       }
-      if (this.#allowance.spent) return true;
+      if (await this.#allowance.spent()) return true;
       await this.ctx.db.delete("pages", flag.pageId);
-      this.#allowance.wrote();
       await this.ctx.db.delete("flags", flag._id);
-      this.#allowance.wrote(flag);
     }
   }
 
@@ -70,7 +68,6 @@ export class Collection {
               q.eq("replicaId", selection.replicaId).eq("identity", selection.identity),
             )
             .first();
-    this.#allowance.read(flag === null ? [] : [flag]);
     return flag;
   }
 }

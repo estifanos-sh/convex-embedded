@@ -712,6 +712,13 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     return [held.height, actor, counter, BigInt(ordinal)];
   }
 
+  /**
+   * The live pages of one tree in `span`. Spans come only from the tree's own reads: a fold's
+   * `Tree.ranges`, at most `RANGES` a round over the pages its changes reach, and a scan of one
+   * container's scope, which the projection bounds (`fits`) bound. A page is a leaf of at most
+   * `LEAF_BYTES` or a node of at most `2 ** STRIDE` entries, so a push's read is bounded by what
+   * its witness (at most 1,024 changes) touches, never by what the application stored.
+   */
   #range(fieldId: Id<"fields">, tree: ArenaTree, span?: readonly [string, string]) {
     return this.ctx.db
       .query("arenaPages")

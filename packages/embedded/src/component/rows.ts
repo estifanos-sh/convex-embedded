@@ -98,20 +98,19 @@ export const place = internalMutation({
   args: { pageId: v.id("pages"), settled: v.boolean() },
   returns: v.null(),
   handler: async (ctx, { pageId, settled }) => {
-    const allowance = new Allowance();
+    const allowance = new Allowance(ctx);
     const holders = new Holders(ctx, allowance);
-    const flags = new Flags(ctx, allowance);
+    const flags = new Flags(ctx);
     const flag = await flags.read(pageId);
-    const room = allowance.room(PENDING_HOLDERS);
+    const room = await allowance.room(PENDING_HOLDERS);
     const waiting = await ctx.db
       .query("holders")
       .withIndex("by_pageid_and_pending", (q) => q.eq("pageId", pageId).eq("pending", true))
       .take(room);
-    allowance.read(waiting);
     let filed = false;
     let done = 0;
     for (const holder of waiting) {
-      if (allowance.spent) break;
+      if (await allowance.spent()) break;
       if (flag === null || holder.generation < flag.generation) await holders.remove(holder);
       else if (await holders.settle(holder)) filed = true;
       else break;
@@ -146,10 +145,10 @@ export const prune = internalMutation({
   args: { pageId: v.id("pages") },
   returns: v.null(),
   handler: async (ctx, { pageId }) => {
-    const allowance = new Allowance();
+    const allowance = new Allowance(ctx);
     const holders = new Holders(ctx, allowance);
-    const flag = await new Flags(ctx, allowance).read(pageId);
-    const room = allowance.room(PRUNED_HOLDERS);
+    const flag = await new Flags(ctx).read(pageId);
+    const room = await allowance.room(PRUNED_HOLDERS);
     const stale = await ctx.db
       .query("holders")
       .withIndex("by_pageid_and_generation", (q) =>
@@ -158,9 +157,8 @@ export const prune = internalMutation({
           : q.eq("pageId", pageId).lt("generation", flag.generation),
       )
       .take(room);
-    allowance.read(stale);
     for (const holder of stale) {
-      if (allowance.spent) break;
+      if (await allowance.spent()) break;
       await holders.remove(holder);
     }
     if (room === 0 || stale.length > 0) {
