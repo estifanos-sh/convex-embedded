@@ -6,6 +6,7 @@ import { Allowance } from "./allowance";
 import { Collection, collectionValidator } from "./collection";
 import { FAN_ROWS, Fan, changedRowValidator, fanCursorValidator } from "./fan";
 import { Flags } from "./flags";
+import { Grants } from "./grants";
 import { Holders } from "./holders";
 import { Pages, pageInputValidator, pageValidator, scopeValidator } from "./pages";
 import { internalMutation, mutation, query } from "./server";
@@ -45,10 +46,34 @@ export const write = mutation({
     ...scopeValidator,
     replaces: v.optional(v.id("pages")),
     pages: v.array(pageInputValidator),
+    /** The granted registration group these pages are, when a hold writes them. */
+    grant: v.optional(v.string()),
   },
   returns: v.array(v.id("pages")),
-  handler: async (ctx, { replaces, pages, ...scope }) =>
-    await new Pages(ctx).write(scope, replaces, pages),
+  handler: async (ctx, { replaces, pages, grant, ...scope }) =>
+    await new Pages(ctx).write(scope, replaces, pages, grant),
+});
+
+/** The grant of a registration `digest` read under the scope, or `null` before the key exists. */
+export const sign = query({
+  args: { ...scopeValidator, digest: v.string() },
+  returns: v.union(v.string(), v.null()),
+  handler: async (ctx, { digest, ...scope }) => await new Grants(ctx).sign(scope, digest),
+});
+
+/**
+ * Whether `grant` is the deployment's grant of `digest` under the scope; a hold that finds no key
+ * makes it, so the registrations read after it are granted.
+ */
+export const redeem = mutation({
+  args: { ...scopeValidator, digest: v.string(), grant: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, { digest, grant, ...scope }) => {
+    const grants = new Grants(ctx);
+    if (await grants.verify(scope, digest, grant)) return true;
+    await grants.open();
+    return false;
+  },
 });
 
 export const close = mutation({

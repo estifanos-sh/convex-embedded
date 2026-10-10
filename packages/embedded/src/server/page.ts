@@ -12,7 +12,7 @@ import { ReplicaId } from "../component/ledger";
 import { Pages, boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
 import { currentRuntime } from "../contract/wire";
 import { WIRE_PAGE_BATCH, WIRE_PAGE_ROWS } from "../contract/generated";
-import { hashDocument } from "../lib/hash";
+import { hashDocument, hashValue } from "../lib/hash";
 import { record } from "../lib/record";
 import { unbase64 } from "../lib/base64";
 import { hex } from "../merge/identity";
@@ -81,6 +81,8 @@ const registrationValidator = v.object({
     replicaId: v.string(),
     epoch: v.number(),
   }),
+  /** The deployment's grant of this registration (`Grants`); empty before it has a key. */
+  grant: v.string(),
   groups: v.array(
     v.union(
       v.object({ closed: v.string() }),
@@ -414,7 +416,9 @@ export class Page {
         pages.push(...(await this.answers(ctx, request.runtime, pieces, [], prior, removed)));
       }
     }
-    return { pages, registration: { scope, groups } };
+    const digest = await hashValue({ scope, groups });
+    const grant = (await ctx.runQuery(rows.sign, { ...scope, digest })) ?? "";
+    return { pages, registration: { scope, grant, groups } };
   }
 
   /**
@@ -435,7 +439,22 @@ export class Page {
     }
     const { rows } = this.installation.component;
     const held: Held[] = [];
-    for (const group of registration.groups) {
+    const digest = await hashValue({ scope: read, groups: registration.groups });
+    if (!(await ctx.runMutation(rows.redeem, { ...scope, digest, grant: registration.grant }))) {
+      // An ungranted registration writes nothing: each page it names answers closed, and a page it
+      // re-ran is closed here too, so the replica opens its entries again and reads them granted.
+      for (const group of registration.groups) {
+        if ("closed" in group) {
+          held.push({ pageId: group.closed, closed: true });
+          continue;
+        }
+        if (group.replaces !== undefined)
+          await ctx.runMutation(rows.close, { ...scope, pageId: group.replaces });
+        for (const _ of group.pages) held.push({ pageId: group.replaces ?? "", closed: true });
+      }
+      return held;
+    }
+    for (const [index, group] of registration.groups.entries()) {
       if ("closed" in group) {
         held.push({ pageId: group.closed, closed: true });
         continue;
@@ -451,6 +470,7 @@ export class Page {
         ...scope,
         ...(group.replaces === undefined ? {} : { replaces: group.replaces }),
         pages: group.pages.map((page) => Page.held(page, true)),
+        grant: `${digest}:${index}`,
       });
       for (const [index] of group.pages.entries()) {
         held.push({ pageId: ids[index] ?? "" });

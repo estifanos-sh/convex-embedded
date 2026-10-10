@@ -227,11 +227,16 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     scope: Scope,
     replaces: Id<"pages"> | undefined,
     pages: readonly PageInput[],
+    grant?: string,
   ): Promise<Id<"pages">[]> {
+    const flags = new Flags(this.ctx);
+    if (grant !== undefined) {
+      const written = await this.#granted(flags, scope, grant, pages.length);
+      if (written !== undefined) return written;
+    }
     const ids: Id<"pages">[] = [];
     const allowance = new Allowance(this.ctx);
     const placing = new Holders(this.ctx, allowance);
-    const flags = new Flags(this.ctx);
     const shapes = new Set<string>();
     // Once the allowance is spent, each page left is written dirty and registers nothing, so the
     // device runs it again, alone, in a transaction of its own.
@@ -255,7 +260,11 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
         id = existing._id;
         await this.ctx.db.replace("pages", id, document);
       }
-      const flag = await flags.open({ _id: id, ...scope }, dirty || !registering);
+      const flag = await flags.open(
+        { _id: id, ...scope },
+        dirty || !registering,
+        grant === undefined ? undefined : `${grant}:${index}`,
+      );
       ids.push(id);
       if (!registering) continue;
       const reads = [
@@ -283,6 +292,31 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
         await flags.progress(flag, { ...building, through });
         registering = false;
       }
+    }
+    return ids;
+  }
+
+  /**
+   * The pages a granted group already wrote, in order, when every one of them is still held: a
+   * replay of a granted registration answers them and writes nothing.
+   */
+  async #granted(
+    flags: Flags,
+    scope: Scope,
+    grant: string,
+    count: number,
+  ): Promise<Id<"pages">[] | undefined> {
+    const ids: Id<"pages">[] = [];
+    for (let index = 0; index < count; index += 1) {
+      const flag = await flags.granted(`${grant}:${index}`);
+      if (
+        flag === null ||
+        flag.replicaId !== scope.replicaId ||
+        flag.identity !== scope.identity ||
+        flag.epoch !== scope.epoch
+      )
+        return undefined;
+      ids.push(flag.pageId);
     }
     return ids;
   }

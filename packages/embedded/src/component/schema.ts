@@ -23,6 +23,9 @@ export default defineSchema({
    * Whether a page must run again, kept apart from the page so the fan marks it without reading
    * its members (`Flags`).
    */
+  /** The deployment's secret, which keys its grants of page registrations (`Grants`). */
+  keys: defineTable({ secret: v.bytes() }),
+
   flags: defineTable({
     pageId: v.id("pages"),
     identity: v.optional(v.string()),
@@ -35,8 +38,11 @@ export default defineSchema({
     building: v.optional(
       v.object({ generation: v.number(), set: v.string(), through: v.string() }),
     ),
+    /** The granted registration group and piece that wrote the page, when a hold did. */
+    grant: v.optional(v.string()),
   })
     .index("by_pageid", ["pageId"])
+    .index("by_grant", ["grant"])
     .index("by_replicaid_and_identity_and_epoch_and_dirty", [
       "replicaId",
       "identity",

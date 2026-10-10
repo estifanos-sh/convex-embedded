@@ -752,6 +752,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         } | null>,
         Name
       >;
+      redeem: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          digest: string;
+          epoch: number;
+          grant: string;
+          identity?: string;
+          replicaId: string;
+        },
+        boolean,
+        Name
+      >;
       remove: FunctionReference<
         "mutation",
         "internal",
@@ -760,6 +773,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
       rotate: FunctionReference<"mutation", "internal", {}, number, Name>;
+      sign: FunctionReference<
+        "query",
+        "internal",
+        { digest: string; epoch: number; identity?: string; replicaId: string },
+        string | null,
+        Name
+      >;
       touch: FunctionReference<
         "mutation",
         "internal",
@@ -772,6 +792,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           epoch: number;
+          grant?: string;
           identity?: string;
           pages: Array<{
             args: any;
