@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use imbl::{OrdMap as PersistentOrdMap, Vector as PersistentVector};
+use imbl::OrdMap as PersistentOrdMap;
 
 use crate::hash::{PersistentMap, PersistentSet};
 
@@ -205,7 +205,7 @@ pub(super) struct TextState {
     retracts: PersistentMap<OperationId, Arc<[ScalarKey]>>,
     /// Every delivered retraction naming each scalar, shown or hidden, so an author's view can
     /// weigh the ones that author saw shown.
-    retractors: PersistentMap<ScalarKey, PersistentVector<OpRef>>,
+    retractors: PersistentMap<ScalarKey, PersistentMap<OperationId, OpRef>>,
     marks: MarkIndex,
     order: TextOrder,
     /// Whether the order's written chunks are all a projection must rebuild: false for a text
@@ -374,10 +374,11 @@ impl TextState {
             .filter_map(|id| self.key(*id))
             .collect::<Vec<_>>();
         for key in keys {
-            let retractors = self.retractors.entry(key).or_default();
-            if !retractors.iter().any(|retractor| retractor.id() == op.id()) {
-                retractors.push_back(op.clone());
-            }
+            self.retractors
+                .entry(key)
+                .or_default()
+                .entry(op.id())
+                .or_insert_with(|| op.clone());
         }
     }
 
@@ -549,7 +550,7 @@ impl TextState {
                 let insert = &self.inserts[&key.insert];
                 author.held(&insert.source)
                     && !self.retractors.get(key).is_some_and(|retractors| {
-                        retractors.iter().any(|retractor| author.held(retractor))
+                        retractors.values().any(|retractor| author.held(retractor))
                     })
             }
         }

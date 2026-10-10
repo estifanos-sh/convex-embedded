@@ -654,12 +654,12 @@ impl Txn<'_> {
             Ident::decode(&mapping.table)?;
         }
 
+        let rows = BatchRows::new(batch);
         let merge_seeds = if options.is_local() && !batch.merge_ops.is_empty() {
-            self.pre_capture_merge_seeds(batch)?
+            self.pre_capture_merge_seeds(batch, &rows)?
         } else {
             FxHashMap::default()
         };
-        let rows = BatchRows::new(batch);
         let initial_merge = if options.is_local() {
             self.initial_merge_values(batch, &rows)?
         } else {

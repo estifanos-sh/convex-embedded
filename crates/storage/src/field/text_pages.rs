@@ -1193,11 +1193,16 @@ impl TextRoot {
         let digest = pages.put(encode(&leaves));
         if let Some(previous) = previous {
             let held: Vec<Leaf> = fetch(store, &previous.digest).unwrap_or_default();
+            let written: HashSet<&str> = leaves
+                .iter()
+                .map(|leaf| leaf.digest.as_str())
+                .chain([digest.as_str()])
+                .collect();
             for page in held
                 .iter()
                 .map(|leaf| &leaf.digest)
                 .chain([&previous.digest])
-                .filter(|held| *held == &digest || leaves.iter().any(|leaf| &leaf.digest == *held))
+                .filter(|held| written.contains(held.as_str()))
             {
                 pages.held(page);
             }

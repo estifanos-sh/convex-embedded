@@ -50,6 +50,7 @@ impl Txn<'_> {
     pub(super) fn pre_capture_merge_seeds(
         &self,
         batch: &WriteBatch,
+        rows: &super::batch::BatchRows<'_>,
     ) -> Result<FxHashMap<(String, String, String), value::Value>, StorageError> {
         let mut seeds = FxHashMap::default();
         for op in &batch.merge_ops {
@@ -81,11 +82,7 @@ impl Txn<'_> {
             if matches!(op.operation, crate::types::MergeOperation::Plan { .. }) {
                 continue;
             }
-            if let Some(write) = batch
-                .doc_writes
-                .iter()
-                .find(|write| write.table == op.row.table && write.id == op.row.document_id)
-            {
+            if let Some(write) = rows.write(&op.row.table, &op.row.document_id) {
                 if let Some(value) = crate::data::Data::value_at(&write.data, &op.field)? {
                     seeds.insert(key, value);
                 }
@@ -112,15 +109,9 @@ impl Txn<'_> {
                 let Some(value) = crate::data::Data::value_at(&write.data, &field.field)? else {
                     continue;
                 };
-                let plan = batch
-                    .merge_seeds
-                    .iter()
-                    .find(|seed| {
-                        seed.row.table == write.table
-                            && seed.row.document_id == write.id
-                            && seed.field == field.field
-                    })
-                    .map(|seed| seed.plan.clone());
+                let plan = rows
+                    .plan(&write.table, &write.id, &field.field)
+                    .map(<[u8]>::to_vec);
                 values.push(InitialMergeValue {
                     table: write.table.clone(),
                     row_id: write.id.clone(),

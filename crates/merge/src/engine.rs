@@ -440,17 +440,19 @@ impl Engine {
         let mut contexts: Vec<([u8; 32], Vec<u8>)> = Vec::new();
         let mut nodes: Vec<Vec<u8>> = Vec::new();
         let mut filed: HashSet<Vec<u8>> = HashSet::default();
+        let mut seen_facts: HashSet<crate::image::Fact> = HashSet::default();
+        let mut seen_roots: HashSet<[u8; 32]> = HashSet::default();
         for (actor, counter) in context::ContextClock::named(&group.witness) {
             let Some((fact, context)) = self.context.exported(actor, counter) else {
                 continue;
             };
-            if !facts.contains(&fact) {
+            if seen_facts.insert(fact) {
                 facts.push(fact);
             }
             let Some((root, summary, bodies)) = context else {
                 continue;
             };
-            if contexts.iter().any(|(held, _)| *held == root) {
+            if !seen_roots.insert(root) {
                 continue;
             }
             contexts.push((root, summary));

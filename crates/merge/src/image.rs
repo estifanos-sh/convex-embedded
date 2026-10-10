@@ -48,7 +48,7 @@ const KEPT: u8 = 0x04;
 const COUNT: u8 = 0x05;
 
 /// One actor's latest group in the image's clock.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Fact {
     pub actor: [u8; 16],
     pub counter: u64,

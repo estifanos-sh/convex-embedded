@@ -686,14 +686,21 @@ fn owners(operations: &[Operation]) -> Result<(), Refusal> {
             _ => None,
         })
         .collect();
+    // Each create has at most one owning container, so the creates form a functional graph: a
+    // walk that reaches a create an earlier walk finished ends without a cycle, and every create is
+    // walked once.
+    let mut finished: HashSet<OperationId> = HashSet::default();
+    let mut walk: HashSet<OperationId> = HashSet::default();
     for (create, owner) in &creates {
         if owner == create {
             return Err(Refusal::OwnerNotUnique);
         }
         let mut cursor = *create;
-        let mut seen = HashSet::default();
         while let Some(owner) = creates.get(&cursor) {
-            if !seen.insert(cursor) {
+            if finished.contains(&cursor) {
+                break;
+            }
+            if !walk.insert(cursor) {
                 return Err(Refusal::OwnershipCycle);
             }
             let Some(Address::Created(container)) = operations
@@ -705,6 +712,7 @@ fn owners(operations: &[Operation]) -> Result<(), Refusal> {
             };
             cursor = container;
         }
+        finished.extend(walk.drain());
     }
     Ok(())
 }
