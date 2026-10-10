@@ -469,7 +469,11 @@ fn summary(reader: &mut crate::bytes::Reader<'_>) -> Option<Summary> {
             }))
         }
         0x01 => {
+            // A branch splits on one bit of a 16-byte actor; any other spelling names no trie.
             let at = usize::from(reader.byte()?);
+            if at >= 128 {
+                return None;
+            }
             let hash = reader.take(32)?.try_into().ok()?;
             let actor = actor(reader)?;
             let maximum = reader.vu64().ok()?;

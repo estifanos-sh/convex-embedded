@@ -118,48 +118,71 @@ impl MarkTree {
         After { stack }
     }
 
-    /// The nodes below `key`, and the rest; with `through`, the nodes at or below it.
+    /// The nodes below `key`, and the rest; with `through`, the nodes at or below it. The path is
+    /// walked down and rebuilt on the way back up without recursion: a peer orders the marks and
+    /// so the treap's shape, and a degenerate path must cost time, never the stack.
     fn split(
         node: Option<&Arc<Node>>,
         key: (&Point, &Priority),
         through: bool,
         order: &TextOrder,
     ) -> (Link, Link) {
-        let Some(node) = node else {
-            return (None, None);
-        };
-        let ordering = node
-            .start
-            .cmp(key.0, order)
-            .then_with(|| node.mark.cmp(key.1));
-        let left_of = ordering == Ordering::Less || (through && ordering == Ordering::Equal);
-        if left_of {
-            let (below, above) = Self::split(node.right.as_ref(), key, through, order);
-            (
-                Some(Self::rebuilt(node, node.left.clone(), below, order)),
-                above,
-            )
-        } else {
-            let (below, above) = Self::split(node.left.as_ref(), key, through, order);
-            (
-                below,
-                Some(Self::rebuilt(node, above, node.right.clone(), order)),
-            )
+        let mut path: Vec<(&Arc<Node>, bool)> = Vec::new();
+        let mut cursor = node;
+        while let Some(node) = cursor {
+            let ordering = node
+                .start
+                .cmp(key.0, order)
+                .then_with(|| node.mark.cmp(key.1));
+            let left_of = ordering == Ordering::Less || (through && ordering == Ordering::Equal);
+            path.push((node, left_of));
+            cursor = if left_of {
+                node.right.as_ref()
+            } else {
+                node.left.as_ref()
+            };
         }
+        let (mut below, mut above): (Link, Link) = (None, None);
+        for (node, left_of) in path.into_iter().rev() {
+            if left_of {
+                below = Some(Self::rebuilt(node, node.left.clone(), below, order));
+            } else {
+                above = Some(Self::rebuilt(node, above, node.right.clone(), order));
+            }
+        }
+        (below, above)
     }
 
-    /// Every node of `left` then every node of `right`.
+    /// Every node of `left` then every node of `right`, joined down the spine without recursion.
     fn join(left: Link, right: Link, order: &TextOrder) -> Link {
-        match (left, right) {
-            (None, other) | (other, None) => other,
-            (Some(left), Some(right)) => Some(if left.weight >= right.weight {
-                let joined = Self::join(left.right.clone(), Some(right), order);
-                Self::rebuilt(&left, left.left.clone(), joined, order)
+        // Each step keeps one node and continues into one of its sides: `true` keeps a left node
+        // whose right side is the rest, `false` a right node whose left side is.
+        let mut path: Vec<(Arc<Node>, bool)> = Vec::new();
+        let mut pair = (left, right);
+        let mut joined = loop {
+            pair = match pair {
+                (None, other) | (other, None) => break other,
+                (Some(held), Some(other)) => {
+                    if held.weight >= other.weight {
+                        let rest = (held.right.clone(), Some(other));
+                        path.push((held, true));
+                        rest
+                    } else {
+                        let rest = (Some(held), other.left.clone());
+                        path.push((other, false));
+                        rest
+                    }
+                }
+            };
+        };
+        for (node, kept_left) in path.into_iter().rev() {
+            joined = Some(if kept_left {
+                Self::rebuilt(&node, node.left.clone(), joined, order)
             } else {
-                let joined = Self::join(Some(left), right.left.clone(), order);
-                Self::rebuilt(&right, joined, right.right.clone(), order)
-            }),
+                Self::rebuilt(&node, joined, node.right.clone(), order)
+            });
         }
+        joined
     }
 
     fn rebuilt(node: &Node, left: Link, right: Link, order: &TextOrder) -> Arc<Node> {
