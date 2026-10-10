@@ -1,9 +1,10 @@
 import { v, type Infer } from "convex/values";
 
 import { hostedError } from "../lib/error";
+import { sha256Text } from "../lib/sha";
 import { internal } from "./_generated/api";
 import { Allowance } from "./allowance";
-import { Flags } from "./flags";
+import { Flags, type Building } from "./flags";
 import { Holders } from "./holders";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { WIRE_INBOX_PAGES } from "../contract/generated";
@@ -216,9 +217,10 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
 
   /**
    * Writes `pages`, the first over `replaces` when given, and answers their ids in order. A page
-   * re-run moves to its flag's next generation and keeps each holder it still reads, found by its
-   * digest, under it; `rows.prune` then deletes the holders of earlier generations, which a write
-   * fanned meanwhile reaches without marking the page.
+   * files its reads under its flag's building generation, keeping each holder it still reads,
+   * found by its digest, and publishes that generation once every read is filed; `rows.prune` then
+   * deletes the earlier ones, which a write fanned meanwhile reaches without marking the page.
+   * Until then the published read set stands, so the page stays found while it is registered.
    */
   async write(
     this: Pages<MutationCtx>,
@@ -253,51 +255,69 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
         id = existing._id;
         await this.ctx.db.replace("pages", id, document);
       }
-      const { generation, existed } = await flags.write(
-        { _id: id, ...scope },
-        dirty || !registering,
-      );
-      if (existed) await this.ctx.scheduler.runAfter(0, internal.rows.prune, { pageId: id });
+      const flag = await flags.open({ _id: id, ...scope }, dirty || !registering);
       ids.push(id);
       if (!registering) continue;
-      registering =
-        (await this.#shapes(allowance, shapes, read)) &&
-        (await this.#register(
-          allowance,
-          placing,
-          scope.replicaId,
-          id,
-          holders,
-          generation,
-          existed,
-        ));
-      if (!registering) await flags.mark(id, generation);
+      const reads = [
+        ...new Map(holders.map((holder) => [Holders.digest(holder), holder])),
+      ].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+      // A page that never filed a holder has none to keep.
+      const fresh = flag.generation < 0 && flag.building === undefined;
+      const set = sha256Text(reads.map(([digest]) => digest).join(","));
+      const building =
+        flag.building?.set === set
+          ? flag.building
+          : {
+              generation: Math.max(flag.generation, flag.building?.generation ?? -1) + 1,
+              set,
+              through: "",
+            };
+      const through = (await this.#shapes(allowance, shapes, read))
+        ? await this.#register(allowance, placing, scope.replicaId, id, reads, building, fresh)
+        : building.through;
+      if (through === undefined) {
+        await flags.publish(flag, building.generation);
+        if (flag.generation >= 0 || flag.building !== undefined)
+          await this.ctx.scheduler.runAfter(0, internal.rows.prune, { pageId: id });
+      } else {
+        await flags.progress(flag, { ...building, through });
+        registering = false;
+      }
     }
     return ids;
   }
 
-  /** Files the page's reads under `generation`; whether its allowance held out for all of them. */
+  /**
+   * Files the page's reads, in digest order, under the registration `building`, past the reads it
+   * filed already; `undefined` once every read is filed, else the last digest filed. A retry of
+   * the same read set skips the filed prefix at no cost and files at least the next read whenever
+   * its allowance admits one, so its `through` strictly advances until the set is published.
+   */
   async #register(
     this: Pages<MutationCtx>,
     allowance: Allowance,
     placing: Holders,
     replicaId: string,
     pageId: Id<"pages">,
-    holders: readonly Holder[],
-    generation: number,
-    existed: boolean,
-  ): Promise<boolean> {
-    const reads = new Map(holders.map((holder) => [Holders.key(holder), holder]));
-    for (const holder of reads.values()) {
-      if (await allowance.spent()) return false;
-      if (existed && (await this.#keep(pageId, holder, generation))) continue;
-      if (!(await placing.place(replicaId, pageId, holder, generation))) return false;
+    reads: readonly (readonly [string, Holder])[],
+    building: Building,
+    fresh: boolean,
+  ): Promise<string | undefined> {
+    let through = building.through;
+    for (const [digest, holder] of reads) {
+      if (digest <= through) continue;
+      if (await allowance.spent()) return through;
+      if (fresh || !(await this.#keep(pageId, holder, building.generation))) {
+        if (!(await placing.place(replicaId, pageId, holder, building.generation))) return through;
+      }
+      through = digest;
     }
-    return true;
+    return undefined;
   }
 
   /**
-   * Moves the page's holder of `read` to `generation`; whether it held one.
+   * Moves the page's holder of `read` to `generation`, once, so the prune after its publication
+   * keeps it; whether it held one.
    */
   async #keep(
     this: Pages<MutationCtx>,

@@ -31,6 +31,10 @@ export default defineSchema({
     dirty: v.boolean(),
     /** The page's run its current holders were filed under. */
     generation: v.number(),
+    /** A registration toward the next generation, while one is in progress (`Building`). */
+    building: v.optional(
+      v.object({ generation: v.number(), set: v.string(), through: v.string() }),
+    ),
   })
     .index("by_pageid", ["pageId"])
     .index("by_replicaid_and_identity_and_epoch_and_dirty", [
@@ -362,7 +366,9 @@ export default defineSchema({
     reason: retentionReasonValidator,
     checkpointId: v.id("checkpoints").optional(),
     expiresAt: v.number(),
-  }).index("by_fieldid_and_checkpointid_and_expiresat", ["fieldId", "checkpointId", "expiresAt"]),
+  })
+    .index("by_fieldid_and_checkpointid_and_expiresat", ["fieldId", "checkpointId", "expiresAt"])
+    .index("by_fieldid_and_expiresat", ["fieldId", "expiresAt"]),
 
   /** One field's collection pass in flight, so a second schedule starts no second pass. */
   passes: defineTable({ fieldId: v.id("fields"), limit: v.number() }).index("by_fieldid", [

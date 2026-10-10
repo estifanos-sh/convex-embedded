@@ -291,23 +291,31 @@ export class Retention {
     field: Doc<"fields">,
     spent: { budget: number; held: Collected["held"]; invalidated: Collected["invalidated"] },
   ): Promise<"done" | "held" | "starved"> {
-    const whole = await this.#hold(field._id, undefined);
-    if (whole !== null) {
-      spent.held.push({ reason: whole.reason });
-      return "held";
-    }
-    const latest = await this.#fields.checkpoint(field);
+    // Every unexpired hold is reported, read as the allowance admits.
     const allowance = new Allowance(this.ctx);
+    const now = readTime();
+    const pinned = new Set<Id<"checkpoints">>();
+    let whole = false;
+    for await (const hold of this.ctx.db
+      .query("holds")
+      .withIndex("by_fieldid_and_expiresat", (q) =>
+        q.eq("fieldId", field._id).gte("expiresAt", now),
+      )) {
+      if (await allowance.spent()) return "starved";
+      spent.held.push({
+        reason: hold.reason,
+        ...(hold.checkpointId === undefined ? {} : { checkpointId: hold.checkpointId }),
+      });
+      if (hold.checkpointId === undefined) whole = true;
+      else pinned.add(hold.checkpointId);
+    }
+    if (whole) return "held";
+    const latest = await this.#fields.checkpoint(field);
     for await (const checkpoint of this.ctx.db
       .query("checkpoints")
       .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", field._id))) {
       if (await allowance.spent()) return "starved";
-      if (checkpoint._id === latest?._id) continue;
-      const hold = await this.#hold(field._id, checkpoint._id);
-      if (hold !== null) {
-        spent.held.push({ reason: hold.reason, checkpointId: checkpoint._id });
-        continue;
-      }
+      if (checkpoint._id === latest?._id || pinned.has(checkpoint._id)) continue;
       if (spent.budget <= 0) return "starved";
       const removed = await this.#fields.checkpointRemove(checkpoint, spent.budget);
       spent.budget -= removed.deleted;
