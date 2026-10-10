@@ -9,6 +9,7 @@ use crate::OperationId;
 use super::{
     order::{Chunk, Cursor, Index, Item, Order},
     text::ScalarKey,
+    text_runs::Runs,
     text_walk::TextWalk,
     TextSegment,
 };
@@ -51,7 +52,7 @@ impl TextOrder {
         predecessor: Option<&ScalarKey>,
         segment: &TextSegment,
         visible_inserts: &PersistentSet<OperationId>,
-        retracted: &PersistentMap<ScalarKey, usize>,
+        retracted: &Runs<usize>,
     ) -> usize {
         let mut pieces = Self::pieces(segment, retracted)
             .into_iter()
@@ -113,7 +114,7 @@ impl TextOrder {
         &mut self,
         insert: &OperationId,
         visible_inserts: &PersistentSet<OperationId>,
-        retracted: &PersistentMap<ScalarKey, usize>,
+        retracted: &Runs<usize>,
     ) {
         let Some(starts) = self.locations.get(insert) else {
             return;
@@ -242,7 +243,7 @@ impl TextOrder {
         insert: &OperationId,
         (first, last): (u16, u16),
         visible_inserts: &PersistentSet<OperationId>,
-        retracted: &PersistentMap<ScalarKey, usize>,
+        retracted: &Runs<usize>,
     ) {
         if !self.locations.contains_key(insert) {
             return;
@@ -295,7 +296,7 @@ impl TextOrder {
         insert: &OperationId,
         offset: u16,
         visible_inserts: &PersistentSet<OperationId>,
-        retracted: &PersistentMap<ScalarKey, usize>,
+        retracted: &Runs<usize>,
     ) {
         let key = ScalarKey {
             insert: *insert,
@@ -334,7 +335,7 @@ impl TextOrder {
         at: usize,
         offset: u16,
         visible_inserts: &PersistentSet<OperationId>,
-        retracted: &PersistentMap<ScalarKey, usize>,
+        retracted: &Runs<usize>,
     ) {
         let source = entries[at].segment.clone();
         let left = source.piece(source.first, offset - 1);
@@ -353,10 +354,7 @@ impl TextOrder {
     }
 
     /// `segment` cut wherever retraction changes along it.
-    fn pieces(
-        segment: &TextSegment,
-        retracted: &PersistentMap<ScalarKey, usize>,
-    ) -> Vec<TextSegment> {
+    fn pieces(segment: &TextSegment, retracted: &Runs<usize>) -> Vec<TextSegment> {
         if retracted.is_empty() {
             return vec![segment.clone()];
         }
@@ -393,7 +391,7 @@ impl TextOrder {
     fn visible(
         segment: &TextSegment,
         visible_inserts: &PersistentSet<OperationId>,
-        retracted: &PersistentMap<ScalarKey, usize>,
+        retracted: &Runs<usize>,
     ) -> usize {
         let hidden = !visible_inserts.contains(&segment.insert)
             || retracted.contains_key(&ScalarKey {

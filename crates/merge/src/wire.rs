@@ -14,7 +14,7 @@ use base64::Engine as _;
 
 use crate::bytes::{self, VarintError};
 use crate::protocol::{Address, CanonicalValue, ContainerKind, Group, Operation};
-use crate::{GroupId, OperationId, ScalarId};
+use crate::{GroupId, OperationId, ScalarId, ScalarRun};
 
 /// `declaredBytes 4 || groupId 24 || contextRoot 32 || fieldLineage 32 || count 2`,
 /// then `count` operations, then the witness of the context the root digests, which runs to the
@@ -161,13 +161,14 @@ fn read_string(reader: &mut Reader<'_>) -> Result<String, WireError> {
 /// operation then offset with no two runs of one operation touching. Strictness is what rejects
 /// a duplicate, and refusing a touching pair is what gives one set of scalars exactly one
 /// encoding. The list expands to at most [`MAX_REFERENCED_SCALARS`] scalars.
-fn read_scalar_ids(reader: &mut Reader<'_>) -> Result<Vec<ScalarId>, WireError> {
+fn read_scalar_ids(reader: &mut Reader<'_>) -> Result<Vec<ScalarRun>, WireError> {
     let runs = reader.vu32()?;
     if runs == 0 {
         return Err(WireError::NonCanonical);
     }
     let mut previous: Option<(OperationId, usize)> = None;
     let mut ids = Vec::new();
+    let mut named = 0;
     for _ in 0..runs {
         let operation = read_operation_id(reader)?;
         let first = u16::from_be_bytes([reader.byte()?, reader.byte()?]);
@@ -185,13 +186,15 @@ fn read_scalar_ids(reader: &mut Reader<'_>) -> Result<Vec<ScalarId>, WireError> 
                 _ => return Err(WireError::NonCanonical),
             }
         }
-        if ids.len() + count > MAX_REFERENCED_SCALARS {
+        if named + count > MAX_REFERENCED_SCALARS {
             return Err(WireError::LimitExceeded);
         }
-        ids.extend((first..=last).map(|scalar_offset| ScalarId {
+        named += count;
+        ids.push(ScalarRun {
             operation_id: operation,
-            scalar_offset,
-        }));
+            first,
+            last,
+        });
         previous = Some((operation, end));
     }
     Ok(ids)
@@ -224,14 +227,7 @@ fn read_bigint(reader: &mut Reader<'_>) -> Result<String, WireError> {
     if magnitude[0] == 0 {
         return Err(WireError::NonCanonical);
     }
-    let mut value = num_bigint::BigInt::from(0);
-    for byte in magnitude {
-        value = (value << 8) + num_bigint::BigInt::from(*byte);
-    }
-    if negative {
-        value = -value;
-    }
-    Ok(value.to_string())
+    Ok(crate::integer::Integer::from_magnitude(negative, magnitude).to_string())
 }
 
 fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, WireError> {
@@ -640,30 +636,30 @@ fn read_text_or_tree(
         0x0b => Operation::TextRetract {
             id,
             container_id,
-            scalar_ids: read_scalar_ids(reader)?,
+            scalars: read_scalar_ids(reader)?,
         },
         0x0c => {
-            let scalar_ids = read_scalar_ids(reader)?;
+            let scalars = read_scalar_ids(reader)?;
             let key = read_string(reader)?;
             let value = read_value(reader, 0)?;
             let affinity = affinity_of(read_affinity(reader)?);
             Operation::TextMarkAssign {
                 id,
                 container_id,
-                scalar_ids,
+                scalars,
                 key,
                 value,
                 affinity,
             }
         }
         0x0d => {
-            let scalar_ids = read_scalar_ids(reader)?;
+            let scalars = read_scalar_ids(reader)?;
             let key = read_string(reader)?;
             let affinity = affinity_of(read_affinity(reader)?);
             Operation::TextMarkRetract {
                 id,
                 container_id,
-                scalar_ids,
+                scalars,
                 key,
                 affinity,
             }

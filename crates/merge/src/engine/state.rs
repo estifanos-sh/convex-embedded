@@ -7,7 +7,7 @@ use crate::hash::HashSet;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use num_bigint::BigInt;
+use crate::integer::Integer;
 
 use super::{MaterializedMapEntry, OpRef, Operation, Priority};
 use crate::OperationId;
@@ -73,25 +73,25 @@ impl CellState {
 /// An exact signed sum. Taking a contribution back subtracts it; nothing is replayed.
 #[derive(Default, Clone)]
 pub(super) struct CountState {
-    sum: BigInt,
+    sum: Integer,
 }
 
 impl CountState {
     pub(super) fn add(&mut self, op: &OpRef) {
         if let Operation::CountAdd { delta, .. } = op.operation() {
-            self.sum += parse_delta(delta);
+            self.sum.add(&parse_delta(delta));
         }
     }
 
     pub(super) fn remove(&mut self, op: &OpRef) {
         if let Operation::CountAdd { delta, .. } = op.operation() {
-            self.sum -= parse_delta(delta);
+            self.sum.subtract(&parse_delta(delta));
         }
     }
 
     /// Start from a sum an image carries in place of the additions behind it.
-    pub(super) fn start(&mut self, sum: &BigInt) {
-        self.sum += sum;
+    pub(super) fn start(&mut self, sum: &Integer) {
+        self.sum.add(sum);
     }
 
     pub(super) fn observed(&self) -> super::Observed {
@@ -104,8 +104,8 @@ impl CountState {
 }
 
 /// A delta the wire decoder validated as a canonical integer; anything else adds nothing.
-fn parse_delta(delta: &str) -> BigInt {
-    delta.parse::<BigInt>().unwrap_or_default()
+fn parse_delta(delta: &str) -> Integer {
+    Integer::parse(delta).unwrap_or_default()
 }
 
 /// Add-wins membership. A retraction carries the frozen set of contributions it covers, so

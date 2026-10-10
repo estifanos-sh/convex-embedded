@@ -42,6 +42,7 @@ mod text_mark_index;
 mod text_mark_tree;
 mod text_marks;
 mod text_order;
+mod text_runs;
 mod text_scalars;
 mod text_walk;
 mod tree;

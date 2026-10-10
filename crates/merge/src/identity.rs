@@ -81,6 +81,46 @@ pub struct ScalarId {
     pub scalar_offset: u16,
 }
 
+/// One insertion's scalars from `first` through `last`, the way the wire spells a list of them:
+/// a retraction or a mark is held as its runs, never one identity per scalar.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct ScalarRun {
+    pub operation_id: OperationId,
+    pub first: u16,
+    pub last: u16,
+}
+
+impl ScalarRun {
+    /// Each scalar of the run, in offset order.
+    pub fn scalars(self) -> impl Iterator<Item = ScalarId> {
+        (self.first..=self.last).map(move |scalar_offset| ScalarId {
+            operation_id: self.operation_id,
+            scalar_offset,
+        })
+    }
+
+    #[must_use]
+    pub const fn first_scalar(self) -> ScalarId {
+        ScalarId {
+            operation_id: self.operation_id,
+            scalar_offset: self.first,
+        }
+    }
+
+    /// Whether `runs`, ascending by insertion and then offset as the wire requires, name `scalar`.
+    #[must_use]
+    pub fn named(runs: &[Self], scalar: ScalarId) -> bool {
+        let at = runs.partition_point(|run| {
+            (run.operation_id, run.first) <= (scalar.operation_id, scalar.scalar_offset)
+        });
+        at.checked_sub(1)
+            .and_then(|at| runs.get(at))
+            .is_some_and(|run| {
+                run.operation_id == scalar.operation_id && scalar.scalar_offset <= run.last
+            })
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct IdentityKey([u8; IDENTITY_KEY_BYTES]);
 

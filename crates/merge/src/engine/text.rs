@@ -1,15 +1,11 @@
-use crate::hash::HashSet;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, OnceLock},
-};
+use std::sync::{Arc, OnceLock};
 
 use imbl::OrdMap as PersistentOrdMap;
 
 use crate::hash::{PersistentMap, PersistentSet};
 
 use crate::protocol::TextMarkAffinity;
-use crate::{OperationId, ScalarId};
+use crate::{OperationId, ScalarId, ScalarRun};
 
 use super::{
     text_keys::VisibleKeys,
@@ -17,6 +13,7 @@ use super::{
     text_mark_tree::{MarkTree, Point},
     text_marks::MarkSweep,
     text_order::{TextOrder, TextOrderPosition},
+    text_runs::Runs,
     text_scalars::MarkedScalars,
     view::Author,
     MarkBoundaryAffinity, MaterializedTextMark, MaterializedTextScalar, OpRef, Operation, Priority,
@@ -33,16 +30,16 @@ pub(super) enum EndBound {
 }
 
 pub(super) struct MarkWindow {
-    pub(super) targets: HashSet<ScalarId>,
+    pub(super) targets: Arc<[ScalarRun]>,
     pub(super) start: StartBound,
     pub(super) end: EndBound,
 }
 
 impl MarkWindow {
     /// A window bounding nothing: the mark covers only the scalars it names.
-    pub(super) fn named(targets: &[ScalarId], first: ScalarId) -> Self {
+    pub(super) fn named(targets: &[ScalarRun], first: ScalarId) -> Self {
         Self {
-            targets: targets.iter().copied().collect(),
+            targets: targets.into(),
             start: StartBound::At(first),
             end: EndBound::Through(first),
         }
@@ -54,17 +51,17 @@ impl MarkWindow {
         window: crate::image::Window,
     ) -> Option<Self> {
         use crate::image::{Bound, Window};
-        let (crate::protocol::Operation::TextMarkAssign { scalar_ids, .. }
-        | crate::protocol::Operation::TextMarkRetract { scalar_ids, .. }) = operation
+        let (crate::protocol::Operation::TextMarkAssign { scalars, .. }
+        | crate::protocol::Operation::TextMarkRetract { scalars, .. }) = operation
         else {
             return None;
         };
-        let first = *scalar_ids.first()?;
+        let first = scalars.first()?.first_scalar();
         match window {
             Window::Skip => None,
-            Window::Named => Some(Self::named(scalar_ids, first)),
+            Window::Named => Some(Self::named(scalars, first)),
             Window::Span { start, end } => Some(Self {
-                targets: scalar_ids.iter().copied().collect(),
+                targets: scalars.as_slice().into(),
                 start: match start {
                     Bound::Holding(scalar) => StartBound::At(scalar),
                     Bound::Beside(scalar) => StartBound::After(Some(scalar)),
@@ -80,7 +77,7 @@ impl MarkWindow {
     }
 
     pub(super) fn frozen(
-        targets: &[ScalarId],
+        targets: &[ScalarRun],
         (first, last): (ScalarId, ScalarId),
         affinity: TextMarkAffinity,
         neighbours: (Option<ScalarId>, Option<ScalarId>),
@@ -94,14 +91,14 @@ impl MarkWindow {
             MarkBoundaryAffinity::Expand => EndBound::Before(neighbours.1),
         };
         Self {
-            targets: targets.iter().copied().collect(),
+            targets: targets.into(),
             start,
             end,
         }
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub(super) struct ScalarKey {
     pub(super) insert: OperationId,
     pub(super) offset: u16,
@@ -123,28 +120,42 @@ impl ScalarKey {
     }
 }
 
-/// An insertion's characters. An ASCII text is read byte by byte from the operation that carries
-/// it, which the insertion keeps as its source anyway, so it holds no second copy; any other text
-/// is held decoded, one `char` per scalar, because there a scalar offset is not a byte offset.
+/// An insertion's characters, read from the operation that carries them, which the insertion
+/// keeps as its source anyway, so it holds no second copy. An ASCII text is indexed byte by byte;
+/// any other keeps the byte offset of every `STRIDE`th scalar, so reaching a scalar walks at most
+/// `STRIDE - 1` characters past one of them.
 #[derive(Clone)]
 enum Characters {
     Ascii(usize),
-    Wide(Arc<[char]>),
+    Wide { length: usize, offsets: Arc<[u32]> },
 }
+
+/// How many scalars of a non-ASCII insertion share one recorded byte offset.
+const STRIDE: usize = 64;
 
 impl Characters {
     fn new(text: &str) -> Self {
         if text.is_ascii() {
-            Self::Ascii(text.len())
-        } else {
-            Self::Wide(text.chars().collect::<Vec<_>>().into())
+            return Self::Ascii(text.len());
+        }
+        let mut length = 0;
+        let mut offsets = Vec::new();
+        for (byte, _) in text.char_indices() {
+            if length % STRIDE == 0 {
+                offsets.push(u32::try_from(byte).unwrap_or(u32::MAX));
+            }
+            length += 1;
+        }
+        Self::Wide {
+            length,
+            offsets: offsets.into(),
         }
     }
 
     fn len(&self) -> usize {
         match self {
             Self::Ascii(len) => *len,
-            Self::Wide(characters) => characters.len(),
+            Self::Wide { length, .. } => *length,
         }
     }
 
@@ -152,18 +163,36 @@ impl Characters {
         self.len() == 0
     }
 
-    fn at(&self, source: &OpRef, offset: usize) -> char {
+    /// The byte offset in `text` of scalar `offset`.
+    fn byte(&self, text: &str, offset: usize) -> usize {
         match self {
-            Self::Ascii(_) => char::from(inserted(source).as_bytes()[offset]),
-            Self::Wide(characters) => characters[offset],
+            Self::Ascii(_) => offset,
+            Self::Wide { length, .. } if offset >= *length => text.len(),
+            Self::Wide { offsets, .. } => {
+                let from = offsets
+                    .get(offset / STRIDE)
+                    .map_or(0, |byte| usize::try_from(*byte).unwrap_or(usize::MAX));
+                text[from..]
+                    .char_indices()
+                    .nth(offset % STRIDE)
+                    .map_or(text.len(), |(at, _)| from + at)
+            }
         }
     }
 
+    fn at(&self, source: &OpRef, offset: usize) -> char {
+        let text = inserted(source);
+        text[self.byte(text, offset)..]
+            .chars()
+            .next()
+            .unwrap_or_default()
+    }
+
     fn run(&self, source: &OpRef, first: usize, last: usize) -> String {
-        match self {
-            Self::Ascii(_) => inserted(source)[first..=last].to_owned(),
-            Self::Wide(characters) => characters[first..=last].iter().collect(),
-        }
+        let text = inserted(source);
+        let start = self.byte(text, first);
+        let end = self.byte(text, last + 1);
+        text[start..end].to_owned()
     }
 }
 
@@ -201,18 +230,19 @@ pub(super) struct TextState {
     root_children: Children,
     children: PersistentMap<OperationId, AnchoredChildren>,
     visible_inserts: PersistentSet<OperationId>,
-    retracted: PersistentMap<ScalarKey, usize>,
-    retracts: PersistentMap<OperationId, Arc<[ScalarKey]>>,
+    /// How many applied retractions name each scalar.
+    retracted: Runs<usize>,
+    /// The retractions applied, each once.
+    retracts: PersistentSet<OperationId>,
     /// Every delivered retraction naming each scalar, shown or hidden, so an author's view can
     /// weigh the ones that author saw shown.
-    retractors: PersistentMap<ScalarKey, PersistentMap<OperationId, OpRef>>,
+    retractors: Runs<PersistentMap<OperationId, OpRef>>,
     marks: MarkIndex,
     order: TextOrder,
     /// Whether the order's written chunks are all a projection must rebuild: false for a text
     /// never projected, and after a mark or an order rebuild changed what any chunk renders.
     chunked: bool,
     rendered: OnceLock<Arc<[MaterializedTextScalar]>>,
-    plain: OnceLock<Arc<[MaterializedTextScalar]>>,
 }
 
 impl TextState {
@@ -260,7 +290,6 @@ impl TextState {
 
     fn changed(&mut self) {
         self.rendered = OnceLock::new();
-        self.plain = OnceLock::new();
     }
 
     pub(super) fn insert(&mut self, op: &OpRef) {
@@ -361,7 +390,8 @@ impl TextState {
         if let Some((start, last)) = placement {
             self.order.touch(end(start).as_ref(), end(last).as_ref());
         }
-        for target in window.targets.iter().map(|id| ScalarKey::of(*id)) {
+        for target in window.targets.iter().flat_map(|run| run.scalars()) {
+            let target = ScalarKey::of(target);
             self.order.touch(Some(&target), Some(&target));
         }
     }
@@ -374,20 +404,37 @@ impl TextState {
 
     /// Record a delivered retraction, whether or not its group is shown.
     pub(super) fn retract(&mut self, op: &OpRef) {
-        let Operation::TextRetract { scalar_ids, .. } = op.operation() else {
+        let Operation::TextRetract { scalars, .. } = op.operation() else {
             return;
         };
-        let keys = scalar_ids
-            .iter()
-            .filter_map(|id| self.key(*id))
-            .collect::<Vec<_>>();
-        for key in keys {
-            self.retractors
-                .entry(key)
-                .or_default()
-                .entry(op.id())
-                .or_insert_with(|| op.clone());
+        let runs = self.held_runs(scalars);
+        let id = op.id();
+        for (insert, span) in runs {
+            self.retractors.update(
+                insert,
+                span,
+                &|left, right| {
+                    left.len() == right.len() && left.keys().all(|key| right.contains_key(key))
+                },
+                &|held| {
+                    let mut retractors = held.cloned().unwrap_or_default();
+                    retractors.entry(id).or_insert_with(|| op.clone());
+                    Some(retractors)
+                },
+            );
         }
+    }
+
+    /// The part of each run this text holds: its insertion placed, and its offsets cut at the
+    /// insertion's length.
+    fn held_runs(&self, runs: &[ScalarRun]) -> Vec<(OperationId, (u16, u16))> {
+        runs.iter()
+            .filter_map(|run| {
+                let length = self.inserts.get(&run.operation_id)?.characters.len();
+                let last = u16::try_from(length.checked_sub(1)?).ok()?.min(run.last);
+                (run.first <= last).then_some((run.operation_id, (run.first, last)))
+            })
+            .collect()
     }
 
     pub(super) fn add(&mut self, op: &OpRef, window: Option<Arc<MarkWindow>>) {
@@ -397,19 +444,18 @@ impl TextState {
                 self.order
                     .refresh_insert(id, &self.visible_inserts, &self.retracted);
             }
-            Operation::TextRetract { id, scalar_ids, .. } => {
-                let keys: Arc<[ScalarKey]> = scalar_ids
-                    .iter()
-                    .filter_map(|id| self.key(*id))
-                    .collect::<Vec<_>>()
-                    .into();
-                if self.retracts.insert(*id, Arc::clone(&keys)).is_some() {
+            Operation::TextRetract { id, scalars, .. } => {
+                if self.retracts.insert(*id).is_some() {
                     return;
                 }
-                for key in keys.iter() {
-                    *self.retracted.entry(*key).or_insert(0) += 1;
+                let runs = self.held_runs(scalars);
+                for (insert, span) in &runs {
+                    self.retracted
+                        .update(*insert, *span, &|left, right| left == right, &|count| {
+                            Some(count.copied().unwrap_or(0) + 1)
+                        });
                 }
-                self.settle(&keys);
+                self.settle(&runs);
             }
             Operation::TextMarkAssign { key, .. } | Operation::TextMarkRetract { key, .. } => {
                 let Some(window) = window else { return };
@@ -422,23 +468,12 @@ impl TextState {
         self.changed();
     }
 
-    /// Re-weigh the runs of scalars whose retraction changed.
-    fn settle(&mut self, keys: &[ScalarKey]) {
-        let mut offsets: BTreeMap<OperationId, Vec<u16>> = BTreeMap::new();
-        for key in keys {
-            offsets.entry(key.insert).or_default().push(key.offset);
-        }
-        for (insert, mut offsets) in offsets {
-            offsets.sort_unstable();
-            offsets.dedup();
-            for run in offsets.chunk_by(|left, right| left + 1 == *right) {
-                self.order.settle(
-                    &insert,
-                    (run[0], run[run.len() - 1]),
-                    &self.visible_inserts,
-                    &self.retracted,
-                );
-            }
+    /// Re-weigh the runs of scalars whose retraction changed. The wire's runs ascend and never
+    /// touch, so each is one stretch to settle.
+    fn settle(&mut self, runs: &[(OperationId, (u16, u16))]) {
+        for (insert, span) in runs {
+            self.order
+                .settle(insert, *span, &self.visible_inserts, &self.retracted);
         }
     }
 
@@ -566,10 +601,11 @@ impl TextState {
 
     /// The named scalars earliest and latest in the text's order, hidden ones included, or `None`
     /// when the text holds none of them.
-    pub(super) fn ends(&self, scalar_ids: &[ScalarId]) -> Option<(ScalarId, ScalarId)> {
-        let placed = scalar_ids
+    pub(super) fn ends(&self, scalars: &[ScalarRun]) -> Option<(ScalarId, ScalarId)> {
+        let placed = scalars
             .iter()
-            .filter_map(|id| Some((self.order.place(&self.key(*id)?)?, *id)));
+            .flat_map(|run| run.scalars())
+            .filter_map(|id| Some((self.order.place(&self.key(id)?)?, id)));
         let (mut first, mut last) = (None, None);
         for (place, id) in placed {
             if first.as_ref().is_none_or(|(at, _)| place < *at) {
@@ -590,14 +626,14 @@ impl TextState {
     /// passes over each insertion it never held whole, so hidden history costs its segments.
     pub(super) fn skips(
         &self,
-        scalar_ids: &[ScalarId],
+        scalars: &[ScalarRun],
         (first, last): (ScalarId, ScalarId),
         author: Option<Author<'_>>,
     ) -> bool {
         let (Some(from), Some(to)) = (self.key(first), self.key(last)) else {
             return false;
         };
-        let named: HashSet<ScalarKey> = scalar_ids.iter().filter_map(|id| self.key(*id)).collect();
+        let listed = |key: &ScalarKey| ScalarRun::named(scalars, key.scalar());
         let Some(author) = author else {
             let (Some(start), Some(end)) = (
                 self.order.visible_before(&from),
@@ -606,9 +642,11 @@ impl TextState {
                 return false;
             };
             let between = end.saturating_sub(start + usize::from(self.shown(&from)));
-            let named = named
+            let named = scalars
                 .iter()
-                .filter(|key| **key != from && **key != to && self.shown(key))
+                .flat_map(|run| run.scalars())
+                .filter_map(|id| self.key(id))
+                .filter(|key| *key != from && *key != to && self.shown(key))
                 .count();
             return between > named;
         };
@@ -631,7 +669,7 @@ impl TextState {
                         insert: segment.insert,
                         offset,
                     };
-                    if !named.contains(&key) && self.held(&key, Some(author)) {
+                    if !listed(&key) && self.held(&key, Some(author)) {
                         return true;
                     }
                 }

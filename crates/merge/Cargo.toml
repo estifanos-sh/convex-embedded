@@ -11,5 +11,4 @@ workspace = true
 [dependencies]
 base64 = { workspace = true }
 imbl = { workspace = true }
-num-bigint = { workspace = true }
 sha2 = { workspace = true }

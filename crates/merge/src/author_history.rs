@@ -81,13 +81,15 @@ impl AuthorHistory {
             }
             ProtocolOperation::TextRetract {
                 container_id,
-                scalar_ids,
+                scalars,
                 ..
             } => {
-                self.scalars
-                    .entry(*container_id)
-                    .or_default()
-                    .retract(scalar_ids.iter().map(scalar));
+                self.scalars.entry(*container_id).or_default().retract(
+                    scalars
+                        .iter()
+                        .flat_map(|run| run.scalars())
+                        .map(|id| scalar(&id)),
+                );
             }
             ProtocolOperation::TreeInsert {
                 id,

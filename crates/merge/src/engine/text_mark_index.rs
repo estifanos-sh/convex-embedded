@@ -1,13 +1,12 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
-use imbl::{OrdMap as PersistentOrdMap, Vector as PersistentVector};
-
-use crate::hash::PersistentMap;
+use imbl::OrdMap as PersistentOrdMap;
 
 use super::{
     text::{MarkWindow, ScalarKey},
     text_mark_tree::{MarkTree, Point},
     text_order::TextOrder,
+    text_runs::Runs,
     MaterializedTextMark, OpRef, Operation, Priority,
 };
 
@@ -25,7 +24,8 @@ pub(super) type Winners<'a> = BTreeMap<&'a str, &'a MarkEntry>;
 #[derive(Clone, Default)]
 pub(super) struct MarkIndex {
     marks: PersistentOrdMap<Priority, MarkEntry>,
-    named: PersistentMap<ScalarKey, PersistentVector<Priority>>,
+    /// The marks naming each scalar, by run.
+    named: Runs<Arc<[Priority]>>,
     tree: MarkTree,
 }
 
@@ -63,11 +63,17 @@ impl MarkIndex {
         if self.marks.insert(priority.clone(), entry).is_some() {
             return;
         }
-        for target in window.targets.iter().map(|id| ScalarKey::of(*id)) {
-            self.named
-                .entry(target)
-                .or_default()
-                .push_back(priority.clone());
+        for run in window.targets.iter() {
+            self.named.update(
+                run.operation_id,
+                (run.first, run.last),
+                &|left, right| left == right,
+                &|held| {
+                    let mut marks = held.map_or_else(Vec::new, |held| held.to_vec());
+                    marks.push(priority.clone());
+                    Some(marks.into())
+                },
+            );
         }
         if let Some(placed) = placement {
             self.tree.insert(priority, placed, order);
@@ -95,7 +101,7 @@ impl MarkIndex {
         self.named
             .get(key)
             .into_iter()
-            .flatten()
+            .flat_map(|marks| marks.iter())
             .map(|priority| &self.marks[priority])
     }
 

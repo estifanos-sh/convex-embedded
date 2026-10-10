@@ -100,7 +100,7 @@ pub struct Image<'a> {
     pub nodes: Vec<&'a [u8]>,
     pub groups: Vec<Kept>,
     /// Each count's sum by container, the root as `""`.
-    pub counts: Vec<(crate::protocol::Address, num_bigint::BigInt)>,
+    pub counts: Vec<(crate::protocol::Address, crate::integer::Integer)>,
 }
 
 /// The operations of one group an image keeps, gathered from their records.
@@ -242,9 +242,7 @@ impl<'a> Image<'a> {
                     if !crate::protocol::is_decimal(sum) {
                         return Err(WireError::NonCanonical);
                     }
-                    let sum = sum
-                        .parse::<num_bigint::BigInt>()
-                        .map_err(|_| WireError::NonCanonical)?;
+                    let sum = crate::integer::Integer::parse(sum).ok_or(WireError::NonCanonical)?;
                     counts.push((container, sum));
                 }
                 _ => return Err(WireError::UnknownTag),

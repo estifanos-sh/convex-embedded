@@ -11,7 +11,7 @@ use std::sync::Arc;
 use super::context::{ContextClock, Unresolved};
 use super::{Author, Closure, Engine, GroupRecord, KindState, OpRef, Operation, Wait};
 use crate::protocol::{Address, CanonicalValue, ContainerKind, Group, TextMarkAffinity};
-use crate::{GroupId, OperationId, ScalarId};
+use crate::{GroupId, OperationId, ScalarRun};
 
 impl Engine {
     pub(super) fn enqueue(&mut self, group: Arc<Group>, trusted: bool) {
@@ -330,14 +330,14 @@ impl Engine {
             Operation::TextMarkAssign {
                 id,
                 container_id,
-                scalar_ids,
+                scalars,
                 affinity,
                 ..
             }
             | Operation::TextMarkRetract {
                 id,
                 container_id,
-                scalar_ids,
+                scalars,
                 affinity,
                 ..
             } => {
@@ -348,7 +348,7 @@ impl Engine {
                     Frozen::Current => None,
                     Frozen::Known => Some(Author::new(op)),
                 };
-                let window = self.frozen_window(*container_id, scalar_ids, *affinity, author);
+                let window = self.frozen_window(*container_id, scalars, *affinity, author);
                 match window {
                     Some(window) => {
                         self.windows.insert(*id, Arc::new(window));
@@ -391,29 +391,29 @@ impl Engine {
     fn frozen_window(
         &self,
         container_id: Address,
-        scalar_ids: &[ScalarId],
+        scalars: &[ScalarRun],
         affinity: TextMarkAffinity,
         author: Option<Author<'_>>,
     ) -> Option<super::MarkWindow> {
-        let listed = *scalar_ids.first()?;
+        let listed = scalars.first()?.first_scalar();
         let Some(KindState::Text(state)) = self.slots.get(&container_id).map(|slot| &slot.out)
         else {
-            return Some(super::MarkWindow::named(scalar_ids, listed));
+            return Some(super::MarkWindow::named(scalars, listed));
         };
         // A mark names a set of scalars; the wire spells it in ascending identity order, so its
         // ends are the named scalars earliest and latest in the text, never the list's ends.
-        let Some((first, last)) = state.ends(scalar_ids) else {
-            return Some(super::MarkWindow::named(scalar_ids, listed));
+        let Some((first, last)) = state.ends(scalars) else {
+            return Some(super::MarkWindow::named(scalars, listed));
         };
-        if state.skips(scalar_ids, (first, last), author) {
+        if state.skips(scalars, (first, last), author) {
             return None;
         }
         // A named end the author never held bounds nothing: the mark covers only what it names.
         let Some(neighbours) = state.neighbours(first, last, author) else {
-            return Some(super::MarkWindow::named(scalar_ids, first));
+            return Some(super::MarkWindow::named(scalars, first));
         };
         Some(super::MarkWindow::frozen(
-            scalar_ids,
+            scalars,
             (first, last),
             affinity,
             neighbours,

@@ -341,13 +341,14 @@ impl Engine {
                     self.insert_length(source, scalar.operation_id, true)?,
                 )
             }),
-            Operation::TextRetract { scalar_ids, .. }
-            | Operation::TextMarkAssign { scalar_ids, .. }
-            | Operation::TextMarkRetract { scalar_ids, .. } => {
-                // The wire lists a run's scalars together, so each insertion is judged once.
+            Operation::TextRetract { scalars, .. }
+            | Operation::TextMarkAssign { scalars, .. }
+            | Operation::TextMarkRetract { scalars, .. } => {
+                // The wire lists one insertion's runs together, so each insertion is judged once,
+                // and a run is in range exactly when its last scalar is.
                 let mut judged: Option<(OperationId, usize)> = None;
-                for scalar in scalar_ids {
-                    let insert = scalar.operation_id;
+                for run in scalars {
+                    let insert = run.operation_id;
                     let length = match judged {
                         Some((held, length)) if held == insert => length,
                         _ => {
@@ -356,7 +357,13 @@ impl Engine {
                             length
                         }
                     };
-                    within_insert(scalar, length)?;
+                    within_insert(
+                        &ScalarId {
+                            operation_id: insert,
+                            scalar_offset: run.last,
+                        },
+                        length,
+                    )?;
                 }
                 Ok(())
             }

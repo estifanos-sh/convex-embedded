@@ -1,9 +1,8 @@
 use std::fmt;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use num_bigint::BigInt;
 
-use crate::{OperationId, ScalarId};
+use crate::{OperationId, ScalarId, ScalarRun};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProtocolError(String);
@@ -171,12 +170,14 @@ pub enum Operation {
     TextRetract {
         id: OperationId,
         container_id: Address,
-        scalar_ids: Vec<ScalarId>,
+        /// The scalars named, as the wire's ascending runs.
+        scalars: Vec<ScalarRun>,
     },
     TextMarkAssign {
         id: OperationId,
         container_id: Address,
-        scalar_ids: Vec<ScalarId>,
+        /// The scalars named, as the wire's ascending runs.
+        scalars: Vec<ScalarRun>,
         key: String,
         value: CanonicalValue,
         affinity: TextMarkAffinity,
@@ -184,7 +185,8 @@ pub enum Operation {
     TextMarkRetract {
         id: OperationId,
         container_id: Address,
-        scalar_ids: Vec<ScalarId>,
+        /// The scalars named, as the wire's ascending runs.
+        scalars: Vec<ScalarRun>,
         key: String,
         affinity: TextMarkAffinity,
     },
@@ -462,9 +464,7 @@ pub(crate) fn is_decimal(value: &str) -> bool {
 
 pub(crate) fn canonical_integer(value: &str) -> bool {
     is_decimal(value)
-        && value
-            .parse::<BigInt>()
-            .is_ok_and(|value| value.to_bytes_be().1.len() <= 32)
+        && crate::integer::Integer::parse(value).is_some_and(|value| value.magnitude().len() <= 32)
 }
 
 /// An int64 in the fewest of 1, 2, 4 or 8 big-endian bytes, its tag that many steps from zero's.

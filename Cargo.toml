@@ -64,7 +64,6 @@ merge = { path = "crates/merge" }
 napi = "3"
 napi-build = "2"
 napi-derive = "3"
-num-bigint = "0.5"
 remote = { path = "crates/remote" }
 rustc-hash = "2"
 # Objects keep their keys in the order they were written: a row's fields reach the application in
