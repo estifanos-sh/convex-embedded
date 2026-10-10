@@ -16,11 +16,13 @@ export const fileStore = local.action({
   },
 });
 
-/** Reads the stored file whole, answering its length. */
+/**
+ * Reads the stored file whole, answering its length: `get` builds the Blob of every chunk, and
+ * its size is read off it, since React Native's `Blob` has no `arrayBuffer`.
+ */
 export const fileGet = local.action({
   args: { id: v.id("_storage") },
-  handler: async (ctx, { id }): Promise<number | null> =>
-    (await (await ctx.storage.get(id))?.arrayBuffer())?.byteLength ?? null,
+  handler: async (ctx, { id }): Promise<number | null> => (await ctx.storage.get(id))?.size ?? null,
 });
 
 /** The stored file's local URL. */

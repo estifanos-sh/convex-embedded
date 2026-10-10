@@ -32,9 +32,9 @@ import {
   encodeSearchSpec,
   encodeSpec,
 } from "./shape";
-import { ObjectUrls } from "./urls";
+import { WebBlobs } from "./blobs";
 import type {
-  BlobUrlSurface,
+  BlobSurface,
   CommitOptions,
   CommitResult,
   FieldRef,
@@ -132,14 +132,15 @@ export class NativeStore implements StoreBinding {
   /**
    * @param transfer How the host moves a file's bytes between the store and the deployment.
    * @param dialer How the host opens the socket replication runs over.
-   * @param urls Where a file's local URL comes from: object URLs, unless the host has its own.
+   * @param blob How the host's `Blob` reads and writes the store's files, and where a file's
+   * local URL comes from: the File API's and object URLs, unless the host has its own.
    */
   constructor(
     protected readonly native: NativeBinding,
     readonly host: Host,
     private readonly transfer: Transfer,
     private readonly dialer: Dialer,
-    urls?: BlobUrlSurface,
+    blob?: BlobSurface,
   ) {
     const identity = native.identity();
     const migration = native.migration();
@@ -291,7 +292,7 @@ export class NativeStore implements StoreBinding {
       page: { read: async (walk) => file.list(walk) },
       waiting: { read: async () => file.waiting() },
     };
-    this.blob = { url: urls ?? new ObjectUrls(this.file) };
+    this.blob = blob ?? new WebBlobs(this.file);
     this.upload = { read: async (after, limit) => upload.list(after ?? undefined, limit) };
     this.schedule = {
       write: async (job) => schedule.write(job),

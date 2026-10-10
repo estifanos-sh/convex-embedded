@@ -7,12 +7,15 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.sharedobjects.SharedObject
 import android.webkit.MimeTypeMap
+import com.facebook.react.bridge.ReactContext
+import com.facebook.react.modules.blob.BlobModule
 import com.facebook.react.modules.network.OkHttpClientProvider
 import java.io.File
 import java.nio.ByteBuffer
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Request
@@ -98,6 +101,12 @@ class ConvexEmbeddedNativeModule : Module() {
       Function("releaseFile") { store: ConvexEmbeddedNativeStore, url: String ->
         store.files.release(url)
       }
+      AsyncFunction("importBlob") { store: ConvexEmbeddedNativeStore, blobId: String, offset: Long, size: Long, stage: Long, chunk: Int ->
+        store.importBlob(written(), blobId, offset, size, stage, chunk)
+      }.runOnQueue(appContext.backgroundCoroutineScope)
+      AsyncFunction("exportBlob") { store: ConvexEmbeddedNativeStore, content: Long, size: Long ->
+        store.exportBlob(blobs(), content, size)
+      }.runOnQueue(appContext.backgroundCoroutineScope)
       AsyncFunction("upload") { store: ConvexEmbeddedNativeStore, uploadUrl: String, contentType: String?, content: Long, size: Long ->
         store.upload(uploadUrl, contentType, content, size)
       }.runOnQueue(appContext.backgroundCoroutineScope)
@@ -112,6 +121,24 @@ class ConvexEmbeddedNativeModule : Module() {
       }.runOnQueue(appContext.backgroundCoroutineScope)
     }
   }
+
+  /** React Native's blob module, which holds the bytes of every `Blob` JavaScript sees. */
+  private fun blobs(): BlobModule = context().getNativeModule(BlobModule::class.java)
+    ?: throw NativeStoreException("React Native's blob module is unavailable.")
+
+  /**
+   * The blob module once every call queued on it has run: `new Blob(parts)` writes its bytes by a
+   * call it runs later on the native modules thread, which nothing orders before this module's.
+   */
+  private fun written(): BlobModule {
+    val settled = CountDownLatch(1)
+    context().runOnNativeModulesQueueThread { settled.countDown() }
+    settled.await()
+    return blobs()
+  }
+
+  private fun context(): ReactContext = appContext.reactContext as? ReactContext
+    ?: throw NativeStoreException("React context is unavailable.")
 }
 
 /** `VmRSS` and `VmHWM` from `/proc/self/status`, which the kernel reports in kB, in bytes. */
@@ -146,6 +173,49 @@ class ConvexEmbeddedNativeStore(
   fun exportFile(key: String, contentType: String?): String? {
     val file = files.next(contentType)
     return if (Native.exportFile(openHandle(), key, file.absolutePath)) file.toURI().toString() else null
+  }
+
+  /**
+   * Appends the `size` bytes at `offset` of React Native's blob `blobId` to the store's stage
+   * `stage`, each piece of `chunk` bytes (the last one shorter) resolved from `blobs` alone.
+   */
+  fun importBlob(blobs: BlobModule, blobId: String, offset: Long, size: Long, stage: Long, chunk: Int) {
+    val handle = openHandle()
+    val piece = ByteBuffer.allocateDirect(chunk)
+    var at = 0L
+    while (at < size) {
+      val length = minOf(chunk.toLong(), size - at).toInt()
+      val bytes = blobs.resolve(blobId, (offset + at).toInt(), length)
+      if (bytes == null || bytes.size != length) {
+        throw NativeStoreException("The Blob's bytes are no longer held.")
+      }
+      piece.clear()
+      piece.put(bytes)
+      Native.fileAppend(handle, stage, piece, length)
+      at += length
+    }
+  }
+
+  /**
+   * Stores the `size` bytes of the store's content `content` in React Native's blob module, read
+   * a chunk at a time, and answers the blob's id, or null once the store lets go of them.
+   */
+  fun exportBlob(blobs: BlobModule, content: Long, size: Long): String? {
+    val handle = openHandle()
+    val data = ByteArray(Math.toIntExact(size))
+    var at = 0
+    var index = 0
+    var buffer: ByteBuffer? = null
+    while (at < data.size) {
+      val chunk = Native.fileChunk(handle, content, index, buffer) ?: return null
+      val length = chunk.remaining()
+      if (length == 0 || length > data.size - at) return null
+      chunk.get(data, at, length)
+      buffer = chunk
+      at += length
+      index += 1
+    }
+    return blobs.store(data)
   }
 
   /**

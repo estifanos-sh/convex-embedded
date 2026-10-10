@@ -1,0 +1,36 @@
+id: no-hermes-gap
+language: typescript
+severity: error
+message: Code the Expo host reaches calls an API React Native or its Hermes lacks.
+note: |
+  React Native's `Blob` (react-native 0.86 `Libraries/Blob/Blob.js`) has no `arrayBuffer` or
+  `stream`, and is built from Blobs and strings alone; the store reads and
+  writes a host's Blobs through its `BlobSurface` (`storage/blobs.ts` for the File API hosts,
+  `expo/blobs.ts` natively). Hermes as React Native 0.86 ships it (250829098) has no
+  `Object.groupBy` or `Map.groupBy` (added in Hermes 260318099); `structuredClone` is not
+  Hermes's but Expo installs it (`expo/src/winter/runtime.native.ts`). Code that runs only in the
+  browser, Node, Bun or the bundler may use them.
+files:
+  - packages/embedded/src/**/*.ts
+ignores:
+  - "**/_generated/**"
+  - packages/embedded/src/storage/blobs.ts
+  - packages/embedded/src/browser/**
+  - packages/embedded/src/node/**
+  - packages/embedded/src/bun/**
+  - packages/embedded/src/bundler/**
+  - packages/embedded/src/component/**
+  - packages/embedded/src/server/**
+rule:
+  any:
+    - kind: call_expression
+      has:
+        field: function
+        kind: member_expression
+        has:
+          field: property
+          regex: ^(arrayBuffer|stream)$
+    - kind: call_expression
+      has:
+        field: function
+        regex: ^(Object|Map)\.groupBy$

@@ -500,8 +500,17 @@ export interface MaintenanceSurface {
   due(): number;
 }
 
+/**
+ * The host's `Blob` as the store reads and writes it. Each host gives its own, so the store reaches
+ * only what its platform's `Blob` has: React Native's has no `arrayBuffer` and is built from no
+ * bytes, so the Expo module moves its bytes natively.
+ */
 export interface BlobSurface {
   readonly url: BlobUrlSurface;
+  /** Appends the bytes of `blob` to `stage` in pieces of at most a chunk, each read alone. */
+  write(stage: FileStage, blob: Blob): Promise<void>;
+  /** The bytes `body` holds as a Blob, or `undefined` once the store lets go of them. */
+  read(body: FileBody, contentType: string | undefined): Promise<Blob | undefined>;
 }
 
 /** URLs local to this device for the files the store holds, as `ctx.storage.getUrl` answers. */

@@ -4,11 +4,11 @@ import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
 import { Host } from "../storage/host";
 import { NativeStore } from "../storage/native";
 import { Store } from "../storage/store";
+import { ExpoBlobs } from "./blobs";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
 import { ExpoBinding } from "./store";
 import { WhatwgDialer } from "../storage/whatwg";
 import { ExpoTransfer } from "./transfer";
-import { ExpoUrls } from "./urls";
 
 /** A reply as the module hands it over: an `ArrayBuffer` over the library's buffer. */
 export type NativeReply = Uint8Array | ArrayBuffer;
@@ -30,6 +30,22 @@ export interface NativeStoreObject {
   exportFile(key: string, contentType: string | null): Promise<string | null>;
   /** Removes a file `exportFile` wrote. */
   releaseFile(url: string): void;
+  /**
+   * Appends the `size` bytes at `offset` of React Native's blob `blobId` to the store's `stage`,
+   * resolved from its blob module in pieces of `chunk` bytes, the last one shorter.
+   */
+  importBlob(
+    blobId: string,
+    offset: number,
+    size: number,
+    stage: number,
+    chunk: number,
+  ): Promise<void>;
+  /**
+   * Stores the `size` bytes the store's `content` holds in React Native's blob module, read a
+   * chunk at a time, answering the blob's id, or `null` once the store lets go of them.
+   */
+  exportBlob(content: number, size: number): Promise<string | null>;
   /**
    * POSTs the `size` bytes the store's `content` holds to `uploadUrl`, read a chunk at a time,
    * answering the response's status and body.
@@ -110,7 +126,7 @@ export class ExpoRuntime {
           host,
           new ExpoTransfer(native),
           new WhatwgDialer(),
-          new ExpoUrls(native),
+          new ExpoBlobs(native),
         ),
       );
     } catch (error) {

@@ -6,7 +6,7 @@ import type { ReadTracker } from "./query";
 import { getTimerTime } from "../lib/time";
 import { UploadToken } from "./upload-token";
 import { randomId } from "../lib/random";
-import { fileBlob, fileMetadata, localStorageId } from "../storage/file";
+import { fileMetadata, localStorageId } from "../storage/file";
 import type { StoreBinding } from "../storage/binding";
 import { owner } from "./doc";
 
@@ -75,11 +75,13 @@ export class FileReader {
     const local = await this.local(storageId);
     const metadata = await this.metadata(local);
     if (metadata === undefined) return null;
-    return (await fileBlob(this.service.file, metadata.sha256, metadata.contentType)) ?? null;
+    const body = await this.service.file.body(metadata.sha256);
+    if (body === undefined) return null;
+    return (await this.service.blob.read(body, metadata.contentType)) ?? null;
   }
 
   /**
-   * Stores `blob`: its bytes streamed into a stage a chunk at a time, each slice read alone, then
+   * Stores `blob`: its bytes streamed into a stage a chunk at a time by the host's `Blob`, then
    * published with the file's metadata in one commit, which refuses a digest other than
    * `digest`. A stage the publish did not take is dropped.
    */
@@ -91,12 +93,10 @@ export class FileReader {
   ): Promise<string> {
     const storageId = localStorageId();
     const now = this.core.now();
-    const { stage, chunk } = await this.service.file.stage();
+    const opened = await this.service.file.stage();
+    const { stage } = opened;
     try {
-      for (let at = 0; at < blob.size; at += chunk) {
-        const piece = new Uint8Array(await blob.slice(at, at + chunk).arrayBuffer());
-        await this.service.file.append(stage, piece);
-      }
+      await this.service.blob.write(opened, blob);
       await this.service.file.write(stage, {
         storageId,
         ...(contentType ? { contentType } : {}),
