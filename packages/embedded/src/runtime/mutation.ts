@@ -235,7 +235,7 @@ export class Mutations {
         throw Failure.decode(existing.error ?? `mutation failed: ${options.mutationId}`);
       }
       if (existing.status === "rejected") {
-        throw new MutationRejectedError(recorded.mutationId, existing.error);
+        throw new MutationRejectedError(recorded.mutationId, existing.error, existing.data);
       }
     } else if (!tx && options.mutationId !== undefined) {
       options.onAccepted?.(options.mutationId);

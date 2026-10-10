@@ -131,7 +131,7 @@ impl PushLane {
                 let crate::push::PushVerdict::Rejected(code) = response.verdict else {
                     unreachable!("a rejected outcome is a rejected verdict")
                 };
-                rejected_outcome(&queued, code.rejection(), projections)
+                rejected_outcome(&queued, code.rejection(), response.data, projections)
             }
             PushOutcome::Rebase => unreachable!("a rebase verdict never settles"),
         };
@@ -208,6 +208,7 @@ impl PushLane {
                     now_ms,
                     outcome: storage::RemoteSettlementOutcome::Rejected {
                         rejection: storage::Rejection::Reclaimed,
+                        data: None,
                         targets: rejected_write_targets(&queued)
                             .into_iter()
                             .map(|(table, local_document_id)| storage::RemoteRowTarget {
@@ -247,9 +248,8 @@ impl PushLane {
     /// or the device retires it unsent under `code`, the verdict the deployment would give. The
     /// durable after-image is retained as a revision so app code can recover it.
     ///
-    /// `cause` is reported, never persisted: the durable disposition stays the closed `code` and
-    /// untrusted application text never enters the settlement wire shape. It rides only on this
-    /// tick, bounded by [`RemoteMutationCause`], because `EMBEDDED_REJECTED` alone cannot
+    /// `cause` is reported, never persisted: the durable disposition stays the closed `code`, with
+    /// no `ConvexError` data, since no settlement disclosed any. It rides only on this tick, bounded by [`RemoteMutationCause`], because `EMBEDDED_REJECTED` alone cannot
     /// distinguish the several conditions that reach here.
     pub(crate) fn reject(
         session: &Session,
@@ -283,6 +283,7 @@ impl PushLane {
                 now_ms,
                 outcome: storage::RemoteSettlementOutcome::Rejected {
                     rejection: code.rejection(),
+                    data: None,
                     targets: rejected_write_targets(&queued)
                         .into_iter()
                         .map(|(table, local_document_id)| storage::RemoteRowTarget {
@@ -534,10 +535,12 @@ fn applied_merge_writes(
 fn rejected_outcome(
     queued: &PushEnvelope,
     rejection: storage::Rejection,
+    data: Option<value::Value>,
     projections: Vec<AuthoritativeRow>,
 ) -> storage::RemoteSettlementOutcome {
     storage::RemoteSettlementOutcome::Rejected {
         rejection,
+        data,
         schedules: queued.local_schedule_ids.clone(),
         targets: rejected_write_targets(queued)
             .into_iter()

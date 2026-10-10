@@ -235,8 +235,13 @@ function settlement<Fields extends PropertyValidators>(fields: Fields) {
       error: v.union(
         v.object({
           code: v.literal("EMBEDDED_REJECTED"),
-          /** Bounded diagnostic text; the durable disposition is the code alone. */
+          /** Bounded diagnostic text, never part of the durable disposition. */
           reason: v.string().optional(),
+          /**
+           * The `ConvexError` data the handler threw, which a Convex client reads as
+           * `error.data`; absent when it threw any other error, which Convex redacts.
+           */
+          data: v.optional(v.any()),
         }),
         v.object({
           code: v.literal("EMBEDDED_INADMISSIBLE"),

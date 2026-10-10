@@ -162,6 +162,8 @@ export interface MutationCall {
 }
 
 export interface MutationRecord {
+  /** A rejected mutation's `ConvexError` data, as its settlement carried it. */
+  data?: ConvexValue;
   error?: string;
   mutationId: string;
   result?: ConvexValue;

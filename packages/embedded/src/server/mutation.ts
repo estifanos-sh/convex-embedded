@@ -177,7 +177,8 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
           throw replayFailure("EMBEDDED_INADMISSIBLE", [], refusal, "limitExceeded");
         effects.faulted();
         const { requestId } = await ctx.meta.getRequestMetadata();
-        throw replayFailure("EMBEDDED_REJECTED", [], redacted(error, requestId));
+        const disclosed = redacted(error, requestId);
+        throw replayFailure("EMBEDDED_REJECTED", [], disclosed.message, undefined, disclosed);
       }
       const initial = capture.initializers();
       const seeded = new Map(

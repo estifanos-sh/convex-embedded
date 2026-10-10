@@ -335,6 +335,9 @@ pub enum RemoteSettlementOutcome {
     },
     Rejected {
         rejection: Rejection,
+        /// The `ConvexError` data the application's handler threw, as the deployment disclosed
+        /// it: what a Convex client reads as `error.data`.
+        data: Option<value::Value>,
         schedules: Vec<String>,
         targets: Vec<RemoteRowTarget>,
         projections: Vec<AuthoritativeRow>,
@@ -342,7 +345,7 @@ pub enum RemoteSettlementOutcome {
 }
 
 /// Why the deployment settled a write without applying it: the closed code a rejected mutation
-/// keeps durably. Application reasons never cross into storage.
+/// keeps durably, beside the `ConvexError` data its settlement carried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejection {
     Rejected,
@@ -361,6 +364,23 @@ impl Rejection {
             Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
             Self::Reclaimed => "EMBEDDED_REPLAY_RECLAIMED",
         }
+    }
+
+    /// Convex's refusal of the receipt that would keep `data` beside [`Self::Rejected`]'s code,
+    /// measured as Convex measures a stored document holding the two (`error`, `data`) with
+    /// `_creationTime` and the shortest hosted `_id`, which never refuses data the deployment's
+    /// ledger, holding the same settlement to the same bound, accepted.
+    #[must_use]
+    pub fn oversized(data: &value::Value) -> Option<String> {
+        let code = Self::Rejected.code();
+        let receipt = 2
+            + ("error".len() + 1)
+            + (2 + code.len())
+            + ("data".len() + 1)
+            + data.size()
+            + super::DocumentSize::CREATION_BYTES
+            + super::DocumentSize::id(super::DocumentSize::SHORTEST_ID);
+        super::DocumentSize::refusal(receipt)
     }
 
     /// What the settled mutation keeps as its error: the code, and an inadmissible append's

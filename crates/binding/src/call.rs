@@ -1217,6 +1217,7 @@ impl MutationStatus {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MutationRecord {
+    pub data: Option<Value>,
     pub error: Option<String>,
     pub mutation_id: String,
     pub result: Option<Value>,
@@ -1225,6 +1226,9 @@ pub struct MutationRecord {
 
 impl MutationRecord {
     pub fn encode(&self, out: &mut Writer) {
+        out.option(self.data.as_ref(), &mut |out, v0| {
+            Value::write(v0, out);
+        });
         out.option(self.error.as_ref(), &mut |out, v0| {
             out.str(v0);
         });

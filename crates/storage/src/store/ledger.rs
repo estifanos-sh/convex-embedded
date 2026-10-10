@@ -29,6 +29,7 @@ impl Txn<'_> {
                             status: MutationStatus::Committed,
                             result: options.mutation_result(),
                             error: None,
+                            data: None,
                         },
                     )
                 })?;

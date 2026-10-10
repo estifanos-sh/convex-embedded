@@ -34,14 +34,6 @@ fn invalid(what: &str) -> Failure {
     StorageError::InvalidArgument(format!("invalid {what}")).into()
 }
 
-/// The largest document the store keeps, as Convex measures it (convex-backend
-/// `crates/common/src/document.rs` `MAX_USER_SIZE`).
-const MAX_DOCUMENT_BYTES: usize = 1 << 20;
-
-/// What `_creationTime` adds to a document's data (`"_creationTime"`, its terminator and a
-/// float), as convex-backend `crates/value/src/size.rs` counts it.
-const CREATION_BYTES: usize = 14 + 9;
-
 /// A document's data as the store takes it: an object.
 fn document(data: Value) -> Result<Value, Failure> {
     if !matches!(data, Value::Object(_)) {
@@ -56,37 +48,11 @@ fn document(data: Value) -> Result<Value, Failure> {
 /// (`"_id"`, its terminator, and the string's marker, text and terminator); the runtime measures
 /// the same (`packages/embedded/src/lib/size.ts`).
 fn sized(data: &Value, id: usize) -> Result<(), Failure> {
-    let size = data.size() + CREATION_BYTES + 4 + 2 + id;
-    if size > MAX_DOCUMENT_BYTES {
-        return Err(oversized(size));
+    let size = data.size() + storage::DocumentSize::CREATION_BYTES + storage::DocumentSize::id(id);
+    match storage::DocumentSize::refusal(size) {
+        Some(refusal) => Err(StorageError::InvalidArgument(refusal).into()),
+        None => Ok(()),
     }
-    Ok(())
-}
-
-/// Convex's refusal of a document `size` bytes long, its sizes in `humansize`'s `BINARY` format.
-#[cold]
-#[inline(never)]
-fn oversized(size: usize) -> Failure {
-    let format = |bytes: usize| {
-        let mut scaled = f64::from(u32::try_from(bytes).unwrap_or(u32::MAX));
-        let mut unit = 0;
-        while scaled >= 1024.0 && unit < 3 {
-            scaled /= 1024.0;
-            unit += 1;
-        }
-        let unit = ["B", "KiB", "MiB", "GiB"][unit];
-        if scaled.fract() == 0.0 {
-            format!("{scaled:.0} {unit}")
-        } else {
-            format!("{scaled:.2} {unit}")
-        }
-    };
-    StorageError::InvalidArgument(format!(
-        "Value is too large ({} > maximum size {})",
-        format(size),
-        format(MAX_DOCUMENT_BYTES)
-    ))
-    .into()
 }
 
 fn kind(kind: crate::MergeFieldKind) -> Result<storage::MergeFieldKind, Failure> {
@@ -718,6 +684,7 @@ impl TryFrom<storage::MutationRecord> for MutationRecord {
 
     fn try_from(record: storage::MutationRecord) -> Result<Self, Failure> {
         Ok(Self {
+            data: record.data,
             error: record.error,
             mutation_id: record.mutation_id,
             result: record.result,

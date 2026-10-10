@@ -283,6 +283,7 @@ export interface MutationCall {
 }
 export type MutationStatus = "accepted" | "committed" | "failed" | "rejected";
 export interface MutationRecord {
+  data?: ConvexValue;
   error?: string;
   mutationId: string;
   result?: ConvexValue;
@@ -1316,11 +1317,13 @@ function readMutationStatus(input: Reader): MutationStatus {
   }
 }
 function readMutationRecord(input: Reader): MutationRecord {
+  const $data = input.bool() ? input.value() : undefined;
   const $error = input.bool() ? input.str() : undefined;
   const $mutationId = input.str();
   const $result = input.bool() ? input.value() : undefined;
   const $status = readMutationStatus(input);
   const result: MutationRecord = { mutationId: $mutationId, status: $status };
+  if ($data !== undefined) result.data = $data;
   if ($error !== undefined) result.error = $error;
   if ($result !== undefined) result.result = $result;
   return result;

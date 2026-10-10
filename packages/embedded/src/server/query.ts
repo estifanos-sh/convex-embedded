@@ -270,10 +270,11 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
                 });
           if (transport?.page !== true) throw error;
           // A query cannot read its request's id, so its redaction names none.
+          const disclosed = redacted(error);
           return {
             embeddedResult: "refused" as const,
-            message: redacted(error),
-            ...(error instanceof ConvexError ? { data: error.data } : {}),
+            message: disclosed.message,
+            ...("data" in disclosed ? { data: disclosed.data } : {}),
             reads: capture?.reads?.list() ?? [],
           };
         }

@@ -20,7 +20,7 @@ durable rows after any restart.
 | `Failed`    | receipt `failed` with its error                                               | The handler failed. Nothing it wrote committed. A replay of the id answers the error and never commits. |
 | `Queued`    | push envelope at its `commit_seq`, and a receipt `committed` when one is kept | Committed locally, not yet settled. The driver replays the same envelope bytes under `replay_id`.       |
 | `Committed` | receipt `committed` with its result, no envelope                              | Committed locally and settled applied, or never replicated. A replay of the id answers the result.      |
-| `Rejected`  | receipt `rejected` with its closed code                                       | Committed locally, then settled without being applied. A replay of the id fails with that code.         |
+| `Rejected`  | receipt `rejected` with its closed code and its `ConvexError` data            | Committed locally, then settled without being applied. A replay of the id fails with that code.         |
 
 The edges are: accept (memory only), commit (one transaction holds the rows, the receipt, the
 field groups, and the envelope), replay rotation, applied settlement, rejecting settlement,
@@ -33,9 +33,12 @@ is on its way to its page, or when the worker ends; a leader watches every worke
 receipts for when it takes its term, so the receipts of a worker that ended unanswered go too. A
 caller that never replays (a Node or mobile client, or a leader's own page) keeps no receipt, and
 its answer is the call's alone. A rejecting settlement records its closed code
-(`EMBEDDED_REJECTED` or `EMBEDDED_INADMISSIBLE`; never application text) on the receipt in the
-same transaction that re-roots the lost rows and marks the field groups `Rejected`; a replay then
-fails with an `EmbeddedError` (`MutationRejectedError`) whose `code` is that code. If an envelope
+(`EMBEDDED_REJECTED` or `EMBEDDED_INADMISSIBLE`) on the receipt, with the data of the
+`ConvexError` an `EMBEDDED_REJECTED` handler threw (any other error is redacted, as Convex
+redacts it, and carries none), in the same transaction that re-roots the lost rows and marks the
+field groups `Rejected`; a replay then fails with an `EmbeddedError` (`MutationRejectedError`)
+whose `code` is that code and whose `data` is that data, as a Convex client reads
+`ConvexError.data`. If an envelope
 disagrees with its record, the read fails `EMBEDDED_STORAGE` instead of guessing.
 
 ## Plain writes and revisions

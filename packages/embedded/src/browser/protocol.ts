@@ -1,6 +1,6 @@
 import { Failure } from "../runtime/failure";
 import type { UserIdentity } from "convex/server";
-import { ConvexError } from "convex/values";
+import { ConvexError, type Value as ConvexValue } from "convex/values";
 
 import {
   EmbeddedError,
@@ -140,6 +140,8 @@ export type WorkerResponse =
 export interface SerializedError {
   embeddedCode?: EmbeddedErrorCode;
   refusal?: AdmissionCode | TokenCode;
+  /** A rejected write's `ConvexError` data, as `EmbeddedError.data` carries it. */
+  data?: ConvexValue;
   message: string;
   name?: string;
   stack?: string;
@@ -173,11 +175,10 @@ export function deserializeError(error: SerializedError): Error {
         ? new IndeterminateMutationError(error.message)
         : error.embeddedCode === "EMBEDDED_STORE_ENDED"
           ? new StoreEndedError(error.message)
-          : new EmbeddedError(
-              error.embeddedCode,
-              error.message,
-              error.refusal === undefined ? undefined : { refusal: error.refusal },
-            );
+          : new EmbeddedError(error.embeddedCode, error.message, {
+              ...(error.refusal === undefined ? {} : { refusal: error.refusal }),
+              ...("data" in error ? { data: error.data } : {}),
+            });
     if (error.name !== undefined) out.name = error.name;
     if (error.stack !== undefined) out.stack = error.stack;
     return out;
@@ -205,6 +206,7 @@ export function serializeError(error: unknown): SerializedError {
       ...(error instanceof EmbeddedError && error.refusal !== undefined
         ? { refusal: error.refusal }
         : {}),
+      ...(error instanceof EmbeddedError && "data" in error ? { data: error.data } : {}),
       message: error.message,
       name: error.name,
       stack: error.stack,

@@ -10,6 +10,7 @@ mod remote;
 mod rev;
 mod schedule;
 mod schema;
+mod size;
 mod upload;
 
 pub use doc::*;
@@ -19,4 +20,5 @@ pub(crate) use origin::*;
 pub use remote::*;
 pub(crate) use rev::*;
 pub use schedule::*;
+pub use size::DocumentSize;
 pub use upload::*;

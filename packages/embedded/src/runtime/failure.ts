@@ -18,6 +18,7 @@ export class Failure {
         message: error.message,
         name: error.name,
         ...(error.refusal === undefined ? {} : { refusal: error.refusal }),
+        ...("data" in error ? { data: Value.json(error.data) } : {}),
       });
     }
     if (error instanceof Error) {
@@ -41,7 +42,13 @@ export class Failure {
       (known): known is EmbeddedErrorCode => known === parsed.code,
     );
     const refusal = [...ADMISSION_CODES, ...TOKEN_CODES].find((known) => known === parsed.refusal);
-    const typed = code === undefined ? undefined : new EmbeddedError(code, message, { refusal });
+    const typed =
+      code === undefined
+        ? undefined
+        : new EmbeddedError(code, message, {
+            refusal,
+            ...("data" in parsed ? { data: Value.convex(parsed.data ?? null) } : {}),
+          });
     // An application's own error is the application's to type; it answers a retry as it was thrown.
     // ast-grep-ignore: no-untyped-error
     const error = typed ?? new Error(message);

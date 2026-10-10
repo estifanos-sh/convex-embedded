@@ -19,6 +19,7 @@ pub(crate) struct MutationRow<'a> {
     pub(crate) status: MutationStatus,
     pub(crate) result: Option<&'a value::Value>,
     pub(crate) error: Option<&'a str>,
+    pub(crate) data: Option<&'a value::Value>,
 }
 
 /// A stored receipt, decoded.
@@ -27,6 +28,7 @@ struct Stored {
     owner: String,
     result: Option<value::Value>,
     error: Option<String>,
+    data: Option<value::Value>,
 }
 
 #[cold]
@@ -52,6 +54,7 @@ impl MutationRow<'_> {
             .text(self.owner)
             .opt_value(self.result)
             .opt_text(self.error)
+            .opt_value(self.data)
             .into_bytes()
     }
 }
@@ -66,6 +69,7 @@ impl Stored {
             owner: values.text()?,
             result: values.opt_value()?,
             error: values.opt_text()?,
+            data: values.opt_value()?,
         })
     }
 
@@ -75,6 +79,7 @@ impl Stored {
             status: self.status,
             result: self.result.as_ref(),
             error: self.error.as_deref(),
+            data: self.data.as_ref(),
         }
     }
 }
@@ -134,6 +139,7 @@ impl Keys<'_> {
                 status: stored.status,
                 result: stored.result,
                 error: stored.error,
+                data: stored.data,
             }))
     }
 
@@ -160,6 +166,7 @@ impl Keys<'_> {
         identity: &str,
         mutation_id: &str,
         error: &str,
+        data: Option<&value::Value>,
     ) -> Result<(), StorageError> {
         let Some(stored) = self.mutation_stored(identity, mutation_id)? else {
             return Ok(());
@@ -171,6 +178,7 @@ impl Keys<'_> {
             status: MutationStatus::Rejected,
             result: None,
             error: Some(error),
+            data,
             ..stored.row()
         };
         let key = self.mutation_key(identity, mutation_id);

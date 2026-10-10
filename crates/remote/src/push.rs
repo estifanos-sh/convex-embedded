@@ -663,13 +663,14 @@ pub enum AuthoritativeChange {
 /// Longest rejection reason accepted from the deployment; the rest is dropped on decode.
 pub(crate) const PUSH_REASON_MAX: usize = storage::WIRE_REASON_CHARS;
 
-/// The closed replay failure shape: `code` and, for a rejection, a bounded `reason`,
-/// so arbitrary application text enters the native transport only as that one truncated
-/// diagnostic and never as part of the durable disposition.
+/// The closed replay failure shape: `code`, a bounded diagnostic `reason`, an inadmissible
+/// append's `refusal`, and a rejection's `ConvexError` `data`, which the deployment discloses as
+/// Convex discloses an application error's data to its client.
 struct PushFailure {
     code: String,
     reason: Option<String>,
     refusal: Option<String>,
+    data: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -679,6 +680,8 @@ pub struct PushResponse {
     /// The deployment's bounded explanation of a rejection. Diagnostic only: it is reported on the
     /// tick and never persisted, and the durable disposition stays the closed code.
     pub reason: Option<String>,
+    /// A rejection's `ConvexError` data, kept on the mutation's receipt as its error's `data`.
+    pub data: Option<Value>,
     pub inserts: Vec<SettledInsert>,
     pub schedules: Vec<SettledSchedule>,
     pub uploads: Vec<SettledUpload>,
@@ -710,12 +713,16 @@ impl PushResponse {
         let error = wire
             .present("error")
             .map(|error| {
-                let mut error =
-                    Fields::exact(error, "push failure", &["code", "reason", "refusal"])?;
+                let mut error = Fields::exact(
+                    error,
+                    "push failure",
+                    &["code", "reason", "refusal", "data"],
+                )?;
                 Ok::<_, RemoteError>(PushFailure {
                     code: error.string("code")?,
                     reason: error.present_string("reason")?,
                     refusal: error.present_string("refusal")?,
+                    data: error.present("data"),
                 })
             })
             .transpose()?;
@@ -753,8 +760,8 @@ impl PushResponse {
             })
         })?;
         let authoritative = each(wire.array("authoritative")?, AuthoritativeChange::decode)?;
-        let (verdict, reason) = match (outcome, result, error) {
-            (PushOutcome::Applied, Some(_), None) => (PushVerdict::Applied, None),
+        let (verdict, reason, data) = match (outcome, result, error) {
+            (PushOutcome::Applied, Some(_), None) => (PushVerdict::Applied, None, None),
             (outcome, None, Some(failure)) => Self::failure(outcome, failure)?,
             _ => {
                 return Err(RemoteError::protocol(
@@ -766,6 +773,7 @@ impl PushResponse {
             mutation_id,
             verdict,
             reason,
+            data,
             inserts,
             schedules,
             uploads,
@@ -777,7 +785,7 @@ impl PushResponse {
     fn failure(
         outcome: PushOutcome,
         failure: PushFailure,
-    ) -> RemoteResult<(PushVerdict, Option<String>)> {
+    ) -> RemoteResult<(PushVerdict, Option<String>, Option<Value>)> {
         let reason = failure
             .reason
             .map(|reason| reason.chars().take(PUSH_REASON_MAX).collect::<String>());
@@ -790,21 +798,36 @@ impl PushResponse {
                 })
             })
             .transpose()?;
-        let verdict = match (outcome, failure.code.as_str(), &reason, refusal) {
-            (PushOutcome::Rejected, "EMBEDDED_REJECTED", _, None) => {
+        let data = failure.data;
+        let verdict = match (outcome, failure.code.as_str(), &reason, refusal, &data) {
+            (PushOutcome::Rejected, "EMBEDDED_REJECTED", _, None, Some(data)) => {
+                // A receipt holds what the deployment's ledger holds; data past that bound is
+                // refused as the deployment refuses it, keeping no data.
+                if let Some(oversized) = storage::Rejection::oversized(data) {
+                    return Ok((
+                        PushVerdict::Rejected(RejectionCode::Inadmissible(
+                            storage::Refusal::LimitExceeded,
+                        )),
+                        Some(oversized),
+                        None,
+                    ));
+                }
                 PushVerdict::Rejected(RejectionCode::Rejected)
             }
-            (PushOutcome::Rejected, "EMBEDDED_INADMISSIBLE", _, Some(refusal)) => {
+            (PushOutcome::Rejected, "EMBEDDED_REJECTED", _, None, None) => {
+                PushVerdict::Rejected(RejectionCode::Rejected)
+            }
+            (PushOutcome::Rejected, "EMBEDDED_INADMISSIBLE", _, Some(refusal), None) => {
                 PushVerdict::Rejected(RejectionCode::Inadmissible(refusal))
             }
-            (PushOutcome::Rebase, "EMBEDDED_REBASE", None, None) => PushVerdict::Rebase,
+            (PushOutcome::Rebase, "EMBEDDED_REBASE", None, None, None) => PushVerdict::Rebase,
             _ => {
                 return Err(RemoteError::protocol(
                     "embedded:push settlement error does not match its outcome",
                 ))
             }
         };
-        Ok((verdict, reason))
+        Ok((verdict, reason, data))
     }
 
     #[must_use]

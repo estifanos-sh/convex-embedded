@@ -14,7 +14,6 @@ import {
 import { ReplicaId } from "../component/ledger";
 import { settlementValidator } from "../component/model";
 import { currentRuntime } from "../contract/wire";
-import type { AdmissionCode } from "../merge/refusal";
 import type { Installation } from "./installation";
 import { wireChange } from "./capture";
 import { assertReplicated } from "./query";
@@ -30,7 +29,7 @@ import {
   runtimeRequestValidator,
   withCarriedEffectRows,
   type FailureSettlementInput,
-  type ReplayFailureCode,
+  type ReplayFailure,
   type Settlement,
 } from "./replay";
 
@@ -222,10 +221,12 @@ export class Push {
         identityAttribute(ctx),
         ctx.meta.getRequestMetadata(),
       ]);
-      const failure = replayFailureOf(error, true) ?? {
-        code: "EMBEDDED_REJECTED" as const,
+      const disclosed = refusal === undefined ? redacted(error, requestId) : undefined;
+      const failure: ReplayFailure = replayFailureOf(error, true) ?? {
+        code: "EMBEDDED_REJECTED",
         targets: [],
-        ...(refusal === undefined ? { reason: redacted(error, requestId) } : {}),
+        ...(disclosed === undefined ? {} : { reason: disclosed.message }),
+        ...(disclosed !== undefined && "data" in disclosed ? { data: disclosed.data } : {}),
       };
       // A refused write is kept on its device alone: keeping it here would store what the
       // deployment denied. A rebase retries once the device holds what the deployment does.
@@ -241,8 +242,13 @@ export class Push {
       );
       const settlement =
         refusal === undefined
-          ? failureSettlement(replay.mutationId, failure.code, failure.reason, failure.refusal)
-          : failureSettlement(replay.mutationId, "EMBEDDED_INADMISSIBLE", refusal, "limitExceeded");
+          ? failureSettlement(replay.mutationId, failure)
+          : failureSettlement(replay.mutationId, {
+              code: "EMBEDDED_INADMISSIBLE",
+              targets: [],
+              reason: refusal,
+              refusal: "limitExceeded",
+            });
       try {
         return await ctx.runMutation(component.protocol.commit, {
           request: {
@@ -326,21 +332,21 @@ function replicaIdRefused(): ConvexError<{ code: string; message: string }> {
 
 function failureSettlement(
   mutationId: string,
-  code: ReplayFailureCode,
-  reason?: string,
-  refusal?: AdmissionCode,
+  { code, reason, refusal, ...failure }: ReplayFailure,
 ): FailureSettlementInput {
   const base = { mutationId, inserts: [], schedules: [], uploads: [] };
   if (code === "EMBEDDED_REBASE") return { ...base, outcome: "rebase", error: { code } };
   const bounded = boundedRejectionReason(reason);
   const detail = bounded === undefined ? {} : { reason: bounded };
+  // The handler's `ConvexError` data reaches the device as Convex sends a client `errorData`.
+  const data = "data" in failure ? { data: failure.data } : {};
   if (code === "EMBEDDED_INADMISSIBLE") {
     // A refusal the component did not name is no admission verdict it can stand behind.
     return refusal === undefined
-      ? { ...base, outcome: "rejected", error: { code: "EMBEDDED_REJECTED", ...detail } }
+      ? { ...base, outcome: "rejected", error: { code: "EMBEDDED_REJECTED", ...detail, ...data } }
       : { ...base, outcome: "rejected", error: { code, refusal, ...detail } };
   }
-  return { ...base, outcome: "rejected", error: { code, ...detail } };
+  return { ...base, outcome: "rejected", error: { code, ...detail, ...data } };
 }
 
 function uniqueTargets(

@@ -278,6 +278,7 @@ export const BINDING_DECLARATION = {
     MutationStatus: { values: ["accepted", "committed", "failed", "rejected"] },
     MutationRecord: {
       fields: {
+        data: "value?",
         error: "str?",
         mutationId: "str",
         result: "value?",

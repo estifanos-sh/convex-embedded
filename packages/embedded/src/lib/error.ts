@@ -1,4 +1,4 @@
-import { ConvexError } from "convex/values";
+import { ConvexError, type Value } from "convex/values";
 
 import { inadmissible } from "../merge/inadmissible";
 import { ADMISSION_CODES, TOKEN_CODES, type AdmissionCode, type TokenCode } from "../merge/refusal";
@@ -103,24 +103,31 @@ export class EmbeddedError extends Error {
    * `data.refusal`; absent for every other error.
    */
   readonly refusal?: AdmissionCode | TokenCode;
+  /**
+   * The `ConvexError` data the application's handler threw when the deployment refused an
+   * `EMBEDDED_REJECTED` write, as a Convex client reads it from `ConvexError.data`; absent when the
+   * handler threw any other error, which Convex redacts, and for every other code.
+   */
+  readonly data?: Value;
 
   /**
    * Creates an Embedded error.
    *
    * @param code Stable category for application recovery logic.
    * @param message Optional diagnostic text; defaults to the category's mapped message.
-   * @param options Native error options such as `cause`, and the `refusal` an inadmissible
-   * append or a refused token names.
+   * @param options Native error options such as `cause`, the `refusal` an inadmissible append or
+   * a refused token names, and a rejected write's `ConvexError` `data`.
    */
   constructor(
     code: EmbeddedErrorCode,
     message: string = EMBEDDED_ERROR_CODES[code],
-    options?: ErrorOptions & { refusal?: AdmissionCode | TokenCode },
+    options?: ErrorOptions & { refusal?: AdmissionCode | TokenCode; data?: Value },
   ) {
     super(message, options);
     this.name = "ConvexEmbeddedError";
     this.code = code;
     if (options?.refusal !== undefined) this.refusal = options.refusal;
+    if (options !== undefined && "data" in options) this.data = options.data;
   }
 }
 
@@ -345,18 +352,29 @@ export class RedactedError extends Error {
 /**
  * What a client may read of an error deployment code caught from an application handler, as
  * Convex's production redaction gives it (convex-backend `application/src/redaction.rs`,
- * `RedactedJsError`): a `ConvexError` keeps its data, which its message carries, an
- * `EmbeddedError` is ours and reads as the `ConvexError` it is hosted as, and any other error reads `Server Error` behind the request's id where the function can read one, and goes
- * whole to the deployment's log. A function cannot learn whether its deployment redacts (the
- * backend decides per request, by deployment and caller), so every deployment redacts.
+ * `RedactedJsError`): a `ConvexError` keeps its message and its `data`, which Convex sends its
+ * client as `errorData`; an `EmbeddedError` is ours and reads as the `ConvexError` it is hosted
+ * as; and any other error reads `Server Error` behind the request's id where the function can
+ * read one, with no data, and goes whole to the deployment's log. A function cannot learn whether
+ * its deployment redacts (the backend decides per request, by deployment and caller), so every
+ * deployment redacts.
  *
  * @internal
  */
-export function redacted(error: unknown, requestId?: string): string {
-  if (error instanceof ConvexError || error instanceof RedactedError) return error.message;
-  if (error instanceof EmbeddedError) return hostedFailure(error).message;
+export function redacted(
+  error: unknown,
+  requestId?: string,
+): { readonly message: string; readonly data?: Value } {
+  if (error instanceof ConvexError) return { message: error.message, data: error.data };
+  if (error instanceof RedactedError) return { message: error.message };
+  if (error instanceof EmbeddedError) {
+    const hosted = hostedFailure(error);
+    return { message: hosted.message, data: hosted.data };
+  }
   console.error(error);
-  return requestId === undefined ? "Server Error" : `[Request ID: ${requestId}] Server Error`;
+  return {
+    message: requestId === undefined ? "Server Error" : `[Request ID: ${requestId}] Server Error`,
+  };
 }
 
 /** The closed code a deployment settled a local write with instead of applying it. */
@@ -372,8 +390,9 @@ export class MutationRejectedError extends EmbeddedError {
   /**
    * @param recorded The settlement the store kept: its code, and after a colon an inadmissible
    * append's refusal.
+   * @param data The `ConvexError` data the settlement carried, when the handler threw one.
    */
-  constructor(mutationId: string, recorded: string | undefined) {
+  constructor(mutationId: string, recorded: string | undefined, data?: Value) {
     const [code, named] = (recorded ?? "").split(":");
     const rejection: MutationRejection =
       code === "EMBEDDED_REPLAY_RECLAIMED" || code === "EMBEDDED_INADMISSIBLE"
@@ -386,7 +405,10 @@ export class MutationRejectedError extends EmbeddedError {
     super(
       rejection,
       `mutation ${mutationId} was settled without being applied: ${recorded ?? rejection}`,
-      refusal === undefined ? undefined : { refusal },
+      {
+        ...(refusal === undefined ? {} : { refusal }),
+        ...(data === undefined ? {} : { data }),
+      },
     );
     this.name = "ConvexEmbeddedMutationRejectedError";
   }

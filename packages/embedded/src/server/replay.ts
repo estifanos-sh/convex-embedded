@@ -1,4 +1,4 @@
-import { ConvexError, v, type Infer } from "convex/values";
+import { ConvexError, v, type Infer, type Value as ConvexValue } from "convex/values";
 import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
 import {
@@ -15,6 +15,7 @@ import { readWitnessValidator } from "./witness";
 import { revisionValidator } from "../contract/revision";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import { hostedError } from "../lib/error";
+import { Value } from "../runtime/value";
 
 /** The argument a replicated mutation's replay envelope travels under; reserved from applications. */
 export const REPLAY_FIELD = "embeddedReplay";
@@ -42,6 +43,8 @@ export type ReplayFailure = {
   reason?: string;
   /** The admission law an `EMBEDDED_INADMISSIBLE` group broke. */
   refusal?: AdmissionCode;
+  /** The `ConvexError` data an `EMBEDDED_REJECTED` handler threw. */
+  data?: ConvexValue;
 };
 
 /**
@@ -266,6 +269,7 @@ export function replayFailure(
   changes: Array<{ table: string; rowId: string }>,
   reason?: string,
   refusal?: AdmissionCode,
+  disclosed?: { readonly data?: ConvexValue },
 ): ConvexError<{
   kind: string;
   code: string;
@@ -279,6 +283,7 @@ export function replayFailure(
     targets: changes.map(({ table, rowId }) => ({ table, rowId })),
     ...(reason === undefined ? {} : { reason }),
     ...(refusal === undefined ? {} : { refusal }),
+    ...(disclosed !== undefined && "data" in disclosed ? { data: disclosed.data } : {}),
   });
 }
 
@@ -303,6 +308,7 @@ export function replayFailureOf(error: unknown, framed: boolean): ReplayFailure 
     targets,
     ...(typeof data.reason === "string" ? { reason: data.reason } : {}),
     ...(refusal === undefined ? {} : { refusal }),
+    ...("data" in data ? { data: Value.check(data.data) } : {}),
   };
 }
 

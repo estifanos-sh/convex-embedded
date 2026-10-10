@@ -747,7 +747,12 @@ deployment settled without applying rejects a same-id retry with its settlement 
 refuse a page (`redacted`) reaches the device only as Convex's production redaction gives it
 (convex-backend `application/src/redaction.rs`): a `ConvexError` keeps its data and message, and
 any other error reads `[Request ID: <id>] Server Error` (a query, which cannot read its request's
-id, `Server Error`) while the deployment's log keeps it whole. A function cannot learn whether its
+id, `Server Error`) with no data, while the deployment's log keeps it whole. A replay settled
+`EMBEDDED_REJECTED` because its handler threw a `ConvexError` carries that error's data in its
+settlement (`error.data`), as Convex sends a client `errorData`; the device keeps it on the
+mutation's receipt beside its code, and the `EmbeddedError` a replay of the id fails with exposes
+it as `data`, the value a Convex client reads as `ConvexError.data`. It stays a Convex value
+inside the system and is JSON only on the Convex wire. No other code carries data. A function cannot learn whether its
 deployment redacts, so every deployment does. `lib/error.ts` is the one place that constructs an `Error`; `tool check shape` refuses one
 anywhere else in the package (`.ast-grep/rules/no-untyped-error.yml`). Beside the runtime,
 storage, replication and settlement codes, three name who is at fault:
@@ -782,7 +787,14 @@ its `refusal` (the field refused the append, in the one refusal vocabulary both 
 and `EMBEDDED_REJECTED` (the application's own decision). A rejected group is a `settled` event with
 `outcome: "rejected"` on the `remote.tick` span, and moves its field's writer to a fresh actor. A
 write's `Disposition` is its durable lifecycle: `absent`, `failed`, `queued`, `committed`, or
-`rejected` with its `Rejection` code, which a same-id retry answers.
+`rejected` with its `Rejection` code and, for `EMBEDDED_REJECTED`, the `ConvexError` data its
+handler threw ("Errors"), which a same-id retry answers as `EmbeddedError.data`. A rejection
+whose data would carry the deployment's stored ledger row, or the device's receipt, past Convex's
+1 MiB document bound (measured Convex's way, `lib/size.ts` and `storage::DocumentSize`, the
+ledger's `_id` read off its first row only when the bound depends on it, as a hosted insert reads
+it, and the receipt's the shortest) settles `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's own text and
+no data instead, so no commit fails untyped, and its device keeps the write as a `rejected`
+revision as it does for any refusal.
 `docs/content/features/guarantees/+page.md` is the normative matrix.
 
 Plain fields are plain Convex. A device runs a mutation optimistically on what it holds, and its

@@ -222,8 +222,7 @@ export class Commit {
       authoritative: request.changes,
     };
     if (settlement.outcome === "rebase") return settlement;
-    await this.#ledger.write(request, settlement, token);
-    return settlement;
+    return await this.#ledger.write(request, settlement, token);
   }
 
   /**

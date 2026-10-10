@@ -1,9 +1,13 @@
+import type { WithoutSystemFields } from "convex/server";
 import { ConvexError, type Infer } from "convex/values";
 
 import { Allowance } from "./allowance";
 import type { settlementValidator } from "./model";
 import type { Doc, MutationCtx, QueryCtx } from "./server";
 import { hostedError } from "../lib/error";
+import { DocumentSize } from "../lib/size";
+import { TableNumber } from "../lib/table";
+import { Numbers } from "../server/numbers";
 
 type Settlement = Infer<typeof settlementValidator>;
 type Mutation = Doc<"mutations">;
@@ -86,8 +90,25 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
     },
     settlement: Settlement,
     token: Replay | null,
-  ): Promise<void> {
-    await this.ctx.db.insert("mutations", {
+  ): Promise<Settlement> {
+    const row = Ledger.#row(request, settlement);
+    const stored = await this.#bounded(row);
+    await this.ctx.db.insert("mutations", stored);
+    if (token) return stored.settlement;
+    await this.ctx.db.insert("replays", {
+      tokenHash: request.tokenHash,
+      fingerprint: request.fingerprint,
+      replicaId: request.replicaId,
+      mutationId: settlement.mutationId,
+    });
+    return stored.settlement;
+  }
+
+  static #row(
+    request: Parameters<Ledger<MutationCtx>["write"]>[0],
+    settlement: Settlement,
+  ): WithoutSystemFields<Mutation> {
+    return {
       replicaId: request.replicaId,
       commitSeq: request.commitSeq,
       mutationId: settlement.mutationId,
@@ -96,14 +117,41 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
       logicalFingerprint: request.logicalFingerprint,
       settlement,
       ...(request.identity === undefined ? {} : { identity: request.identity }),
-    });
-    if (token) return;
-    await this.ctx.db.insert("replays", {
-      tokenHash: request.tokenHash,
-      fingerprint: request.fingerprint,
-      replicaId: request.replicaId,
-      mutationId: settlement.mutationId,
-    });
+    };
+  }
+
+  /**
+   * The row as the ledger can hold it within Convex's document bound. A rejection whose
+   * `ConvexError` data would carry its row past the bound settles refused instead,
+   * `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's own text and no data, so the commit
+   * never fails untyped. The row's id has its table's number's length, read off the first row's
+   * `_id` only when the bound depends on it, as a hosted insert reads it; an empty table measures
+   * with the shortest, which never refuses what Convex accepts.
+   */
+  async #bounded(
+    this: Ledger<MutationCtx>,
+    row: WithoutSystemFields<Mutation>,
+  ): Promise<WithoutSystemFields<Mutation>> {
+    const { settlement } = row;
+    if (settlement.outcome !== "rejected" || !("data" in settlement.error)) return row;
+    if (DocumentSize.refusal(DocumentSize.measure(row, TableNumber.LONGEST_ID)) === undefined)
+      return row;
+    const shortest = DocumentSize.measure(row, TableNumber.SHORTEST_ID);
+    const number =
+      DocumentSize.refusal(shortest) === undefined
+        ? await Numbers.of(this.ctx.db, "mutations")
+        : undefined;
+    const refusal = DocumentSize.refusal(
+      number === undefined ? shortest : DocumentSize.measure(row, TableNumber.length(number)),
+    );
+    if (refusal === undefined) return row;
+    return {
+      ...row,
+      settlement: {
+        ...settlement,
+        error: { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", reason: refusal },
+      },
+    };
   }
 
   /**

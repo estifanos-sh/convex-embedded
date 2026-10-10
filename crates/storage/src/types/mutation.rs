@@ -478,6 +478,8 @@ pub struct MutationCall {
 /// A mutation's answer: accepted in memory, or the receipt a replay of its id reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MutationRecord {
+    /// A rejected mutation's `ConvexError` data, as its settlement carried it.
+    pub data: Option<value::Value>,
     pub error: Option<String>,
     pub mutation_id: String,
     pub result: Option<value::Value>,
@@ -554,8 +556,13 @@ pub enum Disposition {
     },
     /// Committed locally, then settled without being applied. `error` is the closed
     /// [`crate::Rejection`] as [`crate::Rejection::record`] spells it, an inadmissible append's
-    /// refusal included; a replay of the id answers it instead of the local result.
-    Rejected { commit_seq: i64, error: String },
+    /// refusal included, and `data` the `ConvexError` data its settlement carried; a replay of
+    /// the id answers both instead of the local result.
+    Rejected {
+        commit_seq: i64,
+        error: String,
+        data: Option<value::Value>,
+    },
 }
 
 /// A SHA-256 digest: of a merge payload or checkpoint, as its record names it.

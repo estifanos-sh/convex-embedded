@@ -168,7 +168,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replicaId: string;
                 replicaRoot: string;
                 runtime: {
-                  contractId: "sha256:cc7305bb54e11ce6d4af5fd0242c0b177eb06493f52625f058e6122b4e065117";
+                  contractId: "sha256:41038b2822ae0b395b960eb2bf2d02aa609f600ad8dc142bebea1e28e9bfa29a";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -219,14 +219,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:cc7305bb54e11ce6d4af5fd0242c0b177eb06493f52625f058e6122b4e065117";
+                  contractId: "sha256:41038b2822ae0b395b960eb2bf2d02aa609f600ad8dc142bebea1e28e9bfa29a";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
                 settlement:
                   | {
                       error:
-                        | { code: "EMBEDDED_REJECTED"; reason?: string }
+                        | {
+                            code: "EMBEDDED_REJECTED";
+                            data?: any;
+                            reason?: string;
+                          }
                         | {
                             code: "EMBEDDED_INADMISSIBLE";
                             reason?: string;
@@ -329,7 +333,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               | { op: "del"; plainHash: string; rowId: string; table: string }
             >;
             error:
-              | { code: "EMBEDDED_REJECTED"; reason?: string }
+              | { code: "EMBEDDED_REJECTED"; data?: any; reason?: string }
               | {
                   code: "EMBEDDED_INADMISSIBLE";
                   reason?: string;

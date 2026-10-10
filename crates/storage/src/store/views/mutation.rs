@@ -28,6 +28,7 @@ impl Mutation<'_> {
                             status: MutationStatus::Failed,
                             result: None,
                             error: Some(error),
+                            data: None,
                         },
                     )
                 })
@@ -46,6 +47,7 @@ impl Cache<'_> {
             }
             txn.store().remember_absent_mutation(call, owner)?;
             Ok(MutationRecord {
+                data: None,
                 error: None,
                 mutation_id: call.mutation_id.clone(),
                 result: None,

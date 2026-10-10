@@ -754,6 +754,7 @@ impl Txn<'_> {
             )?,
             RemoteSettlementOutcome::Rejected {
                 rejection,
+                data,
                 schedules,
                 targets,
                 projections,
@@ -761,7 +762,7 @@ impl Txn<'_> {
                 let identity = self.identity_key.read();
                 let error = rejection.record();
                 self.driver.keys(&mut |keys| {
-                    keys.mutation_reject(&identity, &settlement.mutation_id, &error)
+                    keys.mutation_reject(&identity, &settlement.mutation_id, &error, data.as_ref())
                 })?;
                 self.remote_push_reject(settlement, commit_seq, schedules, targets, projections)?
             }

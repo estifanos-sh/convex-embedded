@@ -728,6 +728,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         status,
                         result: full.then_some(&result),
                         error: full.then_some("error"),
+                        data: full.then_some(&result),
                     },
                 )?;
             }
