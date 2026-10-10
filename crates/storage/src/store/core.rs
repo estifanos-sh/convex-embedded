@@ -109,7 +109,7 @@ impl EmbeddedStore {
             hydrated_field_staged: Guarded::new(Vec::new()),
             candidate_seed_source: Guarded::new(None),
             maintenance_due: std::sync::atomic::AtomicU64::new(0),
-            gate: Guarded::new(None),
+            gate: Guarded::new(super::views::gate::Held::default()),
             closed: super::AtomicBool::new(false),
         };
         store.lock().validate_layout()?;

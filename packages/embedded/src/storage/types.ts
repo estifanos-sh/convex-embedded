@@ -440,9 +440,10 @@ export interface WalSurface {
 }
 
 /**
- * The store's write path held for one device mutation's run: while the gate stands, the
- * replication client's store jobs wait, in order, and run once it is deleted, so nothing but the
- * mutation's own commit moves the store under its reads.
+ * The store's write path held for device mutations' runs: each run adds a holder and deletes it
+ * once done, and while any holder stands the replication client's store jobs wait, in order,
+ * running once the last leaves, so nothing but a mutation's own commits moves the store under
+ * its reads.
  */
 export interface GateSurface {
   write(): Promise<void>;

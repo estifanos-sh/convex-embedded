@@ -651,10 +651,10 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   the rows already taken stand as they were; otherwise a query that has handed none to its handler
   starts over on the new ranking, and one that has runs again (`Disclosure.stale`), answering
   nothing. A mutation cannot run twice, so it holds the store's gate for its run (`store.gate`,
-  `crates/storage/src/store/views/gate.rs`): every job the replication client posts (a pulled
-  page, a settlement, a file it installs) waits behind the gate, in order, and runs once the
-  mutation has committed or failed, and every other write to a table runs in the runner's queue
-  behind the mutation. Nothing but the mutation's own staged writes, which its search reads from
+  `crates/storage/src/store/views/gate.rs`): the gate counts its holders, and every job the
+  replication client posts (a pulled page, a settlement, a file it installs) waits behind it, in
+  order, and runs once the last holder has committed or failed, however runs overlap. Every
+  other write to a table runs in the runner's queue behind the mutation. Nothing but the mutation's own staged writes, which its search reads from
   the start, changes a table under it; a commit that writes no table (a receipt, a cached result,
   a leader fence) moves the version, and the chunk ranks again and finds its rows standing. So a
   mutation's search streams its chunks as a query's does, and a taken row that does not stand

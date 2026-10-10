@@ -2,32 +2,46 @@ use super::maintenance::StoreJob;
 use super::scoped;
 
 scoped! {
-    /// The store's write path held for one author: while the gate stands, every job handed to
-    /// [`Gate::run`] waits, in order, until [`Gate::delete`] runs it. A device mutation holds it
-    /// for its run, so the replication client's jobs land before or after the run and never
-    /// between its reads.
+    /// The store's write path held for its authors: while any holds the gate, every job handed
+    /// to [`Gate::run`] waits, in order, until the last holder's [`Gate::delete`] runs it. A
+    /// device mutation holds it for its run, so the replication client's jobs land before or
+    /// after the run and never between its reads, however the runs overlap.
     Gate
 }
 
+/// The gate's holders, and the jobs it holds while any stand.
+#[derive(Default)]
+pub(crate) struct Held {
+    holders: usize,
+    jobs: Vec<StoreJob>,
+}
+
 impl Gate<'_> {
-    /// Puts the gate up; one already standing keeps the jobs it holds.
+    /// Adds a holder.
     pub fn write(&self) {
-        self.store.gate.lock().get_or_insert_with(Vec::new);
+        self.store.gate.lock().holders += 1;
     }
 
-    /// Takes the gate down and runs the jobs it held, in the order they came.
+    /// Removes a holder; the last one out runs the jobs the gate held, in the order they came.
     pub fn delete(&self) {
-        let held = self.store.gate.lock().take();
-        for job in held.into_iter().flatten() {
+        let jobs = {
+            let mut gate = self.store.gate.lock();
+            gate.holders = gate.holders.saturating_sub(1);
+            if gate.holders > 0 {
+                return;
+            }
+            std::mem::take(&mut gate.jobs)
+        };
+        for job in jobs {
             job(self.store);
         }
     }
 
-    /// Runs `job` now, or once the gate standing is taken down.
+    /// Runs `job` now, or once the last holder leaves.
     pub fn run(&self, job: StoreJob) {
         let mut gate = self.store.gate.lock();
-        if let Some(held) = gate.as_mut() {
-            held.push(job);
+        if gate.holders > 0 {
+            gate.jobs.push(job);
             return;
         }
         drop(gate);
