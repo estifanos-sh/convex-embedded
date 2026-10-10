@@ -19,10 +19,19 @@ import { DocumentSize } from "../lib/size";
 const ID_SEP = "|";
 const LOCAL_ID_SHAPE = /^[^|]+\|[0-9a-f]{32}$/;
 
-/** Mints this runtime's local document ids: one random prefix, then a counter. */
+/**
+ * Mints this runtime's local document ids: one random prefix, then a counter. The deployment
+ * binds a prefix to the identity that first inserts under it, so each partition mints under a
+ * prefix of its own.
+ */
 export class Ids {
-  private readonly prefix = randomHex64();
+  private prefix = randomHex64();
   private counter = 0;
+
+  renew(): void {
+    this.prefix = randomHex64();
+    this.counter = 0;
+  }
 
   // Minting is the one place a local id string becomes a branded id for its table.
   fresh<T extends string>(table: T): GenericId<T> {

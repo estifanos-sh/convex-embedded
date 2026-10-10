@@ -2,7 +2,6 @@ import { Clock, ClockTrie, type Context, Paths } from "../../merge/clock";
 import type { Frame } from "../../merge/frame";
 import {
   buffer,
-  identityKeyOf,
   lineageKey,
   provisionalKey,
   unbinary,
@@ -45,8 +44,24 @@ export interface Tail {
  * The collaborative fields of the application's rows, one row per field, with the folded
  * checkpoint it stands on and the lineage that names it.
  */
-/** A replica-minted id: its table and random prefix, then a sixteen-digit hex counter. */
-const MINTED = /^([^|]+\|[0-9a-f]{16})([0-9a-f]{16})$/;
+/** A replica-minted id: its table, its random prefix, then a sixteen-digit hex counter. */
+const MINTED = /^([^|]+)\|([0-9a-f]{16})([0-9a-f]{16})$/;
+
+/**
+ * A minted id's parts, or `undefined` for text no replica mints. A `mints` page files its
+ * counter as a number, so a counter past what one holds exactly names no minted id.
+ */
+const mintedOf = (lineage: string) => {
+  const match = MINTED.exec(lineage);
+  if (match === null) return undefined;
+  const [, table, random, digits] = match;
+  const counter = Number.parseInt(digits, 16);
+  return Number.isSafeInteger(counter)
+    ? { table, random, prefix: `${table}|${random}`, counter }
+    : undefined;
+};
+
+const claimRefused = (message: string) => hostedError("EMBEDDED_INVALID_ARGUMENT", message);
 /** Consecutive counters one `mints` page holds. */
 const MINT_PAGE = 32;
 
@@ -402,49 +417,82 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     };
   }
 
-  /** Record who inserted a row, once, so each of its fields derives its provisional key. */
+  /**
+   * Record who inserted a row, once, so each of its fields derives its provisional key. The
+   * lineage a replay claims for the row must be an id its own identity minted for the row's table
+   * that names no other row: each `(table, lineage)` and each `(table, prefix, counter)` names one
+   * row, and each prefix belongs to the identity that first inserted under it.
+   */
   async insert(
     this: Fields<MutationCtx>,
     row: { table: string; id: string; ordinal: number },
     mutationId: string,
+    identityKey: string,
     lineage?: string,
   ): Promise<void> {
-    const existing = await this.ctx.db
-      .query("insertions")
-      .withIndex("by_table_and_rowid", (q) => q.eq("table", row.table).eq("rowId", row.id))
-      .unique();
-    if (existing !== null) return;
-    const identity = await identityKeyOf(await this.ctx.auth.getUserIdentity());
+    const minted = lineage === undefined ? undefined : mintedOf(lineage);
+    if (lineage !== undefined && minted?.table !== row.table)
+      throw claimRefused(
+        `A replay's insert into ${row.table} claims ${lineage}, no id minted for it.`,
+      );
+    const [existing, claimed] = await Promise.all([
+      this.ctx.db
+        .query("insertions")
+        .withIndex("by_table_and_rowid", (q) => q.eq("table", row.table).eq("rowId", row.id))
+        .unique(),
+      lineage === undefined
+        ? null
+        : this.ctx.db
+            .query("insertions")
+            .withIndex("by_table_and_lineage", (q) =>
+              q.eq("table", row.table).eq("lineage", lineage),
+            )
+            .unique(),
+    ]);
+    if (claimed !== null && claimed.rowId !== row.id)
+      throw claimRefused(`A replay claims ${lineage ?? ""}, which already names another row.`);
+    if (existing !== null) {
+      if (existing.lineage === lineage) return;
+      throw claimRefused(`A replay claims another lineage for ${row.table} ${row.id}.`);
+    }
+    if (minted !== undefined) {
+      const page = Math.floor(minted.counter / MINT_PAGE);
+      const [binding, held] = await Promise.all([
+        this.ctx.db
+          .query("minters")
+          .withIndex("by_prefix", (q) => q.eq("prefix", minted.random))
+          .unique(),
+        this.ctx.db
+          .query("mints")
+          .withIndex("by_table_and_prefix_and_page", (q) =>
+            q.eq("table", row.table).eq("prefix", minted.prefix).eq("page", page),
+          )
+          .unique(),
+      ]);
+      if (binding !== null && binding.identityKey !== identityKey)
+        throw claimRefused(`A replay claims ${lineage ?? ""}, minted under another identity.`);
+      if (held?.rows.some(({ counter }) => counter === minted.counter) === true)
+        throw claimRefused(`A replay claims ${lineage ?? ""}, whose counter names another row.`);
+      if (binding === null)
+        await this.ctx.db.insert("minters", { prefix: minted.random, identityKey });
+      const entry = { counter: minted.counter, rowId: row.id };
+      if (held === null)
+        await this.ctx.db.insert("mints", {
+          table: row.table,
+          prefix: minted.prefix,
+          page,
+          rows: [entry],
+        });
+      else await this.ctx.db.patch("mints", held._id, { rows: [...held.rows, entry] });
+    }
     await this.ctx.db.insert("insertions", {
       table: row.table,
       rowId: row.id,
-      identityKey: identity.slice(3),
+      identityKey: identityKey.slice(3),
       mutationId,
       ordinal: row.ordinal,
       ...(lineage === undefined ? {} : { lineage }),
     });
-    const minted = lineage === undefined ? null : MINTED.exec(lineage);
-    if (minted === null) return;
-    const [, prefix, digits] = minted;
-    const counter = Number.parseInt(digits, 16);
-    const page = Math.floor(counter / MINT_PAGE);
-    const held = await this.ctx.db
-      .query("mints")
-      .withIndex("by_table_and_prefix_and_page", (q) =>
-        q.eq("table", row.table).eq("prefix", prefix).eq("page", page),
-      )
-      .unique();
-    if (held === null)
-      await this.ctx.db.insert("mints", {
-        table: row.table,
-        prefix,
-        page,
-        rows: [{ counter, rowId: row.id }],
-      });
-    else
-      await this.ctx.db.patch("mints", held._id, {
-        rows: [...held.rows, { counter, rowId: row.id }],
-      });
   }
 
   /**
@@ -473,12 +521,12 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const found = new Map<string, string>();
     const prefixes = new Map<string, { table: string; prefix: string; pages: Set<number> }>();
     for (const { table, lineage } of rows) {
-      const minted = MINTED.exec(lineage);
-      if (minted === null) continue;
-      const [, prefix, digits] = minted;
+      const minted = mintedOf(lineage);
+      if (minted === undefined) continue;
+      const { prefix } = minted;
       const key = `${table}\u0000${prefix}`;
       const held = prefixes.get(key) ?? { table, prefix, pages: new Set<number>() };
-      held.pages.add(Math.floor(Number.parseInt(digits, 16) / MINT_PAGE));
+      held.pages.add(Math.floor(minted.counter / MINT_PAGE));
       prefixes.set(key, held);
     }
     const file = (table: string, prefix: string, held: Doc<"mints"> | null) => {

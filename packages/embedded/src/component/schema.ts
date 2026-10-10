@@ -175,6 +175,15 @@ export default defineSchema({
     rows: v.array(v.object({ counter: v.number(), rowId: v.string() })),
   }).index("by_table_and_prefix_and_page", ["table", "prefix", "page"]),
 
+  /**
+   * The identity each replica prefix belongs to: the one whose replay first inserted a row under
+   * it. No other identity's replay may claim an id under that prefix.
+   */
+  minters: defineTable({
+    prefix: v.string(),
+    identityKey: v.string(),
+  }).index("by_prefix", ["prefix"]),
+
   lineages: defineTable({
     key: v.bytes(),
     finalKey: v.bytes(),

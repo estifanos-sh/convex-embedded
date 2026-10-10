@@ -248,6 +248,7 @@ export class LocalRunner implements Runner {
     this.pump = new Pump(core, calls);
     this.pump.wake(0);
     this.merge = store.merge;
+    this.partitions.subscribe(() => core.ids.renew());
   }
 
   readonly identity: Runner["identity"] = {

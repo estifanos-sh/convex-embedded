@@ -156,6 +156,7 @@ export class Commit {
         await this.#fields.insert(
           insert,
           request.settlement.mutationId,
+          request.identityKey,
           lineages.get(insert.ordinal),
         );
       }

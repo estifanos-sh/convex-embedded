@@ -131,6 +131,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 consumedSeq: bigint;
                 fingerprint: string;
                 identity?: string;
+                identityKey: string;
                 kind: "apply";
                 lineages?: Array<{ lineage: string; ordinal: number }>;
                 logicalFingerprint: string;

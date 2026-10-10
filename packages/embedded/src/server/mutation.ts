@@ -35,6 +35,7 @@ import { Allocations } from "./allocation";
 import { mergeWitnesses } from "./witness";
 import { Mirror } from "./mirror";
 import { Budget } from "./budget";
+import { identityKeyOf } from "../merge/identity";
 
 /**
  * A replicated mutation as its builder's implementation receives it: the typed overload has
@@ -80,19 +81,21 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       const capture = new Capture(ctx, installation, undefined, ctx.db);
       // Each of these is a round trip to the host; a replay needs all three, so they travel
       // together.
-      const [metadata, identity, requestMetadata] =
+      const [metadata, identity, requestMetadata, identityKey] =
         replay === undefined
-          ? [await ctx.meta.getFunctionMetadata(), null, undefined]
+          ? [await ctx.meta.getFunctionMetadata(), null, undefined, undefined]
           : await Promise.all([
               ctx.meta.getFunctionMetadata(),
               identityAttribute(ctx),
               ctx.meta.getRequestMetadata(),
+              ctx.auth.getUserIdentity().then(identityKeyOf),
             ]);
       const functionName = metadata.name;
       if (
         metadata.visibility !== "public" ||
         replay === undefined ||
-        requestMetadata === undefined
+        requestMetadata === undefined ||
+        identityKey === undefined
       ) {
         const edits = new Edits(ctx, capture, installation);
         // The steps after the handler spend the same transaction's limits as the handler.
@@ -216,6 +219,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         .runMutation(component.protocol.commit, {
           request: {
             kind: "apply",
+            identityKey,
             replicaId: replay.replicaId,
             commitSeq: replay.commitSeq,
             consumedSeq: replay.consumedSeq,

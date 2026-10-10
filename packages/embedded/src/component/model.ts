@@ -287,6 +287,12 @@ export const commitRequestValidator = v.union(
   v.object({
     ...commitFields,
     kind: v.literal("apply"),
+    /**
+     * The caller's identity key (`identityKeyOf`), which a component cannot read for itself: the
+     * provisional lineage of each row the replay inserts derives from it, and it owns the
+     * prefixes of the ids it mints.
+     */
+    identityKey: v.string(),
     /** The collaborative fields the run read without writing, which must not have moved. */
     witnesses: v.array(
       v.object({
