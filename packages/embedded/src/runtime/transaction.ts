@@ -15,6 +15,7 @@ import { Writer } from "./database";
 import { materialize } from "./doc";
 import { Effects } from "./effects";
 import { Journal } from "./journal";
+import { Meter } from "./meter";
 import { Overlay } from "./overlay";
 import type { ReadTracker } from "./query";
 import { ROOT_INSTANCE, type RuntimeScope } from "./registry";
@@ -262,6 +263,8 @@ export class Transaction {
   private readonly scopes = new Map<string, Staged>();
   private readonly journal = new Journal();
   readonly effects = new Effects(this.journal);
+  /** What the whole transaction reads, writes and schedules, across every scope and nested call. */
+  readonly meter = new Meter(this.journal);
 
   constructor(
     private readonly core: Pick<Core, "store" | "scope" | "registry">,
@@ -279,6 +282,7 @@ export class Transaction {
         this.staged(scope),
         root ? this.options.tracker : undefined,
         this.options.placement === "local" ? "device" : "replicated",
+        this.meter,
       );
       this.writers.set(scope.instancePath, existing);
     }

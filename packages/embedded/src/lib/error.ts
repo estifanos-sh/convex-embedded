@@ -256,11 +256,10 @@ export class EmbeddedInvalidArgumentError extends EmbeddedError {
 export class EmbeddedInadmissibleError extends EmbeddedError {
   declare readonly refusal: AdmissionCode;
 
-  constructor(refusal: AdmissionCode, options?: ErrorOptions) {
-    super("EMBEDDED_INADMISSIBLE", `the field refused the append: ${refusal}`, {
-      ...options,
-      refusal,
-    });
+  /** `options.message` is the deployment's own text for a refusal it names, such as a limit's. */
+  constructor(refusal: AdmissionCode, options?: ErrorOptions & { message?: string }) {
+    const { message = `the field refused the append: ${refusal}`, ...rest } = options ?? {};
+    super("EMBEDDED_INADMISSIBLE", message, { ...rest, refusal });
     this.name = "ConvexEmbeddedInadmissibleError";
   }
 }

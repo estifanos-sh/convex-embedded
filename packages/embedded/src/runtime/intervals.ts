@@ -18,8 +18,8 @@ export interface Interval {
   readonly upper: End | undefined;
 }
 
-const FIRST: End = { key: [], side: -1 };
-const LAST: End = { key: [], side: 1 };
+export const FIRST: End = { key: [], side: -1 };
+export const LAST: End = { key: [], side: 1 };
 
 interface Node<T> {
   readonly lower: End;
@@ -100,7 +100,7 @@ export class Intervals<T> {
   }
 
   /** Where `a` stands against `b`: ends with equal keys and sides compare equal. */
-  static #ends(a: End, b: End): number {
+  static compare(a: End, b: End): number {
     for (const [at, part] of a.key.slice(0, b.key.length).entries()) {
       const compared = Math.sign(Value.compare(part, b.key[at]));
       if (compared !== 0) return compared;
@@ -112,14 +112,14 @@ export class Intervals<T> {
 
   /** Lower ends in order, then ids, so every node has its own place. */
   static #before(lower: End, id: number, node: Node<unknown>): boolean {
-    const compared = Intervals.#ends(lower, node.lower);
+    const compared = Intervals.compare(lower, node.lower);
     return compared === 0 ? id < node.id : compared === -1;
   }
 
   static #update<T>(node: Node<T>): Node<T> {
     let reach = node.upper;
     for (const child of [node.left, node.right])
-      if (child !== undefined && Intervals.#ends(child.reach, reach) === 1) reach = child.reach;
+      if (child !== undefined && Intervals.compare(child.reach, reach) === 1) reach = child.reach;
     node.reach = reach;
     return node;
   }

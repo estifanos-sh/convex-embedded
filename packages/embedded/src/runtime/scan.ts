@@ -1,12 +1,8 @@
 import type { PaginationOptions, PaginationResult } from "convex/server";
 import { getDocumentSize, type Value } from "convex/values";
 
-/**
- * Convex's per-transaction read limits (32,000 documents scanned, 16 MiB read;
- * https://docs.convex.dev/production/state/limits), which bound a page that names no smaller ones.
- */
-const TRANSACTION_ROWS = 32_000;
-const TRANSACTION_BYTES = 16 * 1024 * 1024;
+import { Meter } from "./meter";
+
 /** A page longer than this is recommended split: 3/4 of a Convex array's 8,192 items. */
 const SOFT_PAGE_ROWS = 6_144;
 
@@ -90,8 +86,8 @@ export class Scan<Row extends object> {
     const { maximumRowsRead, maximumBytesRead } = this.options;
     const middle = this.rows.length > 2 ? this.rows[Math.floor(this.rows.length / 2)] : undefined;
     const recommended =
-      this.rows.length > (Math.min(maximumRowsRead ?? Infinity, TRANSACTION_ROWS) * 3) / 4 ||
-      this.bytes > (Math.min(maximumBytesRead ?? Infinity, TRANSACTION_BYTES) * 3) / 4 ||
+      this.rows.length > (Math.min(maximumRowsRead ?? Infinity, Meter.ROWS) * 3) / 4 ||
+      this.bytes > (Math.min(maximumBytesRead ?? Infinity, Meter.BYTES) * 3) / 4 ||
       returned > SOFT_PAGE_ROWS;
     return {
       splitCursor: middle === undefined ? null : cursor(middle),

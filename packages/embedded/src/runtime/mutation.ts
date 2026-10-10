@@ -268,6 +268,7 @@ export class Mutations {
             local: device,
             wake: wake.scheduler,
             effects,
+            meter: root.meter,
           },
         ));
       const runHandler = () =>

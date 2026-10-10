@@ -38,6 +38,7 @@ import { Value } from "./value";
 import { type End, type Interval, Intervals } from "./intervals";
 import { column } from "./doc";
 import { Filter } from "./filter";
+import { Meter } from "./meter";
 import { Scan } from "./scan";
 import type { Ordered } from "../lib/ordered";
 
@@ -328,6 +329,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     private readonly tracker?: ReadTracker,
     private readonly view: "replicated" | "device" = "replicated",
     private readonly disclosure?: Disclosure,
+    private readonly meter?: Meter,
     private readonly initializer = true,
   ) {}
 
@@ -454,7 +456,8 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       if (pushed !== null) return pushed;
     }
     let n = 0;
-    for await (const batch of query.batches(undefined, Infinity)) n += batch.length;
+    for await (const batch of query.batches(undefined, Infinity, undefined, false))
+      n += batch.length;
     return n;
   }
 
@@ -474,7 +477,17 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   }
 
   async paginate(options: PaginationOptions): Promise<PaginationResult<Doc<DM, T>>> {
-    integer(options.numItems, "paginate", 1);
+    const { numItems }: { numItems: unknown } = options;
+    // convex-js `query_impl.ts` `paginate`, then convex-backend `async_syscall.rs` `query_page`.
+    if (typeof numItems !== "number" || numItems < 0)
+      throw new EmbeddedInvalidArgumentError(
+        `\`options.numItems\` must be a positive number. Received \`${String(numItems)}\`.`,
+      );
+    integer(numItems, "paginate", 0);
+    if (numItems === 0)
+      throw new EmbeddedInvalidArgumentError("Must request at least 1 document while paginating");
+    if (numItems > Meter.ROWS)
+      throw new EmbeddedInvalidArgumentError(`Requested too many items: ${numItems}`);
     const refusal = Scan.refusal(options);
     if (refusal !== undefined) throw new EmbeddedInvalidArgumentError(refusal);
     const query = this.use();
@@ -577,6 +590,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         this.tracker,
         this.view,
         this.disclosure,
+        this.meter,
         false,
       );
     }
@@ -595,11 +609,16 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   }
 
   // Every stored row passed schema validation on write, so a raw row is the table's document.
-  /** `scan` counts each row in range before the filters test it, and ends the read once spent. */
+  /**
+   * `scan` counts each row in range before the filters test it, and ends the read once spent; the
+   * transaction's meter charges the same rows, and the keys walked once the read ends (a `count`
+   * is the table's tally, which Convex charges nothing for).
+   */
   private async *batches(
     after?: KeyTuple,
     limitHint?: number,
     scan?: Scan<StoredDoc>,
+    metered = true,
   ): AsyncGenerator<readonly StoredDoc[], void, undefined> {
     if (this.searching !== undefined) {
       yield* this.searchBatches(after, limitHint, true);
@@ -634,67 +653,124 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const exact = boundsExact(bounds);
     const watch = this.watcher();
     const merge = watch ? this.disclosure?.fields(def.name) : undefined;
+    const meter = metered ? this.meter : undefined;
+    let last: StoredDoc | undefined;
+    let exhausted = false;
+    const consume = (row: StoredDoc): void => {
+      scan?.read(row);
+      meter?.read(row);
+      last = row;
+    };
     let cursor: string | undefined;
     let pageSize = firstPage;
-    for (;;) {
-      const read = await this.store.doc.page.read({
-        table: def.name,
-        index: this.indexName,
-        bounds,
-        order: this.orderDir,
-        pageSize,
-        cursor,
-        resumeAfterKey: cursor === undefined ? resumeAfterKey : undefined,
-        merge,
-      });
-      this.recordPage(read);
-      const stored = exact && watch === undefined ? beyond : inside;
-      const out: StoredDoc[] = [];
-      for (const raw of read.docs) {
-        const doc = watch ? watch(raw) : raw;
-        for (; next !== undefined && byOrder(next, doc) < 0; next = staged?.next().value) {
-          if (!inside(next)) continue;
+    try {
+      for (;;) {
+        const read = await this.store.doc.page.read({
+          table: def.name,
+          index: this.indexName,
+          bounds,
+          order: this.orderDir,
+          pageSize,
+          cursor,
+          resumeAfterKey: cursor === undefined ? resumeAfterKey : undefined,
+          merge,
+        });
+        this.recordPage(read);
+        const stored = exact && watch === undefined ? beyond : inside;
+        const out: StoredDoc[] = [];
+        for (const raw of read.docs) {
+          const doc = watch ? watch(raw) : raw;
+          for (; next !== undefined && byOrder(next, doc) < 0; next = staged?.next().value) {
+            if (!inside(next)) continue;
+            if (scan?.spent) break;
+            consume(next);
+            if (kept(next)) {
+              out.push(Value.clone(next));
+              if (limit !== undefined && ++emitted >= limit) {
+                yield out;
+                return;
+              }
+            }
+          }
+          if (scan?.cut) break;
+          if (overlay?.deleted.has(doc._id) || overlay?.has(doc._id)) continue;
+          if (!stored(doc)) continue;
           if (scan?.spent) break;
-          scan?.read(next);
-          if (kept(next)) {
-            out.push(Value.clone(next));
+          consume(raw);
+          if (kept(doc)) {
+            out.push(doc);
             if (limit !== undefined && ++emitted >= limit) {
               yield out;
               return;
             }
           }
         }
-        if (scan?.cut) break;
-        if (overlay?.deleted.has(doc._id) || overlay?.has(doc._id)) continue;
-        if (!stored(doc)) continue;
-        if (scan?.spent) break;
-        scan?.read(raw);
-        if (kept(doc)) {
-          out.push(doc);
+        if (out.length) yield out;
+        if (scan?.cut) return;
+        if (read.cursor === null) break;
+        cursor = read.cursor;
+        pageSize = Math.min(pageSize * 2, DEFAULT_READ_PAGE);
+      }
+
+      const out: StoredDoc[] = [];
+      exhausted = true;
+      for (; next !== undefined; next = staged?.next().value) {
+        if (!inside(next)) continue;
+        if (scan?.spent) {
+          exhausted = false;
+          break;
+        }
+        consume(next);
+        if (kept(next)) {
+          out.push(Value.clone(next));
           if (limit !== undefined && ++emitted >= limit) {
-            yield out;
-            return;
+            exhausted = false;
+            break;
           }
         }
       }
       if (out.length) yield out;
-      if (scan?.cut) return;
-      if (read.cursor === null) break;
-      cursor = read.cursor;
-      pageSize = Math.min(pageSize * 2, DEFAULT_READ_PAGE);
+    } finally {
+      const walked = this.walked(after, last, exhausted);
+      if (walked !== undefined) meter?.range(def.name, this.indexName ?? CREATION_INDEX, walked);
     }
+  }
 
-    const out: StoredDoc[] = [];
-    for (; next !== undefined; next = staged?.next().value) {
-      if (!inside(next)) continue;
-      if (scan?.spent) break;
-      scan?.read(next);
-      if (kept(next)) {
-        out.push(Value.clone(next));
-        if (limit !== undefined && ++emitted >= limit) break;
-      }
+  /**
+   * The keys a read walked, as Convex files them (`index_range.rs` `start_next`): from its start
+   * to past the last row it read, or to its range's end once it ran out; nothing when it read no
+   * row and did not run out.
+   */
+  private walked(
+    after: KeyTuple | undefined,
+    last: StoredDoc | undefined,
+    exhausted: boolean,
+  ): Interval | undefined {
+    if (!exhausted && last === undefined) return undefined;
+    const prefix: unknown[] = [];
+    let range: Extract<Bound, { kind: "range" }> | undefined;
+    for (const bound of this.bounds ?? []) {
+      if (bound.kind === "eq") prefix.push(bound.value);
+      else range = bound;
     }
-    if (out.length) yield out;
+    const lower: End =
+      range?.lowerInclusive === undefined
+        ? { key: prefix, side: -1 }
+        : { key: [...prefix, range.lower], side: range.lowerInclusive ? -1 : 1 };
+    const upper: End =
+      range?.upperInclusive === undefined
+        ? { key: prefix, side: 1 }
+        : { key: [...prefix, range.upper], side: range.upperInclusive ? 1 : -1 };
+    const descending = this.orderDir === "desc";
+    const side = descending ? -1 : 1;
+    const start: End | undefined = after === undefined ? undefined : { key: after, side };
+    const stop: End | undefined =
+      exhausted || last === undefined
+        ? undefined
+        : { key: this.key(last, this.orderFields()), side };
+    return descending
+      ? { lower: stop ?? lower, upper: start ?? upper }
+      : { lower: start ?? lower, upper: stop ?? upper };
   }
 
   /**
@@ -763,6 +839,8 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const kept: StoredDoc[] = [];
     let out: StoredDoc[] = [];
     let handed = false;
+    // A ranking read again takes its rows again; Convex fetches each result once.
+    let charged = 0;
     for (;;) {
       const read = Math.min(rows, ranked.ids.length);
       let answered = false;
@@ -773,6 +851,11 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         if (stored === undefined)
           throw new EmbeddedInvariantError(`the search ranked ${id} without reading its row`);
         taken.push(stored);
+        if (taken.length > charged) {
+          charged = taken.length;
+          this.meter?.point(this.def.name, stored._id);
+          this.meter?.read(stored);
+        }
         this.tracker?.doc?.(this.def.name, stored._id);
         const doc = watch ? watch(stored) : stored;
         this.scores.set(doc._id, ranked.scores[at] ?? 0);

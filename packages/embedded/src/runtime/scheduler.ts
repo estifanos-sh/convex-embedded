@@ -8,6 +8,7 @@ import type { ScheduleSurface, ScheduledJob } from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import type { Ids } from "./doc";
 import type { Effects } from "./effects";
+import type { Meter } from "./meter";
 import type { FunctionReference } from "./functions";
 import { functionName, type RuntimeCalls } from "./service";
 import type { Trace } from "./trace";
@@ -29,6 +30,8 @@ interface SchedulerOptions {
   wake?: (delayMs: number) => void;
   /** A mutation's: its jobs and cancels ride its outermost commit. */
   effects?: Effects;
+  /** A mutation's transaction meter, which bounds what it schedules. */
+  meter?: Meter;
 }
 
 const MAX_SCHEDULER_TIMER_MS = 2_147_483_647;
@@ -121,6 +124,7 @@ export class Scheduler {
       this.options.wake?.(Math.max(0, job.dueTime - host.now()));
     };
     if (effects) {
+      this.options.meter?.schedule(job.args);
       effects.schedule(job);
       effects.after(armed);
     } else {

@@ -23,6 +23,7 @@ import { root, type Disclosure } from "../schema/disclosure";
 import { emptyMergeValue, fieldValue } from "../schema/field";
 import type * as wire from "../merge/wire";
 import * as reads from "../storage/reads";
+import type { Meter } from "./meter";
 import { Query, type QueryOverlay, type ReadTracker, typed } from "./query";
 import { admitted, validateJson } from "./validate";
 import {
@@ -150,6 +151,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     protected readonly tracker?: ReadTracker,
     protected readonly view: StoreView = "replicated",
     protected readonly disclosure?: Disclosure,
+    protected readonly meter?: Meter,
   ) {}
 
   /** Whether this function edited a field of the row: a query edits nothing. */
@@ -194,6 +196,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
       this.tracker,
       this.view,
       this.disclosure,
+      this.meter,
     );
   }
 
@@ -203,7 +206,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
   ): Promise<Doc<DM, T> | null> {
     const { table, id } = getArgs(tableOrId, maybeId);
     if (table === "_storage") return this.metadata(id);
-    return typed<DM, T>(this.read(table, id));
+    return typed<DM, T>(this.read(table, id, "observed", true, true));
   }
 
   normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
@@ -219,6 +222,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
       this.tracker,
       this.view,
       this.disclosure,
+      this.meter,
     );
   }
 
@@ -233,12 +237,15 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
   }
 
   // `disclosed` is the handler's view: the writer's own patch, replace, and merge paths read the
-  // row with every staged value, only `db.get` hides what the function did not disclose.
+  // row with every staged value, only `db.get` hides what the function did not disclose. A
+  // `metered` read is the handler's own `get`, `patch`, `replace` or `delete`, which Convex charges
+  // as a point of the id index and the row it finds, as stored.
   protected async read(
     table: string,
     id: string,
     witness: MergeWitnessing = "observed",
     disclosed = true,
+    metered = false,
   ): Promise<StoredDoc | null> {
     const { store, tracker, view } = this;
     const minted = owner(id);
@@ -252,8 +259,11 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
       return null;
     }
     const def = tableDef(this.schema, table, view);
+    const meter = metered ? this.meter : undefined;
+    meter?.point(def.name, id);
     const staged = this.staged(def.name, id);
     if (staged === null) return null;
+    if (staged !== undefined) meter?.read(staged);
     const witnessed = typeof witness === "object" && "field" in witness ? witness.field : undefined;
     const edited = witness === "observed" && disclosed && this.editing(def.name, id);
     if (staged !== undefined && (tracker === undefined || witnessed === undefined)) {
@@ -289,6 +299,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     }
     if (staged !== undefined) return edited ? await this.edited(def, staged) : staged;
     if (!stored) return null;
+    meter?.read(stored);
     const shownDocument =
       (disclosed ? this.disclosure?.watch(def.name, stored, mergeFields(def)) : undefined) ??
       stored;
@@ -388,8 +399,9 @@ export class Writer<DM extends GenericDataModel>
     private readonly writes: Staged = new Staged(),
     tracker?: ReadTracker,
     view: StoreView = "replicated",
+    meter?: Meter,
   ) {
-    super(store, schema, tracker, view);
+    super(store, schema, tracker, view, undefined, meter);
   }
 
   protected override staged(table: string, id: string): StoredDoc | null | undefined {
@@ -433,7 +445,9 @@ export class Writer<DM extends GenericDataModel>
         updatedTime: Math.trunc(creationTime),
       });
     }
-    this.stage(def, id, data(fields), creationTime);
+    const visible = data(fields);
+    this.meter?.write({ ...visible.value, _creationTime: creationTime });
+    this.stage(def, id, visible, creationTime);
     await this.seed(def, id, fields);
     return id;
   }
@@ -446,7 +460,7 @@ export class Writer<DM extends GenericDataModel>
     const { table, id, value: partial } = writeArgs(tableOrId, idOrPartial, maybePartial);
     if (!belongs(this.schema, table, id))
       throw new EmbeddedInvalidArgumentError(`patch: id does not belong to table ${table}`);
-    const current = await this.read(table, id, "none", false);
+    const current = await this.read(table, id, "none", false, true);
     if (!current) throw new EmbeddedInvalidArgumentError(`Update on nonexistent document ID ${id}`);
     assertNoSystemFieldConflict("patch", partial, { creationTime: current._creationTime, id });
     const def = tableDef(this.schema, table, this.view);
@@ -460,6 +474,7 @@ export class Writer<DM extends GenericDataModel>
     if (this.writes.fresh(def.name, id)) await this.seed(def, id, { ...current, ...partial });
     const mergeOnly = written > 0 && written === Object.keys(partial).length;
     const mergedData = data({ ...current, ...partial });
+    this.meter?.write({ ...mergedData.value, _creationTime: current._creationTime });
     const patched = new Set(Object.keys(partial));
     if (!def.columns.some((column) => patched.has(root(column.field ?? column.name)))) {
       const previous = this.writes.docWrites.get(def.name)?.get(id);
@@ -497,7 +512,7 @@ export class Writer<DM extends GenericDataModel>
     const { table, id, value } = writeArgs(tableOrId, idOrValue, maybeValue);
     if (!belongs(this.schema, table, id))
       throw new EmbeddedInvalidArgumentError(`replace: id does not belong to table ${table}`);
-    const current = await this.read(table, id, "observed", false);
+    const current = await this.read(table, id, "observed", false, true);
     if (!current)
       throw new EmbeddedInvalidArgumentError(`Replace on nonexistent document ID ${id}`);
     assertNoSystemFieldConflict("replace", value, { creationTime: current._creationTime, id });
@@ -508,7 +523,9 @@ export class Writer<DM extends GenericDataModel>
       );
     }
     const replaced = this.replaced(def, current._id, value);
-    this.stage(def, id, data(replaced), current._creationTime);
+    const visible = data(replaced);
+    this.meter?.write({ ...visible.value, _creationTime: current._creationTime });
+    this.stage(def, id, visible, current._creationTime);
     if (this.writes.fresh(def.name, id)) await this.seed(def, id, replaced);
   }
 
@@ -526,8 +543,9 @@ export class Writer<DM extends GenericDataModel>
     }
     if (!belongs(this.schema, table, id))
       throw new EmbeddedInvalidArgumentError(`delete: id does not belong to table ${table}`);
-    const current = await this.read(table, id, "observed", false);
+    const current = await this.read(table, id, "observed", false, true);
     if (!current) throw new EmbeddedInvalidArgumentError(`Delete on nonexistent document ID ${id}`);
+    this.meter?.write(undefined);
     const existingMapping =
       view === "replicated" ? await this.store.id.read(def.name, id) : undefined;
     const convexId =

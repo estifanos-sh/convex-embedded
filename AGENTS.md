@@ -501,7 +501,11 @@ checked at runtime as well as by brand; one from another field, container, or ki
   untyped, whether the handler crosses it or the authoring and mirroring after it do (a hosted
   mutation's limit is its whole transaction's). A pushed replay runs under what its push has left
   less what settling it spends (`Budget`), so it settles refused in that push, its device
-  archives it as a `rejected` revision, and it is never retried.
+  archives it as a `rejected` revision, and it is never retried. A device's own run of any query
+  or mutation, its nested `runQuery` and `runMutation` included, is held to the same limits and
+  to the scheduling ones (functions scheduled, their arguments' total bytes), counted as Convex
+  counts them (`runtime/meter.ts`), and refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with
+  Convex's own text as its message.
 - Widths: an operation identity is its group's 24 bytes and a 16-bit ordinal (26 bytes), and a
   scalar identity that and a 16-bit offset (28 bytes); every identity token carries them whole. A
   list item's or tree node's `_id` is its creating operation's 26 bytes, base64url without
