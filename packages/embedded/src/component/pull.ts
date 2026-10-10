@@ -2,6 +2,7 @@ import { hostedError } from "../lib/error";
 import { Blobs } from "./blob";
 import { Effects } from "./merge/effect";
 import { Fields } from "./merge/field";
+import type { ImageCursor } from "./model";
 import type { Id, QueryCtx } from "./server";
 
 type FieldRequest = { table: string; rowId: string; field: string };
@@ -24,12 +25,12 @@ export class Pull {
    * there. Each answer offers the field's state image when it has one: a replica collection left
    * behind installs it, and one with a long tail to read may install it instead.
    */
-  async causal(request: FieldRequest & { cursor: string | null; limit?: number }) {
+  async causal(request: FieldRequest & { cursor: bigint | null; limit?: number }) {
     const field = await this.#fields.read(request);
     if (!field || field.detached) return { kind: "stale" as const };
     const manifest = Fields.manifest(await this.#fields.checkpoint(field));
     const offered = manifest === undefined ? {} : { checkpoint: manifest };
-    const after = this.#cursor(request.cursor);
+    const after = request.cursor ?? undefined;
     const floor = await this.ctx.db
       .query("floors")
       .withIndex("by_fieldid", (q) => q.eq("fieldId", field._id))
@@ -48,7 +49,7 @@ export class Pull {
    * that sequence, and `null` starts it. The image is named by its blob, which never changes;
    * `stale` when it or its field has moved on.
    */
-  async checkpoint(request: FieldRequest & { checkpointId: Id<"blobs">; cursor: string | null }) {
+  async checkpoint(request: FieldRequest & { checkpointId: Id<"blobs">; cursor: ImageCursor }) {
     const field = await this.#fields.read(request);
     if (!field || field.detached) return { kind: "stale" as const };
     // An image that moved on is answered with the field's newest, which the reader pages instead.
@@ -66,9 +67,9 @@ export class Pull {
     const standing = checkpoint?.image;
     if (image === null || !checkpoint || field._id !== checkpoint.fieldId || !manifest || !standing)
       return stale;
-    const cursor = request.cursor ?? "chunks:0";
-    if (cursor.startsWith("chunks:")) {
-      const ordinal = Number(cursor.slice("chunks:".length));
+    const cursor = request.cursor ?? { chunk: 0 };
+    if ("chunk" in cursor) {
+      const ordinal = cursor.chunk;
       if (!Number.isSafeInteger(ordinal) || ordinal < 0)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge checkpoint chunk cursor is invalid.");
       const blob = await this.ctx.db.get("blobs", image);
@@ -93,26 +94,20 @@ export class Pull {
         effects: [],
         continueCursor:
           page.length > chunks.length
-            ? `chunks:${ordinal + chunks.length}`
-            : `effects:${manifest.throughCursor}`,
+            ? { chunk: ordinal + chunks.length }
+            : { commit: Fields.cut(standing) },
         isDone: false,
       };
     }
-    const after = cursor.startsWith("effects:") ? cursor.slice("effects:".length) : cursor;
+    const page = await this.#effects.page(field, cursor.commit, MAX_PULL_MERGE_PAYLOADS, {
+      through: Fields.cut(standing),
+    });
     return {
       checkpoint: manifest,
       chunks: [],
-      ...(await this.#effects.page(field, this.#cursor(after), MAX_PULL_MERGE_PAYLOADS, {
-        through: Fields.cut(standing),
-      })),
+      effects: page.effects,
+      continueCursor: page.continueCursor === null ? null : { commit: page.continueCursor },
+      isDone: page.isDone,
     };
-  }
-
-  #cursor(cursor: string | null): bigint | undefined {
-    if (cursor === null) return undefined;
-    const parsed = Effects.decode(cursor);
-    if (parsed === undefined)
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge cursor is not a commit timestamp.");
-    return parsed;
   }
 }

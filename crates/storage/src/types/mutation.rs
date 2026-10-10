@@ -39,7 +39,7 @@ pub struct MergeEffectRecord {
     /// Local outbound metadata. It is not invented for an effect pulled from the server.
     pub intent: Option<value::Value>,
     pub status: MergeEffectStatus,
-    pub append_cursor: Option<String>,
+    pub append_cursor: Option<i64>,
     pub created_time: i64,
 }
 
@@ -54,7 +54,7 @@ impl MergeEffectRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeCheckpointRef {
     pub hash: Digest,
-    pub through_cursor: Option<String>,
+    pub through_cursor: Option<i64>,
 }
 
 /// Durable metadata for one hydrated merge field. Causal payload bytes live only in the checkpoint
@@ -66,7 +66,7 @@ pub struct MergeFieldManifest {
     pub field: String,
     pub kind: MergeFieldKind,
     pub version: i64,
-    pub accepted_cursor: Option<String>,
+    pub accepted_cursor: Option<i64>,
     pub checkpoint: Option<MergeCheckpointRef>,
     /// Whether this replica holds the field's history — its own groups, or the
     /// hosted checkpoint and tail — rather than a manifest a pull disclosed without it. A field
@@ -98,7 +98,7 @@ pub struct MergeCheckpoint {
     pub field: String,
     pub kind: MergeFieldKind,
     pub hash: Digest,
-    pub through_cursor: Option<String>,
+    pub through_cursor: Option<i64>,
     pub bytes: Vec<u8>,
     pub created_time: i64,
 }
@@ -184,7 +184,7 @@ impl MergeEffectStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteMergeEffect {
     pub effect_id: EffectId,
-    pub cursor: String,
+    pub cursor: i64,
     pub payload: Vec<u8>,
     pub hash: Digest,
     /// What a replica standing on a state image needs to resolve the payload's witnesses: the
@@ -196,7 +196,7 @@ pub struct RemoteMergeEffect {
 pub struct RemoteMergeCheckpoint {
     pub bytes: Vec<u8>,
     pub hash: Digest,
-    pub through_cursor: Option<String>,
+    pub through_cursor: Option<i64>,
 }
 
 /// One pulled causal field. `document_id` is the server document id; storage maps it to the local
@@ -212,7 +212,7 @@ pub struct RemoteMergeChange {
     pub lineage: [u8; 32],
     pub checkpoint: Option<RemoteMergeCheckpoint>,
     pub effects: Vec<RemoteMergeEffect>,
-    pub accepted_cursor: Option<String>,
+    pub accepted_cursor: Option<i64>,
     /// A manifest disclosed without the field's history: the field exists, and this replica
     /// holds none of it until a subscription that discloses the field delivers it.
     pub lazy: bool,
@@ -580,16 +580,11 @@ impl MergeFieldManifest {
                 "merge manifest version must be positive".to_owned(),
             ));
         }
-        if manifest
-            .accepted_cursor
-            .as_deref()
-            .is_some_and(str::is_empty)
-            || manifest.checkpoint.as_ref().is_some_and(|reference| {
-                reference
-                    .through_cursor
-                    .as_deref()
-                    .is_some_and(str::is_empty)
-            })
+        if manifest.accepted_cursor.is_some_and(|cursor| cursor <= 0)
+            || manifest
+                .checkpoint
+                .as_ref()
+                .is_some_and(|reference| reference.through_cursor.is_some_and(|cursor| cursor <= 0))
         {
             return Err(StorageError::Unsatisfiable(
                 "merge manifest has an invalid checkpoint or accepted cursor".to_owned(),
@@ -619,10 +614,7 @@ impl MergeCheckpoint {
     pub(crate) fn decode(checkpoint: &Self) -> Result<&Self, StorageError> {
         FieldAt::decode(&checkpoint.at())?;
         if checkpoint.created_time < 0
-            || checkpoint
-                .through_cursor
-                .as_deref()
-                .is_some_and(str::is_empty)
+            || checkpoint.through_cursor.is_some_and(|cursor| cursor <= 0)
         {
             return Err(StorageError::Unsatisfiable(
                 "merge checkpoint creation time or cursor is invalid".to_owned(),
@@ -648,7 +640,7 @@ impl MergeEffectRecord {
         FieldAt::decode(&effect.at())?;
         if effect.created_time < 0
             || effect.payload.is_empty()
-            || effect.append_cursor.as_deref().is_some_and(str::is_empty)
+            || effect.append_cursor.is_some_and(|cursor| cursor <= 0)
             || matches!(effect.status, MergeEffectStatus::Applied) != effect.append_cursor.is_some()
         {
             return Err(StorageError::Unsatisfiable(

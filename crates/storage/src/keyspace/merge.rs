@@ -75,9 +75,9 @@ fn manifest_encode(manifest: &MergeFieldManifest, updated_ms: i64) -> Vec<u8> {
     Record::default()
         .text(manifest.kind.as_wire())
         .int(manifest.version)
-        .opt_text(manifest.accepted_cursor.as_deref())
+        .opt_int(manifest.accepted_cursor)
         .opt_bytes(checkpoint.map(|reference| reference.hash.as_slice()))
-        .opt_text(checkpoint.and_then(|reference| reference.through_cursor.as_deref()))
+        .opt_int(checkpoint.and_then(|reference| reference.through_cursor))
         .int(updated_ms)
         .flag(manifest.held)
         .into_bytes()
@@ -92,8 +92,8 @@ fn manifest_decode(
     let mut values = Values::new(bytes);
     let kind = kind(&mut values)?;
     let version = values.int()?;
-    let accepted_cursor = values.opt_text()?;
-    let checkpoint = match (values.opt_bytes()?, values.opt_text()?) {
+    let accepted_cursor = values.opt_int()?;
+    let checkpoint = match (values.opt_bytes()?, values.opt_int()?) {
         (None, None) => None,
         (Some(hash), through_cursor) => Some(MergeCheckpointRef {
             hash: digest(hash)?,
@@ -125,7 +125,7 @@ fn checkpoint_decode(
         field: place.2,
         kind: kind(&mut values)?,
         hash: digest(values.bytes()?)?,
-        through_cursor: values.opt_text()?,
+        through_cursor: values.opt_int()?,
         bytes: values.bytes()?.to_vec(),
         created_time: values.int()?,
     })
@@ -137,7 +137,7 @@ fn effect_encode(effect: &MergeEffectRecord) -> Vec<u8> {
         .bytes(&effect.hash)
         .opt_value(effect.intent.as_ref())
         .text(effect.status.as_wire())
-        .opt_text(effect.append_cursor.as_deref())
+        .opt_int(effect.append_cursor)
         .bytes(&effect.payload)
         .into_bytes()
 }
@@ -163,7 +163,7 @@ fn effect_decode(
         hash,
         intent,
         status,
-        append_cursor: values.opt_text()?,
+        append_cursor: values.opt_int()?,
         payload: values.bytes()?.to_vec(),
         created_time,
     })
@@ -351,7 +351,7 @@ impl Keys<'_> {
         let value = Record::default()
             .text(checkpoint.kind.as_wire())
             .bytes(&checkpoint.hash)
-            .opt_text(checkpoint.through_cursor.as_deref())
+            .opt_int(checkpoint.through_cursor)
             .bytes(&checkpoint.bytes)
             .int(checkpoint.created_time)
             .into_bytes();
@@ -448,12 +448,12 @@ impl Keys<'_> {
     fn effect_applied_key(
         &self,
         place: Place<'_>,
-        cursor: &str,
+        cursor: i64,
         created_time: i64,
         effect_id: &EffectId,
     ) -> Key {
         self.field_key(Table::MergeEffectsApplied, place)
-            .text(cursor)
+            .int(cursor)
             .int(created_time)
             .fixed(effect_id)
     }
@@ -463,7 +463,7 @@ impl Keys<'_> {
         let key = if unplaced(effect.status) {
             self.effect_unplaced_key(place, effect.created_time, &effect.effect_id)
         } else if let (MergeEffectStatus::Applied, Some(cursor)) =
-            (effect.status, effect.append_cursor.as_deref())
+            (effect.status, effect.append_cursor)
         {
             self.effect_applied_key(place, cursor, effect.created_time, &effect.effect_id)
         } else {
@@ -523,7 +523,7 @@ impl Keys<'_> {
         effect_id: &EffectId,
         from: &[MergeEffectStatus],
         status: MergeEffectStatus,
-        cursor: Option<&str>,
+        cursor: Option<i64>,
     ) -> Result<bool, StorageError> {
         let Some(mut effect) = self.effect_read(place, effect_id)? else {
             return Ok(false);
@@ -537,7 +537,7 @@ impl Keys<'_> {
         }
         effect.status = status;
         if let Some(cursor) = cursor {
-            effect.append_cursor = Some(cursor.to_owned());
+            effect.append_cursor = Some(cursor);
         }
         let key = self
             .effect_key(place, effect.created_time, effect_id)
@@ -593,16 +593,16 @@ impl Keys<'_> {
     pub(crate) fn effects_replay(
         &mut self,
         place: Place<'_>,
-        after: Option<&str>,
+        after: Option<i64>,
         visit: &mut dyn FnMut(&[u8]) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
         let applied = self.field_key(Table::MergeEffectsApplied, place);
-        let start = after.map(|cursor| applied.clone().text(cursor).into_bytes());
+        let start = after.map(|cursor| applied.clone().int(cursor).into_bytes());
         self.effects_indexed(
             place,
             &applied,
             start,
-            &mut |fields| Ok(after != Some(fields.text()?.as_str())),
+            &mut |fields| Ok(after != Some(fields.int()?)),
             &mut |_, _, payload| visit(payload).map(|()| true),
         )?;
         let unplaced = self.field_key(Table::MergeEffectsUnplaced, place);

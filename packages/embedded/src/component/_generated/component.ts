@@ -45,7 +45,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
-          cursor: string | null;
+          cursor: bigint | null;
           field: string;
           limit?: number;
           rowId: string;
@@ -56,7 +56,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               bytes: number;
               hash: ArrayBuffer;
               id: string;
-              throughCursor?: string;
+              throughCursor?: bigint;
             };
             kind: "stale";
           }
@@ -65,12 +65,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               bytes: number;
               hash: ArrayBuffer;
               id: string;
-              throughCursor?: string;
+              throughCursor?: bigint;
             };
-            continueCursor: string | null;
+            continueCursor: bigint | null;
             effects: Array<{
               bytes: ArrayBuffer;
-              cursor: string;
+              cursor: bigint;
               effectId: ArrayBuffer;
               hash: ArrayBuffer;
               learned?: ArrayBuffer;
@@ -84,7 +84,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           checkpointId: string;
-          cursor: string | null;
+          cursor: { chunk: number } | { commit: bigint } | null;
           field: string;
           rowId: string;
           table: string;
@@ -94,7 +94,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               bytes: number;
               hash: ArrayBuffer;
               id: string;
-              throughCursor?: string;
+              throughCursor?: bigint;
             };
             kind: "stale";
           }
@@ -103,17 +103,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               bytes: number;
               hash: ArrayBuffer;
               id: string;
-              throughCursor?: string;
+              throughCursor?: bigint;
             };
             chunks: Array<{
               bytes: ArrayBuffer;
               hash: ArrayBuffer;
               ordinal: number;
             }>;
-            continueCursor: string | null;
+            continueCursor: { chunk: number } | { commit: bigint } | null;
             effects: Array<{
               bytes: ArrayBuffer;
-              cursor: string;
+              cursor: bigint;
               effectId: ArrayBuffer;
               hash: ArrayBuffer;
               learned?: ArrayBuffer;
@@ -168,7 +168,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replicaId: string;
                 replicaRoot: string;
                 runtime: {
-                  contractId: "sha256:77db13ca20784f3a77e547bf2cee23f1cd96317bedf2c34ec89ba8de6439e0fc";
+                  contractId: "sha256:3432b156326325bfa84e6a02cb8ca20bb0df72f4284a4d2b52a825f523e7ebf9";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -186,7 +186,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 };
                 tokenHash: string;
                 witnesses: Array<{
-                  cursor?: string;
+                  cursor?: bigint;
                   field: string;
                   genesis: boolean;
                   rowId: string;
@@ -219,7 +219,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:77db13ca20784f3a77e547bf2cee23f1cd96317bedf2c34ec89ba8de6439e0fc";
+                  contractId: "sha256:3432b156326325bfa84e6a02cb8ca20bb0df72f4284a4d2b52a825f523e7ebf9";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };

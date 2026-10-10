@@ -284,7 +284,7 @@ export const BINDING_DECLARATION = {
         status: "MutationStatus",
       },
     },
-    Manifest: { fields: { acceptedCursor: "str?" } },
+    Manifest: { fields: { acceptedCursor: "bigint?" } },
     Token: { fields: { bytes: "bytes", key: "str" } },
     ContainerKind: { values: ["cell", "count", "set", "map", "sequence", "text", "tree"] },
     MergeRef: { fields: { id: "Token", kind: "ContainerKind" } },

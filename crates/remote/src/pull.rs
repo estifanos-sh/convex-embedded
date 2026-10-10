@@ -71,7 +71,7 @@ pub struct PullMerge {
     pub kind: MergeFieldKind,
     pub lineage: [u8; 32],
     pub lazy: bool,
-    pub latest_cursor: Option<String>,
+    pub latest_cursor: Option<i64>,
 }
 
 impl PullMerge {
@@ -95,7 +95,7 @@ impl PullMerge {
         let kind = wire.kind("kind")?;
         let lineage = wire.digest("lineage")?;
         let lazy = wire.optional_boolean("lazy")?.unwrap_or(false);
-        let latest_cursor = wire.optional_cursor("latestCursor")?;
+        let latest_cursor = wire.optional_commit("latestCursor")?;
         if lazy && latest_cursor.is_some() {
             return Err(RemoteError::protocol(
                 "embedded:pull merge lazy manifest carries history",
@@ -116,7 +116,7 @@ impl PullMerge {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullEffect {
     pub effect_id: storage::EffectId,
-    pub cursor: String,
+    pub cursor: i64,
     pub bytes: Vec<u8>,
     pub hash: storage::Digest,
     /// What a replica standing on a state image needs to resolve this effect's witnesses.
@@ -128,7 +128,7 @@ impl PullEffect {
         let mut fields = Fields::open(value, "pull effect")?;
         Ok(Self {
             effect_id: fields.digest("effectId")?,
-            cursor: fields.text("cursor")?,
+            cursor: fields.commit("cursor")?,
             bytes: fields.bytes("bytes")?,
             hash: fields.digest("hash")?,
             learned: fields.optional_bytes("learned")?,
@@ -139,7 +139,7 @@ impl PullEffect {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullCheckpoint {
     pub id: String,
-    pub through_cursor: Option<String>,
+    pub through_cursor: Option<i64>,
     pub bytes: usize,
     pub hash: storage::Digest,
 }
@@ -149,7 +149,7 @@ impl PullCheckpoint {
         let mut fields = Fields::open(value, "pull checkpoint")?;
         Ok(Self {
             id: fields.string("id")?,
-            through_cursor: fields.optional_cursor("throughCursor")?,
+            through_cursor: fields.optional_commit("throughCursor")?,
             bytes: fields.index("bytes")?,
             hash: fields.digest("hash")?,
         })
@@ -165,8 +165,49 @@ pub struct CheckpointPage {
     pub checkpoint: PullCheckpoint,
     pub chunks: Vec<CheckpointChunk>,
     pub effects: Vec<PullEffect>,
-    pub continue_cursor: Option<String>,
+    pub continue_cursor: Option<ImageCursor>,
     pub is_done: bool,
+}
+
+/// Where an image transfer stands: at a chunk of the image, or past a commit of the log beyond
+/// the image's cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageCursor {
+    Chunk(usize),
+    Commit(i64),
+}
+
+impl ImageCursor {
+    /// The cursor `value` names, `None` for `null`.
+    fn decode(value: Value) -> RemoteResult<Option<Self>> {
+        if matches!(value, Value::Null) {
+            return Ok(None);
+        }
+        let mut fields = Fields::exact(value, "image cursor", &["chunk", "commit"])?;
+        let cursor = if fields.peek("chunk").is_some() {
+            Self::Chunk(fields.index("chunk")?)
+        } else {
+            Self::Commit(fields.commit("commit")?)
+        };
+        if !fields.is_empty() {
+            return Err(fields.invalid("chunk", "one of chunk and commit"));
+        }
+        Ok(Some(cursor))
+    }
+
+    fn value(cursor: Option<Self>) -> RemoteResult<Value> {
+        Ok(match cursor {
+            None => Value::Null,
+            Some(Self::Chunk(chunk)) => Object::default()
+                .number(
+                    "chunk",
+                    i64::try_from(chunk)
+                        .map_err(|_| RemoteError::protocol("image chunk cursor overflows"))?,
+                )
+                .finish(),
+            Some(Self::Commit(commit)) => Object::default().commit("commit", Some(commit)).finish(),
+        })
+    }
 }
 
 impl CheckpointPage {
@@ -186,7 +227,7 @@ impl CheckpointPage {
             checkpoint: PullCheckpoint::decode(fields.required("checkpoint")?)?,
             chunks: each(fields.array("chunks")?, CheckpointChunk::decode)?,
             effects: each(fields.array("effects")?, PullEffect::decode)?,
-            continue_cursor: fields.cursor("continueCursor")?,
+            continue_cursor: ImageCursor::decode(fields.required("continueCursor")?)?,
             is_done: fields.boolean("isDone")?,
         })
     }
@@ -195,7 +236,7 @@ impl CheckpointPage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CausalPage {
     pub effects: Vec<PullEffect>,
-    pub continue_cursor: Option<String>,
+    pub continue_cursor: Option<i64>,
     pub is_done: bool,
     /// The field's state image, offered when it has one.
     pub checkpoint: Option<PullCheckpoint>,
@@ -210,7 +251,7 @@ impl CausalPage {
         )?;
         Ok(Self {
             effects: each(fields.array("effects")?, PullEffect::decode)?,
-            continue_cursor: fields.cursor("continueCursor")?,
+            continue_cursor: fields.nullable_commit("continueCursor")?,
             is_done: fields.boolean("isDone")?,
             checkpoint: PullCheckpoint::optional(&mut fields)?,
         })
@@ -449,14 +490,14 @@ pub fn checkpoint_args(
     row_id: &str,
     field: &str,
     checkpoint_id: &str,
-    cursor: Option<&str>,
+    cursor: Option<ImageCursor>,
 ) -> RemoteResult<ConvexArgs> {
     Ok(request("checkpoint", runtime, page)
         .text("table", table)
         .text("rowId", row_id)
         .text("field", field)
         .text("checkpointId", checkpoint_id)
-        .nullable("cursor", cursor)
+        .value("cursor", ImageCursor::value(cursor)?)
         .request())
 }
 
@@ -466,7 +507,7 @@ pub struct CausalRead<'a> {
     pub table: &'a str,
     pub row_id: &'a str,
     pub field: &'a str,
-    pub cursor: Option<&'a str>,
+    pub cursor: Option<i64>,
 }
 
 /// One causal read of up to [`storage::WIRE_HISTORY_FIELDS`] fields of the page `page` holds.
@@ -482,7 +523,7 @@ pub fn causal_args(
                 .text("table", read.table)
                 .text("rowId", read.row_id)
                 .text("field", read.field)
-                .nullable("cursor", read.cursor)
+                .commit("cursor", read.cursor)
                 .finish()
         })
         .collect();

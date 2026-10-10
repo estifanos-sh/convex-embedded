@@ -78,6 +78,10 @@ fn text(full: bool, text: &str) -> Option<String> {
     full.then(|| text.to_owned())
 }
 
+fn cursor(full: bool, cursor: i64) -> Option<i64> {
+    full.then_some(cursor)
+}
+
 // Each enum's samples below are a chain through a match over its variants, one link per variant
 // and per optional branch inside one: a variant the match does not name fails to compile, so a
 // new one cannot go unsampled.
@@ -262,7 +266,7 @@ fn effect(
         hash: [7; 32],
         intent: full.then(value),
         status,
-        append_cursor: text(full, "cursor"),
+        append_cursor: cursor(full, 5),
         created_time: 4,
     }
 }
@@ -784,10 +788,10 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                             field,
                             kind,
                             version: 3,
-                            accepted_cursor: text(full, "accepted"),
-                            checkpoint: full.then(|| MergeCheckpointRef {
+                            accepted_cursor: cursor(full, 8),
+                            checkpoint: full.then_some(MergeCheckpointRef {
                                 hash: [6; 32],
-                                through_cursor: Some("through".to_owned()),
+                                through_cursor: Some(7),
                             }),
                             held: full,
                         },
@@ -829,7 +833,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                             field: format!("{kind:?}:{full}"),
                             kind,
                             hash: [6; 32],
-                            through_cursor: text(full, "through"),
+                            through_cursor: cursor(full, 7),
                             bytes: vec![1, 2, 3],
                             created_time: 2,
                         },

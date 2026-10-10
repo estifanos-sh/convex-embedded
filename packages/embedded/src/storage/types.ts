@@ -376,7 +376,7 @@ export interface FieldRef {
 }
 
 export interface MergeManifest {
-  acceptedCursor?: string;
+  acceptedCursor?: bigint;
 }
 
 export interface MergeReads {

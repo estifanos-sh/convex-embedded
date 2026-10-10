@@ -94,7 +94,7 @@ function mergeFields(def: TableDef): string[] {
 
 interface MergeReadWitness {
   field: string;
-  cursor?: string;
+  cursor?: bigint;
 }
 
 /**

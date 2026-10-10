@@ -15,7 +15,6 @@ import { Nodes } from "./nodes";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { read as readTime } from "../time";
 import { Retention } from "../retention";
-import { Effects } from "./effect";
 import type { Placed } from "./admission";
 import type { MergeKind } from "./engine";
 import { hostedError } from "../../lib/error";
@@ -126,7 +125,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       id: checkpoint.imageBlobId,
       bytes: image.bytes,
       hash: image.hash,
-      throughCursor: Effects.encode(Fields.cut(image)),
+      throughCursor: Fields.cut(image),
     };
   }
 

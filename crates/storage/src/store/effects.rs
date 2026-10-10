@@ -109,7 +109,7 @@ impl Txn<'_> {
                 hash: incoming.hash,
                 intent: None,
                 status: crate::types::MergeEffectStatus::Applied,
-                append_cursor: Some(incoming.cursor.clone()),
+                append_cursor: Some(incoming.cursor),
                 created_time: now_ms,
             })?,
             Some(existing)
@@ -122,7 +122,7 @@ impl Txn<'_> {
                 ));
             }
             Some(existing) if existing.status == crate::types::MergeEffectStatus::Applied => {
-                if existing.append_cursor.as_deref() != Some(incoming.cursor.as_str()) {
+                if existing.append_cursor != Some(incoming.cursor) {
                     return Err(StorageError::Unsatisfiable(
                         "remote merge effect ID was reused with a different append cursor"
                             .to_owned(),
@@ -140,7 +140,7 @@ impl Txn<'_> {
                     &FieldAt::new(table, row_id, field),
                     &existing.effect_id,
                     crate::types::MergeEffectStatus::Applied,
-                    Some(&incoming.cursor),
+                    Some(incoming.cursor),
                 )?;
             }
             Some(_) => {
@@ -159,7 +159,7 @@ impl Txn<'_> {
         at: &FieldAt<'_>,
         effect_id: &crate::types::EffectId,
         status: crate::types::MergeEffectStatus,
-        cursor: Option<&str>,
+        cursor: Option<i64>,
     ) -> Result<bool, StorageError> {
         use crate::types::MergeEffectStatus::{Accepted, Pending, Rejected};
         let from: &[crate::types::MergeEffectStatus] = if matches!(status, Accepted | Rejected) {

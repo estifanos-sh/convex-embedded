@@ -36,10 +36,10 @@ export function decodeSync(value: unknown): Sync | undefined {
   return { ...(typeof sync.lineage === "string" ? { lineage: sync.lineage } : {}), fields };
 }
 
-/** A row's sync state as a page carries it, each cursor as the log spells it. */
+/** A row's sync state as a page carries it: only committed cursors. */
 export const syncWireValidator = v.object({
   lineage: v.optional(v.string()),
   fields: v.array(
-    v.object({ field: v.string(), lineage: v.bytes(), cursor: v.optional(v.string()) }),
+    v.object({ field: v.string(), lineage: v.bytes(), cursor: v.optional(v.int64()) }),
   ),
 });

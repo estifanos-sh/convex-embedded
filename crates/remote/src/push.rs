@@ -330,8 +330,8 @@ impl MergeRead {
             .iter()
             .map(|witness| {
                 let object = Object::default().text("field", &witness.field);
-                match &witness.cursor {
-                    Some(cursor) => object.text("cursor", cursor),
+                match witness.cursor {
+                    Some(cursor) => object.value("cursor", Value::Int64(cursor)),
                     None => object,
                 }
                 .finish()
@@ -368,7 +368,7 @@ impl MergeRead {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeReadWitness {
     pub field: String,
-    pub cursor: Option<String>,
+    pub cursor: Option<i64>,
 }
 
 /// One immutable merge effect. Its payload is opaque causal bytes; no materialized value,

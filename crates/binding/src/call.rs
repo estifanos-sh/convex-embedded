@@ -1238,13 +1238,13 @@ impl MutationRecord {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
-    pub accepted_cursor: Option<String>,
+    pub accepted_cursor: Option<i64>,
 }
 
 impl Manifest {
     pub fn encode(&self, out: &mut Writer) {
         out.option(self.accepted_cursor.as_ref(), &mut |out, v0| {
-            out.str(v0);
+            out.i64(*v0);
         });
     }
 }

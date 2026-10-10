@@ -1,4 +1,4 @@
-import { v, type PropertyValidators } from "convex/values";
+import { v, type Infer, type PropertyValidators } from "convex/values";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { ADMISSION_CODES } from "../merge/refusal";
@@ -32,7 +32,7 @@ export const changeValidator = v.union(
 
 export const effectWireValidator = v.object({
   effectId: v.bytes(),
-  cursor: v.string(),
+  cursor: v.int64(),
   bytes: v.bytes(),
   hash: v.bytes(),
   /**
@@ -42,11 +42,23 @@ export const effectWireValidator = v.object({
   learned: v.optional(v.bytes()),
 });
 
+/**
+ * Where a state image's transfer stands: at a chunk of the image, or past a commit of the log
+ * beyond the image's cut; `null` starts at its first chunk.
+ */
+export const imageCursorValidator = v.union(
+  v.object({ chunk: v.number() }),
+  v.object({ commit: v.int64() }),
+  v.null(),
+);
+
+export type ImageCursor = Infer<typeof imageCursorValidator>;
+
 export const mergeCheckpointManifestValidator = v.object({
   id: v.string(),
   bytes: v.number(),
   hash: v.bytes(),
-  throughCursor: v.string().optional(),
+  throughCursor: v.int64().optional(),
 });
 
 /**
@@ -64,7 +76,7 @@ export const pullMergeValidator = v.object({
   kind: mergeKindValidator,
   lineage: v.bytes(),
   lazy: v.literal(true).optional(),
-  latestCursor: v.string().optional(),
+  latestCursor: v.int64().optional(),
 });
 
 /**
@@ -304,7 +316,7 @@ export const commitRequestValidator = v.union(
         table: v.string(),
         rowId: v.string(),
         field: v.string(),
-        cursor: v.string().optional(),
+        cursor: v.int64().optional(),
         genesis: v.boolean(),
       }),
     ),

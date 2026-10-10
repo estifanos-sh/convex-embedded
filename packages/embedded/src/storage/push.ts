@@ -15,7 +15,7 @@ export interface Insert {
 }
 export interface Witness {
   field: string;
-  cursor?: string;
+  cursor?: bigint;
 }
 export interface Read {
   table: string;
@@ -96,12 +96,12 @@ function writeWitness(out: Writer, value: Witness): void {
   if (value.cursor === undefined || value.cursor === null) out.byte(0);
   else {
     out.byte(1);
-    out.str(value.cursor);
+    out.bigint(value.cursor);
   }
 }
 function readWitness(input: Reader): Witness {
   const $field = input.str();
-  const $cursor = input.bool() ? input.str() : undefined;
+  const $cursor = input.bool() ? input.bigint() : undefined;
   const result: Witness = { field: $field };
   if ($cursor !== undefined) result.cursor = $cursor;
   return result;

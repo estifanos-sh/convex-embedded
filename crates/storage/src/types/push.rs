@@ -49,21 +49,21 @@ impl Insert {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Witness {
     pub field: String,
-    pub cursor: Option<String>,
+    pub cursor: Option<i64>,
 }
 
 impl Witness {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.field);
         out.option(self.cursor.as_ref(), &mut |out, v0| {
-            out.str(v0);
+            out.i64(*v0);
         });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             field: input.str()?,
-            cursor: input.option(&mut |input| input.str())?,
+            cursor: input.option(&mut |input| input.i64())?,
         })
     }
 }

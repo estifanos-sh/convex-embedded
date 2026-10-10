@@ -16,7 +16,6 @@ import { assertReplicatedTable, projectWireDoc } from "../schema/define";
 import type { Disclosure } from "../schema/disclosure";
 import { emptyMergeValue, fieldValue, fillMergeValues } from "../schema/field";
 import { SYNC_FIELD, decodeSync } from "../schema/sync";
-import { Effects } from "../component/merge/effect";
 import { ProjectedQuery } from "./hosted";
 import { DocumentSize } from "../lib/size";
 import { TableNumber } from "../lib/table";
@@ -335,7 +334,7 @@ export class Capture implements HostedWriter {
     const fields = sync.fields.map(({ field, lineage, cursor }) => ({
       field,
       lineage,
-      ...(typeof cursor === "bigint" ? { cursor: Effects.encode(cursor) } : {}),
+      ...(typeof cursor === "bigint" ? { cursor } : {}),
     }));
     return { sync: { ...(sync.lineage === undefined ? {} : { lineage: sync.lineage }), fields } };
   }

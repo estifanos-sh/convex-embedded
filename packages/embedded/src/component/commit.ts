@@ -411,12 +411,8 @@ export class Commit {
     }
   }
 
-  async #holds(field: Field, cursor: string | undefined, owner: string): Promise<boolean> {
-    const floor = cursor === undefined ? undefined : Effects.decode(cursor);
-    if (cursor !== undefined && floor === undefined) {
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge cursor is not a commit timestamp.");
-    }
-    return await this.#effects.unmoved(field, floor, owner);
+  async #holds(field: Field, cursor: bigint | undefined, owner: string): Promise<boolean> {
+    return await this.#effects.unmoved(field, cursor, owner);
   }
 
   async #write(

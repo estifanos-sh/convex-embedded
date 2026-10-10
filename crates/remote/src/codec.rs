@@ -57,13 +57,10 @@ impl Object {
         self.value(name, Value::Float64(Number::encode(number)))
     }
 
-    /// Text, or `null` when there is none.
+    /// A commit timestamp as the `Int64` the deployment holds it in, or `null` when there is none.
     #[must_use]
-    pub(crate) fn nullable(self, name: &str, text: Option<&str>) -> Self {
-        self.value(
-            name,
-            text.map_or(Value::Null, |text| Value::String(text.to_owned())),
-        )
+    pub(crate) fn commit(self, name: &str, cursor: Option<i64>) -> Self {
+        self.value(name, cursor.map_or(Value::Null, Value::Int64))
     }
 
     #[must_use]

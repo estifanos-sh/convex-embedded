@@ -158,34 +158,32 @@ impl Fields {
         }
     }
 
-    /// A required wire identity: a string that is not empty.
-    pub(crate) fn text(&mut self, name: &str) -> RemoteResult<String> {
-        let text = self.string(name)?;
-        if text.is_empty() {
-            return Err(self.invalid(name, "a nonempty identity"));
-        }
-        Ok(text)
-    }
-
-    /// A cursor the result must name: `null`, or a nonempty string, never `""`.
-    pub(crate) fn cursor(&mut self, name: &str) -> RemoteResult<Option<String>> {
+    /// A commit timestamp the result must name: a positive `Int64`.
+    pub(crate) fn commit(&mut self, name: &str) -> RemoteResult<i64> {
         let value = self.required(name)?;
-        self.cursor_of(name, value)
+        self.commit_of(name, &value)?
+            .ok_or_else(|| self.invalid(name, "a commit timestamp"))
     }
 
-    /// A cursor the result may omit: absent, `null`, or a nonempty string, never `""`.
-    pub(crate) fn optional_cursor(&mut self, name: &str) -> RemoteResult<Option<String>> {
+    /// A commit timestamp the result must name or spell as `null`.
+    pub(crate) fn nullable_commit(&mut self, name: &str) -> RemoteResult<Option<i64>> {
+        let value = self.required(name)?;
+        self.commit_of(name, &value)
+    }
+
+    /// A commit timestamp the result may omit: absent, `null`, or a positive `Int64`.
+    pub(crate) fn optional_commit(&mut self, name: &str) -> RemoteResult<Option<i64>> {
         match self.present(name) {
             None => Ok(None),
-            Some(value) => self.cursor_of(name, value),
+            Some(value) => self.commit_of(name, &value),
         }
     }
 
-    fn cursor_of(&self, name: &str, value: Value) -> RemoteResult<Option<String>> {
-        match value {
+    fn commit_of(&self, name: &str, value: &Value) -> RemoteResult<Option<i64>> {
+        match *value {
             Value::Null => Ok(None),
-            Value::String(cursor) if !cursor.is_empty() => Ok(Some(cursor)),
-            _ => Err(self.invalid(name, "a nonempty cursor")),
+            Value::Int64(cursor) if cursor > 0 => Ok(Some(cursor)),
+            _ => Err(self.invalid(name, "a commit timestamp")),
         }
     }
 

@@ -7,7 +7,11 @@ import {
 } from "convex/server";
 
 import { ReplicaId } from "../component/ledger";
-import { effectWireValidator, mergeCheckpointManifestValidator } from "../component/model";
+import {
+  effectWireValidator,
+  imageCursorValidator,
+  mergeCheckpointManifestValidator,
+} from "../component/model";
 import {
   CURRENT_WIRE_CONTRACT_ID,
   EMBEDDED_PROTOCOL_MISMATCH,
@@ -53,7 +57,7 @@ const pullRequestValidator = v.union(
     rowId: v.string(),
     field: v.string(),
     checkpointId: v.string(),
-    cursor: v.union(v.string(), v.null()),
+    cursor: imageCursorValidator,
   }),
   v.object({
     kind: v.literal("causal"),
@@ -68,7 +72,7 @@ const pullRequestValidator = v.union(
         table: v.string(),
         rowId: v.string(),
         field: v.string(),
-        cursor: v.union(v.string(), v.null()),
+        cursor: v.union(v.int64(), v.null()),
       }),
     ),
   }),
@@ -97,7 +101,7 @@ const pullReturnsValidator = v.union(
     checkpoint: mergeCheckpointManifestValidator,
     chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.bytes() })),
     effects: effectsValidator,
-    continueCursor: v.union(v.string(), v.null()),
+    continueCursor: imageCursorValidator,
     isDone: v.boolean(),
   }),
   // A causal read answers each field it named, in order: a page of its log, or that the log is
@@ -107,7 +111,7 @@ const pullReturnsValidator = v.union(
       v.union(
         v.object({
           effects: effectsValidator,
-          continueCursor: v.union(v.string(), v.null()),
+          continueCursor: v.union(v.int64(), v.null()),
           isDone: v.boolean(),
           checkpoint: mergeCheckpointManifestValidator.optional(),
         }),

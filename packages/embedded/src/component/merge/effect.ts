@@ -44,15 +44,6 @@ type Standing = { readonly through?: bigint } | null;
 export class Effects<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
 
-  /** A cursor on the wire is the commit timestamp as a fixed-width decimal, so strings order as the timestamps do. */
-  static encode(this: void, cursor: bigint): string {
-    return cursor.toString().padStart(20, "0");
-  }
-
-  static decode(this: void, cursor: string): bigint | undefined {
-    return /^[0-9]{20}$/.test(cursor) ? BigInt(cursor) : undefined;
-  }
-
   /** The cursor of an applied effect: a read never sees the placeholder the appending write holds. */
   static cursor(this: void, effect: Effect): bigint {
     if (typeof effect.appendCursor !== "bigint") {
@@ -64,7 +55,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
   static wire(this: void, effect: Effect) {
     return {
       effectId: effect.effectId,
-      cursor: Effects.encode(Effects.cursor(effect)),
+      cursor: Effects.cursor(effect),
       bytes: effect.bytes,
       hash: effect.hash,
     };
@@ -150,7 +141,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
         const end = kept.at(-1);
         return {
           effects: await this.#wired(field, kept, image),
-          continueCursor: end === undefined ? null : Effects.encode(Effects.cursor(end)),
+          continueCursor: end === undefined ? null : Effects.cursor(end),
           isDone: false,
         };
       }
@@ -168,7 +159,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     }
     return {
       effects: await this.#wired(field, effects, image),
-      continueCursor: Effects.encode(cursor),
+      continueCursor: cursor,
       isDone: false,
     };
   }

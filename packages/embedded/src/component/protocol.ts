@@ -22,6 +22,7 @@ import {
   collectedValidator,
   commitRequestValidator,
   effectWireValidator,
+  imageCursorValidator,
   mergeCheckpointManifestValidator,
   retentionReasonValidator,
   settlementValidator,
@@ -36,11 +37,10 @@ const fieldRequest = {
   table: v.string(),
   rowId: v.string(),
   field: v.string(),
-  cursor: v.union(v.string(), v.null()),
 };
 const effectPage = {
   effects: v.array(effectWireValidator),
-  continueCursor: v.union(v.string(), v.null()),
+  continueCursor: v.union(v.int64(), v.null()),
   isDone: v.boolean(),
 };
 export const commit = mutation({
@@ -166,7 +166,7 @@ export const sweepPass = internalMutation({
 
 export const causalRead = query({
   /** `limit` bounds the effects one page returns, a share of a batched read's budget. */
-  args: { ...fieldRequest, limit: v.optional(v.number()) },
+  args: { ...fieldRequest, cursor: v.union(v.int64(), v.null()), limit: v.optional(v.number()) },
   returns: v.union(
     v.object({
       kind: v.literal("stale"),
@@ -178,7 +178,7 @@ export const causalRead = query({
 });
 
 export const checkpointRead = query({
-  args: { ...fieldRequest, checkpointId: v.id("blobs") },
+  args: { ...fieldRequest, checkpointId: v.id("blobs"), cursor: imageCursorValidator },
   returns: v.union(
     v.object({
       kind: v.literal("stale"),
@@ -187,7 +187,9 @@ export const checkpointRead = query({
     v.object({
       checkpoint: mergeCheckpointManifestValidator,
       chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.bytes() })),
-      ...effectPage,
+      effects: v.array(effectWireValidator),
+      continueCursor: imageCursorValidator,
+      isDone: v.boolean(),
     }),
   ),
   handler: (ctx, args) => new Pull(ctx).checkpoint(args),

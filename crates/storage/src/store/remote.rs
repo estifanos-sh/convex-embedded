@@ -252,10 +252,7 @@ fn validate_pull_merge_change(
 ) -> Result<(), StorageError> {
     if let Some(checkpoint) = &change.checkpoint {
         if checkpoint.bytes.is_empty()
-            || checkpoint
-                .through_cursor
-                .as_deref()
-                .is_some_and(str::is_empty)
+            || checkpoint.through_cursor.is_some_and(|cursor| cursor <= 0)
             || crate::types::payload_digest(&checkpoint.bytes) != checkpoint.hash
         {
             return Err(StorageError::Unsatisfiable(
@@ -268,27 +265,26 @@ fn validate_pull_merge_change(
     let folded = change
         .checkpoint
         .as_ref()
-        .and_then(|checkpoint| checkpoint.through_cursor.as_deref());
-    let mut previous: Option<&str> = None;
+        .and_then(|checkpoint| checkpoint.through_cursor);
+    let mut previous: Option<i64> = None;
     let mut effect_ids = FxHashSet::default();
     for effect in &change.effects {
-        if effect.cursor.is_empty()
+        if effect.cursor <= 0
             || effect.payload.is_empty()
             || crate::types::payload_digest(&effect.payload) != effect.hash
             || !effect_ids.insert(effect.effect_id)
-            || folded.is_some_and(|cursor| effect.cursor.as_str() <= cursor)
-            || previous.is_some_and(|cursor| effect.cursor.as_str() < cursor)
+            || folded.is_some_and(|cursor| effect.cursor <= cursor)
+            || previous.is_some_and(|cursor| effect.cursor < cursor)
         {
             return Err(StorageError::Unsatisfiable(
                 "remote pull contains an invalid causal effect page".to_owned(),
             ));
         }
-        previous = Some(effect.cursor.as_str());
+        previous = Some(effect.cursor);
     }
     if change
         .accepted_cursor
-        .as_deref()
-        .is_some_and(|cursor| cursor.is_empty() || previous.is_some_and(|last| last > cursor))
+        .is_some_and(|cursor| cursor <= 0 || previous.is_some_and(|last| last > cursor))
     {
         return Err(StorageError::Unsatisfiable(
             "remote pull accepted cursor does not cover its causal page".to_owned(),
@@ -357,23 +353,22 @@ struct PullState {
 // whether the manifest's accepted cursor moved.
 fn advance_accepted_cursor(
     manifest: &mut crate::types::MergeFieldManifest,
-    accepted: Option<&str>,
-    last_effect: Option<&str>,
+    accepted: Option<i64>,
+    last_effect: Option<i64>,
 ) -> Result<bool, StorageError> {
     let Some(cursor) = accepted else {
         return Ok(false);
     };
-    if cursor.is_empty() || last_effect.is_some_and(|previous| previous > cursor) {
+    if cursor <= 0 || last_effect.is_some_and(|previous| previous > cursor) {
         return Err(StorageError::Unsatisfiable(
             "remote merge accepted cursor does not cover its checkpoint and effects".to_owned(),
         ));
     }
     if manifest
         .accepted_cursor
-        .as_deref()
         .is_none_or(|previous| previous < cursor)
     {
-        manifest.accepted_cursor = Some(cursor.to_owned());
+        manifest.accepted_cursor = Some(cursor);
         return Ok(true);
     }
     Ok(false)
@@ -513,7 +508,7 @@ impl Txn<'_> {
         };
         let reference = crate::types::MergeCheckpointRef {
             hash: pulled.hash,
-            through_cursor: pulled.through_cursor.clone(),
+            through_cursor: pulled.through_cursor,
         };
         // The checkpoint the field already stands on was written when it was first pulled.
         if manifest.checkpoint.as_ref() == Some(&reference) {
@@ -526,7 +521,7 @@ impl Txn<'_> {
             field: change.field.clone(),
             kind: change.kind,
             hash: pulled.hash,
-            through_cursor: pulled.through_cursor.clone(),
+            through_cursor: pulled.through_cursor,
             bytes: pulled.bytes.clone(),
             created_time: now_ms,
         })?;
@@ -605,20 +600,22 @@ impl Txn<'_> {
 
     // Each effect is written at its server cursor; the ones already applied locally are this
     // replica's own settled effects and are not imported again.
-    fn write_pull_effects<'a>(
+    fn write_pull_effects(
         &self,
-        change: &'a crate::types::RemoteMergeChange,
+        change: &crate::types::RemoteMergeChange,
         groups: &[Frames<'_>],
         local_id: &str,
         now_ms: i64,
-        previous_cursor: &mut Option<&'a str>,
+        previous_cursor: &mut Option<i64>,
     ) -> Result<Vec<bool>, StorageError> {
         let mut admit = Vec::with_capacity(change.effects.len());
         // The page's own effects were checked in cursor order; the first must also stand past the
         // checkpoint the field already holds.
-        if change.effects.first().is_some_and(|effect| {
-            previous_cursor.is_some_and(|previous| effect.cursor.as_str() < previous)
-        }) {
+        if change
+            .effects
+            .first()
+            .is_some_and(|effect| previous_cursor.is_some_and(|previous| effect.cursor < previous))
+        {
             return Err(StorageError::Unsatisfiable(
                 "remote merge effects are not ordered by append cursor".to_owned(),
             ));
@@ -632,7 +629,7 @@ impl Txn<'_> {
             let already_applied =
                 self.merge_remote_effect_write(change, local_id, effect, now_ms)?;
             admit.push(!already_applied);
-            *previous_cursor = Some(effect.cursor.as_str());
+            *previous_cursor = Some(effect.cursor);
         }
         Ok(admit)
     }
@@ -2037,18 +2034,14 @@ impl Txn<'_> {
         if !checkpoint_wrote_manifest && !change.effects.is_empty() && is_new_manifest {
             self.merge_manifest_write(&manifest)?;
         }
-        let checkpoint_cursor = manifest
+        let mut previous_cursor = manifest
             .checkpoint
             .as_ref()
-            .and_then(|checkpoint| checkpoint.through_cursor.clone());
-        let mut previous_cursor = checkpoint_cursor.as_deref();
+            .and_then(|checkpoint| checkpoint.through_cursor);
         let admit_effect =
             self.write_pull_effects(change, &groups, &local_id, now_ms, &mut previous_cursor)?;
-        let accepted_cursor_changed = advance_accepted_cursor(
-            &mut manifest,
-            change.accepted_cursor.as_deref(),
-            previous_cursor,
-        )?;
+        let accepted_cursor_changed =
+            advance_accepted_cursor(&mut manifest, change.accepted_cursor, previous_cursor)?;
         let wrote_import_group = self.import_pull_effects(
             change,
             &groups,

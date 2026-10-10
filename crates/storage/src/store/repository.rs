@@ -6,7 +6,7 @@ use crate::keyspace::merge::Place;
 
 /// Whether a checkpoint folded through `incoming` covers strictly more than one folded through
 /// `existing`; a checkpoint without a cursor never advances.
-fn fold_advances(existing: Option<&str>, incoming: Option<&str>) -> bool {
+fn fold_advances(existing: Option<i64>, incoming: Option<i64>) -> bool {
     match (existing, incoming) {
         (None, Some(_)) => true,
         (Some(existing), Some(incoming)) => incoming > existing,
@@ -129,10 +129,7 @@ impl Txn<'_> {
                 return Err(StorageError::Unsatisfiable(
                     "merge checkpoint kind is immutable".to_owned(),
                 ));
-            } else if !fold_advances(
-                existing.through_cursor.as_deref(),
-                checkpoint.through_cursor.as_deref(),
-            ) {
+            } else if !fold_advances(existing.through_cursor, checkpoint.through_cursor) {
                 return Err(StorageError::Unsatisfiable(
                     "merge checkpoint is immutable unless its fold advances".to_owned(),
                 ));
@@ -147,10 +144,7 @@ impl Txn<'_> {
             if let Some(reference) = manifest.checkpoint {
                 if (reference.hash != checkpoint.hash
                     || reference.through_cursor != checkpoint.through_cursor)
-                    && !fold_advances(
-                        reference.through_cursor.as_deref(),
-                        checkpoint.through_cursor.as_deref(),
-                    )
+                    && !fold_advances(reference.through_cursor, checkpoint.through_cursor)
                 {
                     return Err(StorageError::Unsatisfiable(
                         "merge checkpoint would invalidate its manifest reference".to_owned(),
@@ -388,9 +382,7 @@ impl Txn<'_> {
             learned.as_deref(),
         )?;
         let mut bytes = checkpoint.as_ref().map_or(0, |value| value.bytes.len());
-        let after = checkpoint
-            .as_ref()
-            .and_then(|value| value.through_cursor.as_deref());
+        let after = checkpoint.as_ref().and_then(|value| value.through_cursor);
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             keys.effects_replay(

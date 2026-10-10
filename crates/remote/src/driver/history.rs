@@ -30,7 +30,10 @@ pub(super) enum MergePlan {
 /// its next request carries, and everything assembled so far.
 pub(super) struct MergeFetch {
     pub checkpoint: Option<pull::PullCheckpoint>,
-    pub cursor: Option<String>,
+    /// The commit a causal read of the field's log continues past.
+    pub cursor: Option<i64>,
+    /// Where the image transfer continues, once the fetch installs an image.
+    pub image: Option<pull::ImageCursor>,
     pub bytes: Vec<u8>,
     pub ordinal: usize,
     pub effects: Vec<storage::RemoteMergeEffect>,
@@ -45,7 +48,8 @@ pub(crate) struct MergeRequestKey {
     row_id: String,
     field: String,
     checkpoint_id: Option<String>,
-    cursor: Option<String>,
+    cursor: Option<i64>,
+    image: Option<pull::ImageCursor>,
 }
 
 /// One open history request: a causal read of the fields at these indexes, or one field's image.
@@ -209,7 +213,7 @@ impl History {
                             table: &merge.table,
                             row_id: &merge.id,
                             field: &merge.field,
-                            cursor: fetches[index].cursor.as_deref(),
+                            cursor: fetches[index].cursor,
                         }
                     })
                     .collect::<Vec<_>>();
@@ -320,7 +324,7 @@ fn checkpoint_history_args(
         &merge.id,
         &merge.field,
         &checkpoint.id,
-        fetch.cursor.as_deref(),
+        fetch.image,
     )
 }
 
@@ -369,14 +373,14 @@ pub(super) fn plan(
     // left to the subscription that discloses it, so a list of rows never fetches the history of
     // every field on them. A field with no hosted history is disclosed only for its canonical
     // lineage; there is nothing to fetch.
-    let Some(latest) = merge.latest_cursor.as_ref().filter(|_| !merge.lazy) else {
+    let Some(latest) = merge.latest_cursor.filter(|_| !merge.lazy) else {
         return Ok(manifest_only_plan(merge, local.is_some()));
     };
     // Acceptance must never be derived from `last_result`: Convex delivers subscription
     // *transitions*, so a fresh driver holds none and would re-pull the causal history of every
     // already converged field. The manifest read above is the durable statement the law wants,
     // and it settles convergence before any round trip.
-    if local.is_some_and(|local| local.held && local.accepted_cursor.as_ref() == Some(latest)) {
+    if local.is_some_and(|local| local.held && local.accepted_cursor == Some(latest)) {
         return Ok(MergePlan::Converged);
     }
     // A replica is brought up to date by the tail it lacks, read causally from its cursor; a
@@ -385,7 +389,8 @@ pub(super) fn plan(
     // offers instead, when it offers one.
     Ok(MergePlan::Fetch(MergeFetch {
         checkpoint: None,
-        cursor: local.and_then(|local| local.accepted_cursor.clone()),
+        cursor: local.and_then(|local| local.accepted_cursor),
+        image: None,
         bytes: Vec::new(),
         ordinal: 0,
         effects: Vec::new(),
@@ -402,7 +407,8 @@ fn merge_request_key(merge: &pull::PullMerge, fetch: &MergeFetch) -> MergeReques
             .checkpoint
             .as_ref()
             .map(|checkpoint| checkpoint.id.clone()),
-        cursor: fetch.cursor.clone(),
+        cursor: fetch.cursor,
+        image: fetch.image,
     }
 }
 
@@ -414,6 +420,7 @@ pub(super) fn apply_causal_answer(
     let MergeFetch {
         checkpoint,
         cursor,
+        image,
         bytes,
         effects,
         effect_ids,
@@ -427,7 +434,7 @@ pub(super) fn apply_causal_answer(
             let fold = offered.ok_or(RemoteError::StaleCheckpoint)?;
             effects.clear();
             effect_ids.clear();
-            install(fold, checkpoint, bytes, cursor);
+            install(fold, checkpoint, bytes, cursor, image);
             return Ok(false);
         }
     };
@@ -435,7 +442,7 @@ pub(super) fn apply_causal_answer(
     // holds pages the tail it lacks.
     if effects.is_empty() && cursor.is_none() {
         if let Some(fold) = page.checkpoint {
-            install(fold, checkpoint, bytes, cursor);
+            install(fold, checkpoint, bytes, cursor, image);
             return Ok(false);
         }
     }
@@ -453,7 +460,7 @@ pub(super) fn apply_causal_answer(
             "incomplete causal pull omitted a continuation cursor",
         ));
     };
-    if cursor.as_deref() == Some(next.as_str()) {
+    if *cursor == Some(next) {
         return Err(RemoteError::protocol(
             "causal pull repeated its continuation cursor",
         ));
@@ -473,6 +480,7 @@ pub(super) fn apply_checkpoint_page(
     let MergeFetch {
         checkpoint: slot,
         cursor,
+        image,
         bytes,
         ordinal,
         effects,
@@ -489,7 +497,7 @@ pub(super) fn apply_checkpoint_page(
             effects.clear();
             effect_ids.clear();
             *ordinal = 0;
-            install(fold, slot, bytes, cursor);
+            install(fold, slot, bytes, cursor, image);
             return Ok(false);
         }
     };
@@ -514,12 +522,12 @@ pub(super) fn apply_checkpoint_page(
         return Ok(true);
     }
     let next_cursor = page.continue_cursor;
-    if next_cursor.is_none() || next_cursor == *cursor {
+    if next_cursor.is_none() || next_cursor == *image {
         return Err(RemoteError::protocol(
             "incomplete checkpoint pull omitted or repeated its continuation cursor",
         ));
     }
-    *cursor = next_cursor;
+    *image = next_cursor;
     Ok(false)
 }
 
@@ -528,11 +536,13 @@ fn install(
     fold: pull::PullCheckpoint,
     checkpoint: &mut Option<pull::PullCheckpoint>,
     bytes: &mut Vec<u8>,
-    cursor: &mut Option<String>,
+    cursor: &mut Option<i64>,
+    image: &mut Option<pull::ImageCursor>,
 ) {
     bytes.clear();
     *checkpoint = Some(fold);
     *cursor = None;
+    *image = None;
 }
 
 /// A field disclosed without history to read: a replica that holds it is converged, and any other
@@ -563,8 +573,8 @@ fn prepared_merge(merge: &pull::PullMerge, fetch: MergeFetch) -> storage::Remote
     // subscription result named when the page was planned. Observation is what was actually
     // fetched, so the page says so; the result that names the longer tail then finds the field
     // converged instead of re-fetching it.
-    let fetched_through = effects.last().map(|effect| effect.cursor.clone());
-    let accepted_cursor = match (merge.latest_cursor.clone(), fetched_through) {
+    let fetched_through = effects.last().map(|effect| effect.cursor);
+    let accepted_cursor = match (merge.latest_cursor, fetched_through) {
         (Some(latest), Some(fetched)) => Some(latest.max(fetched)),
         (latest, fetched) => latest.or(fetched),
     };
@@ -575,7 +585,7 @@ fn change(
     merge: &pull::PullMerge,
     checkpoint: Option<storage::RemoteMergeCheckpoint>,
     effects: Vec<storage::RemoteMergeEffect>,
-    accepted_cursor: Option<String>,
+    accepted_cursor: Option<i64>,
 ) -> storage::RemoteMergeChange {
     storage::RemoteMergeChange {
         table: merge.table.clone(),

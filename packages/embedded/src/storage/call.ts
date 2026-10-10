@@ -289,7 +289,7 @@ export interface MutationRecord {
   status: MutationStatus;
 }
 export interface Manifest {
-  acceptedCursor?: string;
+  acceptedCursor?: bigint;
 }
 export interface Token {
   bytes: Uint8Array;
@@ -1326,7 +1326,7 @@ function readMutationRecord(input: Reader): MutationRecord {
   return result;
 }
 function readManifest(input: Reader): Manifest {
-  const $acceptedCursor = input.bool() ? input.str() : undefined;
+  const $acceptedCursor = input.bool() ? input.bigint() : undefined;
   const result: Manifest = {};
   if ($acceptedCursor !== undefined) result.acceptedCursor = $acceptedCursor;
   return result;

@@ -46,7 +46,7 @@ import type { Ordered } from "../lib/ordered";
 export interface BaseVersion {
   table: string;
   id: string;
-  merge: Array<{ field: string; cursor?: string }>;
+  merge: Array<{ field: string; cursor?: bigint }>;
 }
 
 /** A scan's leading equality: only a row whose `field` holds `value` can match it. */
