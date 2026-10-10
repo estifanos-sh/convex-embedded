@@ -23,6 +23,10 @@ class Validate(Command):
     # The gates a change's touched paths select, first match wins; any other path (docs,
     # configuration) is formatting `vp check` owns.
     GATES: ClassVar[tuple[tuple[re.Pattern[str], tuple[Gate, ...]], ...]] = (
+        (
+            re.compile(r"tools/src/tool/(contract|node)/"),
+            (Gate.CONTRACT, Gate.PY, Gate.TS, Gate.SHAPE, Gate.DEAD),
+        ),
         (re.compile(r"tools/"), (Gate.PY, Gate.SHAPE, Gate.DEAD)),
         (
             re.compile(r"crates/|Cargo\.(toml|lock)$|rust-toolchain|\.config/"),

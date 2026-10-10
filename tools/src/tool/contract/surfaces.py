@@ -21,11 +21,12 @@ type Crate = tuple[str, bool, frozenset[str] | None]
 class Surfaces:
     """The compilers' view of every boundary.
 
-    That is rustdoc JSON for its crates, the declarations tsc emits, comments removed, for each
-    TypeScript side's import closure, the bytes the store's record codecs write for its samples,
-    which its layout identity digests, and the digest of the frames the merge encoder writes for
-    its fixed histories. A byte-format change made alike in both engines keeps every signature and
-    still breaks older deployed peers, so the encoder's output is digested into the wire identity.
+    That is rustdoc JSON for its crates, the declarations tsc emits, comments removed, that each
+    TypeScript side's roots export or name transitively, the bytes the store's record codecs write
+    for its samples, which its layout identity digests, and the digest of the frames the merge
+    encoder writes for its fixed histories. A byte-format change made alike in both engines keeps
+    every signature and still breaks older deployed peers, so the encoder's output is digested into
+    the wire identity.
     """
 
     # The merge crate's wire and frame vocabulary: what a device encodes and a deployment decodes.
@@ -92,6 +93,9 @@ class Surfaces:
             ),
         },
     )
+    # Prunes tsc's output to the declarations a side's roots export and those name, transitively:
+    # tsc emits every module the roots import, bodies' imports too, which no peer sees.
+    REACH: ClassVar[Path] = Path(__file__).parents[1] / "node/reach.mts"
     # This command's own outputs; a surface that read them would derive an identity from itself.
     GENERATED: ClassVar[re.Pattern[str]] = re.compile(
         r"(^|/)(_generated/|contract/generated\.d\.ts$|contract\.d\.ts$)",
@@ -181,7 +185,7 @@ class Surfaces:
 
     @classmethod
     def declarations(cls, workspace: Workspace, shell: Shell) -> dict[str, dict[str, str]]:
-        """Return the declarations tsc emits for each TypeScript side, by relative path."""
+        """Return the declarations each TypeScript side's roots reach, by relative path."""
         typescript: dict[str, dict[str, str]] = {}
         for name, roots in cls.DECLARATIONS.items():
             with workspace.temporary("embedded-contract-") as out:
@@ -195,9 +199,10 @@ class Surfaces:
                     *roots,
                     cwd=workspace.package,
                 )
+                reached: dict[str, str] = json.loads(shell.read("node", cls.REACH, out, *roots))
                 typescript[name] = {
-                    path.relative_to(out).as_posix(): path.read_text()
-                    for path in sorted(Path(out).rglob("*.d.ts"))
-                    if not cls.GENERATED.search(path.relative_to(out).as_posix())
+                    path: text
+                    for path, text in sorted(reached.items())
+                    if not cls.GENERATED.search(path)
                 }
         return typescript
