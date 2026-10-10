@@ -222,7 +222,6 @@ const sequenceOrder = (operations: readonly Located[]) => {
   );
   const winners = new Map<string, Placement>();
   for (const placement of placements) {
-    if (!values.has(placement.item)) continue;
     const previous = winners.get(placement.item);
     if (previous === undefined || comparePriority(previous.priority, placement.priority) < 0) {
       winners.set(placement.item, placement);
@@ -336,16 +335,13 @@ const treeLayout = (operations: readonly Located[]) => {
   const parents = new Map<string, string | null>();
   for (const node of values.keys()) parents.set(node, selected(node)?.parent ?? null);
 
-  // A placement of a node no insert introduced holds no place, so it anchors nothing either.
   const byParent = new Map<string | null, TreePlacement[]>();
-  for (const [node, bucket] of candidates) {
-    if (!values.has(node)) continue;
+  for (const bucket of candidates.values())
     for (const placement of bucket) {
       const under = byParent.get(placement.parent);
       if (under === undefined) byParent.set(placement.parent, [placement]);
       else under.push(placement);
     }
-  }
 
   const children = (parent: string | null): string[] => {
     const ordered = walk(

@@ -394,10 +394,13 @@ the facts it needs in its own rows. These engine laws decide the merged value:
   (the groups its context names and its own group's earlier operations, since a group applies in
   order), whether or not that contribution rendered, so a container published and retracted in
   one group is never live, and the slot reads the same under every delivery order.
-- A placement slot is one element or node. A tree placement the cycle law refused, a move of an
-  element or node no insert introduces, and a sequence placement whose anchor left the field
-  hold no place; an element or node renders at its winning placement, and a retraction of it (or
-  of a tree ancestor) takes every placement out.
+- A placement slot is one element or node. A tree placement the cycle law refused and a sequence
+  placement whose anchor left the field hold no place; an element or node renders at its winning
+  placement, and a retraction of it (or of a tree ancestor) takes every placement out. A move or
+  retraction of an element or node no insert introduces is refused at admission:
+  `unknownReference` when nothing its author held names it, `noncausalReference` when its author
+  could not have seen the insert, `referenceKindMismatch` when the name is not an insert, and
+  `crossContainerReference` when the insert is another container's.
 - A text mark covers the scalars it names; per scalar and key, the highest-priority mark renders.
 - An operation the field holds but cannot render (an `InertReason`) renders nothing. Inertness is
   not a settlement and never blocks fold, read, or recovery.

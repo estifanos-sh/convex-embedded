@@ -295,7 +295,9 @@ impl Membership {
                     .candidates
                     .insert(op.priority(), (parent, op.clone()));
                 if self.records[node].insert.is_none() {
-                    // A move of a node no insert introduced is no candidate yet; it waits.
+                    // Admission refuses a move whose node no insert introduced, but a container
+                    // that renders again replays its operations in identity order, so a move can
+                    // arrive before its insert; it is no candidate until that does.
                     return;
                 }
                 self.enter(op, node, parent);
