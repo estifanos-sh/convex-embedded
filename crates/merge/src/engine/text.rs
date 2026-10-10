@@ -216,6 +216,14 @@ pub(super) struct TextState {
 }
 
 impl TextState {
+    /// An empty text whose mark windows balance by `seed`.
+    pub(super) fn seeded(seed: [u8; 16]) -> Self {
+        Self {
+            marks: MarkIndex::seeded(seed),
+            ..Self::default()
+        }
+    }
+
     /// Record that a projection of this text as it stands has been written.
     pub(super) fn projected(&mut self) {
         self.chunked = true;

@@ -30,6 +30,13 @@ pub(super) struct MarkIndex {
 }
 
 impl MarkIndex {
+    pub(super) fn seeded(seed: [u8; 16]) -> Self {
+        Self {
+            tree: MarkTree::seeded(seed),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn empty(&self) -> bool {
         self.marks.is_empty()
     }

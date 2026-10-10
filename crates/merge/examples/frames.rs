@@ -145,7 +145,7 @@ impl Field {
             writers: actors
                 .iter()
                 .map(|_| Writer {
-                    engine: Engine::new(root).scoped(LINEAGE),
+                    engine: Engine::new(root, [0; 16]).scoped(LINEAGE),
                     history: AuthorHistory::from_groups([]),
                     counter: 0,
                     learned: 0,

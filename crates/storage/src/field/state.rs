@@ -154,7 +154,7 @@ impl Base {
 
     /// An engine of `kind` standing on this image and what was learned beside it.
     fn engine(&self, kind: MergeFieldKind) -> Result<Engine, StorageError> {
-        let mut engine = Engine::install(root_kind(kind), &self.image.bytes)
+        let mut engine = Engine::install(root_kind(kind), &self.image.bytes, engine_seed())
             .map_err(StorageError::Inadmissible)?;
         engine
             .learn(&self.facts(), &self.contexts(), &self.nodes())
@@ -392,7 +392,7 @@ impl MergeField {
             return Ok(());
         }
         if self.is_empty() {
-            let engine = Engine::new(root_kind(kind)).scoped(self.lineage);
+            let engine = Engine::new(root_kind(kind), engine_seed()).scoped(self.lineage);
             *self.engine.get_mut() = Some((kind, Materialized::new(engine)));
         } else {
             self.materialized(kind)?;
@@ -757,7 +757,7 @@ impl MergeField {
         let mut engine = if let Some(base) = self.base.as_ref() {
             base.engine(kind)?
         } else {
-            Engine::new(root_kind(kind)).scoped(self.lineage)
+            Engine::new(root_kind(kind), engine_seed()).scoped(self.lineage)
         };
         for (at, group) in self.groups.iter().enumerate() {
             if self.unverified.borrow().contains(&at) {
@@ -833,7 +833,7 @@ impl MergeField {
                 .map_or(Ok(()), |refusal| Err(StorageError::Inadmissible(refusal)))
         };
         if self.is_empty() {
-            return judge(Engine::new(root_kind(kind)).scoped(self.lineage));
+            return judge(Engine::new(root_kind(kind), engine_seed()).scoped(self.lineage));
         }
         self.with_materialized_engine(kind, |engine| judge(engine.clone()))
     }
@@ -947,4 +947,9 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
         write!(out, "{byte:02x}").expect("writing to a String cannot fail");
     }
     out
+}
+
+/// A fresh random key for an engine's peer-proof balancing; it shapes memory alone.
+fn engine_seed() -> [u8; 16] {
+    *uuid::Uuid::new_v4().as_bytes()
 }

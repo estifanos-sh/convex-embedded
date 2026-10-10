@@ -236,13 +236,13 @@ enum KindState {
 }
 
 impl KindState {
-    fn new(kind: ContainerKind) -> Self {
+    fn new(kind: ContainerKind, seed: [u8; 16]) -> Self {
         match kind {
             ContainerKind::Count => Self::Count(CountState::default()),
             ContainerKind::Set => Self::Set(SetState::default()),
             ContainerKind::Map => Self::Map(MapState::default()),
             ContainerKind::Sequence => Self::Sequence(SequenceState::default()),
-            ContainerKind::Text => Self::Text(Box::default()),
+            ContainerKind::Text => Self::Text(Box::new(TextState::seeded(seed))),
             ContainerKind::Tree => Self::Tree(Box::default()),
             ContainerKind::Cell => Self::Cell(CellState::default()),
         }
@@ -315,10 +315,10 @@ struct Slot {
 }
 
 impl Slot {
-    fn new(kind: ContainerKind) -> Self {
+    fn new(kind: ContainerKind, seed: [u8; 16]) -> Self {
         Self {
-            raw: KindState::new(kind),
-            out: KindState::new(kind),
+            raw: KindState::new(kind, seed),
+            out: KindState::new(kind, seed),
         }
     }
 }
@@ -336,6 +336,9 @@ struct CreateRecord {
 #[derive(Clone)]
 pub struct Engine {
     lineage: [u8; 32],
+    /// The host's random key for the shapes a peer must not steer, such as the mark treap's
+    /// weights. Nothing rendered, encoded or compared depends on it.
+    seed: [u8; 16],
     root_kind: ContainerKind,
     withheld: PersistentMap<GroupId, Arc<Group>>,
     blocked: PersistentMap<GroupId, HashSet<Wait>>,
@@ -377,11 +380,13 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// A field whose root is of `kind`, with no history.
+    /// A field whose root is of `kind`, with no history. `seed` is a random key the host draws
+    /// for this engine, so a peer cannot choose the shape of what it balances.
     #[must_use]
-    pub fn new(kind: ContainerKind) -> Self {
+    pub fn new(kind: ContainerKind, seed: [u8; 16]) -> Self {
         let mut engine = Self {
             lineage: [0; 32],
+            seed,
             root_kind: kind,
             withheld: PersistentMap::default(),
             blocked: PersistentMap::default(),
@@ -418,15 +423,19 @@ impl Engine {
     /// at the heights it gives them, its clock at the cut it names, and every context that clock
     /// names interned, each checked against the root it is filed under. Install costs what the
     /// image carries, never the history behind it.
-    pub fn install(kind: ContainerKind, bytes: &[u8]) -> Result<Self, Refusal> {
+    pub fn install(kind: ContainerKind, bytes: &[u8], seed: [u8; 16]) -> Result<Self, Refusal> {
         let image = crate::image::Image::decode(bytes).map_err(|error| error.refusal())?;
-        Self::installed(kind, image)
+        Self::installed(kind, image, seed)
     }
 
     /// The field a decoded state image describes, as [`Self::install`] reads it: a caller that
     /// already decoded the image hands its groups over instead of decoding them again.
-    pub fn installed(kind: ContainerKind, image: crate::image::Image<'_>) -> Result<Self, Refusal> {
-        let mut engine = Self::new(kind).scoped(image.lineage);
+    pub fn installed(
+        kind: ContainerKind,
+        image: crate::image::Image<'_>,
+        seed: [u8; 16],
+    ) -> Result<Self, Refusal> {
+        let mut engine = Self::new(kind, seed).scoped(image.lineage);
         engine.learn_clock(&image.contexts, &image.nodes)?;
         engine.context.install(&image.clock);
         engine.chain_intact = false;
@@ -676,6 +685,7 @@ impl Engine {
         if self.slots.contains_key(&container_id) {
             return;
         }
-        self.slots.insert(container_id, Arc::new(Slot::new(kind)));
+        self.slots
+            .insert(container_id, Arc::new(Slot::new(kind, self.seed)));
     }
 }

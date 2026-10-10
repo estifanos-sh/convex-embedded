@@ -5,7 +5,10 @@
 //! A window's boundaries are scalars, and no edit reorders two placed scalars — an insertion lands
 //! between them, a retraction only stops rendering one — so the tree stays sorted
 //! as the text changes around it and is never rebuilt. Balance is a treap's, each node weighted by
-//! a hash of its mark's priority, so the shape is the marks' alone.
+//! a hash of its mark's priority keyed by the engine's random seed: a peer chooses the priorities
+//! and where each mark starts, so an unkeyed weight would let it order them into a path, while a
+//! keyed one leaves the expected depth logarithmic whatever it sends. The shape lives in memory
+//! alone; nothing rendered or encoded reads it.
 
 use std::{cmp::Ordering, sync::Arc};
 
@@ -53,11 +56,16 @@ struct Node {
 #[derive(Clone, Default)]
 pub(super) struct MarkTree {
     root: Option<Arc<Node>>,
+    seed: [u8; 16],
 }
 
 type Link = Option<Arc<Node>>;
 
 impl MarkTree {
+    pub(super) const fn seeded(seed: [u8; 16]) -> Self {
+        Self { root: None, seed }
+    }
+
     pub(super) fn insert(
         &mut self,
         mark: Priority,
@@ -65,7 +73,8 @@ impl MarkTree {
         order: &TextOrder,
     ) {
         let (below, above) = Self::split(self.root.as_ref(), (&start, &mark), false, order);
-        let node = Self::node(None, None, Self::weight(&mark), (mark, start, end), order);
+        let weight = Self::weight(&self.seed, &mark);
+        let node = Self::node(None, None, weight, (mark, start, end), order);
         self.root = Self::join(Self::join(below, Some(node), order), above, order);
     }
 
@@ -219,15 +228,18 @@ impl MarkTree {
         })
     }
 
-    /// FNV-1a over the mark's priority: a heap order no delivery order can skew.
-    fn weight(mark: &Priority) -> u64 {
-        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-        let height = mark.height.to_le_bytes();
-        let ordinal = mark.ordinal.to_le_bytes();
-        for byte in height.iter().chain(mark.group.as_bytes()).chain(&ordinal) {
-            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
-        }
-        hash
+    /// The mark's priority hashed under the seed: a heap order no delivery order can skew and
+    /// no peer can predict.
+    fn weight(seed: &[u8; 16], mark: &Priority) -> u64 {
+        let digest = crate::hashing::sha256(&[
+            seed,
+            &mark.height.to_le_bytes(),
+            mark.group.as_bytes(),
+            &mark.ordinal.to_le_bytes(),
+        ]);
+        let mut weight = [0; 8];
+        weight.copy_from_slice(&digest[..8]);
+        u64::from_le_bytes(weight)
     }
 }
 
