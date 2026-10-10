@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use crate::checksum::Running;
-use crate::frame::{self, Framed, Op, Place, HEADER, SEPARATE};
-use crate::memtable::{Held, Memtable};
+use crate::frame::{self, Framed, Op, Place, HEADER};
+use crate::memtable::Memtable;
 use crate::{Error, File, Io};
 
 /// Bytes an open reads, and a commit encodes, at a time: a log is replayed through one window,
@@ -108,14 +108,9 @@ impl Log {
             };
             for op in ops {
                 match op {
-                    Framed::Write(key, value, place) => memtable.write(
-                        key,
-                        Some(if value.len() < SEPARATE {
-                            Held::Value(value)
-                        } else {
-                            Self::held(end, place, value.len())
-                        }),
-                    ),
+                    Framed::Write(key, value, place) => {
+                        memtable.write(key, Some(Self::place(end, place, value.len())));
+                    }
                     Framed::Delete(key) => memtable.write(key, None),
                     Framed::Range(lower, upper) => memtable.delete_range(lower, upper),
                 }
@@ -132,11 +127,11 @@ impl Log {
     }
 
     /// Where a value of `len` bytes at `at` in the frame written at `base` sits in the log.
-    fn held(base: u64, at: usize, len: usize) -> Held<'static> {
-        Held::At(Place {
+    fn place(base: u64, at: usize, len: usize) -> Place {
+        Place {
             at: base + at as u64,
             len: frame::length(len),
-        })
+        }
     }
 
     /// Applies one frame, written at `base`, to `memtable`.
@@ -145,11 +140,8 @@ impl Log {
         for op in ops {
             let place = frame::place(&mut at, op);
             match op {
-                Op::Write(key, value) if value.len() < SEPARATE => {
-                    memtable.write(key, Some(Held::Value(value)));
-                }
                 Op::Write(key, value) => {
-                    memtable.write(key, Some(Self::held(base, place, value.len())));
+                    memtable.write(key, Some(Self::place(base, place, value.len())));
                 }
                 Op::Delete(key) => memtable.write(key, None),
                 Op::Range(lower, upper) => memtable.delete_range(lower, upper),

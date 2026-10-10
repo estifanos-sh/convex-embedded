@@ -13,8 +13,8 @@ fn not_run() -> StorageError {
 }
 
 // The engine's resident memory is its block cache, `CACHE` bytes of decoded blocks, and its
-// memtables: the current log and one frozen while it folds, about twice `BACKLOG` of keys and
-// small values and some 40 bytes an entry beside them (a value of 1 KiB or more stays in the log).
+// memtables: the keys of the current log and of one frozen while it folds, with some 40 bytes an
+// entry beside them; every value stays in the log, at most about twice `BACKLOG` of it.
 // Maintenance scales with the backlog and holds its laws at any size: a step is a sixteenth of
 // it, a store of `S` bytes keeps `log3(S / BACKLOG) + 1` levels and rewrites each byte once a
 // level, and a commit pays twice the levels in work a byte, so each threefold shrink of the

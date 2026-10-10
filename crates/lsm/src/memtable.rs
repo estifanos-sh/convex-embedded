@@ -1,8 +1,9 @@
 //! One log generation's newest write or deletion of each key, in key order, and its range
-//! deletions. The keys and the values it holds lie end to end in an arena of chunks that never
-//! move, and the order is a skip list whose nodes name them by offset into it: an entry costs
-//! its bytes and a node of 32 bytes with about one and a third 4-byte links, and no allocation
-//! of its own.
+//! deletions. A value stays where its commit wrote it, in the log, and the memtable holds where:
+//! the log is the value's one copy, so the memtable costs its keys and never the values. The
+//! keys lie end to end in an arena of chunks that never move, and the order is a skip list whose
+//! nodes name them by offset into it: an entry costs its key and a node of 32 bytes with about
+//! one and a third 4-byte links, and no allocation of its own.
 
 use std::ops::Bound;
 
@@ -23,40 +24,23 @@ const NIL: u32 = u32::MAX;
 /// The head node: before every key, at every level.
 const HEAD: u32 = 0;
 
-/// What a node holds for its key.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-enum Kind {
-    Deleted,
-    /// The value is in the arena at `value`.
-    Value,
-    /// The value is in the log at `value`.
-    Logged,
-}
-
 #[derive(Clone, Copy)]
 struct Node {
     /// Where its key lies in the arena.
     key: u64,
-    /// Where its value lies: in the arena or in the log, as `kind` says.
+    /// Where its value lies in the log.
     value: u64,
     key_len: u32,
     value_len: u32,
     /// Its first link in `links`, one a level from the first.
     tower: u32,
-    kind: Kind,
+    /// Whether it writes a value rather than deleting the key.
+    live: bool,
 }
 
 const _: () = assert!(std::mem::size_of::<Node>() == 32);
 
-/// What the memtable holds for a key it writes.
-#[derive(Clone, Copy)]
-pub(crate) enum Held<'a> {
-    Value(&'a [u8]),
-    At(Place),
-}
-
-/// The arena: chunks of key and value bytes, each made at its size and never grown past it. An
+/// The arena: chunks of key bytes, each made at its size and never grown past it. An
 /// address is a chunk's number in its high half and an offset into it in its low half.
 #[derive(Default)]
 struct Arena {
@@ -64,9 +48,9 @@ struct Arena {
 }
 
 impl Arena {
-    /// Appends `first` then `second` together, in one chunk, and answers where they start.
-    fn push(&mut self, first: &[u8], second: &[u8]) -> u64 {
-        let need = first.len() + second.len();
+    /// Appends `key` in one chunk, and answers where it starts.
+    fn push(&mut self, key: &[u8]) -> u64 {
+        let need = key.len();
         let fits = self
             .chunks
             .last()
@@ -77,19 +61,13 @@ impl Arena {
         let number = self.chunks.len() - 1;
         let chunk = &mut self.chunks[number];
         let offset = chunk.len();
-        chunk.extend_from_slice(first);
-        chunk.extend_from_slice(second);
+        chunk.extend_from_slice(key);
         ((number as u64) << 32) | offset as u64
     }
 
     fn get(&self, at: u64, len: u32) -> &[u8] {
         let (number, offset) = Self::split(at);
         &self.chunks[number][offset..offset + len as usize]
-    }
-
-    fn get_mut(&mut self, at: u64, len: u32) -> &mut [u8] {
-        let (number, offset) = Self::split(at);
-        &mut self.chunks[number][offset..offset + len as usize]
     }
 
     fn split(at: u64) -> (usize, usize) {
@@ -143,7 +121,7 @@ impl Memtable {
             key_len,
             value_len: 0,
             tower,
-            kind: Kind::Deleted,
+            live: false,
         });
         id
     }
@@ -209,37 +187,26 @@ impl Memtable {
         (next != NIL && self.key(next) == key).then_some(next)
     }
 
-    /// What node `node` holds: its value, or `None` for a deletion.
-    fn held(&self, node: u32) -> Option<Held<'_>> {
+    /// Where node `node`'s value lies in the log, or `None` for a deletion.
+    fn held(&self, node: u32) -> Option<Place> {
         let node = &self.nodes[node as usize];
-        match node.kind {
-            Kind::Deleted => None,
-            Kind::Value => Some(Held::Value(self.arena.get(node.value, node.value_len))),
-            Kind::Logged => Some(Held::At(Place {
-                at: node.value,
-                len: node.value_len,
-            })),
-        }
+        node.live.then_some(Place {
+            at: node.value,
+            len: node.value_len,
+        })
     }
 
-    /// Writes `key`'s newest value: `None` deletes it. A value the node already holds in the
-    /// arena is overwritten in place when the new one fits there; any other takes new arena
-    /// bytes, and the old ones stay until the memtable goes, bounded by the log that wrote them.
-    pub(crate) fn write(&mut self, key: &[u8], value: Option<Held<'_>>) {
+    /// Writes where `key`'s newest value lies in the log: `None` deletes it.
+    pub(crate) fn write(&mut self, key: &[u8], value: Option<Place>) {
         let mut preds = [HEAD; LEVELS];
         let before = self.below(key, false, Some(&mut preds));
         let next = self.next(before, 0);
         let node = if next != NIL && self.key(next) == key {
             next
         } else {
-            let inline = match &value {
-                Some(Held::Value(bytes)) => *bytes,
-                _ => &[],
-            };
-            let at = self.arena.push(key, inline);
-            let key_len = length(key.len());
+            let at = self.arena.push(key);
             let height = self.height();
-            let node = self.node(at, key_len, height);
+            let node = self.node(at, length(key.len()), height);
             if height > self.top {
                 self.top = height;
             }
@@ -249,37 +216,14 @@ impl Memtable {
                 self.link(*pred, level, node);
             }
             self.len += 1;
-            let held = &mut self.nodes[node as usize];
-            if let Some(Held::Value(bytes)) = value {
-                held.kind = Kind::Value;
-                held.value = at + u64::from(key_len);
-                held.value_len = length(bytes.len());
-            }
-            if let Some(Held::At(place)) = value {
-                held.kind = Kind::Logged;
-                held.value = place.at;
-                held.value_len = place.len;
-            }
-            return;
-        };
-        let held = self.nodes[node as usize];
-        let (kind, at, len) = match value {
-            None => (Kind::Deleted, 0, 0),
-            Some(Held::At(place)) => (Kind::Logged, place.at, place.len),
-            Some(Held::Value(bytes)) => {
-                let len = length(bytes.len());
-                if held.kind == Kind::Value && len <= held.value_len {
-                    self.arena.get_mut(held.value, len).copy_from_slice(bytes);
-                    (Kind::Value, held.value, len)
-                } else {
-                    (Kind::Value, self.arena.push(bytes, &[]), len)
-                }
-            }
+            node
         };
         let held = &mut self.nodes[node as usize];
-        held.kind = kind;
-        held.value = at;
-        held.value_len = len;
+        held.live = value.is_some();
+        if let Some(place) = value {
+            held.value = place.at;
+            held.value_len = place.len;
+        }
     }
 
     /// Deletes every key in `[lower, upper)`: unlinks the nodes there and records the range.
@@ -308,7 +252,7 @@ impl Memtable {
         clippy::option_option,
         reason = "a memtable that deletes a key and one that says nothing of it differ"
     )]
-    pub(crate) fn get(&self, key: &[u8]) -> Option<Option<Held<'_>>> {
+    pub(crate) fn get(&self, key: &[u8]) -> Option<Option<Place>> {
         if let Some(node) = self.find(key) {
             return Some(self.held(node));
         }
@@ -326,7 +270,7 @@ impl Memtable {
     }
 
     /// The key and what the memtable holds for it at `spot`.
-    pub(crate) fn entry(&self, spot: Spot) -> (&[u8], Option<Held<'_>>) {
+    pub(crate) fn entry(&self, spot: Spot) -> (&[u8], Option<Place>) {
         (self.key(spot.0), self.held(spot.0))
     }
 
@@ -399,7 +343,7 @@ pub(crate) struct Entries<'a> {
 }
 
 impl<'a> Iterator for Entries<'a> {
-    type Item = (&'a [u8], Option<Held<'a>>);
+    type Item = (&'a [u8], Option<Place>);
 
     fn next(&mut self) -> Option<Self::Item> {
         let spot = self.next?;

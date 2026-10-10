@@ -4,11 +4,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::cache::Cache;
 use crate::filter;
-use crate::frame::{Item, Op, Source};
+use crate::frame::{Item, Op, Place, Source};
 use crate::log::Log;
 use crate::maintenance::{Maintenance, Phase};
 use crate::manifest::{Manifest, Slots};
-use crate::memtable::{Held, Memtable, Spot};
+use crate::memtable::{Memtable, Spot};
 use crate::merge::Merge;
 use crate::range::{Layer, Ranges};
 use crate::segment::{Builder, Reach, Run, Segment};
@@ -338,11 +338,7 @@ impl Engine {
         for (layer, log) in std::iter::once((&state.memtable, &state.log)).chain(frozen) {
             match layer.get(key) {
                 Some(None) => return Ok(false),
-                Some(Some(Held::Value(value))) => {
-                    visit(value);
-                    return Ok(true);
-                }
-                Some(Some(Held::At(place))) => {
+                Some(Some(place)) => {
                     visit(&log.read(place)?);
                     return Ok(true);
                 }
@@ -404,11 +400,7 @@ impl Engine {
             for walk in &mut walks {
                 match walk.find(key, ascending, &mut seeks) {
                     Some(None) => continue 'keys,
-                    Some(Some(Held::Value(value))) => {
-                        visit(at, value);
-                        continue 'keys;
-                    }
-                    Some(Some(Held::At(place))) => {
+                    Some(Some(place)) => {
                         walk.log.read_into(place, &mut logged)?;
                         visit(at, &logged);
                         continue 'keys;
@@ -534,8 +526,7 @@ impl Engine {
                 .range(lower, upper, descending)
                 .map(move |(key, held)| match held {
                     None => Ok(Item::Borrowed(key, None)),
-                    Some(Held::Value(value)) => Ok(Item::Borrowed(key, Some(value))),
-                    Some(Held::At(place)) => Ok(Item::Logged(key, Some(log.read(place)?))),
+                    Some(place) => Ok(Item::Logged(key, Some(log.read(place)?))),
                 }),
         )
     }
@@ -1097,10 +1088,7 @@ impl Engine {
             let mut exhausted = true;
             let mut logged = Vec::new();
             for (key, held) in memtable.range(lower, Bound::Unbounded, false) {
-                let size = held.as_ref().map_or(0, |held| match held {
-                    Held::Value(value) => value.len(),
-                    Held::At(place) => place.len as usize,
-                });
+                let size = held.map_or(0, |place| place.len as usize);
                 let cost = key.len() + size + 9;
                 if work > 0 && work.saturating_add(cost) > budget {
                     exhausted = false;
@@ -1108,8 +1096,7 @@ impl Engine {
                 }
                 match held {
                     None => fold.builder.push(key, None)?,
-                    Some(Held::Value(value)) => fold.builder.push(key, Some(value))?,
-                    Some(Held::At(place)) => {
+                    Some(place) => {
                         log.read_into(place, &mut logged)?;
                         fold.builder.push(key, Some(&logged))?;
                     }
@@ -1255,7 +1242,7 @@ impl<'a> Walk<'a> {
         clippy::option_option,
         reason = "a layer that deletes a key and one that says nothing of it differ"
     )]
-    fn find(&mut self, key: &[u8], ascending: bool, seeks: &mut usize) -> Option<Option<Held<'a>>> {
+    fn find(&mut self, key: &[u8], ascending: bool, seeks: &mut usize) -> Option<Option<Place>> {
         let memtable = self.memtable;
         if !memtable.is_empty() {
             let seek = |seeks: &mut usize| {
