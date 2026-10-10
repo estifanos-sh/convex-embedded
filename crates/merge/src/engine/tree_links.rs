@@ -1,12 +1,10 @@
 //! The forest of selected placements as a link-cut tree (Sleator and Tarjan), so the cycle law's
 //! questions about a node's ancestry cost a logarithm amortized rather than the tree's depth: the
 //! top of a node's tree, whether one node is below another, the lowest selected placement on a
-//! path, the nearest demoted ancestor, and how many demoted nodes a subtree holds. The forest is
-//! never re-rooted, so no path is reversed.
+//! path, and the nearest demoted ancestor. The forest is never re-rooted, so no path is reversed.
 //!
-//! Each node keeps, over its splay subtree, the demoted nodes on its preferred path, the demoted
-//! nodes in everything it represents (its virtual children's totals included), and the node of
-//! lowest key on its preferred path.
+//! Each node keeps, over its splay subtree, the demoted nodes on its preferred path and the node
+//! of lowest key on it.
 
 use super::Priority;
 
@@ -21,10 +19,6 @@ struct Link {
     demoted: bool,
     /// Demoted nodes in the splay subtree.
     path: usize,
-    /// Demoted nodes under the virtual children.
-    virtual_total: usize,
-    /// Demoted nodes the splay subtree represents.
-    total: usize,
     key: Option<Priority>,
     /// The node of lowest key in the splay subtree.
     lowest: usize,
@@ -44,8 +38,6 @@ impl Links {
             up: NONE,
             demoted: false,
             path: 0,
-            virtual_total: 0,
-            total: 0,
             key: None,
             lowest: at,
         });
@@ -54,10 +46,7 @@ impl Links {
     /// Hang `child`, the top of its tree, under `parent`.
     pub(super) fn link(&mut self, child: usize, parent: usize) {
         self.access(child);
-        self.access(parent);
         self.links[child].up = parent;
-        self.links[parent].virtual_total += self.links[child].total;
-        self.pull(parent);
     }
 
     /// Detach `child` from its parent.
@@ -87,13 +76,6 @@ impl Links {
         self.access(node);
         self.links[node].key = key;
         self.pull(node);
-    }
-
-    /// Demoted nodes in `node`'s subtree, itself included.
-    pub(super) fn demoted_below(&mut self, node: usize) -> usize {
-        self.access(node);
-        let link = &self.links[node];
-        usize::from(link.demoted) + link.virtual_total
     }
 
     /// The top of `node`'s tree, and the node below it on the way to `node` unless that is the top.
@@ -165,11 +147,9 @@ impl Links {
             left,
             right,
             demoted,
-            virtual_total,
             ..
         } = self.links[node];
         let mut path = usize::from(demoted);
-        let mut total = path + virtual_total;
         let mut lowest = node;
         for child in [left, right] {
             if child == NONE {
@@ -177,14 +157,12 @@ impl Links {
             }
             let held = &self.links[child];
             path += held.path;
-            total += held.total;
             if self.links[held.lowest].key < self.links[lowest].key {
                 lowest = held.lowest;
             }
         }
         let link = &mut self.links[node];
         link.path = path;
-        link.total = total;
         link.lowest = lowest;
     }
 
@@ -241,13 +219,6 @@ impl Links {
         let mut cursor = node;
         while cursor != NONE {
             self.splay(cursor);
-            let right = self.links[cursor].right;
-            if right != NONE {
-                self.links[cursor].virtual_total += self.links[right].total;
-            }
-            if last != NONE {
-                self.links[cursor].virtual_total -= self.links[last].total;
-            }
             self.links[cursor].right = last;
             self.pull(cursor);
             last = cursor;

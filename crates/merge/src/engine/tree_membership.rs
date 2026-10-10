@@ -5,22 +5,21 @@
 //! hides it or an ancestor, and where each placement sits among its parent's. The placement is the
 //! first candidate, in descending priority, that the cycle law accepts: a candidate is refused
 //! when its node and parent are already joined by accepted placements of higher priority. That
-//! law is a priority-ordered greedy, so a change reaches only the forest trees it touches:
-//! - when no refused candidate could be unblocked by the change (none in those trees, or none
-//!   whose refusal runs through the placement that moves), a new candidate that closes a cycle
-//!   wins and the lowest placement on the cycle loses, and the loser's own candidates are settled
-//!   next;
-//! - otherwise the greedy is rerun over those trees, grown by any tree it joins.
+//! law is a priority-ordered greedy, and the forest it selects is the only one without a cycle in
+//! which every node holds its first candidate not joined to it through placements of higher
+//! priority, so a change is settled where it lands: a new candidate that closes a cycle wins and
+//! the lowest placement on the cycle loses, the loser's own candidates are settled next, and every
+//! demoted node whose refused candidate a moved placement was refusing is settled again.
 //!
 //! A placement whose anchor is not a placement under the same parent anchors nothing and renders
 //! nowhere, as the walk that never reaches it.
 
 use crate::hash::{HashMap, HashSet};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use super::super::order::{Chunk, Item, Order};
-use super::{after_of, CycleForest, Links, MaterializedTreeEntry, OpRef, Operation, Priority};
+use super::{after_of, Links, MaterializedTreeEntry, OpRef, Operation, Priority};
 use crate::OperationId;
 
 #[derive(Default, Clone)]
@@ -48,6 +47,9 @@ pub(in crate::engine) struct Membership {
     /// The forest of selected placements, keyed by each node's selection and weighted by whether
     /// it is demoted.
     links: Links,
+    /// Nodes to settle again before an operation is done: a placement that moved may have been
+    /// what refused one of their candidates.
+    pending: Vec<usize>,
 }
 
 /// One gap's placements, highest priority first, each with the node it places.
@@ -279,14 +281,8 @@ impl Membership {
                 for (parent, placement) in dormant {
                     self.enter(&placement, node, parent);
                 }
-                let mut seeds = vec![node];
-                seeds.extend(self.records[node].children.iter().copied());
-                if seeds.len() == 1 && self.quiet(parent) {
-                    self.settle_on(node, None);
-                } else {
-                    // Its children accepted it while it was no node, so no edge joined them yet.
-                    self.rerun(&seeds);
-                }
+                self.settle_on(node, None);
+                self.drain();
             }
             Operation::TreeMove {
                 node_id,
@@ -303,7 +299,7 @@ impl Membership {
                     return;
                 }
                 self.enter(op, node, parent);
-                self.settle_candidate(node, parent, &op.priority());
+                self.settle_candidate(node, &op.priority());
             }
             Operation::TreeRetract { node_id, .. } => {
                 let node = self.node(*node_id);
@@ -396,8 +392,8 @@ impl Membership {
         );
     }
 
-    /// Let the cycle law settle `node` after a new candidate at `priority` under `parent`.
-    fn settle_candidate(&mut self, node: usize, parent: Parent, priority: &Priority) {
+    /// Let the cycle law settle `node` after a new candidate at `priority`.
+    fn settle_candidate(&mut self, node: usize, priority: &Priority) {
         let beats = self.records[node]
             .selected
             .as_ref()
@@ -406,25 +402,28 @@ impl Membership {
             self.refresh_demoted(node);
             return;
         }
-        if (self.quiet(Parent::Node(node)) && self.quiet(parent)) || !self.unblocks(node) {
+        self.settle_on(node, None);
+        self.drain();
+    }
+
+    /// Settle every node a moved placement may have unblocked, until none is left: the forest is
+    /// then the one the priority-ordered greedy selects, since a forest in which every node holds
+    /// its first candidate not joined to it through placements of higher priority, and no cycle,
+    /// is unique.
+    fn drain(&mut self) {
+        while let Some(node) = self.pending.pop() {
             self.settle_on(node, None);
-        } else {
-            let mut seeds = vec![node];
-            if let Parent::Node(parent) = parent {
-                seeds.push(parent);
-            }
-            self.rerun(&seeds);
         }
     }
 
-    /// Whether moving `node` can unblock a refused candidate. A candidate `(y → u)` was refused
-    /// because `u` was below `y` through placements of higher priority; taking `node` out from
-    /// under its ancestors can break that only when the path from `u` up to `y` runs through
-    /// `node`'s own placement: `y` above `node` and `u` at or below it. Joining `node` under a new
-    /// parent only adds paths, so it refuses nothing beyond the cycle it may close, which
-    /// [`Self::settle_on`] settles. Its cost is the demoted ancestors' refused candidates times a
-    /// logarithm.
-    fn unblocks(&mut self, node: usize) -> bool {
+    /// Queue every node whose refused candidate `node`'s placement, about to move, may have been
+    /// refusing. A candidate `(y → u)` was refused because `u` was below `y` through placements
+    /// of higher priority; taking `node` out from under its ancestors can break that only when the
+    /// path from `u` up to `y` runs through `node`'s own placement: `y` a demoted ancestor of
+    /// `node` and `u` at or below it. Joining `node` under a new parent only adds paths, so it
+    /// refuses nothing beyond the cycle it may close, which [`Self::settle_on`] settles. Its cost
+    /// is the demoted ancestors' refused candidates times a logarithm.
+    fn unblock(&mut self, node: usize) {
         let mut cursor = node;
         while let Some(above) = self.links.demoted_above(cursor) {
             let refused: Vec<usize> = match &self.records[above].selected {
@@ -450,32 +449,9 @@ impl Membership {
                 .into_iter()
                 .any(|target| self.links.holds(node, target))
             {
-                return true;
+                self.pending.push(above);
             }
             cursor = above;
-        }
-        false
-    }
-
-    /// Whether the forest tree holding `parent` has no refused candidate anywhere.
-    fn quiet(&mut self, parent: Parent) -> bool {
-        match self.root(parent) {
-            Some(root) => self.links.demoted_below(root) == 0,
-            None => true,
-        }
-    }
-
-    /// The top of the forest tree `parent` sits in: `None` for the root or no node. A node no
-    /// insert introduced is never placed, so it can stand only at the top of a link tree, where
-    /// the forest tree starts below it.
-    fn root(&mut self, parent: Parent) -> Option<usize> {
-        let Parent::Node(node) = parent else {
-            return None;
-        };
-        self.records[node].insert.as_ref()?;
-        match self.links.top(node) {
-            (top, _) if self.records[top].insert.is_some() => Some(top),
-            (_, below) => below,
         }
     }
 
@@ -554,121 +530,12 @@ impl Membership {
         None
     }
 
-    /// Rerun the greedy over the forest trees holding `seeds`, grown by every tree a selected
-    /// candidate joins, and apply what it selects.
-    fn rerun(&mut self, seeds: &[usize]) {
-        let mut roots: BTreeSet<usize> = seeds
-            .iter()
-            .filter_map(|seed| self.root(Parent::Node(*seed)))
-            .collect();
-        loop {
-            let nodes = self.trees(&roots);
-            let index: HashMap<usize, usize> = nodes
-                .iter()
-                .enumerate()
-                .map(|(at, node)| (*node, at))
-                .collect();
-            let mut edges: Vec<(Priority, usize, Parent)> = nodes
-                .iter()
-                .flat_map(|node| {
-                    self.records[*node]
-                        .candidates
-                        .iter()
-                        .map(|(priority, (parent, _))| (priority.clone(), *node, *parent))
-                })
-                .collect();
-            edges.sort_by(|left, right| right.0.cmp(&left.0));
-            let mut forest = CycleForest::new(nodes.len());
-            let mut selection = HashMap::<usize, Priority>::default();
-            let mut joined = BTreeSet::new();
-            for (priority, node, parent) in edges {
-                if selection.contains_key(&node) {
-                    continue;
-                }
-                if let Parent::Node(target) = parent {
-                    if self.records[target].insert.is_some() {
-                        match index.get(&target) {
-                            Some(target) => {
-                                if !forest.connect(index[&node], *target) {
-                                    continue;
-                                }
-                            }
-                            None => {
-                                if let Some(root) = self.root(parent) {
-                                    joined.insert(root);
-                                }
-                            }
-                        }
-                    }
-                }
-                selection.insert(node, priority);
-            }
-            if joined.is_empty() {
-                self.apply(&nodes, &selection);
-                return;
-            }
-            roots.extend(joined);
-        }
-    }
-
-    /// Every node of the forest trees under `roots`.
-    fn trees(&self, roots: &BTreeSet<usize>) -> Vec<usize> {
-        let mut nodes = Vec::new();
-        let mut pending: Vec<usize> = roots.iter().copied().collect();
-        let mut seen = HashSet::default();
-        while let Some(node) = pending.pop() {
-            if !seen.insert(node) {
-                continue;
-            }
-            nodes.push(node);
-            pending.extend(self.records[node].children.iter().copied());
-        }
-        nodes
-    }
-
-    /// Put a rerun's selections in place: every node detached, then each placed where it was
-    /// selected, then subtree counts and rendering recomputed from the new tops down.
-    fn apply(&mut self, nodes: &[usize], selection: &HashMap<usize, Priority>) {
-        for node in nodes {
-            let old = self.records[*node].selected.clone();
-            let new = selection.get(node).cloned();
-            if old != new {
-                self.show(*node, false);
-            }
-            self.link(*node, Parent::Unplaced);
-        }
-        for node in nodes {
-            let new = selection.get(node).cloned();
-            let parent = new.as_ref().map_or(Parent::Unplaced, |priority| {
-                self.records[*node].candidates[priority].0
-            });
-            self.links.set_key(*node, new.clone());
-            self.records[*node].selected = new;
-            self.link(*node, parent);
-            self.mark(*node);
-            let visible = !self.records[*node].removed();
-            self.show(*node, visible);
-        }
-        let set: HashSet<usize> = nodes.iter().copied().collect();
-        let tops: Vec<usize> = nodes
-            .iter()
-            .copied()
-            .filter(|node| match self.records[*node].parent {
-                Parent::Node(parent) => !set.contains(&parent),
-                _ => true,
-            })
-            .collect();
-        for top in tops {
-            self.settle_all(top);
-        }
-        for node in nodes {
-            self.refresh(*node);
-        }
-    }
-
     /// Change a node's selection, relinking it and reweighting its placements.
     fn adopt(&mut self, node: usize, selection: Option<Priority>) {
         if self.records[node].selected != selection {
+            if self.records[node].selected.is_some() {
+                self.unblock(node);
+            }
             self.show(node, false);
         }
         let parent = selection.as_ref().map_or(Parent::Unplaced, |priority| {
@@ -726,11 +593,6 @@ impl Membership {
         self.links.set_demoted(node, demoted);
     }
 
-    fn mark(&mut self, node: usize) {
-        self.refresh_demoted(node);
-        self.refresh_fallback(node);
-    }
-
     /// Weight the node's selected placement in its parent's order.
     fn show(&mut self, node: usize, visible: bool) {
         let record = &self.records[node];
@@ -782,18 +644,6 @@ impl Membership {
                 continue;
             }
             self.flip(node, rendered);
-            pending.extend(self.records[node].children.iter().copied());
-        }
-    }
-
-    /// Recompute rendering for `node` and its whole subtree.
-    fn settle_all(&mut self, node: usize) {
-        let mut pending = vec![node];
-        while let Some(node) = pending.pop() {
-            let rendered = self.renders(node);
-            if rendered != self.records[node].rendered {
-                self.flip(node, rendered);
-            }
             pending.extend(self.records[node].children.iter().copied());
         }
     }
