@@ -428,7 +428,7 @@ impl Txn<'_> {
             )));
         }
         let local_id = self
-            .projection_map_remote_id(&change.table, &change.document_id, None, now_ms)?
+            .projection_map_remote_id(&change.table, &change.document_id, None, now_ms, None)?
             .local_id;
         let held = self.doc_has(&change.table, &local_id)?;
         let pending_delete = !held
@@ -858,12 +858,17 @@ impl Txn<'_> {
             dropped_rows.extend(removed);
         }
         dropped_rows.extend(self.rev_unmade(settlement, revisions)?);
+        let committed_at = match &settlement.outcome {
+            RemoteSettlementOutcome::Applied { committed_at, .. } => *committed_at,
+            RemoteSettlementOutcome::Rejected { .. } => None,
+        };
         for mapping in ids {
             self.projection_map_remote_id(
                 &mapping.table,
                 &mapping.server_document_id,
                 Some(&mapping.local_document_id),
                 settlement.now_ms,
+                committed_at,
             )?;
         }
         self.remote_settled_write(projections)?;
@@ -876,6 +881,7 @@ impl Txn<'_> {
                 &projection.server_document_id,
                 projection.local_document_id.as_deref(),
                 settlement.now_ms,
+                projection.logical_clock,
             )?;
         }
         let mut projection =
@@ -1305,6 +1311,7 @@ impl Txn<'_> {
                 &record.server_document_id,
                 record.local_document_id.as_deref(),
                 record.received_time,
+                record.logical_clock,
             )?;
             let local_id = mapping.local_id;
             let stale_document_ids = mapping.stale_document_ids;
@@ -1920,6 +1927,7 @@ impl Txn<'_> {
                     &projection.server_document_id,
                     projection.local_document_id.as_deref(),
                     projection.received_time,
+                    projection.logical_clock,
                 )?
                 .local_id;
             if self
@@ -2167,8 +2175,12 @@ impl Txn<'_> {
         server_document_id: &str,
         proposed_local_document_id: Option<&str>,
         now_ms: i64,
+        at: Option<f64>,
     ) -> Result<ProjectionRemoteIdMapping, StorageError> {
         Ident::decode(table)?;
+        if let Some(at) = at {
+            self.hosted_length_note(table, server_document_id.len(), at)?;
+        }
         let (mapped_local_id, mapped_is_deleted) =
             match self.local_id_for_server(table, server_document_id)? {
                 Some(local_id) => (Some(local_id), false),

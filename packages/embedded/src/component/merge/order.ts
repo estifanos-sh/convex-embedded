@@ -1586,10 +1586,14 @@ export class Order {
         number,
         { home: string; wanted: { scalar: string; offset: number }[] }
       >();
-      for (const each of wanted) {
-        if (each.offset >= runs.length) continue;
-        let home: [number, string] | undefined;
-        for (const start of runs.starts) if (start[0] <= each.offset) home = start;
+      // The wanted offsets ascending, merged against the run starts, ascending too: each
+      // offset's home is the last start at or before it, found with one cursor over both.
+      const { starts } = runs;
+      let at = -1;
+      for (const each of wanted.toSorted((left, right) => left.offset - right.offset)) {
+        if (each.offset >= runs.length) break;
+        while (at + 1 < starts.length && (starts[at + 1]?.[0] ?? Infinity) <= each.offset) at += 1;
+        const home = starts[at];
         if (home === undefined) throw new Finding(`order runs of ${idText(op)} start past 0`);
         const grouped = byHome.get(home[0]);
         if (grouped === undefined) byHome.set(home[0], { home: home[1], wanted: [each] });

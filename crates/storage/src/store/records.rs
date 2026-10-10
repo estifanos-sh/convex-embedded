@@ -713,7 +713,11 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             keys.meta_write(
                 IDENTITY,
                 &format!("{HOSTED_TABLE_META}{TABLE}"),
-                &32_u32.to_le_bytes(),
+                &[
+                    32_u32.to_le_bytes().as_slice(),
+                    7.5_f64.to_le_bytes().as_slice(),
+                ]
+                .concat(),
             );
         }
         Table::Mutations => {

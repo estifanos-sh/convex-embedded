@@ -16,7 +16,7 @@ import { revisionValidator } from "../contract/revision";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import { hostedError } from "../lib/error";
 import { Value } from "../runtime/value";
-import { Seeds, type Seed } from "./seeds";
+import { Seeds, type Seed, type Seeded } from "./seeds";
 
 /** The argument a replicated mutation's replay envelope travels under; reserved from applications. */
 export const REPLAY_FIELD = "embeddedReplay";
@@ -213,7 +213,7 @@ export function matchInserts(
   expected: ReplayRequest["inserts"],
   actual: ReadonlyArray<{ table: string; id: string }>,
   seeds: (localId: string) => readonly Seed[] | undefined = () => undefined,
-  values: ReadonlyMap<string, unknown> = new Map(),
+  seeded: readonly Seeded[] = [],
 ): InsertMatch {
   if (
     expected.some((insert, index) => insert.mutationId !== mutationId || insert.ordinal !== index)
@@ -230,14 +230,7 @@ export function matchInserts(
   }
   const counts = new Map<string, number>();
   for (const { table } of expected) counts.set(table, (counts.get(table) ?? 0) + 1);
-  const indexes = new Map<string, Seeds>();
-  const index = (table: string, rows: readonly string[]): Seeds => {
-    const found = indexes.get(table);
-    if (found !== undefined) return found;
-    const made = new Seeds(rows, values);
-    indexes.set(table, made);
-    return made;
-  };
+  let index: Seeds | undefined;
   const used = new Set<string>();
   /** Each table's first run row no device insert has taken. */
   const first = new Map<string, number>();
@@ -247,8 +240,9 @@ export function matchInserts(
     const rows = made.get(table) ?? [];
     // Only a run that made more rows of the table than the device did has one to skip.
     const extra = rows.length > (counts.get(table) ?? 0);
-    const seeded = localId === undefined || !extra ? undefined : seeds(localId);
-    const fitting = seeded === undefined ? undefined : index(table, rows).first(seeded, used);
+    const held = localId === undefined || !extra ? undefined : seeds(localId);
+    index ??= held === undefined ? undefined : new Seeds(actual, seeded);
+    const fitting = held === undefined ? undefined : index?.first(table, held, used);
     let at = first.get(table) ?? 0;
     while (at < rows.length && used.has(rows[at] ?? "")) at += 1;
     first.set(table, at);

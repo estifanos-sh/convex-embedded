@@ -181,15 +181,12 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         throw replayFailure("EMBEDDED_REJECTED", [], disclosed.message, undefined, disclosed);
       }
       const initial = capture.initializers();
-      const seeded = new Map(
-        initial.map(({ rowId, field, value }) => [`${rowId}\u0000${field}`, value]),
-      );
       const inserts = matchInserts(
         replay.mutationId,
         replay.inserts,
         capture.inserts(),
         (local) => effects.seeds(local),
-        seeded,
+        initial,
       );
       for (const { table, id, localId } of inserts.taken) {
         if (localId !== undefined) capture.lineages.inserted(table, id, localId);

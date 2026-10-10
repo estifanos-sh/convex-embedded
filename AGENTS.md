@@ -548,14 +548,16 @@ checked at runtime as well as by brand; one from another field, container, or ki
   text and bytes their length plus 2, each field its UTF-8 name plus 1), with `_creationTime` and
   the `_id` the deployment gives the row, at most 1 MiB (`src/lib/size.ts`, and the binding's
   `sized` in Rust, which agree). Every hosted id of one table has its table number's length (31
-  to 37 characters, `lib/table.ts`). A device reads it off the hosted ids it maps: the first page
-  or settlement that carries a row of the table (or a reference to one) leaves a mapping naming
-  its hosted id, and the device measures that table's rows with the shortest hosted id its
-  mappings have named from then on, offline included (`Hosted::length`), so it learns numbers
-  for exactly the tables it touches and no handshake reads one per table. A table the deployment
-  recreates takes the least free number, which may be shorter, and its first row the device maps
-  lowers the length kept. Until then, and for a device table, a row is measured with the shortest
-  id, which never refuses what the deployment accepts.
+  to 37 characters, `lib/table.ts`). A device reads it off the rows the deployment answers: a
+  page or settlement carrying a row of the table at snapshot `at` shows the length of the
+  incarnation live then, and the device keeps the length the latest snapshot showed and measures
+  that table's rows with it, offline included (`Hosted::length`), so it learns numbers for exactly
+  the tables it touches and no handshake reads one per table. A row of an earlier snapshot (an
+  older page staged late) never replaces it, and a reference, which may outlive the incarnation
+  it names, never counts, so a table the deployment deletes and recreates under another number
+  is measured exactly from the first answer that carries one of its new rows. Before any, and for
+  a device table, a row is measured with the shortest id, which never refuses what the deployment
+  accepts.
   A hosted insert reads its table's first row when the bound depends on it; at most 1,024
   top-level
   fields with `_id` and `_creationTime` among them; no other top-level field starting with `_`;

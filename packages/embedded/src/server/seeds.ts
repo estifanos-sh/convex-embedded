@@ -1,4 +1,6 @@
+import { CommitTsPlaceholder } from "convex/values";
 import { Value } from "../runtime/value";
+import { pendingColumn } from "../storage/types";
 
 /** One collaborative value a device insert seeded its row with. */
 export interface Seed {
@@ -6,35 +8,62 @@ export interface Seed {
   readonly value: unknown;
 }
 
+/** One value the run seeded a row it inserted with. */
+export interface Seeded {
+  readonly table: string;
+  readonly rowId: string;
+  readonly field: string;
+  readonly value: unknown;
+}
+
 /**
- * The run's rows of one table, indexed by the values they seeded, so a device insert finds the
- * first run row holding every value it seeded without trying each row. A row is filed, per set of
- * fields some device insert seeds, under a key its values over those fields give; values Convex
- * holds equal give one key, so a bucket, kept in run order, holds every row that can hold the
- * seeds, and {@link Seeds.fits} decides each exactly. Filing costs the table's rows once per such
- * set of fields, which the table's declared fields bound.
+ * The run's inserted rows, posted by each value they seeded, so a device insert finds the first
+ * run row holding every value it seeded without trying each row. A posting names, in run order,
+ * the rows holding one field's value under a key exactly Convex's equality gives, so the rows a
+ * device insert can take are those of its rarest posting that hold its other values too: found
+ * once for each distinct set of seeds and taken from the front. Posting costs each seeded value
+ * once, and finding costs, per distinct set of seeds, its rarest posting.
  */
 export class Seeds {
-  readonly #rows: readonly string[];
-  readonly #values: ReadonlyMap<string, unknown>;
-  readonly #buckets = new Map<string, Map<string, { readonly ids: string[]; head: number }>>();
+  readonly #position = new Map<string, number>();
+  readonly #values = new Map<string, unknown>();
+  readonly #postings = new Map<string, string[]>();
+  readonly #fitting = new Map<string, { readonly ids: string[]; head: number }>();
 
-  /** `values` holds each run row's seeded value under `${rowId}\u0000${field}`. */
-  constructor(rows: readonly string[], values: ReadonlyMap<string, unknown>) {
-    this.#rows = rows;
-    this.#values = values;
+  constructor(actual: ReadonlyArray<{ table: string; id: string }>, seeded: readonly Seeded[]) {
+    actual.forEach(({ id }, at) => this.#position.set(id, at));
+    for (const { table, rowId, field, value } of seeded) {
+      if (!this.#position.has(rowId)) continue;
+      this.#values.set(`${rowId}\u0000${field}`, value);
+      const key = Seeds.#posting(table, field, value);
+      const posting = this.#postings.get(key);
+      if (posting === undefined) this.#postings.set(key, [rowId]);
+      else posting.push(rowId);
+    }
+    const at = (id: string) => this.#position.get(id) ?? 0;
+    for (const posting of this.#postings.values())
+      posting.sort((left, right) => at(left) - at(right));
   }
 
-  /** The first run row `used` has not taken that holds every value of `seeds`, in run order. */
-  first(seeds: readonly Seed[], used: ReadonlySet<string>): string | undefined {
-    const fields = seeds.map((seed) => seed.field).toSorted();
-    const bucket = this.#index(fields).get(Seeds.#key(fields, (field) => Seeds.#of(seeds, field)));
-    if (bucket === undefined) return undefined;
-    while (bucket.head < bucket.ids.length && used.has(bucket.ids[bucket.head] ?? ""))
-      bucket.head += 1;
-    for (let at = bucket.head; at < bucket.ids.length; at += 1) {
-      const id = bucket.ids[at] ?? "";
-      if (!used.has(id) && this.#fits(seeds, id)) return id;
+  /** The first run row of `table` `used` has not taken that holds every value of `seeds`. */
+  first(table: string, seeds: readonly Seed[], used: ReadonlySet<string>): string | undefined {
+    const keys = seeds.map(({ field, value }) => Seeds.#posting(table, field, value));
+    const named = keys.toSorted().join("\u0001");
+    let fitting = this.#fitting.get(named);
+    if (fitting === undefined) {
+      let rarest: string[] = [];
+      for (const [index, key] of keys.entries()) {
+        const posting = this.#postings.get(key) ?? [];
+        if (index === 0 || posting.length < rarest.length) rarest = posting;
+      }
+      fitting = { ids: rarest.filter((id) => this.#fits(seeds, id)), head: 0 };
+      this.#fitting.set(named, fitting);
+    }
+    while (fitting.head < fitting.ids.length && used.has(fitting.ids[fitting.head] ?? ""))
+      fitting.head += 1;
+    for (let at = fitting.head; at < fitting.ids.length; at += 1) {
+      const id = fitting.ids[at] ?? "";
+      if (!used.has(id)) return id;
     }
     return undefined;
   }
@@ -47,42 +76,26 @@ export class Seeds {
     });
   }
 
-  #index(fields: readonly string[]): Map<string, { readonly ids: string[]; head: number }> {
-    const named = fields.join("\u0000");
-    const found = this.#buckets.get(named);
-    if (found !== undefined) return found;
-    const index = new Map<string, { readonly ids: string[]; head: number }>();
-    for (const id of this.#rows) {
-      if (!fields.every((field) => this.#values.has(`${id}\u0000${field}`))) continue;
-      const key = Seeds.#key(fields, (field) => this.#values.get(`${id}\u0000${field}`));
-      const bucket = index.get(key);
-      if (bucket === undefined) index.set(key, { ids: [id], head: 0 });
-      else bucket.ids.push(id);
-    }
-    this.#buckets.set(named, index);
-    return index;
-  }
-
-  static #of(seeds: readonly Seed[], field: string): unknown {
-    return seeds.find((seed) => seed.field === field)?.value;
-  }
-
-  static #key(fields: readonly string[], value: (field: string) => unknown): string {
-    return fields.map((field) => Seeds.#coarse(value(field))).join("\u0001");
+  static #posting(table: string, field: string, value: unknown): string {
+    return `${table}\u0000${field}\u0000${Seeds.#key(value)}`;
   }
 
   /**
-   * A key equal values share: Convex's equality or coarser (every NaN alike, `-0` as `0`, an
-   * object by its sorted defined fields), never finer, so a bucket never misses a row that fits.
+   * The key of `value` under Convex's equality (convex-js `compareValues`, through
+   * `Value.compare`): its type and value, a float by its IEEE bits so `-0` and `0` part and each
+   * NaN is its own, an object by its sorted fields, and every pending commit timestamp one value.
    */
-  static #coarse(value: unknown): string {
+  static #key(value: unknown): string {
     if (value === undefined) return "u";
     if (value === null) return "n";
     switch (typeof value) {
       case "boolean":
         return value ? "t" : "f";
-      case "number":
-        return Number.isNaN(value) ? "fNaN" : `f${value === 0 ? 0 : value}`;
+      case "number": {
+        const bits = new DataView(new ArrayBuffer(8));
+        bits.setFloat64(0, value);
+        return `d${bits.getBigUint64(0).toString(16)}`;
+      }
       case "bigint":
         return `i${value}`;
       case "string":
@@ -90,14 +103,14 @@ export class Seeds {
       default:
         break;
     }
+    if (value instanceof CommitTsPlaceholder || pendingColumn(value) !== undefined) return "p";
     if (value instanceof ArrayBuffer) return `x${new Uint8Array(value).join(".")}`;
-    if (Array.isArray(value)) return `[${value.map((item) => Seeds.#coarse(item)).join(",")}]`;
+    if (Array.isArray(value)) return `[${value.map((item) => Seeds.#key(item)).join(",")}]`;
     const fields = Value.plain(value);
-    if (fields === undefined) return "p";
+    if (fields === undefined) return "o";
     return `{${Object.keys(fields)
-      .filter((key) => fields[key] !== undefined)
       .toSorted()
-      .map((key) => `${JSON.stringify(key)}:${Seeds.#coarse(fields[key])}`)
+      .map((key) => `${JSON.stringify(key)}:${Seeds.#key(fields[key])}`)
       .join(",")}}`;
   }
 }

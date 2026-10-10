@@ -5,7 +5,7 @@ use crate::store::{IdMapping, Ident, StorageError, TablePlacement};
 /// The shortest hosted id, a deployment table numbered below 128.
 const SHORTEST_HOSTED_ID: usize = 31;
 
-/// The meta key the shortest hosted id length a mapping of a table named is kept under.
+/// The meta key a table's hosted id length is kept under, with the snapshot that showed it.
 pub(crate) const HOSTED_TABLE_META: &str = "hosted_table:";
 
 scoped! { Id, Local, Hosted }
@@ -86,23 +86,26 @@ impl Local<'_> {
 impl Hosted<'_> {
     /// The length of the hosted ids `table`'s rows hold or will hold: every id of one deployment
     /// table has the same length, its table number's (convex-backend `crates/value/src/id_v6.rs`),
-    /// so it is the length of the hosted ids its mappings name, which the first page or
-    /// settlement carrying one of its rows leaves, the shortest of them when the deployment
-    /// recreated the table. Before that, for a table still empty, and for a device table, which
-    /// the deployment never holds, it is the shortest, so a bound measured with it never refuses
-    /// what the deployment accepts.
+    /// so it is the length of the id of the row the deployment answered at the latest snapshot,
+    /// which the first page or settlement carrying one of its rows leaves. Before that, for a
+    /// table still empty, and for a device table, which the deployment never holds, it is the
+    /// shortest, so a bound measured with it never refuses what the deployment accepts.
     pub fn length(&self, table: &str) -> Result<usize, StorageError> {
         self.store.read(|txn| {
             Ident::decode(table)?;
             if txn.store().def(table)?.placement != TablePlacement::Replicated {
                 return Ok(SHORTEST_HOSTED_ID);
             }
-            let Some(length) = txn.read_meta(&format!("{HOSTED_TABLE_META}{table}"))? else {
+            let Some(held) = txn.read_meta(&format!("{HOSTED_TABLE_META}{table}"))? else {
                 return Ok(SHORTEST_HOSTED_ID);
             };
-            let length = <[u8; 4]>::try_from(length.as_slice()).map_err(|_| {
-                StorageError::Invariant(format!("hosted id length of {table} is not 4 bytes"))
-            })?;
+            let length = held
+                .get(..4)
+                .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+                .filter(|_| held.len() == 12)
+                .ok_or_else(|| {
+                    StorageError::Invariant(format!("hosted id length of {table} is not 12 bytes"))
+                })?;
             Ok(usize::try_from(u32::from_le_bytes(length)).unwrap_or(SHORTEST_HOSTED_ID))
         })
     }

@@ -134,17 +134,20 @@ impl Integer {
     /// The integer as an `i128`, when it fits.
     #[must_use]
     pub fn to_i128(&self) -> Option<i128> {
-        if self.bits() > 127 {
+        if self.bits() > 128 {
             return None;
         }
-        let magnitude = i128::try_from(
-            self.limbs
-                .iter()
-                .rev()
-                .fold(0_u128, |value, limb| (value << 32) | u128::from(*limb)),
-        )
-        .ok()?;
-        Some(if self.negative { -magnitude } else { magnitude })
+        let magnitude = self
+            .limbs
+            .iter()
+            .rev()
+            .fold(0_u128, |value, limb| (value << 32) | u128::from(*limb));
+        // A negative magnitude reaches one past `i128::MAX`: `-2^127` is `i128::MIN`.
+        if self.negative {
+            0_i128.checked_sub_unsigned(magnitude)
+        } else {
+            i128::try_from(magnitude).ok()
+        }
     }
 
     fn bits(&self) -> usize {
