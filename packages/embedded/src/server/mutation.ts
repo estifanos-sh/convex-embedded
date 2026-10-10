@@ -147,7 +147,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       const appCtx: MutationCtx = {
         ...ctx,
         db: capture,
-        runQuery: replicatedRunQuery(installation, (reference, args) =>
+        runQuery: replicatedRunQuery(installation, capture.lineages, (reference, args) =>
           ctx.runQuery(reference, args),
         ),
         runMutation: revisions.runMutation,
@@ -339,7 +339,9 @@ function hostedIntentCtx(
       getMetadata: (id: GenericId<"_storage">) => ctx.storage.getMetadata(id),
       delete: (id: GenericId<"_storage">) => deleteFile(ctx, installation, id),
     },
-    runQuery: replicatedRunQuery(installation, (reference, args) => ctx.runQuery(reference, args)),
+    runQuery: replicatedRunQuery(installation, capture.lineages, (reference, args) =>
+      ctx.runQuery(reference, args),
+    ),
     runMutation: new RevisionCapture(capture, ctx, installation, null).runMutation,
   };
 }

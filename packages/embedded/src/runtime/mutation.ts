@@ -14,7 +14,7 @@ import { record, text } from "../lib/record";
 import { getTimerTime } from "../lib/time";
 import type { CommitOptions, ScheduledFunctionKind } from "../storage/types";
 import { mapped, type Writer } from "./database";
-import { alias, owner } from "./doc";
+import { lineage, owner } from "./doc";
 import { revisionAddress } from "../lib/hash";
 import { Pointer } from "../lib/pointer";
 import { validatorIdReferences } from "../schema/id";
@@ -542,24 +542,13 @@ async function revisionAddressed(core: Core, row: RevisionRestore): Promise<stri
   let value: unknown = row.value === undefined ? undefined : structuredClone(row.value);
   if (value !== undefined && document !== undefined)
     for (const { path, table, id } of validatorIdReferences(document, value))
-      value = Pointer.write(value, path, await lineage(core, table, id));
+      value = Pointer.write(value, path, await lineage(core.store, table, id));
   return await revisionAddress({
     table: row.table,
-    lineage: await lineage(core, row.table, row.rowId),
+    lineage: await lineage(core.store, row.table, row.rowId),
     deleted: row.deleted,
     value,
   });
-}
-
-/**
- * The id every replica names a row by: a row pulled from the deployment under the id a pull gives
- * it by its hosted id, any other by the id this replica holds it under (`Database.#lineage`).
- */
-async function lineage(core: Core, table: string, id: string): Promise<string> {
-  if (owner(id) !== table) return id;
-  const mapping = await core.store.id.read(table, id);
-  const convexId = mapping?.mapping === "mapped" ? mapping.convexId : undefined;
-  return convexId !== undefined && id === alias(table, convexId) ? convexId : id;
 }
 
 function refused(revision: Record<string, unknown> | undefined): boolean {

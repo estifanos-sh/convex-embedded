@@ -1,7 +1,7 @@
 use super::{
     hex, origin_key, ArchivedRev, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
-    Digest, DocWrite, FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey, Sha256,
-    StorageError, Txn, WriteBatch,
+    Digest, DocWrite, FxHashMap, FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey,
+    Sha256, StorageError, Txn, WriteBatch,
 };
 use crate::data::Fields;
 use crate::push::{Image, Push};
@@ -125,15 +125,16 @@ impl Txn<'_> {
         let Some(push) = self.queued_push(&settlement.mutation_id)? else {
             return Ok(Vec::new());
         };
+        let made: FxHashMap<usize, &str> = made
+            .iter()
+            .map(|made| (made.ordinal, made.rev_id.as_str()))
+            .collect();
         let mut committed = Vec::new();
         for (ordinal, checkpoint) in push.revision_checkpoints.iter().enumerate() {
             let Some(rev_id) = checkpoint.rev_id.as_deref() else {
                 continue;
             };
-            if made
-                .iter()
-                .any(|made| made.ordinal == ordinal && made.rev_id == rev_id)
-            {
+            if made.get(&ordinal) == Some(&rev_id) {
                 continue;
             }
             let target = crate::types::RemoteRowTarget {

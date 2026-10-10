@@ -1,5 +1,6 @@
 import { EmbeddedDefinitionError, hostedError, RedactedError, redacted } from "../lib/error";
 import { record } from "../lib/record";
+import type { Lineages } from "./lineage";
 import type { ComponentApi } from "../component/_generated/component";
 import type {
   FunctionReference,
@@ -221,6 +222,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
             db: run,
             runQuery: replicatedRunQuery(
               installation,
+              run.lineages,
               transport === undefined
                 ? (reference, args) => runQuery(ctx, reference, args)
                 : (reference, args) => disclosedRevisions(ctx, run, reference, args),
@@ -465,17 +467,32 @@ export function assertReplicated(
  */
 export function replicatedRunQuery<DataModel extends GenericDataModel>(
   { placements, tableNames, manifest }: Installation,
+  lineages: Lineages,
   call: (reference: Reference<"query">, args: Record<string, unknown>) => Promise<unknown>,
   nested: (reference: Reference<"query">, args: Record<string, unknown>) => Promise<unknown> = call,
 ): GenericQueryCtx<DataModel>["runQuery"] {
   return queryCall(async (reference, args) => {
     const component = componentPath(reference);
     if (component !== undefined) {
+      // A page of a row's revisions binds its cursors to the row as every replica names it,
+      // since a device's cursor is carried to the deployment's run of the same page.
+      const where = component.endsWith("/rev/list") ? record(args.where) : undefined;
+      const bound =
+        where === undefined
+          ? args
+          : {
+              ...args,
+              where: {
+                ...where,
+                lineage: (await lineages.row(String(where.table), String(where.rowId), undefined))
+                  .id,
+              },
+            };
       return projectComponentQueryResult(
         placements,
         tableNames,
         component,
-        await call(reference, args),
+        await call(reference, bound),
       );
     }
     assertReplicated(manifest, reference, "query");

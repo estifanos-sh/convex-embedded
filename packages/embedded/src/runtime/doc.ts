@@ -76,6 +76,22 @@ export function localized(
 }
 
 /** The table a local id was minted for, or `undefined` for anything that is not a local id. */
+/**
+ * The id every replica names a row by, its lineage id: a row pulled from the deployment under the
+ * id a pull gives it by its hosted id, any other by the id this replica holds it under
+ * (`Database.#lineage`).
+ */
+export async function lineage(
+  store: Pick<StoreBinding, "id">,
+  table: string,
+  id: string,
+): Promise<string> {
+  if (owner(id) !== table) return id;
+  const mapping = await store.id.read(table, id);
+  const convexId = mapping?.mapping === "mapped" ? mapping.convexId : undefined;
+  return convexId !== undefined && id === alias(table, convexId) ? convexId : id;
+}
+
 export function owner(id: string): string | undefined {
   return LOCAL_ID_SHAPE.test(id) ? id.slice(0, id.indexOf(ID_SEP)) : undefined;
 }

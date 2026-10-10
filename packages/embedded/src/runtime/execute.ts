@@ -3,6 +3,8 @@ import type { GenericDataModel, UserIdentity } from "convex/server";
 import type { Core } from "./core";
 import { Disclosure } from "../schema/disclosure";
 import { Reader } from "./database";
+import { lineage } from "./doc";
+import { record } from "../lib/record";
 import { FileReader } from "./file";
 import { Meter } from "./meter";
 import type { FunctionPlacement, FunctionReference } from "./functions";
@@ -44,10 +46,21 @@ export class Queries {
     const resolved = core.registry.address(ref, scope);
     const fn = await core.registry.resolve(resolved.scope, resolved.name);
     fn.callable(ref, "query", options);
-    const checked = await fn.resolve(core.store, args, {
+    let checked = await fn.resolve(core.store, args, {
       checked: options.argsChecked,
       query: true,
     });
+    // A page of a row's revisions binds its cursors to the row as every replica names it, since
+    // a device's cursor is carried to the deployment's run of the same page.
+    const where = record(checked.where);
+    if (resolved.scope.instancePath === "embedded" && resolved.name === "rev:list" && where)
+      checked = {
+        ...checked,
+        where: {
+          ...where,
+          lineage: await lineage(core.store, String(where.table), String(where.rowId)),
+        },
+      };
     let storage: FileReader | undefined;
     // A query inside a mutation reads through the mutation's writer, which builds every field.
     // The deployment runs a query once, so only the pass that answers is charged: a top-level

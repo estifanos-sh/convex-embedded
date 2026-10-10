@@ -667,7 +667,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             maximumRowsRead?: number;
             numItems: number;
           };
-          where: { rowId: string; table: string };
+          where: { lineage?: string; rowId: string; table: string };
         },
         {
           continueCursor: string;

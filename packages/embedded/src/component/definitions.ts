@@ -25,7 +25,9 @@ const replay = v.object({ mutationId: v.string(), ordinal: v.number(), createdAt
 const created = { ...row, revId: v.optional(v.string()), replay: replay.optional() };
 const retained = { ...created, origin: revisionOriginValidator };
 const listed = {
-  where: v.object({ table: v.string(), rowId: v.string() }),
+  // `lineage` is the row as every replica names it, which the replicated function's runtime adds
+  // to the call and the page binds its cursors to.
+  where: v.object({ table: v.string(), rowId: v.string(), lineage: v.optional(v.string()) }),
   paginationOpts: paginationOptsValidator,
 };
 /** A page's run asks for each revision's row too, which it discloses to the replica. */

@@ -11,7 +11,7 @@ import { read as readTime } from "./time";
 
 type Revision = Doc<"revisions">;
 type Origin = Revision["origin"];
-type Where = { table: string; rowId: string };
+type Where = { table: string; rowId: string; lineage?: string };
 
 /**
  * Who holds the revisions table: the deployment's component, whose pages of a row's revisions are
@@ -197,19 +197,25 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
    * runtime's `Scan`, and, with `endCursor`, running to that position whatever `numItems` asks. A
    * cursor names the last row a page read, and the page resumes past it by index: the rest of its
    * creation time, then every earlier one; a done page answers the end, which reads the range's
-   * rest. A cursor naming another row's revision is refused as Convex refuses one from another
-   * query.
+   * rest. A cursor of another row is refused as Convex refuses one from another query.
    */
-  async #page({ table, rowId }: Where, opts: PaginationOptions) {
+  async #page({ table, rowId, lineage }: Where, opts: PaginationOptions) {
     const refusal = Scan.refusal(opts);
     if (refusal !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refusal);
-    const after = await this.#cursor(table, rowId, opts.cursor);
-    const end = await this.#cursor(table, rowId, opts.endCursor ?? null);
+    if (lineage === undefined)
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "A row's revisions are listed only inside a replicated function.",
+      );
+    const named = { table, lineage };
+    const after = RevisionCursor.decode(named, opts.cursor);
+    const end = RevisionCursor.decode(named, opts.endCursor ?? null);
+    const done = RevisionCursor.end(named).encode();
     if (after?.end === true)
       return {
         page: [],
         isDone: true,
-        continueCursor: opts.endCursor ?? RevisionCursor.END,
+        continueCursor: opts.endCursor ?? done,
         splitCursor: null,
         pageStatus: null,
       };
@@ -264,33 +270,15 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     const last = page.at(-1);
     const continueCursor =
       end !== undefined
-        ? (opts.endCursor ?? RevisionCursor.END)
+        ? (opts.endCursor ?? done)
         : exhausted || last === undefined
-          ? RevisionCursor.END
-          : RevisionCursor.of(last).encode();
+          ? done
+          : RevisionCursor.of(named, last).encode();
     return {
       page,
       isDone: end === undefined ? exhausted : end.end && exhausted,
       continueCursor,
-      ...scan.split(page.length, (row) => RevisionCursor.of(row).encode()),
+      ...scan.split(page.length, (row) => RevisionCursor.of(named, row).encode()),
     };
-  }
-
-  /** The cursor a page of this row's revisions carries; one naming another row's is refused. */
-  async #cursor(table: string, rowId: string, text: string | null) {
-    const cursor = RevisionCursor.decode(text);
-    const revId = cursor?.position?.revId;
-    if (revId === undefined) return cursor;
-    // A revision id digests its row, so a revision held under it anywhere names that row.
-    const named = await this.ctx.db
-      .query("revisions")
-      .withIndex("by_revid", (q) => q.eq("revId", revId))
-      .first();
-    if (named !== null && (named.table !== table || named.rowId !== rowId))
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "Tried to run a query starting from a cursor, but it looks like this cursor is from a different query.",
-      );
-    return cursor;
   }
 }
