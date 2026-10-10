@@ -507,7 +507,10 @@ checked at runtime as well as by brand; one from another field, container, or ki
   before its worker was replaced) always takes the session, `held` (a page re-asserting, once the
   page that held it went with the old leader, the identity the store holds) takes it from a
   standby, and `standby` (a page whose identity the store left, offering itself then, or the page
-  a departing holder hands the session to) only from another standby; so after a failover the
+  a departing holder hands the session to) only from another standby. A holder that leaves or
+  stops replicating takes its standing with it in the step that hands the session to its
+  successor, so no claim of a page that is gone outranks one that is not, and a holder
+  re-claiming keeps the higher of its standings; so after a failover the
   latest claimant, or a page of the identity it left the store in, holds the session again, and
   a page that attaches learns the partition and the session's page as an attached one did. Every
   move of the partition reaches every page, and a page that has installed or cleared a provider runs only

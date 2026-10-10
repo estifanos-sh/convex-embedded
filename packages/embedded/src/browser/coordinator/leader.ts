@@ -294,7 +294,19 @@ export class Leader {
       changed = true;
     }
     if (changed) this.writeRemoteScope();
+    if (!remoteConfigured) this.succeed(runner);
     this.stopRemoteIfIdle();
+  }
+
+  /**
+   * `holder` stopped replicating or left: when its page held the session, another replicating
+   * page takes it as a standby any page's claim outranks, and `holder`'s standing goes with it.
+   */
+  private succeed(holder: RunnerState): void {
+    const next = [...this.runners.values()].find(
+      (other) => other !== holder && other.remoteConfigured,
+    );
+    if (this.runtime.remote.handOff(holder.post, next?.post)) this.own(next?.id);
   }
 
   // A remote stopped for idleness finishes stopping before a new runner starts it again.
@@ -307,19 +319,7 @@ export class Leader {
   disconnect(runner: RunnerState): void {
     for (const watchId of Array.from(runner.watches.keys())) this.stopRunnerWatch(runner, watchId);
     this.runners.delete(runner.id);
-    if (this.runtime.remote.owns(runner.post)) {
-      // The session took its tokens from the page that left: another replicating page takes it,
-      // as a standby any page's claim outranks.
-      const next = [...this.runners.values()].find((other) => other.remoteConfigured);
-      this.own(undefined);
-      if (next !== undefined)
-        void this.runtime.remote.own(next.post, "standby").then(
-          (owned) => {
-            if (owned) this.own(next.id);
-          },
-          () => undefined,
-        );
-    }
+    this.succeed(runner);
     runner.peer?.close();
     this.stopRemoteIfIdle();
     if (runner.activeMutations > 0) this.draining.set(runner.id, runner);

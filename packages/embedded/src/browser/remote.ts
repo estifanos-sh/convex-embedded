@@ -234,11 +234,33 @@ export class WorkerRemote {
   async own(post: Post, standing: Standing): Promise<boolean> {
     const attached = this.attached;
     if (attached === undefined) return false;
-    if (this.standing !== undefined && RANKS[standing] < RANKS[this.standing]) return false;
-    this.standing = standing;
+    // The holder re-claiming keeps the session at the higher of its standings.
+    if (attached.post === post && this.standing !== undefined) {
+      if (RANKS[standing] > RANKS[this.standing]) this.standing = standing;
+      if (!this.held) return true;
+    } else if (this.standing !== undefined && RANKS[standing] < RANKS[this.standing]) {
+      return false;
+    } else {
+      this.standing = standing;
+    }
     if (attached.post === post && !this.held) return true;
     this.attached = { init: attached.init, post };
     await this.reset();
+    return true;
+  }
+
+  /**
+   * The holder `from` left: its standing goes with it, and in the same step `to` (when there is
+   * one) takes the session as a standby, so no claim of a page that is gone outranks the
+   * successor or the claims after it. Answers whether `from` still held the session.
+   */
+  handOff(from: Post, to: Post | undefined): boolean {
+    const attached = this.attached;
+    if (attached === undefined || attached.post !== from) return false;
+    this.standing = to === undefined ? undefined : "standby";
+    if (to === undefined) return true;
+    this.attached = { init: attached.init, post: to };
+    void this.reset().catch(() => undefined);
     return true;
   }
 
