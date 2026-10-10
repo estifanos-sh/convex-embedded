@@ -6,10 +6,12 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use jni::{
-    objects::{JByteArray, JClass, JString},
+    errors::JniError,
+    jni_sig, jni_str,
+    objects::{JByteArray, JByteBuffer, JClass, JString, JValue},
     refs::Reference as _,
     strings::JNIString,
-    sys::{jbyteArray, jdouble, jlong, jstring},
+    sys::{jdouble, jlong, jobject, jstring},
     Env, EnvUnowned, Outcome,
 };
 
@@ -81,18 +83,39 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_call<'local>(
     _class: JClass<'local>,
     handle: jlong,
     request: JByteArray<'local>,
-) -> jbyteArray {
+) -> jobject {
     bridge(&mut env, "request", &mut |env| {
         let request = env.convert_byte_array(&request).map_err(|error| {
             BridgeError::Protocol(format!("request bytes are invalid: {error}")).to_string()
         })?;
         let response = request_bytes(store(handle), request);
-        env.byte_array_from_slice(&response)
-            .map(JByteArray::into_raw)
+        direct(env, &response)
+            .map(JByteBuffer::into_raw)
             .map_err(|error| {
                 BridgeError::Host(format!("response allocation failed: {error}")).to_string()
             })
     })
+}
+
+/// `bytes` in a direct `ByteBuffer` the JVM owns, which the module hands to JavaScript as an
+/// `ArrayBuffer` over the same memory: the reply's one copy on its way out.
+fn direct<'local>(env: &mut Env<'local>, bytes: &[u8]) -> jni::errors::Result<JByteBuffer<'local>> {
+    let len =
+        i32::try_from(bytes.len()).map_err(|_| jni::errors::Error::JniCall(JniError::NoMemory))?;
+    let buffer = env
+        .call_static_method(
+            jni_str!("java/nio/ByteBuffer"),
+            jni_str!("allocateDirect"),
+            jni_sig!("(I)Ljava/nio/ByteBuffer;"),
+            &[JValue::Int(len)],
+        )?
+        .l()?;
+    let buffer = env.cast_local::<JByteBuffer>(buffer)?;
+    let address = env.get_direct_buffer_address(&buffer)?;
+    // SAFETY: `allocateDirect` answered a buffer of exactly `bytes.len()` bytes at `address`, which
+    // nothing else holds yet.
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), address, bytes.len()) };
+    Ok(buffer)
 }
 
 #[unsafe(no_mangle)]

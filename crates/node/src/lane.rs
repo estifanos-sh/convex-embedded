@@ -28,21 +28,56 @@ pub(crate) struct Inner {
     pub(crate) thread: std::thread::JoinHandle<()>,
 }
 
+impl Inner {
+    /// Closes the replication client, then the store as the storage thread's last job.
+    pub(crate) fn close(self) -> napi::Result<()> {
+        let remote = self.remote.map_or(Ok(()), |remote| {
+            remote::executor::block_on(remote.close()).map_err(crate::remote::remote_error)
+        });
+        binding::close(self.jobs, self.thread).map_err(storage_error)?;
+        remote
+    }
+}
+
+/// What every clone of a lane shares: the open store, until `close` takes it.
+struct Shared(Mutex<Option<Inner>>);
+
+impl Drop for Shared {
+    /// A store dropped without `close` closes as `close` would, on a thread of its own, since the
+    /// finalizer that drops it must not wait: its storage thread ends and its client stops.
+    fn drop(&mut self) {
+        let Some(inner) = self
+            .0
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        else {
+            return;
+        };
+        std::thread::Builder::new()
+            .name("convex-embedded-close".to_owned())
+            .spawn(move || {
+                inner.close().ok();
+            })
+            .ok();
+    }
+}
+
 /// One open store's lane, shared by the store and the remote client it runs.
 #[derive(Clone)]
 pub(crate) struct Lane {
-    inner: Arc<Mutex<Option<Inner>>>,
+    inner: Arc<Shared>,
 }
 
 impl Lane {
     pub(crate) fn new(inner: Inner) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(Some(inner))),
+            inner: Arc::new(Shared(Mutex::new(Some(inner)))),
         }
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, Option<Inner>> {
-        lock(&self.inner)
+        lock(&self.inner.0)
     }
 
     pub(crate) fn store(&self) -> napi::Result<Arc<EmbeddedStore>> {

@@ -46,17 +46,17 @@ fn pending(reply: impl std::future::Future<Output = Vec<u8>> + Send + 'static) -
     remote::executor::spawn(
         async move {
             let reply = reply.await;
-            Queue::settled(token, &reply);
+            Queue::settled(token, reply);
         }
         .boxed(),
     );
-    memory::leak(&Reply::pending(token))
+    memory::reply(Reply::pending(token))
 }
 
 fn text(reply: &str) -> *mut u8 {
-    let mut out = Reply::ok();
+    let mut out = Reply::ok(10 + reply.len());
     out.str(reply);
-    memory::leak(&out.finish())
+    memory::reply(out.finish())
 }
 
 #[unsafe(no_mangle)]
@@ -79,9 +79,9 @@ pub extern "C" fn contract_id() -> *mut u8 {
 pub unsafe extern "C" fn store_open(request: *mut u8, len: usize) -> *mut u8 {
     // SAFETY: the caller hands over a block `binding_alloc` returned.
     let request = unsafe { memory::request(request, len) };
-    memory::leak(&match open(&request) {
+    memory::reply(match open(&request) {
         Ok(handle) => {
-            let mut out = Reply::ok();
+            let mut out = Reply::ok(5);
             out.u32(handle);
             out.finish()
         }
@@ -126,15 +126,15 @@ pub unsafe extern "C" fn store_call(handle: u32, request: *mut u8, len: usize) -
     let request = unsafe { memory::request(request, len) };
     let web = match store(handle) {
         Ok(web) => web,
-        Err(failure) => return memory::leak(&Reply::failed(failure)),
+        Err(failure) => return memory::reply(Reply::failed(failure)),
     };
     match binding::route(&request) {
-        Some(Mode::Lane | Mode::Sync) => memory::leak(&binding::run(&web.store, &request)),
+        Some(Mode::Lane | Mode::Sync) => memory::reply(binding::run(&web.store, &request)),
         Some(Mode::Remote) => match RemoteCall::decode(&request) {
             Ok(call) => pending(async move { call.answer(&*web).await }),
-            Err(refusal) => memory::leak(&Reply::refused(refusal)),
+            Err(refusal) => memory::reply(Reply::refused(refusal)),
         },
-        None => memory::leak(&Reply::refused(Refusal::operation())),
+        None => memory::reply(Reply::refused(Refusal::operation())),
     }
 }
 
@@ -162,11 +162,11 @@ fn release(handle: u32, web: &Arc<Web>) {
 #[unsafe(no_mangle)]
 pub extern "C" fn store_close(handle: u32) -> *mut u8 {
     let Ok(web) = store(handle) else {
-        return memory::leak(&Reply::done(Ok(())));
+        return memory::reply(Reply::done(Ok(())));
     };
     let Ok(remote) = web.resident() else {
         release(handle, &web);
-        return memory::leak(&Reply::done(web.store.close().map_err(storage)));
+        return memory::reply(Reply::done(web.store.close().map_err(storage)));
     };
     pending(async move {
         let closed = remote.close().await.map_err(Failure::from);
@@ -190,7 +190,7 @@ pub extern "C" fn store_close(handle: u32) -> *mut u8 {
 pub extern "C" fn remote_run(handle: u32) -> *mut u8 {
     match store(handle).and_then(|web| web.resident()?.run()) {
         Ok(ended) => pending(async move { Reply::done(ended.await.map_err(Failure::from)) }),
-        Err(failure) => memory::leak(&Reply::failed(failure)),
+        Err(failure) => memory::reply(Reply::failed(failure)),
     }
 }
 

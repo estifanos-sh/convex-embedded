@@ -10,7 +10,7 @@ import {
   type Transport,
 } from "../storage/call";
 import type { Host } from "../storage/host";
-import type { NativeStoreObject } from "./runtime";
+import type { NativeReply, NativeStoreObject } from "./runtime";
 
 /** The mobile bridge as a call transport: one encoded call in, its encoded reply out. */
 class ExpoTransport implements Transport {
@@ -20,12 +20,12 @@ class ExpoTransport implements Transport {
 
   call(request: Uint8Array): Promise<Uint8Array> {
     this.open();
-    return this.native.call(request);
+    return this.native.call(request).then(reply);
   }
 
   callSync(request: Uint8Array): Uint8Array {
     this.open();
-    return this.native.callSync(request);
+    return reply(this.native.callSync(request));
   }
 
   async close(): Promise<void> {
@@ -188,4 +188,8 @@ class ExpoRemote implements NativeRemote {
       }
     }
   }
+}
+
+function reply(bytes: NativeReply): Uint8Array {
+  return bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes;
 }

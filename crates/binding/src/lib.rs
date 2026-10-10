@@ -89,18 +89,20 @@ pub fn close(
 const OK: u8 = 0;
 const FAILED: u8 = 1;
 const PENDING: u8 = 2;
-/// What an answer starts with room for: a point read's row fits, so it is encoded without the
-/// doubling reallocations a growing buffer takes from empty.
-const REPLY_CAPACITY: usize = 1024;
+
+/// Room an encoded call or reply keeps past its own bytes, so the host that frames it does so in
+/// place, never in a second buffer: the browser module's 4-byte length prefix, and before a host
+/// call its queue's kind byte, token and length (varints of at most 5 and 10 bytes).
+pub const FRAME: usize = 4 + 1 + 5 + 10;
 
 /// The reply to one call: its status, then the answer or the failure's message.
 pub struct Reply;
 
 impl Reply {
-    /// A reply that answers, its answer still to be written.
+    /// A reply that answers, its answer of `answer` bytes still to be written.
     #[must_use]
-    pub fn ok() -> Writer {
-        let mut out = Writer::with_capacity(REPLY_CAPACITY);
+    pub fn ok(answer: usize) -> Writer {
+        let mut out = Writer::with_capacity(1 + answer + FRAME);
         out.byte(OK);
         out
     }
@@ -109,7 +111,7 @@ impl Reply {
     #[must_use]
     pub fn done(result: Result<(), Failure>) -> Vec<u8> {
         match result {
-            Ok(()) => vec![OK],
+            Ok(()) => Self::ok(0).finish(),
             Err(failure) => Self::failed(failure),
         }
     }
@@ -118,7 +120,7 @@ impl Reply {
     #[inline(never)]
     #[must_use]
     pub fn failed(Failure(message): Failure) -> Vec<u8> {
-        let mut out = Writer::new();
+        let mut out = Writer::with_capacity(1 + 10 + message.len() + FRAME);
         out.byte(FAILED);
         out.str(&message);
         out.finish()
@@ -134,10 +136,26 @@ impl Reply {
     /// The reply to a call the caller awaits: `token` names the reply that settles it.
     #[must_use]
     pub fn pending(token: u32) -> Vec<u8> {
-        let mut out = Writer::new();
+        let mut out = Writer::with_capacity(1 + 5 + FRAME);
         out.byte(PENDING);
         out.u32(token);
         out.finish()
+    }
+
+    /// The bytes `reply` answers, kept where they lie: the status and length before them are
+    /// drained, so a large answer (a download) is never copied out of its reply.
+    pub fn bytes(mut reply: Vec<u8>) -> Result<Vec<u8>, Failure> {
+        let mut input = Reader::new(&reply);
+        let at = match input.tag(2)? {
+            0 => {
+                let body = input.slice()?;
+                input.finish()?;
+                input.at() - body.len()
+            }
+            _ => return Err(Failure(input.str()?)),
+        };
+        reply.drain(..at);
+        Ok(reply)
     }
 
     pub fn decode<T>(

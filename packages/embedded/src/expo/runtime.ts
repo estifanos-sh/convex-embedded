@@ -7,10 +7,13 @@ import { Store } from "../storage/store";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
 import { ExpoBinding } from "./store";
 
+/** A reply as the module hands it over: Android's `ArrayBuffer` over the library's buffer. */
+export type NativeReply = Uint8Array | ArrayBuffer;
+
 export interface NativeStoreObject {
-  call(request: Uint8Array): Promise<Uint8Array>;
+  call(request: Uint8Array): Promise<NativeReply>;
   /** A call the store answers on the calling thread, as a sync-mode call is answered. */
-  callSync(request: Uint8Array): Uint8Array;
+  callSync(request: Uint8Array): NativeReply;
   clockRead(): number;
   close(): Promise<void>;
   release(): void;

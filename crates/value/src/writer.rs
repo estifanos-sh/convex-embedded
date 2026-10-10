@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
 
-/// The encoder of the call protocol: one growing buffer every value appends to.
+/// The encoder of the call protocol: one buffer every value appends to, or, made by
+/// [`Writer::measure`], only the count of the bytes it would hold, so an encoding can be sized
+/// exactly before it is written.
 #[derive(Debug, Default)]
 pub struct Writer {
     bytes: Vec<u8>,
+    measured: Option<usize>,
 }
 
 impl Writer {
@@ -16,7 +19,23 @@ impl Writer {
     pub fn with_capacity(bytes: usize) -> Self {
         Self {
             bytes: Vec::with_capacity(bytes),
+            measured: None,
         }
+    }
+
+    /// A writer that holds nothing and counts what it is given.
+    #[must_use]
+    pub fn measure() -> Self {
+        Self {
+            bytes: Vec::new(),
+            measured: Some(0),
+        }
+    }
+
+    /// The bytes written so far, held or counted.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        self.measured.unwrap_or(self.bytes.len())
     }
 
     #[must_use]
@@ -24,12 +43,26 @@ impl Writer {
         self.bytes
     }
 
+    fn push(&mut self, byte: u8) {
+        match &mut self.measured {
+            Some(measured) => *measured += 1,
+            None => self.bytes.push(byte),
+        }
+    }
+
+    fn extend(&mut self, bytes: &[u8]) {
+        match &mut self.measured {
+            Some(measured) => *measured += bytes.len(),
+            None => self.bytes.extend_from_slice(bytes),
+        }
+    }
+
     pub fn bool(&mut self, value: bool) {
-        self.bytes.push(u8::from(value));
+        self.push(u8::from(value));
     }
 
     pub fn byte(&mut self, value: u8) {
-        self.bytes.push(value);
+        self.push(value);
     }
 
     pub fn u64(&mut self, mut value: u64) {
@@ -37,10 +70,10 @@ impl Writer {
             let low = value.to_le_bytes()[0] & 0x7f;
             value >>= 7;
             if value == 0 {
-                self.bytes.push(low);
+                self.push(low);
                 return;
             }
-            self.bytes.push(low | 0x80);
+            self.push(low | 0x80);
         }
     }
 
@@ -53,7 +86,7 @@ impl Writer {
     }
 
     pub fn f64(&mut self, value: f64) {
-        self.bytes.extend_from_slice(&value.to_le_bytes());
+        self.extend(&value.to_le_bytes());
     }
 
     pub fn count(&mut self, count: usize) {
@@ -66,7 +99,7 @@ impl Writer {
 
     pub fn bytes(&mut self, value: &[u8]) {
         self.count(value.len());
-        self.bytes.extend_from_slice(value);
+        self.extend(value);
     }
 
     pub fn option<T>(&mut self, value: Option<&T>, write: &mut dyn FnMut(&mut Self, &T)) {

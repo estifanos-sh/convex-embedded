@@ -2,6 +2,7 @@ package expo.modules.convexembedded
 
 import dev.convex.embedded.mobile.Native
 import expo.modules.kotlin.exception.CodedException
+import expo.modules.kotlin.jni.NativeArrayBuffer
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.sharedobjects.SharedObject
@@ -78,9 +79,10 @@ class ConvexEmbeddedNativeStore(
   appContext: expo.modules.kotlin.AppContext,
   private var handle: Long,
 ) : SharedObject(appContext) {
-  fun call(request: ByteArray): ByteArray {
+  // The reply crosses to JavaScript as an ArrayBuffer over the direct buffer the library wrote.
+  fun call(request: ByteArray): NativeArrayBuffer {
     val current = openHandle()
-    return Native.call(current, request)
+    return NativeArrayBuffer.wrap(Native.call(current, request))
   }
 
   fun clockRead(): Double = Native.clockRead(openHandle())

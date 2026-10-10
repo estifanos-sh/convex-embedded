@@ -1,5 +1,7 @@
 package dev.convex.embedded.mobile
 
+import java.nio.ByteBuffer
+
 object Native {
   init {
     System.loadLibrary("convex_embedded_mobile")
@@ -10,7 +12,7 @@ object Native {
   external fun storageBindingContractId(): String
   external fun open(path: String, selectorKey: String, defaultIdentityKey: String): Long
   external fun delete(path: String)
-  external fun call(handle: Long, request: ByteArray): ByteArray
+  external fun call(handle: Long, request: ByteArray): ByteBuffer
   external fun clockRead(handle: Long): Double
   external fun close(handle: Long)
 }

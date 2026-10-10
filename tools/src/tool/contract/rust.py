@@ -328,9 +328,13 @@ class Rust:
         write = self.write(operation.returns, "&value", 1)
         return (
             f"match {result} {{\n"
-            f"            Ok(value) => {{\n                let mut reply = Reply::ok();\n"
-            f"                let out = &mut reply;\n"
-            f"                {write};\n                reply.finish()\n            }}\n"
+            f"            Ok(value) => {{\n"
+            f"                let encode = |out: &mut Writer| {{\n                    {write};\n"
+            "                };\n"
+            "                let mut size = Writer::measure();\n"
+            "                encode(&mut size);\n"
+            "                let mut reply = Reply::ok(size.size());\n"
+            "                encode(&mut reply);\n                reply.finish()\n            }\n"
             "            Err(failure) => Reply::failed(failure),\n        }"
         )
 
@@ -436,9 +440,12 @@ class Rust:
                 for n, e in op.args
             )
             helpers.append(
-                f"fn host_{name}({params}) -> Vec<u8> {{\n    let mut writer = Writer::new();\n"
-                f"    let out = &mut writer;\n"
-                f"    out.u64({number});\n{writes}    writer.finish()\n}}\n\n",
+                f"fn host_{name}({params}) -> Vec<u8> {{\n"
+                f"    let encode = |out: &mut Writer| {{\n        out.u64({number});\n"
+                f"{writes}    }};\n"
+                "    let mut size = Writer::measure();\n    encode(&mut size);\n"
+                "    let mut writer = Writer::with_capacity(size.size() + FRAME);\n"
+                "    encode(&mut writer);\n    writer.finish()\n}\n\n",
             )
             args = f", {params}" if params else ""
             if op.mode == "post":
@@ -449,13 +456,20 @@ class Rust:
                 continue
             returns = "()" if op.returns is None else self.type(op.returns)
             read = "|_| Ok(())" if op.returns is None else f"|input| {self.result(op.returns)}"
+            # An answer of bytes alone is taken in place rather than copied out of its reply.
+            whole = op.returns is not None and op.returns.kind == "scalar"
+            whole = whole and op.returns.name == "bytes"
             helpers.append(
-                f"fn read_{name}(reply: &[u8]) -> Result<{returns}, Failure> {{\n"
+                f"fn read_{name}(reply: Vec<u8>) -> Result<{returns}, Failure> {{\n"
+                "    Reply::bytes(reply)\n}\n\n"
+                if whole
+                else f"fn read_{name}(reply: &[u8]) -> Result<{returns}, Failure> {{\n"
                 f"    Reply::decode(reply, &mut {read})\n}}\n\n",
             )
             methods.append(
                 f"    pub async fn {name}(&self{args}) -> Result<{returns}, Failure> {{\n"
-                f"        read_{name}(&self.port.call(host_{name}({names})).await?)\n    }}\n",
+                f"        read_{name}({'' if whole else '&'}self.port.call(host_{name}({names}))"
+                ".await?)\n    }\n",
             )
         return (
             "/// The host's operations, made through its port.\n"
@@ -509,7 +523,8 @@ class Rust:
         return (
             f"{self.HEADER}"
             "use std::collections::BTreeMap;\nuse std::future::Future;\n\n"
-            "use crate::{Failure, HostPort, Mode, Reader, Refusal, Reply, Value, Writer};\n\n"
+            "use crate::{Failure, HostPort, Mode, Reader, Refusal, Reply, Value, Writer};\n"
+            "use crate::FRAME;\n\n"
             f"{shapes}\n"
             f"{self.store(store)}\n{self.remote(remote)}\n{self.host(list(binding.host))}"
         )

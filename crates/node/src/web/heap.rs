@@ -18,7 +18,7 @@ pub extern "C" fn heap_read() -> *mut u8 {
     reply[8..16].copy_from_slice(&usage.blocks.to_le_bytes());
     reply[16..24].copy_from_slice(&usage.live.to_le_bytes());
     reply[24..].copy_from_slice(&usage.peak.to_le_bytes());
-    memory::leak(&reply)
+    memory::reply(reply.to_vec())
 }
 
 /// Starts a new peak from the bytes live now.

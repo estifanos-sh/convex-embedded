@@ -225,7 +225,7 @@
   "peerDependencies": {
     "@opentelemetry/api": ">=1.9.0",
     "convex": "catalog:",
-    "expo": ">=54.0.0",
+    "expo": ">=55.0.0",
     "expo-crypto": ">=15.0.0",
     "react-native": ">=0.81.0"
   },
