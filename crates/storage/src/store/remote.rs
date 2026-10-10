@@ -11,6 +11,8 @@ use crate::keyspace::memberships::Range;
 use crate::keyspace::remote::Watermark;
 use crate::push::{Image, Push};
 use crate::types::{FieldKey, QueuedPush, RowKey};
+use std::borrow::Cow;
+
 use value::Value;
 
 use crate::types::{HeldRow, RecordOrder};
@@ -194,6 +196,7 @@ impl EmbeddedStore {
 pub(super) fn adopt_batch(
     table: &TableDef,
     record: &AuthoritativeRow,
+    row: Option<Value>,
     local_id: &str,
     stale_document_ids: &FxHashSet<String>,
 ) -> Result<WriteBatch, StorageError> {
@@ -208,13 +211,13 @@ pub(super) fn adopt_batch(
         table: record.table.clone(),
         updated_time: record.received_time,
     };
-    Ok(match &record.row {
+    Ok(match row {
         Some(row) => WriteBatch {
             doc_writes: vec![DocWrite::listed(
                 table,
                 local_id,
                 match row {
-                    Value::Object(fields) => fields.clone(),
+                    Value::Object(fields) => fields,
                     _ => {
                         return Err(StorageError::Decode {
                             expected: "remote projection object",
@@ -397,7 +400,19 @@ impl Txn<'_> {
         existing: Option<&RowHead>,
         current_rev_id: String,
     ) -> Result<(), StorageError> {
-        let head = RowHead {
+        let head = Self::projection_head(record, local_id, existing, current_rev_id);
+        self.remote_doc_write(&head)?;
+        self.origin_remote_projection_write(&head, record.row.as_ref())
+    }
+
+    /// The projection head `record` leaves for the row `local_id`.
+    pub(super) fn projection_head(
+        record: &AuthoritativeRow,
+        local_id: &str,
+        existing: Option<&RowHead>,
+        current_rev_id: String,
+    ) -> RowHead {
+        RowHead {
             current_rev_id,
             server_base: Some(record.plain_hash.clone()),
             current_node_id: record.current_node_id.clone(),
@@ -408,9 +423,7 @@ impl Txn<'_> {
             table: record.table.clone(),
             updated_time: record.received_time,
             logical_clock: record.clock(existing),
-        };
-        self.remote_doc_write(&head)?;
-        self.origin_remote_projection_write(&head, record.row.as_ref())
+        }
     }
 
     // The local row a pulled merge change lands on, and whether that row is being deleted
@@ -1300,20 +1313,18 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// Writes each of `records`: a record the caller hands over is moved into the store's write,
+    /// and one it lends is copied once, where the store must own the row.
     pub(super) fn remote_doc_page_write(
         &self,
-        records: &[&AuthoritativeRow],
+        records: Vec<Cow<'_, AuthoritativeRow>>,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let mut committed = Vec::new();
         let mut reroots = Vec::new();
-        for &record in records {
-            let revision;
-            let record = if record.table == super::revision::REVISIONS {
-                revision = self.rev_pulled(record)?;
-                &revision
-            } else {
-                record
-            };
+        for mut record in records {
+            if record.table == super::revision::REVISIONS {
+                self.rev_pulled(&mut record)?;
+            }
             let mapping = self.projection_map_remote_id(
                 &record.table,
                 &record.server_document_id,
@@ -1323,14 +1334,13 @@ impl Txn<'_> {
             )?;
             let local_id = mapping.local_id;
             let stale_document_ids = mapping.stale_document_ids;
-            let localized = self.localize(record)?;
-            let record = localized.as_ref().unwrap_or(record);
+            self.localize(&mut record)?;
             for stale_id in &stale_document_ids {
-                self.detach_stale_projection_document(record, stale_id, &mut reroots)?;
+                self.detach_stale_projection_document(&record, stale_id, &mut reroots)?;
             }
             let existing = self.remote_doc_read(&record.table, &local_id)?;
             if record.table == super::revision::REVISIONS
-                && self.rev_beneath(record, &local_id, existing.as_ref())?
+                && self.rev_beneath(&record, &local_id, existing.as_ref())?
             {
                 continue;
             }
@@ -1342,7 +1352,7 @@ impl Txn<'_> {
                 .is_some()
             {
                 if !matches!(order, RecordOrder::Stale) {
-                    self.remote_doc_base_write(record, &local_id)?;
+                    self.remote_doc_base_write(&record, &local_id)?;
                 }
                 if let Some(commit) =
                     self.delete_stale_projection_rows(&record.table, &stale_document_ids)?
@@ -1366,7 +1376,7 @@ impl Txn<'_> {
                         .as_ref()
                         .map_or_else(|| "main".to_owned(), |state| state.current_rev_id.clone());
                     self.write_projection_head(
-                        record,
+                        &record,
                         &local_id,
                         existing.as_ref(),
                         current_rev_id,
@@ -1375,19 +1385,28 @@ impl Txn<'_> {
                 }
                 RecordOrder::Adopt => {
                     let table = self.store().def(&record.table)?;
+                    // The head and the origin record the row leaves are made before the row moves
+                    // into the commit, and written after it as before: all of it is one store
+                    // transaction, the page's, so their order inside it changes nothing durable.
+                    let deleted = record.row.is_none();
+                    let previous = if deleted { None } else { existing.as_ref() };
+                    let head =
+                        Self::projection_head(&record, &local_id, previous, "main".to_owned());
+                    let origin =
+                        crate::types::Origin::projection_payload(&head, record.row.as_ref());
+                    let row = record.to_mut().row.take();
                     committed.push(self.commit(
-                        &adopt_batch(&table, record, &local_id, &stale_document_ids)?,
+                        &adopt_batch(&table, &record, row, &local_id, &stale_document_ids)?,
                         &CommitOptions {
                             source: CommitSource::Remote,
                             ..CommitOptions::default()
                         },
                     )?);
-                    let mut previous = existing.as_ref();
-                    if record.row.is_none() {
+                    if deleted {
                         self.rev_delete_current(&record.table, &local_id)?;
-                        previous = None;
                     }
-                    self.write_projection_head(record, &local_id, previous, "main".to_owned())?;
+                    self.remote_doc_write(&head)?;
+                    self.origin_remote_projection_payload_write(&head, origin)?;
                     self.clear_current_rev(&record.table, &local_id)?;
                     continue;
                 }
@@ -1742,14 +1761,21 @@ impl Txn<'_> {
     pub(super) fn remote_page_write(
         &self,
         pull: &RemotePageWrite,
+        projections: Vec<AuthoritativeRow>,
         results: &[ResultEntry],
         mut dropped: Vec<(String, String)>,
         whole: bool,
     ) -> Result<RemotePageWriteResult, StorageError> {
         // Whether the store already holds a carried row is judged here, in the page's own
         // transaction: a write that committed after the page was prepared may have released it.
+        // The rows the page carries, by hosted id, before they move into the writes.
+        let carried = projections
+            .iter()
+            .map(|record| (record.table.clone(), record.server_document_id.clone()))
+            .collect::<Vec<_>>();
         let mut fresh = Vec::new();
-        for record in &pull.projections {
+        let mut kept = Vec::new();
+        for record in projections {
             let held = HeldRow {
                 table: &record.table,
                 server_document_id: &record.server_document_id,
@@ -1757,6 +1783,7 @@ impl Txn<'_> {
                 live: record.row.is_some(),
             };
             if self.remote_projection_held(&held)? {
+                kept.push(record);
                 continue;
             }
             // Ids are never reused, so a row the deployment told this replica it deleted, named
@@ -1782,9 +1809,9 @@ impl Txn<'_> {
                     downloads: false,
                 });
             }
-            fresh.push(record);
+            fresh.push(Cow::Owned(record));
         }
-        let mut projection = self.remote_doc_page_write(&fresh)?;
+        let mut projection = self.remote_doc_page_write(fresh)?;
 
         let PartsDisclosure {
             replacing,
@@ -1803,9 +1830,9 @@ impl Txn<'_> {
             pull.received_time,
             &mut projection,
         )?;
-        let unmapped = self.remote_page_disclosure_verify(pull, &entered)?;
+        let unmapped = self.remote_page_disclosure_verify(&carried, &entered)?;
         if !unmapped.is_empty() {
-            self.remote_page_adopt(pull, &unmapped, &mut projection)?;
+            self.remote_page_adopt(&carried, kept, &unmapped, &mut projection)?;
         }
         let merge = self.remote_pull_merge(&pull.merge, pull.received_time)?;
 
@@ -1921,25 +1948,26 @@ impl Txn<'_> {
     /// desync.
     fn remote_page_adopt(
         &self,
-        pull: &RemotePageWrite,
+        carried: &[(String, String)],
+        kept: Vec<AuthoritativeRow>,
         unmapped: &[RemoteMember],
         projection: &mut AuthoritativeApplyResult,
     ) -> Result<(), StorageError> {
-        let carried = pull
-            .projections
-            .iter()
+        let adopting = kept
+            .into_iter()
             .filter(|record| {
                 unmapped.iter().any(|member| {
                     member.table == record.table
                         && member.server_document_id == record.server_document_id
                 })
             })
+            .map(Cow::Owned)
             .collect::<Vec<_>>();
-        let adopted = self.remote_doc_page_write(&carried)?;
+        let adopted = self.remote_doc_page_write(adopting)?;
         projection.committed.extend(adopted.committed);
         projection.reroots.extend(adopted.reroots);
         match self
-            .remote_page_disclosure_verify(pull, unmapped)?
+            .remote_page_disclosure_verify(carried, unmapped)?
             .into_iter()
             .next()
         {
@@ -1959,17 +1987,13 @@ impl Txn<'_> {
     // list per page. The disclosed rows with no live mapping are returned for the caller to adopt.
     pub(super) fn remote_page_disclosure_verify(
         &self,
-        pull: &RemotePageWrite,
+        carried: &[(String, String)],
         entered: &[RemoteMember],
     ) -> Result<Vec<RemoteMember>, StorageError> {
         let disclosed = entered
             .iter()
             .map(|member| (&member.table, &member.server_document_id))
-            .chain(
-                pull.projections
-                    .iter()
-                    .map(|record| (&record.table, &record.server_document_id)),
-            );
+            .chain(carried.iter().map(|(table, id)| (table, id)));
         let mut verified = FxHashSet::default();
         let mut unmapped = Vec::new();
         for (table, server_document_id) in disclosed {
@@ -2040,7 +2064,8 @@ impl Txn<'_> {
             }
             applicable.push(projection);
         }
-        let mut result = self.remote_doc_page_write(&applicable)?;
+        let mut result =
+            self.remote_doc_page_write(applicable.into_iter().map(Cow::Borrowed).collect())?;
         for (table, local_id, now_ms) in settled {
             let accepted = if self.remote_doc_read(&table, &local_id)?.is_some() {
                 self.origin_accepted_row(&table, &local_id)?
@@ -2059,8 +2084,8 @@ impl Txn<'_> {
         record: &AuthoritativeRow,
         local_id: &str,
     ) -> Result<(), StorageError> {
-        let localized = self.localize(record)?;
-        let record = localized.as_ref().unwrap_or(record);
+        let mut record = Cow::Borrowed(record);
+        self.localize(&mut record)?;
         let existing = self.remote_doc_read(&record.table, local_id)?;
         let logical_clock = record.clock(existing.as_ref());
         let head = RowHead {

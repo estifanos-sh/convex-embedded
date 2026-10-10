@@ -69,26 +69,37 @@ impl Txn<'_> {
     /// or file it names, or `None` when it names none to rewrite.
     pub(super) fn localize(
         &self,
-        record: &AuthoritativeRow,
-    ) -> Result<Option<AuthoritativeRow>, StorageError> {
-        let Some(row) = record.row.as_ref() else {
-            return Ok(None);
-        };
+        record: &mut std::borrow::Cow<'_, AuthoritativeRow>,
+    ) -> Result<(), StorageError> {
+        if record.row.is_none() {
+            return Ok(());
+        }
         let runtime = self.store().runtime(&record.table)?;
         let Some(references) = runtime.references.as_ref() else {
-            return Ok(None);
+            return Ok(());
         };
-        let mut value = row.clone();
         let now = record.received_time;
-        if !references.rewrite(&mut value, &mut |tables, id| {
-            self.local_for(tables, id, now)
-        })? {
-            return Ok(None);
+        let rewrite = |value: &mut value::Value| {
+            references.rewrite(value, &mut |tables, id| self.local_for(tables, id, now))
+        };
+        match record {
+            // An owned record is rewritten in place; a lent one is copied only when an id in it
+            // changes.
+            std::borrow::Cow::Owned(owned) => {
+                if let Some(value) = owned.row.as_mut() {
+                    rewrite(value)?;
+                }
+            }
+            std::borrow::Cow::Borrowed(lent) => {
+                let Some(mut value) = lent.row.clone() else {
+                    return Ok(());
+                };
+                if rewrite(&mut value)? {
+                    *record = std::borrow::Cow::Owned(lent.with_row(Some(value)));
+                }
+            }
         }
-        Ok(Some(AuthoritativeRow {
-            row: Some(value),
-            ..record.clone()
-        }))
+        Ok(())
     }
 
     /// Binds every id `table`'s validator types in `value` that names a mapped row or file to its

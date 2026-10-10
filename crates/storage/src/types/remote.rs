@@ -536,6 +536,23 @@ pub(crate) enum RecordOrder {
 }
 
 impl AuthoritativeRow {
+    /// The record with `row` in place of its own, every other field copied.
+    #[must_use]
+    pub(crate) fn with_row(&self, row: Option<value::Value>) -> Self {
+        Self {
+            table: self.table.clone(),
+            local_document_id: self.local_document_id.clone(),
+            server_document_id: self.server_document_id.clone(),
+            plain_hash: self.plain_hash.clone(),
+            projection_hash: self.projection_hash,
+            current_root_id: self.current_root_id.clone(),
+            current_node_id: self.current_node_id.clone(),
+            row,
+            logical_clock: self.logical_clock,
+            received_time: self.received_time,
+        }
+    }
+
     /// The clock a projection of this row carries: the row's own when it is finite, else the
     /// existing head's, else zero.
     pub(crate) fn clock(&self, existing: Option<&RowHead>) -> f64 {

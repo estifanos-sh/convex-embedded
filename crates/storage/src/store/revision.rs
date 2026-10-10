@@ -85,10 +85,10 @@ impl Txn<'_> {
     #[inline(never)]
     pub(super) fn rev_pulled(
         &self,
-        record: &AuthoritativeRow,
-    ) -> Result<AuthoritativeRow, StorageError> {
+        record: &mut std::borrow::Cow<'_, AuthoritativeRow>,
+    ) -> Result<(), StorageError> {
         let Some(value::Value::Object(row)) = &record.row else {
-            return Ok(record.clone());
+            return Ok(());
         };
         let text = |name: &str| match row.get(name) {
             Some(value::Value::String(text)) => Ok(text.clone()),
@@ -101,14 +101,13 @@ impl Txn<'_> {
             Some(local) => local,
             None => super::remote::remote_doc_id_encode(&table, &hosted),
         };
-        let mut row = row.clone();
-        row.insert("rowId".to_owned(), value::Value::String(row_id));
         let id = self.rev_local_id(&rev_id)?;
-        Ok(AuthoritativeRow {
-            local_document_id: Some(id),
-            row: Some(value::Value::Object(row)),
-            ..record.clone()
-        })
+        let owned = record.to_mut();
+        if let Some(value::Value::Object(row)) = owned.row.as_mut() {
+            row.insert("rowId".to_owned(), value::Value::String(row_id));
+        }
+        owned.local_document_id = Some(id);
+        Ok(())
     }
 
     /// Drops each revision this device wrote for a create or retain checkpoint of the settling push
@@ -192,7 +191,7 @@ impl Txn<'_> {
                 continue;
             };
             let row_value = self.origin_accepted_row(REVISIONS, &row.document_id)?;
-            let record = AuthoritativeRow {
+            let mut record = AuthoritativeRow {
                 table: REVISIONS.to_owned(),
                 local_document_id: Some(row.document_id.clone()),
                 server_document_id: head.server_document_id.clone(),
@@ -205,10 +204,12 @@ impl Txn<'_> {
                 received_time: now_ms,
             };
             let table = self.store().def(REVISIONS)?;
+            let taken = record.row.take();
             committed.push(self.commit(
                 &super::remote::adopt_batch(
                     &table,
                     &record,
+                    taken,
                     &row.document_id,
                     &FxHashSet::default(),
                 )?,

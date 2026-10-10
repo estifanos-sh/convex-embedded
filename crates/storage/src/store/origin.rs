@@ -97,6 +97,19 @@ impl Txn<'_> {
         )
     }
 
+    /// Writes a row's origin record from the payload made of it before the row moved.
+    pub(super) fn origin_remote_projection_payload_write(
+        &self,
+        head: &RowHead,
+        payload: Vec<u8>,
+    ) -> Result<(), StorageError> {
+        self.origin_write(
+            OriginKind::RemoteProjection,
+            &origin_key(&[head.table.as_bytes(), head.local_document_id.as_bytes()]),
+            payload,
+        )
+    }
+
     /// The row the server last accepted for `table`'s row `local_id`, kept only in its origin
     /// record.
     pub(super) fn origin_accepted_row(
