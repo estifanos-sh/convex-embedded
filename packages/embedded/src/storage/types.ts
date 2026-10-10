@@ -473,6 +473,18 @@ export interface MaintenanceSurface {
 
 export interface BlobSurface {
   read(key: string): Promise<Uint8Array | null>;
+  readonly url: BlobUrlSurface;
+}
+
+/** URLs local to this device for the files the store holds, as `ctx.storage.getUrl` answers. */
+export interface BlobUrlSurface {
+  /**
+   * A URL over the bytes `key` names, or `undefined` when the store holds none or the platform
+   * has no local URL to give.
+   */
+  write(key: string, contentType: string | undefined): Promise<string | undefined>;
+  /** Gives up a URL `write` answered: what it kept of the file goes. */
+  delete(url: string): void;
 }
 
 export interface IdSurface {

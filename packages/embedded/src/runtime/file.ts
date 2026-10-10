@@ -37,7 +37,6 @@ export class FileReader {
   }
 
   async getUrl(storageId: string): Promise<string | null> {
-    if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return null;
     const local = await this.local(storageId);
     // A file another tab, another core or a sync deleted keeps its cached URL here; only the
     // store says whether it still exists.
@@ -47,18 +46,16 @@ export class FileReader {
       return null;
     }
     const cached = this.core.objects.get(local);
-    const url = cached ?? (await this.object(local));
+    const url = cached ?? (await this.object(local, metadata));
     if (url === undefined) return null;
     if (this.tracker?.url === undefined) this.core.objects.pin(local);
     else this.tracker.url(local);
     return url;
   }
 
-  private async object(local: string): Promise<string | undefined> {
-    const blob = await this.blob(local);
-    if (!blob) return undefined;
-    const url = URL.createObjectURL(blob);
-    this.core.objects.set(local, url);
+  private async object(local: string, metadata: FileMetadata): Promise<string | undefined> {
+    const url = await this.service.blob.url.write(local, metadata.contentType);
+    if (url !== undefined) this.core.objects.set(local, url);
     return url;
   }
 

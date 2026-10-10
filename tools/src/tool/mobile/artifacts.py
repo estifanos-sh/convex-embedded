@@ -55,6 +55,7 @@ class Artifacts:
         "cem_delete_path",
         "cem_request",
         "cem_clock_read_value",
+        "cem_export_file",
         "cem_close",
         "cem_buffer_free",
     )
@@ -68,6 +69,7 @@ class Artifacts:
             "delete",
             "call",
             "clockRead",
+            "exportFile",
             "close",
         )
     )

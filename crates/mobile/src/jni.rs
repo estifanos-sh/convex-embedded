@@ -11,11 +11,13 @@ use jni::{
     objects::{JByteArray, JByteBuffer, JClass, JString, JValue},
     refs::Reference as _,
     strings::JNIString,
-    sys::{jdouble, jlong, jobject, jstring},
+    sys::{jboolean, jdouble, jlong, jobject, jstring},
     Env, EnvUnowned, Outcome,
 };
 
-use crate::{clock_read, close_handle, delete_path, open_path, request_bytes, BridgeError};
+use crate::{
+    clock_read, close_handle, delete_path, export_file, open_path, request_bytes, BridgeError,
+};
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_mobile_Native_bridgeContractId<'local>(
@@ -146,6 +148,26 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_delete<'local>(
         })();
         deleted.map_err(|error| error.marker())
     });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_exportFile<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    key: JString<'local>,
+    path: JString<'local>,
+) -> jboolean {
+    bridge(&mut env, "export", &mut |env| {
+        let exported = (|| {
+            let key = java_string(env, &key, "key")?
+                .ok_or_else(|| BridgeError::Protocol("key must not be null".to_owned()))?;
+            let path = java_string(env, &path, "path")?
+                .ok_or_else(|| BridgeError::Protocol("path must not be null".to_owned()))?;
+            export_file(store(handle), key, path)
+        })();
+        exported.map_err(|error| error.marker())
+    })
 }
 
 #[unsafe(no_mangle)]

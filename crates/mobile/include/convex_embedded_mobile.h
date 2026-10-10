@@ -1,6 +1,7 @@
 #ifndef CONVEX_EMBEDDED_MOBILE_H
 #define CONVEX_EMBEDDED_MOBILE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -24,6 +25,8 @@ CemBuffer cem_delete_path(const char *path);
 CemBuffer cem_request(uint64_t handle, const uint8_t *bytes, uintptr_t len);
 
 double cem_clock_read_value(uint64_t handle, CemBuffer *error);
+
+bool cem_export_file(uint64_t handle, const char *key, const char *path, CemBuffer *error);
 
 CemBuffer cem_close(uint64_t handle);
 

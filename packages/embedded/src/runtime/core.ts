@@ -47,7 +47,7 @@ export class Core {
    * that began in one partition commits only while the store still stands in it.
    */
   partition: string | undefined;
-  readonly objects = new Objects();
+  readonly objects: Objects;
   readonly trace: Trace;
   readonly defer: (run: () => void) => void;
   private queued: Promise<void> | null = null;
@@ -76,6 +76,7 @@ export class Core {
       ]),
     );
     this.trace = options.trace ?? new Trace("runner");
+    this.objects = new Objects(store.blob.url);
     this.defer = options.deferNotify ?? ((run) => run());
     this.anchor = { absolute: store.clock.read(), timer: getTimerTime() };
   }

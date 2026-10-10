@@ -14,5 +14,6 @@ object Native {
   external fun delete(path: String)
   external fun call(handle: Long, request: ByteArray): ByteBuffer
   external fun clockRead(handle: Long): Double
+  external fun exportFile(handle: Long, key: String, path: String): Boolean
   external fun close(handle: Long)
 }

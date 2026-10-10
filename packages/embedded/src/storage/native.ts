@@ -31,7 +31,9 @@ import {
   encodeSearchSpec,
   encodeSpec,
 } from "./shape";
+import { ObjectUrls } from "./urls";
 import type {
+  BlobUrlSurface,
   CommitOptions,
   CommitResult,
   FieldRef,
@@ -126,9 +128,11 @@ export class NativeStore implements StoreBinding {
   /** The socket the replication client runs over, when this store opened it. */
   private socket?: SocketTransport;
 
+  /** @param urls Where a file's local URL comes from: object URLs, unless the host has its own. */
   constructor(
     protected readonly native: NativeBinding,
     readonly host: Host = new Host(),
+    urls?: BlobUrlSurface,
   ) {
     const identity = native.identity();
     const migration = native.migration();
@@ -238,7 +242,8 @@ export class NativeStore implements StoreBinding {
       field: (at) => new NativeMergeField(merge, at),
       wal: this.wal,
     };
-    this.blob = native.blob();
+    const blob = native.blob();
+    this.blob = { read: (key) => blob.read(key), url: urls ?? new ObjectUrls(blob) };
     this.result = {
       read: async (key) => maybe(await result.read(key)),
       delete: async (key) => result.delete(key),

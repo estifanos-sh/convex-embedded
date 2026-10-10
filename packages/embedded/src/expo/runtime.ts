@@ -6,6 +6,7 @@ import { NativeStore } from "../storage/native";
 import { Store } from "../storage/store";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
 import { ExpoBinding } from "./store";
+import { ExpoUrls } from "./urls";
 
 /** A reply as the module hands it over: Android's `ArrayBuffer` over the library's buffer. */
 export type NativeReply = Uint8Array | ArrayBuffer;
@@ -15,6 +16,13 @@ export interface NativeStoreObject {
   /** A call the store answers on the calling thread, as a sync-mode call is answered. */
   callSync(request: Uint8Array): NativeReply;
   clockRead(): number;
+  /**
+   * Writes the bytes of the file `key` names to a file of the store's own cache directory,
+   * answering its `file://` URL, or `null` when the store holds no bytes for it.
+   */
+  exportFile(key: string, contentType: string | null): Promise<string | null>;
+  /** Removes a file `exportFile` wrote. */
+  releaseFile(url: string): void;
   close(): Promise<void>;
   release(): void;
 }
@@ -72,7 +80,7 @@ export class ExpoRuntime {
     try {
       const host = new Host();
       const native = await this.native.open(path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY);
-      return new Store(new NativeStore(new ExpoBinding(native, host), host));
+      return new Store(new NativeStore(new ExpoBinding(native, host), host, new ExpoUrls(native)));
     } catch (error) {
       throw storageError(error);
     }

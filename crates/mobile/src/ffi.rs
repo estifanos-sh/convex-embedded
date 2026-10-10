@@ -5,7 +5,9 @@ use std::{
     sync::OnceLock,
 };
 
-use crate::{clock_read, close_handle, delete_path, open_path, request_bytes, BridgeError};
+use crate::{
+    clock_read, close_handle, delete_path, export_file, open_path, request_bytes, BridgeError,
+};
 
 /// Owned byte buffer returned across the C ABI.
 #[repr(C)]
@@ -144,6 +146,32 @@ pub unsafe extern "C" fn cem_delete_path(path: *const c_char) -> CemBuffer {
         Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
         Err(_) => CemBuffer::from_vec(b"mobile delete panicked".to_vec()),
     }
+}
+
+/// Write the bytes of the file `key` names to `path`, answering whether the store holds them.
+///
+/// On failure this returns `false` and writes a UTF-8 error into `error` when it is non-null.
+///
+/// # Safety
+///
+/// `key` and `path` must be valid NUL-terminated C strings. A non-null `error` must point to
+/// writable `CemBuffer` storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_export_file(
+    handle: u64,
+    key: *const c_char,
+    path: *const c_char,
+    error: *mut CemBuffer,
+) -> bool {
+    ffi_result(error, || {
+        // SAFETY: this exported function's contract requires both inputs to be valid,
+        // NUL-terminated C strings for the duration of this synchronous call.
+        let key = unsafe { required_string(key, "key")? };
+        // SAFETY: same foreign-caller contract as above.
+        let path = unsafe { required_string(path, "path")? };
+        export_file(handle, key, path)
+    })
+    .unwrap_or(false)
 }
 
 /// Close a store. The returned UTF-8 buffer is empty on success and contains an error otherwise.

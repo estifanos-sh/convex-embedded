@@ -167,6 +167,38 @@ impl StoreHost {
         }
     }
 
+    /// Writes the bytes of the file `key` names to `path`, on the storage thread, answering
+    /// whether the store holds them. The file appears whole or not at all: it is written beside
+    /// `path` and renamed into place. The store keeps a file's bytes as one value today, so that
+    /// one read is all this holds; once the store keeps them in chunks, this is where a file is
+    /// written out a chunk at a time.
+    pub(crate) fn export(&self, key: String, path: String) -> BridgeResult<bool> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let job: Job = Box::new(move |store| {
+            let mut exported = Ok(false);
+            let ran = store.job(&mut |store| exported = Self::written(store, &key, &path));
+            tx.send(ran.map_err(BridgeError::from).and(exported)).ok();
+        });
+        lock(&self.jobs)
+            .as_ref()
+            .ok_or_else(|| BridgeError::Closed("store is closed".to_owned()))?
+            .send(job)
+            .map_err(|_| BridgeError::Closed("storage thread terminated".to_owned()))?;
+        rx.recv()
+            .map_err(|_| BridgeError::Closed("storage thread terminated".to_owned()))?
+    }
+
+    fn written(store: &EmbeddedStore, key: &str, path: &str) -> BridgeResult<bool> {
+        let Some(bytes) = store.blob().read(key)? else {
+            return Ok(false);
+        };
+        let partial = format!("{path}.partial");
+        std::fs::write(&partial, &bytes)
+            .and_then(|()| std::fs::rename(&partial, path))
+            .map_err(|error| BridgeError::Host(format!("file export failed: {error}")))?;
+        Ok(true)
+    }
+
     fn remote(&self) -> Result<crate::remote::RemoteHost, Failure> {
         lock(&self.remote)
             .as_ref()

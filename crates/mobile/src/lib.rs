@@ -13,7 +13,8 @@ mod remote;
 
 pub use ffi::{
     cem_bridge_contract_id, cem_buffer_free, cem_clock_read_value, cem_close, cem_delete_path,
-    cem_open_path, cem_request, cem_storage_binding_contract_id, cem_wire_contract_id, CemBuffer,
+    cem_export_file, cem_open_path, cem_request, cem_storage_binding_contract_id,
+    cem_wire_contract_id, CemBuffer,
 };
 
 use thiserror::Error;
@@ -67,6 +68,10 @@ pub(crate) fn delete_path(path: &str) -> BridgeResult<()> {
 
 pub(crate) fn clock_read(handle: u64) -> BridgeResult<f64> {
     host::read(handle)?.clock_read()
+}
+
+pub(crate) fn export_file(handle: u64, key: String, path: String) -> BridgeResult<bool> {
+    host::read(handle)?.export(key, path)
 }
 
 pub(crate) fn close_handle(handle: u64) -> BridgeResult<()> {
