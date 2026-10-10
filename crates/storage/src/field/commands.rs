@@ -235,9 +235,6 @@ impl Item {
     }
 
     fn nested(input: &mut Reader<'_>, depth: usize) -> Result<Self, Refusal> {
-        if depth > value::MAX_DEPTH {
-            return Err(input.refusal_at(input.at(), "a value nested within the depth limit"));
-        }
         Ok(match input.tag(9)? {
             0 => Self::Null,
             1 => Self::Boolean {
@@ -260,10 +257,18 @@ impl Item {
                 r#ref: Reference::decode(input)?,
             },
             7 => Self::Array {
-                items: input.list(&mut |input| Item::nested(input, depth + 1))?,
+                items: if depth >= value::MAX_DEPTH {
+                    Err(input.refusal_at(input.at(), "a value nested within the depth limit"))
+                } else {
+                    input.list(&mut |input| Item::nested(input, depth + 1))
+                }?,
             },
             _ => Self::Object {
-                entries: input.list(&mut |input| Entry::nested(input, depth + 1))?,
+                entries: if depth >= value::MAX_DEPTH {
+                    Err(input.refusal_at(input.at(), "a value nested within the depth limit"))
+                } else {
+                    input.list(&mut |input| Entry::nested(input, depth + 1))
+                }?,
             },
         })
     }
@@ -281,9 +286,6 @@ impl Entry {
     }
 
     fn nested(input: &mut Reader<'_>, depth: usize) -> Result<Self, Refusal> {
-        if depth > value::MAX_DEPTH {
-            return Err(input.refusal_at(input.at(), "a value nested within the depth limit"));
-        }
         Ok(Self {
             key: input.str()?,
             value: Item::nested(input, depth)?,

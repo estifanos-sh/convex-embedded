@@ -117,10 +117,15 @@ export interface InertReference {
   readonly reason: InertReason;
 }
 
-/** The references a walk rendered inert, first met first, and the keys of those it holds. */
+/**
+ * One render's walk: the references it rendered inert, first met first, the keys of those it
+ * holds, and the containers on the path to what it renders now, which a reference to one of them
+ * closes into a cycle.
+ */
 interface Recorded {
   readonly list: InertReference[];
   readonly seen: Set<string>;
+  readonly path: Set<string>;
 }
 
 /** Every active container's observation, resolved into the values an application reads. */
@@ -143,7 +148,7 @@ export class Materialized {
    */
   project(id: string, shape?: unknown): ConvexValue {
     this.#rich = shape === undefined ? new Set() : this.#richTexts(id, shape);
-    return this.#container(id, [], 1, { list: [], seen: new Set() });
+    return this.#container(id, 1, { list: [], seen: new Set(), path: new Set() });
   }
 
   /** Every text the shape declares rich, found by walking the table from `root` beside it. */
@@ -196,7 +201,7 @@ export class Materialized {
    */
   #marks(
     view: Extract<Observation, { kind: "text" }>,
-    owners: readonly string[],
+    owner: string,
     depth: number,
     inert: Recorded,
   ): ConvexValue[] {
@@ -206,7 +211,7 @@ export class Materialized {
         const index = at.get(mark.item);
         return index === undefined
           ? []
-          : [{ key: mark.key, index, value: this.#scalar(mark.value, owners, depth + 2, inert) }];
+          : [{ key: mark.key, index, value: this.#scalar(mark.value, owner, depth + 2, inert) }];
       })
       .toSorted((left, right) =>
         left.key < right.key ? -1 : left.key > right.key ? 1 : left.index - right.index,
@@ -241,41 +246,68 @@ export class Materialized {
   }
 
   /** `id` rendered at `depth`, the nesting level its own array or object would take. */
-  #container(id: string, path: readonly string[], depth: number, inert: Recorded): ConvexValue {
-    const view = this.table[id];
-    if (view === undefined) return this.#inert(inert, id, "unknownReference");
-    if (path.includes(id)) return this.#inert(inert, id, "ownershipCycle");
-    const nests =
-      view.kind === "map" ||
-      view.kind === "set" ||
-      view.kind === "sequence" ||
-      view.kind === "tree";
-    if (nests && depth > FIELD_DEPTH) return this.#inert(inert, id, "limitExceeded");
-    const owners = [...path, id];
+  #container(id: string, depth: number, inert: Recorded): ConvexValue {
+    const chain: string[] = [];
+    try {
+      return this.#resolve(id, depth, inert, chain);
+    } finally {
+      for (const held of chain) inert.path.delete(held);
+    }
+  }
+
+  /**
+   * `id` rendered at `depth`, each container it passes through put on the walk's path and in
+   * `chain`. A cell holding a reference renders what it names at its own depth, so nothing but the
+   * field's containers bounds a chain of cells: it is followed in a loop, never on the stack, as
+   * `crates/storage/src/field/project.rs` follows it.
+   */
+  #resolve(start: string, depth: number, inert: Recorded, chain: string[]): ConvexValue {
+    for (let id = start; ;) {
+      const view = this.table[id];
+      if (view === undefined) return this.#inert(inert, id, "unknownReference");
+      if (inert.path.has(id)) return this.#inert(inert, id, "ownershipCycle");
+      const nests =
+        view.kind === "map" ||
+        view.kind === "set" ||
+        view.kind === "sequence" ||
+        view.kind === "tree";
+      if (nests && depth > FIELD_DEPTH) return this.#inert(inert, id, "limitExceeded");
+      inert.path.add(id);
+      chain.push(id);
+      if (view.kind === "cell" && view.assigned && view.value.type === "container") {
+        id = view.value.containerId;
+        continue;
+      }
+      return this.#observe(id, view, depth, inert);
+    }
+  }
+
+  /** `view`, the observation of container `id`, rendered at `depth`. */
+  #observe(id: string, view: Observation, depth: number, inert: Recorded): ConvexValue {
     switch (view.kind) {
       case "text":
         return this.#rich.has(id)
-          ? { text: view.text, marks: this.#marks(view, owners, depth, inert) }
+          ? { text: view.text, marks: this.#marks(view, id, depth, inert) }
           : view.text;
       case "count":
         return Number(view.value);
       case "cell":
-        return view.assigned ? this.#scalar(view.value, owners, depth, inert) : null;
+        return view.assigned ? this.#scalar(view.value, id, depth, inert) : null;
       case "set":
-        return view.values.map((value) => this.#scalar(value, owners, depth + 1, inert));
+        return view.values.map((value) => this.#scalar(value, id, depth + 1, inert));
       case "map": {
         const object: Record<string, ConvexValue> = {};
         for (const entry of view.entries) {
-          assignOwn(object, entry.key, this.#scalar(entry.value, owners, depth + 1, inert));
+          assignOwn(object, entry.key, this.#scalar(entry.value, id, depth + 1, inert));
         }
         return object;
       }
       case "sequence":
         return view.elements.map(({ id: element, value }) =>
-          item(element, this.#scalar(value, owners, depth + 1, inert)),
+          item(element, this.#scalar(value, id, depth + 1, inert)),
         );
       case "tree":
-        return this.#nodes(view.roots, id, owners, depth + 1, inert);
+        return this.#nodes(view.roots, id, depth + 1, inert);
     }
   }
 
@@ -286,7 +318,6 @@ export class Materialized {
   #nodes(
     nodes: readonly TreeNode<MergeScalar>[],
     tree: string,
-    owners: readonly string[],
     depth: number,
     inert: Recorded,
   ): ConvexValue[] {
@@ -294,8 +325,8 @@ export class Materialized {
       depth + 1 > FIELD_DEPTH
         ? this.#inert(inert, tree, "limitExceeded")
         : {
-            ...nodeFields(node.id, this.#scalar(node.value, owners, depth + 1, inert)),
-            children: this.#nodes(node.children, tree, owners, depth + 2, inert),
+            ...nodeFields(node.id, this.#scalar(node.value, tree, depth + 1, inert)),
+            children: this.#nodes(node.children, tree, depth + 2, inert),
           },
     );
   }
@@ -306,23 +337,18 @@ export class Materialized {
    * Dispatch is on the referenced observation's own kind. The reference kind is consistency
    * metadata resolved from its container creation, while the observation is the projection source.
    */
-  #scalar(
-    value: MergeScalar,
-    path: readonly string[],
-    depth: number,
-    inert: Recorded,
-  ): ConvexValue {
+  #scalar(value: MergeScalar, owner: string, depth: number, inert: Recorded): ConvexValue {
     switch (value.type) {
       case "container":
-        return this.#container(value.containerId, path, depth, inert);
+        return this.#container(value.containerId, depth, inert);
       case "array":
-        if (depth > FIELD_DEPTH) return this.#inert(inert, path.at(-1) ?? "", "limitExceeded");
-        return value.items.map((item) => this.#scalar(item, path, depth + 1, inert));
+        if (depth > FIELD_DEPTH) return this.#inert(inert, owner, "limitExceeded");
+        return value.items.map((item) => this.#scalar(item, owner, depth + 1, inert));
       case "object": {
-        if (depth > FIELD_DEPTH) return this.#inert(inert, path.at(-1) ?? "", "limitExceeded");
+        if (depth > FIELD_DEPTH) return this.#inert(inert, owner, "limitExceeded");
         const object: Record<string, ConvexValue> = {};
         for (const entry of value.entries) {
-          assignOwn(object, entry.key, this.#scalar(entry.value, path, depth + 1, inert));
+          assignOwn(object, entry.key, this.#scalar(entry.value, owner, depth + 1, inert));
         }
         return object;
       }

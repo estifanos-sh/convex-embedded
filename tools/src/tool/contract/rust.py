@@ -128,7 +128,15 @@ class Rust:
             case _:
                 inner = None if level is None else level + (expression.kind != "option")
                 read = self.result(expression.wrapped, inner)
-                return f"input.{expression.kind}(&mut |input| {read})"
+                listed = f"input.{expression.kind}(&mut |input| {read})"
+                if level is None or expression.kind == "option":
+                    return listed
+                depth = f"depth + {level}" if level else "depth"
+                return (
+                    f"if {depth} >= value::MAX_DEPTH {{ "
+                    'Err(input.refusal_at(input.at(), "a value nested within the depth limit")) '
+                    f"}} else {{ {listed} }}"
+                )
 
     def members(self, fields: Fields) -> str:
         return "".join(f"    pub {self.field(name)}: {self.type(e)},\n" for name, e in fields)
@@ -192,7 +200,8 @@ class Rust:
         """Return the decoder reading `Self` as `body` spells it.
 
         A type that names itself recurses once a level its input nests, so its decoder carries
-        the depth and refuses past `value::MAX_DEPTH`, as a value's own decoder does: the stack
+        the depth and refuses a list or map opened at `value::MAX_DEPTH`, exactly as a value's
+        own decoder (`Value::nested`) refuses an array or object there: the stack
         it may take is then bounded by that limit, never by the input.
         """
         signature = "    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {\n"
@@ -201,10 +210,7 @@ class Rust:
         return (
             f"{signature}        Self::nested(input, 0)\n    }}\n\n"
             "    fn nested(input: &mut Reader<'_>, depth: usize) -> Result<Self, Refusal> {\n"
-            "        if depth > value::MAX_DEPTH {\n"
-            "            return Err(input.refusal_at(input.at(), "
-            '"a value nested within the depth limit"));\n'
-            f"        }}\n        Ok({body})\n    }}\n"
+            f"        Ok({body})\n    }}\n"
         )
 
     @staticmethod
