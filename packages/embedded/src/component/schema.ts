@@ -1,7 +1,7 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
-import { pageValidator, shapeValidator } from "./pages";
+import { shapeValidator, storedPageValidator } from "./pages";
 import { revisionOriginValidator, revisionStatusValidator } from "../contract/revision";
 import {
   arenaValidator,
@@ -17,7 +17,20 @@ export default defineSchema({
    * `endCursor` (open-ended once `null`), or a whole unpaginated query. `lo`, `hi` and `edge` are
    * its paginated read's coverage and the boundary its successor starts from.
    */
-  pages: defineTable(pageValidator.fields)
+  pages: defineTable(storedPageValidator.fields),
+
+  /**
+   * Whether a page must run again, kept apart from the page so the fan marks it without reading
+   * its members (`Flags`).
+   */
+  flags: defineTable({
+    pageId: v.id("pages"),
+    identity: v.optional(v.string()),
+    replicaId: v.string(),
+    epoch: v.number(),
+    dirty: v.boolean(),
+  })
+    .index("by_pageid", ["pageId"])
     .index("by_replicaid_and_identity_and_epoch_and_dirty", [
       "replicaId",
       "identity",

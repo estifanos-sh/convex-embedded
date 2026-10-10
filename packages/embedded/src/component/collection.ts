@@ -31,30 +31,32 @@ export class Collection {
   async run(selection: Selection): Promise<boolean> {
     for (;;) {
       if (this.#spent >= COLLECT_DOCUMENTS) return true;
-      const page = await this.#next(selection);
-      if (page === null) return false;
+      const flag = await this.#next(selection);
+      if (flag === null) return false;
       // Each holder costs its own document and its cluster's.
       const room = Math.ceil((COLLECT_DOCUMENTS - this.#spent) / 2);
       const held = await this.ctx.db
         .query("holders")
-        .withIndex("by_pageid_and_pending", (q) => q.eq("pageId", page._id))
+        .withIndex("by_pageid_and_pending", (q) => q.eq("pageId", flag.pageId))
         .take(room);
       for (const holder of held) await this.#holders.remove(holder);
       this.#spent += 2 * held.length + 1;
       if (held.length === room) return true;
-      await this.ctx.db.delete("pages", page._id);
+      await this.ctx.db.delete("pages", flag.pageId);
+      await this.ctx.db.delete("flags", flag._id);
     }
   }
 
-  async #next(selection: Selection): Promise<Doc<"pages"> | null> {
+  /** The flag of a selected page, found without reading the page and its members. */
+  async #next(selection: Selection): Promise<Doc<"flags"> | null> {
     if ("epoch" in selection) {
       return await this.ctx.db
-        .query("pages")
+        .query("flags")
         .withIndex("by_epoch", (q) => q.eq("epoch", selection.epoch))
         .first();
     }
     return await this.ctx.db
-      .query("pages")
+      .query("flags")
       .withIndex("by_replicaid_and_identity_and_epoch_and_dirty", (q) =>
         q.eq("replicaId", selection.replicaId).eq("identity", selection.identity),
       )

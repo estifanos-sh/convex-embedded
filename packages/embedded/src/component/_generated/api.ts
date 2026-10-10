@@ -15,6 +15,7 @@ import type * as commit from "../commit.js";
 import type * as cursor from "../cursor.js";
 import type * as definitions from "../definitions.js";
 import type * as fan from "../fan.js";
+import type * as flags from "../flags.js";
 import type * as holders from "../holders.js";
 import type * as ledger from "../ledger.js";
 import type * as local from "../local.js";
@@ -74,6 +75,7 @@ const fullApi: ApiFromModules<{
   cursor: typeof cursor;
   definitions: typeof definitions;
   fan: typeof fan;
+  flags: typeof flags;
   holders: typeof holders;
   ledger: typeof ledger;
   local: typeof local;

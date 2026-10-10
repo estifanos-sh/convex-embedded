@@ -126,17 +126,26 @@ export class Holders {
   /**
    * Deletes `holder` and releases its place in its cluster. A cluster left empty is deleted by
    * `rows.sweep`, which releases it from its parent in turn, so a removal reads one cluster
-   * whatever the tree's height.
+   * whatever the tree's height. Answers the cluster it read.
    */
-  async remove(holder: Holder): Promise<void> {
+  async remove(holder: Holder): Promise<Cluster | null> {
     await this.ctx.db.delete("holders", holder._id);
-    if (holder.cluster === undefined) return;
+    if (holder.cluster === undefined) return null;
     const cluster = await this.ctx.db.get("clusters", holder.cluster);
-    if (cluster === null) return;
+    if (cluster === null) return null;
     await this.ctx.db.patch("clusters", cluster._id, { count: cluster.count - 1 });
-    if (cluster.count > 1 || this.#sweeping) return;
+    if (cluster.count > 1 || this.#sweeping) return cluster;
     this.#sweeping = true;
     await this.ctx.scheduler.runAfter(0, internal.rows.sweep, {});
+    return cluster;
+  }
+
+  /**
+   * About how many bytes a holder or cluster document reads as: its keys and a margin for its
+   * other fields, which are bounded.
+   */
+  static bytes(document: { topic: ArrayBuffer } & Range): number {
+    return document.topic.byteLength + document.lo.byteLength + document.hi.byteLength + 512;
   }
 
   /** Deletes up to `limit` empty clusters, releasing each from its parent; whether any were. */

@@ -2,6 +2,7 @@ import { v, type Infer } from "convex/values";
 
 import { sha256Digest } from "../lib/sha";
 import { IndexKey } from "../server/key";
+import { Flags } from "./flags";
 import { Holders, type Range } from "./holders";
 import type { Doc, Id, MutationCtx } from "./server";
 
@@ -14,12 +15,20 @@ export const FAN_ROWS = 1_024;
 export const FAN_RANGES = 3_000;
 /**
  * Holder documents one fan job reads, hit or not, before it hands the rest to the next: under
- * Convex's 32,000 documents scanned and 16 MiB read.
+ * Convex's 32,000 documents scanned.
  */
 const FAN_DOCUMENTS = 8_000;
+/**
+ * Bytes of holders, clusters and flags one fan job reads before it hands the rest to the next:
+ * half of Convex's 16 MiB read, so the slice a check lets through stays within it. A hit reads no
+ * page, only its flag.
+ */
+const FAN_BYTES = 8 * 1024 * 1024;
+/** About how many bytes a flag reads as: its ids, scope and flag. */
+const FLAG_BYTES = 1_024;
 /** Row holders, or cluster members, one range reads at a time. */
 const ROW_HOLDERS = 64;
-/** Holders one `rows.touch` slice dirties: each reads and deletes it and reads its page. */
+/** Holders one `rows.touch` slice dirties: each reads and deletes it and reads its page's flag. */
 export const TOUCH_HOLDERS = 1_000;
 
 /**
@@ -73,11 +82,14 @@ const EMPTY = new ArrayBuffer(0);
 export class Fan {
   #ranges = 0;
   #scanned = 0;
+  #bytes = 0;
   readonly #shapes = new Map<string, Doc<"shapes">[]>();
   readonly #holders: Holders;
+  readonly #flags: Flags<MutationCtx>;
 
   constructor(private readonly ctx: MutationCtx) {
     this.#holders = new Holders(ctx);
+    this.#flags = new Flags(ctx);
   }
 
   /** Runs from `at` until every row is fanned, or answers where the next job resumes. */
@@ -108,7 +120,7 @@ export class Fan {
                   : q.eq("topic", target.topic).gt("replicaId", replica),
               )
               .first();
-            this.#ranges += 1;
+            this.#count(next === null ? [] : [next]);
             if (next === null) break;
             replicaId = next.replicaId;
           }
@@ -132,12 +144,13 @@ export class Fan {
       .query("holders")
       .withIndex("by_table", (q) => q.eq("table", table))
       .take(TOUCH_HOLDERS);
+    this.#count(held);
     for (const holder of held) await this.#hit(holder);
     return held.length === TOUCH_HOLDERS;
   }
 
   get #spent(): boolean {
-    return this.#ranges >= FAN_RANGES || this.#scanned >= FAN_DOCUMENTS;
+    return this.#ranges >= FAN_RANGES || this.#scanned >= FAN_DOCUMENTS || this.#bytes >= FAN_BYTES;
   }
 
   /** Every holder of the row's own topic; false when the budget ran out first. */
@@ -149,8 +162,7 @@ export class Fan {
         .query("holders")
         .withIndex(INDEX, (q) => q.eq("topic", topic))
         .take(ROW_HOLDERS);
-      this.#ranges += 1;
-      this.#scanned += held.length;
+      this.#count(held);
       for (const holder of held) await this.#hit(holder);
       if (held.length < ROW_HOLDERS) return true;
     }
@@ -180,7 +192,7 @@ export class Fan {
         )
         .order("desc")
         .first();
-      this.#ranges += 1;
+      this.#count(nearest === null ? [] : [nearest]);
       return nearest !== null && reached(nearest) ? nearest._id : null;
     };
     let cluster = from === undefined ? await below(null) : from.cluster;
@@ -198,8 +210,7 @@ export class Fan {
               : q.eq("cluster", node).gt("_creationTime", start),
           )
           .take(ROW_HOLDERS);
-        this.#ranges += 1;
-        this.#scanned += members.length;
+        this.#count(members);
         for (const member of members) {
           if (this.#spent) return { cluster: node, after };
           if (Holders.holds(member, key)) await this.#hit(member);
@@ -218,18 +229,25 @@ export class Fan {
         .withIndex(INDEX, (q) => q.eq("topic", topic).eq("replicaId", replicaId).eq("lo", EMPTY))
         .order("desc")
         .first();
-      this.#ranges += 1;
+      this.#count(next === null ? [] : [next]);
       if (next === null || !reached(next)) return null;
       await this.#hit(next);
     }
   }
 
-  async #hit(holder: Holder): Promise<void> {
-    await this.#holders.remove(holder);
-    if (holder.cluster !== undefined) this.#ranges += 1;
-    const page = await this.ctx.db.get("pages", holder.pageId);
+  /** Counts one index range or get and the documents it read. */
+  #count(documents: readonly ({ topic: ArrayBuffer } & Range)[]): void {
     this.#ranges += 1;
-    if (page !== null && !page.dirty) await this.ctx.db.patch("pages", page._id, { dirty: true });
+    this.#scanned += documents.length;
+    for (const document of documents) this.#bytes += Holders.bytes(document);
+  }
+
+  async #hit(holder: Holder): Promise<void> {
+    const cluster = await this.#holders.remove(holder);
+    if (holder.cluster !== undefined) this.#count(cluster === null ? [] : [cluster]);
+    await this.#flags.mark(holder.pageId);
+    this.#ranges += 1;
+    this.#bytes += FLAG_BYTES;
   }
 
   async #tableShapes(table: string): Promise<Doc<"shapes">[]> {
@@ -240,6 +258,7 @@ export class Fan {
       .withIndex("by_table_and_index_and_length", (q) => q.eq("table", table))
       .collect();
     this.#ranges += 1;
+    this.#scanned += shapes.length;
     this.#shapes.set(table, shapes);
     return shapes;
   }

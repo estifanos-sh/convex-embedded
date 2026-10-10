@@ -4,6 +4,7 @@ import { hostedError } from "../lib/error";
 import { api, internal } from "./_generated/api";
 import { Collection, collectionValidator } from "./collection";
 import { FAN_ROWS, Fan, changedRowValidator, fanCursorValidator } from "./fan";
+import { Flags } from "./flags";
 import { Holders } from "./holders";
 import { Pages, pageInputValidator, pageValidator, scopeValidator } from "./pages";
 import { internalMutation, mutation, query } from "./server";
@@ -113,9 +114,7 @@ export const place = internalMutation({
       });
       return null;
     }
-    const page = await ctx.db.get("pages", pageId);
-    if ((settled || filed > 0) && page !== null && !page.dirty)
-      await ctx.db.patch("pages", pageId, { dirty: true });
+    if (settled || filed > 0) await new Flags(ctx).mark(pageId);
     return null;
   },
 });

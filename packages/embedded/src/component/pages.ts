@@ -1,6 +1,7 @@
 import { v, type Infer } from "convex/values";
 
 import { hostedError } from "../lib/error";
+import { Flags } from "./flags";
 import { Holders } from "./holders";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { WIRE_INBOX_PAGES } from "../contract/generated";
@@ -59,19 +60,26 @@ const pageFields = {
   /** A device's boundary the page starts past, until a run resolves it to `cursor`. */
   boundary: v.optional(boundaryValidator),
   members: v.array(memberValidator),
-  dirty: v.boolean(),
 };
 
-export const pageValidator = v.object({
+/** A page as it is stored; its dirty flag is a row of its own (`Flags`). */
+export const storedPageValidator = v.object({
   identity: v.optional(v.string()),
   replicaId: v.string(),
   epoch: v.number(),
   ...pageFields,
 });
 
+/** A page as a read answers it, with its dirty flag. */
+export const pageValidator = v.object({
+  ...storedPageValidator.fields,
+  dirty: v.boolean(),
+});
+
 /** A page as a re-run leaves it, with the holders and shapes its reads name. */
 export const pageInputValidator = v.object({
   ...pageFields,
+  dirty: v.boolean(),
   holders: v.array(v.object({ topic: v.bytes(), table: v.string(), lo: v.bytes(), hi: v.bytes() })),
   shapes: v.array(shapeValidator),
 });
@@ -84,6 +92,7 @@ export const scopeValidator = {
 
 export type PageInput = Infer<typeof pageInputValidator>;
 type Scope = { identity?: string; replicaId: string; epoch: number };
+type Page = Doc<"pages"> & { dirty: boolean };
 
 /** Dirty page ids one inbox read answers. */
 export const INBOX_PAGES = WIRE_INBOX_PAGES;
@@ -98,8 +107,15 @@ const MAX_HOLDERS = 1_024 + 512;
 export class Pages<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
 
-  async read(scope: Scope, ids: readonly Id<"pages">[]): Promise<(Doc<"pages"> | null)[]> {
-    return await Promise.all(ids.map((id) => this.#owned(scope, id)));
+  async read(scope: Scope, ids: readonly Id<"pages">[]): Promise<(Page | null)[]> {
+    const flags = new Flags(this.ctx);
+    return await Promise.all(
+      ids.map(async (id) => {
+        const page = await this.#owned(scope, id);
+        if (page === null) return null;
+        return { ...page, dirty: (await flags.read(id))?.dirty ?? false };
+      }),
+    );
   }
 
   /**
@@ -109,7 +125,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
    */
   async inbox(scope: Scope): Promise<Id<"pages">[]> {
     const dirty = await this.ctx.db
-      .query("pages")
+      .query("flags")
       .withIndex("by_replicaid_and_identity_and_epoch_and_dirty", (q) =>
         q
           .eq("replicaId", scope.replicaId)
@@ -118,7 +134,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
           .eq("dirty", true),
       )
       .take(INBOX_PAGES);
-    return dirty.map((page) => page._id);
+    return dirty.map((flag) => flag.pageId);
   }
 
   /** The epoch every page belongs to: 0 until `rotate` first runs. */
@@ -173,8 +189,9 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
   ): Promise<Id<"pages">[]> {
     const ids: Id<"pages">[] = [];
     const placing = new Holders(this.ctx);
+    const flags = new Flags(this.ctx);
     for (const [index, input] of pages.entries()) {
-      const { holders, shapes, ...page } = input;
+      const { holders, shapes, dirty, ...page } = input;
       await this.#shapes(shapes);
       const document = { ...scope, ...page };
       const existing =
@@ -195,6 +212,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
           if (!reads.delete(Holders.key(held))) await placing.remove(held);
         }
       }
+      await flags.write({ _id: id, ...scope }, dirty);
       for (const holder of reads.values()) await placing.place(scope.replicaId, id, holder);
       ids.push(id);
     }
@@ -207,6 +225,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     if (page === null) return false;
     const placing = new Holders(this.ctx);
     for (const held of await this.#holders(id)) await placing.remove(held);
+    await new Flags(this.ctx).delete(id);
     await this.ctx.db.delete("pages", id);
     return true;
   }
