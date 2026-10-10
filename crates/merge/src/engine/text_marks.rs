@@ -6,7 +6,7 @@ use std::{
 use super::{
     text_mark_index::{MarkEntry, MarkIndex, Winners},
     text_mark_tree::{After, Point},
-    OpRef, Priority, TextState,
+    Priority, TextState,
 };
 
 /// The marks covering the rank a read has reached, advanced one rank at a time: the windows
@@ -96,25 +96,25 @@ impl<'a> MarkSweep<'a> {
         }
     }
 
-    /// Per key, the highest open window whose author had not seen `source`, the insertion that
-    /// wrote the scalar: the same for every scalar of one source while no window opens or closes.
-    pub(super) fn winners(&mut self, source: &OpRef) -> Winners<'a> {
+    /// Per key, the highest open window. A window's coverage is fixed when its mark is folded:
+    /// between its ends, every scalar renders it but those its author held, which a window that
+    /// is not skipped names, so they render it through the named marks at the same priority.
+    /// Which window wins is therefore the same for every scalar while no window opens or closes,
+    /// whatever insertion wrote it.
+    pub(super) fn winners(&mut self) -> Winners<'a> {
         self.changed.clear();
         self.active
             .iter()
-            .filter_map(|(key, open)| Some((*key, Self::winner(open, source)?)))
+            .filter_map(|(key, open)| Some((*key, Self::winner(open)?)))
             .collect()
     }
 
-    /// Brings `winners`, derived for `source`, up to the windows opened and closed since, deriving
-    /// only the keys they changed; whether any key did.
-    pub(super) fn update(&mut self, winners: &mut Winners<'a>, source: &OpRef) -> bool {
+    /// Brings `winners` up to the windows opened and closed since, deriving only the keys they
+    /// changed; whether any key did.
+    pub(super) fn update(&mut self, winners: &mut Winners<'a>) -> bool {
         let mut moved = false;
         for key in std::mem::take(&mut self.changed) {
-            let winner = self
-                .active
-                .get(key)
-                .and_then(|open| Self::winner(open, source));
+            let winner = self.active.get(key).and_then(Self::winner);
             let held = match winner {
                 Some(entry) => winners.insert(key, entry),
                 None => winners.remove(key),
@@ -128,18 +128,9 @@ impl<'a> MarkSweep<'a> {
     }
 
     /// [`Self::update`], naming each key it derived again in `changed`.
-    pub(super) fn update_keys(
-        &mut self,
-        winners: &mut Winners<'a>,
-        source: &OpRef,
-        changed: &mut Vec<&'a str>,
-    ) {
+    pub(super) fn update_keys(&mut self, winners: &mut Winners<'a>, changed: &mut Vec<&'a str>) {
         for key in std::mem::take(&mut self.changed) {
-            match self
-                .active
-                .get(key)
-                .and_then(|open| Self::winner(open, source))
-            {
+            match self.active.get(key).and_then(Self::winner) {
                 Some(entry) => winners.insert(key, entry),
                 None => winners.remove(key),
             };
@@ -147,13 +138,7 @@ impl<'a> MarkSweep<'a> {
         }
     }
 
-    fn winner(
-        open: &BTreeMap<&'a Priority, &'a MarkEntry>,
-        source: &OpRef,
-    ) -> Option<&'a MarkEntry> {
-        open.values()
-            .rev()
-            .copied()
-            .find(|entry| !entry.op.saw(source))
+    fn winner(open: &BTreeMap<&'a Priority, &'a MarkEntry>) -> Option<&'a MarkEntry> {
+        open.values().next_back().copied()
     }
 }

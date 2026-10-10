@@ -6,9 +6,8 @@ use super::{
 };
 
 /// The visible scalars from one rank onward with their marks, each mark window opened as the
-/// read reaches it. The causal winners are derived once per source insertion, and again only on
-/// the keys a window opens or closes on, so a page of k scalars costs k scalars, the windows over
-/// it times a logarithm, and the covering keys once per source run it crosses.
+/// read reaches it. The winners are derived once, and again only on the keys a window opens or
+/// closes on, so a page of k scalars costs k scalars and the windows over it times a logarithm.
 pub struct MarkedScalars<'a> {
     pub(super) keys: VisibleKeys<'a>,
     pub(super) sweep: MarkSweep<'a>,
@@ -16,9 +15,8 @@ pub struct MarkedScalars<'a> {
     pub(super) winners: Option<Held<'a>>,
 }
 
-/// The winners last derived, and the source they hold for.
+/// The winners last derived, and their rendering.
 pub(super) struct Held<'a> {
-    insert: crate::OperationId,
     winners: Winners<'a>,
     marks: Vec<MaterializedTextMark>,
 }
@@ -31,21 +29,16 @@ impl Iterator for MarkedScalars<'_> {
         let state = self.keys.state;
         self.sweep.advance(state, self.rank);
         self.rank += 1;
-        let source = state.source(&key);
-        match self.winners.as_mut() {
-            Some(held) if held.insert == key.insert => {
-                if self.sweep.update(&mut held.winners, source) {
-                    held.marks = MarkIndex::render(&held.winners);
-                }
+        if let Some(held) = self.winners.as_mut() {
+            if self.sweep.update(&mut held.winners) {
+                held.marks = MarkIndex::render(&held.winners);
             }
-            _ => {
-                let winners = self.sweep.winners(source);
-                self.winners = Some(Held {
-                    insert: key.insert,
-                    marks: MarkIndex::render(&winners),
-                    winners,
-                });
-            }
+        } else {
+            let winners = self.sweep.winners();
+            self.winners = Some(Held {
+                marks: MarkIndex::render(&winners),
+                winners,
+            });
         }
         let held = self.winners.as_ref()?;
         let marks = state

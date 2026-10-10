@@ -738,30 +738,21 @@ impl TextState {
     }
 
     /// The marks as runs: each stretch of consecutive visible scalars one key holds one value on.
-    /// A key is looked at again only where its covering winner changes (a window opens or closes,
-    /// or the source insertion changes) or the marks naming the scalar change, so a read costs the
-    /// scalars, those changes and a logarithm, never the keys at every scalar.
+    /// A key is looked at again only where its covering winner changes (a window opens or closes)
+    /// or the marks naming the scalar change, so a read costs the scalars, the windows and named
+    /// runs it crosses, and a logarithm, never the keys at every scalar or insertion.
     fn mark_runs(&self) -> Vec<super::ObservedMark> {
         let mut runs: Vec<super::ObservedMark> = Vec::new();
         // Each key's open run, by its index in `runs`.
         let mut open: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
         let mut sweep = MarkSweep::new(self, 0);
-        let mut winners = Winners::new();
-        let mut source: Option<OperationId> = None;
+        let mut winners = sweep.winners();
         let mut named: Option<&Arc<[Priority]>> = None;
-        let mut changed: Vec<&str> = Vec::new();
+        let mut changed: Vec<&str> = winners.keys().copied().collect();
         let mut rank = 0;
         for key in self.keys(0) {
             sweep.advance(self, rank);
-            let from = self.source(&key);
-            if source == Some(key.insert) {
-                sweep.update_keys(&mut winners, from, &mut changed);
-            } else {
-                let fresh = sweep.winners(from);
-                changed.extend(winners.keys().chain(fresh.keys()).copied());
-                winners = fresh;
-                source = Some(key.insert);
-            }
+            sweep.update_keys(&mut winners, &mut changed);
             let here = self.marks.named_run(&key);
             let same = match (named, here) {
                 (None, None) => true,
@@ -892,11 +883,6 @@ impl TextState {
             }
             Point::Last => Some(self.length()),
         }
-    }
-
-    /// The insertion that wrote `key`.
-    pub(super) fn source(&self, key: &ScalarKey) -> &OpRef {
-        &self.inserts[&key.insert].source
     }
 
     /// The marks on `key` when a mark names it, which beats any lower mark on its key, or `None`
