@@ -1,9 +1,8 @@
 use crate::hash::HashSet;
 
-use imbl::OrdMap as PersistentOrdMap;
-
 use crate::hash::{PersistentMap, PersistentSet};
 
+use crate::author_order::Starts;
 use crate::OperationId;
 
 use super::{
@@ -40,7 +39,7 @@ pub(super) type TextOrderPosition<'a> = Cursor<'a, OrderEntry>;
 #[derive(Clone, Default)]
 pub(super) struct TextOrder {
     pub(super) order: Order<OrderEntry>,
-    locations: PersistentMap<OperationId, PersistentOrdMap<u16, u128>>,
+    locations: PersistentMap<OperationId, Starts>,
     /// What changed since a projection of this order was last recorded; `None` until one is, so
     /// a text no projection reads records nothing.
     unprojected: Option<Unprojected>,
@@ -119,7 +118,10 @@ impl TextOrder {
         let Some(starts) = self.locations.get(insert) else {
             return;
         };
-        let labels = starts.values().copied().collect::<HashSet<_>>();
+        let labels = starts
+            .labels(0, u16::MAX)
+            .into_iter()
+            .collect::<HashSet<_>>();
         let Self {
             order,
             locations,
@@ -262,8 +264,8 @@ impl TextOrder {
             self.split(insert, offset, visible_inserts, retracted);
         }
         let labels = self.locations[insert]
-            .range(first..=last)
-            .map(|(_, label)| *label)
+            .labels(first, last)
+            .into_iter()
             .collect::<HashSet<_>>();
         let Self {
             order,
@@ -376,15 +378,8 @@ impl TextOrder {
         pieces
     }
 
-    fn label(
-        locations: &PersistentMap<OperationId, PersistentOrdMap<u16, u128>>,
-        key: &ScalarKey,
-    ) -> Option<u128> {
-        locations
-            .get(&key.insert)?
-            .range(..=key.offset)
-            .next_back()
-            .map(|(_, label)| *label)
+    fn label(locations: &PersistentMap<OperationId, Starts>, key: &ScalarKey) -> Option<u128> {
+        locations.get(&key.insert)?.chunk(key.offset)
     }
 
     /// A segment is wholly retracted or wholly not, so its first scalar speaks for all of it.
@@ -457,7 +452,7 @@ impl TextOrder {
     }
 
     fn index(
-        locations: &mut PersistentMap<OperationId, PersistentOrdMap<u16, u128>>,
+        locations: &mut PersistentMap<OperationId, Starts>,
         unprojected: Option<&mut Unprojected>,
         chunk: &Chunk<OrderEntry>,
     ) {
@@ -467,15 +462,15 @@ impl TextOrder {
         for entry in &chunk.entries {
             if locations
                 .get(&entry.segment.insert)
-                .and_then(|starts| starts.get(&entry.segment.first))
-                == Some(&chunk.label)
+                .and_then(|starts| starts.at(entry.segment.first))
+                == Some(chunk.label)
             {
                 continue;
             }
             locations
                 .entry(entry.segment.insert)
-                .or_default()
-                .insert(entry.segment.first, chunk.label);
+                .and_modify(|starts| starts.write(entry.segment.first, chunk.label))
+                .or_insert(Starts::One(entry.segment.first, chunk.label));
         }
     }
 }
@@ -492,7 +487,7 @@ pub(super) struct Unprojected {
 /// The order's writes as a text records them: each chunk written indexes its segments and, once
 /// a projection is recorded, marks its label written, and each label taken out dropped.
 struct Indexed<'a> {
-    locations: &'a mut PersistentMap<OperationId, PersistentOrdMap<u16, u128>>,
+    locations: &'a mut PersistentMap<OperationId, Starts>,
     unprojected: Option<&'a mut Unprojected>,
 }
 

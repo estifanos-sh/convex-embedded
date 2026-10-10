@@ -22,6 +22,7 @@ mod clock_tree;
 mod container;
 pub(crate) mod context;
 pub use context::{empty_context_root, rescoped_roots};
+mod few;
 mod fold;
 mod later;
 pub use later::Later;
@@ -73,6 +74,15 @@ struct Priority {
 }
 
 const _: () = assert!(size_of::<Priority>() <= 32);
+
+impl Priority {
+    /// The greatest priority, above every operation's: a bound for ordered ranges.
+    const MAX: Self = Self {
+        height: u32::MAX,
+        group: GroupId::MAX,
+        ordinal: u16::MAX,
+    };
+}
 
 /// What a group's author had already merged.
 ///
@@ -228,7 +238,7 @@ fn implied_kind(operation: &Operation) -> Option<ContainerKind> {
 /// its own state rather than a sequence's.
 #[derive(Clone)]
 enum KindState {
-    Cell(CellState),
+    Cell(Box<CellState>),
     Count(CountState),
     Set(Box<SetState>),
     Map(Box<MapState>),
@@ -248,7 +258,7 @@ impl KindState {
             ContainerKind::Sequence => Self::Sequence(Box::default()),
             ContainerKind::Text => Self::Text(Box::new(TextState::seeded(seed))),
             ContainerKind::Tree => Self::Tree(Box::default()),
-            ContainerKind::Cell => Self::Cell(CellState::default()),
+            ContainerKind::Cell => Self::Cell(Box::default()),
         }
     }
 
@@ -274,11 +284,6 @@ impl KindState {
             Self::Tree(state) => state.is_materialized(id),
             Self::Count(_) | Self::Text(_) => false,
         }
-    }
-
-    /// Whether the container owns operations activation reads: every kind but count and text.
-    const fn owns(&self) -> bool {
-        !matches!(self, Self::Count(_) | Self::Text(_))
     }
 
     /// Whether no operation's rendering flipped since activation last asked.
@@ -312,8 +317,9 @@ impl KindState {
 struct Slot {
     /// Membership as the container-activation fixpoint reads it: every visible operation, before
     /// any container reference is checked. The reference derives activation from exactly this set
-    /// and only then filters what it renders, so the two cannot be one structure.
-    raw: KindState,
+    /// and only then filters what it renders, so the two cannot be one structure. A count or a
+    /// text owns nothing activation reads, so it keeps none.
+    raw: Option<KindState>,
     /// Membership as a read renders it: visible operations whose container references all resolve.
     out: KindState,
 }
@@ -321,7 +327,8 @@ struct Slot {
 impl Slot {
     fn new(kind: ContainerKind, seed: [u8; 16]) -> Self {
         Self {
-            raw: KindState::new(kind, seed),
+            raw: (!matches!(kind, ContainerKind::Count | ContainerKind::Text))
+                .then(|| KindState::new(kind, seed)),
             out: KindState::new(kind, seed),
         }
     }
@@ -361,7 +368,11 @@ pub struct Engine {
     skipped: PersistentMap<OperationId, OpRef>,
     slots: PersistentMap<Address, Arc<Slot>>,
     creates: PersistentMap<OperationId, CreateRecord>,
+    /// The container each bound operation that publishes a container writes: only such an
+    /// operation can own one.
     op_container: PersistentMap<OperationId, Address>,
+    /// Every operation the containers that are not always active must re-examine when their
+    /// activity flips; the root is always active, so its own operations are not listed.
     references: PersistentMap<Address, PersistentSet<OpKey>>,
     active: PersistentSet<Address>,
     /// The dynamic containers each container's operations publish, by the owner's container. A
@@ -375,8 +386,8 @@ pub struct Engine {
     uncreated: PersistentMap<Address, PersistentSet<OperationId>>,
     /// Containers whose operations changed since activation was last brought in line with them.
     activity_dirty: PersistentSet<Address>,
-    admitted: PersistentSet<OpKey>,
-    rendered: PersistentSet<OpKey>,
+    /// Every bound operation, and whether it renders.
+    bound: PersistentMap<OpKey, bool>,
     chain_intact: bool,
     /// The last delivery of each id admission turned away, with why; none of its operations ever
     /// folds, and a later delivery of the id is judged afresh.
@@ -413,8 +424,7 @@ impl Engine {
             created_by: PersistentMap::default(),
             uncreated: PersistentMap::default(),
             activity_dirty: PersistentSet::default(),
-            admitted: PersistentSet::default(),
-            rendered: PersistentSet::default(),
+            bound: PersistentMap::default(),
             chain_intact: true,
             refused: PersistentMap::default(),
         };
@@ -450,10 +460,8 @@ impl Engine {
         for (container, sum) in &image.counts {
             engine.ensure_slot(*container, ContainerKind::Count);
             if let Some(slot) = engine.slots.get_mut(container).map(Arc::make_mut) {
-                for state in [&mut slot.raw, &mut slot.out] {
-                    if let KindState::Count(state) = state {
-                        state.start(sum);
-                    }
+                if let KindState::Count(state) = &mut slot.out {
+                    state.start(sum);
                 }
             }
         }

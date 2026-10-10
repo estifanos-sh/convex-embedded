@@ -74,13 +74,13 @@ impl<R: Eq> Stretch<R> {
 /// Where each stretch of a run starts, by the label of the chunk holding it. Most runs are one
 /// stretch in one chunk, a keystroke or a placement, and are held inline.
 #[derive(Clone)]
-enum Starts {
+pub(crate) enum Starts {
     One(u16, u128),
     Many(PersistentOrdMap<u16, u128>),
 }
 
 impl Starts {
-    fn chunk(&self, offset: u16) -> Option<u128> {
+    pub(crate) fn chunk(&self, offset: u16) -> Option<u128> {
         match self {
             Self::One(start, label) => (*start <= offset).then_some(*label),
             Self::Many(starts) => starts.get_prev(&offset).map(|(_, label)| *label),
@@ -88,14 +88,29 @@ impl Starts {
     }
 
     /// The label written for a stretch starting exactly at `start`.
-    fn at(&self, start: u16) -> Option<u128> {
+    pub(crate) fn at(&self, start: u16) -> Option<u128> {
         match self {
             Self::One(held, label) => (*held == start).then_some(*label),
             Self::Many(starts) => starts.get(&start).copied(),
         }
     }
 
-    fn write(&mut self, start: u16, label: u128) {
+    /// The labels of every stretch starting within `first..=last`.
+    pub(crate) fn labels(&self, first: u16, last: u16) -> Vec<u128> {
+        match self {
+            Self::One(start, label) => (first..=last)
+                .contains(start)
+                .then_some(*label)
+                .into_iter()
+                .collect(),
+            Self::Many(starts) => starts
+                .range(first..=last)
+                .map(|(_, label)| *label)
+                .collect(),
+        }
+    }
+
+    pub(crate) fn write(&mut self, start: u16, label: u128) {
         match self {
             Self::One(held, at) if *held == start => *at = label,
             Self::One(held, at) => {

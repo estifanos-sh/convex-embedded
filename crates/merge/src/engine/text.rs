@@ -218,14 +218,14 @@ pub(super) struct TextSegment {
     pub(super) depth: usize,
 }
 
-type Children = PersistentOrdMap<Priority, OperationId>;
-type AnchoredChildren = PersistentOrdMap<u16, Children>;
+/// Every insertion by the scalar it anchors after (`None` for the start) and its priority, in one
+/// ordered map rather than a map per anchoring insertion and offset: a keystroke adds one entry.
+type Children = PersistentOrdMap<(Option<ScalarKey>, Priority), OperationId>;
 
 #[derive(Clone, Default)]
 pub(super) struct TextState {
     inserts: PersistentMap<OperationId, TextInsert>,
-    root_children: Children,
-    children: PersistentMap<OperationId, AnchoredChildren>,
+    children: Children,
     visible_inserts: PersistentSet<OperationId>,
     /// How many applied retractions name each scalar.
     retracted: Runs<usize>,
@@ -233,7 +233,8 @@ pub(super) struct TextState {
     retracts: PersistentSet<OperationId>,
     /// Every delivered retraction naming each scalar, shown or hidden, so an author's view can
     /// weigh the ones that author saw shown.
-    retractors: Runs<PersistentMap<OperationId, OpRef>>,
+    /// Each run's retractions sorted by id; runs a retraction splits share the slice it held.
+    retractors: Runs<Arc<[OpRef]>>,
     marks: MarkIndex,
     order: TextOrder,
     /// Whether the order's written chunks are all a projection must rebuild: false for a text
@@ -323,19 +324,7 @@ impl TextState {
                 depth,
             },
         );
-        match &anchor {
-            None => {
-                self.root_children.insert(priority, insert);
-            }
-            Some(anchor) => {
-                self.children
-                    .entry(anchor.insert)
-                    .or_default()
-                    .entry(anchor.offset)
-                    .or_default()
-                    .insert(priority, insert);
-            }
-        }
+        self.children.insert((anchor, priority), insert);
         let last = u16::try_from(self.inserts[&insert].characters.len() - 1)
             .expect("validated text insertion scalar count");
         let first = ScalarKey { insert, offset: 0 };
@@ -405,12 +394,22 @@ impl TextState {
                 insert,
                 span,
                 &|left, right| {
-                    left.len() == right.len() && left.keys().all(|key| right.contains_key(key))
+                    left.len() == right.len()
+                        && left.iter().zip(right.iter()).all(|(l, r)| l.id() == r.id())
                 },
                 &|held| {
-                    let mut retractors = held.cloned().unwrap_or_default();
-                    retractors.entry(id).or_insert_with(|| op.clone());
-                    Some(retractors)
+                    let slice = held.map_or(&[][..], |held| &held[..]);
+                    match slice.binary_search_by(|retractor| retractor.id().cmp(&id)) {
+                        Ok(_) => held.cloned(),
+                        Err(at) => Some(
+                            slice[..at]
+                                .iter()
+                                .cloned()
+                                .chain(std::iter::once(op.clone()))
+                                .chain(slice[at..].iter().cloned())
+                                .collect(),
+                        ),
+                    }
                 },
             );
         }
@@ -498,24 +497,19 @@ impl TextState {
         })
     }
 
-    fn external(&self, parent: Option<&ScalarKey>) -> Option<&Children> {
-        parent.map_or(Some(&self.root_children), |parent| {
-            self.children
-                .get(&parent.insert)
-                .and_then(|offsets| offsets.get(&parent.offset))
-        })
-    }
-
     /// The child of `parent` with the least priority above `bound`: its next higher sibling.
     fn child_above(&self, parent: Option<&ScalarKey>, bound: &Priority) -> Option<ScalarKey> {
-        let external = self.external(parent).and_then(|children| {
-            children
-                .range::<_, Priority>((
-                    std::ops::Bound::Excluded(bound),
-                    std::ops::Bound::Unbounded,
-                ))
-                .next()
-        });
+        let parent = parent.copied();
+        let external = self
+            .children
+            .range((
+                std::ops::Bound::Excluded((parent, bound.clone())),
+                std::ops::Bound::Unbounded,
+            ))
+            .next()
+            .filter(|((anchor, _), _)| *anchor == parent)
+            .map(|((_, priority), insert)| (priority, insert));
+        let parent = parent.as_ref();
         let continuation = parent.and_then(|parent| {
             self.continuation(parent).and_then(|key| {
                 let priority = &self.inserts[&key.insert].priority;
@@ -585,7 +579,7 @@ impl TextState {
                 let insert = &self.inserts[&key.insert];
                 author.held(&insert.source)
                     && !self.retractors.get(key).is_some_and(|retractors| {
-                        retractors.values().any(|retractor| author.held(retractor))
+                        retractors.iter().any(|retractor| author.held(retractor))
                     })
             }
         }

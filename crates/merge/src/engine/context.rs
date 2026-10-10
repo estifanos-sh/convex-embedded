@@ -55,14 +55,16 @@ pub(super) enum Unresolved {
     Unknown,
 }
 
+/// A placed group's height and the root of the context it was authored against.
+type Placed = (u64, Option<[u8; 32]>);
+
 #[derive(Clone)]
 pub(super) struct ContextClock {
     leaves: OrdMap<[u8; 16], ActorClockLeaf>,
-    /// The height every applied group was placed at, by actor and counter.
-    heights: HashMap<([u8; 16], u64), u64>,
-    /// The root of the context every applied group was authored against; `None` for a group
-    /// that committed to none, whose cut is empty.
-    cuts: HashMap<([u8; 16], u64), Option<[u8; 32]>>,
+    /// The height every applied group was placed at, by actor and counter, and the root of the
+    /// context it was authored against; `None` for a group that committed to none, whose cut is
+    /// empty.
+    placed: HashMap<([u8; 16], u64), Placed>,
     /// Each distinct authored context by its root, held as a trie that shares every leaf and path
     /// it did not change with the base it was rebuilt from.
     contexts: HashMap<[u8; 32], ClockTree>,
@@ -95,8 +97,7 @@ impl ContextClock {
     pub(super) fn new() -> Self {
         Self {
             leaves: OrdMap::new(),
-            heights: HashMap::default(),
-            cuts: HashMap::default(),
+            placed: HashMap::default(),
             contexts: HashMap::default(),
             tree: RefCell::new((ClockTree::default(), Vec::new())),
             root: OnceCell::new(),
@@ -115,14 +116,14 @@ impl ContextClock {
 
     /// Learn the height and cut of a placed group, so a witness naming it resolves.
     pub(super) fn learn(&mut self, fact: &crate::image::Fact) {
-        if !self.heights.contains_key(&(fact.actor, fact.counter)) {
+        if !self.placed.contains_key(&(fact.actor, fact.counter)) {
             self.apply_fact(fact);
         }
     }
 
     fn apply_fact(&mut self, fact: &crate::image::Fact) {
-        self.cuts.insert((fact.actor, fact.counter), fact.cut);
-        self.heights.insert((fact.actor, fact.counter), fact.height);
+        self.placed
+            .insert((fact.actor, fact.counter), (fact.height, fact.cut));
         let leaf = self.leaves.entry(fact.actor).or_insert(ActorClockLeaf {
             actor: fact.actor,
             through_counter: fact.counter,
@@ -140,8 +141,7 @@ impl ContextClock {
     /// on as a store files it (its root, its trie's summary and branch bodies); `None` when this
     /// clock never placed it or holds its context only as a root.
     pub(super) fn exported(&self, actor: [u8; 16], counter: u64) -> Option<Exported> {
-        let height = *self.heights.get(&(actor, counter))?;
-        let cut = *self.cuts.get(&(actor, counter))?;
+        let (height, cut) = *self.placed.get(&(actor, counter))?;
         let context = match cut {
             None => None,
             Some(root) => {
@@ -202,9 +202,9 @@ impl ContextClock {
 
     /// The leaf of the placed group `actor:counter`.
     fn leaf(&self, actor: [u8; 16], counter: u64) -> Option<ActorClockLeaf> {
-        self.heights
+        self.placed
             .get(&(actor, counter))
-            .map(|height| ActorClockLeaf {
+            .map(|(height, _)| ActorClockLeaf {
                 actor,
                 through_counter: counter,
                 terminal_height: *height,
@@ -214,7 +214,7 @@ impl ContextClock {
     /// The context the placed group `actor:counter` was authored on, with that group added.
     fn downset(&self, actor: [u8; 16], counter: u64) -> Option<ClockTree> {
         let leaf = self.leaf(actor, counter)?;
-        let cut = match self.cuts.get(&(actor, counter))? {
+        let cut = match &self.placed.get(&(actor, counter))?.1 {
             None => ClockTree::default(),
             Some(root) => self.contexts.get(root)?.clone(),
         };
@@ -274,7 +274,7 @@ impl ContextClock {
         heads.sort_by_key(|leaf| std::cmp::Reverse(leaf.terminal_height));
         let mut joined = crate::hash::HashSet::default();
         for head in &heads {
-            let Some(cut) = self.cuts.get(&(head.actor, head.through_counter)) else {
+            let Some((_, cut)) = self.placed.get(&(head.actor, head.through_counter)) else {
                 return Err(self.missing(head.actor, head.through_counter));
             };
             let Some(cut) = cut else {
@@ -315,7 +315,7 @@ impl ContextClock {
         }
         Ok(Context {
             prefix_closed,
-            applied: self.heights.len(),
+            applied: self.placed.len(),
             maximum_height: tree.maximum(),
             tree,
         })
@@ -368,8 +368,7 @@ impl ContextClock {
     /// Fold one applied group, authored against the context `root` names, into the clock. A rooted
     /// group's context was interned when it resolved.
     pub(super) fn apply(&mut self, actor: [u8; 16], counter: u64, height: u64, root: [u8; 32]) {
-        self.cuts.insert((actor, counter), Some(root));
-        self.heights.insert((actor, counter), height);
+        self.placed.insert((actor, counter), (height, Some(root)));
         let leaf = self.leaves.entry(actor).or_insert(ActorClockLeaf {
             actor,
             through_counter: counter,

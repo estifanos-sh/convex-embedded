@@ -49,6 +49,11 @@ pub(crate) struct ActorId([u8; ACTOR_BYTES]);
 /// The fixed-width identity of one actor-authored atomic group.
 pub struct GroupId([u8; GROUP_BYTES]);
 
+impl GroupId {
+    /// The greatest identity in byte order, which no group holds: a bound for ordered ranges.
+    pub(crate) const MAX: Self = Self([0xff; GROUP_BYTES]);
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 /// The fixed-width identity of one ordinal operation in a group.
 pub struct OperationId([u8; OPERATION_BYTES]);

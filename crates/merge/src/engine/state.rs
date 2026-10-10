@@ -5,10 +5,9 @@
 //! now.
 use crate::hash::HashSet;
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use crate::integer::Integer;
 
+use super::few::Few;
 use super::{MaterializedMapEntry, OpRef, Operation, Priority};
 use crate::OperationId;
 
@@ -16,7 +15,7 @@ use crate::OperationId;
 /// the winner exposes the runner-up instead of emptying the cell.
 #[derive(Default, Clone)]
 pub(super) struct CellState {
-    candidates: BTreeMap<Priority, OpRef>,
+    candidates: Few<Priority, OpRef>,
     /// Assignments whose winning flipped since activation last asked.
     moved: HashSet<OperationId>,
 }
@@ -51,7 +50,7 @@ impl CellState {
     }
 
     fn winner(&self) -> Option<&OpRef> {
-        self.candidates.values().next_back()
+        self.candidates.last().map(|(_, op)| op)
     }
 
     fn winner_id(&self) -> Option<OperationId> {
@@ -114,9 +113,9 @@ pub(super) struct SetState {
     /// The retractions covering each contribution, so a concurrent author's view of one is
     /// answered by asking which of them it had seen.
     coverers: crate::hash::PersistentMap<OperationId, Vec<OpRef>>,
-    live: imbl::OrdMap<Vec<u8>, BTreeSet<OperationId>>,
+    live: imbl::OrdMap<Vec<u8>, Few<OperationId, ()>>,
     /// Every contribution by value, covered or not.
-    held: imbl::OrdMap<Vec<u8>, BTreeSet<OperationId>>,
+    held: imbl::OrdMap<Vec<u8>, Few<OperationId, ()>>,
     /// Contributions whose rendering flipped since activation last asked.
     moved: HashSet<OperationId>,
 }
@@ -127,9 +126,9 @@ impl SetState {
             Operation::SetAdd { id, value, .. } => {
                 self.adds.insert(*id, op.clone());
                 let key = value.key();
-                self.held.entry(key.clone()).or_default().insert(*id);
+                self.held.entry(key.clone()).or_default().insert(*id, ());
                 if self.covered.get(id).copied().unwrap_or(0) == 0 {
-                    self.live.entry(key).or_default().insert(*id);
+                    self.live.entry(key).or_default().insert(*id, ());
                     self.moved.insert(op.id());
                 }
             }
@@ -207,7 +206,7 @@ impl SetState {
         let Operation::SetAdd { value, .. } = op.operation() else {
             return;
         };
-        self.live.entry(value.key()).or_default().insert(add_id);
+        self.live.entry(value.key()).or_default().insert(add_id, ());
         self.moved.insert(add_id);
     }
 
@@ -228,10 +227,10 @@ impl SetState {
             return self
                 .live
                 .get(&key)
-                .map_or_default(|ids| ids.iter().copied().collect());
+                .map_or_default(|ids| ids.keys().copied().collect());
         };
         self.held.get(&key).map_or_default(|ids| {
-            ids.iter()
+            ids.keys()
                 .filter(|id| {
                     self.adds.get(*id).is_some_and(|add| author.saw(add))
                         && !self.coverers.get(*id).is_some_and(|coverers| {
@@ -254,7 +253,7 @@ impl SetState {
     fn members(&self) -> impl Iterator<Item = &super::CanonicalValue> {
         self.live
             .values()
-            .filter_map(|ids| ids.iter().next())
+            .filter_map(|ids| ids.keys().next())
             .filter_map(|id| self.adds.get(id))
             .filter_map(|op| match op.operation() {
                 Operation::SetAdd { value, .. } => Some(value),
@@ -264,7 +263,7 @@ impl SetState {
 }
 
 fn drop_member(
-    live: &mut imbl::OrdMap<Vec<u8>, BTreeSet<OperationId>>,
+    live: &mut imbl::OrdMap<Vec<u8>, Few<OperationId, ()>>,
     key: &[u8],
     id: OperationId,
 ) {
@@ -279,13 +278,13 @@ fn drop_member(
 
 #[derive(Default, Clone)]
 struct KeyEntry {
-    live: BTreeMap<Priority, OpRef>,
-    covered: BTreeMap<Priority, OpRef>,
+    live: Few<Priority, OpRef>,
+    covered: Few<Priority, OpRef>,
 }
 
 impl KeyEntry {
     fn winner(&self) -> Option<OperationId> {
-        self.live.last_key_value().map(|(_, op)| op.id())
+        self.live.last().map(|(_, op)| op.id())
     }
 }
 
@@ -426,7 +425,7 @@ impl MapState {
         };
         self.keys
             .get(key)
-            .and_then(|entry| entry.live.last_key_value())
+            .and_then(|entry| entry.live.last())
             .is_some_and(|(winner, _)| winner == priority)
     }
 
@@ -460,7 +459,7 @@ impl MapState {
             self.keys
                 .iter()
                 .filter_map(|(key, entry)| {
-                    let (_, op) = entry.live.last_key_value()?;
+                    let (_, op) = entry.live.last()?;
                     match op.operation() {
                         Operation::MapAssign { value, .. } => {
                             Some((key.to_string(), value.clone()))
@@ -489,7 +488,7 @@ impl MapState {
 }
 
 fn map_winner(entry: &KeyEntry) -> Option<(&OpRef, &super::CanonicalValue)> {
-    let (_, op) = entry.live.last_key_value()?;
+    let (_, op) = entry.live.last()?;
     let Operation::MapAssign { value, .. } = op.operation() else {
         return None;
     };

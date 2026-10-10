@@ -21,9 +21,11 @@ impl Engine {
     /// containers its group creates.
     pub(super) fn bind(&mut self, op: &OpRef, depths: &HashMap<OperationId, usize>) {
         let operation = op.operation();
-        if self.admitted.insert(op.key()).is_some() {
+        if self.bound.contains_key(&op.key()) {
             return;
         }
+        self.bound.insert(op.key(), false);
+        let references = referenced_containers(operation);
         if let Operation::ContainerCreate { id, kind, owner } = operation {
             if let Some(container) = self.owner_container(op, *owner) {
                 self.owned.entry(container).or_default().insert(*id);
@@ -45,14 +47,24 @@ impl Engine {
         } else if let Some(container) = operation.container_id() {
             let kind = self.slot_kind(container, operation);
             self.ensure_slot(container, kind);
-            self.op_container.insert(operation.id(), container);
+            if references.len() > 1 {
+                self.op_container.insert(operation.id(), container);
+            }
             let coverage = self.frozen_coverage(operation);
-            if let Some(slot) = self.slots.get_mut(&container).map(Arc::make_mut) {
+            if let Some(slot) = self
+                .slots
+                .get_mut(&container)
+                .filter(|slot| slot.raw.is_some())
+                .map(Arc::make_mut)
+            {
                 add_raw(slot, op, &coverage);
             }
             self.activity_dirty.insert(container);
         }
-        for reference in referenced_containers(operation) {
+        for reference in references
+            .into_iter()
+            .filter(|reference| *reference != Address::Root)
+        {
             self.references
                 .entry(reference)
                 .or_default()
@@ -74,11 +86,13 @@ impl Engine {
         let Some(container) = operation.container_id() else {
             return;
         };
-        let wanted = self.admitted.contains(key)
-            && rendering_references(operation)
-                .iter()
-                .all(|reference| self.active.contains(reference));
-        if wanted == self.rendered.contains(key) {
+        let Some(rendered) = self.bound.get(key).copied() else {
+            return;
+        };
+        let wanted = rendering_references(operation)
+            .iter()
+            .all(|reference| self.active.contains(reference));
+        if wanted == rendered {
             return;
         }
         let coverage = self.frozen_coverage(operation);
@@ -87,10 +101,10 @@ impl Engine {
             return;
         };
         if wanted {
-            self.rendered.insert(op.key());
+            self.bound.insert(op.key(), true);
             add_out(&mut slot.out, &op, &coverage, window);
         } else {
-            self.rendered.remove(key);
+            self.bound.insert(*key, false);
             remove_out(&mut slot.out, &op);
         }
     }
@@ -121,13 +135,15 @@ impl Engine {
             // life of the field and copy them on every fork.
             // A slot no write moved is read, not written, so a fork sharing it keeps sharing it.
             let moved = match self.slots.get(&container) {
-                Some(slot) if slot.raw.unmoved() && slot.out.unmoved() => {
-                    slot.raw.owns().then(HashSet::default)
+                Some(slot)
+                    if slot.raw.as_ref().is_none_or(KindState::unmoved) && slot.out.unmoved() =>
+                {
+                    slot.raw.as_ref().map(|_| HashSet::default())
                 }
                 _ => self.slots.get_mut(&container).and_then(|slot| {
                     let slot = Arc::make_mut(slot);
                     let _ = slot.out.take_moved();
-                    slot.raw.take_moved()
+                    slot.raw.as_mut().and_then(KindState::take_moved)
                 }),
             };
             let mut activation = Activation {
@@ -270,18 +286,19 @@ impl Activation<'_> {
             && self
                 .slots
                 .get(owner)
-                .is_some_and(|slot| slot.raw.is_materialized(record.owner))
+                .and_then(|slot| slot.raw.as_ref())
+                .is_some_and(|raw| raw.is_materialized(record.owner))
     }
 }
 
 fn add_raw(slot: &mut Slot, op: &OpRef, coverage: &Arc<[OperationId]>) {
     match &mut slot.raw {
-        KindState::Cell(state) => state.add(op),
-        KindState::Set(state) => state.add(op, coverage),
-        KindState::Map(state) => state.add(op, coverage),
-        KindState::Sequence(state) => state.add(op),
-        KindState::Tree(state) => state.add(op),
-        KindState::Count(_) | KindState::Text(_) => {}
+        Some(KindState::Cell(state)) => state.add(op),
+        Some(KindState::Set(state)) => state.add(op, coverage),
+        Some(KindState::Map(state)) => state.add(op, coverage),
+        Some(KindState::Sequence(state)) => state.add(op),
+        Some(KindState::Tree(state)) => state.add(op),
+        Some(KindState::Count(_) | KindState::Text(_)) | None => {}
     }
 }
 

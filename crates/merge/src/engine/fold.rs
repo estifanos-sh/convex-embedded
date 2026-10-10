@@ -362,7 +362,11 @@ impl Engine {
         value: &CanonicalValue,
         known: Option<&OpRef>,
     ) -> Vec<OperationId> {
-        match self.slots.get(&container_id).map(|slot| &slot.raw) {
+        match self
+            .slots
+            .get(&container_id)
+            .and_then(|slot| slot.raw.as_ref())
+        {
             Some(KindState::Set(state)) => state.members_of(value, known),
             _ => Vec::new(),
         }
@@ -374,7 +378,11 @@ impl Engine {
         key: &str,
         known: Option<&OpRef>,
     ) -> Vec<OperationId> {
-        match self.slots.get(&container_id).map(|slot| &slot.raw) {
+        match self
+            .slots
+            .get(&container_id)
+            .and_then(|slot| slot.raw.as_ref())
+        {
             Some(KindState::Map(state)) => state.members_of(key, known),
             _ => Vec::new(),
         }

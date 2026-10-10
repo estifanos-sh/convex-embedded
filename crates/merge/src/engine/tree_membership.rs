@@ -18,6 +18,7 @@ use crate::hash::{HashMap, HashSet};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::super::few::Few;
 use super::super::order::{Chunk, Item, Order};
 use super::{after_of, Links, MaterializedTreeEntry, OpRef, Operation, Priority, Token, Tour};
 use crate::OperationId;
@@ -74,7 +75,7 @@ pub(super) struct Node {
     pub(super) id: OperationId,
     pub(super) insert: Option<OpRef>,
     /// Every placement by priority, each naming the parent it places under.
-    pub(super) candidates: BTreeMap<Priority, (Parent, OpRef)>,
+    pub(super) candidates: Few<Priority, (Parent, OpRef)>,
     /// The candidate the cycle law accepted; `None` when there is none or it refused them all.
     pub(super) selected: Option<Priority>,
     /// Where the selected placement puts the node.
@@ -95,7 +96,7 @@ impl Node {
         Self {
             id,
             insert: None,
-            candidates: BTreeMap::new(),
+            candidates: Few::default(),
             selected: None,
             parent: Parent::default(),
             children: HashSet::default(),
@@ -536,7 +537,7 @@ impl Membership {
         let candidates: Vec<(Priority, Parent)> = match below {
             Some(below) => self.records[node]
                 .candidates
-                .range(..below)
+                .below(below)
                 .rev()
                 .map(|(priority, (parent, _))| (priority.clone(), *parent))
                 .collect(),

@@ -13,16 +13,20 @@
 //! strands the rest of that subtree under their anchors, so a placement brought back restores it.
 
 use crate::hash::HashSet;
+use std::cmp::Reverse;
 
 use imbl::{OrdMap as PersistentOrdMap, Vector as PersistentVector};
 
 use crate::hash::PersistentMap;
 
+use super::few::Few;
 use super::order::{Chunk, Item, Order};
 use super::{MaterializedSequenceEntry, OpRef, Operation, Priority};
 use crate::OperationId;
 
-type Siblings = PersistentVector<(Priority, OperationId)>;
+/// Every placed placement by its anchor and, among one anchor's, in descending priority: one
+/// ordered map rather than a vector per anchor, so a placement adds one entry.
+type Siblings = PersistentOrdMap<(Option<OperationId>, Reverse<Priority>), OperationId>;
 
 /// One placement in the walk, weighted by whether its element renders there.
 #[derive(Clone)]
@@ -46,7 +50,7 @@ impl Item for Slot {
 struct Element {
     /// The insert introducing the element: its own operation, so there is at most one.
     insert: Option<(Priority, OperationId)>,
-    placements: PersistentOrdMap<Priority, OperationId>,
+    placements: Few<Priority, OperationId>,
     retractions: usize,
     /// The placement it renders at now.
     shown: Option<OperationId>,
@@ -66,7 +70,7 @@ pub(super) struct SequenceState {
     placements: PersistentMap<OperationId, OpRef>,
     elements: PersistentMap<OperationId, Element>,
     /// Each placed anchor's placed placements, in descending priority.
-    children: PersistentMap<Option<OperationId>, Siblings>,
+    children: Siblings,
     order: Order<Slot>,
     locations: PersistentMap<OperationId, u128>,
     /// Placements waiting for an anchor that is not in the walk.
@@ -136,9 +140,8 @@ impl SequenceState {
                     }
                 }
                 if self.locations.contains_key(&placement) {
-                    if let Some(siblings) = self.children.get_mut(&after_position_id) {
-                        siblings.retain(|(_, sibling)| *sibling != placement);
-                    }
+                    self.children
+                        .remove(&(after_position_id, Reverse(op.priority())));
                     for touched in self.cut(placement) {
                         self.render(&touched);
                     }
@@ -184,18 +187,21 @@ impl SequenceState {
     }
 
     fn place(&mut self, anchor: Option<OperationId>, placement: OperationId, priority: Priority) {
-        let siblings = self.children.get(&anchor).cloned().unwrap_or_default();
-        let at = siblings
-            .binary_search_by(|(held, _)| priority.cmp(held))
-            .unwrap_or_else(|at| at);
+        let key = (anchor, Reverse(priority));
+        // The sibling just above this one in priority, which it is placed after.
+        let above = self
+            .children
+            .range(..key.clone())
+            .next_back()
+            .filter(|((held, _), _)| *held == anchor)
+            .map(|(_, sibling)| *sibling);
         let depth = anchor
             .as_ref()
             .and_then(|anchor| self.slot(*anchor))
             .map_or(0, |slot| slot.depth + 1);
-        let predecessor = if at == 0 {
-            anchor.and_then(|anchor| self.locate(anchor))
-        } else {
-            self.subtree_end(siblings[at - 1].1)
+        let predecessor = match above {
+            None => anchor.and_then(|anchor| self.locate(anchor)),
+            Some(sibling) => self.subtree_end(sibling),
         };
         self.insert_after(
             predecessor,
@@ -205,10 +211,7 @@ impl SequenceState {
                 visible: false,
             },
         );
-        self.children
-            .entry(anchor)
-            .or_default()
-            .insert(at, (priority, placement));
+        self.children.insert(key, placement);
     }
 
     /// Take `placement`'s subtree out of the walk, stranding each placement below it under its
@@ -226,7 +229,15 @@ impl SequenceState {
         let mut touched = Vec::with_capacity(removed.len());
         for (at, slot) in removed.iter().enumerate() {
             self.locations.remove(&slot.placement);
-            self.children.remove(&Some(slot.placement));
+            let anchored: Vec<_> = self
+                .children
+                .range((Some(slot.placement), Reverse(Priority::MAX))..)
+                .take_while(|((held, _), _)| *held == Some(slot.placement))
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in anchored {
+                self.children.remove(&key);
+            }
             let Some(op) = self.placements.get(&slot.placement) else {
                 continue;
             };
@@ -254,7 +265,7 @@ impl SequenceState {
         let desired = held
             .insert()
             .filter(|_| held.retractions == 0)
-            .and(held.placements.get_max())
+            .and(held.placements.last())
             .map(|(_, placement)| *placement)
             .filter(|placement| self.locations.contains_key(placement));
         let shown = held.shown;
