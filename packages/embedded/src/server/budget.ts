@@ -14,6 +14,19 @@ const NAMES: Readonly<Record<Metric, string>> = {
   scheduledFunctionArgsBytes: "bytes of scheduled function arguments",
 };
 
+const DOCS = "https://docs.convex.dev/production/state/limits";
+
+/** The phrase each limit's error opens with in convex-backend (`database/src/reads.rs`, `writes.rs`, `model/src/scheduled_jobs`). */
+const PHRASES: ReadonlyArray<readonly [string, Metric]> = [
+  ["Too many documents read", "documentsRead"],
+  ["Too many bytes read", "bytesRead"],
+  ["Too many reads", "databaseQueries"],
+  ["Too many writes", "documentsWritten"],
+  ["Too many bytes written", "bytesWritten"],
+  ["Too many functions scheduled", "functionsScheduled"],
+  ["Too large total size of the arguments of scheduled functions", "scheduledFunctionArgsBytes"],
+];
+
 type Read = "documentsRead" | "bytesRead" | "databaseQueries";
 
 const READS: readonly Read[] = ["documentsRead", "bytesRead", "databaseQueries"];
@@ -83,16 +96,21 @@ export class Budget {
     if (error instanceof ConvexError || !(error instanceof Error)) return undefined;
     const metrics = await meta.getTransactionMetrics();
     const crossed = METRICS.find((metric) => metrics[metric].remaining < 0);
-    if (crossed !== undefined) return Budget.#named(crossed, metrics[crossed]);
-    return error.message.includes("This is a Convex limit")
-      ? `The transaction would exceed a Convex limit: ${error.message}`
-      : undefined;
+    if (crossed !== undefined) {
+      const { used, remaining } = metrics[crossed];
+      return Budget.#named(`${used + remaining} ${NAMES[crossed]}`);
+    }
+    if (!error.message.includes("This is a Convex limit")) return undefined;
+    // A nested run past its own `transactionLimits` leaves the outer metrics uncrossed, so only
+    // its text names the limit. That text is untrusted (an application can throw it), so the
+    // refusal is fixed text naming the limit, never the message.
+    const named = PHRASES.find(([phrase]) => error.message.includes(phrase));
+    return named === undefined
+      ? `The transaction would exceed a Convex limit: ${DOCS}`
+      : Budget.#named(NAMES[named[1]]);
   }
 
-  static #named(metric: Metric, { used, remaining }: TransactionMetrics[Metric]): string {
-    return (
-      `The transaction would exceed Convex's limit of ${used + remaining} ${NAMES[metric]} in ` +
-      "one transaction: https://docs.convex.dev/production/state/limits"
-    );
+  static #named(limit: string): string {
+    return `The transaction would exceed Convex's limit of ${limit} in one transaction: ${DOCS}`;
   }
 }
