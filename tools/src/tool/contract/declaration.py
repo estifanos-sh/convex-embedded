@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import hashlib
 import json
 from pathlib import Path
 from types import MappingProxyType
@@ -22,7 +23,8 @@ class Declaration:
     """`WIRE_DECLARATION`, `BINDING_DECLARATION` and `PLAN_DECLARATION` as one JSON value.
 
     That is the transport surface, its bounds, the storage binding's call table, and the codec of
-    an edit's plan.
+    an edit's plan. The surface's `validators` are not declared: each is the digest of what an
+    endpoint defined from the package's source exports as its argument or return validator.
     """
 
     PATH: ClassVar[str] = "packages/embedded/src/contract/declaration.ts"
@@ -30,12 +32,7 @@ class Declaration:
     ENDPOINTS: ClassVar[Mapping[str, str]] = MappingProxyType(
         {"pull": "embedded:pull", "push": "embedded:push"},
     )
-    VALIDATORS = (
-        "pullArgs",
-        "pushArgs",
-        "pullReturns",
-        "pushReturns",
-    )
+    EXPORTS: ClassVar[Path] = Path(__file__).parents[1] / "node/validators.mts"
     MAX_SAFE_INTEGER: ClassVar[int] = 2**53 - 1
     # Each declared record codec: where its Rust and its TypeScript are generated.
     RECORDS: ClassVar[Mapping[str, tuple[str, str]]] = MappingProxyType(
@@ -54,7 +51,10 @@ class Declaration:
 
     @classmethod
     def open(cls, workspace: Workspace, shell: Shell) -> Self:
-        declaration = cls.decode(shell.read("node", cls.EVALUATE, workspace.root / cls.PATH))
+        data = json.loads(shell.read("node", cls.EVALUATE, workspace.root / cls.PATH))
+        if isinstance(data, dict) and isinstance(data.get("surface"), dict):
+            data["surface"] = cls.served(workspace, shell, data["surface"])
+        declaration = cls.decode(json.dumps(data))
         if declaration is None:
             raise InvalidError(what=str(cls.PATH), expected="a valid declaration")
         return declaration
@@ -75,6 +75,32 @@ class Declaration:
         return cls(data) if valid else None
 
     @classmethod
+    def served(cls, workspace: Workspace, shell: Shell, surface: Json) -> Json:
+        """Return `surface` with each endpoint's exported validators digested in after `errors`.
+
+        The wire identity is a literal inside the validators and is derived from these digests, so
+        every identity in them is masked.
+        """
+        names = [str(name) for name in surface.get("endpoints", {})]
+        exported = json.loads(
+            shell.read("node", cls.EXPORTS, workspace.package, json.dumps(names)),
+        )
+        validators = {
+            name: "sha256:"
+            + hashlib.sha256(
+                Canonical.mask(Canonical.text(json.loads(exported[name]))).encode(),
+            ).hexdigest()
+            for name in sorted(exported)
+        }
+        served: Json = {}
+        for key, value in surface.items():
+            if key != "validators":
+                served[key] = value
+            if key == "errors":
+                served["validators"] = validators
+        return served
+
+    @classmethod
     def surface(cls, surface: Json) -> bool:
         if any(surface["endpoints"][name] != value for name, value in cls.ENDPOINTS.items()):
             return False
@@ -88,7 +114,9 @@ class Declaration:
         if not surface["errors"]:
             return False
         return all(
-            Canonical.DIGEST.fullmatch(str(surface["validators"][name])) for name in cls.VALIDATORS
+            Canonical.DIGEST.fullmatch(str(surface["validators"][f"{name}{part}"]))
+            for name in surface["endpoints"]
+            for part in ("Args", "Returns")
         )
 
     @classmethod
