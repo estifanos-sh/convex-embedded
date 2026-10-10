@@ -459,7 +459,19 @@ checked at runtime as well as by brand; one from another field, container, or ki
   partition is replaced by one started on it (its replica, pulls and pushes). A write the left
   partition holds unpushed stays with it and lands once, under the identity it was made under.
   An application holding state across the move (an open document) drops it when the move is
-  accepted, as it would on open. In the browser
+  accepted, as it would on open. `set` and `clear` take one path: the identity the client ran as
+  is withdrawn the moment either is called, so every local query, mutation, action and upload
+  waits, and every watch reads loading, until the next identity is admitted, and none runs as
+  the identity it replaced or in that identity's partition. `clear` admits signed out at once, its
+  partition known offline. `set` admits the identity the deployment negotiates for the new
+  provider, in a session started under it, which moves the store to that identity's partition;
+  before that answer, the identity the store already holds is admitted only when the provider's
+  token names its issuer and subject (Convex's `tokenIdentifier`), read from the token unverified
+  and never used to enter a partition, so a start or token refresh under the same user runs
+  offline while any other provider waits for the deployment, however long that is. Until the
+  application first calls `set` or `clear`, the client runs as the identity the store last
+  accepted. With no deployment configured, a provider naming any other identity refuses every
+  call `EMBEDDED_OFFLINE`. In the browser
   the worker's session takes its tokens from the page: each `set` and `clear` installs a new
   token provider, a session is bound to the provider of its first token, and the page refuses it
   any later provider's, so it never authenticates past an identity change and restarts under the

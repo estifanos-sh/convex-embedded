@@ -47,6 +47,7 @@ import { randomId } from "../lib/random";
 import { handle } from "./handle";
 import { OtelMirror, type OpenTelemetry } from "./otel";
 import { Signal } from "../lib/signal";
+import { decodeTokenSubject } from "./token";
 import { Replication } from "./replicate";
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import {
@@ -206,7 +207,10 @@ export class EmbeddedClient {
   private readonly hosted: ConvexEmbeddedRemoteOptions | undefined;
   private hostedClient: ConvexClient | undefined;
   private authGeneration = 0;
+  /** The generation whose identity the client runs as; -1 while none is settled. */
   private acceptedAuthGeneration = -1;
+  /** Written on every provider change and every admission, so a wait on either can end. */
+  private readonly identities = new Signal<void>(undefined);
   private identityReady: Promise<void> = Promise.resolve();
   private identityRefresh: { generation: number; promise: Promise<boolean> } | undefined;
   private readonly state = new Signal<EmbeddedConnectionState>(
@@ -256,22 +260,17 @@ export class EmbeddedClient {
     set: (fetchToken, onChange) => {
       this.ensureNotClosed();
       this.authState.fetchToken = fetchToken;
-      this.authState.provider += 1;
       this.authState.onChange = onChange;
       this.hostedClient?.setAuth(fetchToken);
-      const generation = ++this.authGeneration;
-      if (this.opened) this.renegotiate(generation);
+      this.transition();
     },
     clear: () => {
       this.ensureNotClosed();
       this.authState.fetchToken = undefined;
-      this.authState.provider += 1;
-      this.authState.identity = null;
       this.authState.onChange?.(false);
       this.authState.onChange = undefined;
       this.hostedClient?.setAuth(async () => null);
-      const generation = ++this.authGeneration;
-      if (this.opened) this.identityReady = this.clearIdentity(generation);
+      this.transition();
     },
   };
 
@@ -590,6 +589,7 @@ export class EmbeddedClient {
     this.ensureOpen();
     this.watches.add(watch);
     return this.current().then(async ({ runner }) => {
+      const auth = await this.currentAuth();
       const target = reference(query, runner.local.configured);
       const name = functionName(target);
       const route = await this.route(runner, name, args, "query");
@@ -606,7 +606,7 @@ export class EmbeddedClient {
               args,
               (value) => publish(value, undefined),
               (error) => publish(undefined, error),
-              { auth: await this.currentAuth() },
+              { auth },
             );
       return () => {
         this.watches.delete(watch);
@@ -753,7 +753,20 @@ export class EmbeddedClient {
     const forwarding: NonNullable<typeof this.forwarding> = { runner, stop: undefined };
     this.forwarding = forwarding;
     this.forward(this.tracer.observed);
-    const stops = [runner.connection?.subscribe((frame) => this.apply(frame))];
+    // A page's runner negotiates in its worker's session, which takes only the provider installed
+    // now: a negotiation that met the session of a replaced one is asked again once replication
+    // runs, under the session that replaced it.
+    const stops = [
+      runner.connection?.subscribe((frame) => {
+        this.apply(frame);
+        if (
+          this.hosted !== undefined &&
+          frame.replication?.status === "online" &&
+          this.acceptedAuthGeneration !== this.authGeneration
+        )
+          void this.refreshIdentity(this.authGeneration);
+      }),
+    ];
     const stop = (): void => {
       forwarding.stop?.();
       forwarding.stop = undefined;
@@ -762,7 +775,7 @@ export class EmbeddedClient {
     };
     try {
       if (this.closed) throw new EmbeddedClosedError();
-      await this.readCachedIdentity(runner, this.authGeneration);
+      this.identify(runner, this.hosted !== undefined);
       if (this.hosted !== undefined) void this.refreshRunnerIdentity(runner, this.authGeneration);
       return {
         close: async () => {
@@ -812,14 +825,15 @@ export class EmbeddedClient {
     let stopPartition: (() => void) | undefined;
     let restart: (() => void) | undefined;
     try {
-      await this.readCachedIdentity(runner, this.authGeneration);
+      this.identify(runner, false);
       if (hosted !== undefined) {
         const remote = store.remote;
         opening.event("remote-attach");
-        // The token provider the attached session authenticates with. A session authenticates as
-        // one identity: one that took a new provider's token would push the pending writes of the
-        // partition it was started for under another identity.
-        let attached: { token: AuthTokenFetcher | undefined } | undefined;
+        // The provider generation the attached session authenticates with. A session authenticates
+        // as one identity: one that took a new provider's token would push the pending writes of
+        // the partition it was started for under another identity, and an identity it negotiates
+        // is admitted only for its own generation.
+        let attached: { generation: number } | undefined;
         let moved = false;
         // A store that moved to another identity partition replicates it from a fresh attach, as
         // an open on that partition would.
@@ -834,7 +848,7 @@ export class EmbeddedClient {
           remote,
           runner,
           async () => {
-            if (attached && (moved || attached.token !== this.authState.fetchToken)) {
+            if (attached && (moved || attached.generation !== this.authGeneration)) {
               await remote.close();
               attached = undefined;
             }
@@ -843,6 +857,7 @@ export class EmbeddedClient {
             // again here would leave a session the close never stops.
             if (loop?.state === "stopped") return;
             if (attached === undefined) {
+              const generation = this.authGeneration;
               const token = this.authState.fetchToken;
               try {
                 await remote.start({
@@ -857,15 +872,15 @@ export class EmbeddedClient {
                   schemaHash: schema.hash ?? "local",
                   url: hosted.url,
                 });
-                await this.refreshRunnerIdentity(runner, this.authGeneration);
+                await this.refreshRunnerIdentity(runner, generation);
                 await runner.remote?.scope.write();
               } catch (error) {
                 await remote.close().catch(() => undefined);
                 throw error;
               }
-              attached = { token };
+              attached = { generation };
             }
-            if (!(await this.refreshIdentity(this.authGeneration))) {
+            if (!(await this.refreshIdentity(attached.generation))) {
               throw new EmbeddedError(
                 "EMBEDDED_REPLICATION",
                 "Remote replication is waiting for identity negotiation.",
@@ -970,6 +985,7 @@ export class EmbeddedClient {
   private async runner(): Promise<Runner> {
     this.ensureOpen();
     const { runner } = await this.current();
+    await this.currentAuth();
     return runner;
   }
 
@@ -1057,14 +1073,107 @@ export class EmbeddedClient {
     return client;
   }
 
-  /** Negotiates the identity a new token provider names, in a session that authenticates with it. */
-  private renegotiate(generation: number): void {
-    this.current()
-      .then(async ({ restart }) => {
-        if (restart === undefined) await this.refreshIdentity(generation);
-        else restart();
-      })
-      .catch(() => undefined);
+  /**
+   * One path for `set` and `clear`. The identity the client ran as is withdrawn at once: every
+   * call, upload and watch waits for the next to be admitted, every watch drops what it answered,
+   * and the session bound to the replaced provider is restarted.
+   */
+  private transition(): void {
+    this.authState.provider += 1;
+    this.authState.identity = null;
+    this.acceptedAuthGeneration = -1;
+    const generation = ++this.authGeneration;
+    this.identities.write(undefined);
+    if (!this.opened) return;
+    const settling = this.current().then(({ restart, runner }) => {
+      restart?.();
+      return this.settle(runner, generation, restart === undefined && this.hosted !== undefined);
+    });
+    this.identityReady = this.admission(generation, settling);
+    for (const watch of this.watches) watch.restart();
+  }
+
+  /**
+   * The identity a launched store runs as: the one it last accepted until the application
+   * installs or clears a provider, and after that, the one the change settles.
+   */
+  private identify(runner: Runner, direct: boolean): void {
+    const generation = this.authGeneration;
+    this.authState.identity = null;
+    this.acceptedAuthGeneration = -1;
+    const settling =
+      generation === 0
+        ? runner.identity.read().then((cached) => {
+            this.admit(generation, cached?.identity ?? null);
+          })
+        : this.settle(runner, generation, direct);
+    this.identityReady = this.admission(generation, settling);
+  }
+
+  /**
+   * Settles the identity `generation` runs as. Signed out is the unauthenticated partition, known
+   * offline. A provider's identity is the deployment's answer, which moves the store to its
+   * partition; before it comes, the identity the store holds stands only when the provider's token
+   * names that identity's issuer and subject, so a start under the same user runs offline and any
+   * other provider waits for the deployment. `direct` negotiates here, for a runner whose session
+   * refuses a replaced provider's token; an in-process session negotiates when it attaches.
+   */
+  private async settle(runner: Runner, generation: number, direct: boolean): Promise<void> {
+    const { fetchToken } = this.authState;
+    if (generation !== this.authGeneration) return;
+    if (fetchToken === undefined) {
+      await runner.identity.write(EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY);
+      this.admit(generation, null);
+      return;
+    }
+    if (direct) void this.refreshIdentity(generation);
+    const identity = (await runner.identity.read())?.identity;
+    if (identity) {
+      const named = decodeTokenSubject(
+        await fetchToken({ forceRefreshToken: false }).catch(() => null),
+      );
+      if (named?.issuer === identity.issuer && named.subject === identity.subject) {
+        this.admit(generation, identity);
+        return;
+      }
+    }
+    if (this.hosted === undefined && generation === this.authGeneration) {
+      throw new EmbeddedOfflineError(
+        "The token provider names an identity this device has not accepted, and no deployment is configured to accept it.",
+      );
+    }
+  }
+
+  /** Resolves once `generation` is admitted or replaced, and rejects if settling it failed. */
+  private admission(generation: number, settling: Promise<void>): Promise<void> {
+    const ready = new Promise<void>((resolve, reject) => {
+      const settled = () =>
+        this.acceptedAuthGeneration === generation || this.authGeneration !== generation;
+      if (settled()) {
+        resolve();
+        return;
+      }
+      const stop = this.identities.subscribe(() => {
+        if (!settled()) return;
+        stop();
+        resolve();
+      });
+      settling.catch((error: unknown) => {
+        stop();
+        reject(error);
+      });
+    });
+    ready.catch(() => undefined);
+    return ready;
+  }
+
+  private admit(generation: number, identity: UserIdentity | null): boolean {
+    if (generation !== this.authGeneration) return false;
+    this.authState.identity = identity;
+    this.acceptedAuthGeneration = generation;
+    this.identities.write(undefined);
+    this.authState.onChange?.(identity !== null);
+    return true;
   }
 
   private refreshIdentity(generation: number): Promise<boolean> {
@@ -1080,38 +1189,23 @@ export class EmbeddedClient {
   }
 
   private async refreshRunnerIdentity(runner: Runner, generation: number): Promise<boolean> {
+    if (generation !== this.authGeneration) return false;
     try {
-      if (generation !== this.authGeneration) return false;
       const accepted = await runner.remote?.identity.read();
-      if (!accepted) return false;
-      if (generation !== this.authGeneration) return false;
-      this.authState.identity = accepted.identity;
-      this.acceptedAuthGeneration = generation;
-      this.authState.onChange?.(accepted.identity !== null);
-      return true;
+      return accepted !== undefined && this.admit(generation, accepted.identity);
     } catch {
-      if (generation !== this.authGeneration) return false;
-      this.authState.onChange?.(this.authState.identity !== null);
       return false;
     }
   }
 
-  private async clearIdentity(generation: number): Promise<void> {
-    const { runner } = await this.current();
-    if (generation !== this.authGeneration) return;
-    await runner.identity.write(EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY);
-  }
-
+  /** The identity the client runs as, once the latest provider change is settled. */
   private async currentAuth(): Promise<UserIdentity | null> {
-    await this.identityReady;
+    let ready: Promise<void>;
+    do {
+      ready = this.identityReady;
+      await ready;
+    } while (ready !== this.identityReady);
     return this.authState.identity;
-  }
-
-  private async readCachedIdentity(runner: Runner, generation: number): Promise<void> {
-    const accepted = await runner.identity.read();
-    if (!accepted || generation !== this.authGeneration) return;
-    this.authState.identity = accepted.identity;
-    this.authState.onChange?.(accepted.identity !== null);
   }
 }
 
@@ -1163,6 +1257,27 @@ class QueryWatch implements Watch<unknown> {
     await previous.then((stop) => stop()).catch(() => undefined);
   }
 
+  /**
+   * Withdraws what the watch answered under an identity the client no longer runs as: its
+   * listeners read loading, and it subscribes again under the identity settled next.
+   */
+  restart(): void {
+    const previous = this.subscription;
+    this.generation += 1;
+    if (previous === undefined && this.value === undefined && this.error === undefined) return;
+    this.value = undefined;
+    this.error = undefined;
+    // The replaced subscription stops before the next one starts: its stop takes the watch off
+    // the client, which the next subscription puts it back on.
+    if (previous !== undefined) {
+      this.subscription = previous
+        .then((stop) => stop())
+        .catch(() => undefined)
+        .then(() => this.open());
+    }
+    this.notify();
+  }
+
   /** Subscribes a detached watch on the client's current runner. */
   attach(): void {
     if (!this.detached) return;
@@ -1197,6 +1312,10 @@ class QueryWatch implements Watch<unknown> {
     if (this.subscription === undefined) return;
     this.value = value;
     this.error = error;
+    this.notify();
+  }
+
+  private notify(): void {
     for (const callback of Array.from(this.callbacks)) {
       try {
         callback();
