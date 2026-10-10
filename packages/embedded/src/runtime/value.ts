@@ -170,12 +170,30 @@ export class Value {
     // The fields arrive whole, then `_id` and `_creationTime` join one at a time, so the first
     // to cross the bound is refused as its 1,025th.
     if (count > MAX_OBJECT_FIELDS) Walk.crowded(MAX_OBJECT_FIELDS + 1);
-    if (walk.nesting > MAX_DOCUMENT_NESTING) {
-      throw new EmbeddedInvalidArgumentError(
-        `Document is too nested (nested ${walk.nesting} levels deep > maximum nesting ${MAX_DOCUMENT_NESTING})`,
-      );
-    }
+    const nested = Value.nested(walk.nesting);
+    if (nested !== undefined) throw new EmbeddedInvalidArgumentError(nested);
     return { value, pending: walk.pending, bytes: size.document };
+  }
+
+  /**
+   * A stored document's size but its `_id`, and its nesting, as Convex measures them, for one
+   * whose values are already Convex values.
+   */
+  static measure(fields: Record<string, unknown>): {
+    readonly bytes: number;
+    readonly nesting: number;
+  } {
+    const size = new DocumentSize();
+    const walk: Walk = new Walk(size);
+    walk.visit(fields, "value", 0, false);
+    return { bytes: size.document, nesting: walk.nesting };
+  }
+
+  /** Convex's refusal of a document nested `nesting` levels deep, or `undefined` when within. */
+  static nested(nesting: number): string | undefined {
+    return nesting > MAX_DOCUMENT_NESTING
+      ? `Document is too nested (nested ${nesting} levels deep > maximum nesting ${MAX_DOCUMENT_NESTING})`
+      : undefined;
   }
 
   /**

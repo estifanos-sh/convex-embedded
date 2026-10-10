@@ -149,6 +149,24 @@ impl Value {
         bytes
     }
 
+    /// How deep the value nests as Convex counts it (convex-backend `crates/value/src/lib.rs`
+    /// `nesting`): one level for each array or object on the deepest path. Walked without
+    /// recursion.
+    #[must_use]
+    pub fn nesting(&self) -> usize {
+        let mut deepest = 0;
+        let mut stack = vec![(self, 0)];
+        while let Some((next, depth)) = stack.pop() {
+            match next {
+                Self::Array(items) => stack.extend(items.iter().map(|item| (item, depth + 1))),
+                Self::Object(fields) => stack.extend(fields.values().map(|item| (item, depth + 1))),
+                _ => continue,
+            }
+            deepest = deepest.max(depth + 1);
+        }
+        deepest
+    }
+
     /// The field `name` of an object.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Self> {

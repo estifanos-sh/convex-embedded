@@ -803,12 +803,12 @@ impl PushResponse {
             (PushOutcome::Rejected, "EMBEDDED_REJECTED", _, None, Some(data)) => {
                 // A receipt holds what the deployment's ledger holds; data past that bound is
                 // refused as the deployment refuses it, keeping no data.
-                if let Some(oversized) = storage::Rejection::oversized(data) {
+                if let Some(refused) = storage::Rejection::refused(data) {
                     return Ok((
                         PushVerdict::Rejected(RejectionCode::Inadmissible(
                             storage::Refusal::LimitExceeded,
                         )),
-                        Some(oversized),
+                        Some(refused),
                         None,
                     ));
                 }

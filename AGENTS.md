@@ -756,9 +756,10 @@ deployment settled without applying rejects a same-id retry with its settlement 
 (`EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE`,
 `EMBEDDED_REPLAY_RECLAIMED`). An application error the deployment catches to settle a replay or
 refuse a page (`redacted`) reaches the device only as Convex's production redaction gives it
-(convex-backend `application/src/redaction.rs`): a `ConvexError` keeps its data and message, and
-any other error reads `[Request ID: <id>] Server Error` (a query, which cannot read its request's
-id, `Server Error`) with no data, while the deployment's log keeps it whole. A replay settled
+(convex-backend `application/src/redaction.rs`, `into_error_payload`): every error's message
+reads `[Request ID: <id>] Server Error` (a query, which cannot read its request's id, `Server
+Error`), a `ConvexError` alone keeping its data beside it and any other error none, while the
+deployment's log keeps it whole. A replay settled
 `EMBEDDED_REJECTED` because its handler threw a `ConvexError` carries that error's data in its
 settlement (`error.data`), as Convex sends a client `errorData`; the device keeps it on the
 mutation's receipt beside its code, and the `EmbeddedError` a replay of the id fails with exposes
@@ -801,7 +802,8 @@ write's `Disposition` is its durable lifecycle: `absent`, `failed`, `queued`, `c
 `rejected` with its `Rejection` code and, for `EMBEDDED_REJECTED`, the `ConvexError` data its
 handler threw ("Errors"), which a same-id retry answers as `EmbeddedError.data`. A rejection
 whose data would carry the deployment's stored ledger row, or the device's receipt, past Convex's
-1 MiB document bound (measured Convex's way, `lib/size.ts` and `storage::DocumentSize`, the
+document bounds, 16 levels of nesting or 1 MiB (measured Convex's way, `Value.measure` and
+`storage::DocumentSize`, the
 ledger's `_id` read off its first row only when the bound depends on it, as a hosted insert reads
 it, and the receipt's the shortest) settles `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's own text and
 no data instead, so no commit fails untyped, and its device keeps the write as a `rejected`

@@ -352,10 +352,11 @@ export class RedactedError extends Error {
 /**
  * What a client may read of an error deployment code caught from an application handler, as
  * Convex's production redaction gives it (convex-backend `application/src/redaction.rs`,
- * `RedactedJsError`): a `ConvexError` keeps its message and its `data`, which Convex sends its
- * client as `errorData`; an `EmbeddedError` is ours and reads as the `ConvexError` it is hosted
- * as; and any other error reads `Server Error` behind the request's id where the function can
- * read one, with no data, and goes whole to the deployment's log. A function cannot learn whether
+ * `RedactedJsError::into_error_payload`): the message is `Server Error` behind the request's id
+ * where the function can read one, whatever was thrown, since production blocks logging for
+ * every error alike; a `ConvexError` alone also keeps its `data`, which Convex sends its client
+ * apart as `errorData`, and an `EmbeddedError` is ours and keeps the data of the `ConvexError`
+ * it is hosted as. The error goes whole to the deployment's log. A function cannot learn whether
  * its deployment redacts (the backend decides per request, by deployment and caller), so every
  * deployment redacts.
  *
@@ -365,16 +366,13 @@ export function redacted(
   error: unknown,
   requestId?: string,
 ): { readonly message: string; readonly data?: Value } {
-  if (error instanceof ConvexError) return { message: error.message, data: error.data };
   if (error instanceof RedactedError) return { message: error.message };
-  if (error instanceof EmbeddedError) {
-    const hosted = hostedFailure(error);
-    return { message: hosted.message, data: hosted.data };
-  }
   console.error(error);
-  return {
-    message: requestId === undefined ? "Server Error" : `[Request ID: ${requestId}] Server Error`,
-  };
+  const message =
+    requestId === undefined ? "Server Error" : `[Request ID: ${requestId}] Server Error`;
+  if (error instanceof ConvexError) return { message, data: error.data };
+  if (error instanceof EmbeddedError) return { message, data: hostedFailure(error).data };
+  return { message };
 }
 
 /** The closed code a deployment settled a local write with instead of applying it. */

@@ -8,6 +8,7 @@ import { hostedError } from "../lib/error";
 import { DocumentSize } from "../lib/size";
 import { TableNumber } from "../lib/table";
 import { Numbers } from "../server/numbers";
+import { Value } from "../runtime/value";
 
 type Settlement = Infer<typeof settlementValidator>;
 type Mutation = Doc<"mutations">;
@@ -121,12 +122,12 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * The row as the ledger can hold it within Convex's document bound. A rejection whose
-   * `ConvexError` data would carry its row past the bound settles refused instead,
+   * The row as the ledger can hold it within Convex's document bounds, its nesting and its size.
+   * A rejection whose `ConvexError` data would carry its row past either settles refused instead,
    * `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's own text and no data, so the commit
    * never fails untyped. The row's id has its table's number's length, read off the first row's
-   * `_id` only when the bound depends on it, as a hosted insert reads it; an empty table measures
-   * with the shortest, which never refuses what Convex accepts.
+   * `_id` only when the size bound depends on it, as a hosted insert reads it; an empty table
+   * measures with the shortest, which never refuses what Convex accepts.
    */
   async #bounded(
     this: Ledger<MutationCtx>,
@@ -134,16 +135,16 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
   ): Promise<WithoutSystemFields<Mutation>> {
     const { settlement } = row;
     if (settlement.outcome !== "rejected" || !("data" in settlement.error)) return row;
-    if (DocumentSize.refusal(DocumentSize.measure(row, TableNumber.LONGEST_ID)) === undefined)
-      return row;
-    const shortest = DocumentSize.measure(row, TableNumber.SHORTEST_ID);
-    const number =
-      DocumentSize.refusal(shortest) === undefined
-        ? await Numbers.of(this.ctx.db, "mutations")
-        : undefined;
-    const refusal = DocumentSize.refusal(
-      number === undefined ? shortest : DocumentSize.measure(row, TableNumber.length(number)),
-    );
+    const { bytes, nesting } = Value.measure(row);
+    const sized = (length: number) => DocumentSize.refusal(bytes + DocumentSize.id(length));
+    let refusal = Value.nested(nesting);
+    if (refusal === undefined && sized(TableNumber.LONGEST_ID) !== undefined) {
+      refusal = sized(TableNumber.SHORTEST_ID);
+      if (refusal === undefined) {
+        const number = await Numbers.of(this.ctx.db, "mutations");
+        if (number !== undefined) refusal = sized(TableNumber.length(number));
+      }
+    }
     if (refusal === undefined) return row;
     return {
       ...row,
