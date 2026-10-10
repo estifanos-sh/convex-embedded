@@ -21,6 +21,7 @@ export const bindRequestValidator = v.object({
   storageId: v.string(),
   sha256: v.string(),
   size: v.number(),
+  creationTime: v.number(),
 });
 
 type Key = Infer<typeof reserveRequestValidator>;
@@ -86,6 +87,15 @@ export class Uploads {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         `The file uploaded for ${request.localStorageId} does not match the sha256 and size it reserved.`,
+      );
+    }
+    // A file older than its reservation was not stored through the URL it issued. This narrows
+    // what a caller can claim to a file stored after it reserved that no reservation holds: an
+    // upload URL never says which file it stored, so nothing here proves the caller stored it.
+    if (request.creationTime < held._creationTime) {
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `File ${request.storageId} was stored before ${request.localStorageId} reserved its upload.`,
       );
     }
     const bound = await this.ctx.db

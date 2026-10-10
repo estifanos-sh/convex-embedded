@@ -29,6 +29,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           request: {
+            creationTime: number;
             identity?: string;
             localStorageId: string;
             replicaId: string;
