@@ -22,6 +22,10 @@ use crate::OperationId;
 mod cycle;
 use cycle::CycleForest;
 
+#[path = "tree_links.rs"]
+mod links;
+use links::Links;
+
 #[path = "tree_view.rs"]
 mod view;
 pub use view::{TreeList, TreeView};

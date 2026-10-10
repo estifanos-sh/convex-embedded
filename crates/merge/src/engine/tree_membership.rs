@@ -20,7 +20,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::order::{Chunk, Item, Order};
-use super::{after_of, CycleForest, MaterializedTreeEntry, OpRef, Operation, Priority};
+use super::{after_of, CycleForest, Links, MaterializedTreeEntry, OpRef, Operation, Priority};
 use crate::OperationId;
 
 #[derive(Default, Clone)]
@@ -45,6 +45,9 @@ pub(in crate::engine) struct Membership {
     /// Nodes every candidate of which the cycle law refused, unretracted: they render at the top,
     /// after the walked roots, in id order.
     pub(super) fallback: Fallback,
+    /// The forest of selected placements, keyed by each node's selection and weighted by whether
+    /// it is demoted.
+    links: Links,
 }
 
 /// One gap's placements, highest priority first, each with the node it places.
@@ -70,8 +73,6 @@ pub(super) struct Node {
     pub(super) entry: Option<MaterializedTreeEntry>,
     /// Whether the cycle law refused a candidate above the selected one.
     demoted: bool,
-    /// Demoted nodes in this node's subtree, itself included.
-    demoted_below: usize,
 }
 
 impl Node {
@@ -87,7 +88,6 @@ impl Node {
             rendered: false,
             entry: None,
             demoted: false,
-            demoted_below: 0,
         }
     }
 
@@ -322,6 +322,7 @@ impl Membership {
             return node;
         }
         self.records.push(Node::new(id));
+        self.links.push();
         let node = self.records.len() - 1;
         self.nodes.insert(id, node);
         node
@@ -421,83 +422,61 @@ impl Membership {
     /// under its ancestors can break that only when the path from `u` up to `y` runs through
     /// `node`'s own placement: `y` above `node` and `u` at or below it. Joining `node` under a new
     /// parent only adds paths, so it refuses nothing beyond the cycle it may close, which
-    /// [`Self::settle_on`] settles. Its cost is the ancestors' refused candidates times the depth.
+    /// [`Self::settle_on`] settles. Its cost is the demoted ancestors' refused candidates times a
+    /// logarithm.
     fn unblocks(&mut self, node: usize) -> bool {
         let mut cursor = node;
-        while let Parent::Node(above) = self.records[cursor].parent {
-            if self.records[above].insert.is_none() {
-                return false;
-            }
-            if self.records[above].demoted {
-                let refused: Vec<usize> = match &self.records[above].selected {
-                    Some(selected) => self.records[above]
-                        .candidates
-                        .range(selected..)
-                        .skip(1)
-                        .filter_map(|(_, (parent, _))| match parent {
-                            Parent::Node(target) => Some(*target),
-                            _ => None,
-                        })
-                        .collect(),
-                    None => self.records[above]
-                        .candidates
-                        .values()
-                        .filter_map(|(parent, _)| match parent {
-                            Parent::Node(target) => Some(*target),
-                            _ => None,
-                        })
-                        .collect(),
-                };
-                if refused
-                    .into_iter()
-                    .any(|target| self.below(target, node, above))
-                {
-                    return true;
-                }
+        while let Some(above) = self.links.demoted_above(cursor) {
+            let refused: Vec<usize> = match &self.records[above].selected {
+                Some(selected) => self.records[above]
+                    .candidates
+                    .range(selected..)
+                    .skip(1)
+                    .filter_map(|(_, (parent, _))| match parent {
+                        Parent::Node(target) => Some(*target),
+                        _ => None,
+                    })
+                    .collect(),
+                None => self.records[above]
+                    .candidates
+                    .values()
+                    .filter_map(|(parent, _)| match parent {
+                        Parent::Node(target) => Some(*target),
+                        _ => None,
+                    })
+                    .collect(),
+            };
+            if refused
+                .into_iter()
+                .any(|target| self.links.holds(node, target))
+            {
+                return true;
             }
             cursor = above;
         }
         false
     }
 
-    /// Whether `target` is `node` or below it, walking up from `target` no further than `stop`.
-    fn below(&mut self, target: usize, node: usize, stop: usize) -> bool {
-        let mut cursor = target;
-        loop {
-            if cursor == node {
-                return true;
-            }
-            if cursor == stop {
-                return false;
-            }
-            match self.records[cursor].parent {
-                Parent::Node(above) => cursor = above,
-                _ => return false,
-            }
-        }
-    }
-
     /// Whether the forest tree holding `parent` has no refused candidate anywhere.
     fn quiet(&mut self, parent: Parent) -> bool {
         match self.root(parent) {
-            Some(root) => self.records[root].demoted_below == 0,
+            Some(root) => self.links.demoted_below(root) == 0,
             None => true,
         }
     }
 
-    /// The top of the forest tree `parent` sits in: `None` for the root or no node.
+    /// The top of the forest tree `parent` sits in: `None` for the root or no node. A node no
+    /// insert introduced is never placed, so it can stand only at the top of a link tree, where
+    /// the forest tree starts below it.
     fn root(&mut self, parent: Parent) -> Option<usize> {
-        let Parent::Node(mut node) = parent else {
+        let Parent::Node(node) = parent else {
             return None;
         };
         self.records[node].insert.as_ref()?;
-        while let Parent::Node(above) = self.records[node].parent {
-            if self.records[above].insert.is_none() {
-                break;
-            }
-            node = above;
+        match self.links.top(node) {
+            (top, _) if self.records[top].insert.is_some() => Some(top),
+            (_, below) => below,
         }
-        Some(node)
     }
 
     /// Settle `node` on its first candidate below `below` (all of them when `None`) that the
@@ -557,15 +536,10 @@ impl Membership {
             if self.records[target].insert.is_none() {
                 return Some((priority, None));
             }
-            let Some(path) = self.path(target, node) else {
+            if !self.links.holds(node, target) {
                 return Some((priority, None));
-            };
-            let lowest = path.into_iter().min_by(|left, right| {
-                self.records[*left]
-                    .selected
-                    .cmp(&self.records[*right].selected)
-            });
-            match lowest {
+            }
+            match self.links.lowest(target, node) {
                 Some(lowest)
                     if self.records[lowest]
                         .selected
@@ -578,22 +552,6 @@ impl Membership {
             }
         }
         None
-    }
-
-    /// The nodes from `from` up the selected chain to just below `node`, when `node` is on it.
-    fn path(&mut self, from: usize, node: usize) -> Option<Vec<usize>> {
-        let mut path = Vec::new();
-        let mut cursor = from;
-        loop {
-            if cursor == node {
-                return Some(path);
-            }
-            path.push(cursor);
-            match self.records[cursor].parent {
-                Parent::Node(above) if self.records[above].insert.is_some() => cursor = above,
-                _ => return None,
-            }
-        }
     }
 
     /// Rerun the greedy over the forest trees holding `seeds`, grown by every tree a selected
@@ -678,13 +636,13 @@ impl Membership {
                 self.show(*node, false);
             }
             self.link(*node, Parent::Unplaced);
-            self.records[*node].demoted_below = 0;
         }
         for node in nodes {
             let new = selection.get(node).cloned();
             let parent = new.as_ref().map_or(Parent::Unplaced, |priority| {
                 self.records[*node].candidates[priority].0
             });
+            self.links.set_key(*node, new.clone());
             self.records[*node].selected = new;
             self.link(*node, parent);
             self.mark(*node);
@@ -700,26 +658,12 @@ impl Membership {
                 _ => true,
             })
             .collect();
-        for top in &tops {
-            self.count(*top);
-        }
         for top in tops {
             self.settle_all(top);
         }
         for node in nodes {
             self.refresh(*node);
         }
-    }
-
-    /// Recount demoted nodes under `node`, children first.
-    fn count(&mut self, node: usize) -> usize {
-        // Taken rather than copied: a recount reaches only descendants, never this node's set.
-        let children = std::mem::take(&mut self.records[node].children);
-        let below: usize = children.iter().map(|&child| self.count(child)).sum();
-        self.records[node].children = children;
-        let total = below + usize::from(self.records[node].demoted);
-        self.records[node].demoted_below = total;
-        total
     }
 
     /// Change a node's selection, relinking it and reweighting its placements.
@@ -730,15 +674,12 @@ impl Membership {
         let parent = selection.as_ref().map_or(Parent::Unplaced, |priority| {
             self.records[node].candidates[priority].0
         });
+        self.links.set_key(node, selection.clone());
         self.records[node].selected = selection;
-        let carried = self.records[node].demoted_below;
-        let before = self.records[node].parent;
-        if before == parent {
+        if self.records[node].parent == parent {
             self.refresh_fallback(node);
         } else {
-            self.carry(before, -isize::try_from(carried).expect("count fits"));
             self.link(node, parent);
-            self.carry(parent, isize::try_from(carried).expect("count fits"));
         }
         self.refresh_demoted(node);
         let visible = !self.records[node].removed();
@@ -752,9 +693,11 @@ impl Membership {
         let before = self.records[node].parent;
         if let Parent::Node(previous) = before {
             self.records[previous].children.remove(&node);
+            self.links.cut(node);
         }
         if let Parent::Node(next) = parent {
             self.records[next].children.insert(node);
+            self.links.link(node, next);
         }
         self.records[node].parent = parent;
         self.refresh_fallback(node);
@@ -774,47 +717,18 @@ impl Membership {
         }
     }
 
-    /// Recompute whether the node's selection is below its best candidate, carrying the change
-    /// to every subtree count above it.
+    /// Recompute whether the node's selection is below its best candidate.
     fn refresh_demoted(&mut self, node: usize) {
         let record = &self.records[node];
         let demoted = !record.candidates.is_empty()
             && record.selected.as_ref() != record.candidates.keys().next_back();
-        if demoted == record.demoted {
-            return;
-        }
         self.records[node].demoted = demoted;
-        let delta = if demoted { 1 } else { -1 };
-        self.records[node].demoted_below = self.records[node]
-            .demoted_below
-            .checked_add_signed(delta)
-            .expect("count stays whole");
-        let parent = self.records[node].parent;
-        self.carry(parent, delta);
+        self.links.set_demoted(node, demoted);
     }
 
     fn mark(&mut self, node: usize) {
-        let record = &self.records[node];
-        self.records[node].demoted = !record.candidates.is_empty()
-            && record.selected.as_ref() != record.candidates.keys().next_back();
+        self.refresh_demoted(node);
         self.refresh_fallback(node);
-    }
-
-    /// Add `delta` to the subtree count of every node from `parent` up.
-    fn carry(&mut self, mut parent: Parent, delta: isize) {
-        if delta == 0 {
-            return;
-        }
-        while let Parent::Node(node) = parent {
-            if self.records[node].insert.is_none() {
-                return;
-            }
-            self.records[node].demoted_below = self.records[node]
-                .demoted_below
-                .checked_add_signed(delta)
-                .expect("count stays whole");
-            parent = self.records[node].parent;
-        }
     }
 
     /// Weight the node's selected placement in its parent's order.
