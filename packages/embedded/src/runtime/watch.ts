@@ -274,7 +274,7 @@ export class Watch {
         watchers.delete(key);
         this.paid(watcher);
         this.readers.delete(watcher, watcher.reads);
-        this.release(watcher.reads);
+        watcher.reads.lease?.release();
         this.anchor(watcher, watcher.reads, undefined);
         for (const read of watcher.ends.keys()) {
           const page = PageCursor.page(read);
@@ -398,15 +398,21 @@ export class Watch {
     }
     void core.trace.span("watch.rerun", { watch: watcher.key }, async () => {
       let reads = new Reads();
+      // Each evaluation's lease goes to the read set it installs; one never installed (abandoned
+      // for a newer run, a closed watch or a moved identity) lets go of what it was handed.
+      const abandon = (): void => {
+        if (watcher.reads !== reads) reads.lease?.release();
+      };
       try {
         do {
+          abandon();
           if (!this.serves(watcher.options.auth)) {
             this.paid(watcher);
             return;
           }
           watcher.dirty = false;
           watcher.notified = this.notified;
-          reads = new Reads(watcher);
+          reads = new Reads(watcher, core.objects.lease());
           reads.ends = watcher.ends;
           reads.starts = this.starts;
           watcher.inflight = reads;
@@ -473,6 +479,8 @@ export class Watch {
         if (!watcher.dirty) this.paid(watcher);
         // A change notified while it ran may have healed it, though it read nothing the change hit.
         if (watcher.dirty || watcher.notified < this.notified) this.rerun(watcher);
+      } finally {
+        abandon();
       }
     });
   }
@@ -527,20 +535,11 @@ export class Watch {
     this.readers.delete(watcher, watcher.reads);
     const live = this.watchers.get(watcher.key) === watcher;
     this.anchor(watcher, watcher.reads, live ? reads : undefined);
-    if (live) {
-      this.core.objects.hold(reads.urls);
-      reads.holding = true;
-    }
-    this.release(watcher.reads);
+    // The new reads' lease already holds what they were handed; the old ones let go after it.
+    if (watcher.reads !== reads) watcher.reads.lease?.release();
+    if (!live) reads.lease?.release();
     watcher.reads = reads;
     if (live) this.readers.add(watcher, reads);
-  }
-
-  /** Lets go of the object URLs `reads` held, revoking each no other live watch holds. */
-  private release(reads: Reads): void {
-    if (!reads.holding) return;
-    reads.holding = false;
-    this.core.objects.release(reads.urls);
   }
 
   /** Moves `watcher` from the pages its `old` reads started at to those `next` starts at. */

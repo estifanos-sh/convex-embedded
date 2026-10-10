@@ -45,18 +45,8 @@ export class FileReader {
       this.core.objects.delete(local);
       return null;
     }
-    const cached = this.core.objects.get(local);
-    const url = cached ?? (await this.object(local, metadata));
-    if (url === undefined) return null;
-    if (this.tracker?.url === undefined) this.core.objects.pin(local);
-    else this.tracker.url(local);
-    return url;
-  }
-
-  private async object(local: string, metadata: FileMetadata): Promise<string | undefined> {
-    const url = await this.service.blob.url.write(local, metadata.contentType);
-    if (url !== undefined) this.core.objects.set(local, url);
-    return url;
+    const url = await this.core.objects.open(local, metadata.contentType, this.tracker?.lease);
+    return url ?? null;
   }
 
   /**

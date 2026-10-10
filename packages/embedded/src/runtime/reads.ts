@@ -1,3 +1,4 @@
+import type { Lease } from "./objects";
 import type { StoredDoc } from "../storage/types";
 import type { ReadAuthority } from "./cache";
 import type { InvalidationKey } from "./core";
@@ -49,12 +50,15 @@ export class Reads implements ReadTracker {
   readonly disclosed = new Map<InvalidationKey, Set<string>>();
   /** Whether the evaluation read a hosted file whose bytes the device does not hold yet. */
   waiting = false;
-  /** The local files whose object URLs the evaluation handed out. */
-  readonly urls = new Set<string>();
-  /** Whether a live watch holds `urls` (`Objects.hold`) until these reads are replaced. */
-  holding = false;
+  /** What holds the local URLs the evaluation was handed (`Objects.open`). */
+  readonly lease: Lease | undefined;
 
-  constructor(private readonly flight?: Flight) {}
+  constructor(
+    private readonly flight?: Flight,
+    lease?: Lease,
+  ) {
+    this.lease = lease;
+  }
 
   wait(): void {
     this.waiting = true;
@@ -67,10 +71,6 @@ export class Reads implements ReadTracker {
       this.disclosed.set(key, read);
     }
     for (const field of fields) read.add(field);
-  }
-
-  url(local: string): void {
-    this.urls.add(local);
   }
 
   pinned(key: string): string | undefined {
