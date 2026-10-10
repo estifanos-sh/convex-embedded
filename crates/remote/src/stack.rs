@@ -1,5 +1,6 @@
-/// The stack of every thread the browser module runs Rust on: the owner worker's, which `build.rs`
-/// links (`-zstack-size`), and the remote actor's.
+/// The stack of every thread the browser module runs Rust on: the owner worker's, which
+/// `crates/node/build.rs` links (`-zstack-size`), the remote actor's, and the executor's, which
+/// polls a call's answer and encodes it.
 ///
 /// Sized off the linked module's call graph and each function's shadow-stack frame. The deepest
 /// direct chain is a settlement write under `store_call`, about 95 KiB; a `dyn` call adds at most
@@ -9,4 +10,4 @@
 /// recursion stops at a field's 16 levels, a 32-bit hash, or a balanced tree's height. Three
 /// nested `dyn` calls and one such recursion stay under 600 KiB, so this is Rust's own default
 /// for wasm (1 MiB).
-pub(crate) const STACK_BYTES: usize = 1 << 20;
+pub const STACK_BYTES: usize = 1 << 20;

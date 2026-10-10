@@ -15,7 +15,7 @@ use super::{
 use crate::{
     codec, protocol,
     push::{PushEnvelope, PushOutcome, PushResponse, RejectionCode},
-    sync::{FunctionResult, SessionRequestSeqNumber, Value},
+    sync::{FunctionResult, SessionRequestSeqNumber, SyncClient, Value},
     RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
 };
 
@@ -463,9 +463,10 @@ impl PushLane {
         let args = session
             .replica()?
             .progress(consumed_seq, &session.config.runtime)?;
-        let (request_id, result) = session
-            .base
-            .mutation_with_request_id(protocol::push_function()?.into_udf_path(), args);
+        let (request_id, result) = session.base.mutation_with_request_id(
+            protocol::push_function()?.into_udf_path(),
+            SyncClient::serialize(args),
+        );
         self.progress = Some(InflightProgress {
             consumed_seq,
             request_id,

@@ -4,7 +4,8 @@ use storage::{MergeEffectRecord, MergeFieldKind, QueuedPush};
 use crate::{
     codec::{self, Number, Object},
     fields::Fields,
-    sync::Value,
+    json::Json,
+    sync::{SerializedArgs, Value},
     ConvexArgs, RemoteError, RemoteResult,
 };
 
@@ -180,12 +181,12 @@ impl PushEnvelope {
 
     /// The replay as the push endpoint takes it, under the replica's id and the root it keeps
     /// across a reclaim.
-    pub fn args(
-        &self,
-        replica: &ReplicaId,
-        root: &ReplicaId,
+    pub fn args<'a>(
+        &'a self,
+        replica: &'a ReplicaId,
+        root: &'a ReplicaId,
         consumed_seq: i64,
-    ) -> RemoteResult<ConvexArgs> {
+    ) -> RemoteResult<SerializedArgs> {
         if self.commit_seq <= 0 || consumed_seq < 0 || consumed_seq >= self.commit_seq {
             return Err(RemoteError::protocol(
                 "replica progress does not precede the mutation commit sequence",
@@ -196,70 +197,92 @@ impl PushEnvelope {
                 "Embedded mutation arguments must be an object",
             ));
         }
-        let list = |items: Vec<Value>| Value::Array(items);
-        Ok(Object::default()
-            .text("kind", "mutation")
-            .text("replicaId", &replica.0)
-            .text("replicaRoot", &root.0)
-            .value("commitSeq", Value::Int64(self.commit_seq))
-            .value("consumedSeq", Value::Int64(consumed_seq))
-            .text("functionName", &self.function)
-            .value("args", self.args.clone())
-            .text("mutationId", &self.mutation_id)
-            .text("replayId", &self.replay_id)
-            .text("logicalFingerprint", &self.logical_fingerprint)
-            .value("runtime", self.runtime.value())
-            .value("mutationTime", Value::Float64(self.mutation_time_hlc))
-            .text("randomSeed", &self.rng_seed)
-            .value(
+        let list = |items: Vec<Json<'a>>| Json::List(items);
+        let request = Json::Object(vec![
+            ("kind", Json::Text("mutation")),
+            ("replicaId", Json::Text(&replica.0)),
+            ("replicaRoot", Json::Text(&root.0)),
+            ("commitSeq", Json::Owned(Value::Int64(self.commit_seq))),
+            ("consumedSeq", Json::Owned(Value::Int64(consumed_seq))),
+            ("functionName", Json::Text(&self.function)),
+            ("args", Json::Value(&self.args)),
+            ("mutationId", Json::Text(&self.mutation_id)),
+            ("replayId", Json::Text(&self.replay_id)),
+            ("logicalFingerprint", Json::Text(&self.logical_fingerprint)),
+            ("runtime", Json::Owned(self.runtime.value())),
+            (
+                "mutationTime",
+                Json::Owned(Value::Float64(self.mutation_time_hlc)),
+            ),
+            ("randomSeed", Json::Text(&self.rng_seed)),
+            (
                 "inserts",
-                list(self.inserts.iter().map(InsertRef::value).collect()),
-            )
-            .value(
+                list(
+                    self.inserts
+                        .iter()
+                        .map(|insert| Json::Owned(insert.value()))
+                        .collect(),
+                ),
+            ),
+            (
                 "reads",
-                list(self.read_set.iter().map(MergeRead::value).collect()),
-            )
-            .value(
+                list(
+                    self.read_set
+                        .iter()
+                        .map(|read| Json::Owned(read.value()))
+                        .collect(),
+                ),
+            ),
+            (
                 "schedules",
                 list(
                     self.schedules
                         .iter()
-                        .map(|schedule| reference(&schedule.mutation_id, schedule.ordinal))
+                        .map(|schedule| {
+                            Json::Owned(reference(&schedule.mutation_id, schedule.ordinal))
+                        })
                         .collect(),
                 ),
-            )
-            .value(
+            ),
+            (
                 "uploads",
                 list(
                     self.uploads
                         .iter()
-                        .map(|upload| reference(&upload.mutation_id, upload.ordinal))
+                        .map(|upload| Json::Owned(reference(&upload.mutation_id, upload.ordinal)))
                         .collect(),
                 ),
-            )
-            .value(
+            ),
+            (
                 "merge",
-                list(self.merge.iter().map(MergeEffect::value).collect()),
-            )
-            .value(
+                list(self.merge.iter().map(MergeEffect::json).collect()),
+            ),
+            (
                 "revisionCheckpoints",
                 list(
                     self.revision_checkpoints
                         .iter()
-                        .map(RevisionCheckpoint::value)
+                        .map(RevisionCheckpoint::json)
                         .collect(),
                 ),
-            )
-            .value(
+            ),
+            (
                 "afterImages",
                 list(
                     self.after_images
                         .iter()
-                        .map(RevisionCandidate::value)
+                        .map(RevisionCandidate::json)
                         .collect(),
                 ),
-            )
-            .request())
+            ),
+        ]);
+        // The wire carries a function's arguments `{ request }` as a one-element array.
+        let json = Json::Object(vec![("request", request)]);
+        let mut out = String::with_capacity(json.size() + 2);
+        out.push('[');
+        json.write(&mut out);
+        out.push(']');
+        Ok(SerializedArgs::new(out))
     }
 }
 
@@ -386,17 +409,17 @@ pub struct MergeEffect {
 }
 
 impl MergeEffect {
-    fn value(&self) -> Value {
-        Object::default()
-            .bytes("effectId", &self.effect_id)
-            .text("table", &self.table)
-            .text("rowId", &self.row_id)
-            .text("field", &self.field)
-            .text("kind", self.kind.as_wire())
-            .value("payload", Value::Bytes(self.payload.clone()))
-            .bytes("hash", &self.hash)
-            .value("intent", self.intent.clone())
-            .finish()
+    fn json(&self) -> Json<'_> {
+        Json::Object(vec![
+            ("effectId", Json::Bytes(&self.effect_id)),
+            ("table", Json::Text(&self.table)),
+            ("rowId", Json::Text(&self.row_id)),
+            ("field", Json::Text(&self.field)),
+            ("kind", Json::Text(self.kind.as_wire())),
+            ("payload", Json::Bytes(&self.payload)),
+            ("hash", Json::Bytes(&self.hash)),
+            ("intent", Json::Value(&self.intent)),
+        ])
     }
 
     /// A merge effect the store authored, as its push carries it.
@@ -439,23 +462,22 @@ pub enum RevisionContent {
 }
 
 impl RevisionCandidate {
-    fn value(&self) -> Value {
-        let object = Object::default()
-            .text("table", &self.table)
-            .text("rowId", &self.row_id);
+    fn json(&self) -> Json<'_> {
+        let mut fields = vec![
+            ("table", Json::Text(&self.table)),
+            ("rowId", Json::Text(&self.row_id)),
+        ];
         match &self.content {
-            RevisionContent::Deleted => object.text("content", "deleted"),
+            RevisionContent::Deleted => fields.push(("content", Json::Text("deleted"))),
             RevisionContent::Value(value) => {
-                let object = object
-                    .text("content", "value")
-                    .value("value", value.clone());
-                match &self.collaborative {
-                    Some(collaborative) => object.value("collaborative", collaborative.clone()),
-                    None => object,
+                fields.push(("content", Json::Text("value")));
+                fields.push(("value", Json::Value(value)));
+                if let Some(collaborative) = &self.collaborative {
+                    fields.push(("collaborative", Json::Value(collaborative)));
                 }
             }
         }
-        .finish()
+        Json::Object(fields)
     }
 
     /// The after-image as the store queues it; the creation time it records is checked and
@@ -509,17 +531,17 @@ pub struct RevisionCheckpoint {
 }
 
 impl RevisionCheckpoint {
-    fn value(&self) -> Value {
-        let object = Object::default()
-            .value("ordinal", ordinal(self.ordinal))
-            .text("operation", &self.operation)
-            .text("table", &self.table)
-            .text("rowId", &self.row_id);
-        match &self.revision {
-            Some(revision) => object.value("revision", revision.clone()),
-            None => object,
+    fn json(&self) -> Json<'_> {
+        let mut fields = vec![
+            ("ordinal", Json::Owned(ordinal(self.ordinal))),
+            ("operation", Json::Text(&self.operation)),
+            ("table", Json::Text(&self.table)),
+            ("rowId", Json::Text(&self.row_id)),
+        ];
+        if let Some(revision) = &self.revision {
+            fields.push(("revision", Json::Value(revision)));
         }
-        .finish()
+        Json::Object(fields)
     }
 
     /// The `ordinal`th checkpoint the store queued, its revision as Convex JSON.

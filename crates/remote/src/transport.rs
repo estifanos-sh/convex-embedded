@@ -108,10 +108,12 @@ impl HostIngress {
     /// A wake is never lost: the queued signal only rouses the receiver, and the flag it sets
     /// outlives a full channel and a [`HostIngressReceiver::reset`]. A disconnected actor arms
     /// one wake at a time and waits for it, so a wake dropped there would leave it waiting for
-    /// good.
+    /// good. Only a wake that raises the flag queues a signal: wakes the receiver has yet to take
+    /// are one, so they never pile up behind the frames.
     pub fn wake(&self) {
-        self.woken.store(true, Ordering::Release);
-        self.signals.try_send(HostSignal::Wake).ok();
+        if !self.woken.swap(true, Ordering::AcqRel) {
+            self.signals.try_send(HostSignal::Wake).ok();
+        }
     }
 }
 

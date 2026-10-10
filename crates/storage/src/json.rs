@@ -243,6 +243,28 @@ pub fn write(value: &Value, out: &mut String) {
     }
 }
 
+/// Appends `text` as a JSON string, as [`write`] writes a string value.
+pub fn write_text(text: &str, out: &mut String) {
+    string(out, text);
+}
+
+/// The length of `text` as a JSON string, as [`write_text`] writes it.
+#[must_use]
+pub fn text_size(text: &str) -> usize {
+    quoted(text)
+}
+
+/// Appends `bytes` as Convex JSON, as [`write`] writes a bytes value.
+pub fn write_bytes(bytes: &[u8], out: &mut String) {
+    tagged(out, "$bytes", bytes);
+}
+
+/// The length of `len` bytes as Convex JSON, as [`write_bytes`] writes them.
+#[must_use]
+pub fn bytes_size(len: usize) -> usize {
+    tagged_size("$bytes", len)
+}
+
 /// `{"<tag>":"<base64 of bytes>"}`.
 fn tagged(out: &mut String, tag: &str, bytes: &[u8]) {
     out.push('{');

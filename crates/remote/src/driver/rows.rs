@@ -1436,6 +1436,13 @@ impl RowsLane {
         let mut settled = Vec::new();
         let mut pending = std::mem::take(&mut self.untaken).into_iter();
         while let Some(page_id) = pending.next() {
+            // A take-up holds one batch of answers and the history they need; the rest wait,
+            // untaken, for the turns after it.
+            if answers.0.len() == PAGE_BATCH {
+                self.untaken.insert(page_id);
+                self.untaken.extend(pending);
+                break;
+            }
             match self.watch_answer(session, &page_id, &mut answers, &mut rebase, &mut settled) {
                 Ok(false) => {}
                 Ok(true) => {
@@ -1483,7 +1490,7 @@ impl RowsLane {
             Some(result) => return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, result)),
             None => return Ok(false),
         };
-        match Watch::decode(value.clone())? {
+        match Watch::decode(value)? {
             Watched::Rebase(epoch) => *rebase = Some(epoch),
             Watched::Split => self.backlog.push_back(page_id.to_owned()),
             Watched::Page(answer) => {

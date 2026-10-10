@@ -98,8 +98,12 @@ pub fn spawn(future: BoxFuture<'static, ()>) {
 /// The executor thread, polling every future it is fed until its feed closes and they all finish.
 fn start() -> Sender<BoxFuture<'static, ()>> {
     let (sender, mut receiver) = unbounded::<BoxFuture<'static, ()>>();
-    std::thread::Builder::new()
-        .name("convex-embedded-executor".to_owned())
+    let thread = std::thread::Builder::new().name("convex-embedded-executor".to_owned());
+    // A wasm thread's stack is linear memory held for its whole life; a native one is reserved
+    // address space, so only the browser module sizes it.
+    #[cfg(target_arch = "wasm32")]
+    let thread = thread.stack_size(crate::stack::STACK_BYTES);
+    thread
         .spawn(move || {
             block_on(async move {
                 let mut running = FuturesUnordered::new();

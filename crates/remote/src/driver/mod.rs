@@ -54,9 +54,6 @@ const DOWNLOAD_DRAIN_LIMIT: usize = 4;
 /// push carries the sequence itself, so a report only prunes what the last push left behind.
 const PROGRESS_IDLE_MS: u64 = 1_000;
 const MAX_CHECKPOINT_CHUNK_BYTES: usize = storage::WIRE_BLOB_CHUNK_BYTES;
-/// How many merge history pulls a single page may hold open at once. Serially a page costs one
-/// hosted round trip per field, so a fresh replica's first pull could not finish inside any tick.
-const MAX_CONCURRENT_HISTORY_REQUESTS: usize = 8;
 const RECONNECT_RETRY_DELAY: Duration = Duration::from_millis(250);
 
 /// The pull subscription a client publishes (§11 D3): the query `fn(args)` the server re-runs to

@@ -1,4 +1,4 @@
-include!("src/web/stack.rs");
+include!("../remote/src/stack.rs");
 
 fn main() {
     // The browser artifact exports its own calls; only the N-API addon links N-API.

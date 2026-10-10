@@ -319,7 +319,7 @@ impl Session {
         let connected = self.ensure_connected().await?;
         let (request_id, mut result) = self
             .base
-            .mutation_with_request_id(path.into_udf_path(), args);
+            .mutation_with_request_id(path.into_udf_path(), SyncClient::serialize(args));
         let sent = connected + self.flush_outbound().await?;
         let mut tick = RemoteTick {
             sent,

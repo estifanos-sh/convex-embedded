@@ -9,7 +9,7 @@ use super::{
     dispatch::PushLane,
     session::{function_result_error, Session},
     staged::StagedImage,
-    MAX_CHECKPOINT_CHUNK_BYTES, MAX_CONCURRENT_HISTORY_REQUESTS,
+    MAX_CHECKPOINT_CHUNK_BYTES,
 };
 use crate::{
     codec, protocol, pull,
@@ -114,8 +114,10 @@ pub(crate) struct History {
 
 impl History {
     /// Fetch the merge history a page needs: the fields it is behind on read together, up to
-    /// [`WIRE_HISTORY_FIELDS`] a request, and each image it installs on its own, keeping at most
-    /// [`MAX_CONCURRENT_HISTORY_REQUESTS`] hosted requests outstanding.
+    /// [`WIRE_HISTORY_FIELDS`] a request, and each image it installs on its own, one request
+    /// outstanding at a time. Any answer may run to Convex's 16 MiB return limit
+    /// (<https://docs.convex.dev/production/state/limits>), so one answer is the bound on what the
+    /// window holds in flight; a count of requests would bound nothing.
     pub(crate) async fn prepare_page(
         &mut self,
         session: &mut Session,
@@ -201,7 +203,7 @@ impl History {
         window: &mut Window,
     ) -> RemoteResult<()> {
         let mut deferred = Vec::new();
-        while window.open.len() < MAX_CONCURRENT_HISTORY_REQUESTS {
+        while window.open.is_empty() {
             let mut batch: Vec<(usize, MergeRequestKey)> = Vec::new();
             let mut image = None;
             let mut skipped = Vec::new();
@@ -472,10 +474,14 @@ pub(super) fn apply_causal_answer(
             return Ok(false);
         }
     };
-    // A field this replica has never held starts from the image the deployment offers; one it
-    // holds pages the tail it lacks.
-    if effects.is_empty() && cursor.is_none() {
+    // A field this replica has never held starts from the image the deployment offers, and so
+    // does one whose tail runs past this page: the image is staged in the store as it arrives and
+    // the tail past its cut is bounded, where a long tail would be held whole until the page is
+    // staged. A held field pages a tail that ends here.
+    if (effects.is_empty() && cursor.is_none()) || !page.is_done {
         if let Some(fold) = page.checkpoint {
+            effects.clear();
+            effect_ids.clear();
             install(fold, checkpoint, cursor, image);
             return Ok(false);
         }
