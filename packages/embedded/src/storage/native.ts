@@ -237,6 +237,11 @@ export class NativeStore implements StoreBinding {
           const mapping = await id.hostedRead(table, convexId);
           return mapping === null ? undefined : decodeMapping(mapping);
         },
+        peek: (table, convexId) => {
+          const mapping = id.hostedPeek(table, convexId);
+          return mapping === null ? undefined : decodeMapping(mapping);
+        },
+        any: (table) => maybe(id.hostedAny(table)),
       },
       page: {
         read: async (table, after, limit) =>
@@ -247,16 +252,18 @@ export class NativeStore implements StoreBinding {
       write: async (input) => file.write(input),
       read: async (storageId) => maybe(await file.read(storageId)),
       delete: async (storageId) => file.delete(storageId),
+      page: { read: async (walk) => file.list(walk) },
+      waiting: { read: async () => file.waiting() },
     };
     this.upload = { read: async (after, limit) => upload.list(after ?? undefined, limit) };
     this.schedule = {
       write: async (job) => schedule.write(job),
-      read: async (after, limit) => schedule.list(after ?? undefined, limit),
+      read: async (walk) => schedule.list(walk),
       job: { read: async (jobId) => maybe(await schedule.jobRead(jobId)) },
       wake: { read: async (local) => maybe(await schedule.wakeRead(local)) },
       lease: { write: async (nowMs, local) => maybe(await schedule.leaseWrite(nowMs, local)) },
       complete: async (jobId, nowMs) => maybe(await schedule.complete(jobId, nowMs)),
-      fail: async (jobId, nowMs) => maybe(await schedule.fail(jobId, nowMs)),
+      fail: async (jobId, nowMs, error) => maybe(await schedule.fail(jobId, nowMs, error)),
       cancel: async (jobId, nowMs, local) => maybe(await schedule.cancel(jobId, nowMs, local)),
     };
     this.remote = {

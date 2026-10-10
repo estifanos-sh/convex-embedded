@@ -2,6 +2,7 @@ use super::scoped;
 use crate::store::{
     FileMetadata, FileStore, IdMapping, IdMappingContent, PendingUpload, StorageError, UploadLease,
 };
+use crate::types::Walk;
 
 scoped! { File }
 
@@ -11,6 +12,22 @@ impl File<'_> {
             let identity = txn.identity_key.read();
             txn.driver
                 .keys(&mut |keys| keys.file_read(&identity, storage_id))
+        })
+    }
+
+    /// The files `page` walks.
+    pub fn page(&self, page: &Walk<'_>) -> Result<Vec<FileMetadata>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver.keys(&mut |keys| keys.file_page(&identity, page))
+        })
+    }
+
+    /// Whether any hosted file a held page names still waits for its bytes.
+    pub fn waiting(&self) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver.keys(&mut |keys| keys.download_has(&identity))
         })
     }
 

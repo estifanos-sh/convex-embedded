@@ -7,9 +7,10 @@ impl Txn<'_> {
         expected: &str,
         state: ScheduledState,
         now_ms: i64,
+        error: Option<&str>,
     ) -> Result<Option<ScheduledJob>, StorageError> {
         self.atomic(|| {
-            let updated = self.schedule_state(job_id, expected, state, now_ms)?;
+            let updated = self.schedule_state(job_id, expected, state, now_ms, error)?;
             if let Some(updated) = &updated {
                 self.origin_schedule_write(updated)?;
             }
@@ -35,6 +36,7 @@ impl Txn<'_> {
             ScheduledState::PENDING,
             ScheduledState::Canceled,
             now_ms,
+            None,
         )
     }
 
@@ -50,6 +52,7 @@ impl Txn<'_> {
             ScheduledState::PENDING,
             ScheduledState::Canceled,
             now_ms,
+            None,
         )? {
             return Ok(Some(job));
         }
@@ -62,6 +65,7 @@ impl Txn<'_> {
                 ScheduledState::COMPLETE,
                 ScheduledState::Canceled,
                 now_ms,
+                None,
             );
         }
         Ok(None)
@@ -88,6 +92,7 @@ impl Txn<'_> {
             ScheduledState::RUNNING,
             ScheduledState::Complete,
             completion.now_ms,
+            None,
         )?;
         if let Some(completed) = &completed {
             self.origin_schedule_write(completed)?;
@@ -140,6 +145,7 @@ impl Txn<'_> {
                             current.state.as_str(),
                             ScheduledState::Complete,
                             now_ms,
+                            None,
                         )?
                         .is_none()
                     {
@@ -184,12 +190,14 @@ impl Txn<'_> {
         &self,
         job_id: &str,
         now_ms: i64,
+        error: &str,
     ) -> Result<Option<ScheduledJob>, StorageError> {
         if let Some(job) = self.schedule_state(
             job_id,
             ScheduledState::RUNNING,
             ScheduledState::Failed,
             now_ms,
+            Some(error),
         )? {
             self.origin_schedule_write(&job)?;
             return Ok(Some(job));
@@ -199,6 +207,7 @@ impl Txn<'_> {
             ScheduledState::PENDING,
             ScheduledState::Failed,
             now_ms,
+            Some(error),
         )?;
         if let Some(job) = &job {
             self.origin_schedule_write(job)?;
@@ -212,9 +221,11 @@ impl Txn<'_> {
         expected: &str,
         state: ScheduledState,
         now_ms: i64,
+        error: Option<&str>,
     ) -> Result<Option<ScheduledJob>, StorageError> {
         let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.schedule_transition(&identity, job_id, expected, state, now_ms))
+        self.driver.keys(&mut |keys| {
+            keys.schedule_transition(&identity, job_id, expected, state, now_ms, error)
+        })
     }
 }

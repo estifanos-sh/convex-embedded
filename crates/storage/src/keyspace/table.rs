@@ -9,6 +9,7 @@ use std::ops::Bound;
 use super::key::{Fields, Key};
 use super::Keys;
 use crate::error::StorageError;
+use crate::types::{Order, Walk};
 
 const TABLES: u8 = 0x13;
 
@@ -72,6 +73,8 @@ pub(crate) enum Table {
     MergeRendered = 59,
     FileHolders = 60,
     FileHoldersByFile = 61,
+    FilesByCreated = 62,
+    SchedulesByCreated = 63,
 }
 
 impl Table {
@@ -84,7 +87,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 44] = [
+    pub(crate) const GENERATION: [Self; 46] = [
         Self::Meta,
         Self::MutationsByOwner,
         Self::Mutations,
@@ -129,6 +132,8 @@ impl Table {
         Self::MergeRendered,
         Self::FileHolders,
         Self::FileHoldersByFile,
+        Self::FilesByCreated,
+        Self::SchedulesByCreated,
     ];
 
     /// Each of `tables` by name and tag, and the encodings every table shares.
@@ -159,6 +164,54 @@ impl Table {
 }
 
 impl Keys<'_> {
+    /// The ids of `identity`'s entries `page` walks: by `by_created`, keyed `[identity][created
+    /// time][id]`, or by `by_id`, keyed `[identity][id]`.
+    pub(crate) fn ordered_ids(
+        &mut self,
+        identity: &str,
+        by_created: Table,
+        by_id: Table,
+        page: &Walk<'_>,
+    ) -> Result<Vec<String>, StorageError> {
+        let (prefix, after) = if page.created {
+            let prefix = self.key(by_created, &[identity]);
+            let after = page.time.map(|time| {
+                let key = prefix.clone().int(time);
+                match page.id {
+                    Some(id) => key.text(id),
+                    None => key,
+                }
+                .into_bytes()
+            });
+            (prefix, after)
+        } else {
+            let prefix = self.key(by_id, &[identity]);
+            let after = page
+                .id
+                .map(|id| self.key(by_id, &[identity, id]).into_bytes());
+            (prefix, after)
+        };
+        let created = page.created;
+        let mut ids = Vec::new();
+        self.range(
+            &prefix,
+            after.as_deref(),
+            match page.order {
+                Order::Asc => lsm::Order::Asc,
+                Order::Desc => lsm::Order::Desc,
+            },
+            page.limit,
+            &mut |mut fields, _| {
+                if created {
+                    fields.int()?;
+                }
+                ids.push(fields.text()?);
+                Ok(true)
+            },
+        )?;
+        Ok(ids)
+    }
+
     /// The prefix every key of `table` shares, in the active generation.
     pub(crate) fn table(&self, table: Table) -> Key {
         Self::table_at(table, self.generation)

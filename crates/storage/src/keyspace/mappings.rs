@@ -202,6 +202,26 @@ impl Keys<'_> {
             .next())
     }
 
+    /// The least hosted id a live mapping of `table` names, else a deleted one's.
+    pub(crate) fn id_mapping_any(
+        &mut self,
+        identity: &str,
+        table: &str,
+    ) -> Result<Option<String>, StorageError> {
+        for space in [Table::IdMappingsByConvex, Table::IdMappingsDeletedByConvex] {
+            let prefix = self.key(space, &[identity, table]);
+            let mut found = None;
+            self.range(&prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
+                found = Some(fields.text()?);
+                Ok(false)
+            })?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
+
     /// The mapping hosted id `convex_id` names: its live mapping, else the deleted one created
     /// last.
     pub(crate) fn id_mapping_hosted(

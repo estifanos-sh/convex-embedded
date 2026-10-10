@@ -1,5 +1,5 @@
-//! Scheduled jobs: `[schedules][identity][job]` → the job, and `[by state][identity][state]
-//! [due time][job]` → empty, so the earliest pending due time is the first entry of its state. A
+//! Scheduled jobs: `[schedules][identity][job]` → the job, `[by created][identity][created time]
+//! [job]` → empty, and `[by state][identity][state][due time][job]` → empty, so the earliest pending due time is the first entry of its state. A
 //! job of a device-only function is also indexed under `[local by state]`, so a device that
 //! replicates finds the jobs it runs without passing the deployment's.
 
@@ -8,6 +8,7 @@ use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
+use crate::types::Walk;
 use crate::types::{ScheduledFunctionKind, ScheduledJob, ScheduledState};
 
 #[cold]
@@ -30,6 +31,7 @@ fn encode(job: &ScheduledJob) -> Vec<u8> {
         .opt_bytes(job.state.owner().as_ref().map(<[u8; 16]>::as_slice))
         .int(job.created_time)
         .int(job.updated_time)
+        .opt_text(job.error.as_deref())
         .into_bytes()
 }
 
@@ -53,6 +55,7 @@ fn decode(job_id: String, bytes: &[u8]) -> Result<ScheduledJob, StorageError> {
         state,
         created_time: values.int()?,
         updated_time: values.int()?,
+        error: values.opt_text()?,
     })
 }
 
@@ -79,6 +82,17 @@ impl Keys<'_> {
     }
 
     fn schedule_index(&mut self, identity: &str, job: &ScheduledJob, write: bool) {
+        let created = self
+            .table(Table::SchedulesByCreated)
+            .text(identity)
+            .int(job.created_time)
+            .text(&job.job_id)
+            .into_bytes();
+        if write {
+            self.write(created, Vec::new());
+        } else {
+            self.delete(created);
+        }
         for local in [false, true] {
             if local && !job.local() {
                 continue;
@@ -116,7 +130,7 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Moves the job from `expected` to `state` at `now_ms`, answering the job as written, or
+    /// Moves the job from `expected` to `state` at `now_ms`, failed with `error`, answering the job as written, or
     /// `None` when it is not in `expected`.
     pub(crate) fn schedule_transition(
         &mut self,
@@ -125,6 +139,7 @@ impl Keys<'_> {
         expected: &str,
         state: ScheduledState,
         now_ms: i64,
+        error: Option<&str>,
     ) -> Result<Option<ScheduledJob>, StorageError> {
         let Some(job) = self.schedule_read(identity, job_id)? else {
             return Ok(None);
@@ -135,6 +150,7 @@ impl Keys<'_> {
         let job = ScheduledJob {
             state,
             updated_time: now_ms,
+            error: error.map(str::to_owned),
             ..job
         };
         self.schedule_write(identity, &job)?;
@@ -156,27 +172,17 @@ impl Keys<'_> {
         Ok(next)
     }
 
-    /// Up to `limit` jobs of `identity` past the job `after`, by id.
+    /// The jobs of `identity` `page` walks.
     pub(crate) fn schedule_page(
         &mut self,
         identity: &str,
-        after: Option<&str>,
-        limit: usize,
+        page: &Walk<'_>,
     ) -> Result<Vec<ScheduledJob>, StorageError> {
-        let prefix = self.key(Table::Schedules, &[identity]);
-        let after =
-            after.map(|job_id| self.key(Table::Schedules, &[identity, job_id]).into_bytes());
-        let mut jobs = Vec::new();
-        self.range(
-            &prefix,
-            after.as_deref(),
-            lsm::Order::Asc,
-            limit,
-            &mut |mut fields, value| {
-                jobs.push(decode(fields.text()?, value)?);
-                Ok(true)
-            },
-        )?;
+        let ids = self.ordered_ids(identity, Table::SchedulesByCreated, Table::Schedules, page)?;
+        let mut jobs = Vec::with_capacity(ids.len());
+        for job_id in ids {
+            jobs.extend(self.schedule_read(identity, &job_id)?);
+        }
         Ok(jobs)
     }
 

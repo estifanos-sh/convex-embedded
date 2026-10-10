@@ -225,6 +225,7 @@ fn job(id: String, name: &str, kind: ScheduledFunctionKind, state: ScheduledStat
         state,
         created_time: 1,
         updated_time: 2,
+        error: (state == ScheduledState::Failed).then(|| "Uncaught Error: sample".to_owned()),
     }
 }
 
@@ -867,7 +868,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         Table::RemoteRetiredReplicas => keys.retired_write(IDENTITY, &OWNER),
         Table::Files => {
             for full in BRANCHES {
-                keys.file_write(IDENTITY, &file(full));
+                keys.file_write(IDENTITY, &file(full))?;
             }
         }
         Table::IdMappings => {
@@ -966,6 +967,8 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::IdMappingsByConvex
         | Table::IdMappingsDeletedByConvex
         | Table::UploadsByCreated
+        | Table::FilesByCreated
+        | Table::SchedulesByCreated
         | Table::RemoteEnvelopes
         | Table::SchedulesByState
         | Table::SchedulesLocalByState => {}

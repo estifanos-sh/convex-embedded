@@ -120,7 +120,11 @@ export const BINDING_DECLARATION = {
         state: "ScheduledState",
         createdTime: "i64",
         updatedTime: "i64",
+        error: "str?",
       },
+    },
+    Walk: {
+      fields: { created: "bool", order: "Order", time: "i64?", id: "str?", limit: "u32" },
     },
     WriteBatch: {
       fields: {
@@ -534,18 +538,29 @@ export const BINDING_DECLARATION = {
     "id.read": { args: { table: "str", localId: "str" }, returns: "IdMapping?" },
     "id.pending": { args: { table: "str", localId: "str" }, returns: "bool" },
     "id.hostedRead": { args: { table: "str", convexId: "str" }, returns: "IdMapping?" },
+    "id.hostedPeek": {
+      mode: "sync",
+      args: { table: "str", convexId: "str" },
+      returns: "IdMapping?",
+    },
+    "id.hostedAny": { mode: "sync", args: { table: "str" }, returns: "str?" },
     "id.list": { args: { table: "str", after: "str?", limit: "u32" }, returns: "IdMapping[]" },
     "file.write": { args: { input: "FileStore" } },
     "file.read": { args: { storageId: "str" }, returns: "FileMetadata?" },
     "file.delete": { args: { storageId: "str" } },
+    "file.list": { args: { walk: "Walk" }, returns: "FileMetadata[]" },
+    "file.waiting": { returns: "bool" },
     "upload.list": { args: { after: "str?", limit: "u32" }, returns: "PendingUpload[]" },
     "schedule.write": { args: { job: "ScheduledJob" } },
-    "schedule.list": { args: { after: "str?", limit: "u32" }, returns: "ScheduledJob[]" },
+    "schedule.list": { args: { walk: "Walk" }, returns: "ScheduledJob[]" },
     "schedule.jobRead": { args: { jobId: "str" }, returns: "ScheduledJob?" },
     "schedule.wakeRead": { args: { local: "bool" }, returns: "i64?" },
     "schedule.leaseWrite": { args: { nowMs: "i64", local: "bool" }, returns: "ScheduledJob?" },
     "schedule.complete": { args: { jobId: "str", nowMs: "i64" }, returns: "ScheduledJob?" },
-    "schedule.fail": { args: { jobId: "str", nowMs: "i64" }, returns: "ScheduledJob?" },
+    "schedule.fail": {
+      args: { jobId: "str", nowMs: "i64", error: "str" },
+      returns: "ScheduledJob?",
+    },
     "schedule.cancel": {
       args: { jobId: "str", nowMs: "i64", local: "bool" },
       returns: "ScheduledJob?",

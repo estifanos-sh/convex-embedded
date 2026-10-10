@@ -109,7 +109,8 @@ impl Origin {
                 .text(job.state.as_str())
                 .opt_bytes(job.state.owner().as_ref().map(<[u8; 16]>::as_slice))
                 .int(job.created_time)
-                .int(job.updated_time),
+                .int(job.updated_time)
+                .opt_text(job.error.as_deref()),
             Self::Upload(upload) => record
                 .text(&upload.local_storage_id)
                 .text(&upload.sha256)
@@ -238,6 +239,7 @@ impl Origin {
             },
             created_time: values.int()?,
             updated_time: values.int()?,
+            error: values.opt_text()?,
         })
     }
 

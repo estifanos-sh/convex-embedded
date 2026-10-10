@@ -77,6 +77,18 @@ impl Local<'_> {
 }
 
 impl Hosted<'_> {
+    /// A hosted id of `table` some mapping names, live or deleted: every id of one deployment
+    /// table carries the same table number.
+    pub fn any(&self, table: &str) -> Result<Option<String>, StorageError> {
+        self.store.read(|txn| {
+            Ident::decode(table)?;
+            txn.store().validate_id_mapping_table(table)?;
+            let identity = txn.identity_key.read();
+            txn.driver
+                .keys(&mut |keys| keys.id_mapping_any(&identity, table))
+        })
+    }
+
     /// Binds the ids `table`'s validator types in `value` to the hosted ids they map to; whether
     /// any changed.
     pub fn bind(&self, table: &str, value: &mut value::Value) -> Result<bool, StorageError> {

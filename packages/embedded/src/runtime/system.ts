@@ -6,13 +6,23 @@ import type {
 } from "convex/server";
 import type { GenericId as Id } from "convex/values";
 import type { StoreBinding } from "../storage/binding";
-import type { Bound, ReadSpec, ScheduledJob, StoredDoc, TableDef } from "../storage/types";
+import type {
+  Bound,
+  DocPage,
+  FileMetadata,
+  ReadSpec,
+  ScheduledJob,
+  StoredDoc,
+  TableDef,
+  Walk,
+} from "../storage/types";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 import { sha256Base64 } from "../storage/file";
 import type { Effects } from "./effects";
-import { hosted, known, owner } from "./doc";
+import { hosted, known, localized, owner } from "./doc";
 import { Query, type QueryStore, type ReadTracker, typed } from "./query";
 import type { Meter } from "./meter";
+import type { Staged } from "./transaction";
 import { Value } from "./value";
 
 type Table = TableNamesInDataModel<SystemDataModel>;
@@ -35,14 +45,13 @@ const PAGE = 256;
 
 /**
  * `ctx.db.system`: Convex's virtual `_storage` and `_scheduled_functions` tables, read from the
- * files and jobs the device holds. Inside a mutation, the file deletes and the jobs it scheduled or
- * canceled read back as they will commit. A query reads its whole table, as neither source is held
- * in creation order.
+ * files and jobs the device holds, each walked in the store by creation time or by id. Inside a
+ * mutation, the file deletes and the jobs it scheduled or canceled read back as they will commit.
  */
 export class System implements SystemReader {
   readonly doc: QueryStore["doc"] = {
     read: async (table, id) => (await this.row(table, id)) ?? undefined,
-    page: { read: async (spec) => ({ docs: await this.page(spec), cursor: null }) },
+    page: { read: (spec) => this.page(spec) },
     count: { read: () => Promise.resolve(null) },
     search: {
       read: () => Promise.reject(unsearched()),
@@ -55,6 +64,7 @@ export class System implements SystemReader {
     private readonly tracker?: ReadTracker,
     private readonly effects?: Effects,
     private readonly meter?: Meter,
+    private readonly mappings?: Staged,
   ) {}
 
   get<T extends Table>(
@@ -91,13 +101,23 @@ export class System implements SystemReader {
     );
   }
 
-  /** A hosted id earns the brand by its encoding; only a read through its mapping finds its row. */
+  /**
+   * A hosted id normalizes to the device's id for it. A file's alias is recorded, as a pull
+   * records one, so the file adopts it when it arrives; no hosted job ever reaches the device.
+   */
   normalizeId<T extends Table>(table: T, id: string): Id<T> | null {
     if (!table.startsWith("_"))
       throw new EmbeddedInvalidArgumentError(
         "User tables can only be accessed from db.normalizeId().",
       );
-    return TABLES.has(table) ? known(table, id) : null;
+    if (!TABLES.has(table)) return null;
+    if (owner(id) !== undefined || hosted(id) === undefined || this.store.remote === undefined)
+      return known(table, id);
+    const local = localized(this.store, table, id);
+    if (local === null) return null;
+    if (!local.mapped && table === "_storage")
+      this.mappings?.alias(table, local.id, id, this.store.clock.read());
+    return known(table, local.id);
   }
 
   /**
@@ -149,20 +169,13 @@ export class System implements SystemReader {
       if ((await this.store.id.read("_storage", id))?.mapping === "mapped") this.tracker?.wait?.();
       return undefined;
     }
-    const { storageId, sha256, size, contentType, createdTime } = metadata;
-    return {
-      _id: storageId,
-      _creationTime: createdTime,
-      sha256: sha256Base64(sha256),
-      size,
-      ...(contentType === undefined ? {} : { contentType }),
-    };
+    return rendered(metadata);
   }
 
   /**
    * A job's `_scheduled_functions` document, as convex-backend's `PublicScheduledJob` renders it:
-   * its canonical path, its arguments as a one-element array, and its state renamed to `kind`.
-   * The device keeps no failure message, so a failed job's `error` is empty.
+   * its canonical path, its arguments as a one-element array, and its state renamed to `kind`,
+   * a failed one's with its error.
    */
   private job(job: ScheduledJob): StoredDoc {
     const canceled = this.effects?.cancels.find(({ jobId }) => jobId === job.jobId);
@@ -178,19 +191,21 @@ export class System implements SystemReader {
       args: [Value.clone(job.args)],
       scheduledTime: job.dueTime,
       ...(settled ? { completedTime: updatedTime } : {}),
-      state: { ...STATES[state] },
+      state:
+        state === "failed" ? { kind: "failed", error: job.error ?? "" } : { kind: STATES[state] },
     };
   }
 
-  /** Every row of a system table in the read's index order, within its bounds and past its key. */
-  private async page(spec: ReadSpec): Promise<StoredDoc[]> {
-    const fields = [
-      ...new Set([
-        ...(INDEXES.find(({ name }) => name === spec.index)?.fields ?? []),
-        "_creationTime",
-        "_id",
-      ]),
-    ];
+  /**
+   * One page of a system table in the read's index order, walked in the store from the read's
+   * cursor, its resumption key or its near bound, and ended at its far bound. The jobs a mutation
+   * scheduled are laid in where they fall.
+   */
+  private async page(spec: ReadSpec): Promise<DocPage> {
+    this.tracker?.table(changed(spec.table));
+    if (spec.table === "_storage" && (await this.store.file.waiting.read())) this.tracker?.wait?.();
+    const created = spec.index !== "by_id";
+    const fields = created ? ["_creationTime", "_id"] : ["_id", "_creationTime"];
     const key = (doc: StoredDoc): unknown[] => fields.map((field) => doc[field]);
     const direction = spec.order === "desc" ? -1 : 1;
     const order = (a: readonly unknown[], b: readonly unknown[]): number => {
@@ -200,53 +215,146 @@ export class System implements SystemReader {
       }
       return 0;
     };
-    const after = spec.resumeAfterKey;
-    return (await this.rows(spec.table))
+    const bounds = spec.bounds ?? [];
+    const after = decodeKey(spec.cursor) ?? spec.resumeAfterKey;
+    const walk: Walk = {
+      created,
+      order: spec.order,
+      limit: Math.max(1, spec.pageSize ?? PAGE),
+      ...start(created, spec.order, bounds[0], after),
+    };
+    const { rows, end } = await this.walk(spec.table, walk);
+    const near =
+      after === undefined && !created && bounds[0]?.kind === "range"
+        ? await this.edge(spec.table, spec.order, bounds[0])
+        : undefined;
+    const staged = (spec.table === "_scheduled_functions" ? (this.effects?.schedules ?? []) : [])
+      .map((job) => this.job(job))
       .filter(
         (doc) =>
-          within(spec.bounds ?? [], key(doc)) &&
-          (after === undefined || order(key(doc), after) > 0),
-      )
-      .sort((a, b) => order(key(a), key(b)));
+          (after === undefined || order(key(doc), after) > 0) &&
+          (end === undefined || order(key(doc), end) <= 0),
+      );
+    const byId = new Map<string, StoredDoc>();
+    for (const doc of [...(near === undefined ? [] : [near]), ...rows, ...staged])
+      if (within(bounds, key(doc))) byId.set(doc._id, doc);
+    const docs = [...byId.values()].sort((a, b) => order(key(a), key(b)));
+    return {
+      docs,
+      cursor: end !== undefined && within(bounds, end) ? JSON.stringify(end) : null,
+    };
   }
 
-  private async rows(table: string): Promise<StoredDoc[]> {
-    this.tracker?.table(changed(table));
-    const rows: StoredDoc[] = [];
+  /**
+   * The rows `walk` reads of a system table, as this function sees them, and the store key of the
+   * last entry when the walk filled its page, which the next page walks past.
+   */
+  private async walk(
+    table: string,
+    walk: Walk,
+  ): Promise<{ rows: StoredDoc[]; end: unknown[] | undefined }> {
+    const place = (time: number, id: string): unknown[] => (walk.created ? [time, id] : [id, time]);
     switch (table) {
-      case "_storage":
-        for (let after: string | null = null; ;) {
-          const mappings = await this.store.id.page.read("_storage", after, PAGE);
-          for (const { localId, mapping } of mappings) {
-            if (mapping === "deleted" || this.effects?.deletes.has(localId) === true) continue;
-            const file = await this.file(localId);
-            if (file !== undefined) rows.push(file);
-          }
-          if (mappings.length < PAGE) return rows;
-          after = mappings.at(-1)?.localId ?? null;
-        }
-      case "_scheduled_functions":
-        for (let after: string | null = null; ;) {
-          const jobs = await this.store.schedule.read(after, PAGE);
-          for (const job of jobs) rows.push(this.job(job));
-          if (jobs.length < PAGE) break;
-          after = jobs.at(-1)?.jobId ?? null;
-        }
-        for (const job of this.effects?.schedules ?? []) rows.push(this.job(job));
-        return rows;
+      case "_storage": {
+        const files = await this.store.file.page.read(walk);
+        const last = files.length === walk.limit ? files.at(-1) : undefined;
+        return {
+          rows: files
+            .filter(({ storageId }) => this.effects?.deletes.has(storageId) !== true)
+            .map(rendered),
+          end: last === undefined ? undefined : place(last.createdTime, last.storageId),
+        };
+      }
+      case "_scheduled_functions": {
+        const jobs = await this.store.schedule.read(walk);
+        const last = jobs.length === walk.limit ? jobs.at(-1) : undefined;
+        return {
+          rows: jobs.map((job) => this.job(job)),
+          end: last === undefined ? undefined : place(last.createdTime, last.jobId),
+        };
+      }
       default:
         throw new EmbeddedInvalidArgumentError(`unknown table: ${table}`);
     }
   }
+
+  /** The row an inclusive id bound names, which a walk past that id leaves out. */
+  private async edge(
+    table: string,
+    order: "asc" | "desc",
+    bound: Extract<Bound, { kind: "range" }>,
+  ): Promise<StoredDoc | undefined> {
+    const [value, inclusive] =
+      order === "asc" ? [bound.lower, bound.lowerInclusive] : [bound.upper, bound.upperInclusive];
+    if (inclusive !== true || typeof value !== "string") return undefined;
+    return (await this.row(table, value)) ?? undefined;
+  }
+}
+
+/**
+ * Where a walk starts: past the key it resumes after, else at its near bound. By creation time a
+ * bound is a time, and the device's are whole milliseconds; by id an inclusive bound's own row is
+ * read apart (`edge`), as the walk starts past it.
+ */
+function start(
+  created: boolean,
+  order: "asc" | "desc",
+  bound: Bound | undefined,
+  after: readonly unknown[] | undefined,
+): Pick<Walk, "time" | "id"> {
+  if (after !== undefined) {
+    const [first, second] = after;
+    if (!created) return typeof first === "string" ? { id: first } : {};
+    return typeof first === "number"
+      ? { time: first, ...(typeof second === "string" ? { id: second } : {}) }
+      : {};
+  }
+  if (bound === undefined) return {};
+  const [value, inclusive] =
+    bound.kind === "eq"
+      ? [bound.value, true]
+      : order === "asc"
+        ? [bound.lower, bound.lowerInclusive]
+        : [bound.upper, bound.upperInclusive];
+  if (inclusive === undefined) return {};
+  if (!created) return typeof value === "string" ? { id: value } : {};
+  if (typeof value !== "number" || !Number.isFinite(value)) return {};
+  // A time with no id stands before every entry created then: ascending a walk past it reads
+  // them, descending it reads below them.
+  if (order === "asc") return { time: inclusive ? Math.ceil(value) : Math.floor(value) + 1 };
+  return { time: inclusive ? Math.floor(value) + 1 : Math.ceil(value) };
+}
+
+/** The store key a page's cursor names, or `undefined` for no cursor or another read's. */
+function decodeKey(cursor: string | undefined): unknown[] | undefined {
+  if (cursor === undefined) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(cursor);
+    return Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A file's `_storage` document (convex-backend `file_storage/virtual_table.rs`). */
+function rendered(metadata: FileMetadata): StoredDoc {
+  const { storageId, sha256, size, contentType, createdTime } = metadata;
+  return {
+    _id: storageId,
+    _creationTime: createdTime,
+    sha256: sha256Base64(sha256),
+    size,
+    ...(contentType === undefined ? {} : { contentType }),
+  };
 }
 
 /** Convex's public job states (`SystemDataModel`) for the device's. */
-const STATES: Readonly<Record<ScheduledJob["state"], { kind: string; error?: string }>> = {
-  pending: { kind: "pending" },
-  running: { kind: "inProgress" },
-  complete: { kind: "success" },
-  failed: { kind: "failed", error: "" },
-  canceled: { kind: "canceled" },
+const STATES: Readonly<Record<ScheduledJob["state"], string>> = {
+  pending: "pending",
+  running: "inProgress",
+  complete: "success",
+  failed: "failed",
+  canceled: "canceled",
 };
 
 /** The table a store commit names when the system table's rows change. */

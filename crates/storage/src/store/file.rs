@@ -29,7 +29,7 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.upload_read(&identity, storage_id))?
             .is_some();
         self.driver.keys(&mut |keys| {
-            keys.file_delete(&identity, storage_id);
+            keys.file_delete(&identity, storage_id)?;
             if !uploading {
                 keys.blob_delete(&identity, storage_id);
             }
@@ -47,7 +47,7 @@ impl Txn<'_> {
     pub(super) fn file_meta_write(&self, metadata: &FileMetadata) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            keys.file_write(&identity, metadata);
+            keys.file_write(&identity, metadata)?;
             Ok(())
         })
     }
@@ -160,7 +160,7 @@ impl Txn<'_> {
                 keys.download_delete(&identity, &local);
                 let held = keys.file_read(&identity, &local)?.is_some();
                 if held {
-                    keys.file_delete(&identity, &local);
+                    keys.file_delete(&identity, &local)?;
                     keys.blob_delete(&identity, &local);
                 }
                 Ok(held)
@@ -186,7 +186,7 @@ impl Txn<'_> {
         self.driver.keys(&mut |keys| {
             keys.download_delete(&identity, local);
             if held {
-                keys.file_delete(&identity, local);
+                keys.file_delete(&identity, local)?;
                 keys.blob_delete(&identity, local);
             }
             Ok(())

@@ -906,8 +906,12 @@ impl Txn<'_> {
         targets: &[crate::types::RemoteRowTarget],
         projections: &[AuthoritativeRow],
     ) -> Result<AuthoritativeApplyResult, StorageError> {
+        let error = match &settlement.outcome {
+            RemoteSettlementOutcome::Rejected { rejection, .. } => rejection.record(),
+            RemoteSettlementOutcome::Applied { .. } => String::new(),
+        };
         for job_id in schedules {
-            self.schedule_fail(job_id, settlement.now_ms)?;
+            self.schedule_fail(job_id, settlement.now_ms, &error)?;
         }
         let mut committed = Vec::new();
         let mut reroots = Vec::new();

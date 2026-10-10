@@ -60,6 +60,10 @@ class ConvexEmbeddedNativeModule : Module() {
       AsyncFunction("call") { store: ConvexEmbeddedNativeStore, request: ByteArray ->
         store.call(request)
       }.runOnQueue(appContext.backgroundCoroutineScope)
+      // A sync-mode call: the library answers it on this thread under the store's lock.
+      Function("callSync") { store: ConvexEmbeddedNativeStore, request: ByteArray ->
+        store.call(request)
+      }
       Function("clockRead") { store: ConvexEmbeddedNativeStore ->
         store.clockRead()
       }

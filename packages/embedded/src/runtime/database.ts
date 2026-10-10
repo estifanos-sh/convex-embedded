@@ -30,13 +30,14 @@ import {
   data,
   extractColEntries,
   type Ids,
+  alias,
   known,
   hosted,
+  localized,
   owner,
 } from "./doc";
 import { Staged } from "./transaction";
 import { Pointer } from "../lib/pointer";
-import { hex } from "../merge/identity";
 import { validatorIdReferences } from "../schema/id";
 import { Editor, type EditorPort } from "../merge/editor";
 import { Diff } from "../merge/diff";
@@ -192,11 +193,22 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
   #system: System | undefined;
 
   get system(): System {
-    return (this.#system ??= new System(this.store, this.tracker, this.effects(), this.meter));
+    return (this.#system ??= new System(
+      this.store,
+      this.tracker,
+      this.effects(),
+      this.meter,
+      this.mappings(),
+    ));
   }
 
   /** What a mutation defers to its commit, which its system table reads see: a query has none. */
   protected effects(): Effects | undefined {
+    return undefined;
+  }
+
+  /** Where a replicated mutation records the aliases it hands out: a query records none. */
+  protected mappings(): Staged | undefined {
     return undefined;
   }
 
@@ -209,16 +221,20 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     return typed<DM, T>(this.read(table, id, "observed", true, true));
   }
 
-  /** A hosted id earns the brand by its encoding; only a read through its mapping finds its row. */
+  /** A hosted id normalizes to the device's id for it, as every id a function sees is. */
   normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
     if (table.startsWith("_"))
       throw new EmbeddedInvalidArgumentError(
         "System tables can only be accessed from db.system.normalizeId().",
       );
     const def = this.schema.get(table);
-    if (def === undefined || (owner(id) === undefined && this.store.remote === undefined))
-      return null;
-    return known(table, id, def.name);
+    if (def === undefined) return null;
+    if (owner(id) !== undefined || hosted(id) === undefined || this.store.remote === undefined)
+      return known(table, id, def.name);
+    const local = localized(this.store, def.name, id);
+    if (local === null) return null;
+    if (!local.mapped) this.mappings()?.alias(def.name, local.id, id, this.store.clock.read());
+    return known(table, local.id, def.name);
   }
 
   query<T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> {
@@ -398,6 +414,10 @@ export class Writer<DM extends GenericDataModel>
 
   protected override effects(): Effects | undefined {
     return this.deferred;
+  }
+
+  protected override mappings(): Staged | undefined {
+    return this.view === "replicated" ? this.writes : undefined;
   }
 
   /**
@@ -846,7 +866,7 @@ export class Writer<DM extends GenericDataModel>
       if (owner(id) !== table) continue;
       const mapping = await this.store.id.read(table, id);
       const convexId = mapping?.mapping === "mapped" ? mapping.convexId : undefined;
-      if (convexId !== undefined && id === (await pulledId(table, convexId)))
+      if (convexId !== undefined && id === alias(table, convexId))
         hosted.push({ path, id: convexId });
     }
     // Only a value naming a pulled row is rewritten, so only it is copied.
@@ -1067,13 +1087,4 @@ function invalidId(id: string): Error {
   return new EmbeddedInvalidArgumentError(
     `Invalid argument \`id\` for \`db.get\`: ${id} is not a valid Convex ID`,
   );
-}
-
-/** The id a pull gives a row the deployment holds as `convexId`, as the store derives it. */
-async function pulledId(table: string, convexId: string): Promise<string> {
-  const digest = await globalThis.crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(`embedded:projection-local-id\u0000${table}\u0000${convexId}`),
-  );
-  return `${table}|${hex(new Uint8Array(digest).slice(0, 16))}`;
 }

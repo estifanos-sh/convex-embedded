@@ -23,8 +23,9 @@ class ExpoTransport implements Transport {
     return this.native.call(request);
   }
 
-  callSync(): Uint8Array {
-    throw new EmbeddedInvariantError("the mobile bridge answers no call synchronously");
+  callSync(request: Uint8Array): Uint8Array {
+    this.open();
+    return this.native.callSync(request);
   }
 
   async close(): Promise<void> {

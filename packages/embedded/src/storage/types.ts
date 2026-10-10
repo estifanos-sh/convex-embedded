@@ -266,6 +266,21 @@ export interface ScheduledJob {
   state: ScheduledState;
   createdTime: number;
   updatedTime: number;
+  /** A failed job's error, as Convex's `_scheduled_functions` reports it. */
+  error?: string;
+}
+
+/**
+ * One page of the files or jobs the device holds, by creation time (`created`) or by id, in
+ * `order` and strictly past `time` and `id`. By creation time, a `time` with no `id` stands before
+ * every entry created then.
+ */
+export interface Walk {
+  created: boolean;
+  order: "asc" | "desc";
+  time?: number;
+  id?: string;
+  limit: number;
 }
 
 export interface CountSpec {
@@ -453,7 +468,13 @@ export interface IdSurface {
   /** Whether a held upload or an unsettled local write may still map `localId`. */
   pending(table: string, localId: string): Promise<boolean>;
   /** The mapping hosted id `convexId` names: its live mapping, else the deleted one created last. */
-  hosted: { read(table: string, convexId: string): Promise<IdMapping | undefined> };
+  hosted: {
+    read(table: string, convexId: string): Promise<IdMapping | undefined>;
+    /** `read`, answered on the calling thread, for a read that cannot wait. */
+    peek(table: string, convexId: string): IdMapping | undefined;
+    /** A hosted id of `table` some mapping names: it carries the table's number. */
+    any(table: string): string | undefined;
+  };
   /** Up to `limit` of `table`'s mappings past the local id `after`, by local id. */
   page: { read(table: string, after: string | null, limit: number): Promise<IdMapping[]> };
 }
@@ -462,6 +483,9 @@ export interface FileSurface {
   write(input: FileStore): Promise<void>;
   read(storageId: string): Promise<FileMetadata | undefined>;
   delete(storageId: string): Promise<void>;
+  page: { read(walk: Walk): Promise<FileMetadata[]> };
+  /** Whether any hosted file a held page names still waits for its bytes. */
+  waiting: { read(): Promise<boolean> };
 }
 
 export interface UploadSurface {
@@ -471,14 +495,13 @@ export interface UploadSurface {
 
 export interface ScheduleSurface {
   write(job: ScheduledJob): Promise<void>;
-  /** Up to `limit` jobs past the job `after`, by id. */
-  read(after: string | null, limit: number): Promise<ScheduledJob[]>;
+  read(walk: Walk): Promise<ScheduledJob[]>;
   job: { read(jobId: string): Promise<ScheduledJob | undefined> };
   /** With `local`, of the jobs of device-only functions alone: a replicating device runs no other. */
   wake: { read(local: boolean): Promise<number | undefined> };
   lease: { write(nowMs: number, local: boolean): Promise<ScheduledJob | undefined> };
   complete(jobId: string, nowMs: number): Promise<ScheduledJob | undefined>;
-  fail(jobId: string, nowMs: number): Promise<ScheduledJob | undefined>;
+  fail(jobId: string, nowMs: number, error: string): Promise<ScheduledJob | undefined>;
   /** With `local`, only a job of a device-only function, refused otherwise. */
   cancel(jobId: string, nowMs: number, local: boolean): Promise<ScheduledJob | undefined>;
 }

@@ -12,7 +12,7 @@ use crate::{
     MigrationCandidate, MigrationStep, MutationCall, MutationRecord, OriginCursor, OriginPage,
     Page, PendingUpload, QueuePolicy, QueuePolicyState, ReadAnswer, ReadSpec, ResultEntry,
     ResultMember, ResultRow, Row, Scalar, ScalarId, ScheduledJob, Schema, SearchRanked, SearchSpec,
-    SequenceEntry, TextScalar, Token, TreeEntry, WriteBatch,
+    SequenceEntry, TextScalar, Token, TreeEntry, Walk, WriteBatch,
 };
 
 /// A count of frames as the call table carries it, saturating past what it holds.
@@ -278,7 +278,24 @@ impl TryFrom<ScheduledJob> for storage::ScheduledJob {
             due_time: job.due_time,
             created_time: job.created_time,
             updated_time: job.updated_time,
+            error: job.error,
         })
+    }
+}
+
+impl Walk {
+    /// The storage walk this one names, borrowing its id.
+    fn storage(&self) -> storage::Walk<'_> {
+        storage::Walk {
+            created: self.created,
+            order: match self.order {
+                crate::Order::Asc => storage::Order::Asc,
+                crate::Order::Desc => storage::Order::Desc,
+            },
+            time: self.time,
+            id: self.id.as_deref(),
+            limit: self.limit as usize,
+        }
     }
 }
 
@@ -306,6 +323,7 @@ impl TryFrom<storage::ScheduledJob> for ScheduledJob {
             state,
             created_time: job.created_time,
             updated_time: job.updated_time,
+            error: job.error,
         })
     }
 }
@@ -1142,6 +1160,18 @@ impl Handler for EmbeddedStore {
         Ok(self.id().hosted().read(&table, &convex_id)?.map(Into::into))
     }
 
+    fn id_hosted_peek(
+        &self,
+        table: String,
+        convex_id: String,
+    ) -> Result<Option<IdMapping>, Failure> {
+        self.id_hosted_read(table, convex_id)
+    }
+
+    fn id_hosted_any(&self, table: String) -> Result<Option<String>, Failure> {
+        Ok(self.id().hosted().any(&table)?)
+    }
+
     fn id_list(
         &self,
         table: String,
@@ -1166,6 +1196,19 @@ impl Handler for EmbeddedStore {
 
     fn file_delete(&self, storage_id: String) -> Result<(), Failure> {
         Ok(self.file().delete(&storage_id)?)
+    }
+
+    fn file_waiting(&self) -> Result<bool, Failure> {
+        Ok(self.file().waiting()?)
+    }
+
+    fn file_list(&self, walk: Walk) -> Result<Vec<FileMetadata>, Failure> {
+        Ok(self
+            .file()
+            .page(&walk.storage())?
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
 
     fn upload_list(
@@ -1196,13 +1239,9 @@ impl Handler for EmbeddedStore {
         Ok(self.schedule().write(&scheduled.try_into()?)?)
     }
 
-    fn schedule_list(
-        &self,
-        after: Option<String>,
-        limit: u32,
-    ) -> Result<Vec<ScheduledJob>, Failure> {
+    fn schedule_list(&self, walk: Walk) -> Result<Vec<ScheduledJob>, Failure> {
         self.schedule()
-            .page(after.as_deref(), limit as usize)?
+            .page(&walk.storage())?
             .into_iter()
             .map(TryInto::try_into)
             .collect()
@@ -1232,8 +1271,13 @@ impl Handler for EmbeddedStore {
         job(self.schedule().complete(&job_id, now_ms)?)
     }
 
-    fn schedule_fail(&self, job_id: String, now_ms: i64) -> Result<Option<ScheduledJob>, Failure> {
-        job(self.schedule().fail(&job_id, now_ms)?)
+    fn schedule_fail(
+        &self,
+        job_id: String,
+        now_ms: i64,
+        error: String,
+    ) -> Result<Option<ScheduledJob>, Failure> {
+        job(self.schedule().fail(&job_id, now_ms, &error)?)
     }
 
     fn schedule_cancel(

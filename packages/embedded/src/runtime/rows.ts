@@ -120,7 +120,15 @@ export class Rows {
     const service = this.core.store;
     switch (table) {
       case "_scheduled_jobs":
-        return Rows.cut(await service.schedule.read(cursor, PAGE + 1), (job) => job.jobId);
+        return Rows.cut(
+          await service.schedule.read({
+            created: false,
+            order: "asc",
+            ...(cursor === null ? {} : { id: cursor }),
+            limit: PAGE + 1,
+          }),
+          (job) => job.jobId,
+        );
       case "_pending_uploads":
         return Rows.cut(
           await service.upload.read(cursor, PAGE + 1),

@@ -13,6 +13,8 @@ pub struct ScheduledJob {
     pub state: ScheduledState,
     pub created_time: i64,
     pub updated_time: i64,
+    /// A failed job's error, as Convex's `_scheduled_functions` reports it.
+    pub error: Option<String>,
 }
 
 /// The namespace of the device-only functions, as the runtime names them (`LOCAL_FUNCTION_PREFIX`
@@ -126,4 +128,16 @@ impl ScheduledState {
             _ => None,
         }
     }
+}
+
+/// One page of the jobs or files the device holds, read by creation time (`created`) or by id,
+/// in `order` and strictly past `time` and `id`. By creation time, a `time` with no `id` stands
+/// before every entry created then; by id, `time` is ignored.
+#[derive(Debug, Clone)]
+pub struct Walk<'a> {
+    pub created: bool,
+    pub order: super::Order,
+    pub time: Option<i64>,
+    pub id: Option<&'a str>,
+    pub limit: usize,
 }

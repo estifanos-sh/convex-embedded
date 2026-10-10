@@ -11,6 +11,9 @@ import {
 } from "../storage/types";
 import { commitTsPlaceholder } from "../lib/commit";
 import { Value, type RowData } from "./value";
+import type { StoreBinding } from "../storage/binding";
+import { sha256Digest } from "../lib/sha";
+import { hex } from "../merge/identity";
 
 const ID_SEP = "|";
 const LOCAL_ID_SHAPE = /^[^|]+\|[0-9a-f]{32}$/;
@@ -31,11 +34,12 @@ export class Ids {
 const BASE32 = "0123456789abcdefghjkmnpqrstvwxyz";
 
 /**
- * The id when it decodes as a hosted Convex id, or `undefined` for anything else: base32 text of a
- * varint table number, sixteen bytes and their Fletcher-16 checksum, in its one canonical spelling
- * (convex-backend `crates/value/src/id_v6.rs`, `DeveloperDocumentId::decode`).
+ * The deployment table number a hosted Convex id carries, or `undefined` when the text is no
+ * hosted id: base32 text of a varint table number, sixteen bytes and their Fletcher-16 checksum,
+ * in its one canonical spelling (convex-backend `crates/value/src/id_v6.rs`,
+ * `DeveloperDocumentId::decode`).
  */
-export function hosted(id: string): string | undefined {
+export function tableNumber(id: string): number | undefined {
   if (id.length < 31 || id.length > 37) return undefined;
   const bytes: number[] = [];
   let held = 0;
@@ -68,7 +72,41 @@ export function hosted(id: string): string | undefined {
     low = (low + byte) & 0xff;
     high = (high + low) & 0xff;
   }
-  return bytes[at + 16] === low && bytes[at + 17] === high ? id : undefined;
+  return bytes[at + 16] === low && bytes[at + 17] === high ? table : undefined;
+}
+
+/** The id when it decodes as a hosted Convex id, or `undefined` for anything else. */
+export function hosted(id: string): string | undefined {
+  return tableNumber(id) === undefined ? undefined : id;
+}
+
+/**
+ * The stable alias a device gives hosted id `convexId` of the table it holds as `table` while no
+ * row it holds maps it, as the store derives it (`crates/storage/src/store/remote.rs`
+ * `remote_doc_id_encode`).
+ */
+export function alias(table: string, convexId: string): string {
+  const digest = sha256Digest(
+    new TextEncoder().encode(`embedded:projection-local-id\u0000${table}\u0000${convexId}`),
+  );
+  return `${table}${ID_SEP}${hex(digest.slice(0, 16))}`;
+}
+
+/**
+ * The device's id for hosted id `convexId` of the table it holds as `table`, read on the calling
+ * thread (References): the row or file a mapping binds it to, else its alias; `null` when it
+ * carries another table number than the hosted ids the device holds of `table`.
+ */
+export function localized(
+  store: Pick<StoreBinding, "id">,
+  table: string,
+  convexId: string,
+): { id: string; mapped: boolean } | null {
+  const mapping = store.id.hosted.peek(table, convexId);
+  if (mapping !== undefined) return { id: mapping.localId, mapped: true };
+  const held = store.id.hosted.any(table);
+  if (held !== undefined && tableNumber(held) !== tableNumber(convexId)) return null;
+  return { id: alias(table, convexId), mapped: false };
 }
 
 /** The table a local id was minted for, or `undefined` for anything that is not a local id. */
@@ -78,8 +116,7 @@ export function owner(id: string): string | undefined {
 
 /**
  * The id as `table`'s, or `null` when it is none: a local id minted for `table` or for `held`, the
- * name the store holds the table under, or a hosted id, whose table only the deployment can read
- * and only a mapping resolves. The one place a string earns the table's id brand.
+ * name the store holds the table under. The one place a string earns the table's id brand.
  */
 export function known<T extends string>(
   table: T,
@@ -87,8 +124,9 @@ export function known<T extends string>(
   held: string = table,
 ): GenericId<T> | null {
   const minted = owner(id);
-  if (minted === undefined) return hosted(id) === undefined ? null : (id as GenericId<T>);
-  return minted === table || minted === held ? (id as GenericId<T>) : null;
+  return minted !== undefined && (minted === table || minted === held)
+    ? (id as GenericId<T>)
+    : null;
 }
 
 function randomHex64(): string {

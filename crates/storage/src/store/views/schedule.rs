@@ -1,9 +1,14 @@
 use super::{scoped, subviews};
 use crate::store::{ScheduledFunctionKind, ScheduledJob, ScheduledState, StorageError};
+use crate::types::Walk;
 
 scoped! { Schedule, Lease }
 
 subviews!(Schedule { lease: Lease });
+
+/// convex-backend's failure of an action whose run ended before it settled
+/// (`application/src/scheduled_jobs/mod.rs`): it ran at most once, so it is not run again.
+const TRANSIENT: &str = "Transient error while executing action";
 
 impl Schedule<'_> {
     pub fn write(&self, job: &ScheduledJob) -> Result<(), StorageError> {
@@ -33,16 +38,12 @@ impl Schedule<'_> {
         self.store.read(|txn| txn.schedule_read(job_id))
     }
 
-    /// Up to `limit` jobs past the job `after`, by id.
-    pub fn page(
-        &self,
-        after: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<ScheduledJob>, StorageError> {
+    /// The jobs `page` walks.
+    pub fn page(&self, page: &Walk<'_>) -> Result<Vec<ScheduledJob>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
             txn.driver
-                .keys(&mut |keys| keys.schedule_page(&identity, after, limit))
+                .keys(&mut |keys| keys.schedule_page(&identity, page))
         })
     }
 
@@ -57,6 +58,7 @@ impl Schedule<'_> {
                 ScheduledState::RUNNING,
                 ScheduledState::Complete,
                 now_ms,
+                None,
             )? {
                 return Ok(Some(job));
             }
@@ -65,17 +67,24 @@ impl Schedule<'_> {
                 ScheduledState::PENDING,
                 ScheduledState::Complete,
                 now_ms,
+                None,
             )
         })
     }
 
-    pub fn fail(&self, job_id: &str, now_ms: i64) -> Result<Option<ScheduledJob>, StorageError> {
+    pub fn fail(
+        &self,
+        job_id: &str,
+        now_ms: i64,
+        error: &str,
+    ) -> Result<Option<ScheduledJob>, StorageError> {
         self.store.read(|txn| {
             if let Some(job) = txn.schedule_transition(
                 job_id,
                 ScheduledState::RUNNING,
                 ScheduledState::Failed,
                 now_ms,
+                Some(error),
             )? {
                 return Ok(Some(job));
             }
@@ -84,6 +93,7 @@ impl Schedule<'_> {
                 ScheduledState::PENDING,
                 ScheduledState::Failed,
                 now_ms,
+                Some(error),
             )
         })
     }
@@ -122,6 +132,7 @@ impl Lease<'_> {
                             let job = ScheduledJob {
                                 state: ScheduledState::Failed,
                                 updated_time: now_ms,
+                                error: Some(TRANSIENT.to_owned()),
                                 ..job
                             };
                             keys.schedule_write(&identity, &job)?;

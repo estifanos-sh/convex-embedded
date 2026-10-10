@@ -132,6 +132,23 @@ export class Staged {
     this.journal.record(() => this.freshKeys.delete(key));
   }
 
+  /**
+   * Records `localId` as the alias of hosted id `convexId`, as a pull records one for a reference
+   * to a row the device does not hold yet: the row adopts it when it arrives, and a push binds it.
+   */
+  alias(table: string, localId: string, convexId: string, now: number): void {
+    if (this.idMappings.some((held) => held.table === table && held.localId === localId)) return;
+    const time = Math.trunc(now);
+    this.push(this.idMappings, {
+      table,
+      localId,
+      mapping: "mapped",
+      convexId,
+      createdTime: time,
+      updatedTime: time,
+    });
+  }
+
   /** Whether this mutation inserted the replicated row `id`. */
   fresh(table: string, id: string): boolean {
     return this.freshKeys.has(rowKey(table, id));

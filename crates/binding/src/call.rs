@@ -449,6 +449,7 @@ pub struct ScheduledJob {
     pub state: ScheduledState,
     pub created_time: i64,
     pub updated_time: i64,
+    pub error: Option<String>,
 }
 
 impl ScheduledJob {
@@ -461,6 +462,9 @@ impl ScheduledJob {
         self.state.encode(out);
         out.i64(self.created_time);
         out.i64(self.updated_time);
+        out.option(self.error.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -473,6 +477,28 @@ impl ScheduledJob {
             state: ScheduledState::decode(input)?,
             created_time: input.i64()?,
             updated_time: input.i64()?,
+            error: input.option(&mut |input| input.str())?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Walk {
+    pub created: bool,
+    pub order: Order,
+    pub time: Option<i64>,
+    pub id: Option<String>,
+    pub limit: u32,
+}
+
+impl Walk {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            created: input.bool()?,
+            order: Order::decode(input)?,
+            time: input.option(&mut |input| input.i64())?,
+            id: input.option(&mut |input| input.str())?,
+            limit: input.u32()?,
         })
     }
 }
@@ -2276,6 +2302,12 @@ pub trait Handler {
         table: String,
         convex_id: String,
     ) -> Result<Option<IdMapping>, Failure>;
+    fn id_hosted_peek(
+        &self,
+        table: String,
+        convex_id: String,
+    ) -> Result<Option<IdMapping>, Failure>;
+    fn id_hosted_any(&self, table: String) -> Result<Option<String>, Failure>;
     fn id_list(
         &self,
         table: String,
@@ -2285,14 +2317,12 @@ pub trait Handler {
     fn file_write(&self, input: FileStore) -> Result<(), Failure>;
     fn file_read(&self, storage_id: String) -> Result<Option<FileMetadata>, Failure>;
     fn file_delete(&self, storage_id: String) -> Result<(), Failure>;
+    fn file_list(&self, walk: Walk) -> Result<Vec<FileMetadata>, Failure>;
+    fn file_waiting(&self) -> Result<bool, Failure>;
     fn upload_list(&self, after: Option<String>, limit: u32)
         -> Result<Vec<PendingUpload>, Failure>;
     fn schedule_write(&self, job: ScheduledJob) -> Result<(), Failure>;
-    fn schedule_list(
-        &self,
-        after: Option<String>,
-        limit: u32,
-    ) -> Result<Vec<ScheduledJob>, Failure>;
+    fn schedule_list(&self, walk: Walk) -> Result<Vec<ScheduledJob>, Failure>;
     fn schedule_job_read(&self, job_id: String) -> Result<Option<ScheduledJob>, Failure>;
     fn schedule_wake_read(&self, local: bool) -> Result<Option<i64>, Failure>;
     fn schedule_lease_write(
@@ -2305,7 +2335,12 @@ pub trait Handler {
         job_id: String,
         now_ms: i64,
     ) -> Result<Option<ScheduledJob>, Failure>;
-    fn schedule_fail(&self, job_id: String, now_ms: i64) -> Result<Option<ScheduledJob>, Failure>;
+    fn schedule_fail(
+        &self,
+        job_id: String,
+        now_ms: i64,
+        error: String,
+    ) -> Result<Option<ScheduledJob>, Failure>;
     fn schedule_cancel(
         &self,
         job_id: String,
@@ -2319,9 +2354,9 @@ pub trait Handler {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=2 | 4..=38 | 40..=60 => Mode::Lane,
-        3 | 39 => Mode::Sync,
-        61..=70 => Mode::Remote,
+        0..=2 | 4..=38 | 40..=46 | 49..=64 => Mode::Lane,
+        3 | 39 | 47..=48 => Mode::Sync,
+        65..=74 => Mode::Remote,
         _ => return None,
     })
 }
@@ -2379,20 +2414,24 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Vec<u8> {
             44 => answer_id_read(handler, &mut input),
             45 => answer_id_pending(handler, &mut input),
             46 => answer_id_hosted_read(handler, &mut input),
-            47 => answer_id_list(handler, &mut input),
-            48 => answer_file_write(handler, &mut input),
-            49 => answer_file_read(handler, &mut input),
-            50 => answer_file_delete(handler, &mut input),
-            51 => answer_upload_list(handler, &mut input),
-            52 => answer_schedule_write(handler, &mut input),
-            53 => answer_schedule_list(handler, &mut input),
-            54 => answer_schedule_job_read(handler, &mut input),
-            55 => answer_schedule_wake_read(handler, &mut input),
-            56 => answer_schedule_lease_write(handler, &mut input),
-            57 => answer_schedule_complete(handler, &mut input),
-            58 => answer_schedule_fail(handler, &mut input),
-            59 => answer_schedule_cancel(handler, &mut input),
-            60 => answer_fence_write(handler, &mut input),
+            47 => answer_id_hosted_peek(handler, &mut input),
+            48 => answer_id_hosted_any(handler, &mut input),
+            49 => answer_id_list(handler, &mut input),
+            50 => answer_file_write(handler, &mut input),
+            51 => answer_file_read(handler, &mut input),
+            52 => answer_file_delete(handler, &mut input),
+            53 => answer_file_list(handler, &mut input),
+            54 => answer_file_waiting(handler, &mut input),
+            55 => answer_upload_list(handler, &mut input),
+            56 => answer_schedule_write(handler, &mut input),
+            57 => answer_schedule_list(handler, &mut input),
+            58 => answer_schedule_job_read(handler, &mut input),
+            59 => answer_schedule_wake_read(handler, &mut input),
+            60 => answer_schedule_lease_write(handler, &mut input),
+            61 => answer_schedule_complete(handler, &mut input),
+            62 => answer_schedule_fail(handler, &mut input),
+            63 => answer_schedule_cancel(handler, &mut input),
+            64 => answer_fence_write(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -3157,6 +3196,47 @@ fn answer_id_hosted_read<H: Handler>(
 }
 
 #[inline(never)]
+fn answer_id_hosted_peek<H: Handler>(
+    handler: &H,
+    input: &mut Reader<'_>,
+) -> Result<Vec<u8>, Refusal> {
+    let table = input.str()?;
+    let convex_id = input.str()?;
+    input.finish()?;
+    Ok(match handler.id_hosted_peek(table, convex_id) {
+        Ok(value) => {
+            let mut reply = Reply::ok();
+            let out = &mut reply;
+            out.option(value.as_ref(), &mut |out, v1| {
+                v1.encode(out);
+            });
+            reply.finish()
+        }
+        Err(failure) => Reply::failed(failure),
+    })
+}
+
+#[inline(never)]
+fn answer_id_hosted_any<H: Handler>(
+    handler: &H,
+    input: &mut Reader<'_>,
+) -> Result<Vec<u8>, Refusal> {
+    let table = input.str()?;
+    input.finish()?;
+    Ok(match handler.id_hosted_any(table) {
+        Ok(value) => {
+            let mut reply = Reply::ok();
+            let out = &mut reply;
+            out.option(value.as_ref(), &mut |out, v1| {
+                out.str(v1);
+            });
+            reply.finish()
+        }
+        Err(failure) => Reply::failed(failure),
+    })
+}
+
+#[inline(never)]
 fn answer_id_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
     let table = input.str()?;
     let after = input.option(&mut |input| input.str())?;
@@ -3207,6 +3287,40 @@ fn answer_file_delete<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result
 }
 
 #[inline(never)]
+fn answer_file_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+    let walk = Walk::decode(input)?;
+    input.finish()?;
+    Ok(match handler.file_list(walk) {
+        Ok(value) => {
+            let mut reply = Reply::ok();
+            let out = &mut reply;
+            out.list(&value, &mut |out, v1| {
+                v1.encode(out);
+            });
+            reply.finish()
+        }
+        Err(failure) => Reply::failed(failure),
+    })
+}
+
+#[inline(never)]
+fn answer_file_waiting<H: Handler>(
+    handler: &H,
+    input: &mut Reader<'_>,
+) -> Result<Vec<u8>, Refusal> {
+    input.finish()?;
+    Ok(match handler.file_waiting() {
+        Ok(value) => {
+            let mut reply = Reply::ok();
+            let out = &mut reply;
+            out.bool(value);
+            reply.finish()
+        }
+        Err(failure) => Reply::failed(failure),
+    })
+}
+
+#[inline(never)]
 fn answer_upload_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
     let after = input.option(&mut |input| input.str())?;
     let limit = input.u32()?;
@@ -3239,10 +3353,9 @@ fn answer_schedule_list<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
 ) -> Result<Vec<u8>, Refusal> {
-    let after = input.option(&mut |input| input.str())?;
-    let limit = input.u32()?;
+    let walk = Walk::decode(input)?;
     input.finish()?;
-    Ok(match handler.schedule_list(after, limit) {
+    Ok(match handler.schedule_list(walk) {
         Ok(value) => {
             let mut reply = Reply::ok();
             let out = &mut reply;
@@ -3344,8 +3457,9 @@ fn answer_schedule_fail<H: Handler>(
 ) -> Result<Vec<u8>, Refusal> {
     let job_id = input.str()?;
     let now_ms = input.i64()?;
+    let error = input.str()?;
     input.finish()?;
-    Ok(match handler.schedule_fail(job_id, now_ms) {
+    Ok(match handler.schedule_fail(job_id, now_ms, error) {
         Ok(value) => {
             let mut reply = Reply::ok();
             let out = &mut reply;
@@ -3438,29 +3552,29 @@ impl RemoteCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            61 => Self::RemoteStart {
+            65 => Self::RemoteStart {
                 options: RemoteOptions::decode(input)?,
             },
-            62 => Self::RemoteClose,
-            63 => Self::RemotePull {
+            66 => Self::RemoteClose,
+            67 => Self::RemotePull {
                 local_progress: input.bool()?,
             },
-            64 => Self::RemoteIdentity,
-            65 => Self::RemoteScopeWrite {
+            68 => Self::RemoteIdentity,
+            69 => Self::RemoteScopeWrite {
                 scope: Scope::decode(input)?,
             },
-            66 => Self::RemoteNext,
-            67 => Self::RemoteAnswer {
+            70 => Self::RemoteNext,
+            71 => Self::RemoteAnswer {
                 id: input.u32()?,
                 reply: input.bytes()?,
             },
-            68 => Self::RemoteFrame {
+            72 => Self::RemoteFrame {
                 message: input.str()?,
             },
-            69 => Self::RemoteClosed {
+            73 => Self::RemoteClosed {
                 reason: input.str()?,
             },
-            70 => Self::RemoteWake,
+            74 => Self::RemoteWake,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;

@@ -234,12 +234,17 @@ export class Pump {
           await schedule.complete(job.jobId, core.now());
         }
         jobSpan(core.trace);
-      } catch {
-        const failed = await schedule.fail(job.jobId, core.now());
+      } catch (error) {
+        const failed = await schedule.fail(job.jobId, core.now(), uncaught(error));
         if (failed) jobSpan(core.trace);
       }
     }
   }
+}
+
+/** A job's failure as convex-backend's `JsError` spells an uncaught one (`common/src/errors.rs`). */
+function uncaught(error: unknown): string {
+  return `Uncaught ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`;
 }
 
 function jobSpan(trace: Trace): void {

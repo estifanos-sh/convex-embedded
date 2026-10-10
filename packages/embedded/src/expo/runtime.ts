@@ -9,6 +9,8 @@ import { ExpoBinding } from "./store";
 
 export interface NativeStoreObject {
   call(request: Uint8Array): Promise<Uint8Array>;
+  /** A call the store answers on the calling thread, as a sync-mode call is answered. */
+  callSync(request: Uint8Array): Uint8Array;
   clockRead(): number;
   close(): Promise<void>;
   release(): void;

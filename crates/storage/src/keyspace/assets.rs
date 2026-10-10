@@ -1,5 +1,5 @@
 //! Stored files, pending uploads and pending downloads, each `[table][identity][storage id]` → its
-//! metadata; and the hosted files each held page names, `[FileHolders][identity][subscription]
+//! metadata, a file also under `[FilesByCreated][identity][created time][storage id]` → empty; and the hosted files each held page names, `[FileHolders][identity][subscription]
 //! [server storage id]` → empty, with `[FileHoldersByFile][identity][server storage id]
 //! [subscription]` → empty, so a file finds the pages holding it.
 
@@ -8,6 +8,7 @@ use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
+use crate::types::Walk;
 use crate::types::{FileMetadata, HostedFile, PendingDownload, PendingUpload, UploadLease};
 
 fn file_encode(file: &FileMetadata) -> Vec<u8> {
@@ -119,14 +120,55 @@ impl Keys<'_> {
             .transpose()
     }
 
-    pub(crate) fn file_write(&mut self, identity: &str, file: &FileMetadata) {
-        let key = self.file_key(identity, &file.storage_id);
-        self.write(key, file_encode(file));
+    fn file_order_key(&self, identity: &str, created_time: i64, storage_id: &str) -> Vec<u8> {
+        self.table(Table::FilesByCreated)
+            .text(identity)
+            .int(created_time)
+            .text(storage_id)
+            .into_bytes()
     }
 
-    pub(crate) fn file_delete(&mut self, identity: &str, storage_id: &str) {
-        let key = self.file_key(identity, storage_id);
-        self.delete(key);
+    pub(crate) fn file_write(
+        &mut self,
+        identity: &str,
+        file: &FileMetadata,
+    ) -> Result<(), StorageError> {
+        self.file_delete(identity, &file.storage_id)?;
+        let entry = self.file_order_key(identity, file.created_time, &file.storage_id);
+        self.write(entry, Vec::new());
+        let key = self.file_key(identity, &file.storage_id);
+        self.write(key, file_encode(file));
+        Ok(())
+    }
+
+    pub(crate) fn file_delete(
+        &mut self,
+        identity: &str,
+        storage_id: &str,
+    ) -> Result<(), StorageError> {
+        if let Some(held) = self.file_read(identity, storage_id)? {
+            let entry = self.file_order_key(identity, held.created_time, storage_id);
+            self.delete(entry);
+            let key = self.file_key(identity, storage_id);
+            self.delete(key);
+        }
+        Ok(())
+    }
+
+    /// Up to `limit` files of `identity` in `order` of the creation-time index (`created`) or of
+    /// id, strictly past `after`: a creation time and an id, or a creation time alone, which in
+    /// that index stands before every file created then.
+    pub(crate) fn file_page(
+        &mut self,
+        identity: &str,
+        page: &Walk<'_>,
+    ) -> Result<Vec<FileMetadata>, StorageError> {
+        let ids = self.ordered_ids(identity, Table::FilesByCreated, Table::Files, page)?;
+        let mut files = Vec::with_capacity(ids.len());
+        for storage_id in ids {
+            files.extend(self.file_read(identity, &storage_id)?);
+        }
+        Ok(files)
     }
 
     pub(crate) fn upload_read(
@@ -323,6 +365,12 @@ impl Keys<'_> {
     pub(crate) fn download_write(&mut self, identity: &str, download: &PendingDownload) {
         let key = self.download_key(identity, &download.local_storage_id);
         self.write(key, download_encode(download));
+    }
+
+    /// Whether any hosted file of `identity` waits for its bytes.
+    pub(crate) fn download_has(&mut self, identity: &str) -> Result<bool, StorageError> {
+        let prefix = self.key(Table::Downloads, &[identity]);
+        self.held(&prefix)
     }
 
     pub(crate) fn download_delete(&mut self, identity: &str, storage_id: &str) {
