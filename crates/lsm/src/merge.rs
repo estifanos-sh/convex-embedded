@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 
 use crate::frame::{Item, Source};
 use crate::range::Ranges;
@@ -6,7 +7,10 @@ use crate::Error;
 
 /// Sorted sources merged into one, the earliest source winning a key several hold, and a key
 /// an earlier source's range deletes left out. The sources' heads sit in a binary heap, so each
-/// entry costs a logarithm of the sources in comparisons, never a pass over them.
+/// entry costs a logarithm of the sources in comparisons, never a pass over them. Range
+/// deletions are swept alongside: each source's next boundary waits in an ordered set and is
+/// crossed once, so they cost a logarithm of the sources per boundary the walk passes, never a
+/// probe of every earlier source per entry.
 pub(crate) struct Merge<'a> {
     sources: Vec<Source<'a>>,
     /// Each source's next entry, once read: `None` before the first read and past the last.
@@ -20,6 +24,13 @@ pub(crate) struct Merge<'a> {
     taken: Option<usize>,
     /// Each source's range deletions, which hide what later sources hold.
     shadows: Vec<&'a Ranges>,
+    /// Each source's next range boundary in the walk's direction, past which whether its ranges
+    /// hold the walk's key changes.
+    edges: BTreeSet<(&'a [u8], usize)>,
+    /// The sources whose ranges hold the walk's key.
+    shaded: BTreeSet<usize>,
+    /// Whether every source's ranges were placed at the walk's first key.
+    swept: bool,
     descending: bool,
 }
 
@@ -37,6 +48,9 @@ impl<'a> Merge<'a> {
             started: false,
             taken: None,
             shadows,
+            edges: BTreeSet::new(),
+            shaded: BTreeSet::new(),
+            swept: false,
             descending,
         }
     }
@@ -102,6 +116,52 @@ impl<'a> Merge<'a> {
         Some(top)
     }
 
+    /// Places source `index`'s ranges at `key`: whether they hold it, and their next boundary.
+    fn shade(&mut self, index: usize, key: &[u8]) {
+        let ranges: &'a Ranges = self.shadows[index];
+        let (inside, edge) = ranges.edge(key, self.descending);
+        if inside {
+            self.shaded.insert(index);
+        } else {
+            self.shaded.remove(&index);
+        }
+        if let Some(edge) = edge {
+            self.edges.insert((edge, index));
+        }
+    }
+
+    /// Whether a source before `winner` deletes `key`, each key asked for further in the walk's
+    /// direction than the last.
+    fn covered(&mut self, key: &[u8], winner: usize) -> bool {
+        if !self.swept {
+            self.swept = true;
+            for index in 0..self.shadows.len() {
+                self.shade(index, key);
+            }
+        }
+        loop {
+            let next = if self.descending {
+                self.edges.last()
+            } else {
+                self.edges.first()
+            };
+            let Some(&(edge, index)) = next else {
+                break;
+            };
+            let crossed = if self.descending {
+                key < edge
+            } else {
+                key >= edge
+            };
+            if !crossed {
+                break;
+            }
+            self.edges.remove(&(edge, index));
+            self.shade(index, key);
+        }
+        self.shaded.first().is_some_and(|&first| first < winner)
+    }
+
     fn step(&mut self) -> Result<Option<Item<'a>>, Error> {
         if !self.started {
             self.started = true;
@@ -131,10 +191,7 @@ impl<'a> Merge<'a> {
                 self.pop();
                 self.advance(next)?;
             }
-            if !self.shadows[..winner]
-                .iter()
-                .any(|ranges| ranges.covers(item.key()))
-            {
+            if !self.covered(item.key(), winner) {
                 return Ok(Some(item));
             }
         }

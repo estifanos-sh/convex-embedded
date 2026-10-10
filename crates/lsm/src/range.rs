@@ -47,6 +47,30 @@ impl Ranges {
             .is_some_and(|(_, upper)| key < upper.as_slice())
     }
 
+    /// Whether a range holds `key`, and the boundary a walk from `key` in its direction crosses
+    /// next, where that answer changes: ascending, a key at or past it; descending, a key below
+    /// it.
+    pub(crate) fn edge(&self, key: &[u8], descending: bool) -> (bool, Option<&[u8]>) {
+        let below = self
+            .0
+            .range::<[u8], _>((Bound::Unbounded, Bound::Included(key)))
+            .next_back();
+        match below {
+            Some((lower, upper)) if key < upper.as_slice() => {
+                (true, Some(if descending { lower } else { upper }))
+            }
+            Some((_, upper)) if descending => (false, Some(upper)),
+            _ if descending => (false, None),
+            _ => (
+                false,
+                self.0
+                    .range::<[u8], _>((Bound::Excluded(key), Bound::Unbounded))
+                    .next()
+                    .map(|(lower, _)| lower.as_slice()),
+            ),
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
