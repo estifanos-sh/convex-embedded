@@ -56,10 +56,12 @@ export interface Runner {
     write(identityKey: string): Promise<void>;
   };
   readonly local: { readonly configured: boolean; readonly ready?: Promise<void> };
+  /** Routes as `options.auth`: the ids it maps are those of that identity's partition. */
   route(
     ref: FunctionReference,
     args: Record<string, unknown>,
     kind: "query" | "mutation" | "action",
+    options?: RunOptions,
   ): Promise<RunnerRoute>;
   query(
     ref: FunctionReference,
@@ -305,6 +307,8 @@ export class LocalRunner implements Runner {
   private async enter(): Promise<void> {
     const { identity, identityKey } = await this.partition().read();
     if (identityKey !== this.core.partition) this.leave(identityKey);
+    // The schedule the pump's timer was set from is the partition left's.
+    this.pump.rescope();
     this.active = { identity };
     this.watches.admit((auth) => this.serves(auth));
     this.invalidate(
@@ -427,7 +431,22 @@ export class LocalRunner implements Runner {
     });
   }
 
+  /** A route maps ids outside the store queue: one whose mapping spanned a move routes again. */
   async route(
+    ref: FunctionReference,
+    args: Record<string, unknown>,
+    kind: "query" | "mutation" | "action",
+    options: RunOptions = {},
+  ): Promise<RunnerRoute> {
+    for (;;) {
+      await this.served(options.auth);
+      const moves = this.moves;
+      const route = await this.place(ref, args, kind);
+      if (moves === this.moves) return route;
+    }
+  }
+
+  private async place(
     ref: FunctionReference,
     args: Record<string, unknown>,
     kind: "query" | "mutation" | "action",
@@ -669,7 +688,8 @@ export class LocalRunner implements Runner {
         `${Registry.describe(ref)} runs on the deployment; the device runs local actions.`,
       );
     }
-    const checked = await fn.resolve(store, args);
+    // The arguments' ids resolve against the partition the action began in, as its writes do.
+    const checked = await this.fence(options.partition, () => fn.resolve(store, args));
     const { auth = null } = options;
     const child: RunOptions = { auth, allowInternal: true, partition: options.partition };
     const nested = this.calls(resolved.scope, child);

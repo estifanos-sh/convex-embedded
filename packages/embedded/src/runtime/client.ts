@@ -1032,7 +1032,7 @@ export class EmbeddedClient {
       const stopTurns = runner.turns.subscribe(() => wake?.());
       const stopChanges = runner.changes.subscribe(() => wake?.());
       try {
-        const route = await runner.route(name, args, kind);
+        const route = await runner.route(name, args, kind, await this.admitted());
         if (route.execution === "local") this.localRoutes.set(key, route);
         if (route.execution === "unmapped") throw new EmbeddedHostedDependencyError();
         if (route.execution !== "blocked") return route;

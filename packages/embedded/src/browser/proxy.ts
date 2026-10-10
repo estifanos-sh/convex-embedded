@@ -311,8 +311,9 @@ export class WorkerRunner implements EmbeddedRunner {
     ref: FunctionReference,
     args: Record<string, unknown>,
     kind: "query" | "mutation" | "action",
+    options: RunOptions = {},
   ) {
-    return this.invoke("route", [functionName(ref), args, kind]);
+    return this.invoke("route", [functionName(ref), args, kind, { auth: options.auth }]);
   }
 
   query(ref: FunctionReference, args: Record<string, unknown> = {}, options: RunOptions = {}) {

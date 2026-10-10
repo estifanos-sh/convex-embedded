@@ -171,6 +171,17 @@ export class Pump {
     this.schedule(delayMs);
   }
 
+  /**
+   * The store entered a partition: the timer set from the one it left is cancelled, and the next
+   * drain leases from, and sets the timer by, the partition entered.
+   */
+  rescope(): void {
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timer = undefined;
+    this.timerAt = Number.POSITIVE_INFINITY;
+    this.wake(0);
+  }
+
   stop(): void {
     this.state = "stopped";
     if (this.timer !== undefined) clearTimeout(this.timer);
