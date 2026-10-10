@@ -8,6 +8,7 @@ import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
 import { NativeHost } from "../../src/node/host";
+import { WsDialer } from "../../src/node/socket";
 import { NodeTransfer } from "../../src/node/transfer";
 import { EmbeddedClient } from "../../src/runtime/client";
 import { NativeStore } from "../../src/storage/native";
@@ -79,6 +80,7 @@ export class NativeSubject implements Subject, Fields {
             await NativeStore.open(
               artifact.module.Store,
               new NodeTransfer(),
+              new WsDialer(),
               path,
               path,
               EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,

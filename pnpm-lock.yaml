@@ -45,6 +45,9 @@ catalogs:
     '@types/react':
       specifier: ~19.2.18
       version: 19.2.18
+    '@types/ws':
+      specifier: ^8.18.2
+      version: 8.18.2
     '@vitest/browser-playwright':
       specifier: ^5.0.1
       version: 5.0.2
@@ -135,6 +138,9 @@ catalogs:
     webpack:
       specifier: ^5.111.1
       version: 5.111.1
+    ws:
+      specifier: ^8.22.0
+      version: 8.22.0
 
 overrides:
   vite: npm:@voidzero-dev/vite-plus-core@^1.0.0
@@ -320,6 +326,9 @@ importers:
       unplugin:
         specifier: 'catalog:'
         version: 3.4.0(@rspack/core@2.2.8)(@voidzero-dev/vite-plus-core@1.0.0(@types/node@26.6.3)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.0))(esbuild@0.28.2)(webpack@5.111.1(esbuild@0.28.2))
+      ws:
+        specifier: 'catalog:'
+        version: 8.22.0
     devDependencies:
       '@rspack/core':
         specifier: 'catalog:'
@@ -330,6 +339,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.3
+      '@types/ws':
+        specifier: 'catalog:'
+        version: 8.18.2
       '@vitest/browser-playwright':
         specifier: 'catalog:'
         version: 5.0.2(@voidzero-dev/vite-plus-core@1.0.0(@types/node@26.6.3)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.0))(playwright@1.63.0)(vitest@5.0.2)
@@ -2704,6 +2716,9 @@ packages:
 
   '@types/use-sync-external-store@1.5.0':
     resolution: {integrity: sha512-5dyB8nLC/qogMrlCizZnYWQTA4lnb/v+It+sqNl5YnSRAPMlIqY/X0Xn+gZw8vOL+TgTTr28VEbn3uf8fUtAkw==}
+
+  '@types/ws@8.18.2':
+    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
   '@types/yargs-parser@21.0.3':
     resolution: {integrity: sha512-I4q9QU9MQv4oEOz4tAHJtNz1cwuLxn2F3xcc2iV5WdqLPpUnj30aUuxt1mAxYTG+oe8CZMV/+6rU4S4gRDzqtQ==}
@@ -8504,6 +8519,10 @@ snapshots:
 
   '@types/use-sync-external-store@1.5.0':
     optional: true
+
+  '@types/ws@8.18.2':
+    dependencies:
+      '@types/node': 26.6.3
 
   '@types/yargs-parser@21.0.3': {}
 

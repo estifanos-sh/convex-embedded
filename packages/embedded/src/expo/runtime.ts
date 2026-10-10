@@ -6,6 +6,7 @@ import { NativeStore } from "../storage/native";
 import { Store } from "../storage/store";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
 import { ExpoBinding } from "./store";
+import { WhatwgDialer } from "../storage/whatwg";
 import { ExpoTransfer } from "./transfer";
 import { ExpoUrls } from "./urls";
 
@@ -108,6 +109,7 @@ export class ExpoRuntime {
           new ExpoBinding(native, host),
           host,
           new ExpoTransfer(native),
+          new WhatwgDialer(),
           new ExpoUrls(native),
         ),
       );

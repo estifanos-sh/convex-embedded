@@ -19,6 +19,9 @@ catalog:
   "@tursodatabase/database-wasm": ^0.8.1
   convex: ^1.46.0
   unplugin: ^3.4.0
+  # Node's and Bun's socket: it can pause reading, so TCP carries backpressure to the server.
+  ws: ^8.22.0
+  "@types/ws": ^8.18.2
   # wasm-opt, which `tool build wasm` runs over the browser module.
   binaryen: ^132.0.0
   expo: ~57.0.26

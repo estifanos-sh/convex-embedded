@@ -1,3 +1,4 @@
+import { WsDialer } from "./socket";
 import { NodeTransfer } from "./transfer";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { EmbeddedInvariantError, storageError } from "../lib/error";
@@ -54,6 +55,7 @@ export class NativeHost {
             await NativeStore.open(
               artifact.module.Store,
               new NodeTransfer(),
+              new WsDialer(),
               options.path,
               options.path,
               EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,

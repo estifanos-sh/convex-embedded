@@ -20,6 +20,7 @@ import type { Recovery } from "./recovery";
 import { Opfs, type OpfsDebug } from "./opfs";
 import { Program } from "./program";
 import { Store } from "../storage/store";
+import { WhatwgDialer } from "../storage/whatwg";
 import { BrowserTransfer } from "./transfer";
 import { WasmStore } from "./store";
 import type { InitRequest, WorkerResponse } from "./protocol";
@@ -247,6 +248,7 @@ export class Worker {
         await WasmStore.open(
           wasm.module.Store,
           new BrowserTransfer(),
+          new WhatwgDialer(),
           storagePath,
           storagePath,
           EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,

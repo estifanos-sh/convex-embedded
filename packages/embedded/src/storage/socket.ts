@@ -14,16 +14,38 @@ export interface SocketIngress {
   wake(): Promise<void>;
 }
 
+/** One open socket a `Dialer` made. */
+export interface Line {
+  send(message: string): void;
+  close(code?: number, reason?: string): void;
+}
+
+/** What a dialed socket tells its transport, each in the order it happened. */
+export interface LineEvents {
+  open(): void;
+  /**
+   * A text frame. A socket that can stop reading does so until the answer settles, so the next
+   * frame is read only once the actor took this one and TCP holds the rest back at the server.
+   */
+  message(text: string): Promise<void>;
+  gone(reason: string): void;
+}
+
+/** How a host opens its sockets: `ws` on Node and Bun, the platform `WebSocket` elsewhere. */
+export interface Dialer {
+  dial(url: string, headers: Record<string, string>, events: LineEvents): Line;
+}
+
 /**
- * The replication client's transport over the runtime's own `WebSocket`, `fetch` and timers, for
- * every host but the browser worker (Node, Bun, React Native). The client drives it through the
+ * The replication client's transport over a host's sockets (its `Dialer`), `fetch` and timers,
+ * for every host but the browser worker (Node, Bun, React Native). The client drives it through the
  * store's host calls. A frame is queued as `frame` is called, so frames land in the order they
  * arrived; a close and a wake return through the ingress in the order they happened, each waiting
  * for the one before it since a bridge may answer calls concurrently, and a connect waits for
  * them, so nothing a superseded socket said lands after the client resets its channel.
  */
 export class SocketTransport implements RemoteTransportHost {
-  private socket?: WebSocket;
+  private socket?: Line;
   private pending?: (error: Error) => void;
   private wakeTimer?: ReturnType<typeof setTimeout>;
   private tail: Promise<void> = Promise.resolve();
@@ -39,6 +61,7 @@ export class SocketTransport implements RemoteTransportHost {
     private readonly options: Pick<RemoteStartOptions, "operationTimeoutMs">,
     private readonly file: Pick<FileSurface, "append" | "chunk">,
     private readonly transfer: Transfer,
+    private readonly dialer: Dialer,
   ) {}
 
   private get timeoutMs(): number {
@@ -54,14 +77,8 @@ export class SocketTransport implements RemoteTransportHost {
   }): Promise<void> {
     this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket connect superseded"));
     await this.tail;
-    // Node's (undici) and Bun's `WebSocket` read request headers from the second argument and
-    // React Native's from the third; the WHATWG signature the types declare takes neither.
-    const init = { headers: { "Convex-Client": convexClientHeader } };
-    const socket: unknown = Reflect.construct(WebSocket, [url, init, init]);
-    if (!(socket instanceof WebSocket))
-      throw new EmbeddedError("EMBEDDED_RUNTIME", "the host WebSocket did not construct");
-    this.socket = socket;
     await new Promise<void>((resolve, reject) => {
+      let socket: Line | undefined;
       const timer = setTimeout(() => {
         this.drop(
           new EmbeddedError(
@@ -75,39 +92,42 @@ export class SocketTransport implements RemoteTransportHost {
         this.pending = undefined;
         reject(error);
       };
-      const gone = (reason: string) => {
-        if (this.socket !== socket) return;
-        this.socket = undefined;
-        this.abort(new EmbeddedError("EMBEDDED_REPLICATION", reason));
-        if (this.pending !== undefined)
-          this.pending(new EmbeddedError("EMBEDDED_REPLICATION", reason));
-        else this.deliver(() => this.ingress.closed(reason));
-      };
-      socket.onopen = () => {
-        if (this.socket !== socket) return;
-        clearTimeout(timer);
-        this.pending = undefined;
-        resolve();
-      };
-      socket.onerror = () => gone("websocket error");
-      socket.onclose = (event) => gone(event.reason || `websocket closed with code ${event.code}`);
-      // A frame is queued for the actor as it arrives, in order; this socket cannot be held
-      // back, so its answer only says whether the actor still reads.
-      socket.onmessage = (event) => {
-        if (this.socket !== socket || typeof event.data !== "string") return;
-        void this.ingress.frame(event.data).then((reads) => {
-          if (reads) return;
-          if (this.socket === socket)
-            this.drop(new EmbeddedError("EMBEDDED_CLOSED", ACTOR_ENDED), 1000, ACTOR_ENDED);
-          this.deliver(() => this.ingress.closed(ACTOR_ENDED));
-        });
-      };
+      socket = this.dialer.dial(
+        url,
+        { "Convex-Client": convexClientHeader },
+        {
+          open: () => {
+            if (this.socket !== socket) return;
+            clearTimeout(timer);
+            this.pending = undefined;
+            resolve();
+          },
+          gone: (reason) => {
+            if (socket === undefined || this.socket !== socket) return;
+            this.socket = undefined;
+            this.abort(new EmbeddedError("EMBEDDED_REPLICATION", reason));
+            if (this.pending !== undefined)
+              this.pending(new EmbeddedError("EMBEDDED_REPLICATION", reason));
+            else this.deliver(() => this.ingress.closed(reason));
+          },
+          // A frame is queued for the actor as it arrives, in order, and answers once the actor
+          // took it; it rides no delivery chain, so a connect never waits on a frame.
+          message: async (text) => {
+            if (socket === undefined || this.socket !== socket) return;
+            if (await this.ingress.frame(text)) return;
+            if (this.socket === socket)
+              this.drop(new EmbeddedError("EMBEDDED_CLOSED", ACTOR_ENDED), 1000, ACTOR_ENDED);
+            this.deliver(() => this.ingress.closed(ACTOR_ENDED));
+          },
+        },
+      );
+      this.socket = socket;
     });
   }
 
   async send({ message }: { message: string }): Promise<void> {
     const socket = this.socket;
-    if (socket === undefined || socket.readyState !== WebSocket.OPEN) {
+    if (socket === undefined || this.pending !== undefined) {
       throw new EmbeddedError("EMBEDDED_REPLICATION", "websocket is not connected");
     }
     socket.send(message);
@@ -171,10 +191,6 @@ export class SocketTransport implements RemoteTransportHost {
     this.pending?.(error);
     this.abort(error);
     if (socket === undefined) return;
-    socket.onopen = null;
-    socket.onclose = null;
-    socket.onerror = null;
-    socket.onmessage = null;
     try {
       socket.close(code, reason);
     } catch {}
