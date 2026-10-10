@@ -37,7 +37,8 @@ impl LaneStore {
         StorageError::Unsatisfiable("storage lane terminated".to_owned())
     }
 
-    /// Posts a port job: counts a successful write and signals completion.
+    /// Posts a port job through the store's gate: counts a successful write and signals
+    /// completion.
     fn post(
         &self,
         job: StoreJob,
@@ -45,10 +46,12 @@ impl LaneStore {
     ) -> Result<(), StorageError> {
         let write_count = Arc::clone(&self.write_count);
         (self.post)(Box::new(move |store| {
-            if (job.run)(store) && job.write {
-                write_count.fetch_add(1, Ordering::Relaxed);
-            }
-            done();
+            store.gate().run(Box::new(move |store| {
+                if (job.run)(store) && job.write {
+                    write_count.fetch_add(1, Ordering::Relaxed);
+                }
+                done();
+            }));
         }))?;
         self.job_count.fetch_add(1, Ordering::Relaxed);
         Ok(())

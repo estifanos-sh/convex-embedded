@@ -786,9 +786,10 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
    * reads no body past it. A chunk the store moved under ranks again with every body up to it,
    * and carries on only when the rows already taken stand as they were; otherwise a run that has
    * handed none to its handler starts over on the new ranking, and one that has asks its
-   * disclosure to run again, answering nothing. A run that cannot go again (a mutation's) hands
-   * nothing on until its answer is whole. A read from the start (`capped`) that asks past the
-   * 1024th ranked result fails, as Convex's does; a page past a cursor ends at the last of them.
+   * disclosure to run again, answering nothing. A mutation, which cannot run again, holds the
+   * store's gate for its run, so only commits that write no table move the store under it and
+   * its rows always stand. A read from the start (`capped`) that asks past the 1024th ranked
+   * result fails, as Convex's does; a page past a cursor ends at the last of them.
    *
    * @param enough Whether the rows kept so far answer the caller, beside the query's limit.
    */
@@ -832,11 +833,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
             },
           }),
     };
-    let rows = Math.min(
-      limitHint ?? (again === undefined ? SEARCH_RESULTS : 1),
-      limit ?? Infinity,
-      SEARCH_RESULTS,
-    );
+    let rows = Math.min(limitHint ?? 1, limit ?? Infinity, SEARCH_RESULTS);
     let ranked = await reader.read(spec, rows, merge);
     let bodies = new Map(ranked.page.docs.map((doc) => [doc._id, doc]));
     /** The rows taken so far, as the store held them, in rank order. */
@@ -878,7 +875,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         if (out.length) yield out;
         return;
       }
-      if (again !== undefined && out.length) {
+      if (out.length) {
         handed = true;
         yield out;
         out = [];
@@ -913,7 +910,11 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       bodies = held;
       if (stands) continue;
       if (handed) {
-        again?.stale();
+        if (again === undefined)
+          throw new EmbeddedInvariantError(
+            `the store moved the ${this.def.name} rows a mutation's search handed on while it held the store's gate`,
+          );
+        again.stale();
         return;
       }
       taken.length = 0;

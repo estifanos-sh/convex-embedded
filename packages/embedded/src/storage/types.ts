@@ -439,6 +439,16 @@ export interface WalSurface {
   fence: { write(): Promise<void> };
 }
 
+/**
+ * The store's write path held for one device mutation's run: while the gate stands, the
+ * replication client's store jobs wait, in order, and run once it is deleted, so nothing but the
+ * mutation's own commit moves the store under its reads.
+ */
+export interface GateSurface {
+  write(): Promise<void>;
+  delete(): Promise<void>;
+}
+
 /** What one maintenance step did: frames of work done, frames still called for, and the next. */
 export interface MaintenanceStep {
   frames: number;

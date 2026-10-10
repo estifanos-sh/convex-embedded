@@ -97,6 +97,7 @@ export class NativeStore implements StoreBinding {
   readonly doc: StoreBinding["doc"];
   readonly merge: StoreBinding["merge"];
   readonly wal: StoreBinding["wal"];
+  readonly gate: StoreBinding["gate"];
   readonly maintenance: StoreBinding["maintenance"];
   readonly blob: StoreBinding["blob"];
   readonly result: StoreBinding["result"];
@@ -194,6 +195,7 @@ export class NativeStore implements StoreBinding {
     this.wal = {
       fence: { write: async () => wal.fenceWrite() },
     };
+    this.gate = native.gate();
     this.maintenance = {
       wake: async (reason) => maintenance.wake(reason),
       step: async (frames) => maintenance.step(frames),

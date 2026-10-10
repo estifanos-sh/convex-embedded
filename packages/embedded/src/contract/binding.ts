@@ -529,6 +529,8 @@ export const BINDING_DECLARATION = {
     },
     "merge.fieldWriter": { args: { request: "AuthorRequest" }, returns: "FieldWriter" },
     "wal.fenceWrite": {},
+    "gate.write": {},
+    "gate.delete": {},
     "maintenance.wake": { args: { reason: "MaintenanceWake" }, returns: "u32" },
     "maintenance.step": { args: { frames: "u32" }, returns: "MaintenanceStep" },
     "maintenance.due": { mode: "sync", returns: "u32" },

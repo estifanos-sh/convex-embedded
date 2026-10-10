@@ -6,6 +6,7 @@ pub(crate) mod doc;
 pub(crate) mod download;
 pub(crate) mod fence;
 pub(crate) mod file;
+pub(crate) mod gate;
 pub(crate) mod id;
 pub(crate) mod identity;
 pub(crate) mod maintenance;
@@ -80,6 +81,7 @@ receivers! {
     identity: identity::Identity,
     clock: clock::Clock,
     fence: fence::Fence,
+    gate: gate::Gate,
     wal: wal::Wal,
     maintenance: maintenance::Maintenance,
     replica: replica::Replica,

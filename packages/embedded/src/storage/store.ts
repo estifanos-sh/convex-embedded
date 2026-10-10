@@ -113,6 +113,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
     this.mutation = binding.mutation;
     this.merge = binding.merge;
     this.wal = binding.wal;
+    this.gate = binding.gate;
     this.maintenance = binding.maintenance;
     this.blob = binding.blob;
     this.result = binding.result;
@@ -129,6 +130,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
   readonly mutation: StoreBinding["mutation"];
   readonly merge: StoreBinding["merge"];
   readonly wal: StoreBinding["wal"];
+  readonly gate: StoreBinding["gate"];
   readonly maintenance: StoreBinding["maintenance"];
   readonly blob: StoreBinding["blob"];
   readonly result: StoreBinding["result"];

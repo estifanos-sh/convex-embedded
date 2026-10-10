@@ -109,9 +109,24 @@ export class Mutations {
       : this.core.trace.span(
           "runner.mutation",
           { mutation: functionName(ref) },
-          (live) => this.execute(ref, args, options, live),
+          (live) => this.held(() => this.execute(ref, args, options, live)),
           options.parent,
         );
+  }
+
+  /**
+   * Runs `work` behind the store's gate, so the replication client's store jobs land before or
+   * after it, never between its reads. A gate that cannot come down belongs to a store that has
+   * ended, which answers every later call itself.
+   */
+  private async held<T>(work: () => Promise<T>): Promise<T> {
+    const { gate } = this.core.store;
+    await gate.write();
+    try {
+      return await work();
+    } finally {
+      await gate.delete().catch(() => undefined);
+    }
   }
 
   private async execute(

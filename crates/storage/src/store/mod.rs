@@ -217,6 +217,8 @@ pub struct EmbeddedStore {
     candidate_seed_source: Guarded<Option<Arc<StoreSchema>>>,
     /// The last commit's wake: the step's budget in frames, or 0.
     maintenance_due: std::sync::atomic::AtomicU64,
+    /// The jobs a standing gate holds, in order; `None` while no gate stands.
+    gate: Guarded<Option<Vec<StoreJob>>>,
     closed: AtomicBool,
 }
 

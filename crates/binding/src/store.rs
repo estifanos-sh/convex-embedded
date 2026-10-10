@@ -1083,6 +1083,16 @@ impl Handler for EmbeddedStore {
         Ok(self.wal().fence_write()?)
     }
 
+    fn gate_write(&self) -> Result<(), Failure> {
+        self.gate().write();
+        Ok(())
+    }
+
+    fn gate_delete(&self) -> Result<(), Failure> {
+        self.gate().delete();
+        Ok(())
+    }
+
     fn maintenance_wake(&self, reason: MaintenanceWake) -> Result<u32, Failure> {
         let reason = match reason {
             MaintenanceWake::Commit => storage::MaintenanceWake::Commit,
