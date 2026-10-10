@@ -9,7 +9,7 @@ import { ExpoBinding } from "./store";
 import { ExpoTransfer } from "./transfer";
 import { ExpoUrls } from "./urls";
 
-/** A reply as the module hands it over: Android's `ArrayBuffer` over the library's buffer. */
+/** A reply as the module hands it over: an `ArrayBuffer` over the library's buffer. */
 export type NativeReply = Uint8Array | ArrayBuffer;
 
 export interface NativeStoreObject {
@@ -17,6 +17,11 @@ export interface NativeStoreObject {
   /** A call the store answers on the calling thread, as a sync-mode call is answered. */
   callSync(request: Uint8Array): NativeReply;
   clockRead(): number;
+  /**
+   * Hands the replication client one frame its socket received, with no call encoded around it;
+   * whether the actor still reads frames.
+   */
+  frame(message: string): boolean;
   /**
    * Writes the bytes of the file `key` names to a file of the store's own cache directory,
    * answering its `file://` URL, or `null` when the store holds no bytes for it.

@@ -9,6 +9,7 @@ import expo.modules.kotlin.sharedobjects.SharedObject
 import android.webkit.MimeTypeMap
 import com.facebook.react.modules.network.OkHttpClientProvider
 import java.io.File
+import java.nio.ByteBuffer
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -69,12 +70,18 @@ class ConvexEmbeddedNativeModule : Module() {
     }
 
     Class("Store", ConvexEmbeddedNativeStore::class) {
-      AsyncFunction("call") { store: ConvexEmbeddedNativeStore, request: ByteArray ->
+      // A request arrives as a buffer over the bytes JavaScript encoded, which the library copies
+      // once into the call it runs.
+      AsyncFunction("call") { store: ConvexEmbeddedNativeStore, request: NativeArrayBuffer ->
         store.call(request)
       }.runOnQueue(appContext.backgroundCoroutineScope)
       // A sync-mode call: the library answers it on this thread under the store's lock.
-      Function("callSync") { store: ConvexEmbeddedNativeStore, request: ByteArray ->
+      Function("callSync") { store: ConvexEmbeddedNativeStore, request: NativeArrayBuffer ->
         store.call(request)
+      }
+      // A frame the socket received, handed to the replication client with no call around it.
+      Function("frame") { store: ConvexEmbeddedNativeStore, message: String ->
+        store.frame(message)
       }
       Function("clockRead") { store: ConvexEmbeddedNativeStore ->
         store.clockRead()
@@ -109,10 +116,12 @@ class ConvexEmbeddedNativeStore(
   private val calls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
 
   // The reply crosses to JavaScript as an ArrayBuffer over the direct buffer the library wrote.
-  fun call(request: ByteArray): NativeArrayBuffer {
+  fun call(request: NativeArrayBuffer): NativeArrayBuffer {
     val current = openHandle()
-    return NativeArrayBuffer.wrap(Native.call(current, request))
+    return NativeArrayBuffer.wrap(Native.call(current, request.toDirectBuffer()))
   }
+
+  fun frame(message: String): Boolean = Native.frame(openHandle(), message)
 
   fun clockRead(): Double = Native.clockRead(openHandle())
 
@@ -135,11 +144,15 @@ class ConvexEmbeddedNativeStore(
       override fun contentLength() = size
 
       // OkHttp writes a body again on a retry or a redirect, so each write starts at chunk 0.
+      // The chunks are read into one buffer the write refills, which the library replaces only
+      // for a chunk longer than it holds.
       override fun writeTo(sink: BufferedSink) {
         var index = 0
+        var buffer: ByteBuffer? = null
         while (true) {
-          val chunk = Native.fileChunk(handle, content, index) ?: return
+          val chunk = Native.fileChunk(handle, content, index, buffer) ?: return
           sink.write(chunk)
+          buffer = chunk
           index += 1
         }
       }
@@ -156,13 +169,18 @@ class ConvexEmbeddedNativeStore(
    */
   fun download(url: String, stage: Long, chunk: Int): Int {
     val handle = openHandle()
-    val size = chunk.toLong()
     return transfer(Request.Builder().url(url).build()) { response ->
       val source = response.body?.source()
       if (response.isSuccessful && source != null) {
-        while (!source.exhausted()) {
-          val piece = if (source.request(size)) source.readByteArray(size) else source.readByteArray()
-          Native.fileAppend(handle, stage, piece)
+        // One buffer the pieces are read into in turn, each filled to `chunk` but the last.
+        val piece = ByteBuffer.allocateDirect(chunk)
+        while (true) {
+          piece.clear()
+          while (piece.hasRemaining() && source.read(piece) != -1) {}
+          val length = piece.position()
+          if (length == 0) break
+          Native.fileAppend(handle, stage, piece, length)
+          if (length < chunk) break
         }
       }
       response.code

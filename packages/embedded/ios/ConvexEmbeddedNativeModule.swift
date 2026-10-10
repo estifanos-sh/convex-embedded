@@ -62,12 +62,18 @@ public final class ConvexEmbeddedNativeModule: Module {
     }
 
     Class("Store", ConvexEmbeddedNativeStore.self) {
-      AsyncFunction("call") { (store: ConvexEmbeddedNativeStore, request: Data) in
+      // A request arrives as a buffer over the bytes JavaScript encoded, which the library copies
+      // once into the call it runs.
+      AsyncFunction("call") { (store: ConvexEmbeddedNativeStore, request: NativeArrayBuffer) in
         try store.call(request)
       }.runOnQueue(Self.storeQueue)
       // A sync-mode call: the library answers it on this thread under the store's lock.
-      Function("callSync") { (store: ConvexEmbeddedNativeStore, request: Data) in
+      Function("callSync") { (store: ConvexEmbeddedNativeStore, request: NativeArrayBuffer) in
         try store.call(request)
+      }
+      // A frame the socket received, handed to the replication client with no call around it.
+      Function("frame") { (store: ConvexEmbeddedNativeStore, message: String) in
+        try store.frame(message)
       }
       Function("clockRead") { (store: ConvexEmbeddedNativeStore) in
         try store.clockRead()
@@ -220,7 +226,7 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     return exported ? file.absoluteString : nil
   }
 
-  func call(_ request: Data) throws -> Data {
+  func call(_ request: NativeArrayBuffer) throws -> NativeArrayBuffer {
     let handle = try openHandle()
     let buffer = request.withUnsafeBytes { raw in
       cem_request(handle, raw.bindMemory(to: UInt8.self).baseAddress, UInt(raw.count))
@@ -230,14 +236,32 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
       guard buffer.len == 0 else {
         throw NativeStoreException("Rust storage returned an invalid response buffer.")
       }
-      return Data()
+      return NativeArrayBuffer.allocate(size: 0)
     }
-    // The reply is handed to JavaScript in place; Rust frees it when the Data is released.
-    return Data(
-      bytesNoCopy: pointer,
-      count: Int(buffer.len),
-      deallocator: .custom { _, _ in cem_buffer_free(buffer) }
+    // The reply is handed to JavaScript as an ArrayBuffer over the library's own buffer, which
+    // Rust frees once JavaScript lets go of it.
+    return try NativeArrayBuffer.wrap(
+      dataWithoutCopy: UnsafeMutableRawBufferPointer(start: pointer, count: Int(buffer.len)),
+      cleanup: { cem_buffer_free(buffer) }
     )
+  }
+
+  /// Hands the replication client one frame its socket received; whether the actor still reads.
+  func frame(_ message: String) throws -> Bool {
+    let handle = try openHandle()
+    var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
+    var text = message
+    let accepted = text.withUTF8 { bytes in
+      cem_frame(handle, bytes.baseAddress, UInt(bytes.count), &error)
+    }
+    guard error.len == 0 else {
+      throw NativeStoreException(ConvexEmbeddedNativeModule.consume(
+        &error,
+        fallback: "Rust storage could not take the frame."
+      ))
+    }
+    cem_buffer_free(error)
+    return accepted
   }
 
   func clockRead() throws -> Double {
@@ -442,9 +466,17 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
     guard (200..<300).contains(status), failure == nil else { return }
     pending.append(data)
     do {
-      while pending.count >= piece {
-        try sink(Data(pending.prefix(piece)))
-        pending = Data(pending.dropFirst(piece))
+      // Each piece is sunk from where the last one ended; what is left is moved to the front
+      // once a callback, so every byte is copied a bounded number of times.
+      let start = pending.startIndex
+      var consumed = 0
+      while pending.count - consumed >= piece {
+        try sink(pending.subdata(in: start + consumed..<start + consumed + piece))
+        consumed += piece
+      }
+      if consumed > 0 {
+        pending.removeSubrange(start..<start + consumed)
+        consumed = 0
       }
     } catch {
       failure = error

@@ -8,7 +8,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use jni::{
     errors::JniError,
     jni_sig, jni_str,
-    objects::{JByteArray, JByteBuffer, JClass, JString, JValue},
+    objects::{JByteBuffer, JClass, JString, JValue},
     refs::Reference as _,
     strings::JNIString,
     sys::{jboolean, jdouble, jint, jlong, jobject, jstring},
@@ -16,7 +16,7 @@ use jni::{
 };
 
 use crate::{
-    clock_read, close_handle, delete_path, export_file, file_append, file_chunk, open_path,
+    clock_read, close_handle, delete_path, export_file, file_append, file_chunk, frame, open_path,
     request_bytes, BridgeError,
 };
 
@@ -85,18 +85,60 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_call<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
-    request: JByteArray<'local>,
+    request: JByteBuffer<'local>,
 ) -> jobject {
     bridge(&mut env, "request", &mut |env| {
-        let request = env.convert_byte_array(&request).map_err(|error| {
-            BridgeError::Protocol(format!("request bytes are invalid: {error}")).to_string()
-        })?;
+        let request = direct_bytes(env, &request, None).map_err(|error| error.marker())?;
         let response = request_bytes(store(handle), request);
         direct(env, &response)
             .map(JByteBuffer::into_raw)
             .map_err(|error| {
                 BridgeError::Host(format!("response allocation failed: {error}")).to_string()
             })
+    })
+}
+
+/// The bytes of the direct buffer `buffer`, its first `len` when given, else all it holds: the
+/// one copy a request or piece takes on its way in, read where the module's buffer holds it.
+fn direct_bytes(
+    env: &Env<'_>,
+    buffer: &JByteBuffer<'_>,
+    len: Option<usize>,
+) -> Result<Vec<u8>, BridgeError> {
+    let invalid = |error: jni::errors::Error| {
+        BridgeError::Protocol(format!("the bytes are not a direct buffer: {error}"))
+    };
+    let address = env.get_direct_buffer_address(buffer).map_err(invalid)?;
+    let capacity = env.get_direct_buffer_capacity(buffer).map_err(invalid)?;
+    let len = len.unwrap_or(capacity);
+    if len > capacity {
+        return Err(BridgeError::Protocol(format!(
+            "{len} bytes exceed the buffer's {capacity}"
+        )));
+    }
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    // SAFETY: the JVM answered `address` as the start of a direct buffer of `capacity` bytes,
+    // which the module keeps alive for this synchronous call, and `len` is within it.
+    Ok(unsafe { std::slice::from_raw_parts(address, len) }.to_vec())
+}
+
+/// Hands the replication client one frame its socket received; whether the actor still reads.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_frame<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    message: JString<'local>,
+) -> jboolean {
+    bridge(&mut env, "frame", &mut |env| {
+        let message = java_string(env, &message, "message")
+            .and_then(|message| {
+                message.ok_or_else(|| BridgeError::Protocol("message must not be null".to_owned()))
+            })
+            .map_err(|error| error.marker())?;
+        frame(store(handle), message).map_err(|error| error.marker())
     })
 }
 
@@ -171,8 +213,10 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_exportFile<'local>
     })
 }
 
-/// The `index`th chunk of the file content `content` names, as a direct buffer the JVM owns, or
-/// null past the last.
+/// The `index`th chunk of the file content `content` names, in a direct buffer the JVM owns
+/// ready to read (position 0, limit its length), or null past the last. The chunk is written into
+/// `reuse` when it holds that many bytes, so a transfer allocates one buffer for its chunks of one
+/// size, else into a new buffer.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileChunk<'local>(
     mut env: EnvUnowned<'local>,
@@ -180,34 +224,68 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileChunk<'local>(
     handle: jlong,
     content: jlong,
     index: jint,
+    reuse: JByteBuffer<'local>,
 ) -> jobject {
     bridge(&mut env, "file chunk", &mut |env| {
         let index = u32::try_from(index)
             .map_err(|_| BridgeError::Protocol(format!("{index} is no chunk index")).marker())?;
-        match file_chunk(store(handle), content, index).map_err(|error| error.marker())? {
-            None => Ok(std::ptr::null_mut()),
-            Some(chunk) => direct(env, &chunk)
-                .map(JByteBuffer::into_raw)
-                .map_err(|error| {
-                    BridgeError::Host(format!("chunk allocation failed: {error}")).to_string()
-                }),
-        }
+        let Some(chunk) =
+            file_chunk(store(handle), content, index).map_err(|error| error.marker())?
+        else {
+            return Ok(std::ptr::null_mut());
+        };
+        refill(env, &reuse, &chunk).map_err(|error| {
+            BridgeError::Host(format!("chunk allocation failed: {error}")).to_string()
+        })
     })
 }
 
-/// Appends one piece a download received to the stage `stage` names.
+/// `bytes` in `reuse` when it holds that many, else in a new direct buffer, ready to read.
+fn refill<'local>(
+    env: &mut Env<'local>,
+    reuse: &JByteBuffer<'local>,
+    bytes: &[u8],
+) -> jni::errors::Result<jobject> {
+    let fits = !reuse.is_null() && env.get_direct_buffer_capacity(reuse)? >= bytes.len();
+    if !fits {
+        return direct(env, bytes).map(JByteBuffer::into_raw);
+    }
+    let address = env.get_direct_buffer_address(reuse)?;
+    // SAFETY: `reuse` is a direct buffer of at least `bytes.len()` bytes at `address`, which the
+    // module hands back only between the reads of the chunks it holds.
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), address, bytes.len()) };
+    let len =
+        i32::try_from(bytes.len()).map_err(|_| jni::errors::Error::JniCall(JniError::NoMemory))?;
+    env.call_method(
+        reuse,
+        jni_str!("clear"),
+        jni_sig!("()Ljava/nio/Buffer;"),
+        &[],
+    )?;
+    env.call_method(
+        reuse,
+        jni_str!("limit"),
+        jni_sig!("(I)Ljava/nio/Buffer;"),
+        &[JValue::Int(len)],
+    )?;
+    Ok(reuse.as_raw())
+}
+
+/// Appends the first `len` bytes of the direct buffer `piece`, one piece a download received, to
+/// the stage `stage` names; the module refills the same buffer for the next.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileAppend<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
     stage: jlong,
-    piece: JByteArray<'local>,
+    piece: JByteBuffer<'local>,
+    len: jint,
 ) {
     bridge(&mut env, "file append", &mut |env| {
-        let piece = env.convert_byte_array(&piece).map_err(|error| {
-            BridgeError::Protocol(format!("piece bytes are invalid: {error}")).to_string()
-        })?;
+        let len = usize::try_from(len)
+            .map_err(|_| BridgeError::Protocol(format!("{len} is no length")).marker())?;
+        let piece = direct_bytes(env, &piece, Some(len)).map_err(|error| error.marker())?;
         file_append(store(handle), stage, piece).map_err(|error| error.marker())
     });
 }

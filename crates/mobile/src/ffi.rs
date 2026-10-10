@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-    clock_read, close_handle, delete_path, export_file, file_append, file_chunk, open_path,
+    clock_read, close_handle, delete_path, export_file, file_append, file_chunk, frame, open_path,
     request_bytes, BridgeError,
 };
 
@@ -114,6 +114,33 @@ pub unsafe extern "C" fn cem_request(handle: u64, bytes: *const u8, len: usize) 
         Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
         Err(_) => CemBuffer::from_vec(b"mobile request panicked".to_vec()),
     }
+}
+
+/// Hand the replication client one UTF-8 frame its socket received, answering whether the actor
+/// still reads frames.
+///
+/// On failure this returns `false` and writes a UTF-8 error into `error` when it is non-null.
+///
+/// # Safety
+///
+/// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
+/// synchronous call; they are copied into the frame the actor owns. A non-null `error` must point
+/// to writable `CemBuffer` storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_frame(
+    handle: u64,
+    bytes: *const u8,
+    len: usize,
+    error: *mut CemBuffer,
+) -> bool {
+    ffi_result(error, || {
+        // SAFETY: this exported function's contract requires `bytes` to describe `len`
+        // initialized bytes for this synchronous call.
+        let message = String::from_utf8(unsafe { owned_bytes(bytes, len) }?)
+            .map_err(|_| BridgeError::Protocol("a frame is not UTF-8".to_owned()))?;
+        frame(handle, message)
+    })
+    .unwrap_or(false)
 }
 
 /// Read the in-memory monotonic clock without posting database I/O.

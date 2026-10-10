@@ -13,7 +13,7 @@ mod remote;
 
 pub use ffi::{
     cem_bridge_contract_id, cem_buffer_free, cem_clock_read_value, cem_close, cem_delete_path,
-    cem_export_file, cem_file_append, cem_file_chunk, cem_open_path, cem_request,
+    cem_export_file, cem_file_append, cem_file_chunk, cem_frame, cem_open_path, cem_request,
     cem_storage_binding_contract_id, cem_wire_contract_id, CemBuffer,
 };
 
@@ -76,6 +76,10 @@ pub(crate) fn export_file(handle: u64, key: String, path: String) -> BridgeResul
 
 pub(crate) fn file_chunk(handle: u64, content: i64, index: u32) -> BridgeResult<Option<Vec<u8>>> {
     host::read(handle)?.chunk(content_id(content)?, index)
+}
+
+pub(crate) fn frame(handle: u64, message: String) -> BridgeResult<bool> {
+    host::read(handle)?.frame(message)
 }
 
 pub(crate) fn file_append(handle: u64, stage: i64, piece: Vec<u8>) -> BridgeResult<()> {

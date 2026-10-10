@@ -236,6 +236,15 @@ impl StoreHost {
         Ok(true)
     }
 
+    /// Hands the replication client one frame its socket received, answering whether the actor
+    /// still reads them: the frame's one copy from the device, with no call encoded around it.
+    pub(crate) fn frame(&self, message: String) -> BridgeResult<bool> {
+        let remote = self
+            .remote()
+            .map_err(|Failure(message)| BridgeError::Host(message))?;
+        Ok(remote.frame(message))
+    }
+
     fn remote(&self) -> Result<crate::remote::RemoteHost, Failure> {
         lock(&self.remote)
             .as_ref()
