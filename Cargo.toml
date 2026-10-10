@@ -66,6 +66,7 @@ napi-build = "2"
 napi-derive = "3"
 remote = { path = "crates/remote" }
 rustc-hash = "2"
+serde = "1"
 # Objects keep their keys in the order they were written: a row's fields reach the application in
 # the order the deployment sent them, followed by `_id` and `_creationTime`.
 serde_json = { version = "1", features = ["preserve_order"] }

@@ -13,7 +13,7 @@ pub use client::SyncClient;
 pub use inbound::{ServerMessage, StateModification};
 pub use outbound::{ClientMessage, Query, QuerySetModification};
 pub use result::{FunctionResult, QueryResults, SubscriberId};
-pub use value::{decode, json, ConvexError, Value};
+pub use value::{ConvexError, Value};
 pub use wire::{
     AuthenticationToken, IdentityVersion, LogLinesMessage, QueryId, QuerySetVersion,
     SerializedArgs, SessionId, SessionRequestSeqNumber, StateVersion, Timestamp, UdfPath,

@@ -52,6 +52,8 @@ pub(crate) struct ActiveRemoteWrite {
     /// Whether it writes a page, whose landing releases a replay waiting on the pull lane.
     pub held: bool,
     pub subscription: String,
+    /// The generation it was staged as.
+    pub generation: u64,
 }
 
 /// The page writes a turn owes the store: at most one active, the rest queued per subscription.
@@ -79,13 +81,14 @@ impl WriteQueue {
     }
 
     /// Stages `pending` behind every write already queued, its own earlier one included, so writes
-    /// staged in turn are applied in that order.
-    pub(crate) fn stage_last(&mut self, pending: PendingRemoteWrite) {
+    /// staged in turn are applied in that order; answers the generation it is staged as.
+    pub(crate) fn stage_last(&mut self, pending: PendingRemoteWrite) -> u64 {
         self.generation += 1;
         self.order
             .push_back((pending.subscription.clone(), self.generation));
         self.pending
             .insert(pending.subscription.clone(), (self.generation, pending));
+        self.generation
     }
 
     /// Whether a write under a key starting with `prefix` is queued or being applied: one ordered
@@ -105,17 +108,14 @@ impl WriteQueue {
                 .is_some_and(|(key, _)| key.starts_with(prefix))
     }
 
-    fn next(&mut self) -> Option<PendingRemoteWrite> {
+    fn next(&mut self) -> Option<(u64, PendingRemoteWrite)> {
         while let Some((subscription, generation)) = self.order.pop_front() {
             if self
                 .pending
                 .get(&subscription)
                 .is_some_and(|(staged, _)| *staged == generation)
             {
-                return self
-                    .pending
-                    .remove(&subscription)
-                    .map(|(_, pending)| pending);
+                return self.pending.remove(&subscription);
             }
         }
         None
@@ -176,7 +176,6 @@ impl PullLane {
             .collect::<Vec<_>>();
         let result_entry = page
             .result
-            .as_ref()
             .map(|payload| {
                 let descriptor = descriptor
                     .ok_or_else(|| RemoteError::protocol("retained result has no scope entry"))?;
@@ -197,22 +196,18 @@ impl PullLane {
     }
 
     /// The retained result a writing page carries: its skeleton and the rows it splices in,
-    /// `skeleton_hash` covering both so a change to the rows alone still writes.
+    /// `skeleton_hash` covering both so a change to the rows alone still writes. The result is
+    /// moved into the entry, and the hash takes each encoding as it is made.
     fn result_entry(
         descriptor: &RemoteSubscription,
-        payload: &pull::PullResult,
+        payload: pull::PullResult,
     ) -> storage::ResultEntry {
-        let rows = payload
-            .rows
-            .iter()
-            .map(|row| storage::ResultRow {
-                path: row.path.clone(),
-                table: row.table.clone(),
-                row_id: row.row_id.clone(),
-            })
-            .collect::<Vec<_>>();
+        let mut hash = Sha256::new();
+        hash.update(payload.skeleton.encode());
         let addresses = Value::Array(
-            rows.iter()
+            payload
+                .rows
+                .iter()
                 .map(|row| {
                     codec::Object::default()
                         .text("path", &row.path)
@@ -222,13 +217,23 @@ impl PullLane {
                 })
                 .collect(),
         );
-        let hashed = [payload.skeleton.encode(), addresses.encode()].concat();
+        hash.update(addresses.encode());
+        drop(addresses);
+        let rows = payload
+            .rows
+            .into_iter()
+            .map(|row| storage::ResultRow {
+                path: row.path,
+                table: row.table,
+                row_id: row.row_id,
+            })
+            .collect();
         storage::ResultEntry {
             key: descriptor.result_cache_key.clone(),
-            skeleton: payload.skeleton.clone(),
+            skeleton: payload.skeleton,
             rows,
             members: Vec::new(),
-            skeleton_hash: codec::sha256_hex(&hashed),
+            skeleton_hash: codec::hex(&hash.finalize()),
         }
     }
 
@@ -244,7 +249,7 @@ impl PullLane {
         if self.writes.active.is_some() {
             return;
         }
-        let Some(pending) = self.writes.next() else {
+        let Some((generation, pending)) = self.writes.next() else {
             return;
         };
         let subscription = pending.subscription.clone();
@@ -277,6 +282,7 @@ impl PullLane {
             read_at: pending.read_at,
             held,
             subscription: pending.subscription,
+            generation,
         });
     }
 

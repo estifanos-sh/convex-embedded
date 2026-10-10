@@ -339,7 +339,7 @@ pub enum RemoteSettlementOutcome {
         refused: Vec<super::mutation::EffectId>,
         /// The revision the run made for each create and retain checkpoint: a revision this
         /// device wrote for a checkpoint the run made none or another for leaves the device.
-        revisions: Vec<RemoteRevisionMapping>,
+        revisions: std::sync::Arc<[RemoteRevisionMapping]>,
         /// The deployment's commit timestamp, the clock its rows carry: a page read before it
         /// never takes back what the push wrote.
         committed_at: Option<f64>,

@@ -56,6 +56,20 @@ impl Subscription<'_> {
         })
     }
 
+    /// The subscriptions holding `table`'s row `server_document_id`, in order.
+    pub fn holding(
+        &self,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Vec<String>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver.keys(&mut |keys| {
+                keys.membership_row_subscriptions(&identity, table, server_document_id, usize::MAX)
+            })
+        })
+    }
+
     pub fn delete(
         &self,
         subscription: &str,
@@ -119,6 +133,15 @@ impl HeldPage<'_> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
             txn.driver.keys(&mut |keys| keys.held_pages(&identity))
+        })
+    }
+
+    /// The page held under `subscription`, if one is.
+    pub fn read(&self, subscription: &str) -> Result<Option<RemoteHeldPage>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver
+                .keys(&mut |keys| keys.held_page_read(&identity, subscription))
         })
     }
 }

@@ -682,7 +682,7 @@ pub struct PushResponse {
     pub inserts: Vec<SettledInsert>,
     pub schedules: Vec<SettledSchedule>,
     pub uploads: Vec<SettledUpload>,
-    pub revisions: Vec<storage::RemoteRevisionMapping>,
+    pub revisions: std::sync::Arc<[storage::RemoteRevisionMapping]>,
     pub merge: Vec<SettledMerge>,
     pub authoritative: Vec<AuthoritativeChange>,
 }
@@ -753,7 +753,8 @@ impl PushResponse {
                 ordinal: fields.index("ordinal")?,
                 rev_id: fields.string("revId")?,
             })
-        })?;
+        })?
+        .into();
         let merge = each(wire.array("merge")?, |value| {
             let mut fields = Fields::open(value, "settled merge")?;
             Ok(SettledMerge {

@@ -679,6 +679,7 @@ dependencies = [
  "lsm",
  "merge",
  "rustc-hash",
+ "serde",
  "serde_json",
  "sha2",
  "thiserror",

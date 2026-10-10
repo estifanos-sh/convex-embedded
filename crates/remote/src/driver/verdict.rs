@@ -6,14 +6,14 @@ use std::sync::Arc;
 use storage::{AuthoritativeRow, EmbeddedStore};
 
 use super::{
-    dispatch::{hosted_id_of, mutation_push_response, queued_envelope, PushLane},
+    dispatch::{hosted_id_of, queued_envelope, Answer, PushLane},
     session::Session,
 };
 use crate::push::PushResponse;
 use crate::{
     codec,
     push::{PushEnvelope, PushOutcome},
-    sync::{FunctionResult, Value},
+    sync::Value,
     ChangedRow, RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
     RemoteResult, RemoteTick,
 };
@@ -22,7 +22,7 @@ use crate::{
 struct Validated {
     queued: PushEnvelope,
     envelope: Arc<PushEnvelope>,
-    response: PushResponse,
+    response: Arc<PushResponse>,
     ids: Vec<storage::RemoteIdMapping>,
     dropped: Vec<storage::RemoteRowTarget>,
     schedules: Vec<storage::RemoteScheduleMapping>,
@@ -32,7 +32,7 @@ struct Validated {
 fn validate(
     store: &EmbeddedStore,
     envelope: Arc<PushEnvelope>,
-    response: PushResponse,
+    response: Arc<PushResponse>,
     now_ms: i64,
     committed_at: Option<f64>,
 ) -> RemoteResult<Validated> {
@@ -76,17 +76,17 @@ impl PushLane {
         &mut self,
         session: &Session,
         envelope: Arc<PushEnvelope>,
-        result: &FunctionResult,
+        answer: &mut Answer,
         result_tick: RemoteTick,
         hosted_ms: u64,
         committed_at: Option<f64>,
     ) -> RemoteResult<(RemoteTick, PushOutcome)> {
-        let response = mutation_push_response(&envelope, result)?;
+        let response = answer.settlement(&envelope)?;
         let now = session.clock.now_ms()?;
         let Validated {
             queued,
             envelope,
-            mut response,
+            response,
             ids,
             dropped,
             schedules,
@@ -119,7 +119,7 @@ impl PushLane {
                     projections,
                     merge,
                     refused,
-                    revisions: std::mem::take(&mut response.revisions),
+                    revisions: Arc::clone(&response.revisions),
                     committed_at,
                 }
             }
@@ -132,7 +132,12 @@ impl PushLane {
                 let crate::push::PushVerdict::Rejected(code) = response.verdict else {
                     unreachable!("a rejected outcome is a rejected verdict")
                 };
-                rejected_outcome(&queued, code.rejection(), response.data, projections)
+                rejected_outcome(
+                    &queued,
+                    code.rejection(),
+                    response.data.clone(),
+                    projections,
+                )
             }
             PushOutcome::Rebase => unreachable!("a rebase verdict never settles"),
         };

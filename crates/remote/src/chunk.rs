@@ -8,7 +8,9 @@ use crate::{sync::ServerMessage, RemoteError, RemoteResult};
 
 #[derive(Debug)]
 struct Pending {
-    parts: Vec<String>,
+    /// The parts joined so far, and how many.
+    assembled: String,
+    parts: u32,
     total_parts: u32,
     transition_id: String,
 }
@@ -69,9 +71,7 @@ impl TransitionChunkDecoder {
         total_parts: u32,
         transition_id: &str,
     ) -> RemoteResult<Option<ServerMessage>> {
-        let next_part = self.pending.as_ref().map_or(0, |pending| {
-            u32::try_from(pending.parts.len()).unwrap_or(u32::MAX)
-        });
+        let next_part = self.pending.as_ref().map_or(0, |pending| pending.parts);
         let continues = self.pending.as_ref().is_none_or(|pending| {
             pending.total_parts == total_parts && pending.transition_id == transition_id
         });
@@ -83,16 +83,23 @@ impl TransitionChunkDecoder {
             )));
         }
         let pending = self.pending.get_or_insert_with(|| Pending {
-            parts: Vec::new(),
+            assembled: String::new(),
+            parts: 0,
             total_parts,
             transition_id: transition_id.to_owned(),
         });
-        pending.parts.push(chunk);
-        if u32::try_from(pending.parts.len()).is_ok_and(|parts| parts < total_parts) {
+        if pending.assembled.is_empty() {
+            pending.assembled = chunk;
+        } else {
+            pending.assembled.push_str(&chunk);
+        }
+        pending.parts += 1;
+        if pending.parts < total_parts {
             return Ok(None);
         }
-        let assembled = pending.parts.concat();
-        self.pending = None;
+        let Some(Pending { assembled, .. }) = self.pending.take() else {
+            return Ok(None);
+        };
         match ServerMessage::decode(&assembled)? {
             message @ ServerMessage::Transition { .. } => Ok(Some(message)),
             other => Err(RemoteError::Protocol(format!(

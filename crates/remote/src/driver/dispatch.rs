@@ -110,7 +110,7 @@ pub(crate) struct InflightPush {
     pub result: oneshot::Receiver<FunctionResult>,
     /// The deployment's answer, held when writing its settlement failed: the next turn writes it
     /// again rather than asking the deployment again.
-    pub answered: Option<FunctionResult>,
+    pub answered: Option<Answer>,
     /// Monotonic milliseconds at dispatch, so a settlement can report its hosted round trip.
     pub sent_at: u64,
     /// The consumed sequence the request carried; a settled push has reported it.
@@ -158,16 +158,16 @@ impl PushLane {
     pub(crate) fn settle(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         self.settle_progress(session)?;
-        while let Some((mut inflight, result)) = self.result_read()? {
+        while let Some((mut inflight, mut answer)) = self.result_read()? {
             if self.replay.is_discarding() {
                 continue;
             }
-            if let Err(error) = self.settle_one(session, &mut tick, &inflight, &result) {
+            if let Err(error) = self.settle_one(session, &mut tick, &inflight, &mut answer) {
                 // The deployment's answer stays at the window's front, so the next turn writes it
                 // again rather than asking the deployment again: a replay it settled is sent once.
                 // A transient failure leaves the turn to go on; any other ends the actor, and what
                 // settled before it is carried to the tick its host observes.
-                inflight.answered = Some(result);
+                inflight.answered = Some(answer);
                 self.inflight.push_front(inflight);
                 if error.is_transient() {
                     return Ok(tick);
@@ -190,23 +190,25 @@ impl PushLane {
         session: &mut Session,
         tick: &mut RemoteTick,
         inflight: &InflightPush,
-        result: &FunctionResult,
+        answer: &mut Answer,
     ) -> RemoteResult<()> {
         let settled_at = session.clock.monotonic_ms();
         let hosted_ms = settled_at.saturating_sub(inflight.sent_at);
         tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
         let committed_at = session.mutation_ts.get(&inflight.request_id).copied();
         self.last_settled_at = Some(settled_at);
-        if matches!(result, FunctionResult::Value(_)) {
+        if answer.value() {
             self.last_reported_consumed_seq = Some(
                 self.last_reported_consumed_seq
                     .map_or(inflight.consumed_seq, |seq| seq.max(inflight.consumed_seq)),
             );
         }
-        if self.replay_write(session, &inflight.envelope, result)? {
-            return Ok(());
+        if let Some(result) = answer.result() {
+            if self.replay_write(session, &inflight.envelope, result)? {
+                return Ok(());
+            }
         }
-        if let Some(consumed_seq) = replay_reclaimed(result) {
+        if let Some(consumed_seq) = answer.result().and_then(replay_reclaimed) {
             tick.merge(Self::reclaim(session, consumed_seq, hosted_ms)?);
             self.last_reported_consumed_seq = None;
             self.replay = self.replay.discard_window();
@@ -215,7 +217,7 @@ impl PushLane {
         let (settlement, outcome) = self.complete(
             session,
             Arc::clone(&inflight.envelope),
-            result,
+            answer,
             RemoteTick::default(),
             hosted_ms,
             committed_at,
@@ -232,15 +234,15 @@ impl PushLane {
         Ok(())
     }
 
-    fn result_read(&mut self) -> RemoteResult<Option<(InflightPush, FunctionResult)>> {
+    fn result_read(&mut self) -> RemoteResult<Option<(InflightPush, Answer)>> {
         let Some(mut inflight) = self.inflight.pop_front() else {
             return Ok(None);
         };
-        if let Some(result) = inflight.answered.take() {
-            return Ok(Some((inflight, result)));
+        if let Some(answer) = inflight.answered.take() {
+            return Ok(Some((inflight, answer)));
         }
         match inflight.result.try_recv() {
-            Ok(Some(result)) => Ok(Some((inflight, result))),
+            Ok(Some(result)) => Ok(Some((inflight, Answer::Result(result)))),
             Ok(None) => {
                 self.inflight.push_front(inflight);
                 Ok(None)
@@ -777,15 +779,49 @@ fn mutation_reuse_prior_outcome(result: &FunctionResult) -> Option<PushOutcome> 
     PushOutcome::decode(outcome)
 }
 
-pub(super) fn mutation_push_response(
-    envelope: &PushEnvelope,
-    result: &FunctionResult,
-) -> RemoteResult<PushResponse> {
-    match result {
-        FunctionResult::Value(value) => PushResponse::decode(value.clone()),
-        FunctionResult::ConvexError(_) | FunctionResult::ErrorMessage(_) => {
-            Err(function_result_error(&envelope.function, result))
+/// A push's answer as the deployment gave it, or, once a settlement was read from it, that
+/// settlement: what a retry writes again holds the answer once, never beside a copy of it.
+pub(crate) enum Answer {
+    Result(FunctionResult),
+    Settlement(Arc<PushResponse>),
+}
+
+impl Answer {
+    /// The answer's function result, while it is still one.
+    fn result(&self) -> Option<&FunctionResult> {
+        match self {
+            Self::Result(result) => Some(result),
+            Self::Settlement(_) => None,
         }
+    }
+
+    /// Whether the deployment answered with a value.
+    fn value(&self) -> bool {
+        matches!(
+            self,
+            Self::Result(FunctionResult::Value(_)) | Self::Settlement(_)
+        )
+    }
+
+    /// The settlement the answer carries, read from its value the first time: the value is
+    /// moved into it, and the answer keeps the settlement.
+    pub(super) fn settlement(
+        &mut self,
+        envelope: &PushEnvelope,
+    ) -> RemoteResult<Arc<PushResponse>> {
+        let result = match self {
+            Self::Settlement(response) => return Ok(Arc::clone(response)),
+            Self::Result(FunctionResult::Value(_)) => {
+                std::mem::replace(self, Self::Result(FunctionResult::Value(Value::Null)))
+            }
+            Self::Result(result) => return Err(function_result_error(&envelope.function, result)),
+        };
+        let Self::Result(FunctionResult::Value(value)) = result else {
+            return Err(RemoteError::protocol("a push answer is not a value"));
+        };
+        let response = Arc::new(PushResponse::decode(value)?);
+        *self = Self::Settlement(Arc::clone(&response));
+        Ok(response)
     }
 }
 

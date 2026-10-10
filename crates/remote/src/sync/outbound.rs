@@ -50,7 +50,7 @@ impl ClientMessage {
     /// The JSON text frame the deployment's sync endpoint reads.
     #[must_use]
     pub fn encode(&self) -> String {
-        let mut out = String::with_capacity(64);
+        let mut out = String::with_capacity(self.reserve());
         match self {
             Self::Connect {
                 session_id,
@@ -142,6 +142,32 @@ impl ClientMessage {
         }
         out.push('}');
         out
+    }
+
+    /// About the frame's length: its fixed text, and the arguments and paths it carries whole, so
+    /// a frame carrying a large argument is written into one allocation.
+    fn reserve(&self) -> usize {
+        const FIXED: usize = 128;
+        FIXED
+            + match self {
+                Self::Connect {
+                    last_close_reason, ..
+                } => last_close_reason.len(),
+                Self::ModifyQuerySet { modifications, .. } => modifications
+                    .iter()
+                    .map(|modification| match modification {
+                        QuerySetModification::Add(query) => {
+                            FIXED + query.udf_path.get().len() + query.args.get().len()
+                        }
+                        QuerySetModification::Remove { .. } => FIXED,
+                    })
+                    .sum(),
+                Self::Mutation { udf_path, args, .. } => udf_path.get().len() + args.get().len(),
+                Self::Authenticate { token, .. } => match token {
+                    AuthenticationToken::User(value) => value.len(),
+                    AuthenticationToken::None => 0,
+                },
+            }
     }
 
     /// A JSON string literal.

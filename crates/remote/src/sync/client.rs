@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use futures_channel::oneshot;
-use storage::json::Json as JsonValue;
 
 use super::{
     inbound::{ServerMessage, StateModification},
@@ -80,10 +79,15 @@ impl SyncClient {
         }
     }
 
-    /// A function's arguments as the one-element argument array the wire carries.
+    /// A function's arguments as the one-element argument array the wire carries, written once
+    /// at exactly its length.
     fn args(args: BTreeMap<String, Value>) -> SerializedArgs {
-        let json = JsonValue::Array(vec![super::value::json(&Value::Object(args))]);
-        SerializedArgs::new(json.to_string())
+        let args = Value::Object(args);
+        let mut json = String::with_capacity(storage::json::size(&args) + 2);
+        json.push('[');
+        storage::json::write(&args, &mut json);
+        json.push(']');
+        SerializedArgs::new(json)
     }
 
     /// Subscribe to `path` with `args`, adding the query to the set unless an identical one is
@@ -126,6 +130,20 @@ impl SyncClient {
     /// subscriber is already gone.
     pub fn unsubscribe(&mut self, subscriber: SubscriberId) {
         self.release(subscriber);
+    }
+
+    /// Keeps only a digest of the subscriber's latest result once it has taken it up: a later
+    /// result equal to it keeps its stamp, and the value itself is let go. A result another
+    /// subscriber shares stays whole for it.
+    pub fn settle(&mut self, subscriber: SubscriberId) {
+        let alone = self
+            .keys
+            .get(&subscriber.0)
+            .and_then(|key| self.queries.get(key))
+            .is_some_and(|query| query.subscribers == 1);
+        if alone && self.results.subscribers.contains(&subscriber) {
+            self.results.settle(subscriber.0);
+        }
     }
 
     /// Drop a subscriber that holds a result, handing the result over: moved out with the

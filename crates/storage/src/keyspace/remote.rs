@@ -314,21 +314,40 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, value| {
-                let mut values = Values::new(value);
-                out.push(RemoteHeldPage {
-                    subscription: fields.text()?,
-                    scope: values.text()?,
-                    function: values.text()?,
-                    args: values.value()?,
-                    position: values.text()?,
-                    result: values.opt_value()?,
-                    epoch: values.int()?,
-                    result_key: values.text()?,
-                });
+                out.push(Self::held_page_decode(fields.text()?, value)?);
                 Ok(true)
             },
         )?;
         Ok(out)
+    }
+
+    /// The page the identity holds under `subscription`, if it holds one.
+    pub(crate) fn held_page_read(
+        &mut self,
+        identity: &str,
+        subscription: &str,
+    ) -> Result<Option<RemoteHeldPage>, StorageError> {
+        let key = self.held_key(identity, subscription).into_bytes();
+        self.read(&key)?
+            .map(|value| Self::held_page_decode(subscription.to_owned(), &value))
+            .transpose()
+    }
+
+    fn held_page_decode(
+        subscription: String,
+        value: &[u8],
+    ) -> Result<RemoteHeldPage, StorageError> {
+        let mut values = Values::new(value);
+        Ok(RemoteHeldPage {
+            subscription,
+            scope: values.text()?,
+            function: values.text()?,
+            args: values.value()?,
+            position: values.text()?,
+            result: values.opt_value()?,
+            epoch: values.int()?,
+            result_key: values.text()?,
+        })
     }
 
     fn settled_key(&self, identity: &str, at: i64, table: &str, hosted: &str) -> Key {

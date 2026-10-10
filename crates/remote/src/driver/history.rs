@@ -621,6 +621,11 @@ pub(super) fn append_checkpoint_chunks(
                 "checkpoint chunk failed sequence or hash verification",
             ));
         }
+        // The image is verified at the size it declares, so it is held in one allocation of
+        // that size rather than grown to twice what it needs.
+        if bytes.capacity() < size {
+            bytes.reserve_exact(size - bytes.len());
+        }
         bytes.extend_from_slice(&chunk.bytes);
         *ordinal = ordinal.saturating_add(1);
     }
