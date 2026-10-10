@@ -9,6 +9,7 @@ pub mod json;
 mod keyspace;
 #[cfg(target_arch = "wasm32")]
 pub mod opfs;
+mod paths;
 mod store;
 mod types;
 pub use clock::{wall_ms, wall_ns};

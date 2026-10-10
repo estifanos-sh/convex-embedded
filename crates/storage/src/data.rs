@@ -31,6 +31,8 @@ fn not_object() -> StorageError {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Data {
     shape: Shape,
+    /// The top-level fields the declared columns read, in ascending order, each once.
+    heads: Vec<Arc<str>>,
 }
 
 impl Data {
@@ -49,8 +51,19 @@ impl Data {
                     .map(|(name, _)| Arc::clone(name))
                     .collect::<Vec<_>>()
             });
+        let mut heads: Vec<Arc<str>> = table
+            .columns
+            .iter()
+            .map(|column| {
+                let field = column.field.as_deref().unwrap_or(&column.name);
+                Arc::from(field.split('.').next().unwrap_or(field))
+            })
+            .collect();
+        heads.sort_unstable();
+        heads.dedup();
         Self {
             shape: Shape::new(names),
+            heads,
         }
     }
 
@@ -69,24 +82,19 @@ impl Data {
         self.shape.encode(fields)
     }
 
-    /// The row `fields` encode with each top-level field `skip` names left out.
-    pub(crate) fn encode_without(&self, fields: &Fields, skip: &dyn Fn(&str) -> bool) -> Vec<u8> {
-        self.shape.encode_without(fields, skip)
+    /// The row `fields` encode with the fields of `paths` left out: encoded as it stands when
+    /// every path is a top-level field, else from a copy without them.
+    pub(crate) fn encode_without(&self, fields: &Fields, paths: &crate::paths::Paths) -> Vec<u8> {
+        if paths.flat() {
+            self.shape.encode_without(fields, paths.names())
+        } else {
+            self.shape.encode(&paths.without(fields))
+        }
     }
 
     /// The fields of a stored row its declared columns read, every other field read past.
-    pub(crate) fn columns(&self, table: &TableDef, bytes: &[u8]) -> Result<Fields, StorageError> {
-        let heads = table
-            .columns
-            .iter()
-            .map(|column| {
-                let field = column.field.as_deref().unwrap_or(&column.name);
-                field.split('.').next().unwrap_or(field)
-            })
-            .collect::<Vec<_>>();
-        self.shape
-            .select(bytes, &|name| heads.contains(&name))
-            .map_err(refused)
+    pub(crate) fn columns(&self, bytes: &[u8]) -> Result<Fields, StorageError> {
+        self.shape.select(bytes, &self.heads).map_err(refused)
     }
 
     pub(crate) fn decode(&self, bytes: &[u8]) -> Result<Fields, StorageError> {
@@ -134,31 +142,6 @@ impl Data {
                 }
             }
         }
-    }
-
-    /// A copy of `fields` without the values at the dotted `paths`, each left out rather than
-    /// copied and removed.
-    pub(crate) fn without(fields: &Fields, paths: &[&str]) -> Fields {
-        fields
-            .iter()
-            .filter_map(|(key, value)| {
-                let mut nested = Vec::new();
-                for path in paths {
-                    match path.split_once('.') {
-                        None if *path == key => return None,
-                        Some((head, rest)) if head == key => nested.push(rest),
-                        _ => {}
-                    }
-                }
-                let value = match value {
-                    Value::Object(child) if !nested.is_empty() => {
-                        Value::Object(Self::without(child, &nested))
-                    }
-                    _ => value.clone(),
-                };
-                Some((key, value))
-            })
-            .collect()
     }
 
     /// Sets the value at each dotted path of `values` in `fields`, making each object on the way,

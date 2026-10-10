@@ -186,7 +186,7 @@ impl Layout {
 
     /// The declared columns' order keys a stored document's data holds.
     fn cols(&self, data: &[u8]) -> Result<Vec<Vec<u8>>, StorageError> {
-        let fields = self.data.columns(&self.def, data)?;
+        let fields = self.data.columns(data)?;
         Ok(Data::cols(&self.def, &fields)
             .unwrap_or_default()
             .iter()

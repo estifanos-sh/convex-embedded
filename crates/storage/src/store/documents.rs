@@ -13,6 +13,8 @@ use crate::types::{Bound, IdMapping, IdMappingContent, RowKey};
 
 pub(super) struct TableRuntime {
     pub(super) column_positions: FxHashMap<String, usize>,
+    /// Every collaborative field's path, which a row's durable copy leaves out.
+    pub(super) merge_paths: crate::paths::Paths,
     pub(super) def: Arc<TableDef>,
     pub(super) layout: Layout,
     pub(super) references: Option<References>,
@@ -28,8 +30,11 @@ impl TableRuntime {
             .collect();
         let layout = Layout::new(&def);
         let references = def.document.as_ref().and_then(References::compile);
+        let merge_paths =
+            crate::paths::Paths::new(def.merge_fields.iter().map(|field| field.field.as_str()));
         Self {
             column_positions,
+            merge_paths,
             def: Arc::new(def),
             layout,
             references,
@@ -805,8 +810,7 @@ impl Txn<'_> {
     /// with the fields it carries. Dropping only top-level fields encodes the data as it stands,
     /// leaving them out, with no copy of the row.
     fn durable_data(
-        table: &TableDef,
-        codec: &crate::data::Data,
+        table: &TableRuntime,
         data: &value::Value,
         keep: &[String],
         carried: Vec<(String, value::Value)>,
@@ -818,16 +822,29 @@ impl Txn<'_> {
                 got: "another value".to_owned(),
             });
         };
-        let dropped = table
-            .merge_fields
-            .iter()
-            .map(|field| field.field.as_str())
-            .filter(|field| !keep.iter().any(|kept| kept == field))
-            .collect::<Vec<_>>();
-        if carried.is_empty() && dropped.iter().all(|field| !field.contains('.')) {
-            return Ok(codec.encode_without(fields, &|name| dropped.contains(&name)));
+        // A migration's seeding keeps some fields; every other write drops each one, through
+        // the trie compiled with the table.
+        let kept;
+        let dropped = if keep.is_empty() {
+            &table.merge_paths
+        } else {
+            let mut keep: Vec<&str> = keep.iter().map(String::as_str).collect();
+            keep.sort_unstable();
+            kept = crate::paths::Paths::new(
+                table
+                    .def
+                    .merge_fields
+                    .iter()
+                    .map(|field| field.field.as_str())
+                    .filter(|field| keep.binary_search(field).is_err()),
+            );
+            &kept
+        };
+        let codec = &table.layout.data;
+        if carried.is_empty() {
+            return Ok(codec.encode_without(fields, dropped));
         }
-        let mut fields = crate::data::Data::without(fields, &dropped);
+        let mut fields = dropped.without(fields);
         crate::data::Data::set(&mut fields, carried);
         Ok(codec.encode(&fields))
     }
@@ -844,13 +861,7 @@ impl Txn<'_> {
         } else {
             self.candidate_seed_keep(&table.def, &doc_write.id)?
         };
-        let data = Self::durable_data(
-            &table.def,
-            &table.layout.data,
-            &doc_write.data,
-            &keep,
-            carried,
-        )?;
+        let data = Self::durable_data(table, &doc_write.data, &keep, carried)?;
         if data_only {
             if !self.documents(table, |documents| {
                 documents.update_data(&doc_write.id, data)

@@ -36,17 +36,19 @@ impl Shape {
 
     #[must_use]
     pub fn encode(&self, fields: &Object) -> Vec<u8> {
-        self.encode_without(fields, &|_| false)
+        self.encode_without(fields, &[])
     }
 
     /// The row `fields` encode under this shape with every field `skip` names left out, as if
     /// the row lacked it: a row's durable copy drops its collaborative fields without a copy of
-    /// the row.
+    /// the row. `skip` is in ascending order, and each walk over the fields steps through it
+    /// beside them.
     #[must_use]
-    pub fn encode_without(&self, fields: &Object, skip: &dyn Fn(&str) -> bool) -> Vec<u8> {
+    pub fn encode_without(&self, fields: &Object, skip: &[Arc<str>]) -> Vec<u8> {
+        let mut skipped = Cursor::new(skip);
         let held = fields
             .iter()
-            .filter(|(name, _)| !skip(name))
+            .filter(|(name, _)| !skipped.holds(name))
             .map(|(name, value)| name.len() + 1 + value.size())
             .sum::<usize>();
         let mut out = Writer::with_capacity(self.names.len().div_ceil(8) + held);
@@ -63,16 +65,20 @@ impl Shape {
     }
 
     pub fn write(&self, fields: &Object, out: &mut Writer) {
-        self.write_without(fields, &|_| false, out);
+        self.write_without(fields, &[], out);
     }
 
     /// Writes the row in three walks over the shape's names and the row's fields side by side,
     /// both in ascending order, so it holds nothing but the bitmap byte it is filling: the
     /// bitmap, the present fields' values, then the fields the shape lacks.
-    fn write_without(&self, fields: &Object, skip: &dyn Fn(&str) -> bool, out: &mut Writer) {
+    fn write_without(&self, fields: &Object, skip: &[Arc<str>], out: &mut Writer) {
         let mut extras = 0usize;
         let mut byte = 0u8;
-        let mut held = fields.iter().filter(|(name, _)| !skip(name)).peekable();
+        let mut skipped = Cursor::new(skip);
+        let mut held = fields
+            .iter()
+            .filter(|(name, _)| !skipped.holds(name))
+            .peekable();
         for (index, name) in self.names.iter().enumerate() {
             while held.next_if(|(field, _)| *field < &**name).is_some() {
                 extras += 1;
@@ -89,7 +95,11 @@ impl Shape {
             out.byte(byte);
         }
         extras += held.count();
-        let mut held = fields.iter().filter(|(name, _)| !skip(name)).peekable();
+        let mut skipped = Cursor::new(skip);
+        let mut held = fields
+            .iter()
+            .filter(|(name, _)| !skipped.holds(name))
+            .peekable();
         for name in &self.names {
             while held.next_if(|(field, _)| *field < &**name).is_some() {}
             if let Some((_, value)) = held.next_if(|(field, _)| *field == &**name) {
@@ -98,7 +108,8 @@ impl Shape {
         }
         out.count(extras);
         let mut names = self.names.iter().peekable();
-        for (name, value) in fields.iter().filter(|(name, _)| !skip(name)) {
+        let mut skipped = Cursor::new(skip);
+        for (name, value) in fields.iter().filter(|(name, _)| !skipped.holds(name)) {
             while names.next_if(|held| &***held < name).is_some() {}
             if names.peek().is_some_and(|held| &***held == name) {
                 continue;
@@ -108,9 +119,11 @@ impl Shape {
         }
     }
 
-    /// The fields `wanted` names of the row `bytes` encode under this shape, every other field
-    /// read past without being built: a row's index keys read its indexed columns alone.
-    pub fn select(&self, bytes: &[u8], wanted: &dyn Fn(&str) -> bool) -> Result<Object, Refusal> {
+    /// The fields `wanted` names, in ascending order, of the row `bytes` encode under this shape,
+    /// every other field read past without being built: a row's index keys read its indexed
+    /// columns alone. The shape's names and the row's extra fields are each stepped through
+    /// beside `wanted`.
+    pub fn select(&self, bytes: &[u8], wanted: &[Arc<str>]) -> Result<Object, Refusal> {
         let mut input = Reader::new(bytes);
         let width = self.names.len().div_ceil(8);
         let mut bitmap = Vec::with_capacity(width);
@@ -118,11 +131,12 @@ impl Shape {
             bitmap.push(input.byte()?);
         }
         let mut present: Vec<(Arc<str>, Value)> = Vec::new();
+        let mut chosen = Cursor::new(wanted);
         for (index, name) in self.names.iter().enumerate() {
             if bitmap[index / 8] & (1 << (index % 8)) == 0 {
                 continue;
             }
-            if wanted(name) {
+            if chosen.holds(name) {
                 present.push((Arc::clone(name), Value::read(&mut input)?));
             } else {
                 Value::skip(&mut input)?;
@@ -130,9 +144,10 @@ impl Shape {
         }
         let mut fields: Vec<(Arc<str>, Value)> = Vec::new();
         let mut present = present.into_iter().peekable();
+        let mut chosen = Cursor::new(wanted);
         for _ in 0..input.count()? {
             let name = input.text()?;
-            if wanted(name) {
+            if chosen.holds(name) {
                 while let Some(field) = present.next_if(|(held, _)| **held < *name) {
                     fields.push(field);
                 }
@@ -193,5 +208,25 @@ impl Shape {
         }
         fields.extend(present);
         Ok(Object::sorted(fields))
+    }
+}
+
+/// A walk through names in ascending order, asked about names in ascending order: each answer
+/// steps past the names below it, so one walk costs the two lists' lengths together.
+struct Cursor<'a> {
+    names: &'a [Arc<str>],
+    at: usize,
+}
+
+impl<'a> Cursor<'a> {
+    const fn new(names: &'a [Arc<str>]) -> Self {
+        Self { names, at: 0 }
+    }
+
+    fn holds(&mut self, name: &str) -> bool {
+        while self.names.get(self.at).is_some_and(|held| **held < *name) {
+            self.at += 1;
+        }
+        self.names.get(self.at).is_some_and(|held| **held == *name)
     }
 }
