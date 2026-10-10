@@ -188,8 +188,10 @@ impl Session {
         self.carried_tick.merge(tick);
     }
 
+    /// A deadline passes only in silence: while a frame the socket received waits for the actor,
+    /// what it carries may be the answer, so the actor reads on.
     pub(crate) fn ensure_before(&self, deadline: u64, operation: &'static str) -> RemoteResult<()> {
-        if self.clock.monotonic_ms() >= deadline {
+        if self.clock.monotonic_ms() >= deadline && !self.transport.pending() {
             Err(RemoteError::Timeout(operation))
         } else {
             Ok(())
@@ -458,10 +460,13 @@ impl Session {
         operation: &'static str,
     ) -> RemoteResult<RemoteTick> {
         let now = self.clock.monotonic_ms();
-        let remaining = deadline
-            .checked_sub(now)
-            .filter(|remaining| *remaining > 0)
-            .ok_or(RemoteError::Timeout(operation))?;
+        let Some(remaining) = deadline.checked_sub(now).filter(|remaining| *remaining > 0) else {
+            // A frame the socket received is queued: it is read before the deadline counts.
+            if !self.transport.pending() {
+                return Err(RemoteError::Timeout(operation));
+            }
+            return self.receive_once(pushes, Duration::ZERO).await;
+        };
         if !self.connected && now >= self.reconnect_at {
             let mut tick = RemoteTick::default();
             let reason = self.last_close_reason.clone();

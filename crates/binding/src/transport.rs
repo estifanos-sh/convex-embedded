@@ -99,6 +99,10 @@ impl<P: HostPort + Send + Sync> RemoteTransport for Transport<P> {
         self.outbox.arm(millis(delay));
     }
 
+    fn pending(&self) -> bool {
+        self.signals.pending()
+    }
+
     fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>> {
         async move {
             self.signals.reset();

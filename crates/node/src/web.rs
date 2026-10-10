@@ -194,26 +194,34 @@ pub extern "C" fn remote_run(handle: u32) -> *mut u8 {
     }
 }
 
-/// Offers one socket frame (UTF-8) to the remote actor, answering whether its channel took it.
+/// Offers one socket frame (UTF-8) to the remote actor, answering, once the actor has taken it,
+/// whether it did; `false` is the host's cue to fail its own input.
 ///
-/// The host calls this from the worker the actor's store jobs run on, so it may never wait on the
-/// actor: ingress into the channel is non-blocking in this direction, and only the actor ever
-/// calls back the other way. `0` is the host's cue to fail its own input.
+/// The host calls this from the worker the actor's store jobs run on, so it never waits there:
+/// the frame is queued at once and the answer is a pending reply the worker awaits.
 ///
 /// # Safety
 ///
 /// `frame` and `len` must name a block `binding_alloc` returned, handed over once.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn transport_frame(handle: u32, frame: *mut u8, len: usize) -> u32 {
+pub unsafe extern "C" fn transport_frame(handle: u32, frame: *mut u8, len: usize) -> *mut u8 {
     // SAFETY: the caller hands over a block `binding_alloc` returned.
     let frame = unsafe { memory::request(frame, len) };
     let Ok(remote) = store(handle).and_then(|web| web.resident()) else {
-        return 1;
+        return memory::reply(taken(true));
     };
-    match String::from_utf8(frame.into_vec()) {
-        Ok(frame) => u32::from(remote.ingress.frame(frame)),
-        Err(_) => 0,
-    }
+    let Ok(frame) = String::from_utf8(frame.into_vec()) else {
+        return memory::reply(taken(false));
+    };
+    let offered = remote.ingress.frame(frame);
+    pending(async move { taken(offered.await) })
+}
+
+/// The reply that answers whether the actor took a frame.
+fn taken(taken: bool) -> Vec<u8> {
+    let mut out = Reply::ok(1);
+    out.bool(taken);
+    out.finish()
 }
 
 /// Tells the remote actor its socket closed, and why (UTF-8).

@@ -8,6 +8,7 @@ const ACTOR_ENDED = "the replication actor ended";
 
 /** Where a socket's frames go: the replication client's ingress channel. */
 export interface SocketIngress {
+  /** Queues a frame as it is called; resolves once the actor took it, `false` once it ended. */
   frame(message: string): Promise<boolean>;
   closed(reason: string): Promise<void>;
   wake(): Promise<void>;
@@ -16,10 +17,10 @@ export interface SocketIngress {
 /**
  * The replication client's transport over the runtime's own `WebSocket`, `fetch` and timers, for
  * every host but the browser worker (Node, Bun, React Native). The client drives it through the
- * store's host calls, and each frame, close and wake returns through the ingress in the order it
- * happened: a bridge may answer calls concurrently, so each waits for the one before it, and a
- * connect waits for all of them, so nothing a superseded socket said lands after the client resets
- * its channel for the next one.
+ * store's host calls. A frame is queued as `frame` is called, so frames land in the order they
+ * arrived; a close and a wake return through the ingress in the order they happened, each waiting
+ * for the one before it since a bridge may answer calls concurrently, and a connect waits for
+ * them, so nothing a superseded socket said lands after the client resets its channel.
  */
 export class SocketTransport implements RemoteTransportHost {
   private socket?: WebSocket;
@@ -90,14 +91,15 @@ export class SocketTransport implements RemoteTransportHost {
       };
       socket.onerror = () => gone("websocket error");
       socket.onclose = (event) => gone(event.reason || `websocket closed with code ${event.code}`);
+      // A frame is queued for the actor as it arrives, in order; this socket cannot be held
+      // back, so its answer only says whether the actor still reads.
       socket.onmessage = (event) => {
         if (this.socket !== socket || typeof event.data !== "string") return;
-        const message = event.data;
-        this.deliver(async () => {
-          if (await this.ingress.frame(message)) return;
+        void this.ingress.frame(event.data).then((reads) => {
+          if (reads) return;
           if (this.socket === socket)
             this.drop(new EmbeddedError("EMBEDDED_CLOSED", ACTOR_ENDED), 1000, ACTOR_ENDED);
-          await this.ingress.closed(ACTOR_ENDED);
+          this.deliver(() => this.ingress.closed(ACTOR_ENDED));
         });
       };
     });

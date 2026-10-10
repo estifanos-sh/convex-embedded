@@ -1,6 +1,7 @@
+use std::future::{poll_fn, Future};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::task::Poll;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -53,6 +54,9 @@ pub trait RemoteTransport {
     /// later one supersedes.
     fn arm_wake(&mut self, delay: Duration);
     fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>>;
+    /// Whether a frame the host's socket received waits for the actor to take it
+    /// ([`HostIngressReceiver::pending`]).
+    fn pending(&self) -> bool;
 }
 
 /// One item a host puts on a transport's Rust-owned ingress channel.
@@ -63,45 +67,150 @@ pub(crate) enum HostSignal {
     Wake,
 }
 
+/// How many frames the host offered and how many the actor has taken, so an offer can wait for
+/// its own frame to be taken.
+#[derive(Debug, Default)]
+struct Credit {
+    offered: u64,
+    taken: u64,
+    /// The actor has ended: no frame waiting will be taken.
+    ended: bool,
+    waiting: Vec<Waker>,
+}
+
+#[derive(Debug, Default)]
+struct Ledger {
+    credit: Mutex<Credit>,
+    changed: Condvar,
+}
+
+impl Ledger {
+    fn lock(&self) -> MutexGuard<'_, Credit> {
+        self.credit.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The actor took `count` frames, or dropped them with the connection they came on.
+    fn take(&self, count: u64) {
+        if count == 0 {
+            return;
+        }
+        let mut credit = self.lock();
+        credit.taken += count;
+        self.release(credit);
+    }
+
+    fn end(&self) {
+        let mut credit = self.lock();
+        credit.ended = true;
+        self.release(credit);
+    }
+
+    fn release(&self, mut credit: MutexGuard<'_, Credit>) {
+        let waiting = std::mem::take(&mut credit.waiting);
+        drop(credit);
+        self.changed.notify_all();
+        for waker in waiting {
+            waker.wake();
+        }
+    }
+
+    /// Whether frame `ticket` was taken, `None` while it waits.
+    fn settled(credit: &Credit, ticket: u64) -> Option<bool> {
+        if credit.taken >= ticket {
+            Some(true)
+        } else if credit.ended {
+            Some(false)
+        } else {
+            None
+        }
+    }
+}
+
 /// Host end of a transport ingress channel.
 ///
-/// Every method here is synchronous and never waits on the actor. A host thread that also runs the
-/// actor's store jobs would deadlock the instant ingress blocked, so the direction rule is
-/// absolute: host to actor is a non-blocking offer into this channel, actor to host is a call the
-/// actor makes itself, never the reverse.
+/// A frame is offered with [`Self::frame`] (awaited) or [`Self::frame_blocking`], each answering
+/// once the actor has taken it off the channel: a host that reads its socket's next frame only
+/// then holds the channel to one frame, and leaves the rest in its socket, whose peer TCP slows.
+/// The order of everything the host offers is the order the actor reads it.
+///
+/// An awaited offer never blocks a thread, so a host whose thread also runs the actor's store jobs
+/// awaits it there. The blocking form is for a socket thread of its own that runs nothing else: a
+/// thread that also runs store jobs would deadlock the instant it waited.
 #[derive(Debug)]
 pub struct HostIngress {
     signals: Sender<HostSignal>,
     woken: Arc<AtomicBool>,
+    ledger: Arc<Ledger>,
 }
 
 impl HostIngress {
-    /// An ingress channel holding every frame the host offers until the actor reads it, as a
-    /// socket holds what its peer sent: the deployment sends only what the actor subscribed to.
-    /// It has no bound because no host can hold its socket back (the WHATWG `WebSocket` of the
-    /// browser, Node, Bun and React Native has no way to pause reading), and a bound would drop
-    /// frames; each frame waits here as the one string the host handed over, never copied again.
     #[must_use]
     pub fn new() -> (Self, HostIngressReceiver) {
         let (tx, rx) = channel::unbounded();
         let woken = Arc::new(AtomicBool::new(false));
+        let ledger = Arc::new(Ledger::default());
         (
             Self {
                 signals: tx,
                 woken: Arc::clone(&woken),
+                ledger: Arc::clone(&ledger),
             },
             HostIngressReceiver {
                 decoder: TransitionChunkDecoder::new(),
                 signals: rx,
                 woken,
+                ledger,
             },
         )
     }
 
-    /// Offers one frame; `false` means the actor has ended and reads nothing more.
+    /// Queues a frame behind everything offered before it, answering its ticket, or `None` once
+    /// the actor has ended.
+    fn offer(&self, message: String) -> Option<u64> {
+        let mut credit = self.ledger.lock();
+        self.signals.try_send(HostSignal::Frame(message)).ok()?;
+        credit.offered += 1;
+        Some(credit.offered)
+    }
+
+    /// Queues one frame now, behind everything offered before it, and answers once the actor
+    /// has taken it; `false` means the actor has ended and reads nothing more.
+    pub fn frame(&self, message: String) -> impl Future<Output = bool> + Send + 'static {
+        let ticket = self.offer(message);
+        let ledger = Arc::clone(&self.ledger);
+        async move {
+            let Some(ticket) = ticket else {
+                return false;
+            };
+            poll_fn(|cx| {
+                let mut credit = ledger.lock();
+                if let Some(taken) = Ledger::settled(&credit, ticket) {
+                    return Poll::Ready(taken);
+                }
+                credit.waiting.push(cx.waker().clone());
+                Poll::Pending
+            })
+            .await
+        }
+    }
+
+    /// [`Self::frame`], waiting on this thread.
     #[must_use]
-    pub fn frame(&self, message: String) -> bool {
-        self.signals.try_send(HostSignal::Frame(message)).is_ok()
+    pub fn frame_blocking(&self, message: String) -> bool {
+        let Some(ticket) = self.offer(message) else {
+            return false;
+        };
+        let mut credit = self.ledger.lock();
+        loop {
+            if let Some(taken) = Ledger::settled(&credit, ticket) {
+                return taken;
+            }
+            credit = self
+                .ledger
+                .changed
+                .wait(credit)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
     }
 
     pub fn closed(&self, reason: String) {
@@ -126,6 +235,7 @@ pub struct HostIngressReceiver {
     decoder: TransitionChunkDecoder,
     signals: Receiver<HostSignal>,
     woken: Arc<AtomicBool>,
+    ledger: Arc<Ledger>,
 }
 
 impl HostIngressReceiver {
@@ -160,8 +270,20 @@ impl HostIngressReceiver {
     /// Drop everything an earlier connection left behind, so its partial chunks cannot splice onto
     /// the sequence its successor starts. A wake belongs to no connection and stays pending.
     pub fn reset(&mut self) {
-        while self.signals.try_recv().is_some() {}
+        let mut dropped = 0;
+        while let Some(signal) = self.signals.try_recv() {
+            dropped += u64::from(matches!(signal, HostSignal::Frame(_)));
+        }
+        self.ledger.take(dropped);
         self.decoder.reset();
+    }
+
+    /// Whether a frame the host's socket received waits for the actor to take it: a deadline that
+    /// passes meanwhile has not passed in silence.
+    #[must_use]
+    pub fn pending(&self) -> bool {
+        let credit = self.ledger.lock();
+        credit.offered > credit.taken
     }
 
     fn decode(&mut self, signal: HostSignal) -> RemoteResult<TransportEvent> {
@@ -171,10 +293,19 @@ impl HostIngressReceiver {
                 Ok(TransportEvent::Wake)
             }
             HostSignal::Closed(reason) => Ok(TransportEvent::Closed(reason)),
-            HostSignal::Frame(message) => Ok(self
-                .decoder
-                .accept(&message)?
-                .map_or(TransportEvent::Timeout, TransportEvent::ServerMessage)),
+            HostSignal::Frame(message) => {
+                self.ledger.take(1);
+                Ok(self
+                    .decoder
+                    .accept(&message)?
+                    .map_or(TransportEvent::Timeout, TransportEvent::ServerMessage))
+            }
         }
+    }
+}
+
+impl Drop for HostIngressReceiver {
+    fn drop(&mut self) {
+        self.ledger.end();
     }
 }

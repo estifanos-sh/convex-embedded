@@ -9,6 +9,7 @@ use std::{
 
 use binding::{Failure, HostRequest, RemoteOptions, Resident, Tick};
 use futures_channel::oneshot;
+use futures_util::FutureExt as _;
 use remote::executor::block_on;
 use remote::AuthenticationToken;
 use remote::{RemoteAuth, RemoteConfig, RemoteError, RemoteScope, RemoteTick};
@@ -178,9 +179,11 @@ impl RemoteHost {
         Ok(block_on(self.resident.scope_write(scope))?)
     }
 
+    /// Queues one frame for the actor, answering whether it still reads. React Native's socket
+    /// cannot be held back, so nothing waits for the actor to take the frame.
     #[must_use]
     pub(crate) fn frame(&self, message: String) -> bool {
-        self.resident.frame(message)
+        self.resident.frame(message).now_or_never() != Some(false)
     }
 
     pub(crate) fn closed(&self, reason: String) {

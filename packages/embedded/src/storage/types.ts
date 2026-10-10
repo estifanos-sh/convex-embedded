@@ -617,7 +617,8 @@ export interface RemoteSurface {
 
 export interface RemoteTransportIngress {
   closed(reason: string): void;
-  frame(message: string): boolean;
+  /** Queues a frame now; resolves once the actor took it, `false` once the actor has ended. */
+  frame(message: string): Promise<boolean>;
   wake(): void;
 }
 

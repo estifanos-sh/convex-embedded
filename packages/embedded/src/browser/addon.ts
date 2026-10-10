@@ -56,11 +56,17 @@ export class WasmAddon implements Addon {
     Reader.reply(reply, () => undefined);
   }
 
-  /** Offers one socket frame to the actor, answering whether its channel took it. */
-  transportFrame(message: string): boolean {
+  /**
+   * Queues one socket frame for the actor now, resolving once the actor took it, or `false` once
+   * the actor has ended.
+   */
+  async transportFrame(message: string): Promise<boolean> {
     const { instance } = this;
     const { block, length } = instance.putText(message);
-    return instance.exports.transport_frame(this.handle, block, length) === 1;
+    const reply = await instance.reply(
+      instance.exports.transport_frame(this.handle, block, length),
+    );
+    return Reader.reply(reply, (input) => input.bool());
   }
 
   transportClosed(reason: string): void {

@@ -881,6 +881,19 @@ failed durable sync, a panic or trap, a thread of the browser module raising `er
 waited for, and one that stops with no event hangs, as a page's own infinite loop would; a socket
 that stays silent is closed once and reconnected, a retry that changes no outcome.
 
+Inbound frames are bounded by the actor reading them. A host queues each frame its socket
+received on the actor's ingress and is answered once the actor has taken it (`HostIngress::frame`,
+or `frame_blocking` on a socket thread of its own); a host that can hold its socket back reads the
+next frame only then, so the ingress holds one frame and the rest wait in the socket, whose TCP
+window slows the deployment. The deployment computes a new transition only while fewer than two
+wait in its send buffer (convex-backend `SYNC_MAX_SEND_TRANSITION_COUNT`), and the next covers
+everything since, so a device that reads slowly receives fewer, coarser transitions and loses
+nothing; it closes a socket that has answered nothing for 120 s (`CLIENT_TIMEOUT`), which the actor
+reconnects. A deadline does not pass while a frame the socket received waits for the actor. The
+browser has no inbound backpressure: only Chromium ships `WebSocketStream`, and one path rules out
+a second beside the WHATWG `WebSocket` every engine has, so a browser device queues each frame as it
+arrives, one copy of it, behind the deployment's two-transition bound, until every engine ships it.
+
 Maintenance (folding the log, merging segments) is the engine's one state machine
 (`lsm::Maintenance`), which keeps its debt (work commits paid for and not yet done) and extent (work
 under way or called for) as counters, hands out at most one step at a time, and is counted, never

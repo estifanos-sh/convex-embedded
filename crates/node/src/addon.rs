@@ -55,7 +55,7 @@ impl Store {
     }
 
     /// The function the store calls its host through: an encoded host call in, the encoded reply
-    /// (or nothing, for a posted one) out.
+    /// out.
     #[napi]
     pub fn host(&self, handler: HostFunction) -> napi::Result<()> {
         let host = Host::new(handler);

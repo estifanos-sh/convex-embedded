@@ -162,7 +162,8 @@ impl binding::Remote for Lane {
     }
 
     fn remote_frame(&self, message: String) -> impl Future<Output = Result<bool, Failure>> + Send {
-        std::future::ready(self.resident().map(|remote| remote.frame(message)))
+        let offered = self.resident().map(|remote| remote.frame(message));
+        async move { Ok(offered?.await) }
     }
 
     fn remote_closed(&self, reason: String) -> impl Future<Output = Result<(), Failure>> + Send {

@@ -223,7 +223,8 @@ impl binding::Remote for Web {
     }
 
     fn remote_frame(&self, message: String) -> impl Future<Output = Result<bool, Failure>> + Send {
-        std::future::ready(self.resident().map(|remote| remote.ingress.frame(message)))
+        let offered = self.resident().map(|remote| remote.ingress.frame(message));
+        async move { Ok(offered?.await) }
     }
 
     fn remote_closed(&self, reason: String) -> impl Future<Output = Result<(), Failure>> + Send {

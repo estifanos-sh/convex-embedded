@@ -594,6 +594,7 @@ export const BINDING_DECLARATION = {
     "remote.scopeWrite": { mode: "remote", args: { scope: "Scope" } },
     "remote.next": { mode: "remote", returns: "HostRequest[]" },
     "remote.answer": { mode: "remote", args: { id: "u32", reply: "bytes" } },
+    // Queues the frame as it is called and answers once the actor took it: `false` once it ended.
     "remote.frame": { mode: "remote", args: { message: "str" }, returns: "bool" },
     "remote.closed": { mode: "remote", args: { reason: "str" } },
     "remote.wake": { mode: "remote" },

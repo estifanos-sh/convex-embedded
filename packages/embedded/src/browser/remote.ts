@@ -619,11 +619,18 @@ export class WorkerRemote {
       socket.onmessage = (event) => {
         if (!live() || typeof event.data !== "string") return;
         this.host.recovery?.active();
-        if (this.ingress?.frame(event.data)) this.wake();
-        else {
+        // The browser's socket cannot be held back, so each frame is queued as it arrives and
+        // its answer only says whether the actor still reads.
+        const ended = (): void => {
           this.drop(new EmbeddedError("EMBEDDED_CLOSED", ACTOR_ENDED), 1000, ACTOR_ENDED);
           this.closed(ACTOR_ENDED);
-        }
+        };
+        const taken = this.ingress?.frame(event.data);
+        if (taken === undefined) return ended();
+        this.wake();
+        void taken.then((reads) => {
+          if (!reads && live()) ended();
+        });
       };
     });
   }

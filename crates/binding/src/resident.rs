@@ -2,6 +2,7 @@
 //! bridge): the actor alone on a thread of its own, its I/O a call to the host, and what the
 //! host's socket and timers produce handed back through its ingress.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use remote::{
@@ -66,11 +67,16 @@ impl Resident {
         Ok(resident)
     }
 
-    /// Offers the actor one frame its host's socket received; `false` means the host must fail
-    /// its own input.
-    #[must_use]
-    pub fn frame(&self, message: String) -> bool {
+    /// Offers the actor one frame its host's socket received, answering once the actor has taken
+    /// it ([`HostIngress::frame`]); `false` means the host must fail its own input.
+    pub fn frame(&self, message: String) -> impl Future<Output = bool> + Send + 'static {
         self.ingress.frame(message)
+    }
+
+    /// [`Self::frame`] for a socket thread of the host's own, waiting on it.
+    #[must_use]
+    pub fn frame_blocking(&self, message: String) -> bool {
+        self.ingress.frame_blocking(message)
     }
 
     pub fn closed(&self, reason: String) {
