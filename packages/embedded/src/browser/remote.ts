@@ -1,3 +1,4 @@
+import { owned } from "../storage/file";
 import type { Standing } from "../runtime/runner";
 import type { EmbeddedReplicationConnectionState } from "../runtime/connection";
 import { Backoff } from "../lib/backoff";
@@ -682,9 +683,7 @@ export class WorkerRemote {
   }): Promise<{ storageId: string }> {
     const { uploadUrl, bytes, contentType } = args;
     this.host.recovery?.active();
-    const owned = new Uint8Array(bytes.byteLength);
-    owned.set(bytes);
-    const blob = new Blob([owned], contentType ? { type: contentType } : undefined);
+    const blob = new Blob([owned(bytes)], contentType ? { type: contentType } : undefined);
     if (UploadToken.decode(uploadUrl) !== undefined) {
       return this.host.runner.upload(uploadUrl, blob);
     }

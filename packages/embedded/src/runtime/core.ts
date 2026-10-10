@@ -1,3 +1,4 @@
+import { Objects } from "./objects";
 import type { StoreBinding } from "../storage/binding";
 import type { Ids } from "./doc";
 import type { StoreSchema } from "../storage/types";
@@ -46,7 +47,7 @@ export class Core {
    * that began in one partition commits only while the store still stands in it.
    */
   partition: string | undefined;
-  readonly objects = new Map<string, string>();
+  readonly objects = new Objects();
   readonly trace: Trace;
   readonly defer: (run: () => void) => void;
   private queued: Promise<void> | null = null;

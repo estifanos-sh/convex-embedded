@@ -350,8 +350,6 @@ export class LocalRunner implements Runner {
     this.moves += 1;
     for (const [token, upload] of core.uploads)
       if (upload.partition !== entered) core.uploads.delete(token);
-    if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function")
-      for (const url of core.objects.values()) URL.revokeObjectURL(url);
     core.objects.clear();
   }
 
@@ -580,21 +578,26 @@ export class LocalRunner implements Runner {
     // A file the remote installed or let go is no document: every read of a file sees it change.
     const files = rows.some((row) => row.table === "_storage");
     const whole = rows.filter((row) => row.fields.length === 0 && row.table !== "_storage");
-    const reads: DocRead[] = whole.map((row) => ({
+    // Only a table some watch scanned or paged needs its rows' after images: a row read by id
+    // or a table read whole is reached by the id alone.
+    const imaged = whole.filter((row) => this.watches.stabs(row.table));
+    const bare = whole.filter((row) => !this.watches.stabs(row.table));
+    const reads: DocRead[] = imaged.map((row) => ({
       kind: "doc",
       table: row.table,
       id: row.id,
       merge: [],
     }));
     const { doc } = this.store;
-    const answers = await doc.batch.read(reads);
+    const answers = reads.length === 0 ? [] : await doc.batch.read(reads);
     const change = new Change();
     if (files) change.add(Change.wholesale(["_storage"]));
-    for (const [index, row] of whole.entries()) {
+    for (const [index, row] of imaged.entries()) {
       const answer = answers[index];
       if (answer?.kind === "doc") change.row(row.table, row.id, answer.doc);
       else change.add(Change.wholesale([row.table]));
     }
+    for (const row of bare) change.row(row.table, row.id, undefined);
     for (const row of rows)
       if (row.fields.length > 0) change.row(row.table, row.id, undefined, new Set(row.fields));
     this.core.trace.change(source, [...new Set(rows.map((row) => row.table))]);

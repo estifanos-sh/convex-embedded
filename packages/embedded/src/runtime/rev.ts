@@ -14,15 +14,6 @@ export function consumeRemoteTick(tick: RemoteTick, runner: Runner): void {
   }
 }
 
-export function remoteTickTables(tick: RemoteTick): string[] {
-  return [
-    ...new Set([
-      ...tick.changedRows.map((row) => row.table),
-      ...tick.retainedRevisions.map((revision) => revision.table),
-    ]),
-  ];
-}
-
 export function remoteTickChangesStore(tick: RemoteTick): boolean {
   return (
     tick.pullSnapshots > 0 ||

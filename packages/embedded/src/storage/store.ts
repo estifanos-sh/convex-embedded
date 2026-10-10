@@ -1,9 +1,6 @@
-import { Change } from "../runtime/change";
 import { Value } from "../runtime/value";
-import { remoteTickTables } from "../runtime/rev";
 import { Batch } from "./batch";
 import type { StoreBinding } from "./binding";
-import { ReadCache } from "./cache";
 import type {
   CommitOptions,
   CommitResult,
@@ -15,12 +12,12 @@ import type {
 import { pendingColumn } from "./types";
 
 /**
- * The runtime's store: the port plus what only this process holds. A read cache answers repeated
- * reads until a commit, a replication tick, or a bound schema changes what they read, and a
- * commit resolves the batch's pending commit timestamp in place.
+ * The runtime's store: the port plus what only this process holds. A turn's concurrent reads
+ * cross into the store together (`Batch`), and a commit resolves the batch's pending commit
+ * timestamp in place. It keeps no decoded copy of what it read: the engine's block cache keeps
+ * the bytes, and a watch's answer the rows it serves.
  */
 export class Store<B extends StoreBinding = StoreBinding> implements StoreBinding {
-  private readonly readCache = new ReadCache();
   private readonly batch: Batch;
   private remoteStoreChanged: (() => void) | undefined;
 
@@ -32,43 +29,19 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
     this.batch = new Batch(binding.doc);
     this.identity = {
       read: () => binding.identity.read(),
-      write: async (identityKey) => {
-        await binding.identity.write(identityKey);
-        this.readCache.clear();
-      },
+      write: (identityKey) => binding.identity.write(identityKey),
     };
     this.doc = {
-      read: (table, id, merge) => {
-        // A disclosed point read can return fewer merge fields than the cached row holds, so it
-        // reads through instead of sharing the disclosure-agnostic document cache slot.
-        if (merge !== undefined) return binding.doc.read(table, id, merge);
-        const slot = this.readCache.docSlot(table, id);
-        const cached = this.readCache.readDoc(slot);
-        if (cached.found) return Promise.resolve(cached.value);
-        return this.batch
-          .read({ kind: "doc", table, id })
-          .then((answer) => this.readCache.writeDoc(slot, Batch.doc(answer)));
-      },
+      read: (table, id, merge) =>
+        merge !== undefined
+          ? binding.doc.read(table, id, merge)
+          : this.batch.read({ kind: "doc", table, id }).then(Batch.doc),
       batch: binding.doc.batch,
       version: binding.doc.version,
       page: {
-        read: (spec) => {
-          const slot = this.readCache.pageSlot(spec);
-          const cached = this.readCache.readPage(slot);
-          if (cached) return Promise.resolve(cached);
-          return this.batch
-            .read({ kind: "page", spec })
-            .then((answer) => this.readCache.writePage(slot, Batch.page(answer), spec));
-        },
+        read: (spec) => this.batch.read({ kind: "page", spec }).then(Batch.page),
       },
-      count: {
-        read: async (spec) => {
-          const slot = this.readCache.countSlot(spec);
-          const cached = this.readCache.readCount(slot);
-          if (cached.found) return cached.value;
-          return this.readCache.writeCount(slot, await binding.doc.count.read(spec));
-        },
-      },
+      count: binding.doc.count,
       search: binding.doc.search,
       base: binding.doc.base,
     };
@@ -82,33 +55,11 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
         }
       },
       pull: async (localProgress) => this.observe(await binding.remote.pull(localProgress)),
-      identity: async () => {
-        const accepted = await binding.remote.identity();
-        this.readCache.clear();
-        return accepted;
-      },
+      identity: () => binding.remote.identity(),
       scope: binding.remote.scope,
     };
     this.clock = binding.clock;
-    this.migration = {
-      ...binding.migration,
-      // A preparation that needs no candidate has set the store up for `schema` itself.
-      prepare: async (schema) => {
-        const prepared = await binding.migration.prepare(schema);
-        if (!prepared.required && prepared.cleanupGeneration === undefined) {
-          this.readCache.adoptSchema(schema);
-        }
-        return prepared;
-      },
-      bind: async (schema, generation) => {
-        await binding.migration.bind(schema, generation);
-        this.readCache.adoptSchema(schema);
-      },
-      cutover: async (schema, generation) => {
-        await binding.migration.cutover(schema, generation);
-        this.readCache.adoptSchema(schema);
-      },
-    };
+    this.migration = binding.migration;
     this.origin = binding.origin;
     this.mutation = binding.mutation;
     this.merge = binding.merge;
@@ -140,25 +91,21 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
   readonly schedule: StoreBinding["schedule"];
   readonly leader: StoreBinding["leader"];
 
-  async setup(schema: StoreSchema): Promise<void> {
-    await this.binding.setup(schema);
-    this.readCache.adoptSchema(schema);
+  setup(schema: StoreSchema): Promise<void> {
+    return this.binding.setup(schema);
   }
 
   async commit(batch: WriteBatch, options?: CommitOptions): Promise<CommitResult> {
     const commit = await this.binding.commit(batch, options);
     if (commit.commitTs !== undefined) resolveBatchCommitTs(batch, commit.commitTs);
-    this.readCache.apply(this.change(commit.changedTables, batch));
     return commit;
   }
 
-  async clear(): Promise<void> {
-    await this.binding.clear();
-    this.readCache.clear();
+  clear(): Promise<void> {
+    return this.binding.clear();
   }
 
   close(): Promise<void> {
-    this.readCache.clear();
     return this.binding.close();
   }
 
@@ -171,37 +118,11 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
     });
   }
 
-  /** A tick the store produced: its written rows invalidate the cache and wake the observer. */
+  /** A tick the store produced: one that wrote rows wakes the observer. */
   private observe(tick: RemoteTick): RemoteTick {
     if ((tick.storeWrites ?? 0) > 0) this.remoteStoreChanged?.();
     const { storeWrites: _storeWrites, ...observed } = tick;
-    this.readCache.apply(Store.landed(observed));
     return observed;
-  }
-
-  /**
-   * What a remote tick changed, as the read cache takes it: a row whose change was only to some
-   * collaborative fields moves none of its keys, so only the pages holding it and its own slot
-   * drop; a table with a whole row changed drops whole, since the tick carries no after image.
-   */
-  private static landed(tick: RemoteTick): Change {
-    const change = Change.wholesale(
-      remoteTickTables({
-        ...tick,
-        changedRows: tick.changedRows.filter((row) => row.fields.length === 0),
-      }),
-    );
-    for (const row of tick.changedRows)
-      if (row.fields.length > 0 && !change.tables.has(row.table))
-        change.row(row.table, row.id, undefined, new Set(row.fields));
-    return change;
-  }
-
-  /** The batch's rows, and wholesale any table the store reports changed beyond them. */
-  private change(changedTables: string[], batch: WriteBatch): Change {
-    const change = Change.batch(batch);
-    change.add(Change.wholesale(changedTables.filter((table) => !change.rows.has(table))));
-    return change;
   }
 }
 

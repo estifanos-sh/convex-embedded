@@ -130,6 +130,14 @@ export class Readers<T> {
     }
   }
 
+  /**
+   * Whether a change to a row of `table` needs the row's after image to reach its readers: some
+   * reader scanned or paged it, and so is hit only when the row's keys fall inside its read.
+   */
+  stabs(table: InvalidationKey): boolean {
+    return this.windows.has(table) || this.points.has(table);
+  }
+
   /** Adds to `into` every reader whose read set `change` hits. */
   reach(change: Change, into: Set<T>): void {
     for (const key of change.tables)

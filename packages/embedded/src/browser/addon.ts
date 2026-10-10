@@ -3,8 +3,6 @@ import { Reader } from "../lib/reader";
 import { Writer } from "../lib/writer";
 import type { WasmInstance } from "./instance";
 
-const encoder = new TextEncoder();
-
 /** One store the browser module has open, under the handle it answered. */
 export class WasmAddon implements Addon {
   private constructor(
@@ -60,15 +58,15 @@ export class WasmAddon implements Addon {
 
   /** Offers one socket frame to the actor, answering whether its channel took it. */
   transportFrame(message: string): boolean {
-    const bytes = encoder.encode(message);
     const { instance } = this;
-    return instance.exports.transport_frame(this.handle, instance.put(bytes), bytes.length) === 1;
+    const { block, length } = instance.putText(message);
+    return instance.exports.transport_frame(this.handle, block, length) === 1;
   }
 
   transportClosed(reason: string): void {
-    const bytes = encoder.encode(reason);
     const { instance } = this;
-    instance.exports.transport_closed(this.handle, instance.put(bytes), bytes.length);
+    const { block, length } = instance.putText(reason);
+    instance.exports.transport_closed(this.handle, block, length);
   }
 
   transportWake(): void {

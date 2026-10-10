@@ -269,6 +269,7 @@ export class Watch {
         watchers.delete(key);
         this.paid(watcher);
         this.readers.delete(watcher, watcher.reads);
+        this.release(watcher.reads);
         this.anchor(watcher, watcher.reads, undefined);
         for (const read of watcher.ends.keys()) {
           const page = PageCursor.page(read);
@@ -315,6 +316,11 @@ export class Watch {
    * has answered at or after it: a write that resolves after this has already been answered by
    * every watch it changed, and no answer read before it follows.
    */
+  /** Whether a changed row of `table` needs its after image to reach the watches (`Readers.stabs`). */
+  stabs(table: string): boolean {
+    return this.readers.stabs(table);
+  }
+
   fresh(): Promise<Committed> {
     const seq = this.sequence;
     return new Promise((resolve) => {
@@ -516,8 +522,20 @@ export class Watch {
     this.readers.delete(watcher, watcher.reads);
     const live = this.watchers.get(watcher.key) === watcher;
     this.anchor(watcher, watcher.reads, live ? reads : undefined);
+    if (live) {
+      this.core.objects.hold(reads.urls);
+      reads.holding = true;
+    }
+    this.release(watcher.reads);
     watcher.reads = reads;
     if (live) this.readers.add(watcher, reads);
+  }
+
+  /** Lets go of the object URLs `reads` held, revoking each no other live watch holds. */
+  private release(reads: Reads): void {
+    if (!reads.holding) return;
+    reads.holding = false;
+    this.core.objects.release(reads.urls);
   }
 
   /** Moves `watcher` from the pages its `old` reads started at to those `next` starts at. */

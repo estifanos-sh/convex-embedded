@@ -49,6 +49,10 @@ export class Reads implements ReadTracker {
   readonly disclosed = new Map<InvalidationKey, Set<string>>();
   /** Whether the evaluation read a hosted file whose bytes the device does not hold yet. */
   waiting = false;
+  /** The local files whose object URLs the evaluation handed out. */
+  readonly urls = new Set<string>();
+  /** Whether a live watch holds `urls` (`Objects.hold`) until these reads are replaced. */
+  holding = false;
 
   constructor(private readonly flight?: Flight) {}
 
@@ -63,6 +67,10 @@ export class Reads implements ReadTracker {
       this.disclosed.set(key, read);
     }
     for (const field of fields) read.add(field);
+  }
+
+  url(local: string): void {
+    this.urls.add(local);
   }
 
   pinned(key: string): string | undefined {

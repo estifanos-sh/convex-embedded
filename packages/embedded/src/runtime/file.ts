@@ -15,7 +15,6 @@ export interface UploadUrl {
   /** The identity partition the URL was minted in: it stores only into that partition. */
   partition: string | undefined;
   source: string;
-  used: boolean;
 }
 
 export const STORAGE_TABLES = ["_storage", "_pending_uploads", "_id_mappings"];
@@ -43,22 +42,24 @@ export class FileReader {
     // A file another tab, another core or a sync deleted keeps its cached URL here; only the
     // store says whether it still exists.
     const metadata = await this.metadata(local);
-    const cached = this.core.objects.get(local);
     if (metadata === undefined) {
-      if (cached !== undefined) this.revoke(local, cached);
+      this.core.objects.delete(local);
       return null;
     }
-    if (cached) return cached;
-    const blob = await this.blob(local);
-    if (!blob) return null;
-    const url = URL.createObjectURL(blob);
-    this.core.objects.set(local, url);
+    const cached = this.core.objects.get(local);
+    const url = cached ?? (await this.object(local));
+    if (url === undefined) return null;
+    if (this.tracker?.url === undefined) this.core.objects.pin(local);
+    else this.tracker.url(local);
     return url;
   }
 
-  protected revoke(local: string, url: string): void {
-    if (typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
-    this.core.objects.delete(local);
+  private async object(local: string): Promise<string | undefined> {
+    const blob = await this.blob(local);
+    if (!blob) return undefined;
+    const url = URL.createObjectURL(blob);
+    this.core.objects.set(local, url);
+    return url;
   }
 
   /**
@@ -148,10 +149,7 @@ export class FileWriter extends FileReader {
     if ((await this.deleted(local)) || (await this.service.file.read(local)) === undefined) {
       throw new EmbeddedInvalidArgumentError(`File ${storageId} not found`);
     }
-    const gone = (): void => {
-      const url = this.core.objects.get(local);
-      if (url !== undefined) this.revoke(local, url);
-    };
+    const gone = (): void => this.core.objects.delete(local);
     if (this.effects) {
       this.effects.delete(local);
       this.effects.after(gone);
@@ -168,11 +166,16 @@ export class FileWriter extends FileReader {
 
   async generateUploadUrl(): Promise<string> {
     const token = randomId("upload");
+    const now = getTimerTime();
+    // Every URL lives the same span, so the oldest entries are the expired ones.
+    for (const [held, entry] of this.core.uploads) {
+      if (entry.expiresAt >= now) break;
+      this.core.uploads.delete(held);
+    }
     this.core.uploads.set(token, {
-      expiresAt: getTimerTime() + 5 * 60_000,
+      expiresAt: now + 5 * 60_000,
       partition: this.core.partition,
       source: "generateUploadUrl",
-      used: false,
     });
     const url = UploadToken.encode(token);
     this.effects?.upload(url);
@@ -192,15 +195,10 @@ export class FileWriter extends FileReader {
     if (!token)
       throw new EmbeddedInvalidArgumentError("Embedded upload URL is not local to this runtime.");
     const entry = this.core.uploads.get(token);
-    if (
-      !entry ||
-      entry.used ||
-      entry.expiresAt < getTimerTime() ||
-      entry.partition !== this.core.partition
-    ) {
+    if (!entry || entry.expiresAt < getTimerTime() || entry.partition !== this.core.partition) {
       throw new EmbeddedInvalidArgumentError("Embedded upload URL is expired or already used.");
     }
-    entry.used = true;
+    this.core.uploads.delete(token);
     return { storageId: await this.write(bytes, contentType, entry.source) };
   }
 }

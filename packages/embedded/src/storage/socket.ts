@@ -1,3 +1,4 @@
+import { owned } from "./file";
 import { EmbeddedError } from "../lib/error";
 import { record, text } from "../lib/record";
 import { getTimerTime, getWallTime } from "../lib/time";
@@ -142,10 +143,8 @@ export class SocketTransport implements RemoteTransportHost {
     uploadUrl: string;
   }): Promise<{ storageId: string }> {
     const { uploadUrl, bytes, contentType } = args;
-    const body = new Uint8Array(bytes.byteLength);
-    body.set(bytes);
     const response = await fetch(uploadUrl, {
-      body,
+      body: owned(bytes),
       headers: contentType === undefined ? undefined : { "content-type": contentType },
       method: "POST",
       signal: this.transfers.signal,

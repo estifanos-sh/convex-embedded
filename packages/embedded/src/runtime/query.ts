@@ -81,6 +81,8 @@ export interface ReadTracker {
    */
   anchor?(page: string): string | undefined;
   paged?(read: Paged): void;
+  /** Hands out the object URL of the local file `local`, which the run's answer may name. */
+  url?(local: string): void;
   /**
    * The run read what the device holds of a file a held page names whose bytes have not landed
    * yet: a connected watch loads until they do, and the store answers it offline.
