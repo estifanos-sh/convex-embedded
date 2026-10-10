@@ -3,7 +3,7 @@ use super::{OriginKind, Txn};
 use rustc_hash::FxHashSet;
 
 use crate::error::StorageError;
-use crate::types::{RemoteMember, ResultEntry};
+use crate::types::{RemoteMember, ResultEntry, ResultSince};
 
 pub(super) fn result_disclosed_rows(result: Option<&ResultEntry>) -> FxHashSet<RemoteMember> {
     result.map_or_default(ResultEntry::disclosed)
@@ -14,6 +14,16 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         self.driver
             .keys(&mut |keys| keys.result_read(&identity, key))
+    }
+
+    pub(super) fn result_since(
+        &self,
+        key: &str,
+        known: Option<&[u8]>,
+    ) -> Result<Option<ResultSince>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.result_since(&identity, key, known))
     }
 
     pub(crate) fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {

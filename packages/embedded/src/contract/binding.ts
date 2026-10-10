@@ -349,6 +349,8 @@ export const BINDING_DECLARATION = {
         skeletonHash: "str",
       },
     },
+    /** A retained result's digest, and its entry unless that digest was the one known. */
+    ResultSince: { fields: { digest: "bytes", entry: "ResultEntry?" } },
     FileMetadata: {
       fields: {
         storageId: "str",
@@ -536,6 +538,7 @@ export const BINDING_DECLARATION = {
     "maintenance.due": { mode: "sync", returns: "u32" },
     "blob.read": { args: { key: "str" }, returns: "bytes?" },
     "result.read": { args: { key: "str" }, returns: "ResultEntry?" },
+    "result.since": { args: { key: "str", known: "bytes?" }, returns: "ResultSince?" },
     "result.delete": { args: { key: "str" } },
     "id.write": { args: { mapping: "IdMapping" } },
     "id.read": { args: { table: "str", localId: "str" }, returns: "IdMapping?" },

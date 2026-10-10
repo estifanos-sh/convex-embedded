@@ -246,6 +246,7 @@ export class NativeStore implements StoreBinding {
     this.blob = { read: (key) => blob.read(key), url: urls ?? new ObjectUrls(blob) };
     this.result = {
       read: async (key) => maybe(await result.read(key)),
+      since: async (key, known) => maybe(await result.since(key, known)),
       delete: async (key) => result.delete(key),
     };
     this.id = {

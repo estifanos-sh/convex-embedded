@@ -80,6 +80,14 @@ pub struct ResultEntry {
     pub skeleton_hash: String,
 }
 
+/// A retained result as its digest, the SHA-256 of the record the store holds, and its entry
+/// unless the digest was the one its reader already held.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResultSince {
+    pub digest: [u8; 32],
+    pub entry: Option<ResultEntry>,
+}
+
 /// One row a retained result splices in: an RFC 6901 pointer into its skeleton and the hosted
 /// row that goes there.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -45,7 +45,7 @@ pub use types::{
     RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
     RemotePageWriteResult, RemoteRevisionMapping, RemoteRowTarget, RemoteScheduleMapping,
     RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
-    ResultRow, RetainedRevision, Row, RowChange, RowChangeOp, RowHead, RowKey,
+    ResultRow, ResultSince, RetainedRevision, Row, RowChange, RowChangeOp, RowHead, RowKey,
     ScheduledFunctionKind, ScheduledJob, ScheduledState, SearchKey, SearchRanked, SearchRow,
     SearchSpec, StoreContract, StoreSchema, TableDef, TablePlacement, UploadLease,
     UploadLeaseWrite, Walk, WriteBatch,

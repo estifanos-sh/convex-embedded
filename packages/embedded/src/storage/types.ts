@@ -3,7 +3,7 @@ import type { JSONValue, ValidatorJSON, Value as ConvexValue } from "convex/valu
 
 import type { AdmissionCode } from "../merge/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
-import type { MergeRead, ReadAnswer, ResultEntry } from "./call";
+import type { MergeRead, ReadAnswer, ResultEntry, ResultSince } from "./call";
 
 export type { ResultEntry, ResultRow } from "./call";
 
@@ -417,6 +417,12 @@ export interface MergeField {
 
 export interface ResultSurface {
   read(key: string): Promise<ResultEntry | undefined>;
+  /**
+   * The result at `key` as its digest (the SHA-256 of what the store holds), and its entry unless
+   * that digest is `known`, in one read: a holder of the entry under `known` decodes nothing while
+   * the result is unchanged. `undefined` when the store holds none.
+   */
+  since(key: string, known?: Uint8Array): Promise<ResultSince | undefined>;
   delete(key: string): Promise<void>;
 }
 

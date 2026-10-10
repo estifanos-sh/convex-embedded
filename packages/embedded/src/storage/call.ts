@@ -389,6 +389,10 @@ export interface ResultEntry {
   members: ResultMember[];
   skeletonHash: string;
 }
+export interface ResultSince {
+  digest: Uint8Array;
+  entry?: ResultEntry;
+}
 export interface FileMetadata {
   storageId: string;
   sha256: string;
@@ -1659,6 +1663,13 @@ function readResultEntry(input: Reader): ResultEntry {
   };
   return result;
 }
+function readResultSince(input: Reader): ResultSince {
+  const $digest = input.bytes();
+  const $entry = input.bool() ? readResultEntry(input) : undefined;
+  const result: ResultSince = { digest: $digest };
+  if ($entry !== undefined) result.entry = $entry;
+  return result;
+}
 function writeFileMetadata(out: Writer, value: FileMetadata): void {
   out.str(value.storageId);
   out.str(value.sha256);
@@ -2209,44 +2220,53 @@ function requestResultRead(out: Writer, key: string): void {
   out.u32(43);
   out.str(key);
 }
-function requestResultDelete(out: Writer, key: string): void {
+function requestResultSince(out: Writer, key: string, known?: Uint8Array): void {
   out.u32(44);
+  out.str(key);
+  if (known === undefined || known === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.bytes(known);
+  }
+}
+function requestResultDelete(out: Writer, key: string): void {
+  out.u32(45);
   out.str(key);
 }
 function requestIdWrite(out: Writer, mapping: IdMapping): void {
-  out.u32(45);
+  out.u32(46);
   writeIdMapping(out, mapping);
 }
 function requestIdRead(out: Writer, table: string, localId: string): void {
-  out.u32(46);
-  out.str(table);
-  out.str(localId);
-}
-function requestIdPending(out: Writer, table: string, localId: string): void {
   out.u32(47);
   out.str(table);
   out.str(localId);
 }
-function requestIdHostedRead(out: Writer, table: string, convexId: string): void {
+function requestIdPending(out: Writer, table: string, localId: string): void {
   out.u32(48);
   out.str(table);
-  out.str(convexId);
+  out.str(localId);
 }
-function requestIdHostedPeek(out: Writer, table: string, convexId: string): void {
+function requestIdHostedRead(out: Writer, table: string, convexId: string): void {
   out.u32(49);
   out.str(table);
   out.str(convexId);
 }
-function requestIdHostedAny(out: Writer, table: string): void {
+function requestIdHostedPeek(out: Writer, table: string, convexId: string): void {
   out.u32(50);
   out.str(table);
+  out.str(convexId);
 }
-function requestIdHostedLength(out: Writer, table: string): void {
+function requestIdHostedAny(out: Writer, table: string): void {
   out.u32(51);
   out.str(table);
 }
-function requestIdList(out: Writer, table: string, after: string | undefined, limit: number): void {
+function requestIdHostedLength(out: Writer, table: string): void {
   out.u32(52);
+  out.str(table);
+}
+function requestIdList(out: Writer, table: string, after: string | undefined, limit: number): void {
+  out.u32(53);
   out.str(table);
   if (after === undefined || after === null) out.byte(0);
   else {
@@ -2256,26 +2276,26 @@ function requestIdList(out: Writer, table: string, after: string | undefined, li
   out.u32(limit);
 }
 function requestFileWrite(out: Writer, input: FileStore): void {
-  out.u32(53);
+  out.u32(54);
   writeFileStore(out, input);
 }
 function requestFileRead(out: Writer, storageId: string): void {
-  out.u32(54);
-  out.str(storageId);
-}
-function requestFileDelete(out: Writer, storageId: string): void {
   out.u32(55);
   out.str(storageId);
 }
-function requestFileList(out: Writer, walk: Walk): void {
+function requestFileDelete(out: Writer, storageId: string): void {
   out.u32(56);
+  out.str(storageId);
+}
+function requestFileList(out: Writer, walk: Walk): void {
+  out.u32(57);
   writeWalk(out, walk);
 }
 function requestFileWaiting(out: Writer): void {
-  out.u32(57);
+  out.u32(58);
 }
 function requestUploadList(out: Writer, after: string | undefined, limit: number): void {
-  out.u32(58);
+  out.u32(59);
   if (after === undefined || after === null) out.byte(0);
   else {
     out.byte(1);
@@ -2284,82 +2304,82 @@ function requestUploadList(out: Writer, after: string | undefined, limit: number
   out.u32(limit);
 }
 function requestScheduleWrite(out: Writer, job: ScheduledJob): void {
-  out.u32(59);
+  out.u32(60);
   writeScheduledJob(out, job);
 }
 function requestScheduleList(out: Writer, walk: Walk): void {
-  out.u32(60);
+  out.u32(61);
   writeWalk(out, walk);
 }
 function requestScheduleJobRead(out: Writer, jobId: string): void {
-  out.u32(61);
+  out.u32(62);
   out.str(jobId);
 }
 function requestScheduleWakeRead(out: Writer, local: boolean): void {
-  out.u32(62);
+  out.u32(63);
   out.bool(local);
 }
 function requestScheduleLeaseWrite(out: Writer, nowMs: number, local: boolean): void {
-  out.u32(63);
+  out.u32(64);
   out.i64(nowMs);
   out.bool(local);
 }
 function requestScheduleComplete(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(64);
+  out.u32(65);
   out.str(jobId);
   out.i64(nowMs);
 }
 function requestScheduleFail(out: Writer, jobId: string, nowMs: number, error: string): void {
-  out.u32(65);
+  out.u32(66);
   out.str(jobId);
   out.i64(nowMs);
   out.str(error);
 }
 function requestScheduleCancel(out: Writer, jobId: string, nowMs: number, local: boolean): void {
-  out.u32(66);
+  out.u32(67);
   out.str(jobId);
   out.i64(nowMs);
   out.bool(local);
 }
 function requestFenceWrite(out: Writer): void {
-  out.u32(67);
+  out.u32(68);
 }
 function requestRemoteStart(out: Writer, options: RemoteOptions): void {
-  out.u32(68);
+  out.u32(69);
   writeRemoteOptions(out, options);
 }
 function requestRemoteClose(out: Writer): void {
-  out.u32(69);
+  out.u32(70);
 }
 function requestRemotePull(out: Writer, localProgress: boolean): void {
-  out.u32(70);
+  out.u32(71);
   out.bool(localProgress);
 }
 function requestRemoteIdentity(out: Writer): void {
-  out.u32(71);
+  out.u32(72);
 }
 function requestRemoteScopeWrite(out: Writer, scope: Scope): void {
-  out.u32(72);
+  out.u32(73);
   writeScope(out, scope);
 }
 function requestRemoteNext(out: Writer): void {
-  out.u32(73);
+  out.u32(74);
 }
 function requestRemoteAnswer(out: Writer, id: number, reply: Uint8Array): void {
-  out.u32(74);
+  out.u32(75);
   out.u32(id);
   out.bytes(reply);
 }
 function requestRemoteFrame(out: Writer, message: string): void {
-  out.u32(75);
+  out.u32(76);
   out.str(message);
 }
 function requestRemoteClosed(out: Writer, reason: string): void {
-  out.u32(76);
+  out.u32(77);
   out.str(reason);
 }
 function requestRemoteWake(out: Writer): void {
-  out.u32(77);
+  out.u32(78);
 }
 
 export interface NativeClock {
@@ -2745,6 +2765,7 @@ class BlobCalls implements NativeBlob {
 
 export interface NativeResult {
   read(key: string): Promise<ResultEntry | null>;
+  since(key: string, known?: Uint8Array): Promise<ResultSince | null>;
   delete(key: string): Promise<void>;
 }
 
@@ -2755,6 +2776,13 @@ class ResultCalls implements NativeResult {
     requestResultRead(out, key);
     return Reader.reply(await this.transport.call(out.finish()), (input) =>
       input.bool() ? readResultEntry(input) : null,
+    );
+  }
+  async since(key: string, known?: Uint8Array): Promise<ResultSince | null> {
+    const out = new Writer();
+    requestResultSince(out, key, known);
+    return Reader.reply(await this.transport.call(out.finish()), (input) =>
+      input.bool() ? readResultSince(input) : null,
     );
   }
   async delete(key: string): Promise<void> {

@@ -11,8 +11,8 @@ use crate::{
     MapEntry, MergeEntry, MergeOp, MergePagination, MergeRead, MergeRef, MergeValue,
     MigrationCandidate, MigrationStep, MutationCall, MutationRecord, OriginCursor, OriginPage,
     Page, PendingUpload, QueuePolicy, QueuePolicyState, ReadAnswer, ReadSpec, ResultEntry,
-    ResultMember, ResultRow, Row, Scalar, ScalarId, ScheduledJob, Schema, SearchRanked, SearchSpec,
-    SequenceEntry, TextScalar, Token, TreeEntry, Walk, WriteBatch,
+    ResultMember, ResultRow, ResultSince, Row, Scalar, ScalarId, ScheduledJob, Schema,
+    SearchRanked, SearchSpec, SequenceEntry, TextScalar, Token, TreeEntry, Walk, WriteBatch,
 };
 
 /// A count of frames as the call table carries it, saturating past what it holds.
@@ -1116,6 +1116,20 @@ impl Handler for EmbeddedStore {
 
     fn result_read(&self, key: String) -> Result<Option<ResultEntry>, Failure> {
         Ok(self.result().read(&key)?.map(Into::into))
+    }
+
+    fn result_since(
+        &self,
+        key: String,
+        known: Option<Vec<u8>>,
+    ) -> Result<Option<ResultSince>, Failure> {
+        Ok(self
+            .result()
+            .since(&key, known.as_deref())?
+            .map(|since| ResultSince {
+                digest: since.digest.to_vec(),
+                entry: since.entry.map(Into::into),
+            }))
     }
 
     fn result_delete(&self, key: String) -> Result<(), Failure> {

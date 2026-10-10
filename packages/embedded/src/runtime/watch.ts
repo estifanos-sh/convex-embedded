@@ -77,6 +77,11 @@ class Watcher implements Flight {
   notified = 0;
   last: { kind: "value"; value: unknown } | { kind: "error"; error: unknown } | undefined;
   coveredMemo: string | undefined;
+  /**
+   * The hosted result the last run decoded, under the digest the store held it at: a run that
+   * finds the store still holding that digest takes it again without decoding it.
+   */
+  retained: { key: string; digest: Uint8Array; entry: ResultEntry } | undefined;
   /** The last run read a collaborative field the device holds only as a manifest. */
   pending = false;
   unresolved?: { key: string; skeletonHash: string; reported: boolean };
@@ -796,7 +801,7 @@ export class Watch {
     }
     const identity = await this.identityKey();
     const key = (await this.descriptor(watcher, identity))?.resultCacheKey;
-    const entry = key === undefined ? undefined : await store.result.read(key);
+    const entry = key === undefined ? undefined : await this.retained(watcher, key);
     if (!entry) {
       const local = key === undefined && watcher.described !== undefined;
       return { value, cache: false, complete: local };
@@ -828,6 +833,22 @@ export class Watch {
         );
       return { value, cache: false, complete: false };
     }
+  }
+
+  /**
+   * The hosted result at `key`, decoded only when the store holds it at another digest than the
+   * one the watcher last decoded it at: staleness is the store's own digest of what it holds.
+   */
+  private async retained(watcher: Watcher, key: string): Promise<ResultEntry | undefined> {
+    const known = watcher.retained?.key === key ? watcher.retained : undefined;
+    const since = await this.core.store.result.since(key, known?.digest);
+    if (since === undefined) {
+      watcher.retained = undefined;
+      return undefined;
+    }
+    if (since.entry === undefined) return known?.entry ?? (await this.core.store.result.read(key));
+    watcher.retained = { key, digest: since.digest, entry: since.entry };
+    return since.entry;
   }
 
   /**

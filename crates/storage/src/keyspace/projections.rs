@@ -5,12 +5,14 @@
 //! - results: `[Results][identity][key]` → a retained query result, with
 //!   `[ResultsByMember][identity][table][server id][key]` → empty for each row it discloses.
 
+use sha2::{Digest as _, Sha256};
+
 use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
-use crate::types::{RemoteMember, ResultEntry, RowHead};
+use crate::types::{RemoteMember, ResultEntry, ResultSince, RowHead};
 
 fn head_encode(head: &RowHead) -> Vec<u8> {
     Record::default()
@@ -212,6 +214,32 @@ impl Keys<'_> {
         };
         let mut values = Values::new(&bytes);
         ResultEntry::decode(key.to_owned(), &mut values).map(Some)
+    }
+
+    /// The retained result at `key` as its digest, the SHA-256 of its stored record, and the
+    /// entry decoded only when that digest is not `known`.
+    pub(crate) fn result_since(
+        &mut self,
+        identity: &str,
+        key: &str,
+        known: Option<&[u8]>,
+    ) -> Result<Option<ResultSince>, StorageError> {
+        let Some(bytes) = self.read(self.result_key(identity, key).as_bytes())? else {
+            return Ok(None);
+        };
+        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        if known == Some(digest.as_slice()) {
+            return Ok(Some(ResultSince {
+                digest,
+                entry: None,
+            }));
+        }
+        let mut values = Values::new(&bytes);
+        let entry = ResultEntry::decode(key.to_owned(), &mut values)?;
+        Ok(Some(ResultSince {
+            digest,
+            entry: Some(entry),
+        }))
     }
 
     pub(crate) fn result_write(&mut self, identity: &str, entry: &ResultEntry) {
