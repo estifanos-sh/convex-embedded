@@ -38,6 +38,8 @@
     "tools/src/tool/suite/expo-app/App.js",
     "packages/embedded/bench/race.ts",
     "packages/embedded/bench/vite.config.ts",
+    "packages/embedded/bench/node.ts",
+    "packages/embedded/bench/node.config.ts",
     "packages/embedded/bench/linear/shipped.ts",
     "packages/embedded/bench/linear/worker/*.ts",
     "packages/embedded/bench/linear/convex/*.ts"

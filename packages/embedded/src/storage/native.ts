@@ -1,4 +1,5 @@
-import { EmbeddedInvariantError, storageError } from "../lib/error";
+import { EmbeddedClosedError, EmbeddedInvariantError, storageError } from "../lib/error";
+import { Writer } from "../lib/writer";
 import type { StoreBinding } from "./binding";
 import {
   CallBinding,
@@ -59,14 +60,29 @@ export interface NativeArtifactStore {
   delete?(name: string): Promise<void>;
 }
 
-/** The call table over an addon's store, and its host answered in this process. */
+/**
+ * The call table over an addon's store, and its host answered in this process.
+ *
+ * The addon holds its host function for as long as its replication client runs, and that holds
+ * it from outside the garbage collector. So the function reaches the host only weakly, and the
+ * transport holds it: a store the application drops without `close` is collected, and its addon
+ * closes, rather than the client keeping the whole store alive.
+ */
 export class AddonTransport {
-  constructor(private readonly addon: Addon) {}
+  private constructor(
+    private readonly addon: Addon,
+    readonly calls: HostCalls,
+  ) {}
 
   static open(addon: Addon, host: Host): CallBinding {
     const calls = new HostCalls(host);
-    addon.host((request) => calls.answer(request));
-    return new CallBinding(new AddonTransport(addon));
+    const held = new WeakRef(calls);
+    addon.host(
+      (request) =>
+        held.deref()?.answer(request) ??
+        Promise.resolve(Writer.failure(new EmbeddedClosedError("the store was released"))),
+    );
+    return new CallBinding(new AddonTransport(addon, calls));
   }
 
   async call(request: Uint8Array): Promise<Uint8Array> {
@@ -271,15 +287,20 @@ export class NativeStore implements StoreBinding {
     };
     this.remote = {
       start: async (options) => {
+        // An open socket and its timers are held from outside the garbage collector, so its
+        // ingress reaches the client weakly, for the reason the addon's host function does.
+        const held = new WeakRef(remote);
         const socket =
           options.transport === undefined
             ? new SocketTransport(
                 {
-                  frame: (message) => remote.frame(message),
-                  closed: (reason) => remote.closed(reason),
-                  wake: () => remote.wake(),
+                  frame: async (message) => (await held.deref()?.frame(message)) ?? false,
+                  closed: async (reason) => held.deref()?.closed(reason),
+                  wake: async () => held.deref()?.wake(),
                 },
-                options,
+                options.operationTimeoutMs === undefined
+                  ? {}
+                  : { operationTimeoutMs: options.operationTimeoutMs },
               )
             : undefined;
         this.socket = socket;

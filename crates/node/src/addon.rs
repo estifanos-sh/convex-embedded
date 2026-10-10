@@ -36,6 +36,8 @@ pub fn contract_id() -> String {
 #[napi]
 pub struct Store {
     pub(crate) lane: Lane,
+    /// Keeps the executor thread that settles this store's pending remote calls.
+    _executor: remote::executor::Lease,
 }
 
 #[napi]
@@ -118,6 +120,7 @@ impl Store {
                     Ok(inner) => deferred.resolve(move |_| {
                         Ok(Store {
                             lane: Lane::new(inner),
+                            _executor: remote::executor::Lease::new(),
                         })
                     }),
                     Err(error) => deferred.reject(error),

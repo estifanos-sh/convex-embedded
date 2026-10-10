@@ -5,7 +5,7 @@
 
 use std::future::Future;
 use std::pin::pin;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::Thread;
 
@@ -40,37 +40,92 @@ pub fn block_on<T>(future: impl Future<Output = T>) -> T {
     }
 }
 
-static EXECUTOR: OnceLock<Sender<BoxFuture<'static, ()>>> = OnceLock::new();
+/// The executor thread's feed, open while any lease holds it or a future was handed over with
+/// none held.
+struct Feed {
+    sender: Option<Sender<BoxFuture<'static, ()>>>,
+    leases: usize,
+}
 
-/// Runs `future` on the executor thread, started with the first one.
+static FEED: Mutex<Feed> = Mutex::new(Feed {
+    sender: None,
+    leases: 0,
+});
+
+fn feed() -> MutexGuard<'static, Feed> {
+    FEED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A host's claim on the executor thread for as long as it may hand it futures (an open store):
+/// the thread ends once the last lease drops and every future it holds has finished, and the next
+/// future starts it again.
+pub struct Lease(());
+
+impl Lease {
+    #[must_use]
+    pub fn new() -> Self {
+        feed().leases += 1;
+        Self(())
+    }
+}
+
+impl Default for Lease {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let mut feed = feed();
+        feed.leases -= 1;
+        if feed.leases == 0 {
+            feed.sender = None;
+        }
+    }
+}
+
+/// Runs `future` on the executor thread, started with the first one after it last ended.
 pub fn spawn(future: BoxFuture<'static, ()>) {
-    let sender = EXECUTOR.get_or_init(|| {
-        let (sender, mut receiver) = unbounded::<BoxFuture<'static, ()>>();
-        std::thread::Builder::new()
-            .name("convex-embedded-executor".to_owned())
-            .spawn(move || {
-                block_on(async move {
-                    let mut running = FuturesUnordered::new();
-                    loop {
-                        let next = pin!(receiver.recv());
-                        let incoming = if running.is_empty() {
-                            Some(next.await)
-                        } else {
-                            match select(next, running.next()).await {
-                                Either::Left((incoming, _)) => Some(incoming),
-                                Either::Right(_) => None,
-                            }
-                        };
-                        match incoming {
-                            Some(Some(future)) => running.push(future),
-                            Some(None) => return,
-                            None => {}
-                        }
-                    }
-                });
-            })
-            .ok();
-        sender
-    });
+    let mut feed = feed();
+    let sender = feed.sender.get_or_insert_with(start);
     sender.try_send(future).ok();
+    if feed.leases == 0 {
+        feed.sender = None;
+    }
+}
+
+/// The executor thread, polling every future it is fed until its feed closes and they all finish.
+fn start() -> Sender<BoxFuture<'static, ()>> {
+    let (sender, mut receiver) = unbounded::<BoxFuture<'static, ()>>();
+    std::thread::Builder::new()
+        .name("convex-embedded-executor".to_owned())
+        .spawn(move || {
+            block_on(async move {
+                let mut running = FuturesUnordered::new();
+                let mut open = true;
+                while open || !running.is_empty() {
+                    if !open {
+                        running.next().await;
+                        continue;
+                    }
+                    let next = pin!(receiver.recv());
+                    let incoming = if running.is_empty() {
+                        Some(next.await)
+                    } else {
+                        match select(next, running.next()).await {
+                            Either::Left((incoming, _)) => Some(incoming),
+                            Either::Right(_) => None,
+                        }
+                    };
+                    match incoming {
+                        Some(Some(future)) => running.push(future),
+                        Some(None) => open = false,
+                        None => {}
+                    }
+                }
+            });
+        })
+        .ok();
+    sender
 }

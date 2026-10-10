@@ -102,6 +102,7 @@ fn open(request: &[u8]) -> Result<u32, Failure> {
     let web = Arc::new(Web {
         store: Arc::new(store),
         remote: Mutex::new(None),
+        _executor: remote::executor::Lease::new(),
     });
     let mut stores = stores();
     // A closed store's slot is reused, so opening and closing never grows the table.

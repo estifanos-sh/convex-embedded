@@ -41,6 +41,18 @@ export interface Memory {
   /** The page's agent cluster as `performance.measureUserAgentSpecificMemory` measures it. */
   jsBytes?: number;
   heap?: HeapCount;
+  /** The Node process running the addon, as `process.memoryUsage` and `resourceUsage` read it. */
+  process?: ProcessMemory;
+}
+
+/** A Node process's memory after a workload, in bytes. */
+export interface ProcessMemory {
+  rss: number;
+  /** Memory outside V8's heap that its objects hold: the addon's replies among it. */
+  external: number;
+  arrayBuffers: number;
+  /** The most resident memory the process has held since it started. */
+  maxRss: number;
 }
 
 interface HeapExports {

@@ -7,31 +7,13 @@ import { defineConfig } from "vite-plus";
 import type { TestProjectInlineConfiguration } from "vitest/config";
 
 import { convexEmbedded } from "../src/bundler/vite.js";
+import { aliases } from "./aliases.js";
 import { linearCommands } from "./linear/commands.js";
 import schema from "./linear/convex/schema.js";
 
 const convexDir = fileURLToPath(new URL("./linear/convex", import.meta.url));
 const localDir = fileURLToPath(new URL("./linear/local", import.meta.url));
 const packageUrl = new URL("../", import.meta.url);
-const resolved = (specifier: string) => fileURLToPath(import.meta.resolve(specifier));
-const aliases = [
-  {
-    find: "@estifanos-sh/convex-embedded/browser",
-    replacement: fileURLToPath(new URL("./dist/browser.mjs", packageUrl)),
-  },
-  {
-    find: "@estifanos-sh/convex-embedded/internal/local",
-    replacement: fileURLToPath(new URL("./src/local/generated.ts", packageUrl)),
-  },
-  {
-    find: "@estifanos-sh/convex-embedded/local",
-    replacement: fileURLToPath(new URL("./src/local.ts", packageUrl)),
-  },
-  { find: "convex/browser", replacement: resolved("convex/browser") },
-  { find: "convex/server", replacement: resolved("convex/server") },
-  { find: "convex/values", replacement: resolved("convex/values") },
-  { find: "convex", replacement: resolved("convex") },
-];
 const cacheDir = fileURLToPath(new URL("../node_modules/.cache/", import.meta.url));
 const TYPES: Record<string, string> = {
   ".js": "text/javascript",

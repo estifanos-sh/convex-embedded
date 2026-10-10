@@ -26,6 +26,13 @@ class Subject(StrEnum):
     TURSO = "turso"
 
 
+class Host(StrEnum):
+    """Where the race runs: browsers, or a Node process on the addon."""
+
+    BROWSER = "browser"
+    NODE = "node"
+
+
 class Browser(StrEnum):
     CHROMIUM = "chromium"
     WEBKIT = "webkit"
@@ -40,6 +47,7 @@ class Bench(Command):
     examples = (
         ("tool bench --scales 1000 --browsers chromium", "a quick race, every subject"),
         ("tool bench --subjects embedded indexeddb", "two subjects, both browsers"),
+        ("tool bench --host node --scales 1000", "the embedded store on the Node addon"),
     )
     TRACE_TOP = 25
     # Work that skews a wall-clock race when another lane runs it beside the bench.
@@ -91,9 +99,32 @@ class Bench(Command):
             Path | None,
             typer.Option(help="A directory for one Chromium trace per workload."),
         ] = None,
+        host: Annotated[
+            Host,
+            typer.Option(
+                help=(
+                    "Where to race: browsers, or a Node process running the embedded store on "
+                    "the addon, whose memory table reads the process's (subjects, browsers and "
+                    "trace apply to browsers only)."
+                ),
+            ),
+        ] = Host.BROWSER,
     ) -> None:
         """Race the stores on Linear-shaped data in each browser, then show the reports."""
         prefix = (out or self.workspace.scratch / "bench/linear").resolve()
+        if host is Host.NODE:
+            if trace is not None:
+                raise FailureError(what="tool bench --host node", detail="traces are Chromium's")
+            self.node(
+                self.flags(
+                    EMBEDDED_LINEAR_SCALES=scales,
+                    EMBEDDED_LINEAR_OPERATIONS=operations,
+                    EMBEDDED_LINEAR_BATCH=batch,
+                    EMBEDDED_LINEAR_OUT=str(prefix),
+                ),
+                prefix,
+            )
+            return
         flags = self.flags(
             EMBEDDED_LINEAR_SCALES=scales,
             EMBEDDED_LINEAR_OPERATIONS=operations,
@@ -118,24 +149,65 @@ class Bench(Command):
                 cwd=self.workspace.package,
                 env={**self.workspace.environment(), **flags},
             )
-        others = tuple(dict.fromkeys((*before, *self.others())))
         for browser in names:
-            report = Linear.open(prefix.with_name(f"{prefix.name}.{browser}.json"))
-            if report is None:
-                raise FailureError(what=f"the {browser} race", detail="it wrote no report")
-            self.output.table(report.table())
-            memory = report.memory()
-            if memory is not None:
-                self.output.table(memory)
-            self.output.result()
+            self.show(prefix, browser)
+        self.quiet(before)
+        if trace is not None:
+            for path in sorted(trace.glob("*.json")):
+                self.output.result(Profile.open(path).render(self.TRACE_TOP))
+
+    def node(self, flags: dict[str, str], prefix: Path) -> None:
+        """Race the embedded store in a Node process on the addon, then show its report.
+
+        The race is built as an application's server build is, through the embedded plugin
+        (`bench/node.config.ts`), and loads the addon `tool build native` wrote.
+        """
+        workspace = self.workspace
+        self.shell.run(workspace.vp, "pack", cwd=workspace.package)
+        addon = Build(workspace, self.shell, self.output).native()
+        self.shell.run(
+            workspace.vp,
+            "build",
+            "--config",
+            "bench/node.config.ts",
+            cwd=workspace.package,
+        )
+        stores = workspace.scratch / "bench/linear-node"
+        stores.mkdir(parents=True, exist_ok=True)
+        before = self.others()
+        self.shell.run(
+            "node",
+            str(workspace.package / "node_modules/.cache/linear-node-build/node.mjs"),
+            cwd=workspace.package,
+            env={
+                **workspace.environment(),
+                **flags,
+                "CONVEX_EMBEDDED_NATIVE": str(addon),
+                "EMBEDDED_LINEAR_STORES": str(stores),
+            },
+        )
+        self.show(prefix, "node")
+        self.quiet(before)
+
+    def show(self, prefix: Path, name: str) -> None:
+        """Show the report the race in `name` wrote: its timings, then its memory."""
+        report = Linear.open(prefix.with_name(f"{prefix.name}.{name}.json"))
+        if report is None:
+            raise FailureError(what=f"the {name} race", detail="it wrote no report")
+        self.output.table(report.table())
+        memory = report.memory()
+        if memory is not None:
+            self.output.table(memory)
+        self.output.result()
+
+    def quiet(self, before: tuple[str, ...]) -> None:
+        """Warn when heavy work ran beside the race, as it began (`before`) or as it ended."""
+        others = tuple(dict.fromkeys((*before, *self.others())))
         if others:
             self.output.warning(
                 "not quiet: other heavy work ran beside the race, so its timings are skewed: "
                 + "; ".join(others),
             )
-        if trace is not None:
-            for path in sorted(trace.glob("*.json")):
-                self.output.result(Profile.open(path).render(self.TRACE_TOP))
 
     @staticmethod
     def flags(**values: object) -> dict[str, str]:

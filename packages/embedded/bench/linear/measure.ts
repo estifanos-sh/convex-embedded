@@ -1,0 +1,207 @@
+import type { Dataset, Plan } from "./data";
+import type { IoCount, Memory } from "./probe";
+import type { Subject } from "./subject";
+
+export interface Row {
+  /** Where the race ran: a browser, or `node` for the Node addon. */
+  browser: string;
+  scale: number;
+  subject: string;
+  workload: string;
+  /**
+   * `cold` runs first in a fresh worker and pays compiling the code it reaches; `cold-excl-compile`
+   * runs after a warm-up query of another shape that reads none of its blocks, so its code is
+   * compiled and none of its data cached.
+   */
+  phase: "cold" | "cold-excl-compile" | "warm" | "once";
+  ops: number;
+  ms: number;
+  io: IoCount | undefined;
+  /** What the workload left in memory, where it can be read; reported, never gated. */
+  memory: Memory | undefined;
+}
+
+/** What the place a race runs in measures beside each subject. */
+export interface Venue {
+  readonly name: string;
+  /** A directory to write one trace per measured workload into; timings then skew. */
+  readonly trace: string | null;
+  /** The workloads to measure beside `load`, which runs untraced unless named; all when null. */
+  readonly workloads: readonly string[] | null;
+  /** Starts a trace written to `path` around one workload, answering whether it could. */
+  traceStart(path: string): Promise<boolean>;
+  traceStop(): Promise<void>;
+  /** The subject's memory after a workload, with whatever the venue measures of its own. */
+  memory(subject: Subject): Promise<Memory | undefined>;
+  /** The bytes the venue's storage holds, for a subject that cannot name its files. */
+  usage(): Promise<number>;
+}
+
+const LIMIT = 50;
+
+/** One venue's race: every subject through the same Linear plan, each workload a row. */
+export class Race {
+  readonly rows: Row[] = [];
+
+  /** `batch` is the rows each load transaction writes. */
+  constructor(
+    private readonly venue: Venue,
+    private readonly batch: number,
+  ) {}
+
+  async measure(subject: Subject, dataset: Dataset, plan: Plan, scale: number): Promise<void> {
+    const size = await this.venue.usage();
+    await subject.open();
+    const total =
+      dataset.issues.length +
+      dataset.labels.length +
+      dataset.issueLabels.length +
+      dataset.comments.length;
+    await this.record(subject, scale, "load", "once", total, () =>
+      subject.load(dataset, this.batch),
+    );
+    await subject.close();
+    this.rows.push({
+      browser: this.venue.name,
+      scale,
+      subject: subject.name,
+      workload: "stored-bytes",
+      phase: "once",
+      ops: 0,
+      ms: (await subject.size()) ?? (await this.venue.usage()) - size,
+      io: undefined,
+      memory: undefined,
+    });
+    const [team, state] = plan.lists[0]!;
+    const workloads: [string, number, () => Promise<unknown>][] = [
+      ["first-list", 1, () => subject.list(team, state, LIMIT)],
+      ["hydrate", dataset.issues.length, () => subject.hydrate()],
+      [
+        "list",
+        plan.lists.length,
+        () => sequence(plan.lists, ([t, s]) => subject.list(t, s, LIMIT)),
+      ],
+      [
+        "filter",
+        plan.filters.length,
+        () => sequence(plan.filters, (l) => subject.byLabel(l, LIMIT)),
+      ],
+      ["point", plan.points.length, () => sequence(plan.points, (p) => subject.get(p))],
+      ["detail", plan.details.length, () => sequence(plan.details, (p) => subject.detail(p))],
+    ];
+    for (const [workload, ops, work] of workloads) {
+      if (!this.wanted(workload)) continue;
+      await this.record(subject, scale, "open", "cold", 1, () => subject.open());
+      await this.record(subject, scale, workload, "cold", ops, work);
+      await this.record(subject, scale, workload, "warm", ops, work);
+      await subject.close();
+    }
+    if (this.wanted("first-list")) {
+      await subject.open();
+      await subject.detail(warmup(dataset, team));
+      await this.record(subject, scale, "first-list", "cold-excl-compile", 1, () =>
+        subject.list(team, state, LIMIT),
+      );
+      await subject.close();
+    }
+    if (!this.wanted("write")) return;
+    await subject.open();
+    await this.record(subject, scale, "write", "once", plan.writes.length, () =>
+      sequence(plan.writes, (p, index) => subject.update(p, index % 5, Date.now())),
+    );
+    await subject.close();
+  }
+
+  wanted(workload: string): boolean {
+    return this.venue.workloads === null || this.venue.workloads.includes(workload);
+  }
+
+  /** The rows as text, one a line, for the console. */
+  table(): string {
+    return this.rows
+      .map((row) =>
+        [
+          row.scale,
+          row.subject.padEnd(18),
+          row.workload.padEnd(12),
+          row.phase.padEnd(5),
+          String(row.ops).padStart(7),
+          row.workload === "stored-bytes"
+            ? `${(row.ms / 1024 / 1024).toFixed(1)} MiB`.padStart(12)
+            : `${row.ms.toFixed(1)} ms`.padStart(12),
+          row.io === undefined
+            ? ""
+            : `r ${row.io.reads}/${(row.io.readBytes / 1024).toFixed(0)}KiB/${row.io.readMs.toFixed(0)}ms w ${row.io.writes}/${(row.io.writeBytes / 1024).toFixed(0)}KiB/${row.io.writeMs.toFixed(0)}ms f ${row.io.flushes}/${row.io.flushMs.toFixed(0)}ms${row.io.wasmMs > 0 ? ` wasm ${row.io.wasmMs.toFixed(0)}ms` : ""}`,
+          memoryText(row.memory),
+        ].join("  "),
+      )
+      .join("\n");
+  }
+
+  private async record(
+    subject: Subject,
+    scale: number,
+    workload: string,
+    phase: Row["phase"],
+    ops: number,
+    work: () => Promise<unknown>,
+  ): Promise<void> {
+    const venue = this.venue;
+    await subject.io();
+    const traced =
+      venue.trace !== null &&
+      this.wanted(workload) &&
+      (await venue.traceStart(
+        `${venue.trace}/${venue.name}-${scale}-${subject.name}-${workload}-${phase}.json`,
+      ));
+    const started = performance.now();
+    await work();
+    const ms = performance.now() - started;
+    if (traced) await venue.traceStop();
+    const memory = await venue.memory(subject);
+    this.rows.push({
+      browser: venue.name,
+      scale,
+      subject: subject.name,
+      workload,
+      phase,
+      ops,
+      ms,
+      io: await subject.io(),
+      memory,
+    });
+    console.info(subject.name, scale, workload, phase, `${ms.toFixed(1)} ms`);
+  }
+}
+
+/**
+ * The issue whose detail compiles the first list's code: the last one outside the list's team, so
+ * its row, labels and comments share no block with the list's index range or its rows.
+ */
+function warmup(dataset: Dataset, team: string): number {
+  return dataset.issues.findLastIndex((issue) => issue.team !== team);
+}
+
+export async function sequence<T>(
+  items: readonly T[],
+  work: (item: T, index: number) => Promise<unknown>,
+): Promise<void> {
+  for (const [index, item] of items.entries()) await work(item, index);
+}
+
+function memoryText(memory: Memory | undefined): string {
+  if (memory === undefined) return "";
+  const mib = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)}MiB`;
+  return [
+    memory.wasmBytes === undefined ? "" : `wasm ${mib(memory.wasmBytes)}`,
+    memory.heap === undefined
+      ? ""
+      : `heap peak ${mib(memory.heap.peak)} live ${mib(memory.heap.live)} blocks ${memory.heap.blocks}`,
+    memory.jsBytes === undefined ? "" : `js ${mib(memory.jsBytes)}`,
+    memory.process === undefined
+      ? ""
+      : `rss ${mib(memory.process.rss)} external ${mib(memory.process.external)} arrayBuffers ${mib(memory.process.arrayBuffers)} maxRSS ${mib(memory.process.maxRss)}`,
+  ]
+    .filter((part) => part !== "")
+    .join(" ");
+}

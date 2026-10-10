@@ -128,6 +128,8 @@ impl Resident {
 pub(crate) struct Web {
     pub(crate) store: Arc<EmbeddedStore>,
     pub(crate) remote: Mutex<Option<Resident>>,
+    /// Keeps the executor thread that settles this store's pending calls.
+    pub(crate) _executor: remote::executor::Lease,
 }
 
 impl Web {

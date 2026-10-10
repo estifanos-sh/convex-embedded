@@ -16,8 +16,9 @@ class Linear:
 
     A row may carry `memory`: the store module's linear memory (`wasmBytes`, its high-water), the
     page's as Chromium measures it (`jsBytes`), and the counted heap of a module built with
-    `tool build wasm --heap` (`heap`: allocated, blocks, live and peak bytes). Memory is
-    reported, never gated.
+    `tool build wasm --heap` (`heap`: allocated, blocks, live and peak bytes). A Node race
+    (`browser` `node`) carries the process's instead (`process`: rss, external, arrayBuffers and
+    maxRss bytes). Memory is reported, never gated.
     """
 
     # A floor measures the storage beneath every subject, so it is shown but never wins.
@@ -109,14 +110,27 @@ class Linear:
         return Table(
             ("scale", "workload", "phase", *subjects),
             rows,
-            title=f"Linear bench memory, {self.browser} (peak MiB: WASM linear memory / heap peak)",
+            title=f"Linear bench memory, {self.browser} ({self.measured})",
             right=frozenset({0, *range(3, 3 + len(subjects))}),
         )
 
+    @property
+    def measured(self) -> str:
+        """Return what a memory cell holds, as its table's title names it."""
+        if self.browser == "node":
+            return "MiB: rss / external / arrayBuffers / maxRSS"
+        return "peak MiB: WASM linear memory / heap peak"
+
     @classmethod
     def peak(cls, memory: object) -> str | None:
-        """Return a row's peak MiB as a cell's text, or `None` when it read no module memory."""
-        if not isinstance(memory, dict) or not isinstance(memory.get("wasmBytes"), int | float):
+        """Return a row's memory in MiB as a cell's text, or `None` when it read none."""
+        if not isinstance(memory, dict):
+            return None
+        process = memory.get("process")
+        if isinstance(process, dict):
+            fields = ("rss", "external", "arrayBuffers", "maxRss")
+            return " / ".join(f"{float(process.get(name, 0)) / cls.MIB:.1f}" for name in fields)
+        if not isinstance(memory.get("wasmBytes"), int | float):
             return None
         text = f"{memory['wasmBytes'] / cls.MIB:.1f}"
         heap = memory.get("heap")
