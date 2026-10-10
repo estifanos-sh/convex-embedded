@@ -76,6 +76,7 @@ export const WIRE_DECLARATION = {
           "randomSeed",
           "reads",
           "replicaId",
+          "replicaRoot",
           "replayId",
           "revisionCheckpoints",
           "runtime",

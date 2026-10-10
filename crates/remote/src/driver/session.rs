@@ -165,6 +165,11 @@ impl Session {
             .ok_or_else(|| RemoteError::protocol("the store has no replica identity"))
     }
 
+    pub(crate) fn replica_root(&self) -> RemoteResult<ReplicaId> {
+        ReplicaId::decode(self.store.read(|store| Ok(store.replica().root()?))?)
+            .ok_or_else(|| RemoteError::protocol("the store has no replica identity"))
+    }
+
     pub(crate) fn record_store_jobs(&self, tick: &mut RemoteTick, before: usize) {
         tick.store_jobs += self.store.jobs().count.saturating_sub(before);
     }

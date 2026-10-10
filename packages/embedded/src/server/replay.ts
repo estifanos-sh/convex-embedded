@@ -57,6 +57,8 @@ export const runtimeRequestValidator = v.object({
 
 const replayValidator = v.object({
   replicaId: v.string(),
+  /** The root the replica was first minted as, which a reclaim keeps: what owns its actors. */
+  replicaRoot: v.string(),
   commitSeq: v.int64(),
   consumedSeq: v.int64(),
   mutationId: v.string(),

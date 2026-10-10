@@ -797,8 +797,9 @@ fn send(
     consumed_seq: i64,
 ) -> RemoteResult<InflightPush> {
     let replica = session.replica()?;
+    let root = session.replica_root()?;
     let path = protocol::push_function()?.into_udf_path();
-    let args = envelope.args(&replica, consumed_seq)?;
+    let args = envelope.args(&replica, &root, consumed_seq)?;
     let (request_id, result) = session.base.mutation_with_request_id(path, args);
     Ok(InflightPush {
         envelope,

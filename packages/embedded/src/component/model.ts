@@ -293,6 +293,11 @@ export const commitRequestValidator = v.union(
      * prefixes of the ids it mints.
      */
     identityKey: v.string(),
+    /**
+     * The root the pushing replica was first minted as, which its reclaims keep. With the identity
+     * key it names the owner every device actor and id prefix is bound to.
+     */
+    replicaRoot: v.string(),
     /** The collaborative fields the run read without writing, which must not have moved. */
     witnesses: v.array(
       v.object({

@@ -1,8 +1,8 @@
 use crate::keyspace::bootstrap::CopyState;
 use crate::keyspace::record::{Record, Values};
+use crate::keyspace::replicas::ReplicaRecord;
 use crate::store::{
-    origin_record_check, replica_id_decode, MigrationStep, OriginCursor, StorageError, StoreSchema,
-    Txn,
+    origin_record_check, MigrationStep, OriginCursor, StorageError, StoreSchema, Txn,
 };
 
 #[derive(Debug, Default)]
@@ -39,7 +39,7 @@ impl CandidateMergeCursor {
 
 struct CandidateReplica {
     identity_key: String,
-    replica_id: [u8; 16],
+    replica: ReplicaRecord,
 }
 
 fn candidate_merge_checkpoint_cursor(
@@ -364,7 +364,7 @@ impl Txn<'_> {
         self.driver.generation_write(candidate_generation);
         let written = self.atomic(|| {
             for replica in &page {
-                self.write_replica_for_identity(&replica.identity_key, replica.replica_id)?;
+                self.write_replica_for_identity(&replica.identity_key, replica.replica)?;
             }
             self.candidate_merge_copy_cursor_write(&next, CopyState::Replicas)
         });
@@ -468,16 +468,15 @@ impl Txn<'_> {
         &self,
         identity_key: &str,
     ) -> Result<Vec<CandidateReplica>, StorageError> {
-        self.driver
+        Ok(self
+            .driver
             .keys(&mut |keys| keys.replicas_after(identity_key, 256))?
             .into_iter()
-            .map(|(identity_key, replica_id)| {
-                Ok(CandidateReplica {
-                    identity_key,
-                    replica_id: replica_id_decode(&replica_id)?,
-                })
+            .map(|(identity_key, replica)| CandidateReplica {
+                identity_key,
+                replica,
             })
-            .collect()
+            .collect())
     }
 
     fn candidate_origin_copy_complete(&self) -> Result<bool, StorageError> {

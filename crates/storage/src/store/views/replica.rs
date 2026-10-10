@@ -9,6 +9,12 @@ impl Replica<'_> {
         self.store.lock().replica_id()
     }
 
+    /// The root this identity's replica was first minted as, which every rotation keeps: the
+    /// deployment binds the actors and id prefixes the replica authors under to it.
+    pub fn root(&self) -> Result<[u8; 16], StorageError> {
+        self.store.lock().replica_root()
+    }
+
     /// Replace this identity's replica id with a fresh one. The deployment scopes commit
     /// sequences and reclamation by replica, so a store restored from an older copy of itself
     /// takes a new id rather than reuse sequences the deployment has already consumed.

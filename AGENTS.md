@@ -438,6 +438,16 @@ checked at runtime as well as by brand; one from another field, container, or ki
   as the id a pull gives that row, and authors it back as the hosted id. A lineage id no replay has
   inserted yet stays as it is in what the deployment renders, and is never refused: a device's
   replays run in order, so the replay that inserts a row it names always runs first.
+- Owner: a device replica's owner is its identity key and its replica root, the replica id its
+  partition was first minted with, which a reclaim's fresh replica id keeps (`ReplicaRecord`).
+  A push carries both ids. The first effect an actor lands binds it to its field and to the
+  pushing replica's owner, in that transaction; a push authoring as an actor another owner holds,
+  or one bound with no owner (the hosted writer), is `EMBEDDED_INADMISSIBLE` `actorMismatch`. The
+  first insert under an id prefix binds the prefix to its owner the same way, and a replay
+  claiming an id under another owner's prefix, a lineage another row holds, or a counter another
+  row holds, is `EMBEDDED_INVALID_ARGUMENT`. So a reclaim leaves every actor and prefix authoring,
+  a rejected group's writer moves to a fresh actor its owner binds, and two signed-out replicas
+  never share an owner.
 - Field scope: a group belongs to one field, named by its lineage, and an actor writes one field.
   Every group frame names its field's canonical lineage key. A token from another
   field is `scopeMismatch`, a forged one `unknownIdentity` or `unknownGroup`, and every ingest path

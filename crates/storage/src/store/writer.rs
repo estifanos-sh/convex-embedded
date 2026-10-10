@@ -1,3 +1,5 @@
+use crate::keyspace::replicas::ReplicaRecord;
+
 use super::{hex, FieldAt, MergeWriterReservation, MergeWriterState, StorageError, Txn};
 
 impl Txn<'_> {
@@ -5,12 +7,12 @@ impl Txn<'_> {
         if let Some(replica_id) = *self.store().replica_id.lock() {
             return Ok(replica_id);
         }
-        let bytes = self.read_replica()?.ok_or_else(|| {
+        let replica = self.read_replica()?.ok_or_else(|| {
             StorageError::IncompatibleStore(
                 "durable replica identity is missing; the store was preserved".to_owned(),
             )
         })?;
-        replica_id_decode(&bytes)
+        Ok(replica.id)
     }
 
     pub(super) fn merge_writer_state_read(
@@ -170,22 +172,22 @@ impl Txn<'_> {
     pub(super) fn read_replica_for_identity(
         &self,
         identity_key: &str,
-    ) -> Result<Option<Vec<u8>>, StorageError> {
+    ) -> Result<Option<ReplicaRecord>, StorageError> {
         self.driver
             .keys(&mut |keys| keys.replica_read(identity_key))
     }
 
-    pub(super) fn read_replica(&self) -> Result<Option<Vec<u8>>, StorageError> {
+    pub(super) fn read_replica(&self) -> Result<Option<ReplicaRecord>, StorageError> {
         self.read_replica_for_identity(&self.identity_key.read())
     }
 
     pub(super) fn write_replica_for_identity(
         &self,
         identity_key: &str,
-        replica_id: [u8; 16],
+        replica: ReplicaRecord,
     ) -> Result<(), StorageError> {
         self.driver.keys(&mut |keys| {
-            keys.replica_write(identity_key, &replica_id);
+            keys.replica_write(identity_key, &replica);
             Ok(())
         })
     }
@@ -193,53 +195,49 @@ impl Txn<'_> {
     pub(super) fn ensure_replica_for_identity(
         &self,
         identity_key: &str,
-    ) -> Result<[u8; 16], StorageError> {
-        if let Some(bytes) = self.read_replica_for_identity(identity_key)? {
-            let replica_id = replica_id_decode(&bytes)?;
-            return Ok(replica_id);
+    ) -> Result<ReplicaRecord, StorageError> {
+        if let Some(replica) = self.read_replica_for_identity(identity_key)? {
+            return Ok(replica);
         }
-        let replica_id = replica_id_create()?;
-        self.write_replica_for_identity(identity_key, replica_id)?;
-        Ok(replica_id)
+        let id = replica_id_create()?;
+        let replica = ReplicaRecord { id, root: id };
+        self.write_replica_for_identity(identity_key, replica)?;
+        Ok(replica)
     }
 
+    /// A fresh id for this identity's replica, under the root it keeps.
     pub(super) fn replica_rotate(&self) -> Result<[u8; 16], StorageError> {
-        let replica_id = replica_id_create()?;
+        let id = replica_id_create()?;
         let identity_key = self.identity_key.read();
-        if let Some(left) = self.read_replica_for_identity(&identity_key)? {
-            self.driver.keys(&mut |keys| {
-                keys.retired_write(&identity_key, &left);
-                Ok(())
-            })?;
-        }
-        self.write_replica_for_identity(&identity_key, replica_id)?;
-        *self.store().replica_id.lock() = Some(replica_id);
-        Ok(replica_id)
+        let root = match self.read_replica_for_identity(&identity_key)? {
+            Some(left) => {
+                self.driver.keys(&mut |keys| {
+                    keys.retired_write(&identity_key, &left.id);
+                    Ok(())
+                })?;
+                left.root
+            }
+            None => id,
+        };
+        self.write_replica_for_identity(&identity_key, ReplicaRecord { id, root })?;
+        *self.store().replica_id.lock() = Some(id);
+        Ok(id)
     }
 
     pub(super) fn replica_id(&self) -> Result<[u8; 16], StorageError> {
         if let Some(replica_id) = *self.store().replica_id.lock() {
             return Ok(replica_id);
         }
-        let replica_id = self.ensure_replica_for_identity(&self.identity_key.read())?;
-        *self.store().replica_id.lock() = Some(replica_id);
-        Ok(replica_id)
+        let replica = self.ensure_replica_for_identity(&self.identity_key.read())?;
+        *self.store().replica_id.lock() = Some(replica.id);
+        Ok(replica.id)
     }
-}
 
-pub(crate) fn replica_id_decode(bytes: &[u8]) -> Result<[u8; 16], StorageError> {
-    let replica: [u8; 16] = bytes.try_into().map_err(|_| {
-        StorageError::IncompatibleStore(format!(
-            "durable replica identity has invalid width {}; the store was preserved",
-            bytes.len()
-        ))
-    })?;
-    if replica == [0; 16] {
-        return Err(StorageError::IncompatibleStore(
-            "durable replica identity is all zero; the store was preserved".to_owned(),
-        ));
+    pub(super) fn replica_root(&self) -> Result<[u8; 16], StorageError> {
+        Ok(self
+            .ensure_replica_for_identity(&self.identity_key.read())?
+            .root)
     }
-    Ok(replica)
 }
 
 pub(crate) fn replica_id_create() -> Result<[u8; 16], StorageError> {

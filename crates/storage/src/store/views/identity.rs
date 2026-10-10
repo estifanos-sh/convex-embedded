@@ -1,5 +1,6 @@
 use super::scoped;
 use crate::keyspace::bootstrap::Layout;
+use crate::keyspace::replicas::ReplicaRecord;
 use crate::store::{
     commit_seq_key, Clock, MergeWriterState, OriginKind, StorageError, IDENTITY_STATE_META,
 };
@@ -65,7 +66,9 @@ impl Identity<'_> {
                         txn.store().selector_key.as_bytes(),
                         &state,
                     )?;
-                    return txn.ensure_replica_for_identity(identity_key).map(Some);
+                    return txn
+                        .ensure_replica_for_identity(identity_key)
+                        .map(|replica| Some(replica.id));
                 }
                 Ok(None)
             })?;
@@ -104,11 +107,13 @@ impl Identity<'_> {
             }
             let replica_id = crate::store::writer::replica_id_create()?;
             let left = txn.read_replica_for_identity(&identity_key)?;
+            // The partition keeps its root, so the prefixes its runtime mints under stay its own.
+            let root = left.map_or(replica_id, |left| left.root);
             txn.atomic(|| {
                 let mut retired = txn
                     .driver
                     .keys(&mut |keys| keys.retired(&identity_key, usize::MAX))?;
-                retired.extend(left);
+                retired.extend(left.map(|left| left.id.to_vec()));
                 let tables: Vec<_> = txn.store().tables.lock().values().cloned().collect();
                 for table in tables {
                     #[expect(
@@ -128,7 +133,13 @@ impl Identity<'_> {
                 txn.membership_cache_clear();
                 txn.origin_payload_orphan_delete()?;
                 txn.commit_seq_high_delete()?;
-                txn.write_replica_for_identity(&identity_key, replica_id)?;
+                txn.write_replica_for_identity(
+                    &identity_key,
+                    ReplicaRecord {
+                        id: replica_id,
+                        root,
+                    },
+                )?;
                 Ok(())
             })?;
             *txn.store().replica_id.lock() = Some(replica_id);

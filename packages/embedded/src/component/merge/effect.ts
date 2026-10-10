@@ -89,12 +89,28 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * Whether `actorId` already writes a field other than `field`. An actor writes exactly one
-   * field, so the first effect it lands binds it; the seed actor is every field's and binds none.
+   * The owner of a device replica's actors and minted ids: its identity key and the root it was
+   * first minted as, which a reclaim's fresh replica id keeps.
    */
-  async foreign(field: Field, actorId: string): Promise<boolean> {
+  static owner(this: void, identityKey: string, replicaRoot: string): string {
+    return `${identityKey}|${replicaRoot}`;
+  }
+
+  /**
+   * Why `owner` may not author as `actorId` in `field`, or `undefined` when it may. An actor
+   * writes exactly one field and belongs to one owner, both bound by the first effect it lands
+   * (the binding is written in this transaction); an actor bound with no owner is the
+   * deployment's, which no device authors as. The seed actor is every field's and binds none.
+   */
+  async claim(
+    field: Field,
+    actorId: string,
+    owner: string | undefined,
+  ): Promise<"foreignField" | "actorMismatch" | undefined> {
     const bound = await this.#bound(actorId);
-    return bound !== null && bound.fieldId !== field._id;
+    if (bound === null) return undefined;
+    if (bound.fieldId !== field._id) return "foreignField";
+    return bound.owner === owner ? undefined : "actorMismatch";
   }
 
   #bound(actorId: string) {
@@ -302,7 +318,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     actor: string,
     ordinal: number,
     groups: readonly Placed[],
-    replicaId: string | undefined,
+    owner: string | undefined,
   ): Promise<Id<"effects">> {
     const id = await this.ctx.db.insert("effects", {
       effectId: effect.effectId,
@@ -328,7 +344,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
           actorId: buffer(actor),
           fieldId: field._id,
           head,
-          ...(replicaId === undefined ? {} : { replicaId }),
+          ...(owner === undefined ? {} : { owner }),
         });
       } else {
         await this.ctx.db.patch("actors", bound._id, { head });
@@ -381,11 +397,11 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * Whether every group the field placed past `after` is `replicaId`'s own. Each actor's row keeps
+   * Whether every group the field placed past `after` is `owner`'s own. Each actor's row keeps
    * its newest group's cursor, newest first, so this reads the replica's own actors past `after`
    * and at most one other, whatever the log holds past it.
    */
-  async unmoved(field: Field, after: bigint | undefined, replicaId: string): Promise<boolean> {
+  async unmoved(field: Field, after: bigint | undefined, owner: string): Promise<boolean> {
     const heads = this.ctx.db
       .query("actors")
       .withIndex("by_fieldid_and_head", (q) => {
@@ -393,7 +409,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
         return after === undefined ? range : range.gt("head", after);
       })
       .order("desc");
-    for await (const actor of heads) if (actor.replicaId !== replicaId) return false;
+    for await (const actor of heads) if (actor.owner !== owner) return false;
     return true;
   }
 }

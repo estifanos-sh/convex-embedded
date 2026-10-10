@@ -421,13 +421,13 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
    * Record who inserted a row, once, so each of its fields derives its provisional key. The
    * lineage a replay claims for the row must be an id its own identity minted for the row's table
    * that names no other row: each `(table, lineage)` and each `(table, prefix, counter)` names one
-   * row, and each prefix belongs to the identity that first inserted under it.
+   * row, and each prefix belongs to the owner (`Effects.owner`) that first inserted under it.
    */
   async insert(
     this: Fields<MutationCtx>,
     row: { table: string; id: string; ordinal: number },
     mutationId: string,
-    identityKey: string,
+    { identityKey, owner }: { identityKey: string; owner: string },
     lineage?: string,
   ): Promise<void> {
     const minted = lineage === undefined ? undefined : mintedOf(lineage);
@@ -469,12 +469,11 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
           )
           .unique(),
       ]);
-      if (binding !== null && binding.identityKey !== identityKey)
-        throw claimRefused(`A replay claims ${lineage ?? ""}, minted under another identity.`);
+      if (binding !== null && binding.owner !== owner)
+        throw claimRefused(`A replay claims ${lineage ?? ""}, minted by another replica.`);
       if (held?.rows.some(({ counter }) => counter === minted.counter) === true)
         throw claimRefused(`A replay claims ${lineage ?? ""}, whose counter names another row.`);
-      if (binding === null)
-        await this.ctx.db.insert("minters", { prefix: minted.random, identityKey });
+      if (binding === null) await this.ctx.db.insert("minters", { prefix: minted.random, owner });
       const entry = { counter: minted.counter, rowId: row.id };
       if (held === null)
         await this.ctx.db.insert("mints", {

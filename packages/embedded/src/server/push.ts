@@ -175,7 +175,11 @@ export class Push {
       return null;
     }
     const runtime = currentRuntime(args.runtime);
-    if (ReplicaId.decode(args.replicaId) === undefined) throw replicaIdRefused();
+    if (
+      ReplicaId.decode(args.replicaId) === undefined ||
+      ReplicaId.decode(args.replicaRoot) === undefined
+    )
+      throw replicaIdRefused();
     const { kind: _kind, functionName, args: authoredArgs, ...replay } = args;
     const target = makeFunctionReference<"mutation", Record<string, unknown>, unknown>(
       functionName,

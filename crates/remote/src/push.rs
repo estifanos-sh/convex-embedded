@@ -178,8 +178,14 @@ impl PushEnvelope {
         })
     }
 
-    /// The replay as the push endpoint takes it.
-    pub fn args(&self, replica: &ReplicaId, consumed_seq: i64) -> RemoteResult<ConvexArgs> {
+    /// The replay as the push endpoint takes it, under the replica's id and the root it keeps
+    /// across a reclaim.
+    pub fn args(
+        &self,
+        replica: &ReplicaId,
+        root: &ReplicaId,
+        consumed_seq: i64,
+    ) -> RemoteResult<ConvexArgs> {
         if self.commit_seq <= 0 || consumed_seq < 0 || consumed_seq >= self.commit_seq {
             return Err(RemoteError::protocol(
                 "replica progress does not precede the mutation commit sequence",
@@ -194,6 +200,7 @@ impl PushEnvelope {
         Ok(Object::default()
             .text("kind", "mutation")
             .text("replicaId", &replica.0)
+            .text("replicaRoot", &root.0)
             .value("commitSeq", Value::Int64(self.commit_seq))
             .value("consumedSeq", Value::Int64(consumed_seq))
             .text("functionName", &self.function)

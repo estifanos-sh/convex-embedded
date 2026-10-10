@@ -217,6 +217,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
           request: {
             kind: "apply",
             identityKey,
+            replicaRoot: replay.replicaRoot,
             replicaId: replay.replicaId,
             commitSeq: replay.commitSeq,
             consumedSeq: replay.consumedSeq,

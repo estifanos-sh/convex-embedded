@@ -213,12 +213,12 @@ export default defineSchema({
   }).index("by_table_and_prefix_and_page", ["table", "prefix", "page"]),
 
   /**
-   * The identity each replica prefix belongs to: the one whose replay first inserted a row under
-   * it. No other identity's replay may claim an id under that prefix.
+   * The owner each id prefix belongs to (`Effects.owner`: an identity key and a replica root):
+   * the one whose replay first inserted a row under it. No other may claim an id under it.
    */
   minters: defineTable({
     prefix: v.string(),
-    identityKey: v.string(),
+    owner: v.string(),
   }).index("by_prefix", ["prefix"]),
 
   lineages: defineTable({
@@ -283,14 +283,15 @@ export default defineSchema({
   /**
    * The field each actor is bound to: the first its effects landed in. Kept apart from the log,
    * which collection takes below a field's newest image, so a binding outlives its effects.
-   * `head` is the cursor of its newest effect, and `replicaId` the replica whose replay bound it
-   * (none for the deployment's hosted writer): what a merge witness judges a field's movement by.
+   * `head` is the cursor of its newest effect, and `owner` the identity and replica root whose
+   * replay bound it (none for the deployment's hosted writer): only that owner's pushes author as
+   * the actor, and a merge witness judges a field's movement by it.
    */
   actors: defineTable({
     actorId: v.bytes(),
     fieldId: v.id("fields"),
     head: v.commitTs(),
-    replicaId: v.optional(v.string()),
+    owner: v.optional(v.string()),
   })
     .index("by_actorid", ["actorId"])
     .index("by_fieldid_and_head", ["fieldId", "head"]),

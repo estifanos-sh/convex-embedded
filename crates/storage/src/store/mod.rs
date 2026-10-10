@@ -247,4 +247,3 @@ use writer_state::MergeWriterState;
 use crate::types::Ident;
 use core::commit_seq_key;
 use merge::bytes::hex;
-use writer::replica_id_decode;

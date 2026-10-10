@@ -149,6 +149,7 @@ export class Commit {
     }
 
     if (request.kind === "apply") {
+      const owner = Effects.owner(request.identityKey, request.replicaRoot);
       const lineages = new Map(
         (request.lineages ?? []).map(({ ordinal, lineage }) => [ordinal, lineage]),
       );
@@ -156,12 +157,12 @@ export class Commit {
         await this.#fields.insert(
           insert,
           request.settlement.mutationId,
-          request.identityKey,
+          { identityKey: request.identityKey, owner },
           lineages.get(insert.ordinal),
         );
       }
       const targets = request.changes.map(({ table, rowId }) => ({ table, rowId }));
-      await this.#witness(request.replicaId, request.witnesses, targets);
+      await this.#witness(owner, request.witnesses, targets);
       await this.#fields.detach(request.changes.filter((change) => change.op === "del"));
       const ordinals = new Map<string, number>();
       const carried = request.merge.map(({ payload }) => framesOf(payload));
@@ -199,7 +200,7 @@ export class Commit {
           targets,
           (await fields.get(key)) ?? null,
           following,
-          request.replicaId,
+          owner,
         );
         fields.set(key, Promise.resolve(written));
       }
@@ -379,11 +380,7 @@ export class Commit {
    * by an actor another replica (or the deployment) authors as, or appeared where the replica saw
    * none. The replica's own groups past its read were in the field its handler read.
    */
-  async #witness(
-    replicaId: string,
-    witnesses: Witnesses,
-    targets: readonly Target[],
-  ): Promise<void> {
+  async #witness(owner: string, witnesses: Witnesses, targets: readonly Target[]): Promise<void> {
     if (witnesses.length > MAX_MERGE_WITNESSES) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
@@ -402,7 +399,7 @@ export class Commit {
       seen.add(key);
       const current = await this.#fields.read(witness);
       const active = current && !current.detached ? current : null;
-      const holds = active ? await this.#holds(active, witness.cursor, replicaId) : witness.genesis;
+      const holds = active ? await this.#holds(active, witness.cursor, owner) : witness.genesis;
       stale ||= !holds;
     }
     if (stale) {
@@ -414,12 +411,12 @@ export class Commit {
     }
   }
 
-  async #holds(field: Field, cursor: string | undefined, replicaId: string): Promise<boolean> {
+  async #holds(field: Field, cursor: string | undefined, owner: string): Promise<boolean> {
     const floor = cursor === undefined ? undefined : Effects.decode(cursor);
     if (cursor !== undefined && floor === undefined) {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge cursor is not a commit timestamp.");
     }
-    return await this.#effects.unmoved(field, floor, replicaId);
+    return await this.#effects.unmoved(field, floor, owner);
   }
 
   async #write(
@@ -430,7 +427,7 @@ export class Commit {
     targets: readonly Target[],
     found: Field | null,
     following: Following,
-    replicaId: string | undefined,
+    owner: string | undefined,
   ): Promise<Field> {
     // Empty bytes are an update with no frame: `truncated`, as every other ingest path answers.
     if (effect.payload.byteLength === 0) throw inadmissible("truncated");
@@ -487,8 +484,9 @@ export class Commit {
         (error: unknown) => ({ error }),
       ),
     ]);
-    if (actor !== SEED_ACTOR && (await this.#effects.foreign(field, actor))) {
-      throw inadmissible("foreignField");
+    if (actor !== SEED_ACTOR) {
+      const refusal = await this.#effects.claim(field, actor, owner);
+      if (refusal !== undefined) throw inadmissible(refusal);
     }
     if (prior) {
       if (!Effects.same(prior, effect, actor)) {
@@ -524,7 +522,7 @@ export class Commit {
       if (!fits(value)) throw inadmissible("limitExceeded");
     }
     this.#pending.set(field._id, pending);
-    await this.#effects.write(field, effect, actor, ordinal, placement.groups, replicaId);
+    await this.#effects.write(field, effect, actor, ordinal, placement.groups, owner);
     return field;
   }
 
