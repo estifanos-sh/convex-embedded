@@ -97,7 +97,7 @@ export class Seek {
     if (this.reach === "whole") yield (q) => this.#whole(q);
     if (this.reach !== "stages") return;
     const depth = Seek.#depth(this.at, this.fields);
-    const deepest = Array.from({ length: depth }, (_, at) => at).toReversed();
+    const deepest = Array.from({ length: depth }, (_, at) => at).reverse();
     for (const [index, at] of deepest.entries()) yield (q) => this.#stage(q, at, index === 0);
   }
 

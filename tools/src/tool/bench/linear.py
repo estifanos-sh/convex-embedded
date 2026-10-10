@@ -117,6 +117,8 @@ class Linear:
     @property
     def measured(self) -> str:
         """Return what a memory cell holds, as its table's title names it."""
+        if self.browser in {"ios", "android"}:
+            return "MiB: the app's footprint (iOS) or resident set (Android), then its peak"
         if self.browser == "node":
             return "MiB: rss / external / arrayBuffers / maxRSS, then the addon's heap peak"
         return "MiB: WASM linear memory, the module's heap peak, the page's JS (Chromium)"
@@ -133,7 +135,10 @@ class Linear:
             return None
         parts: list[str] = []
         process = memory.get("process")
-        if isinstance(process, dict):
+        device = memory.get("device")
+        if isinstance(device, dict):
+            parts.append(f"{cls.mib(device.get('current'))} / peak {cls.mib(device.get('peak'))}")
+        elif isinstance(process, dict):
             fields = ("rss", "external", "arrayBuffers", "maxRss")
             parts.append(" / ".join(cls.mib(process.get(name)) for name in fields))
         elif isinstance(memory.get("wasmBytes"), int | float):

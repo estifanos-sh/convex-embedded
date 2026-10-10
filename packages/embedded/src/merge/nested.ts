@@ -105,7 +105,7 @@ export class Nested {
     const { editor } = this;
     const at: Target<"map"> = target ?? editor.root;
     const containers = fresh ? new Map<string, Ref>() : await this.base.containers(target);
-    const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].toSorted();
+    const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
     for (const key of keys) {
       if (key === "_id" && target !== null) continue;
       const nested: Shape = shape.keys[key] ?? { kind: "value" };
@@ -259,7 +259,7 @@ export class Nested {
         ...has.keys(),
         ...[...carried.values()].flatMap((held) => [...held]),
       ]),
-    ].toSorted();
+    ].sort();
     // Per key, the runs of characters whose mark the write changes. A run is cut only where a
     // piece or a span of that key starts or ends, so the work is the marks and the characters
     // that change, never the characters times the keys.
@@ -602,10 +602,10 @@ function spans(marks: readonly Mark[]): Map<string, Span[]> {
   }
   const out = new Map<string, Span[]>();
   for (const [key, entries] of byKey) {
-    const bounds = [...new Set(entries.flatMap(({ from, to }) => [from, to]))].toSorted(
+    const bounds = [...new Set(entries.flatMap(({ from, to }) => [from, to]))].sort(
       (left, right) => left - right,
     );
-    const starts = entries.toSorted((left, right) => left.from - right.from);
+    const starts = [...entries].sort((left, right) => left.from - right.from);
     const covering: typeof entries = [];
     const found: Span[] = [];
     let next = 0;
@@ -679,7 +679,7 @@ function cuts(
   const had = overlapping(before, from, to, shift);
   const bounds = [
     ...new Set([from, to, ...[...wanted, ...had].flatMap((span) => [span.from, span.to])]),
-  ].toSorted((left, right) => left - right);
+  ].sort((left, right) => left - right);
   const found: Cut[] = [];
   let left = 0;
   let right = 0;

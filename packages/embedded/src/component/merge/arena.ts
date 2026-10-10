@@ -824,7 +824,7 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
 
   /** `pages` in position order, so a range among them is one seek and the pages it holds. */
   static #sorted(this: void, pages: ReadonlyMap<string, ArrayBuffer>): [string, ArrayBuffer][] {
-    return [...pages].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+    return [...pages].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
   }
 
   /** The pages of `sorted` (in position order) within the inclusive `[from, to]`. */

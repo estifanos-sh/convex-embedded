@@ -88,14 +88,14 @@ export class Diff {
       if (!before.has(key)) changes.push({ type: "member", add: true, value });
     return changes
       .map((change) => ({ change, key: valueKey(mergeValue(change.value)) }))
-      .toSorted((left, right) => compare(left.key, right.key))
+      .sort((left, right) => compare(left.key, right.key))
       .map(({ change }) => Object.freeze(change));
   }
 
   #map(base: unknown, written: unknown): Change[] {
     const before = object(base, "base");
     const after = object(written, "written");
-    const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].toSorted(compare);
+    const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort(compare);
     const changes: Key[] = [];
     for (const key of keys) {
       const had = Object.hasOwn(before, key);

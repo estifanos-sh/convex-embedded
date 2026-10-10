@@ -2,13 +2,17 @@ import { v, type GenericId } from "convex/values";
 
 import { local } from "../convex/embedded.generated";
 
-/** A file of `bytes` bytes, every 4096th set so no page of it is all zeros, stored on the device. */
+/**
+ * A file of `bytes` bytes stored on the device, built of text parts: React Native's `Blob` takes
+ * strings and Blobs but no `ArrayBuffer` or typed array, and this runs there too.
+ */
 export const fileStore = local.action({
   args: { bytes: v.number() },
   handler: async (ctx, { bytes }): Promise<GenericId<"_storage">> => {
-    const data = new Uint8Array(bytes);
-    for (let at = 0; at < bytes; at += 4096) data[at] = (at >>> 12) & 255;
-    return await ctx.storage.store(new Blob([data]));
+    const page = "convex-embedded".padEnd(4096, ".");
+    const parts = Array.from({ length: Math.floor(bytes / page.length) }, () => page);
+    parts.push(page.slice(0, bytes % page.length));
+    return await ctx.storage.store(new Blob(parts));
   },
 });
 

@@ -165,8 +165,8 @@ export class Tree {
     const apart = gaps.filter(({ width }) => width > 0);
     const joined = new Set([
       ...gaps.filter(({ width }) => width === 0).map(({ gap }) => gap),
-      ...apart
-        .toSorted((left, right) => left.width - right.width || left.gap - right.gap)
+      ...[...apart]
+        .sort((left, right) => left.width - right.width || left.gap - right.gap)
         .slice(0, Math.max(0, apart.length + 1 - limit))
         .map(({ gap }) => gap),
     ]);
@@ -218,7 +218,7 @@ export class Tree {
 
   static #nodeBytes(prefix: string, entries: readonly Named[]): Uint8Array {
     const page = new Packer().count(entries.length);
-    for (const { branch, position, digest, count, size } of entries.toSorted((left, right) =>
+    for (const { branch, position, digest, count, size } of [...entries].sort((left, right) =>
       left.position < right.position ? -1 : 1,
     )) {
       const bits = position.slice(prefix.length);
@@ -253,7 +253,7 @@ export class Tree {
 
   static #made(position: string, entries: ReadonlyMap<string, Uint8Array>) {
     const page = new Packer().count(entries.size);
-    for (const [key, payload] of [...entries].toSorted(byKey))
+    for (const [key, payload] of [...entries].sort(byKey))
       page.framed(unbinary(key)).framed(payload);
     const { bytes } = page;
     let size = 0;
@@ -308,7 +308,7 @@ export class Tree {
             ),
             ...[...wanted.keys()].map((at) => NODE + at),
           ]),
-        ].toSorted();
+        ].sort();
       const pages = await read(known, new Set([...wanted.keys()].map((at) => NODE + at)));
       for (const [prefix, digest] of wanted) {
         const bytes = pages.get(NODE + prefix);
@@ -354,9 +354,7 @@ export class Tree {
         [...positions].filter((position) => named.has(position) && !loaded.has(position)),
       );
       if (missing.size === 0) return;
-      const order = within
-        ? [...missing].toSorted()
-        : [...named.keys(), ...opaque.keys()].toSorted();
+      const order = within ? [...missing].sort() : [...named.keys(), ...opaque.keys()].sort();
       const pages = await read(order, missing);
       for (const position of missing) {
         const held = named.get(position);
@@ -376,7 +374,7 @@ export class Tree {
         hidden.map((position) => [position, opaque.get(position)?.digest ?? ""]),
       );
       while (wanted.size > 0) {
-        await load(wanted, [...wanted.keys()].map((at) => NODE + at).toSorted());
+        await load(wanted, [...wanted.keys()].map((at) => NODE + at).sort());
         const deeper = new Map<string, string>();
         for (const prefix of wanted.keys()) {
           opaque.delete(prefix);
@@ -519,7 +517,7 @@ export class Tree {
       }
     }
     let top = EMPTY;
-    for (const span of [...pending].toSorted((left, right) => right.length - left.length)) {
+    for (const span of [...pending].sort((left, right) => right.length - left.length)) {
       const entries = spans.get(span) ?? [];
       if (entries.length === 0) continue;
       const bytes = Tree.#nodeBytes(span, entries);
@@ -585,7 +583,7 @@ export class Tree {
         if (Key.scopeOf(key) === scope) out.push([key, payload]);
       }
     }
-    return out.toSorted(byKey);
+    return [...out].sort(byKey);
   }
 
   /**
@@ -694,6 +692,6 @@ export class Tree {
     }
     const stray = [...pages.keys()].find((position) => !named.has(position));
     if (stray !== undefined) throw new Finding(`arena page ${stray} is named by no node`);
-    return out.toSorted(byKey);
+    return [...out].sort(byKey);
   }
 }

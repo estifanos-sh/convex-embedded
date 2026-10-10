@@ -36,6 +36,7 @@
     "packages/embedded/src/contract/push.ts",
     "tools/src/tool/**/*.mts",
     "tools/src/tool/suite/expo-app/App.js",
+    "demos/expo/diagnostics/index.tsx",
     "packages/embedded/bench/race.ts",
     "packages/embedded/bench/vite.config.ts",
     "packages/embedded/bench/node.ts",

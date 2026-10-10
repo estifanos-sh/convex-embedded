@@ -266,9 +266,9 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       const flag = await flags.open({ _id: id, ...scope }, dirty || !registering);
       ids.push(id);
       if (!registering) continue;
-      const reads = [
-        ...new Map(holders.map((holder) => [Holders.digest(holder), holder])),
-      ].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+      const reads = [...new Map(holders.map((holder) => [Holders.digest(holder), holder]))].sort(
+        ([left], [right]) => (left < right ? -1 : left > right ? 1 : 0),
+      );
       // A page that never filed a holder has none to keep.
       const fresh = flag.generation < 0 && flag.building === undefined;
       const set = sha256Text(reads.map(([digest]) => digest).join(","));

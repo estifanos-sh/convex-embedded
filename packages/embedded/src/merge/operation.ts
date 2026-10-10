@@ -288,7 +288,7 @@ const readPayload = (reader: ByteReader, type: OperationType): AuthoredOperation
 /** Sorted scalars as maximal runs, so a contiguous selection costs one run rather than one id each. */
 const scalarIds = (ids: readonly Uint8Array[]): Uint8Array => {
   const runs: { operation: Uint8Array; offset: number; count: number }[] = [];
-  for (const scalar of ids.toSorted(compareBytes)) {
+  for (const scalar of [...ids].sort(compareBytes)) {
     const operation = scalar.subarray(0, OPERATION_ID_BYTES);
     const offset = new DataView(scalar.buffer, scalar.byteOffset).getUint16(OPERATION_ID_BYTES);
     const last = runs.at(-1);

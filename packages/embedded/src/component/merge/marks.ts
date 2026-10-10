@@ -230,7 +230,7 @@ export class Window {
       }
       const keys = [...winners]
         .flatMap(([key, { value }]) => (value === undefined ? [] : [key]))
-        .toSorted(compareText);
+        .sort(compareText);
       if (keys.length > 0) carried[String(at + 1)] = keys;
     }
     return carried;
@@ -255,7 +255,7 @@ export class Window {
         }
       }
       return [...winners]
-        .toSorted(([left], [right]) => compareText(left, right))
+        .sort(([left], [right]) => compareText(left, right))
         .flatMap(([key, { value }]) => (value === undefined ? [] : [{ item: scalar, key, value }]));
     });
   }

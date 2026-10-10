@@ -43,6 +43,18 @@ export interface Memory {
   heap?: HeapCount;
   /** The Node process running the addon, as `process.memoryUsage` and `resourceUsage` read it. */
   process?: ProcessMemory;
+  /** The app's process on iOS or Android, as the Expo module's diagnostics read it. */
+  device?: DeviceMemory;
+}
+
+/**
+ * A mobile app's memory after a workload, in bytes: on iOS `phys_footprint` (what the system's
+ * memory limit acts on) and its peak, on Android `VmRSS` and its peak `VmHWM`.
+ */
+export interface DeviceMemory {
+  measure: string;
+  current: number;
+  peak: number;
 }
 
 /** A Node process's memory after a workload, in bytes. */

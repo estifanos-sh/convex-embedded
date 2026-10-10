@@ -29,6 +29,12 @@ public final class ConvexEmbeddedNativeModule: Module {
       String(cString: cem_storage_binding_contract_id())
     }
 
+    // Diagnostics for the memory reports, outside the package's API: the process's physical
+    // footprint now and at its peak, which is what the system's memory limit acts on.
+    Function("memory") {
+      try Self.memory()
+    }
+
     AsyncFunction("open") { (path: String, selectorKey: String, defaultIdentityKey: String) in
       let resolved = try Self.resolve(path)
       var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
@@ -98,6 +104,27 @@ public final class ConvexEmbeddedNativeModule: Module {
         try store.close()
       }.runOnQueue(Self.storeQueue)
     }
+  }
+
+  /// `task_info(TASK_VM_INFO)`: `phys_footprint` and `ledger_phys_footprint_peak`, in bytes.
+  private static func memory() throws -> [String: Any] {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(
+      MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size
+    )
+    let result = withUnsafeMutablePointer(to: &info) { pointer in
+      pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { raw in
+        task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), raw, &count)
+      }
+    }
+    guard result == KERN_SUCCESS else {
+      throw NativeStoreException("task_info(TASK_VM_INFO) failed: \(result)")
+    }
+    return [
+      "measure": "phys_footprint",
+      "current": Double(info.phys_footprint),
+      "peak": Double(info.ledger_phys_footprint_peak),
+    ]
   }
 
   private static func resolve(_ input: String) throws -> String {

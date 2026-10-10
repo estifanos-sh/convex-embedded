@@ -3,19 +3,29 @@ import path from "node:path";
 import { withConvexEmbedded } from "@estifanos-sh/convex-embedded/metro";
 import { getDefaultConfig } from "expo/metro-config";
 
-import schema from "../app/convex/schema";
+import benchSchema from "../../packages/embedded/bench/linear/convex/schema";
+import demoSchema from "../app/convex/schema";
 
 const projectRoot = __dirname;
 const workspaceRoot = path.resolve(projectRoot, "../..");
-const convexDir = path.resolve(projectRoot, "../app/convex");
-const localDir = path.resolve(projectRoot, "../app/local");
+// The memory diagnostics' build (`uv run tool demo diagnose`) bundles the bench's application
+// under its own entry (`diagnostics/index.tsx`), so the device runs the bench's workloads.
+const diagnostics = process.env.CONVEX_EMBEDDED_DIAGNOSTICS === "1";
+const appDir = diagnostics
+  ? path.resolve(workspaceRoot, "packages/embedded/bench/linear")
+  : path.resolve(projectRoot, "../app");
+const convexDir = path.join(appDir, "convex");
+const localDir = path.join(appDir, "local");
 const libDir = path.resolve(projectRoot, "../app/lib");
+const schema = diagnostics ? benchSchema : demoSchema;
 const config = getDefaultConfig(projectRoot);
 
 // Expo discovers pnpm workspace packages automatically, but the shared demo backend, its
 // device-only sources and the demos' shared client code are not workspace packages. Add only those
 // source roots and preserve Expo's resolver configuration.
-config.watchFolders = [...new Set([...(config.watchFolders ?? []), convexDir, localDir, libDir])];
+config.watchFolders = [
+  ...new Set([...(config.watchFolders ?? []), appDir, convexDir, localDir, libDir]),
+];
 
 export default withConvexEmbedded(config, {
   convexDir,

@@ -99,7 +99,7 @@ export class Lookup {
         }
       }
     }
-    const pages = await this.read(Tree.ranges([...known].toSorted(), wanted, RANGES, weights));
+    const pages = await this.read(Tree.ranges([...known].sort(), wanted, RANGES, weights));
     for (const [position, bytes] of pages) this.#pages.set(position, bytes);
     return pages;
   }

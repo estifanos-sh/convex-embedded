@@ -35,7 +35,7 @@ export function forest<Node, Value>(
     if (step.branches === undefined) {
       const found = branches(step.node);
       pending.push({ node: step.node, branches: found });
-      for (const child of found.toReversed()) pending.push({ node: child });
+      for (const child of [...found].reverse()) pending.push({ node: child });
       continue;
     }
     built.set(id(step.node), {
@@ -213,7 +213,7 @@ export class Materialized {
           ? []
           : [{ key: mark.key, index, value: this.#scalar(mark.value, owner, depth + 2, inert) }];
       })
-      .toSorted((left, right) =>
+      .sort((left, right) =>
         left.key < right.key ? -1 : left.key > right.key ? 1 : left.index - right.index,
       );
     const runs: { from: number; to: number; key: string; value: ConvexValue }[] = [];
@@ -230,7 +230,7 @@ export class Materialized {
       }
       runs.push({ from: index, to: index + 1, key, value });
     }
-    return runs.toSorted((left, right) =>
+    return [...runs].sort((left, right) =>
       left.from !== right.from ? left.from - right.from : left.key < right.key ? -1 : 1,
     );
   }

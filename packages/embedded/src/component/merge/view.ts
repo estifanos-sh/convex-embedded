@@ -26,10 +26,10 @@ const overlay = (
   written: ReadonlyMap<string, Uint8Array>,
   removed: ReadonlySet<string>,
 ): TreeRead => {
-  const positions = [...written.keys()].toSorted(compareText);
+  const positions = [...written.keys()].sort(compareText);
   return async (ranges) => {
     const pages = new Map([...(await read(ranges))].filter(([position]) => !removed.has(position)));
-    const ordered = ranges.toSorted(([left], [right]) => compareText(left, right));
+    const ordered = [...ranges].sort(([left], [right]) => compareText(left, right));
     let at = 0;
     for (const [first, last] of ordered) {
       while (at < positions.length && (positions[at] ?? "") < first) at += 1;
@@ -362,7 +362,7 @@ export class View {
           }
         }
         const values = [...members]
-          .toSorted(([left], [right]) => compareText(left, right))
+          .sort(([left], [right]) => compareText(left, right))
           .map(([, value]) => value);
         return { observation: { kind, values }, owners };
       }

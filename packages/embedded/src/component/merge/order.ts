@@ -249,12 +249,12 @@ const shownBefore = (run: Run, count: number) => {
 
 /** `marks` with `mark`, sorted and once. */
 const sortedWith = (marks: readonly string[], mark: string): string[] =>
-  marks.includes(mark) ? [...marks] : [...marks, mark].toSorted();
+  marks.includes(mark) ? [...marks] : [...marks, mark].sort();
 
 /** `spans` sorted, with neighbours that touch and share their retractions joined. */
 const joined = (spans: readonly Span[]): Span[] => {
   const out: Span[] = [];
-  for (const [from, to, by] of spans.toSorted((left, right) => left[0] - right[0])) {
+  for (const [from, to, by] of [...spans].sort((left, right) => left[0] - right[0])) {
     const last = out.at(-1);
     if (last !== undefined && last[1] === from && last[2].join() === by.join()) last[1] = to;
     else out.push([from, to, by]);
@@ -287,7 +287,7 @@ const retractedAll = (run: Run, offsets: readonly number[], retraction: string):
         continue;
       }
       if (at < offset) out.push([at, offset, by]);
-      out.push([offset, offset + 1, [...new Set([...by, retraction])].toSorted()]);
+      out.push([offset, offset + 1, [...new Set([...by, retraction])].sort()]);
       at = offset + 1;
     }
     if (at < to) out.push([at, to, by]);
@@ -1026,7 +1026,7 @@ export class Order {
 
   #setRuns(op: string, length: number, starts: readonly [number, string][]) {
     const place = new Packer().byte(2).count(length).count(starts.length);
-    for (const [start, home] of starts.toSorted(([left], [right]) => left - right))
+    for (const [start, home] of [...starts].sort(([left], [right]) => left - right))
       Order.#packKey(place.count(start), home);
     this.#places.set(op, place.bytes);
   }
@@ -1166,7 +1166,7 @@ export class Order {
     }
     const held = new Set(page.marks);
     const added = [...lifted].filter((mark) => !held.has(mark));
-    page.marks = added.length === 0 ? [...page.marks] : [...page.marks, ...added].toSorted();
+    page.marks = added.length === 0 ? [...page.marks] : [...page.marks, ...added].sort();
     this.#dirty.add(page);
     const parent = await this.#parent(page);
     if (parent !== undefined) await this.#lift(parent.parent);
@@ -1590,7 +1590,7 @@ export class Order {
       // offset's home is the last start at or before it, found with one cursor over both.
       const { starts } = runs;
       let at = -1;
-      for (const each of wanted.toSorted((left, right) => left.offset - right.offset)) {
+      for (const each of [...wanted].sort((left, right) => left.offset - right.offset)) {
         if (each.offset >= runs.length) break;
         while (at + 1 < starts.length && (starts[at + 1]?.[0] ?? Infinity) <= each.offset) at += 1;
         const home = starts[at];
@@ -1612,7 +1612,7 @@ export class Order {
           prefixes.set(found.page, prefix);
         }
         const base = (prefix[found.at] ?? 0) - run.start;
-        const offsets = held.map(({ offset }) => offset).toSorted((left, right) => left - right);
+        const offsets = held.map(({ offset }) => offset).sort((left, right) => left - right);
         const shown = new Set(shownAmong(run, offsets));
         for (const { scalar, offset } of held)
           out.set(scalar, { rank: base + offset, shown: shown.has(offset) });
@@ -1998,7 +1998,7 @@ export class Order {
           const item = found?.page.items[found.at];
           const run = item?.run;
           if (found === undefined || item === undefined || run === undefined) continue;
-          const sorted = [...offsets].toSorted((left, right) => left - right);
+          const sorted = [...offsets].sort((left, right) => left - right);
           const removed = new Set(
             shownAmong(run, sorted).map((offset) => shownBefore(run, offset - run.start)),
           );
@@ -2060,7 +2060,7 @@ export class Order {
         this.#dirty.add(at.parent);
       }
     }
-    for (const page of [...this.#dirty].toSorted((left, right) => left.level - right.level)) {
+    for (const page of [...this.#dirty].sort((left, right) => left.level - right.level)) {
       const bytes = Order.#encode(page);
       const digest = Tree.digest(bytes);
       if (digest !== page.stored) {

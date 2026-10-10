@@ -36,6 +36,12 @@ class ConvexEmbeddedNativeModule : Module() {
       Native.storageBindingContractId()
     }
 
+    // Diagnostics for the memory reports, outside the package's API: the process's resident set
+    // now and at its peak, from /proc/self/status.
+    Function("memory") {
+      memory()
+    }
+
     AsyncFunction("open") { path: String, selectorKey: String, defaultIdentityKey: String ->
       val context = appContext.reactContext
         ?: throw NativeStoreException("React context is unavailable while opening storage.")
@@ -106,6 +112,17 @@ class ConvexEmbeddedNativeModule : Module() {
       }.runOnQueue(appContext.backgroundCoroutineScope)
     }
   }
+}
+
+/** `VmRSS` and `VmHWM` from `/proc/self/status`, which the kernel reports in kB, in bytes. */
+private fun memory(): Map<String, Any> {
+  val status = File("/proc/self/status").readLines()
+  fun read(field: String): Double {
+    val line = status.firstOrNull { it.startsWith("$field:") }
+      ?: throw NativeStoreException("/proc/self/status has no $field")
+    return line.substringAfter(':').trim().substringBefore(' ').toDouble() * 1024
+  }
+  return mapOf("measure" to "VmRSS", "current" to read("VmRSS"), "peak" to read("VmHWM"))
 }
 
 class ConvexEmbeddedNativeStore(

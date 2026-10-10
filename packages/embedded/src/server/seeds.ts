@@ -48,7 +48,7 @@ export class Seeds {
   /** The first run row of `table` `used` has not taken that holds every value of `seeds`. */
   first(table: string, seeds: readonly Seed[], used: ReadonlySet<string>): string | undefined {
     const keys = seeds.map(({ field, value }) => Seeds.#posting(table, field, value));
-    const named = keys.toSorted().join("\u0001");
+    const named = [...keys].sort().join("\u0001");
     let fitting = this.#fitting.get(named);
     if (fitting === undefined) {
       let rarest: string[] = [];
@@ -109,7 +109,7 @@ export class Seeds {
     const fields = Value.plain(value);
     if (fields === undefined) return "o";
     return `{${Object.keys(fields)
-      .toSorted()
+      .sort()
       .map((key) => `${JSON.stringify(key)}:${Seeds.#key(fields[key])}`)
       .join(",")}}`;
   }

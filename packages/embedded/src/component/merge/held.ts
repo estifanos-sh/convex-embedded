@@ -44,7 +44,7 @@ export class Held {
    */
   static encode(this: void, held: readonly Held[]): Uint8Array {
     const page = new Packer().count(held.length);
-    for (const { height, id, bytes, pieces, place, window } of held.toSorted((left, right) =>
+    for (const { height, id, bytes, pieces, place, window } of [...held].sort((left, right) =>
       left.id < right.id ? -1 : 1,
     )) {
       page
