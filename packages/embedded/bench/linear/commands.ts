@@ -35,6 +35,23 @@ export const linearCommands = {
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, text);
   },
+  /**
+   * The page's agent cluster, its iframes and workers included, as Chromium measures it, or null
+   * where it cannot: the measurement is only available to a cross-origin isolated top-level frame,
+   * and the race runs in an iframe of the test page, so it is taken from the page itself.
+   */
+  linearMemory: async (commandContext: unknown): Promise<number | null> =>
+    playwright(commandContext).page.evaluate(async () => {
+      const measure: unknown = Reflect.get(performance, "measureUserAgentSpecificMemory");
+      if (!globalThis.crossOriginIsolated || typeof measure !== "function") return null;
+      try {
+        const measured: unknown = await Reflect.apply(measure, performance, []);
+        const bytes: unknown = Reflect.get(Object(measured), "bytes");
+        return typeof bytes === "number" ? bytes : null;
+      } catch {
+        return null;
+      }
+    }),
   linearTraceStop: async (commandContext: unknown): Promise<void> => {
     await playwright(commandContext).context.browser()?.stopTracing();
   },

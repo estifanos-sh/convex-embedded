@@ -16,6 +16,7 @@ declare module "vitest/browser" {
     linearTraceStart(path: string): Promise<boolean>;
     linearTraceStop(): Promise<void>;
     linearReportWrite(path: string, text: string): Promise<void>;
+    linearMemory(): Promise<number | null>;
   }
 }
 
@@ -32,17 +33,6 @@ declare const __LINEAR_BENCH__: {
   readonly workloads: readonly string[] | null;
   readonly sizes: Sizes;
 };
-
-/** Chromium's measurement of the page's agent cluster, its workers included. */
-interface MemoryMeasurement {
-  bytes: number;
-}
-
-declare global {
-  interface Performance {
-    measureUserAgentSpecificMemory?(): Promise<MemoryMeasurement>;
-  }
-}
 
 const SEED = 20260924;
 const config = __LINEAR_BENCH__;
@@ -138,17 +128,14 @@ async function durabilities(dataset: Dataset, plan: Plan, scale: number): Promis
 }
 
 /**
- * The subject's memory after a workload, with the page's where Chromium measures it: only a
- * cross-origin isolated page can, and the bench launches Chromium to measure at once rather than
- * at its next collection.
+ * The subject's memory after a workload, with the page's where Chromium measures it (the test
+ * page's top frame, cross-origin isolated, which the bench launches Chromium to measure at once
+ * rather than at its next collection); elsewhere `jsBytes` is absent.
  */
 async function measured(subject: Subject): Promise<Memory | undefined> {
   const memory = await subject.memory();
-  if (!crossOriginIsolated || performance.measureUserAgentSpecificMemory === undefined) {
-    return memory;
-  }
-  const { bytes } = await performance.measureUserAgentSpecificMemory();
-  return { ...memory, jsBytes: bytes };
+  const bytes = await commands.linearMemory();
+  return bytes === null ? memory : { ...memory, jsBytes: bytes };
 }
 
 async function usage(): Promise<number> {

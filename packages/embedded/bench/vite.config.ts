@@ -150,6 +150,13 @@ const projects = (["chromium", "webkit", "firefox"] as const).map(
         }),
       },
       plugins: [convexEmbedded({ convexDir, local: localDir, schema }), shipped()],
+      // The test page is cross-origin isolated, so Chromium measures its memory (`jsBytes`).
+      server: {
+        headers: {
+          "Cross-Origin-Embedder-Policy": "require-corp",
+          "Cross-Origin-Opener-Policy": "same-origin",
+        },
+      },
       resolve: { alias: aliases },
       // Turso's module fetches its WASM beside itself and starts its own worker, so the optimizer must
       // leave it where it is.
@@ -168,7 +175,12 @@ const projects = (["chromium", "webkit", "firefox"] as const).map(
             // 20 s later.
             launchOptions:
               browser === "chromium"
-                ? { args: ["--enable-blink-features=ForceEagerMeasureMemory"] }
+                ? {
+                    // Full Chromium in its new headless mode: the headless shell does not lock
+                    // its renderer to a site, which the measurement requires.
+                    channel: "chromium",
+                    args: ["--enable-blink-features=ForceEagerMeasureMemory"],
+                  }
                 : {},
           }) as never,
         },

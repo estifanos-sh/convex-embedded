@@ -55,6 +55,14 @@ class Linear:
         except KeyError, TypeError, ValueError:
             return None
 
+    def refusals(self) -> list[str]:
+        """Return each row that wrote past a bound on purpose, with the refusal it was answered."""
+        return [
+            f"{row['subject']} {row['workload']} at {int(row['scale']):,}: {row['refusal']}"
+            for row in self.rows
+            if isinstance(row.get("refusal"), str)
+        ]
+
     @property
     def subjects(self) -> list[str]:
         return list(dict.fromkeys(row["subject"] for row in self.rows))

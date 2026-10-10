@@ -435,6 +435,8 @@ class Bench(Command):
         memory = report.memory()
         if memory is not None:
             self.output.table(memory)
+        for refusal in report.refusals():
+            self.output.result(f"refused on purpose: {refusal}")
         self.output.result()
 
     def quiet(self, before: tuple[str, ...]) -> None:

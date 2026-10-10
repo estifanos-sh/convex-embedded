@@ -21,6 +21,8 @@ export interface Row {
   io: IoCount | undefined;
   /** What the workload left in memory, where it can be read; reported, never gated. */
   memory: Memory | undefined;
+  /** The typed refusal a workload that writes past a bound on purpose was answered. */
+  refusal?: string;
 }
 
 /** What the place a race runs in measures beside each subject. */
@@ -162,10 +164,23 @@ export class Race {
         }
       });
     } else if (workload === "items") {
+      let id = "";
       await this.record(subject, scale, "items", "once", items, async () => {
-        const id = String(await fields.mutation("notes:create", {}));
+        id = String(await fields.mutation("notes:create", {}));
         for (let n = 0; n < items; n += 1) await fields.mutation("notes:append", { id, n });
       });
+      // One append past the list's items, which at the default fills the array bound: the store
+      // refuses it `limitExceeded`, and the row reports that refusal instead of ending the race.
+      let refusal = "none";
+      await this.record(subject, scale, "items-bound", "once", 1, async () => {
+        try {
+          await fields.mutation("notes:append", { id, n: items });
+        } catch (error) {
+          refusal = Race.refusal(error);
+        }
+      });
+      const bound = this.rows.at(-1);
+      if (bound !== undefined) bound.refusal = refusal;
     } else {
       const stored: GenericId<"_storage">[] = [];
       await this.record(subject, scale, "file-store", "once", 1, async () => {
@@ -180,6 +195,14 @@ export class Race {
       );
     }
     await subject.close();
+  }
+
+  /** A refusal as its code and reason (`EMBEDDED_INADMISSIBLE limitExceeded`), else its message. */
+  private static refusal(error: unknown): string {
+    const code: unknown = Reflect.get(Object(error), "code");
+    const reason: unknown = Reflect.get(Object(error), "refusal");
+    if (typeof code === "string") return typeof reason === "string" ? `${code} ${reason}` : code;
+    return error instanceof Error ? error.message : String(error);
   }
 
   wanted(workload: string): boolean {
