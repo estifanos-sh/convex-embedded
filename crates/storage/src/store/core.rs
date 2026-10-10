@@ -548,6 +548,8 @@ impl Txn<'_> {
         for key in staged {
             cache.remove(&key);
         }
+        cache.rollback();
+        drop(cache);
         let writers = std::mem::take(&mut *self.store().merge_writer_staged.lock());
         let mut reserved = self.store().merge_writer_reserved.lock();
         for (key, previous) in writers.into_iter().rev() {
@@ -782,6 +784,7 @@ impl Txn<'_> {
         self.commit_seq_high_raise(commit_seq)?;
         self.driver.commit()?;
         self.store().hydrated_field_staged.lock().clear();
+        self.store().resident_fields.lock().commit();
         self.store().merge_writer_staged.lock().clear();
         Ok(())
     }

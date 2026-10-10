@@ -27,6 +27,9 @@ pub(crate) struct ResidentFields<T> {
     fields: FxHashMap<FieldKey, (i64, T)>,
     /// The fields this session wrote whose rows are still here.
     written: FxHashSet<FieldKey>,
+    /// The fields the transaction in flight writes: they join `written` when it commits, and a
+    /// rollback forgets them.
+    staged: FxHashSet<FieldKey>,
 }
 
 impl<T> Default for ResidentFields<T> {
@@ -34,6 +37,7 @@ impl<T> Default for ResidentFields<T> {
         Self {
             fields: FxHashMap::default(),
             written: FxHashSet::default(),
+            staged: FxHashSet::default(),
         }
     }
 }
@@ -65,9 +69,19 @@ impl<T> ResidentFields<T> {
         self.fields.insert(key.field(), (key.version, value));
     }
 
-    /// Record that this session wrote the field at `key`.
+    /// Record that the transaction in flight writes the field at `key`.
     pub(crate) fn write(&mut self, key: &HydratedFieldKey) {
-        self.written.insert(key.field());
+        self.staged.insert(key.field());
+    }
+
+    /// The transaction in flight committed: the fields it wrote are written.
+    pub(crate) fn commit(&mut self) {
+        self.written.extend(self.staged.drain());
+    }
+
+    /// The transaction in flight rolled back: it wrote nothing.
+    pub(crate) fn rollback(&mut self) {
+        self.staged.clear();
     }
 
     /// The row `row_id` of `table` left the device: none of `fields` stays.
@@ -80,6 +94,7 @@ impl<T> ResidentFields<T> {
         for field in fields {
             let key = (table.to_owned(), row_id.to_owned(), field.to_owned());
             self.written.remove(&key);
+            self.staged.remove(&key);
             self.fields.remove(&key);
         }
     }
@@ -104,5 +119,6 @@ impl<T> ResidentFields<T> {
     pub(crate) fn clear(&mut self) {
         self.fields.clear();
         self.written.clear();
+        self.staged.clear();
     }
 }
