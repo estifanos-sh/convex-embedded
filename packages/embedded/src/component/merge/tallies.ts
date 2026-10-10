@@ -121,7 +121,7 @@ export class Tallies<Ctx extends QueryCtx = QueryCtx> {
           container: operation.containerId,
           keys: 0,
           items: 0,
-          bytes: operation.delta.length + 1,
+          bytes: `${operation.delta}`.length + 1,
         };
       default:
         return undefined;

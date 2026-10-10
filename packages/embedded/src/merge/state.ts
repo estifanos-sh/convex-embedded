@@ -781,8 +781,7 @@ export class State {
       }
       case "count": {
         let value = 0n;
-        for (const { operation } of ofType(operations, "countAdd"))
-          value += BigInt(operation.delta);
+        for (const { operation } of ofType(operations, "countAdd")) value += operation.delta;
         // Exact: a count is a sum of signed integers, never a float, so it has no rounding to
         // disagree on.
         return { observation: { kind, value: value.toString() }, owners: new Set() };

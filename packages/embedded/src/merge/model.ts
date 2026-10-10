@@ -48,7 +48,7 @@ export type Operation = { readonly id: string } & (
   | (Contribution & { readonly type: "cellAssign"; readonly value: MergeScalar })
   | (Contribution & { readonly type: "setAdd"; readonly value: MergeScalar })
   | (Contribution & { readonly type: "setRetract"; readonly value: MergeScalar })
-  | (Contribution & { readonly type: "countAdd"; readonly delta: string })
+  | (Contribution & { readonly type: "countAdd"; readonly delta: bigint })
   | (Contribution & {
       readonly type: "mapAssign";
       readonly key: string;

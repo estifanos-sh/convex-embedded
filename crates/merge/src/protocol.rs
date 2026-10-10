@@ -121,7 +121,7 @@ pub enum Operation {
     CountAdd {
         id: OperationId,
         container_id: Address,
-        delta: String,
+        delta: crate::integer::Integer,
     },
     SetAdd {
         id: OperationId,
@@ -547,8 +547,13 @@ pub(crate) fn is_decimal(value: &str) -> bool {
             .is_some_and(|rest| is_unsigned_decimal(rest) && rest != "0")
 }
 
+/// The most decimal digits a 32-byte magnitude spells (2^256 - 1 has 78): text longer than that
+/// is refused before it is parsed, so a check costs the digits it reads.
+const MOST_DIGITS: usize = 78;
+
 pub(crate) fn canonical_integer(value: &str) -> bool {
     is_decimal(value)
+        && value.trim_start_matches('-').len() <= MOST_DIGITS
         && crate::integer::Integer::parse(value).is_some_and(|value| value.magnitude().len() <= 32)
 }
 

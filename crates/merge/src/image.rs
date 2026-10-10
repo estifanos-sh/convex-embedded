@@ -237,12 +237,10 @@ impl<'a> Image<'a> {
                         )?),
                         _ => return Err(WireError::UnknownTag),
                     };
-                    let sum = std::str::from_utf8(cursor.framed()?)
-                        .map_err(|_| WireError::InvalidUtf8)?;
-                    if !crate::protocol::is_decimal(sum) {
-                        return Err(WireError::NonCanonical);
-                    }
-                    let sum = crate::integer::Integer::parse(sum).ok_or(WireError::NonCanonical)?;
+                    // A sum is the signed magnitude the arena keeps, as many bytes as its descriptor
+                    // spells.
+                    let sum = crate::integer::Integer::decode(cursor.framed()?, 0x7f)
+                        .ok_or(WireError::NonCanonical)?;
                     counts.push((container, sum));
                 }
                 _ => return Err(WireError::UnknownTag),

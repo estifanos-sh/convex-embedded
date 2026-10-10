@@ -16,8 +16,6 @@ import { Finding, Tree, type TreeRead } from "./tree";
 import { Paths } from "../../merge/clock";
 import { Nodes } from "./nodes";
 
-const decoder = new TextDecoder();
-
 /** A tree's pages with `written` over them and `removed` gone: what a fold would leave. */
 const overlay =
   (
@@ -326,7 +324,7 @@ export class View {
       }
       case "count": {
         const payload = await this.values.get(Key.count(container));
-        const value = payload === undefined ? "0" : decoder.decode(payload);
+        const value = `${Arena.count(payload)}`;
         return { observation: { kind, value }, owners: [] };
       }
       case "map": {

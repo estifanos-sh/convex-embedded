@@ -376,7 +376,7 @@ const readable = (authored: AuthoredOperation, id: string): Operation => {
         type: "countAdd",
         id,
         containerId: address(authored.address),
-        delta: authored.delta.toString(10),
+        delta: authored.delta,
       };
     case "mapAssign":
       return {

@@ -209,25 +209,25 @@ fn read_affinity(reader: &mut Reader<'_>) -> Result<u8, WireError> {
     Ok(affinity)
 }
 
-fn read_bigint(reader: &mut Reader<'_>) -> Result<String, WireError> {
+/// A signed magnitude: its descriptor, then the bytes it declares. Zero has one spelling — no
+/// sign and no magnitude — so a signed zero cannot be a second.
+fn read_integer(reader: &mut Reader<'_>) -> Result<crate::integer::Integer, WireError> {
     let descriptor = reader.byte()?;
-    let negative = descriptor & 0x80 != 0;
     let length = usize::from(descriptor & 0x7f);
     if length > MAX_MAGNITUDE_BYTES {
         return Err(WireError::NonCanonical);
     }
-    if length == 0 {
-        // Zero has one spelling: no sign and no magnitude. A signed zero would be a second.
-        if negative {
-            return Err(WireError::NonCanonical);
-        }
-        return Ok("0".to_owned());
-    }
     let magnitude = reader.take(length)?;
-    if magnitude[0] == 0 {
-        return Err(WireError::NonCanonical);
-    }
-    Ok(crate::integer::Integer::from_magnitude(negative, magnitude).to_string())
+    let mut spelled = Vec::with_capacity(length + 1);
+    spelled.push(descriptor);
+    spelled.extend_from_slice(magnitude);
+    crate::integer::Integer::decode(&spelled, MAX_MAGNITUDE_BYTES).ok_or(WireError::NonCanonical)
+}
+
+/// An integer value as its canonical decimal text, the spelling a value carries to the
+/// application.
+fn read_bigint(reader: &mut Reader<'_>) -> Result<String, WireError> {
+    Ok(read_integer(reader)?.to_string())
 }
 
 fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, WireError> {
@@ -552,7 +552,7 @@ fn read_addressed(
         0x02 => Operation::CountAdd {
             id,
             container_id,
-            delta: read_bigint(reader)?,
+            delta: read_integer(reader)?,
         },
         0x03 => Operation::SetAdd {
             id,

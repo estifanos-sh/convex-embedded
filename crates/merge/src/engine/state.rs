@@ -79,13 +79,13 @@ pub(super) struct CountState {
 impl CountState {
     pub(super) fn add(&mut self, op: &OpRef) {
         if let Operation::CountAdd { delta, .. } = op.operation() {
-            self.sum.add(&parse_delta(delta));
+            self.sum.add(delta);
         }
     }
 
     pub(super) fn remove(&mut self, op: &OpRef) {
         if let Operation::CountAdd { delta, .. } = op.operation() {
-            self.sum.subtract(&parse_delta(delta));
+            self.sum.subtract(delta);
         }
     }
 
@@ -101,11 +101,6 @@ impl CountState {
     pub(super) fn value(&self) -> String {
         self.sum.to_string()
     }
-}
-
-/// A delta the wire decoder validated as a canonical integer; anything else adds nothing.
-fn parse_delta(delta: &str) -> Integer {
-    Integer::parse(delta).unwrap_or_default()
 }
 
 /// Add-wins membership. A retraction carries the frozen set of contributions it covers, so

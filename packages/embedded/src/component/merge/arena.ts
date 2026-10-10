@@ -94,9 +94,6 @@ interface Slot {
 
 type Apply = (held: Uint8Array | undefined) => Uint8Array | undefined;
 
-const utf8 = new TextEncoder();
-const decoder = new TextDecoder();
-
 /** A fold's arena: the root it publishes and the pages it writes. */
 export interface ArenaFold {
   readonly root: ArenaRoot;
@@ -499,8 +496,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
             step(
               Key.count(operation.containerId),
               (payload) => {
-                const sum = Arena.count(payload) + BigInt(operation.delta);
-                return sum === 0n ? undefined : utf8.encode(`${sum}`);
+                const sum = Arena.count(payload) + operation.delta;
+                return sum === 0n ? undefined : Arena.sum(sum);
               },
               { kind: "count", container: operation.containerId },
             );
@@ -651,12 +648,29 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
     return { values: buffer(root.values), causal: buffer(root.causal), count: root.count };
   }
 
-  /** A count's sum, as its entry spells it in decimal, as the image carries it. */
+  /**
+   * A count's sum as its entry and the image spell it: a descriptor byte of sign and length, then
+   * the magnitude's big-endian bytes with no leading zero. No decimal text is kept inside.
+   */
   static count(this: void, payload: Uint8Array | undefined): bigint {
     if (payload === undefined) return 0n;
-    const digits = decoder.decode(payload);
-    if (!/^-?(0|[1-9][0-9]*)$/.test(digits)) throw new Finding("arena count is malformed");
-    return BigInt(digits);
+    const descriptor = payload[0] ?? 0;
+    const length = descriptor & 0x7f;
+    if (length === 0 || payload.length !== length + 1 || payload[1] === 0)
+      throw new Finding("arena count is malformed");
+    let magnitude = 0n;
+    for (const byte of payload.subarray(1)) magnitude = (magnitude << 8n) | BigInt(byte);
+    return (descriptor & 0x80) === 0 ? magnitude : -magnitude;
+  }
+
+  /** A nonzero sum as [`Arena.count`] reads it. */
+  static sum(this: void, sum: bigint): Uint8Array {
+    let magnitude = sum < 0n ? -sum : sum;
+    const bytes: number[] = [];
+    for (; magnitude > 0n; magnitude >>= 8n) bytes.push(Number(magnitude & 0xffn));
+    if (bytes.length > 0x7f) throw new Finding("arena count is past what a descriptor spells");
+    bytes.push((sum < 0n ? 0x80 : 0x00) | bytes.length);
+    return Uint8Array.from(bytes.reverse());
   }
 
   /**
@@ -708,7 +722,8 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
         return;
       }
       case "count": {
-        const digits = ({ payload }: Slotted) => payload?.length ?? 1;
+        // A count renders as its decimal digits.
+        const digits = ({ payload }: Slotted) => `${Arena.count(payload)}`.length;
         tally(container, 0, 0, digits(is) - digits(was));
         return;
       }

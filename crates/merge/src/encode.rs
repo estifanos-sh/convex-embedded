@@ -135,7 +135,11 @@ fn framed(bytes: &[u8], out: &mut Vec<u8>) {
 /// A bare signed magnitude. Zero has one spelling — no sign, no magnitude — so a signed zero cannot
 /// exist to be compared unequal with a plain one.
 fn bigint_body(decimal: &str, out: &mut Vec<u8>) {
-    let value = crate::integer::Integer::parse(decimal).unwrap_or_default();
+    let value = if crate::protocol::canonical_integer(decimal) {
+        crate::integer::Integer::parse(decimal).unwrap_or_default()
+    } else {
+        crate::integer::Integer::default()
+    };
     if value.is_zero() {
         out.push(0x00);
         return;
