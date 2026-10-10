@@ -101,6 +101,12 @@ export interface Runner {
   readonly remote?: {
     readonly identity: {
       read(): Promise<RemoteIdentity | undefined>;
+      /**
+       * Negotiates as `read` does, in a session that takes its tokens from the caller: where
+       * several pages share one store, the page that last installed or cleared a provider is the
+       * one the session authenticates as.
+       */
+      claim(): Promise<RemoteIdentity | undefined>;
     };
     readonly scope: {
       write(): Promise<void>;
@@ -200,6 +206,7 @@ export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "merge.wal.fence.write",
   "mutation",
   "query",
+  "remote.identity.claim",
   "remote.identity.read",
 ]);
 
@@ -219,6 +226,13 @@ export class LocalRunner implements Runner {
   private readonly pump: Pump;
   private readonly wakes = new Signal<void>(undefined);
   private readonly partitions = new Signal<string>("");
+  /**
+   * The identity the active partition holds, once read. A call or watch made as another identity
+   * waits for the store to stand in its partition, so one runtime shared by several pages never
+   * serves one page's identity the partition another page moved it to.
+   */
+  private active: { identity: UserIdentity | null } | undefined;
+  private readonly entered = new Signal<void>(undefined);
 
   constructor(
     modules: ModuleMap,
@@ -249,6 +263,37 @@ export class LocalRunner implements Runner {
     this.pump.wake(0);
     this.merge = store.merge;
     this.partitions.subscribe(() => core.ids.renew());
+    void this.core.queue(() => this.enter());
+  }
+
+  /** Records the active partition's identity and reruns every watch against it. */
+  private async enter(): Promise<void> {
+    this.active = { identity: (await this.partition().read()).identity };
+    this.watches.admit((auth) => this.serves(auth));
+    this.invalidate(
+      this.storeSchema.tables.map((table) => table.name),
+      "local",
+    );
+    this.entered.write(undefined);
+  }
+
+  private serves(auth: UserIdentity | null | undefined): boolean {
+    if (this.active === undefined) return false;
+    const { identity } = this.active;
+    if (identity === null) return auth === null || auth === undefined;
+    return auth?.tokenIdentifier === identity.tokenIdentifier;
+  }
+
+  /** Waits until the store stands in the partition of the identity a call runs as. */
+  private async served(auth: UserIdentity | null | undefined): Promise<void> {
+    if (this.serves(auth)) return;
+    await new Promise<void>((resolve) => {
+      const stop = this.entered.subscribe(() => {
+        if (!this.serves(auth)) return;
+        stop();
+        resolve();
+      });
+    });
   }
 
   readonly identity: Runner["identity"] = {
@@ -257,30 +302,15 @@ export class LocalRunner implements Runner {
       this.core.queue(async () => {
         const left = (await this.partition().read())?.identityKey;
         await this.partition().write(identityKey);
-        this.invalidate(
-          this.storeSchema.tables.map((table) => table.name),
-          "local",
-        );
+        await this.enter();
         if (left !== identityKey) this.partitions.write(identityKey);
       }),
   };
 
   readonly remote: NonNullable<Runner["remote"]> = {
     identity: {
-      read: () =>
-        this.core.queue(async () => {
-          const left = (await this.store.identity.read()).identityKey;
-          const accepted = await this.store.remote.identity();
-          const entered = (await this.store.identity.read()).identityKey;
-          if (entered !== undefined && entered !== left) {
-            this.invalidate(
-              this.storeSchema.tables.map((table) => table.name),
-              "local",
-            );
-            this.partitions.write(entered);
-          }
-          return accepted;
-        }),
+      read: () => this.negotiate(),
+      claim: () => this.negotiate(),
     },
     scope: { write: () => this.watches.publish(true) },
     wake: this.wakes,
@@ -290,6 +320,19 @@ export class LocalRunner implements Runner {
 
   close(): void {
     this.pump.stop();
+  }
+
+  private negotiate(): Promise<RemoteIdentity> {
+    return this.core.queue(async () => {
+      const left = (await this.store.identity.read()).identityKey;
+      const accepted = await this.store.remote.identity();
+      const entered = (await this.store.identity.read()).identityKey;
+      if (entered !== undefined && entered !== left) {
+        await this.enter();
+        this.partitions.write(entered);
+      }
+      return accepted;
+    });
   }
 
   async route(
@@ -343,6 +386,7 @@ export class LocalRunner implements Runner {
   }
 
   async query(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
+    await this.served(options.auth);
     return this.queries.run(ref, args, { ...options, argsChecked: true });
   }
 
@@ -351,6 +395,7 @@ export class LocalRunner implements Runner {
     args = {},
     options: RunMutationOptions = {},
   ): Promise<unknown> {
+    await this.served(options.auth);
     const result = await this.core.queue(() =>
       this.mutations.run(ref, args, { ...options, argsChecked: true }),
     );
@@ -360,6 +405,7 @@ export class LocalRunner implements Runner {
   }
 
   async action(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
+    await this.served(options.auth);
     return this.act(ref, args, this.core.scope, options);
   }
 

@@ -471,7 +471,22 @@ checked at runtime as well as by brand; one from another field, container, or ki
   offline while any other provider waits for the deployment, however long that is. Until the
   application first calls `set` or `clear`, the client runs as the identity the store last
   accepted. With no deployment configured, a provider naming any other identity refuses every
-  call `EMBEDDED_OFFLINE`. In the browser
+  call `EMBEDDED_OFFLINE`. `onChange` reports as Convex's `setAuth` does, once per provider:
+  `true` when an identity is admitted, `false` when the provider names no one (a null token,
+  then a null forced refresh, which signs the device out) or the deployment refuses its token
+  (after Convex's two fresh-token confirmation attempts the session runs unauthenticated, and the
+  identity it negotiates is signed out); a provider waiting for the deployment reports nothing.
+  A replication session is bound to the partition it found on its first store job, or the one its
+  own identity negotiation moved the store to, and none of its store jobs runs once anything else
+  moved the store (`Fenced`, `crates/remote/src/store.rs`), so it never pushes, uploads or pulls
+  one partition's data under another identity's token. The runtime answers a call or watch only
+  while its store stands in the partition of the identity it was made as: a call waits, and a
+  watch neither runs nor answers, until it does. The tabs of one origin share one store and so
+  one partition: the session takes its tokens from the page that last installed or cleared a
+  provider (its `claim`), or, once that page is gone, another replicating page; every move of the
+  partition reaches every page, and a page that has installed or cleared a provider runs only
+  while the store holds its own identity (its token's, or signed out), waiting with its watches
+  loading otherwise, so no tab is served another identity's data. In the browser
   the worker's session takes its tokens from the page: each `set` and `clear` installs a new
   token provider, a session is bound to the provider of its first token, and the page refuses it
   any later provider's, so it never authenticates past an identity change and restarts under the

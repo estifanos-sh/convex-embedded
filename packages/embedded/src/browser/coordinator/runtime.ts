@@ -695,9 +695,7 @@ export class Coordinator {
       this.receipts(current, runtime);
       this.started(runtime.runner.local.configured);
       if (this.init.remote !== undefined) {
-        runtime.remote.ready = runtime.remote.ensure(this.init.remote, (response) =>
-          this.post(response),
-        );
+        runtime.remote.ready = runtime.remote.ensure(this.init.remote, this.runner.post);
       }
       this.replay();
       this.acknowledged([...this.unconfirmed]);

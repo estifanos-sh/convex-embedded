@@ -95,6 +95,7 @@ export class Leader {
   private acking: Promise<void> | undefined;
   private readonly watches = new Map<string, SharedWatch>();
   private readonly eventStop: () => void;
+  private readonly partitionStop: (() => void) | undefined;
   private closePromise: Promise<void> | undefined;
   private deadError: Error | undefined;
   private remoteIdleStop: Promise<void> | undefined;
@@ -111,6 +112,10 @@ export class Leader {
       if (Trace.commit(span)?.source === "local") {
         runtime.recovery?.changed(runtime.store.maintenance.due());
       }
+    });
+    // Every page judges for itself whether the partition the store moved to is its identity's.
+    this.partitionStop = runtime.runner.remote?.partition?.subscribe((key) => {
+      for (const runner of this.runners.values()) runner.post({ key, op: "partition" });
     });
     runtime.page = {
       frame: (frame) => this.frame(frame),
@@ -174,7 +179,7 @@ export class Leader {
       term: this.term,
     });
     this.snapshot(runner);
-    if (remote !== undefined) this.ensureRemote(remote, post);
+    if (remote !== undefined) this.ensureRemote(remote, runner.post);
     return runner;
   }
 
@@ -187,6 +192,9 @@ export class Leader {
     try {
       switch (request.op) {
         case "call": {
+          if (request.path === "remote.identity.claim" && runner.remoteConfigured) {
+            await this.runtime.remote.own(runner.post);
+          }
           if (request.path === "mutation" && !this.runtime.abandoned) {
             const owner = runner.peer !== undefined || replayed ? runner.id : undefined;
             const { result, at } = await this.mutation(runner, request.id, request.args, owner);
@@ -199,6 +207,14 @@ export class Leader {
             return;
           }
           const result = await this.call(request);
+          if (request.path === "remote.identity.claim" && !this.runtime.remote.owns(runner.post)) {
+            // Another page claimed the session while this one negotiated: what it answered may be
+            // that page's identity.
+            throw new EmbeddedError(
+              "EMBEDDED_REPLICATION",
+              "Another page claimed the replication session during this page's claim.",
+            );
+          }
           runner.post({ id: request.id, op: "result", result });
           return;
         }
@@ -264,6 +280,11 @@ export class Leader {
   disconnect(runner: RunnerState): void {
     for (const watchId of Array.from(runner.watches.keys())) this.stopRunnerWatch(runner, watchId);
     this.runners.delete(runner.id);
+    if (this.runtime.remote.owns(runner.post)) {
+      // The session took its tokens from the page that left: another replicating page takes it.
+      const next = [...this.runners.values()].find((other) => other.remoteConfigured);
+      if (next !== undefined) void this.runtime.remote.own(next.post).catch(() => undefined);
+    }
     runner.peer?.close();
     this.stopRemoteIfIdle();
     if (runner.activeMutations > 0) this.draining.set(runner.id, runner);
@@ -319,6 +340,7 @@ export class Leader {
 
   private async shutdown(): Promise<void> {
     this.eventStop();
+    this.partitionStop?.();
     for (const watch of this.watches.values()) watch.stop();
     this.watches.clear();
     for (const runner of this.runners.values()) runner.peer?.close();
@@ -345,7 +367,7 @@ export class Leader {
       return await walk(this.runtime.runner, path, args);
     } catch (error) {
       this.ended(error);
-      if (path !== "remote.identity.read") throw error;
+      if (path !== "remote.identity.read" && path !== "remote.identity.claim") throw error;
       // A session bound to the token provider the page just replaced is refused its token; the
       // identity is negotiated again in a session started under the new one.
       await this.runtime.remote.reset();

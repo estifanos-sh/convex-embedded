@@ -284,7 +284,11 @@ export class WorkerRunner implements EmbeddedRunner {
   };
 
   readonly remote = {
-    identity: { read: () => this.invoke("remote.identity.read", []) },
+    identity: {
+      read: () => this.invoke("remote.identity.read", []),
+      claim: () => this.invoke("remote.identity.claim", []),
+    },
+    partition: new Signal<string>(""),
     network: {
       write: async (online: boolean): Promise<void> => {
         this.networkOnline = online;
@@ -877,6 +881,8 @@ export class WorkerRunner implements EmbeddedRunner {
       }
       case "auth":
         return this.answerAuth(link, message);
+      case "partition":
+        return this.remote.partition.write(message.key);
       case "leased":
         return this.leased(link);
       case "terminal":

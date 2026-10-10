@@ -126,6 +126,8 @@ export type WorkerResponse =
   | { error: SerializedError; op: "watch.error"; watchId: number }
   | { op: "span"; span: Span }
   | { frame: WorkerFrame; op: "connection" }
+  /** The store moved to the identity partition `key`; every page judges whether it still runs. */
+  | { key: string; op: "partition" }
   /** `rejected`: whether any settlement in the tick was refused; a field handle refreshes on it. */
   /** `provider`: the token provider the session is bound to, once its first token bound it. */
   | { authRequestId: number; forceRefreshToken: boolean; op: "auth"; provider?: number }

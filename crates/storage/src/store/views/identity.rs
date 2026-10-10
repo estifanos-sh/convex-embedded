@@ -8,6 +8,12 @@ use crate::types::IdentityState;
 scoped! { Identity }
 
 impl Identity<'_> {
+    /// The active partition's key: what every partition-scoped read and write addresses.
+    #[must_use]
+    pub fn key(&self) -> String {
+        self.store.identity_key.read()
+    }
+
     pub fn read(&self) -> Result<(String, Option<value::Value>), StorageError> {
         self.store.read(|txn| {
             let identity_key = txn.identity_key.read();

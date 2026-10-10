@@ -152,7 +152,8 @@ export class WorkerRemote {
         "ConvexEmbeddedClient cannot attach to an existing browser runtime with a different remote configuration.",
       );
     }
-    this.attached = { init, post };
+    // The page the session takes its tokens from stays its owner until another claims it.
+    this.attached = { init, post: this.attached?.post ?? post };
     if (this.ready) return this.ready;
     let ready: Promise<void> | undefined;
     ready = (async () => {
@@ -202,6 +203,22 @@ export class WorkerRemote {
     ready.catch(() => undefined);
     this.ready = ready;
     return ready;
+  }
+
+  /** Whether the session takes its tokens from `post`'s page. */
+  owns(post: Post): boolean {
+    return this.attached?.post === post;
+  }
+
+  /**
+   * Makes `post`'s page the one the session takes its tokens from. A session authenticates as one
+   * identity, so one bound to another page's provider is started again under this page's.
+   */
+  async own(post: Post): Promise<void> {
+    const attached = this.attached;
+    if (attached === undefined || attached.post === post) return;
+    this.attached = { init: attached.init, post };
+    await this.reset();
   }
 
   /** Tears the replication down and starts it again for the runtime that attached it. */

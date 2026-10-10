@@ -1,6 +1,10 @@
 //! The Convex sync session: connecting, authenticating, receiving, and one-shot queries and mutations.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use futures_channel::oneshot;
 use storage::{CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL};
@@ -11,14 +15,18 @@ use crate::{
     config::{RemoteAuth, RemoteConfig, RemoteFunction, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY},
     protocol,
     push::ReplicaId,
-    store::{RemoteClock, RemoteStore},
+    store::{Fenced, RemoteClock, RemoteStore},
     sync::{
-        FunctionResult, ServerMessage, SessionId, SessionRequestSeqNumber, SubscriberId,
-        SyncClient, Value,
+        AuthenticationToken, FunctionResult, ServerMessage, SessionId, SessionRequestSeqNumber,
+        SubscriberId, SyncClient, Value,
     },
     transport::{ConnectRequest, RemoteTransport, TransportEvent},
     ConvexArgs, RemoteError, RemoteResult, RemoteTick,
 };
+
+/// Fresh tokens the deployment may refuse before a session runs unauthenticated: Convex's
+/// `MAX_TOKEN_CONFIRMATION_ATTEMPTS` (convex-js `browser/sync/authentication_manager.ts`).
+const AUTH_CONFIRMATION_ATTEMPTS: u32 = 2;
 
 /// What `embedded:identity` answered: the wire contract it accepted, the partition key it names
 /// (the unauthenticated one when it names none), and the user identity it holds, if any.
@@ -88,6 +96,14 @@ pub(crate) struct Session {
     pub clock: Box<dyn RemoteClock + Send>,
     pub config: RemoteConfig,
     auth_configured: bool,
+    /// `AuthError`s since the deployment last confirmed a token. Past [`AUTH_CONFIRMATION_ATTEMPTS`]
+    /// fresh tokens the session gives its provider up and runs unauthenticated, as Convex's
+    /// `AuthenticationManager` does, so its identity reads as signed out instead of retrying a
+    /// token the deployment refuses for as long as the session lives.
+    auth_rejections: u32,
+    auth_refused: bool,
+    /// The identity partition every store job of this session runs in; see [`Fenced`].
+    partition: Arc<Mutex<Option<String>>>,
     pub connected: bool,
     connection_count: u32,
     /// When the one outstanding [`RemoteTransport::arm_wake`] falls due. A host may keep only the
@@ -121,13 +137,17 @@ impl Session {
         transport: Box<dyn RemoteTransport + Send>,
         clock: Box<dyn RemoteClock + Send>,
     ) -> Self {
+        let partition = Arc::default();
         Self {
             base: SyncClient::new(),
             transport,
-            store,
+            store: Box::new(Fenced::new(store, Arc::clone(&partition))),
             clock,
             config,
             auth_configured: false,
+            auth_rejections: 0,
+            auth_refused: false,
+            partition,
             connected: false,
             connection_count: 0,
             wake_armed: None,
@@ -251,6 +271,9 @@ impl Session {
         let identity = accepted.identity.clone();
         self.store
             .write(move |store| Ok(store.identity().write(&key, identity.as_ref())?))?;
+        if let Ok(mut partition) = self.partition.lock() {
+            *partition = Some(accepted.identity_key.clone());
+        }
         Ok(accepted)
     }
 
@@ -377,6 +400,7 @@ impl Session {
         // replaying on an unauthenticated connection.
         let token = match &self.config.auth {
             RemoteAuth::None => None,
+            RemoteAuth::Fetcher(_) if self.auth_refused => None,
             RemoteAuth::Fetcher(fetcher) => match (fetcher.as_ref())(true).await {
                 Ok(token) => Some(token),
                 Err(error) => {
@@ -395,6 +419,9 @@ impl Session {
     async fn refresh_auth(&mut self) -> RemoteResult<()> {
         match &self.config.auth {
             RemoteAuth::None => {}
+            RemoteAuth::Fetcher(_) if self.auth_refused => {
+                self.base.authenticate(AuthenticationToken::None);
+            }
             RemoteAuth::Fetcher(fetcher) => {
                 let token = (fetcher.as_ref())(false).await?;
                 self.base.authenticate(token);
@@ -473,8 +500,21 @@ impl Session {
             TransportEvent::ServerMessage(message) => {
                 tick.received = 1;
                 match &message {
-                    ServerMessage::Transition { end_version, .. } => {
+                    ServerMessage::Transition {
+                        start_version,
+                        end_version,
+                        ..
+                    } => {
                         self.results_ts = Some(server_ts_ms(end_version.ts));
+                        if end_version.identity > start_version.identity {
+                            self.auth_rejections = 0;
+                        }
+                    }
+                    ServerMessage::AuthError { .. } => {
+                        self.auth_rejections += 1;
+                        if self.auth_rejections > AUTH_CONFIRMATION_ATTEMPTS {
+                            self.auth_refused = true;
+                        }
                     }
                     ServerMessage::MutationResponse {
                         request_id,

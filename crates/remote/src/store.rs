@@ -44,7 +44,10 @@ pub trait RemoteStore {
 }
 
 fn terminated() -> StorageError {
-    StorageError::Unsatisfiable("store job did not run".to_owned())
+    StorageError::Unsatisfiable(
+        "store job did not run: the store ended, or left the session's identity partition"
+            .to_owned(),
+    )
 }
 
 type Erased = Box<dyn Any + Send>;
@@ -151,6 +154,58 @@ impl dyn RemoteStore + Send {
     {
         let queued = self.queue_erased(erase(work));
         Box::pin(async move { result(queued.await?) })
+    }
+}
+
+/// A session's store. A session authenticates as one identity, so each of its jobs runs only
+/// while the store stands in the partition the session is bound to: the one it found on its first
+/// job, or the one its own identity negotiation moved it to. A job after anything else moved the
+/// partition (`clear`, another session) does not run, so the session never pushes, uploads or
+/// pulls one partition's data under another identity's token.
+pub(crate) struct Fenced {
+    inner: Box<dyn RemoteStore + Send>,
+    partition: Arc<Mutex<Option<String>>>,
+}
+
+impl Fenced {
+    pub(crate) fn new(
+        inner: Box<dyn RemoteStore + Send>,
+        partition: Arc<Mutex<Option<String>>>,
+    ) -> Self {
+        Self { inner, partition }
+    }
+
+    fn fence(&self, job: StoreJob) -> StoreJob {
+        let partition = Arc::clone(&self.partition);
+        let StoreJob { write, run } = job;
+        StoreJob {
+            write,
+            run: Box::new(move |store| {
+                let key = store.identity().key();
+                let Ok(mut bound) = partition.lock() else {
+                    return false;
+                };
+                if *bound.get_or_insert_with(|| key.clone()) != key {
+                    return false;
+                }
+                drop(bound);
+                run(store)
+            }),
+        }
+    }
+}
+
+impl RemoteStore for Fenced {
+    fn jobs(&self) -> StoreJobs {
+        self.inner.jobs()
+    }
+
+    fn run(&self, job: StoreJob) -> Result<(), StorageError> {
+        self.inner.run(self.fence(job))
+    }
+
+    fn queue(&self, job: StoreJob) -> RemoteStoreFuture<()> {
+        self.inner.queue(self.fence(job))
     }
 }
 

@@ -1,3 +1,4 @@
+import type { UserIdentity } from "convex/server";
 import { Value } from "./value";
 import { randomId } from "../lib/random";
 import { record } from "../lib/record";
@@ -207,6 +208,12 @@ export class Watch {
   private answering = 0;
   /** Whether the device is connected to its deployment; see `shown`. */
   private connected = false;
+  /**
+   * Whether the store stands in the partition of the identity a watcher runs as. A watcher made as
+   * another identity neither runs nor answers until it does, and `admit` runs every watcher again
+   * when the partition moves.
+   */
+  private serves: (auth: UserIdentity | null | undefined) => boolean = () => false;
 
   constructor(
     private readonly core: Core,
@@ -358,9 +365,19 @@ export class Watch {
     return running;
   }
 
+  /** Installs the partition judge and runs every watcher again under it. */
+  admit(serves: (auth: UserIdentity | null | undefined) => boolean): void {
+    this.serves = serves;
+    for (const watcher of this.watchers.values()) this.rerun(watcher);
+  }
+
   private rerun(watcher: Watcher): void {
     const { core, query, watchers } = this;
     if (!watchers.has(watcher.key)) return;
+    if (!this.serves(watcher.options.auth)) {
+      this.paid(watcher);
+      return;
+    }
     if (watcher.inflight) {
       watcher.dirty = true;
       return;
