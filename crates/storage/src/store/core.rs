@@ -99,10 +99,7 @@ impl EmbeddedStore {
             commit_seq_pending: Guarded::new(0),
             replica_id: Guarded::new(None),
             absent_mutations: Guarded::new(FxHashMap::default()),
-            hydrated_field_cache: Guarded::new(crate::field::HydratedFieldCache::new(
-                128,
-                8 * 1024 * 1024,
-            )),
+            resident_fields: Guarded::new(crate::field::ResidentFields::default()),
             merge_writer_reserved: Guarded::new(FxHashMap::default()),
             merge_writer_staged: Guarded::new(Vec::new()),
             hydrated_field_staged: Guarded::new(Vec::new()),
@@ -169,7 +166,7 @@ impl EmbeddedStore {
     fn release(&self) {
         self.tables.lock().clear();
         self.absent_mutations.lock().clear();
-        self.hydrated_field_cache.lock().clear();
+        self.resident_fields.lock().clear();
         self.hydrated_field_staged.lock().clear();
         self.merge_writer_reserved.lock().clear();
         self.merge_writer_staged.lock().clear();
@@ -274,7 +271,7 @@ impl EmbeddedStore {
     /// one after a reset, can hold for other content.
     pub(super) fn partition_forget(&self) {
         self.merge_writer_reserved.lock().clear();
-        self.hydrated_field_cache.lock().clear();
+        self.resident_fields.lock().clear();
     }
 
     pub(super) fn reset_commit_seq_cache(&self, max_seq: i64) {
@@ -547,7 +544,7 @@ impl Txn<'_> {
     /// became durable.
     pub(super) fn rolled_back(&self) {
         let staged = std::mem::take(&mut *self.store().hydrated_field_staged.lock());
-        let mut cache = self.store().hydrated_field_cache.lock();
+        let mut cache = self.store().resident_fields.lock();
         for key in staged {
             cache.remove(&key);
         }
@@ -801,7 +798,7 @@ impl Txn<'_> {
         self.merge_rendered_write(manifest, &doc)?;
         let key = super::merge_hydrated_field_key(manifest);
         self.store().hydrated_field_staged.lock().push(key.clone());
-        self.store().hydrated_field_cache.lock().insert(key, doc);
+        self.store().resident_fields.lock().insert(&key, doc);
         Ok(())
     }
 

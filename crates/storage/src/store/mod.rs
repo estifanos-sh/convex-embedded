@@ -193,7 +193,7 @@ pub struct EmbeddedStore {
     commit_seq_pending: Guarded<i64>,
     replica_id: Guarded<Option<[u8; 16]>>,
     absent_mutations: Guarded<FxHashMap<String, mutation::Accepted>>,
-    hydrated_field_cache: Guarded<crate::field::HydratedFieldCache<MergeField>>,
+    resident_fields: Guarded<crate::field::ResidentFields<MergeField>>,
     /// Writer states reserved ahead of the durable record, by writer key. Authoring a group
     /// advances a field's actor counter here and writes nothing; the counter becomes durable in
     /// the transaction that appends the first effect carrying it. A counter reserved for a group

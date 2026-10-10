@@ -898,6 +898,15 @@ impl Txn<'_> {
         for field in &table.def.merge_fields {
             self.merge_row_deleted_write(&FieldAt::new(&delete.table, &delete.id, &field.field))?;
         }
+        self.store().resident_fields.lock().forget_row(
+            &delete.table,
+            &delete.id,
+            table
+                .def
+                .merge_fields
+                .iter()
+                .map(|field| field.field.as_str()),
+        );
         self.documents(table, |documents| documents.delete(&delete.id).map(drop))
     }
 }

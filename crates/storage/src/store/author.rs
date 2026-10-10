@@ -316,7 +316,7 @@ impl Txn<'_> {
         let cache_key = merge_hydrated_field_key(&manifest);
         let doc = self
             .store()
-            .hydrated_field_cache
+            .resident_fields
             .lock()
             .remove(&cache_key)
             .map_or_else(|| self.merge_repository_hydrate(&manifest), Ok)?;
@@ -330,6 +330,7 @@ impl Txn<'_> {
             reservation.map(|value| value.counter),
             &request.intent,
         )?;
+        self.store().resident_fields.lock().write(&cache_key);
         let Some(payload) = payload else {
             return Ok((None, manifest, doc));
         };

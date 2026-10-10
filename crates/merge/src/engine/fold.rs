@@ -100,10 +100,20 @@ impl Engine {
         // Admission is judged for the whole group before anything folds: a snapshot to restore
         // would pin every container the group touches and force it to be copied.
         let chain = self.chain_intact;
-        // A group only this engine holds drops the witness it no longer reads; one its caller
-        // shares is kept as that one copy.
+        // Placement reads the witness for the last time. A group only this engine holds drops it
+        // in place; one its caller shares is copied without it when the witness holds anything
+        // on the heap, so the caller, which reads the placed group back through `held`, keeps
+        // one copy and no witness once it lets its own go.
         if let Some(owned) = Arc::get_mut(&mut group) {
             owned.witness = crate::witness::Witness::empty();
+        } else if !group.witness.changes.is_empty() {
+            group = Arc::new(Group {
+                id: group.id,
+                context_root: group.context_root,
+                lineage: group.lineage,
+                witness: crate::witness::Witness::empty(),
+                operations: group.operations.clone(),
+            });
         }
         let Some(record) = self.record(&group) else {
             return;

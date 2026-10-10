@@ -20,7 +20,7 @@ pub use author::{MergeAuthorPlan, MergeFieldAuthorRequest, MergeToken};
 pub(crate) use state::SEED_ACTOR;
 pub(crate) use state::{empty_shaped, MergeField};
 
-pub(crate) use cache::{Charged, HydratedFieldCache, HydratedFieldKey};
+pub(crate) use cache::{HydratedFieldKey, ResidentFields};
 pub(crate) use cursor::ScopedCursor;
 
 pub(crate) use hydrate::{apply_repository_intent, hydrate_field, merge_doc_value};

@@ -430,7 +430,7 @@ impl Txn<'_> {
                 let image = self
                     .merge_image_read(&head.image, &mut |_| {})?
                     .map_err(|error| StorageError::Inadmissible(error.refusal()))?;
-                Ok::<_, StorageError>((image, head.size))
+                Ok::<_, StorageError>(image)
             })
             .transpose()?;
         let mut doc = crate::field::hydrate_field(
@@ -471,7 +471,7 @@ impl Txn<'_> {
         read: impl FnOnce(&MergeField) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         let key = merge_hydrated_field_key(manifest);
-        let mut cache = self.store().hydrated_field_cache.lock();
+        let mut cache = self.store().resident_fields.lock();
         if let Some(doc) = cache.get_mut(&key) {
             doc.materialize(manifest.kind)?;
             return read(doc);
@@ -480,7 +480,7 @@ impl Txn<'_> {
         let doc = self.merge_repository_hydrate(manifest)?;
         doc.materialize(manifest.kind)?;
         let value = read(&doc)?;
-        self.store().hydrated_field_cache.lock().insert(key, doc);
+        self.store().resident_fields.lock().insert(&key, doc);
         Ok(value)
     }
 
@@ -494,7 +494,7 @@ impl Txn<'_> {
         let key = merge_hydrated_field_key(manifest);
         let doc = self
             .store()
-            .hydrated_field_cache
+            .resident_fields
             .lock()
             .remove(&key)
             .map_or_else(|| self.merge_repository_hydrate(manifest), Ok)?;
@@ -506,15 +506,36 @@ impl Txn<'_> {
         &self,
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<bool, StorageError> {
+        self.merge_field_has_pending(&manifest.at())
+    }
+
+    fn merge_field_has_pending(&self, at: &FieldAt<'_>) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         let mut pending = false;
         self.driver.keys(&mut |keys| {
-            keys.effects_pending(Place::new(&identity, &manifest.at()), &mut |_, _| {
+            keys.effects_pending(Place::new(&identity, at), &mut |_, _| {
                 pending = true;
                 Ok(false)
             })
         })?;
         Ok(pending)
+    }
+
+    /// A store job's end: every resident field this session has not written goes, unless it has
+    /// a pending write. A field whose pending state cannot be read goes too: it is hydrated again
+    /// when next needed.
+    pub(super) fn resident_settle(&self) {
+        let unwritten = self.store().resident_fields.lock().unwritten();
+        let idle: Vec<_> = unwritten
+            .into_iter()
+            .filter(|(table, row_id, field)| {
+                !matches!(
+                    self.merge_field_has_pending(&FieldAt::new(table, row_id, field)),
+                    Ok(true)
+                )
+            })
+            .collect();
+        self.store().resident_fields.lock().settle(&idle);
     }
 
     /// Writes the value `doc` renders at `manifest`'s version as the field's rendered copy, in the

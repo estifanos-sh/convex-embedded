@@ -624,13 +624,23 @@ impl Engine {
         self.deliver_as(group, trusted, later);
     }
 
-    /// [`Self::deliver_in`] for a group the caller already holds shared: a withheld group is kept
-    /// as that one copy rather than a clone of it.
-    pub fn deliver_shared(&mut self, group: &Arc<Group>, trusted: bool, later: Later<'_>) {
-        if self.accepts(group, later) {
-            self.enqueue(Arc::clone(group), trusted);
+    /// [`Self::deliver_in`] for a group handed over whole: a caller that keeps no copy of its own
+    /// lets placement drop the witness, and reads the group back with [`Self::held`].
+    pub fn deliver_shared(&mut self, group: Arc<Group>, trusted: bool, later: Later<'_>) {
+        if self.accepts(&group, later) {
+            self.enqueue(group, trusted);
             self.drain();
         }
+    }
+
+    /// The group `id` as this engine holds it: placed, with its witness dropped when the engine
+    /// held the only copy, or withheld.
+    #[must_use]
+    pub fn held(&self, id: &GroupId) -> Option<Arc<Group>> {
+        self.reachable
+            .get(id)
+            .map(|record| Arc::clone(&record.source))
+            .or_else(|| self.withheld.get(id).cloned())
     }
 
     fn deliver_as(&mut self, group: &Group, trusted: bool, later: Later<'_>) {

@@ -19,12 +19,12 @@ use merge::{checkpoint::Checkpoint, protocol::CanonicalValue, AuthoredOperation}
 pub(crate) fn hydrate_field(
     manifest: &MergeFieldManifest,
     lineage: [u8; 32],
-    image: Option<(merge::image::Image, usize)>,
+    image: Option<merge::image::Image>,
     learned: Option<&[u8]>,
 ) -> Result<MergeField, StorageError> {
     let mut field = MergeField::default().scoped(lineage);
-    if let Some((image, size)) = image {
-        field.install_image(manifest.kind, image, size)?;
+    if let Some(image) = image {
+        field.install_image(manifest.kind, image)?;
     }
     if let Some(learned) = learned {
         field.learn_encoded(manifest.kind, learned)?;

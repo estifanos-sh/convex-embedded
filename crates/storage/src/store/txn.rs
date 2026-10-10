@@ -22,6 +22,16 @@ impl<'a> Txn<'a> {
     }
 }
 
+/// A store job ends when its guard does, and with it every hydrated field it held that nothing
+/// else keeps resident.
+impl Drop for Txn<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.resident_settle();
+        }
+    }
+}
+
 impl EmbeddedStore {
     pub(super) fn lock(&self) -> Txn<'_> {
         Txn {

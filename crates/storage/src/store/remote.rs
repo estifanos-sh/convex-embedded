@@ -558,7 +558,7 @@ impl Txn<'_> {
             sha2::Digest::finalize(hash).into(),
             image,
         )?;
-        materialized.admit_image(manifest.kind, image, size)?;
+        materialized.admit_image(manifest.kind, image)?;
         let written = self.merge_checkpoint_write(
             &FieldAt::new(&change.table, local_id, &change.field),
             &crate::keyspace::merge::CheckpointHead {

@@ -55,8 +55,6 @@ pub(crate) struct MergeField {
     /// produce something that merges the same and hashes differently, which is the shape of a
     /// checkpoint nobody can verify.
     frames: PersistentVector<Arc<[u8]>>,
-    /// The bytes `frames` hold, kept as they come and go.
-    frame_total: usize,
     /// The engine is keyed by root kind so map and text reads cannot share incompatible state.
     engine: RefCell<Option<(MergeFieldKind, Materialized)>>,
     /// What an author sees of this field: every container and the order of everything ever
@@ -90,8 +88,6 @@ struct Image {
     /// The image, its groups each with every operation it does not carry elided: what an author
     /// reads of the cut, and what an engine standing on it installs.
     decoded: merge::image::Image,
-    /// The bytes it was read from, as a hydration of it would read them.
-    size: usize,
     /// Each actor's counter at the cut: every group of that actor through it is placed.
     through: std::collections::BTreeMap<[u8; 16], u64>,
 }
@@ -111,12 +107,10 @@ struct Base {
     roots: PersistentSet<[u8; 32]>,
     nodes: PersistentVector<Arc<[u8]>>,
     node_keys: PersistentSet<Arc<[u8]>>,
-    /// The bytes `nodes` hold.
-    node_total: usize,
 }
 
 impl Base {
-    fn new(image: merge::image::Image, size: usize) -> Self {
+    fn new(image: merge::image::Image) -> Self {
         let through = image
             .clock
             .iter()
@@ -125,7 +119,6 @@ impl Base {
         Self {
             image: Arc::new(Image {
                 decoded: image,
-                size,
                 through,
             }),
             facts: PersistentVector::new(),
@@ -134,7 +127,6 @@ impl Base {
             roots: PersistentSet::new(),
             nodes: PersistentVector::new(),
             node_keys: PersistentSet::new(),
-            node_total: 0,
         }
     }
 
@@ -189,7 +181,6 @@ impl Base {
             if !self.node_keys.contains(*node) {
                 let node: Arc<[u8]> = Arc::from(*node);
                 self.node_keys.insert(Arc::clone(&node));
-                self.node_total = self.node_total.saturating_add(node.len());
                 self.nodes.push_back(node);
             }
         }
@@ -210,7 +201,6 @@ impl Default for MergeField {
             groups: PersistentVector::new(),
             delivered: PersistentMap::new(),
             frames: PersistentVector::new(),
-            frame_total: 0,
             engine: RefCell::new(None),
             history: RefCell::new(None),
             counters: PersistentOrdMap::new(),
@@ -278,7 +268,7 @@ impl MergeField {
     ) -> Result<(), StorageError> {
         if bytes.first() == Some(&merge::image::IMAGE_TAG) {
             let image = merge::image::Image::decode(bytes).map_err(|error| codec(&error))?;
-            return self.install_image(kind, image, bytes.len());
+            return self.install_image(kind, image);
         }
         self.admit_update(kind, bytes, true)
     }
@@ -323,10 +313,13 @@ impl MergeField {
                     .map_err(|error| codec(&error))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if let [group] = groups.as_slice() {
+        if groups.len() == 1 {
+            let group = groups.into_iter().next().ok_or_else(|| {
+                StorageError::Unsatisfiable("a merge update lost its one group".to_owned())
+            })?;
             return self.admit_frame(
                 kind,
-                Arc::clone(group),
+                group,
                 frames[0],
                 trusted,
                 merge::engine::Later::default(),
@@ -351,11 +344,9 @@ impl MergeField {
             .enumerate()
             .map(|(at, group)| (group.id, at))
             .collect();
-        for (at, group) in groups.iter().enumerate() {
+        for (at, group) in groups.into_iter().enumerate() {
             let later = merge::engine::Later::new(&positions, at);
-            if let Err(error) =
-                self.admit_frame(kind, Arc::clone(group), frames[at], trusted, later)
-            {
+            if let Err(error) = self.admit_frame(kind, group, frames[at], trusted, later) {
                 self.truncate(held);
                 if let Some(engine) = engine {
                     *self.engine.borrow_mut() = Some((kind, engine));
@@ -373,9 +364,6 @@ impl MergeField {
             if let Some(held) = self.counters.get_mut(&group.id.actor()) {
                 held.retain(|at| *at != group.id.counter());
             }
-        }
-        for frame in self.frames.iter().skip(held) {
-            self.frame_total = self.frame_total.saturating_sub(frame.len());
         }
         self.frames.truncate(held);
         self.unverified.get_mut().retain(|at| *at < held);
@@ -402,18 +390,24 @@ impl MergeField {
         } else {
             self.materialized(kind)?;
         }
-        let verified = {
+        let id = group.id;
+        // The engine takes the group whole and the field keeps the copy it placed, without the
+        // witness placement no longer reads; a rebuild reads the witness again from the frame.
+        let (group, verified) = {
             let mut slot = self.engine.borrow_mut();
             let Some((_, engine)) = slot.as_mut() else {
                 return Err(StorageError::Unsatisfiable(
                     "merge field engine is not installed".to_owned(),
                 ));
             };
-            engine.deliver_shared(&group, trusted, later);
-            if let Some(refusal) = engine.refusal(&group.id) {
+            engine.deliver_shared(group, trusted, later);
+            if let Some(refusal) = engine.refusal(&id) {
                 return Err(StorageError::Inadmissible(refusal));
             }
-            trusted || engine.applied(&group.id)
+            let held = engine.held(&id).ok_or_else(|| {
+                StorageError::Unsatisfiable("a delivered merge group is not held".to_owned())
+            })?;
+            (held, trusted || engine.applied(&id))
         };
         if !verified {
             self.unverified.get_mut().insert(self.groups.len());
@@ -430,7 +424,6 @@ impl MergeField {
             held.insert(at, group.id.counter());
         }
         self.groups.push_back(group);
-        self.frame_total = self.frame_total.saturating_add(frame.len());
         self.frames.push_back(Arc::from(frame));
         Ok(())
     }
@@ -571,29 +564,19 @@ impl MergeField {
         Ok(frame)
     }
 
-    /// The bytes of every frame this field holds: what a hydration of it would have read.
-    pub(crate) fn frame_bytes(&self) -> usize {
-        self.frame_total
-            + self
-                .base
-                .as_ref()
-                .map_or(0, |base| base.image.size + base.node_total)
-    }
-
     /// Stand an empty field on a state image: its groups placed at the cut it names, its clock
     /// that cut. The deployment's fold placed every group it carries, so none is judged again.
     pub(crate) fn install_image(
         &mut self,
         kind: MergeFieldKind,
         image: merge::image::Image,
-        size: usize,
     ) -> Result<(), StorageError> {
         if !self.is_empty() {
             return Err(StorageError::Unsatisfiable(
                 "a state image installs only into an empty field".to_owned(),
             ));
         }
-        self.install_base(kind, Base::new(image, size))
+        self.install_base(kind, Base::new(image))
     }
 
     fn install_base(&mut self, kind: MergeFieldKind, base: Base) -> Result<(), StorageError> {
@@ -697,19 +680,16 @@ impl MergeField {
         &mut self,
         kind: MergeFieldKind,
         image: merge::image::Image,
-        size: usize,
     ) -> Result<(), StorageError> {
-        let base = Base::new(image, size);
+        let base = Base::new(image);
+        // The held groups dropped their witnesses at placement; each is read again, witness and
+        // all, from the frame it came in.
         let past: Vec<(Arc<Group>, Arc<[u8]>)> = self
             .past(&base)
             .into_iter()
-            .filter_map(|at| {
-                Some((
-                    Arc::clone(self.groups.get(at)?),
-                    Arc::clone(self.frames.get(at)?),
-                ))
-            })
-            .collect();
+            .filter_map(|at| self.frames.get(at).map(Arc::clone))
+            .map(|frame| Ok((Arc::new(decode_frame(&frame)?), frame)))
+            .collect::<Result<_, StorageError>>()?;
         let learned = if past.is_empty() {
             Vec::new()
         } else {
@@ -736,12 +716,11 @@ impl MergeField {
         &mut self,
         kind: MergeFieldKind,
         image: merge::image::Image,
-        size: usize,
     ) -> Result<(), StorageError> {
         if !self.is_empty() {
-            return self.rebase(kind, image, size);
+            return self.rebase(kind, image);
         }
-        self.install_image(kind, image, size)
+        self.install_image(kind, image)
     }
 
     /// Install the engine for this kind, without rendering anything through it.
@@ -767,8 +746,9 @@ impl MergeField {
         } else {
             Engine::new(root_kind(kind), engine_seed()).scoped(self.lineage)
         };
-        for (at, group) in self.groups.iter().enumerate() {
+        for (at, frame) in self.frames.iter().enumerate() {
             let trusted = !self.unverified.borrow().contains(&at);
+            let group = Arc::new(decode_frame(frame)?);
             engine.deliver_shared(group, trusted, merge::engine::Later::default());
         }
         self.unverified
@@ -966,8 +946,7 @@ fn engine_seed() -> [u8; 16] {
     *uuid::Uuid::new_v4().as_bytes()
 }
 
-impl crate::field::Charged for MergeField {
-    fn charged(&self) -> usize {
-        self.frame_bytes()
-    }
+/// A frame this field holds, decoded again with its witness.
+fn decode_frame(frame: &[u8]) -> Result<Group, StorageError> {
+    decode_group(frame).map_err(|error| codec(&error))
 }
