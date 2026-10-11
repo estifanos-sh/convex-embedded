@@ -130,7 +130,9 @@ export function decodeRow(
   rows: RowDecoder,
   row: Call.Row | null | undefined,
 ): StoredDoc | undefined {
-  return row === undefined || row === null ? undefined : rows.decode(row.shape, row.row).docs[0];
+  return row === undefined || row === null
+    ? undefined
+    : rows.decode(row.shape, row.records).docs[0];
 }
 
 /**
@@ -142,7 +144,7 @@ export function decodeRows(
   page: Call.Page,
   ids: readonly string[],
 ): (StoredDoc | undefined)[] {
-  const { docs } = rows.decode(page.shape, page.rows);
+  const { docs } = rows.decode(page.shape, page.records);
   let at = 0;
   return ids.map((id) => {
     const doc = docs[at];
@@ -172,7 +174,7 @@ export function encodeDocData(data: unknown): ConvexValue {
  * cache holds it without walking it again.
  */
 export function decodePage(decoder: RowDecoder, page: Call.Page): DocPage {
-  const rows = decoder.decode(page.shape, page.rows);
+  const rows = decoder.decode(page.shape, page.records);
   const sidecars = { cursor: page.cursor ?? null, versions: page.versions };
   const held = RuntimeValue.freeze({ ...sidecars, docs: [] }).bytes;
   return Object.freeze({

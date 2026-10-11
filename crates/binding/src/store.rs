@@ -1532,7 +1532,7 @@ impl From<storage::Row> for Row {
     fn from(row: storage::Row) -> Self {
         Self {
             shape: row.shape,
-            row: row.row,
+            records: row.row,
         }
     }
 }
@@ -1543,7 +1543,7 @@ impl TryFrom<storage::Page> for Page {
     fn try_from(page: storage::Page) -> Result<Self, Failure> {
         Ok(Self {
             shape: page.shape,
-            rows: page.rows,
+            records: page.rows,
             cursor: page.cursor,
             versions: page.versions,
         })

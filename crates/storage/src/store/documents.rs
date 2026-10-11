@@ -7,7 +7,7 @@ use super::{
     DeleteIn, DocWrite, EmbeddedStore, FieldAt, FxHashMap, Ident, Page, ReadSpec, StorageError,
     TableDef, TablePlacement, Txn, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
-use crate::data::Data;
+use crate::data::{Data, Records};
 use crate::keyspace::documents::{Doc, Documents, Hit, Layout, Path, Scan};
 use crate::types::{Bound, IdMapping, IdMappingContent, RowKey};
 
@@ -340,14 +340,7 @@ impl Txn<'_> {
     ) -> Result<Page, StorageError> {
         let table = &runtime.def;
         let data = &runtime.layout.data;
-        // A row frames its id and its stored bytes in a length each, beside its creation time.
-        let mut rows = value::Writer::with_capacity(
-            kept.iter()
-                .map(|(hit, doc)| {
-                    hit.id().len() + doc.as_ref().map_or(0, |doc| doc.data.len()) + 24
-                })
-                .sum(),
-        );
+        let mut rows = Records::default();
         let replicated = table.placement == TablePlacement::Replicated;
         let ids = if replicated {
             kept.iter().map(|(hit, _)| hit.id()).collect()
@@ -358,7 +351,7 @@ impl Txn<'_> {
         if fields.is_empty() {
             for (hit, doc) in kept {
                 let doc = doc.as_ref().ok_or_else(unread)?;
-                Data::row(&mut rows, hit.id(), hit.creation_time, &doc.data);
+                data.row(&mut rows, hit.id(), hit.creation_time, &doc.data)?;
             }
         } else {
             self.merged_rows(table, &fields, kept, data, &mut rows)?;
@@ -382,7 +375,7 @@ impl Txn<'_> {
         fields: &[crate::types::MergeFieldDef],
         kept: &[(Hit, Option<Doc>)],
         data: &Data,
-        rows: &mut value::Writer,
+        rows: &mut Records,
     ) -> Result<(), StorageError> {
         let mut docs = Vec::with_capacity(kept.len());
         for (hit, doc) in kept {
@@ -391,7 +384,7 @@ impl Txn<'_> {
         }
         self.materialize_merge_rows_fields(table, fields, &mut docs, super::dirty::Reader::Caller)?;
         for ((hit, _), (_, fields)) in kept.iter().zip(docs) {
-            Data::row(rows, hit.id(), hit.creation_time, &data.encode(&fields));
+            data.row(rows, hit.id(), hit.creation_time, &data.encode(&fields))?;
         }
         Ok(())
     }
@@ -501,10 +494,10 @@ impl Txn<'_> {
         id: &str,
         fields: Option<&[String]>,
     ) -> Result<Option<crate::Row>, StorageError> {
-        let page = self.doc_rows_by_id(table, &[id.to_owned()], fields)?;
-        Ok((!page.rows.is_empty()).then_some(crate::Row {
-            shape: page.shape,
-            row: page.rows,
+        let (shape, rows) = self.doc_records(table, &[id.to_owned()], fields)?;
+        Ok((!rows.is_empty()).then(|| crate::Row {
+            shape,
+            row: rows.finish(),
         }))
     }
 
@@ -517,6 +510,23 @@ impl Txn<'_> {
         ids: &[String],
         fields: Option<&[String]>,
     ) -> Result<Page, StorageError> {
+        let (shape, rows) = self.doc_records(table, ids, fields)?;
+        Ok(Page {
+            shape,
+            rows: rows.finish(),
+            cursor: None,
+            versions: std::collections::BTreeMap::new(),
+        })
+    }
+
+    /// The shape of `table`'s rows and the rows `ids` names in it, as [`Self::doc_rows_by_id`]
+    /// answers them.
+    fn doc_records(
+        &self,
+        table: &str,
+        ids: &[String],
+        fields: Option<&[String]>,
+    ) -> Result<(Vec<String>, Records), StorageError> {
         let table = self.store().runtime(table)?;
         debug_assert!(Ident::decode(&table.def.name).is_ok());
         let docs = self.documents(&table, |documents| {
@@ -526,11 +536,11 @@ impl Txn<'_> {
         })?;
         let data = &table.layout.data;
         let selected = page_merge_fields(&table.def, fields);
-        let mut rows = value::Writer::new();
+        let mut rows = Records::default();
         for (id, doc) in ids.iter().zip(docs) {
             let Some(doc) = doc else { continue };
             if selected.is_empty() {
-                Data::row(&mut rows, id, doc.creation_time, &doc.data);
+                data.row(&mut rows, id, doc.creation_time, &doc.data)?;
             } else {
                 let mut fields = data.decode(&doc.data)?;
                 self.materialize_merge_row_fields(
@@ -540,19 +550,15 @@ impl Txn<'_> {
                     &mut fields,
                     super::dirty::Reader::Caller,
                 )?;
-                Data::row(&mut rows, id, doc.creation_time, &data.encode(&fields));
+                data.row(&mut rows, id, doc.creation_time, &data.encode(&fields))?;
             }
         }
-        Ok(Page {
-            shape: data
-                .names()
-                .iter()
-                .map(|name| (**name).to_owned())
-                .collect(),
-            rows: rows.finish(),
-            cursor: None,
-            versions: std::collections::BTreeMap::new(),
-        })
+        let shape = data
+            .names()
+            .iter()
+            .map(|name| (**name).to_owned())
+            .collect();
+        Ok((shape, rows))
     }
 
     pub(super) fn commit_ts_allocate(&self) -> Result<i64, StorageError> {

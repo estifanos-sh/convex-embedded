@@ -10,7 +10,7 @@ use rustc_hash::FxHashSet;
 
 use super::documents::{doc_scan, doc_scan_run, page_merge_fields, TableRuntime};
 use super::{ColValue, StorageError, Txn, DEFAULT_READ_PAGE, READ_CAP};
-use crate::data::{Data, Fields};
+use crate::data::{Fields, Records};
 use crate::query::Filters;
 use crate::types::{Order, Page, Plan, PlanAnswer};
 
@@ -62,7 +62,7 @@ struct Walk<'p> {
     plan: &'p Plan,
     filters: Filters<'p>,
     answer: PlanAnswer,
-    rows: value::Writer,
+    rows: Records,
     emitted: usize,
     /// The bytes the page's limits count: each row as the device holds it.
     scanned: usize,
@@ -76,7 +76,7 @@ impl<'p> Walk<'p> {
             plan,
             filters: Filters::new(&plan.filters, &plan.declared),
             answer: PlanAnswer::default(),
-            rows: value::Writer::with_capacity(0),
+            rows: Records::default(),
             emitted: 0,
             scanned: 0,
             keys: Vec::new(),
@@ -244,6 +244,7 @@ impl Txn<'_> {
                     ));
                 };
                 let read = walk.answer.read;
+                let mut written = Ok(());
                 let next =
                     walk.visit(&hit.columns, hit.id(), hit.creation_time, &fields, |walk| {
                         let bytes = if rendered.is_empty() {
@@ -253,10 +254,16 @@ impl Txn<'_> {
                                 runtime.layout.data.encode_without(&fields, &unbuilt),
                             )
                         };
-                        Data::row(&mut walk.rows, hit.id(), hit.creation_time, &bytes);
+                        written = runtime.layout.data.row(
+                            &mut walk.rows,
+                            hit.id(),
+                            hit.creation_time,
+                            &bytes,
+                        );
                         walk.answer.order.push(0);
                         ids.push(hit.id().to_owned());
                     })?;
+                written?;
                 if walk.answer.read > read {
                     after = Some(hit.columns.clone());
                 }

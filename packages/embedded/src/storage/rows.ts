@@ -19,8 +19,9 @@ const SYSTEM_SIZE = 2 + (ID.length + 1 + 2) + (CREATION_TIME.length + 1 + 9);
 
 /**
  * A page's documents as the artifact hands them over: each one the row its table stores
- * (`Page` in `crates/storage`, `Shape` in `crates/value`), decoded once into a frozen document
- * whose fields sit in ascending name order beside `_id` and `_creationTime`.
+ * (`Page` in `crates/storage`, `Shape` in `crates/value`), its strings gathered in the page's
+ * text, which decodes in one call (`data::Records`), decoded once into a frozen document whose
+ * fields sit in ascending name order beside `_id` and `_creationTime`.
  *
  * `cost` is what `Value.freeze` would estimate holding them costs, counted while they decode, so
  * nothing walks them again; a page holding binary has none, since it cannot be shared.
@@ -37,11 +38,12 @@ export class Rows {
     const width = (shape.length + 7) >> 3;
     const bitmap = new Uint8Array(width);
     const input = new Reader(bytes);
+    input.records();
     const docs: StoredDoc[] = [];
     let cost = 0;
     let binary = false;
     while (!input.done) {
-      const id = input.str();
+      const id = input.string();
       let measured = SYSTEM_SIZE + input.measured;
       const creationTime = input.f64();
       const end = input.part();
@@ -98,6 +100,7 @@ export class Rows {
       docs.push(Object.freeze(stored));
       cost += 8 + size;
     }
+    input.recorded();
     Object.freeze(docs);
     return new Rows(docs, binary ? undefined : cost);
   }

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use value::{Shape, Value, Writer};
+use value::{Reader, Refusal, Shape, Value};
 
 use crate::types::{ColValue, TableDef};
 use crate::StorageError;
@@ -71,11 +71,22 @@ impl Data {
         self.shape.names()
     }
 
-    /// Appends a document to a page's rows as [`crate::Page::rows`] reads it.
-    pub(crate) fn row(out: &mut Writer, id: &str, creation_time: f64, bytes: &[u8]) {
-        out.str(id);
-        out.f64(creation_time);
-        out.bytes(bytes);
+    /// Appends a document stored as `bytes` to a page's rows as [`crate::Page::rows`] reads it.
+    pub(crate) fn row(
+        &self,
+        records: &mut Records,
+        id: &str,
+        creation_time: f64,
+        bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        records
+            .push(
+                self.shape.names().len().div_ceil(8),
+                id,
+                creation_time,
+                bytes,
+            )
+            .map_err(refused)
     }
 
     pub(crate) fn encode(&self, fields: &Fields) -> Vec<u8> {
@@ -222,6 +233,184 @@ impl Data {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// The value tags [`Records`] reads (`crates/value`).
+const NULL: u8 = 0;
+const INT64: u8 = 1;
+const FLOAT64: u8 = 2;
+const FALSE: u8 = 3;
+const TRUE: u8 = 4;
+const STRING: u8 = 5;
+const BYTES: u8 = 6;
+const ARRAY: u8 = 7;
+const OBJECT: u8 = 8;
+const COMMIT_TS: u8 = 9;
+
+/// A page's rows as [`crate::Page::rows`] carries them to a reader: first the UTF-8 text of every
+/// row's id and string values, length first, which a JavaScript reader decodes in one call where
+/// one call a string costs it several times as much; then each row, its id as its length in
+/// bytes and in UTF-16 units, its creation time, and its fields as its table's [`Shape`] writes
+/// them, length first, but each string value as its tag and those two lengths, its text in the
+/// page's, in the order the row holds them.
+#[derive(Default)]
+pub(crate) struct Records {
+    text: Vec<u8>,
+    rows: Vec<u8>,
+    /// The row being written, whose length frames it: one buffer every row reuses.
+    row: Vec<u8>,
+}
+
+impl Records {
+    /// Appends the row `bytes` encode under a shape whose presence bitmap is `width` bytes.
+    fn push(
+        &mut self,
+        width: usize,
+        id: &str,
+        creation_time: f64,
+        bytes: &[u8],
+    ) -> Result<(), Refusal> {
+        let Self { text, rows, row } = self;
+        Self::text(rows, text, id.as_bytes());
+        rows.extend_from_slice(&creation_time.to_le_bytes());
+        row.clear();
+        let mut input = Reader::new(bytes);
+        let mut values = 0usize;
+        for _ in 0..width {
+            let byte = input.byte()?;
+            values += byte.count_ones() as usize;
+            row.push(byte);
+        }
+        for _ in 0..values {
+            Self::value(&mut input, bytes, row, text)?;
+        }
+        let at = input.at();
+        let extras = input.count()?;
+        row.extend_from_slice(&bytes[at..input.at()]);
+        for _ in 0..extras {
+            let at = input.at();
+            input.slice()?;
+            row.extend_from_slice(&bytes[at..input.at()]);
+            Self::value(&mut input, bytes, row, text)?;
+        }
+        input.finish()?;
+        Self::count(rows, row.len());
+        rows.extend_from_slice(row);
+        Ok(())
+    }
+
+    /// Whether no row was appended.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// The page's rows: the text, length first, then the rows.
+    pub(crate) fn finish(self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.text.len() + 5 + self.rows.len());
+        Self::count(&mut out, self.text.len());
+        out.extend_from_slice(&self.text);
+        out.extend_from_slice(&self.rows);
+        out
+    }
+
+    /// Copies one value from `input` to `out`, each string's text moved to `text`: every other
+    /// byte is copied as it stands, an object's names among them.
+    fn value(
+        input: &mut Reader<'_>,
+        bytes: &[u8],
+        out: &mut Vec<u8>,
+        text: &mut Vec<u8>,
+    ) -> Result<(), Refusal> {
+        let at = input.at();
+        let Some(opened) = Self::item(input, bytes, out, text, at)? else {
+            return Ok(());
+        };
+        // Each open array or object, with how many values it has left; an object's values each
+        // follow their name.
+        let mut open: Vec<(bool, usize)> = vec![opened];
+        while let Some((named, left)) = open.last_mut() {
+            if *left == 0 {
+                open.pop();
+                continue;
+            }
+            *left -= 1;
+            let named = *named;
+            let at = input.at();
+            if named {
+                input.slice()?;
+            }
+            open.extend(Self::item(input, bytes, out, text, at)?);
+        }
+        Ok(())
+    }
+
+    /// Copies the value at `input`, from `at` (where its name starts, in an object), to `out`,
+    /// a string's text moved to `text`; an array or object is copied up to its first value, and
+    /// answers whether its values are named and how many follow.
+    fn item(
+        input: &mut Reader<'_>,
+        bytes: &[u8],
+        out: &mut Vec<u8>,
+        text: &mut Vec<u8>,
+        at: usize,
+    ) -> Result<Option<(bool, usize)>, Refusal> {
+        let tag_at = input.at();
+        let mut opened = None;
+        match input.byte()? {
+            STRING => {
+                out.extend_from_slice(&bytes[at..input.at()]);
+                let string = input.slice()?;
+                Self::text(out, text, string);
+                return Ok(None);
+            }
+            INT64 => {
+                input.i64()?;
+            }
+            FLOAT64 => {
+                input.f64()?;
+            }
+            BYTES => {
+                input.slice()?;
+            }
+            ARRAY => opened = Some((false, input.count()?)),
+            OBJECT => opened = Some((true, input.count()?)),
+            NULL | FALSE | TRUE | COMMIT_TS => {}
+            _ => return Err(input.refusal_at(tag_at, "a value tag")),
+        }
+        out.extend_from_slice(&bytes[at..input.at()]);
+        Ok(opened)
+    }
+
+    /// Writes a string's lengths to `out` and its text to `text`.
+    fn text(out: &mut Vec<u8>, text: &mut Vec<u8>, string: &[u8]) {
+        Self::count(out, string.len());
+        Self::count(out, Self::units(string));
+        text.extend_from_slice(string);
+    }
+
+    /// The UTF-16 code units of UTF-8 text: one for each scalar, two for one past the BMP.
+    fn units(string: &[u8]) -> usize {
+        if string.is_ascii() {
+            return string.len();
+        }
+        string
+            .iter()
+            .map(|&byte| usize::from(byte & 0xc0 != 0x80) + usize::from(byte >= 0xf0))
+            .sum()
+    }
+
+    fn count(out: &mut Vec<u8>, count: usize) {
+        let mut value = count;
+        loop {
+            let low = value.to_le_bytes()[0] & 0x7f;
+            value >>= 7;
+            if value == 0 {
+                out.push(low);
+                return;
+            }
+            out.push(low | 0x80);
         }
     }
 }

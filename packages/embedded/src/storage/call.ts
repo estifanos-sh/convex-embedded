@@ -235,13 +235,13 @@ export interface CommitResult {
 }
 export interface Page {
   shape: string[];
-  rows: Uint8Array;
+  records: Uint8Array;
   cursor?: string;
   versions: Record<string, number>;
 }
 export interface Row {
   shape: string[];
-  row: Uint8Array;
+  records: Uint8Array;
 }
 export interface SearchRanked {
   ids: string[];
@@ -1353,17 +1353,17 @@ function readCommitResult(input: Reader): CommitResult {
 }
 function readPage(input: Reader): Page {
   const $shape = input.list(() => input.str());
-  const $rows = input.bytes();
+  const $records = input.bytes();
   const $cursor = input.bool() ? input.str() : undefined;
   const $versions = input.map(() => input.i64());
-  const result: Page = { shape: $shape, rows: $rows, versions: $versions };
+  const result: Page = { shape: $shape, records: $records, versions: $versions };
   if ($cursor !== undefined) result.cursor = $cursor;
   return result;
 }
 function readRow(input: Reader): Row {
   const $shape = input.list(() => input.str());
-  const $row = input.bytes();
-  const result: Row = { shape: $shape, row: $row };
+  const $records = input.bytes();
+  const result: Row = { shape: $shape, records: $records };
   return result;
 }
 function readSearchRanked(input: Reader): SearchRanked {

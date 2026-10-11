@@ -1,10 +1,11 @@
-//! A page's rows as the store hands them over (`Data::row` in `crates/storage`: each row its id,
-//! its creation time and its fields under the table's shape, `Shape` in `crates/value`), walked
-//! into the documents the host builds from them, without building a `Value`: each row's fields in
+//! A page's rows as the store hands them over (`data::Records` in `crates/storage`: the text of
+//! every string first, then each row its id, its creation time and its fields under the table's
+//! shape, `Shape` in `crates/value`, each string its lengths in that text), walked into the
+//! documents the host builds from them, without building a `Value`: each row's fields in
 //! ascending name order with `_id` and `_creationTime` among them, as the TypeScript `Rows`
 //! decoder places them, and what holding the row costs, as `Rows` counts it.
 
-use binding::{Limits, Reader, Refusal, Value};
+use binding::{Limits, Reader, Refusal};
 
 const NULL: u8 = 0;
 const INT64: u8 = 1;
@@ -57,12 +58,34 @@ pub(crate) trait Sink {
     fn end(&mut self, mark: Mark);
 }
 
+/// Where a field's value starts in its row, and where its first string starts in the page's text.
 #[derive(Clone, Copy)]
 enum Slot {
-    Shape(usize, usize),
-    Extra(usize),
+    Shape(usize, usize, usize),
+    Extra(usize, usize),
     CreationTime,
     Id,
+}
+
+/// A page's text and how far its rows have read it.
+struct Text<'a> {
+    text: &'a str,
+    at: usize,
+}
+
+impl<'a> Text<'a> {
+    /// The next string, its length in UTF-8 bytes and in UTF-16 units read from `input`.
+    fn string(&mut self, input: &mut Reader<'_>) -> Result<&'a str, Refusal> {
+        let at = input.at();
+        let bytes = input.u64()?;
+        input.u64()?;
+        let string = usize::try_from(bytes)
+            .ok()
+            .and_then(|bytes| self.text.get(self.at..self.at.checked_add(bytes)?))
+            .ok_or_else(|| input.refusal_at(at, "a string within the page's text"))?;
+        self.at += string.len();
+        Ok(string)
+    }
 }
 
 pub(crate) struct Rows;
@@ -78,9 +101,13 @@ impl Rows {
             names.split('\0').collect()
         };
         let mut input = Reader::new(bytes);
+        let mut text = Text {
+            text: input.text()?,
+            at: 0,
+        };
         let mut slots: Vec<(&str, Slot)> = Vec::with_capacity(shape.len() + 2);
         while input.at() < bytes.len() {
-            let id = input.text()?;
+            let id = text.string(&mut input)?;
             let creation_time = input.f64()?;
             let part = input.slice()?;
             let mut row = Reader::new(part);
@@ -104,8 +131,8 @@ impl Rows {
                 }
                 slots.extend(system.next_if(|(held, _)| *held < *name));
                 slots.extend(system.next_if(|(held, _)| *held < *name));
-                slots.push((name, Slot::Shape(index, row.at())));
-                Value::skip(&mut row)?;
+                slots.push((name, Slot::Shape(index, row.at(), text.at)));
+                Self::skip(&mut row, &mut text)?;
             }
             slots.extend(system);
             let extras = row.count()?;
@@ -120,47 +147,108 @@ impl Rows {
                     return Err(row.refusal_at(at, "an extra field the shape does not hold"));
                 }
                 last = Some(name);
-                slots.push((name, Slot::Extra(row.at())));
-                Value::skip(&mut row)?;
+                slots.push((name, Slot::Extra(row.at(), text.at)));
+                Self::skip(&mut row, &mut text)?;
             }
             row.finish()?;
             if extras > 0 {
                 slots.sort_unstable_by_key(|&(name, _)| name);
             }
-            sink.row();
-            let mut held = Held {
-                bytes: 48.0,
-                size: SYSTEM_SIZE + id.len(),
-                ..Held::default()
-            };
-            for &(name, slot) in &slots {
-                match slot {
-                    Slot::CreationTime => {
-                        sink.field(shape.len());
-                        sink.number(creation_time);
-                        held.bytes += 58.0;
-                    }
-                    Slot::Id => {
-                        sink.field(shape.len() + 1);
-                        sink.string(id);
-                        held.bytes += 54.0 + Held::text(id);
-                    }
-                    Slot::Shape(index, at) => {
-                        sink.field(index);
-                        held.field(name, sink, &mut Reader::new(&part[at..]))?;
-                    }
-                    Slot::Extra(at) => {
-                        sink.key(name);
-                        held.field(name, sink, &mut Reader::new(&part[at..]))?;
-                    }
+            Self::emit(&shape, &slots, (id, creation_time), part, text.text, sink)?;
+        }
+        if text.at != text.text.len() {
+            return Err(input.refusal_at(input.at(), "a page's text read whole by its rows"));
+        }
+        Ok(())
+    }
+
+    /// Hands one row's fields to `sink` in `slots`' order, then its mark.
+    fn emit(
+        shape: &[&str],
+        slots: &[(&str, Slot)],
+        (id, creation_time): (&str, f64),
+        part: &[u8],
+        text: &str,
+        sink: &mut dyn Sink,
+    ) -> Result<(), Refusal> {
+        sink.row();
+        let mut held = Held {
+            bytes: 48.0,
+            size: SYSTEM_SIZE + id.len(),
+            ..Held::default()
+        };
+        for &(name, slot) in slots {
+            match slot {
+                Slot::CreationTime => {
+                    sink.field(shape.len());
+                    sink.number(creation_time);
+                    held.bytes += 58.0;
+                }
+                Slot::Id => {
+                    sink.field(shape.len() + 1);
+                    sink.string(id);
+                    held.bytes += 54.0 + Held::text(id);
+                }
+                Slot::Shape(index, at, from) => {
+                    sink.field(index);
+                    let mut strings = Text { text, at: from };
+                    held.field(name, sink, &mut Reader::new(&part[at..]), &mut strings)?;
+                }
+                Slot::Extra(at, from) => {
+                    sink.key(name);
+                    let mut strings = Text { text, at: from };
+                    held.field(name, sink, &mut Reader::new(&part[at..]), &mut strings)?;
                 }
             }
-            sink.end(Mark {
-                depth: held.depth,
-                bytes: held.bytes,
-                binary: held.binary,
-                size: Held::count(held.size),
-            });
+        }
+        sink.end(Mark {
+            depth: held.depth,
+            bytes: held.bytes,
+            binary: held.binary,
+            size: Held::count(held.size),
+        });
+        Ok(())
+    }
+
+    /// Reads past one value of a row, and past the text of each string it holds.
+    fn skip(input: &mut Reader<'_>, text: &mut Text<'_>) -> Result<(), Refusal> {
+        // Each open array or object, with how many values it has left; an object's values each
+        // follow their name.
+        let mut open: Vec<(bool, usize)> = vec![(false, 1)];
+        while let Some((named, left)) = open.last_mut() {
+            if *left == 0 {
+                open.pop();
+                continue;
+            }
+            *left -= 1;
+            if *named {
+                input.slice()?;
+            }
+            let at = input.at();
+            match input.byte()? {
+                NULL | FALSE | TRUE | COMMIT_TS => {}
+                INT64 => {
+                    input.i64()?;
+                }
+                FLOAT64 => {
+                    input.f64()?;
+                }
+                STRING => {
+                    text.string(input)?;
+                }
+                BYTES => {
+                    input.slice()?;
+                }
+                ARRAY => {
+                    let count = input.count()?;
+                    open.push((false, count));
+                }
+                OBJECT => {
+                    let count = input.count()?;
+                    open.push((true, count));
+                }
+                _ => return Err(input.refusal_at(at, "a value tag")),
+            }
         }
         Ok(())
     }
@@ -197,10 +285,11 @@ impl Held {
         name: &str,
         sink: &mut dyn Sink,
         input: &mut Reader<'_>,
+        text: &mut Text<'_>,
     ) -> Result<(), Refusal> {
         let mut deepest = 0u32;
         self.size += name.len() + 1;
-        let bytes = Self::value(sink, input, 0, &mut deepest, self)?;
+        let bytes = Self::value(sink, input, text, 0, &mut deepest, self)?;
         self.bytes += 24.0 + Self::text(name) + bytes;
         self.depth = self.depth.max(deepest);
         Ok(())
@@ -211,6 +300,7 @@ impl Held {
     fn value(
         sink: &mut dyn Sink,
         input: &mut Reader<'_>,
+        text: &mut Text<'_>,
         level: u32,
         deepest: &mut u32,
         row: &mut Self,
@@ -247,10 +337,10 @@ impl Held {
                 8.0
             }
             STRING => {
-                let text = input.text()?;
-                sink.string(text);
-                row.size += 2 + text.len();
-                24.0 + Self::text(text)
+                let string = text.string(input)?;
+                sink.string(string);
+                row.size += 2 + string.len();
+                24.0 + Self::text(string)
             }
             BYTES => {
                 let data = input.slice()?;
@@ -269,7 +359,7 @@ impl Held {
                 row.size += 2;
                 let mut bytes = 32.0 + 8.0 * Self::count(count);
                 for _ in 0..count {
-                    bytes += Self::value(sink, input, level + 1, deepest, row)?;
+                    bytes += Self::value(sink, input, text, level + 1, deepest, row)?;
                 }
                 sink.close();
                 bytes
@@ -292,7 +382,7 @@ impl Held {
                     row.size += name.len() + 1;
                     bytes += 24.0
                         + Self::text(name)
-                        + Self::value(sink, input, level + 1, deepest, row)?;
+                        + Self::value(sink, input, text, level + 1, deepest, row)?;
                 }
                 sink.close();
                 bytes

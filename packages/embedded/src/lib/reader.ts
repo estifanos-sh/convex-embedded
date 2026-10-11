@@ -21,6 +21,14 @@ export class Reader {
   #view: DataView | undefined;
   private at = 0;
   #measured = 0;
+  /**
+   * The text of a page's strings once {@link records} decoded it (`data::Records` in
+   * `crates/storage`), how far the page's rows have read it, and how many of its UTF-8 bytes
+   * they have not.
+   */
+  #text: string | undefined;
+  #cursor = 0;
+  #unread = 0;
 
   constructor(private readonly message: Uint8Array) {}
 
@@ -181,6 +189,41 @@ export class Reader {
     return length > SHORT_TEXT ? this.text(from, end, start) : this.ascii(from, end, start);
   }
 
+  /**
+   * Reads a page's text, which every string value of its rows, and each row's id, is then read
+   * from: one call into the decoder for the page, where one a string costs several times that.
+   */
+  records(): void {
+    const start = this.at;
+    const length = this.count();
+    const from = this.at;
+    this.at = from + length;
+    this.#text = length === 0 ? "" : this.text(from, this.at, start);
+    this.#cursor = 0;
+    this.#unread = length;
+  }
+
+  /** Refuses unless the page's rows read its text whole. */
+  recorded(): void {
+    if (this.#cursor !== this.#text?.length || this.#unread !== 0)
+      this.refuse("a page's text read whole by its rows");
+  }
+
+  /** A string of the page's text: its length in UTF-8 bytes and in UTF-16 units, then its text. */
+  string(): string {
+    const bytes = this.varint(8);
+    const units = this.varint(8);
+    const text = this.#text;
+    const from = this.#cursor;
+    const end = from + units;
+    if (text === undefined || end > text.length || bytes > this.#unread || units > bytes)
+      this.refuse("a string within the page's text");
+    this.#cursor = end;
+    this.#unread -= bytes;
+    this.#measured = bytes;
+    return text.substring(from, end);
+  }
+
   /** Short text: ASCII read without a call into the decoder. */
   private ascii(from: number, end: number, start: number): string {
     const message = this.message;
@@ -240,14 +283,9 @@ export class Reader {
     const message = this.message;
     const at = this.at;
     const tag = message[at];
-    if (tag === Tag.STRING) {
-      const length = message[at + 1];
-      const from = at + 2;
-      const end = from + length;
-      if (length < 0x80 && end <= message.length) {
-        this.at = end;
-        return length > SHORT_TEXT ? this.text(from, end, at) : this.ascii(from, end, at);
-      }
+    if (tag === Tag.STRING && this.#text !== undefined) {
+      this.at = at + 1;
+      return this.string();
     } else if (tag === Tag.FLOAT64 && at + 9 <= message.length) {
       const value = this.view.getFloat64(at + 1, true);
       if (value === value) {
@@ -274,38 +312,26 @@ export class Reader {
     }
     const value = this.field();
     held.value = value;
-    // A string's Convex size is its UTF-8 length, the bytes past its tag and length's varint.
-    if (typeof value === "string" && this.message[start + 1] < 0x80) {
+    if (typeof value === "string") {
       held.bytes = 24 + value.length * 2;
-      held.size = this.at - start;
+      held.size = 2 + this.#measured;
     } else if (typeof value === "number") {
       held.bytes = 8;
       held.size = 9;
-    } else Reader.scalar(held, value, tag, this.message, start, this.at);
+    } else Reader.scalar(held, value, tag, this.#measured);
     return held;
   }
 
   /**
-   * Counts a scalar `value` of `tag`, read from `start` to `end`, into `held`: what holding it
-   * costs, and its Convex size, a string's from its UTF-8 length, the bytes past its tag and the
-   * varint that counts them.
+   * Counts a scalar `value` of `tag` into `held`: what holding it costs, and its Convex size, a
+   * string's from its UTF-8 length, `measured`.
    */
-  private static scalar(
-    held: Held,
-    value: ConvexValue,
-    tag: number,
-    message: Uint8Array,
-    start: number,
-    end: number,
-  ): void {
+  private static scalar(held: Held, value: ConvexValue, tag: number, measured: number): void {
     switch (tag) {
-      case Tag.STRING: {
-        let width = 1;
-        while (message[start + width] >= 0x80) width += 1;
+      case Tag.STRING:
         held.bytes += 24 + (typeof value === "string" ? value.length * 2 : 0);
-        held.size += 1 + end - start - width;
+        held.size += 2 + measured;
         return;
-      }
       case Tag.FLOAT64:
         held.bytes += 8;
         held.size += 9;
@@ -338,7 +364,7 @@ export class Reader {
     const tag = this.message[start];
     if (tag !== Tag.ARRAY && tag !== Tag.OBJECT) {
       const value = this.nested(depth);
-      Reader.scalar(held, value, tag, this.message, start, this.at);
+      Reader.scalar(held, value, tag, this.#measured);
       return value;
     }
     if (depth >= LIMITS.valueNesting) this.refuse("a value nested within the depth limit");
@@ -402,7 +428,7 @@ export class Reader {
       case Tag.TRUE:
         return true;
       case Tag.STRING:
-        return this.str();
+        return this.#text === undefined ? this.str() : this.string();
       case Tag.BYTES:
         return this.bytes().slice().buffer;
       case Tag.ARRAY:

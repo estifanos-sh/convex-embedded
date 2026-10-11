@@ -983,7 +983,7 @@ impl CommitResult {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Page {
     pub shape: Vec<String>,
-    pub rows: Vec<u8>,
+    pub records: Vec<u8>,
     pub cursor: Option<String>,
     pub versions: BTreeMap<String, i64>,
 }
@@ -993,7 +993,7 @@ impl Page {
         out.list(&self.shape, &mut |out, v0| {
             out.str(v0);
         });
-        out.bytes(&self.rows);
+        out.bytes(&self.records);
         out.option(self.cursor.as_ref(), &mut |out, v0| {
             out.str(v0);
         });
@@ -1006,7 +1006,7 @@ impl Page {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub shape: Vec<String>,
-    pub row: Vec<u8>,
+    pub records: Vec<u8>,
 }
 
 impl Row {
@@ -1014,7 +1014,7 @@ impl Row {
         out.list(&self.shape, &mut |out, v0| {
             out.str(v0);
         });
-        out.bytes(&self.row);
+        out.bytes(&self.records);
     }
 }
 

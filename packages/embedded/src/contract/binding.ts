@@ -243,12 +243,12 @@ export const BINDING_DECLARATION = {
     Page: {
       fields: {
         shape: "str[]",
-        rows: "bytes",
+        records: "bytes",
         cursor: "str?",
         versions: "i64{}",
       },
     },
-    Row: { fields: { shape: "str[]", row: "bytes" } },
+    Row: { fields: { shape: "str[]", records: "bytes" } },
     SearchRanked: {
       fields: {
         ids: "str[]",

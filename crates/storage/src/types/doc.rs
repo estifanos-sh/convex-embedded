@@ -197,9 +197,9 @@ pub enum DocAnswer {
 }
 
 /// One page of a scan. Each document crosses as the row its table stores: `rows` holds, in scan
-/// order, its id, its creation time's eight little-endian bytes, then its fields as its table's
-/// [`value::Shape`] of `shape` writes them, length first. A key page's rows hold no fields.
-/// `cursor` is `None` when the scan is exhausted.
+/// order, its id, its creation time and its fields as its table's [`value::Shape`] of `shape`
+/// writes them, every string's text gathered ahead of them (`data::Records`). `cursor` is `None`
+/// when the scan is exhausted.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Page {
     pub shape: Vec<String>,
@@ -210,65 +210,13 @@ pub struct Page {
     pub versions: std::collections::BTreeMap<String, i64>,
 }
 
-#[cold]
-#[inline(never)]
-fn unframed(refusal: value::Refusal) -> StorageError {
-    StorageError::Decode {
-        expected: "a page row",
-        index: refusal.at,
-        got: refusal.expected.to_owned(),
-    }
-}
-
 impl Page {}
 
-/// One document as the row its table stores, framed as one of [`Page::rows`]: its id, its
-/// creation time, then its fields as its table's [`value::Shape`] of `shape` writes them.
+/// One document as the row its table stores, framed as [`Page::rows`] frames each of its rows.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Row {
     pub shape: Vec<String>,
     pub row: Vec<u8>,
-}
-
-impl Row {
-    /// The document as the value a reader is handed: its fields beside `_id` and `_creationTime`.
-    pub fn document(&self) -> Result<value::Value, StorageError> {
-        documents(&self.shape, &self.row)?.pop().ok_or_else(|| {
-            unframed(value::Refusal {
-                at: 0,
-                expected: "a document row",
-            })
-        })
-    }
-}
-
-fn framed(rows: &[u8]) -> impl Iterator<Item = Result<(&str, f64, &[u8]), StorageError>> {
-    let mut input = value::Reader::new(rows);
-    let mut failed = false;
-    std::iter::from_fn(move || {
-        if failed || input.at() == rows.len() {
-            return None;
-        }
-        let row = (|| Ok((input.text()?, input.f64()?, input.slice()?)))().map_err(unframed);
-        failed = row.is_err();
-        Some(row)
-    })
-}
-
-fn documents(shape: &[String], rows: &[u8]) -> Result<Vec<value::Value>, StorageError> {
-    let shape = value::Shape::new(shape.iter().cloned());
-    framed(rows)
-        .map(|row| {
-            let (id, creation_time, data) = row?;
-            let mut fields = shape.decode(data).map_err(unframed)?;
-            fields.insert("_id".to_owned(), value::Value::String(id.to_owned()));
-            fields.insert(
-                "_creationTime".to_owned(),
-                value::Value::Float64(creation_time),
-            );
-            Ok(value::Value::Object(fields))
-        })
-        .collect()
 }
 
 /// A `doc_write`: the document plus its extracted column values. Mirrors the TS `DocWrite`.
