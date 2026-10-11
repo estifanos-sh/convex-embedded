@@ -7,10 +7,12 @@ mod device;
 mod diff;
 mod id;
 mod op;
+mod pages;
 mod visible;
 
-pub use device::{Device, Error};
+pub use device::{Device, Error, State};
 pub use diff::Diff;
 pub use id::{Hash, Scalar, Writer, SCALAR, WRITER};
 pub use op::{Change, Entry, Op, Record};
+pub use pages::{leaves, Builder, Child, Id, Items, Load, Page, Tree};
 pub use visible::{Digest, Run, Runs};

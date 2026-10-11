@@ -1,12 +1,13 @@
 //! A device over stdin and stdout, for the Node harness that talks to the deployment
 //! (`packages/embedded/bench/proto`): one JSON command a line, one JSON answer a line. Byte
-//! fields travel base64. `state` reports the process's counted heap: the field's resident memory.
+//! fields travel base64; every command but `open` names its field. `state` reports the process's
+//! counted heap: the fields' resident memory.
 
 use std::io::{BufRead, Write};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use proto::{Device, Entry, Runs};
+use proto::{Device, Entry};
 use serde_json::{json, Value as Json};
 
 #[global_allocator]
@@ -28,36 +29,40 @@ fn number(value: &Json) -> u32 {
 fn handle(device: &mut Option<Device>, command: &Json) -> Result<Json, String> {
     let op = command["op"].as_str().unwrap_or("");
     if op == "open" {
-        *device = Some(
-            Device::open(
-                command["dir"].as_str().unwrap_or("."),
-                command["deployment"].as_str().unwrap_or(""),
-                command["replica"].as_str().unwrap_or(""),
-            )
-            .map_err(|error| format!("{error:?}"))?,
-        );
-        let writer = device
-            .as_ref()
-            .map_or_else(Vec::new, |device| device.writer().0.to_vec());
-        return Ok(
-            json!({ "ok": true, "writer": STANDARD.encode(writer), "seq": device.as_ref().map_or(0, Device::seq) }),
-        );
+        let opened = Device::open(
+            command["dir"].as_str().unwrap_or("."),
+            command["deployment"].as_str().unwrap_or(""),
+            command["replica"].as_str().unwrap_or(""),
+        )
+        .map_err(|error| format!("{error:?}"))?;
+        let writer = STANDARD.encode(opened.writer().0);
+        *device = Some(opened);
+        return Ok(json!({ "ok": true, "writer": writer }));
     }
     let device = device.as_mut().ok_or("not open")?;
+    let field = command["field"].as_str().unwrap_or("");
+    let failed = |error: proto::Error| format!("{error:?}");
     match op {
+        "seq" => Ok(json!({ "ok": true, "seq": device.seq(field).map_err(failed)? })),
         "edit" => {
             let record = device
                 .edit(
+                    field,
                     number(&command["pos"]),
                     number(&command["remove"]),
                     command["text"].as_str().unwrap_or(""),
                 )
-                .map_err(|error| format!("{error:?}"))?;
+                .map_err(failed)?;
+            let image = command["image"]
+                .as_bool()
+                .unwrap_or(false)
+                .then(|| device.text(field));
             Ok(json!({
                 "counter": record.counter,
                 "base": record.base,
                 "record": STANDARD.encode(record.encode()),
-                "len": device.text().chars().count(),
+                "len": device.len(field),
+                "text": image,
             }))
         }
         "answer" => {
@@ -65,8 +70,8 @@ fn handle(device: &mut Option<Device>, command: &Json) -> Result<Json, String> {
             for entry in command["entries"].as_array().ok_or("no entries")? {
                 entries.push(Entry::decode(&bytes(entry)?).map_err(|error| format!("{error:?}"))?);
             }
-            match device.answer(&entries) {
-                Ok(()) => Ok(json!({ "ok": true, "seq": device.seq() })),
+            match device.answer(field, &entries) {
+                Ok(()) => Ok(json!({ "ok": true, "seq": device.seq(field).map_err(failed)? })),
                 Err(proto::Error::Gap { holds, answer }) => {
                     Ok(json!({ "ok": false, "gap": true, "holds": holds, "answer": answer }))
                 }
@@ -74,35 +79,41 @@ fn handle(device: &mut Option<Device>, command: &Json) -> Result<Json, String> {
             }
         }
         "snapshot" => {
-            let runs =
-                Runs::decode(&bytes(&command["runs"])?).map_err(|error| format!("{error:?}"))?;
+            let mut pages = Vec::new();
+            for page in command["pages"].as_array().ok_or("no pages")? {
+                pages.push(bytes(page)?);
+            }
             let root: [u8; 32] = bytes(&command["root"])?
                 .try_into()
                 .map_err(|_| "a root is 32 bytes")?;
             device
-                .snapshot(command["seq"].as_u64().unwrap_or(0), runs, root)
-                .map_err(|error| format!("{error:?}"))?;
-            Ok(json!({ "ok": true, "seq": device.seq() }))
+                .snapshot(field, command["seq"].as_u64().unwrap_or(0), &pages, root)
+                .map_err(failed)?;
+            Ok(
+                json!({ "ok": true, "seq": device.seq(field).map_err(failed)?, "len": device.len(field) }),
+            )
         }
         "settle" => {
             device
                 .settle(
+                    field,
                     command["counter"].as_u64().unwrap_or(0),
                     command["merged"].as_bool().unwrap_or(true),
                 )
-                .map_err(|error| format!("{error:?}"))?;
-            Ok(json!({ "ok": true }))
+                .map_err(failed)?;
+            Ok(json!({ "ok": true, "len": device.len(field) }))
         }
         "state" => {
             let usage = HEAP.process();
-            let root = device.root().map_err(|error| format!("{error:?}"))?;
+            let state = device.state(field).map_err(failed)?;
             Ok(json!({
-                "text": device.text(),
-                "canonical": device.canonical_text().map_err(|error| format!("{error:?}"))?,
-                "seq": device.seq(),
-                "pending": device.pending(),
-                "divergences": device.divergences(),
-                "root": STANDARD.encode(root),
+                "text": state.text,
+                "canonical": state.canonical,
+                "seq": state.seq,
+                "pending": state.pending,
+                "divergences": state.divergences,
+                "archive": state.archive,
+                "root": STANDARD.encode(state.root),
                 "live": usage.live,
                 "peak": usage.peak,
             }))

@@ -1,6 +1,6 @@
-//! The visible identity-bearing state of a text field and its digest (protocol §2.5): runs of
-//! id-consecutive scalars, cut into leaves of at most 256 at every offset that is a multiple of
-//! 256, grouped into pages by content-defined levels, and hashed to one root.
+//! The visible identity-bearing state of a text field and its digest's primitives (protocol
+//! §2.5): runs of id-consecutive scalars, cut into leaves of at most 256 at every offset that is a
+//! multiple of 256, which `pages` groups into content-defined pages hashed to one root.
 
 use value::{Reader, Refusal, Writer as Bytes};
 
@@ -45,7 +45,7 @@ impl Run {
         tail
     }
 
-    fn joins(&self, next: &Self) -> bool {
+    pub(crate) fn joins(&self, next: &Self) -> bool {
         !self.is_empty() && self.first.add(self.len() - 1).precedes(&next.first)
     }
 }
@@ -141,13 +141,6 @@ impl Runs {
         }
     }
 
-    /// Split off the runs past the first half of the scalars.
-    #[must_use]
-    pub fn halve(&mut self) -> Self {
-        let index = self.cut(self.len() / 2);
-        Self(self.0.split_off(index))
-    }
-
     pub fn write(&self, out: &mut Bytes) {
         out.count(self.0.len());
         for run in &self.0 {
@@ -186,55 +179,23 @@ impl Runs {
     }
 }
 
-/// A page's child: its key and its digest.
-type Child = ([u8; 29], [u8; 32]);
-
-/// The visible digest, built from the field's runs in visible order, a page of runs at a time.
-#[derive(Default)]
-pub struct Digest {
-    /// The run being gathered: maximal and id-consecutive across the runs fed.
-    pending: Option<Run>,
-    /// Per level, the open page's children (key and digest) and how many pages closed there.
-    levels: Vec<(Vec<Child>, usize)>,
-}
+/// The digest's primitives (§2.5), which the paged tree (`pages`) composes.
+pub struct Digest;
 
 impl Digest {
-    pub fn feed(&mut self, runs: &[Run]) {
-        for run in runs {
-            match &mut self.pending {
-                Some(pending) if pending.joins(run) => pending.text.push_str(&run.text),
-                _ => {
-                    if let Some(done) = self.pending.replace(run.clone()) {
-                        self.leaves(&done);
-                    }
-                }
-            }
-        }
+    /// A leaf's digest: `H(leaf, 0x01 ‖ scalar(first) ‖ u16be(n) ‖ lp(utf8))`.
+    #[must_use]
+    pub fn leaf(run: &Run) -> [u8; 32] {
+        let mut leaf = vec![TEXT];
+        leaf.extend_from_slice(&run.first.bytes());
+        leaf.extend_from_slice(&u16::try_from(run.len()).unwrap_or(u16::MAX).to_be_bytes());
+        leaf.extend_from_slice(&Hash::lp(run.text.as_bytes()));
+        Hash::of("leaf", &[&leaf])
     }
 
-    /// Cut a maximal run into leaves at offsets that are multiples of 256.
-    fn leaves(&mut self, run: &Run) {
-        let mut at = 0u32;
-        let len = run.len();
-        let chars: Vec<(usize, char)> = run.text.char_indices().collect();
-        while at < len {
-            let offset = u32::from(run.first.offset) + at;
-            let take = (LEAF - offset % LEAF).min(len - at);
-            let start = chars[at as usize].0;
-            let end = chars
-                .get((at + take) as usize)
-                .map_or(run.text.len(), |(byte, _)| *byte);
-            let first = run.first.add(at);
-            let mut leaf = vec![TEXT];
-            leaf.extend_from_slice(&first.bytes());
-            leaf.extend_from_slice(&u16::try_from(take).unwrap_or(u16::MAX).to_be_bytes());
-            leaf.extend_from_slice(&Hash::lp(&run.text.as_bytes()[start..end]));
-            self.push(0, first.bytes(), Hash::of("leaf", &[&leaf]));
-            at += take;
-        }
-    }
-
-    fn level(key: &[u8; 29]) -> u8 {
+    /// `⌊clz256(H(level, key))/5⌋`, capped at 51: the content-defined boundary a key makes.
+    #[must_use]
+    pub fn level(key: &[u8; 29]) -> u8 {
         let hash = Hash::of("level", &[key]);
         let mut zeros = 0u32;
         for byte in hash {
@@ -248,65 +209,51 @@ impl Digest {
         u8::try_from(zeros / 5).unwrap_or(LEVEL_CAP).min(LEVEL_CAP)
     }
 
-    fn push(&mut self, level: usize, key: [u8; 29], digest: [u8; 32]) {
-        if self.levels.len() <= level {
-            self.levels.push((Vec::new(), 0));
-        }
-        self.levels[level].0.push((key, digest));
-        if usize::from(Self::level(&key)) > level {
-            self.close(level);
-        }
-    }
-
-    fn page(level: usize, children: &[Child]) -> [u8; 32] {
-        let mut bytes = vec![u8::try_from(level).unwrap_or(u8::MAX)];
+    /// `H(page, u8(level) ‖ u32be(count) ‖ child digests)`.
+    #[must_use]
+    pub fn page(level: u8, digests: &[[u8; 32]]) -> [u8; 32] {
+        let mut bytes = Vec::with_capacity(5 + 32 * digests.len());
+        bytes.push(level);
         bytes.extend_from_slice(
-            &u32::try_from(children.len())
+            &u32::try_from(digests.len())
                 .unwrap_or(u32::MAX)
                 .to_be_bytes(),
         );
-        for (_, digest) in children {
+        for digest in digests {
             bytes.extend_from_slice(digest);
         }
         Hash::of("page", &[&bytes])
     }
 
-    fn close(&mut self, level: usize) {
-        let children = std::mem::take(&mut self.levels[level].0);
-        self.levels[level].1 += 1;
-        if let Some((key, _)) = children.last() {
-            let key = *key;
-            self.push(level + 1, key, Self::page(level, &children));
-        }
-    }
-
-    /// The field's root: `H(root, 0x01 ‖ tree)`.
+    /// The field's root: `H(root, 0x01 ‖ tree)`, `tree = H(tree, u8(top) ‖ digest(top))`, or
+    /// `H(tree, 0xFF)` for an empty field.
     #[must_use]
-    pub fn finish(mut self) -> [u8; 32] {
-        if let Some(done) = self.pending.take() {
-            self.leaves(&done);
-        }
-        let mut level = 0;
-        let tree = loop {
-            let Some((open, closed)) = self.levels.get(level) else {
-                break Hash::of("tree", &[&[0xFF]]);
-            };
-            if *closed == 0 {
-                let top = Self::page(level, open);
-                break Hash::of("tree", &[&[u8::try_from(level).unwrap_or(u8::MAX)], &top]);
-            }
-            if !open.is_empty() {
-                self.close(level);
-            }
-            level += 1;
+    pub fn root(top: Option<([u8; 32], u8)>) -> [u8; 32] {
+        let tree = match top {
+            None => Hash::of("tree", &[&[0xFF]]),
+            Some((page, level)) => Hash::of("tree", &[&[level], &page]),
         };
         Hash::of("root", &[&[TEXT], &tree])
     }
 
-    #[must_use]
-    pub fn of(runs: &[Run]) -> [u8; 32] {
-        let mut digest = Self::default();
-        digest.feed(runs);
-        digest.finish()
+    /// Cut a maximal run into leaves at offsets that are multiples of 256.
+    pub fn cut(run: &Run, out: &mut Vec<Run>) {
+        let bounds: Vec<usize> = run
+            .text
+            .char_indices()
+            .map(|(byte, _)| byte)
+            .chain(std::iter::once(run.text.len()))
+            .collect();
+        let len = u32::try_from(bounds.len() - 1).unwrap_or(u32::MAX);
+        let mut at = 0u32;
+        while at < len {
+            let offset = u32::from(run.first.offset) + at;
+            let take = (LEAF - offset % LEAF).min(len - at);
+            out.push(Run {
+                first: run.first.add(at),
+                text: run.text[bounds[at as usize]..bounds[(at + take) as usize]].to_owned(),
+            });
+            at += take;
+        }
     }
 }

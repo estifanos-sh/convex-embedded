@@ -1,8 +1,11 @@
-//! A device's text field under protocol v19 (§4.1): the value is resident; the canonical branch
-//! (its id runs and text, in pages), the walker's events and the pending records live in the
-//! store. A write authors a record against the canonical seq `S` it stands on; the overlay is the
-//! canonical state with the pending records rebased by the walker; each answer page applies its
-//! canonical ops, checking every expected id, and checks the visible root (§2.6).
+//! A device's replica under protocol v19 (§4.1): one store, one writer, and one record counter
+//! for every field it writes (finding 8: a counter is the replica's, and a record names its field).
+//! Per text field the value is resident; the canonical branch (the visible tree's pages, `pages`),
+//! the walker's events, the pending records and the archive live in the store. A write authors a
+//! record against the canonical seq `S` it stands on; the overlay is the canonical state with the
+//! pending records rebased by the walker; each answer page applies its canonical ops through the
+//! tree, checking every expected id, and checks the visible root (§2.6), at a cost of the pages
+//! its ops touch.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -11,16 +14,17 @@ use std::sync::Arc;
 
 use lsm::{Batch, Engine, FsIo, Next, Options, Order, Wake};
 use value::{Reader, Refusal, Writer as Bytes};
-use walker::{Branch, Edit, Entries, Entry as GraphEntry, Lv, Run as LogRun, Sequence, Source};
+use walker::{
+    Branch, Edit, Entries, Entry as GraphEntry, Length, Lv, Run as LogRun, Sequence, Source, Walker,
+};
 
 use crate::diff::Diff;
-use crate::id::{Scalar, Writer};
+use crate::id::{Hash, Writer};
 use crate::op::{Change, Entry, Op, Record};
-use crate::visible::{Digest, Runs};
+use crate::pages::{Builder, Id, Items, Load, Page, Tree};
+use crate::visible::{Digest, Run};
 
-/// The most runs a canonical page holds before it halves.
-const PAGE_RUNS: usize = 64;
-const META: &[u8] = b"m";
+const REPLICA: &[u8] = b"r";
 
 #[derive(Debug)]
 pub enum Error {
@@ -90,96 +94,112 @@ impl Sequence<char> for Text {
     }
 }
 
-/// What the device keeps beside its store: small and fixed per field but for the page index.
+/// What a field keeps beside its pages and events: fixed size but for the pending records.
 #[derive(Clone, Debug, Default)]
 struct Meta {
     seq: u64,
-    counter: u64,
     next: Lv,
     frontier: Vec<Lv>,
-    /// The canonical pages in visible order: their ids and scalar counts.
-    pages: Vec<(u32, u32)>,
-    next_page: u32,
+    /// The visible tree's top page and its level, and the scalars under it.
+    top: Option<(Id, u8)>,
+    count: u32,
     /// Each pending record's counter and the last event it authored.
     pending: BTreeMap<u64, Lv>,
+    /// Whether another writer's entry merged into the overlay while records were pending, so a
+    /// prediction may have parted from the canonical order (§2.8).
+    dirty: bool,
+    archived: u64,
+    /// The scalars of the snapshot the field's events stand on: what their empty version holds.
+    root: u32,
 }
 
 impl Meta {
     fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();
         out.u64(self.seq);
-        out.u64(self.counter);
         out.u32(self.next);
         out.count(self.frontier.len());
         for lv in &self.frontier {
             out.u32(*lv);
         }
-        out.count(self.pages.len());
-        for (id, count) in &self.pages {
-            out.u32(*id);
-            out.u32(*count);
-        }
-        out.u32(self.next_page);
+        out.option(self.top.as_ref(), &mut |out, (id, level)| {
+            out.bytes(id);
+            out.byte(*level);
+        });
+        out.u32(self.count);
         out.count(self.pending.len());
         for (counter, last) in &self.pending {
             out.u64(*counter);
             out.u32(*last);
         }
+        out.bool(self.dirty);
+        out.u64(self.archived);
+        out.u32(self.root);
         out.finish()
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
         let seq = reader.u64()?;
-        let counter = reader.u64()?;
         let next = reader.u32()?;
         let mut frontier = Vec::new();
         for _ in 0..reader.count()? {
             frontier.push(reader.u32()?);
         }
-        let mut pages = Vec::new();
-        for _ in 0..reader.count()? {
-            pages.push((reader.u32()?, reader.u32()?));
-        }
-        let next_page = reader.u32()?;
+        let top = reader.option(&mut |reader| {
+            let at = reader.at();
+            let id: Id = reader
+                .slice()?
+                .try_into()
+                .map_err(|_| reader.refusal_at(at, "a page id"))?;
+            Ok((id, reader.byte()?))
+        })?;
+        let count = reader.u32()?;
         let mut pending = BTreeMap::new();
         for _ in 0..reader.count()? {
             pending.insert(reader.u64()?, reader.u32()?);
         }
+        let dirty = reader.bool()?;
+        let archived = reader.u64()?;
+        let root = reader.u32()?;
         reader.finish()?;
         Ok(Self {
             seq,
-            counter,
             next,
             frontier,
-            pages,
-            next_page,
+            top,
+            count,
             pending,
+            dirty,
+            archived,
+            root,
         })
     }
 }
 
-fn event_key(lv: Lv) -> Vec<u8> {
-    let mut key = b"e".to_vec();
-    key.extend_from_slice(&lv.to_be_bytes());
-    key
-}
-
-fn page_key(id: u32) -> Vec<u8> {
-    let mut key = b"c".to_vec();
-    key.extend_from_slice(&id.to_be_bytes());
+/// A field's keys: `f ‖ lp(name) ‖ kind ‖ …`. Pages are scoped to their field (`Field(fieldId)`,
+/// §P3), so a superseded page is dropped without counting references across fields.
+fn key(prefix: &[u8], kind: u8, rest: &[u8]) -> Vec<u8> {
+    let mut key = prefix.to_vec();
+    key.push(kind);
+    key.extend_from_slice(rest);
     key
 }
 
 /// The walker's events, read from the store: one record a run, keyed by its first event.
 struct Events {
     engine: Arc<Engine>,
+    prefix: Vec<u8>,
     /// The first event of every stored run, ascending: the one index the store needs resident.
     starts: Vec<Lv>,
     next: Lv,
 }
 
 impl Events {
+    fn key(&self, lv: Lv) -> Vec<u8> {
+        key(&self.prefix, b'e', &lv.to_be_bytes())
+    }
+
     fn encode(run: &LogRun<char>, parents: &[Lv]) -> Vec<u8> {
         let mut out = Bytes::new();
         out.u32(run.start);
@@ -193,10 +213,13 @@ impl Events {
                 out.u32(*pos);
                 out.str(&content.iter().collect::<String>());
             }
-            Edit::Delete { pos, len, .. } => {
+            Edit::Delete {
+                pos, len, content, ..
+            } => {
                 out.byte(1);
                 out.u32(*pos);
                 out.u32(*len);
+                out.str(&content.iter().collect::<String>());
             }
         }
         out.finish()
@@ -218,7 +241,7 @@ impl Events {
                 pos: reader.u32()?,
                 len: reader.u32()?,
                 forward: true,
-                content: Vec::new(),
+                content: reader.str()?.chars().collect(),
             },
         };
         reader.finish()?;
@@ -236,7 +259,7 @@ impl Events {
     fn load(&self, version: Lv) -> (GraphEntry, LogRun<char>) {
         let at = self.starts.partition_point(|start| *start <= version);
         let start = self.starts[at.saturating_sub(1)];
-        let bytes = self.engine.read(&event_key(start)).ok().flatten();
+        let bytes = self.engine.read(&self.key(start)).ok().flatten();
         bytes
             .and_then(|bytes| Self::decode(&bytes).ok())
             .unwrap_or_else(|| {
@@ -257,6 +280,10 @@ impl Events {
                     },
                 )
             })
+    }
+
+    fn history_dominators(&self, versions: &[Lv]) -> Vec<Lv> {
+        (self as &dyn Source<char>).history().dominators(versions)
     }
 }
 
@@ -284,151 +311,72 @@ impl Source<char> for Events {
     }
 }
 
-pub struct Device {
-    writer: Writer,
+/// The field's pages in the store.
+struct Stored<'a> {
+    engine: &'a Engine,
+    prefix: &'a [u8],
+}
+
+impl Load for Stored<'_> {
+    fn load(&self, id: &Id) -> Result<Page, Error> {
+        let bytes = self
+            .engine
+            .read(&key(self.prefix, b'p', id))?
+            .ok_or(Error::Mismatch("a page the tree names"))?;
+        Ok(Page::decode(&bytes)?)
+    }
+}
+
+struct Field {
+    prefix: Vec<u8>,
     meta: Meta,
     events: Events,
     view: Branch<Text>,
     divergences: u64,
 }
 
-impl Device {
-    pub fn open(dir: &str, deployment: &str, replica: &str) -> Result<Self, Error> {
-        let io = Arc::new(FsIo::open(dir)?);
-        // A store's memtable and block cache are its own, shared by every field it holds; the
-        // prototype keeps them small so what the process holds is the field's.
-        let options = Options {
-            backlog: 256 * 1024,
-            cache: 256 * 1024,
-            ..Options::default()
+impl Field {
+    fn meta_key(&self) -> Vec<u8> {
+        key(&self.prefix, b'm', &[])
+    }
+
+    /// The canonical text, read from the store: O(field), for opening and repairs.
+    fn canonical_text(&self) -> Result<String, Error> {
+        let stored = Stored {
+            engine: &self.events.engine,
+            prefix: &self.prefix,
         };
-        let engine = Arc::new(Engine::open_with(io, "proto", options)?);
-        let meta = match engine.read(META)? {
-            Some(bytes) => Meta::decode(&bytes)?,
-            None => Meta::default(),
-        };
-        let mut starts = Vec::new();
-        for (key, _) in engine.transaction().scan(
-            Bound::Included(b"e".as_slice()),
-            Bound::Excluded(b"f".as_slice()),
-            Order::Asc,
-            usize::MAX,
-        )? {
-            if let Some(bytes) = key.get(1..5) {
-                starts.push(u32::from_be_bytes(bytes.try_into().unwrap_or([0; 4])));
-            }
-        }
-        let events = Events {
-            engine,
-            starts,
-            next: meta.next,
-        };
-        let mut device = Self {
-            writer: Writer::replica(deployment, replica),
-            view: Branch::new(Text::default(), Vec::new()),
-            meta,
-            events,
-            divergences: 0,
-        };
-        device.reset_view()?;
-        Ok(device)
+        let leaves = Tree::new(&stored, self.meta.top, self.meta.count).leaves()?;
+        Ok(leaves.iter().map(|run| run.text.as_str()).collect())
     }
 
-    #[must_use]
-    pub const fn writer(&self) -> Writer {
-        self.writer
-    }
-
-    #[must_use]
-    pub fn text(&self) -> &str {
-        &self.view.content.text
-    }
-
-    #[must_use]
-    pub const fn seq(&self) -> u64 {
-        self.meta.seq
-    }
-
-    #[must_use]
-    pub fn pending(&self) -> usize {
-        self.meta.pending.len()
-    }
-
-    #[must_use]
-    pub const fn divergences(&self) -> u64 {
-        self.divergences
-    }
-
-    /// Commit `batch`, then take the fold and merge step the commit owes: the device is its own
-    /// store's host, so nothing else runs the engine's maintenance.
-    fn commit(&self, batch: Batch) -> Result<(), Error> {
-        let engine = &self.events.engine;
-        engine.commit(batch, false)?;
-        if let Next::Step { budget } = engine.maintenance().wake(Wake::Commit)? {
-            engine.maintenance().step(budget)?;
-        }
-        Ok(())
-    }
-
-    fn page(&self, id: u32, cache: &mut HashMap<u32, Runs>) -> Result<(), Error> {
-        if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(id) {
-            let runs = match self.events.engine.read(&page_key(id))? {
-                Some(bytes) => Runs::decode(&bytes)?,
-                None => Runs::default(),
-            };
-            slot.insert(runs);
-        }
-        Ok(())
-    }
-
-    /// The canonical runs, page by page, in visible order.
-    fn canonical(&self) -> Result<Vec<Runs>, Error> {
-        let mut out = Vec::with_capacity(self.meta.pages.len());
-        for (id, _) in &self.meta.pages {
-            out.push(match self.events.engine.read(&page_key(*id))? {
-                Some(bytes) => Runs::decode(&bytes)?,
-                None => Runs::default(),
-            });
-        }
-        Ok(out)
-    }
-
-    /// The canonical text, read from the store.
-    pub fn canonical_text(&self) -> Result<String, Error> {
-        Ok(self.canonical()?.iter().map(Runs::text).collect())
-    }
-
-    /// The canonical visible root, read from the store.
-    pub fn root(&self) -> Result<[u8; 32], Error> {
-        let mut digest = Digest::default();
-        for runs in self.canonical()? {
-            digest.feed(&runs.0);
-        }
-        Ok(digest.finish())
-    }
-
-    /// The overlay rebuilt: the canonical text with every pending record merged by the walker.
-    fn reset_view(&mut self) -> Result<(), Error> {
-        let text = self.canonical_text()?;
-        self.view = Branch::new(Text::new(text), self.meta.frontier.clone());
+    fn reset_view(&mut self, text: String) {
+        self.view = Branch::rooted(Text::new(text), self.meta.frontier.clone(), self.meta.root);
         let pending: Vec<Lv> = self.meta.pending.values().copied().collect();
         if !pending.is_empty() {
             self.view.merge(&self.events, &pending);
         }
-        Ok(())
     }
 
-    /// Append `changes` as events, the first standing on `parents`; answers the last event.
-    fn append(&mut self, batch: &mut Batch, parents: &[Lv], changes: &[Change]) -> Option<Lv> {
+    /// Append `changes` as events, the first standing on `parents`, each delete keeping the text
+    /// it removed; answers the last event.
+    fn append(
+        &mut self,
+        batch: &mut Batch,
+        parents: &[Lv],
+        changes: &[Change],
+        removed: &str,
+    ) -> Option<Lv> {
         let mut parents = parents.to_vec();
         let mut last = None;
+        let mut taken = removed.chars();
         for change in changes {
             let edit = match change {
                 Change::Delete { rank, len } => Edit::Delete {
                     pos: *rank,
                     len: *len,
                     forward: true,
-                    content: Vec::new(),
+                    content: taken.by_ref().take(*len as usize).collect(),
                 },
                 Change::Insert { rank, text } => Edit::Insert {
                     pos: *rank,
@@ -441,7 +389,7 @@ impl Device {
                 continue;
             }
             let run = LogRun { start, edit };
-            batch.write(event_key(start), Events::encode(&run, &parents));
+            batch.write(self.events.key(start), Events::encode(&run, &parents));
             self.events.starts.push(start);
             self.meta.next = start + len;
             self.events.next = self.meta.next;
@@ -451,87 +399,305 @@ impl Device {
         last
     }
 
+    fn rollback(&mut self, saved: Meta) {
+        self.events.starts.retain(|start| *start < saved.next);
+        self.events.next = saved.next;
+        self.meta = saved;
+    }
+}
+
+pub struct Device {
+    engine: Arc<Engine>,
+    writer: Writer,
+    counter: u64,
+    fields: HashMap<String, Field>,
+}
+
+impl Device {
+    pub fn open(dir: &str, deployment: &str, replica: &str) -> Result<Self, Error> {
+        let io = Arc::new(FsIo::open(dir)?);
+        // A store's memtable and block cache are its own, shared by every field it holds; the
+        // prototype keeps them small so what the process holds is the fields'.
+        let options = Options {
+            backlog: 256 * 1024,
+            cache: 256 * 1024,
+            ..Options::default()
+        };
+        let engine = Arc::new(Engine::open_with(io, "proto", options)?);
+        let counter = match engine.read(REPLICA)? {
+            Some(bytes) => {
+                let mut reader = Reader::new(&bytes);
+                let counter = reader.u64()?;
+                reader.finish()?;
+                counter
+            }
+            None => 0,
+        };
+        Ok(Self {
+            engine,
+            writer: Writer::replica(deployment, replica),
+            counter,
+            fields: HashMap::new(),
+        })
+    }
+
+    #[must_use]
+    pub const fn writer(&self) -> Writer {
+        self.writer
+    }
+
+    /// The field named `name`, opened from the store on first use.
+    fn field(&mut self, name: &str) -> Result<&mut Field, Error> {
+        if !self.fields.contains_key(name) {
+            let mut prefix = b"f".to_vec();
+            prefix.extend_from_slice(&Hash::lp(name.as_bytes()));
+            let meta = match self.engine.read(&key(&prefix, b'm', &[]))? {
+                Some(bytes) => Meta::decode(&bytes)?,
+                None => Meta::default(),
+            };
+            let low = key(&prefix, b'e', &[]);
+            let high = key(&prefix, b'f', &[]);
+            let mut starts = Vec::new();
+            for (key, _) in self.engine.transaction().scan(
+                Bound::Included(low.as_slice()),
+                Bound::Excluded(high.as_slice()),
+                Order::Asc,
+                usize::MAX,
+            )? {
+                if let Some(bytes) = key.get(low.len()..low.len() + 4) {
+                    starts.push(u32::from_be_bytes(bytes.try_into().unwrap_or([0; 4])));
+                }
+            }
+            let events = Events {
+                engine: Arc::clone(&self.engine),
+                prefix: prefix.clone(),
+                starts,
+                next: meta.next,
+            };
+            let mut field = Field {
+                prefix,
+                view: Branch::new(Text::default(), Vec::new()),
+                meta,
+                events,
+                divergences: 0,
+            };
+            let text = field.canonical_text()?;
+            field.reset_view(text);
+            self.fields.insert(name.to_owned(), field);
+        }
+        self.fields
+            .get_mut(name)
+            .ok_or(Error::Mismatch("a field just opened"))
+    }
+
+    /// Commit `batch`, then take the fold and merge step the commit owes: the device is its own
+    /// store's host, so nothing else runs the engine's maintenance.
+    fn commit(engine: &Engine, batch: Batch) -> Result<(), Error> {
+        engine.commit(batch, false)?;
+        if let Next::Step { budget } = engine.maintenance().wake(Wake::Commit)? {
+            engine.maintenance().step(budget)?;
+        }
+        Ok(())
+    }
+
+    pub fn seq(&mut self, name: &str) -> Result<u64, Error> {
+        Ok(self.field(name)?.meta.seq)
+    }
+
+    #[must_use]
+    pub fn len(&self, name: &str) -> usize {
+        self.fields
+            .get(name)
+            .map_or(0, |field| field.view.content.chars)
+    }
+
+    /// The field's overlay: what its handler reads.
+    #[must_use]
+    pub fn text(&self, name: &str) -> Option<String> {
+        self.fields
+            .get(name)
+            .map(|field| field.view.content.text.clone())
+    }
+
     /// The handler's write on the device: `remove` scalars at `pos` replaced by `text`. Answers
     /// the record it authors, against the canonical seq this device holds and its earlier
-    /// records.
-    pub fn edit(&mut self, pos: u32, remove: u32, text: &str) -> Result<Record, Error> {
-        let base = self.view.content.text.clone();
+    /// records, numbered by the replica's one counter.
+    pub fn edit(&mut self, name: &str, pos: u32, remove: u32, text: &str) -> Result<Record, Error> {
+        let counter = self.counter;
+        let engine = Arc::clone(&self.engine);
+        let field = self.field(name)?;
+        let base = field.view.content.text.clone();
         let mut written = Text::new(base.clone());
         written.remove(pos as usize, remove as usize);
         written.insert(pos as usize, &text.chars().collect::<Vec<_>>());
         let changes = Diff::changes(&base, &written.text);
+        let removed = Diff::removed(&base, &changes);
         let record = Record {
-            counter: self.meta.counter,
-            base: self.meta.seq,
+            counter,
+            base: field.meta.seq,
             changes,
         };
         let mut batch = Batch::new();
-        let parents = self.view.version.clone();
-        if let Some(last) = self.append(&mut batch, &parents, &record.changes) {
-            self.meta.pending.insert(record.counter, last);
+        let parents = field.view.version.clone();
+        if let Some(last) = field.append(&mut batch, &parents, &record.changes, &removed) {
+            field.meta.pending.insert(record.counter, last);
         }
-        self.meta.counter += 1;
-        batch.write(META, self.meta.encode());
-        self.commit(batch)?;
-        if let Some(last) = self.meta.pending.get(&record.counter).copied() {
-            self.view.merge(&self.events, &[last]);
+        batch.write(field.meta_key(), field.meta.encode());
+        let mut replica = Bytes::new();
+        replica.u64(counter + 1);
+        batch.write(REPLICA.to_vec(), replica.finish());
+        Self::commit(&engine, batch)?;
+        if let Some(last) = field.meta.pending.get(&record.counter).copied() {
+            field.view.merge(&field.events, &[last]);
         }
+        self.counter = counter + 1;
         Ok(record)
     }
 
     /// The push's answer for record `counter`: a Head outcome never becomes canonical as this
-    /// device's, so its events leave the overlay.
-    pub fn settle(&mut self, counter: u64, merged: bool) -> Result<(), Error> {
+    /// device's, so its events leave the overlay, and its after-image (the field as the device
+    /// rendered it after the write, §2.7) is archived as a `rejected` revision.
+    pub fn settle(&mut self, name: &str, counter: u64, merged: bool) -> Result<(), Error> {
+        let field = self.field(name)?;
         if merged {
             return Ok(());
         }
-        if self.meta.pending.remove(&counter).is_some() {
-            let mut batch = Batch::new();
-            batch.write(META, self.meta.encode());
-            self.commit(batch)?;
-            self.repair()?;
-        }
-        Ok(())
+        let Some(last) = field.meta.pending.remove(&counter) else {
+            return Ok(());
+        };
+        let content: Vec<char> = field.view.content.text.chars().collect();
+        let image = Walker::render(
+            &field.events,
+            &field.view.version,
+            &content,
+            Length::Rooted {
+                shown: content.len(),
+                root: field.meta.root,
+            },
+            &[last],
+        )
+        .ok_or(Error::Mismatch("a record's after-image"))?;
+        let mut batch = Batch::new();
+        batch.write(
+            key(&field.prefix, b'a', &counter.to_be_bytes()),
+            image.into_iter().collect::<String>().into_bytes(),
+        );
+        field.meta.archived += 1;
+        field.meta.dirty = true;
+        batch.write(field.meta_key(), field.meta.encode());
+        Self::commit(&field.events.engine, batch)?;
+        Self::repair(field)
     }
 
     /// With nothing pending the overlay is the canonical state; a prediction that parted from it
-    /// (law "Hidden", §2.8) is replaced.
-    fn repair(&mut self) -> Result<(), Error> {
-        if !self.meta.pending.is_empty() {
+    /// (law "Hidden", §2.8) is replaced. Only a drain after another writer's entry merged over
+    /// pending records, or a record answered Head, can part, so only that reads the canonical
+    /// text.
+    fn repair(field: &mut Field) -> Result<(), Error> {
+        if !field.meta.pending.is_empty() || !field.meta.dirty {
             return Ok(());
         }
-        let canonical = self.canonical_text()?;
-        if canonical != self.view.content.text {
-            self.divergences += 1;
+        let canonical = field.canonical_text()?;
+        if canonical != field.view.content.text {
+            field.divergences += 1;
         }
-        self.view = Branch::new(Text::new(canonical), self.meta.frontier.clone());
-        Ok(())
+        field.view = Branch::rooted(
+            Text::new(canonical),
+            field.meta.frontier.clone(),
+            field.meta.root,
+        );
+        field.meta.dirty = false;
+        let mut batch = Batch::new();
+        batch.write(field.meta_key(), field.meta.encode());
+        Self::commit(&field.events.engine, batch)
     }
 
-    /// The page holding scalar `rank`, its index and the rank within it; an insert at the end
-    /// lands in the last page.
-    fn find(&self, rank: u32, inserting: bool) -> Option<(usize, u32)> {
-        let mut left = rank;
-        for (index, (_, count)) in self.meta.pages.iter().enumerate() {
-            if left < *count || (inserting && left == *count && index + 1 == self.meta.pages.len())
-            {
-                return Some((index, left));
-            }
-            left -= count;
-        }
-        None
-    }
-
-    fn id(&self, rank: u32, cache: &mut HashMap<u32, Runs>) -> Result<Option<Scalar>, Error> {
-        let Some((index, local)) = self.find(rank, false) else {
-            return Ok(None);
+    /// Install one answer page of canonical entries (§4.1): apply each entry's ops through the
+    /// tree, checking expected ids; merge other writers' entries into the overlay; check the
+    /// root after the last entry; commit the page in one transaction.
+    pub fn answer(&mut self, name: &str, entries: &[Entry]) -> Result<(), Error> {
+        let writer = self.writer;
+        let engine = Arc::clone(&self.engine);
+        let field = self.field(name)?;
+        let saved = field.meta.clone();
+        let mut batch = Batch::new();
+        let mut merged: Vec<Lv> = Vec::new();
+        let mut root = None;
+        let prefix = field.prefix.clone();
+        let stored = Stored {
+            engine: &engine,
+            prefix: &prefix,
         };
-        let id = self.meta.pages[index].0;
-        self.page(id, cache)?;
-        Ok(cache.get(&id).and_then(|runs| runs.id(local)))
+        let mut tree = Tree::new(&stored, field.meta.top, field.meta.count);
+        let result = (|| {
+            for entry in entries {
+                if entry.seq <= field.meta.seq {
+                    continue;
+                }
+                if entry.seq != field.meta.seq + 1 {
+                    return Err(Error::Gap {
+                        holds: field.meta.seq,
+                        answer: entry.seq,
+                    });
+                }
+                let mut changes = Vec::with_capacity(entry.ops.len());
+                let mut removed = String::new();
+                for op in &entry.ops {
+                    changes.push(Self::apply(&mut tree, op, &mut removed)?);
+                }
+                let own = entry.writer == writer && field.meta.pending.contains_key(&entry.counter);
+                if own {
+                    if let Some(last) = field.meta.pending.remove(&entry.counter) {
+                        let mut both = field.meta.frontier.clone();
+                        both.push(last);
+                        field.meta.frontier = field.events.history_dominators(&both);
+                    }
+                } else {
+                    if !field.meta.pending.is_empty() {
+                        field.meta.dirty = true;
+                    }
+                    let parents = field.meta.frontier.clone();
+                    if let Some(last) = field.append(&mut batch, &parents, &changes, &removed) {
+                        field.meta.frontier = vec![last];
+                        merged.push(last);
+                    }
+                }
+                field.meta.seq = entry.seq;
+                root = Some(entry.root);
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            field.rollback(saved);
+            return Err(error);
+        }
+        let Some(root) = root else {
+            return Ok(());
+        };
+        if tree.root() != root {
+            field.rollback(saved);
+            return Err(Error::Mismatch("the visible root"));
+        }
+        let (written, dropped) = tree.changes();
+        for page in written {
+            batch.write(key(&prefix, b'p', &page.id), page.encode());
+        }
+        for id in dropped {
+            batch.delete(key(&prefix, b'p', &id));
+        }
+        field.meta.top = tree.top();
+        field.meta.count = tree.count();
+        batch.write(field.meta_key(), field.meta.encode());
+        Self::commit(&engine, batch)?;
+        if !merged.is_empty() {
+            field.view.merge(&field.events, &merged);
+        }
+        Self::repair(field)
     }
 
-    fn apply(&mut self, op: &Op, cache: &mut HashMap<u32, Runs>) -> Result<(), Error> {
+    /// Apply one canonical op through the tree, checking the ids it expects; answers it as a
+    /// change, and adds what a delete removed to `removed`.
+    fn apply(tree: &mut Tree<'_>, op: &Op, removed: &mut String) -> Result<Change, Error> {
         match op {
             Op::Insert {
                 rank,
@@ -539,181 +705,118 @@ impl Device {
                 first,
                 text,
             } => {
-                let held = if *rank == 0 {
-                    None
-                } else {
-                    self.id(rank - 1, cache)?
-                };
-                if held != *left {
+                let held = if *rank == 0 { None } else { tree.id(rank - 1)? };
+                if held != *left || *rank > tree.count() {
                     return Err(Error::Mismatch("an insert's left id"));
                 }
-                if self.meta.pages.is_empty() {
-                    self.meta.pages.push((self.meta.next_page, 0));
-                    self.meta.next_page += 1;
-                }
-                let (index, local) = self
-                    .find(*rank, true)
-                    .ok_or(Error::Mismatch("an insert's rank"))?;
-                let id = self.meta.pages[index].0;
-                self.page(id, cache)?;
-                let runs = cache.get_mut(&id).ok_or(Error::Mismatch("a page"))?;
-                runs.insert(local, *first, text);
-                self.meta.pages[index].1 += u32::try_from(text.chars().count()).unwrap_or(0);
-                if runs.0.len() > PAGE_RUNS {
-                    let tail = runs.halve();
-                    let moved = tail.len();
-                    let fresh = self.meta.next_page;
-                    self.meta.next_page += 1;
-                    cache.insert(fresh, tail);
-                    self.meta.pages[index].1 -= moved;
-                    self.meta.pages.insert(index + 1, (fresh, moved));
-                }
+                tree.replace(
+                    *rank,
+                    *rank,
+                    &[Run {
+                        first: *first,
+                        text: text.clone(),
+                    }],
+                )?;
+                Ok(Change::Insert {
+                    rank: *rank,
+                    text: text.clone(),
+                })
             }
             Op::Delete { rank, len, first } => {
-                if self.id(*rank, cache)? != Some(*first) {
+                if tree.id(*rank)? != Some(*first) || rank + len > tree.count() {
                     return Err(Error::Mismatch("a delete's first id"));
                 }
-                let mut left = *len;
-                while left > 0 {
-                    let (index, local) = self
-                        .find(*rank, false)
-                        .ok_or(Error::Mismatch("a delete's rank"))?;
-                    let id = self.meta.pages[index].0;
-                    self.page(id, cache)?;
-                    let runs = cache.get_mut(&id).ok_or(Error::Mismatch("a page"))?;
-                    let taken = left.min(self.meta.pages[index].1 - local);
-                    runs.delete(local, taken);
-                    self.meta.pages[index].1 -= taken;
-                    left -= taken;
-                }
+                removed.push_str(&tree.text(*rank, *len)?);
+                tree.replace(*rank, rank + len, &[])?;
+                Ok(Change::Delete {
+                    rank: *rank,
+                    len: *len,
+                })
             }
         }
-        Ok(())
     }
 
-    /// Install one answer page of canonical entries (§4.1): apply each entry's ops, checking
-    /// expected ids; merge other writers' entries into the overlay; check the root after the
-    /// last entry; commit the page in one transaction.
-    pub fn answer(&mut self, entries: &[Entry]) -> Result<(), Error> {
-        let saved = self.meta.clone();
-        let mut cache: HashMap<u32, Runs> = HashMap::new();
-        let mut batch = Batch::new();
-        let mut merged: Vec<Lv> = Vec::new();
-        let mut root = None;
-        let result = (|| {
-            for entry in entries {
-                if entry.seq <= self.meta.seq {
-                    continue;
-                }
-                if entry.seq != self.meta.seq + 1 {
-                    return Err(Error::Gap {
-                        holds: self.meta.seq,
-                        answer: entry.seq,
-                    });
-                }
-                let mut changes = Vec::with_capacity(entry.ops.len());
-                for op in &entry.ops {
-                    self.apply(op, &mut cache)?;
-                    changes.push(match op {
-                        Op::Delete { rank, len, .. } => Change::Delete {
-                            rank: *rank,
-                            len: *len,
-                        },
-                        Op::Insert { rank, text, .. } => Change::Insert {
-                            rank: *rank,
-                            text: text.clone(),
-                        },
-                    });
-                }
-                let own =
-                    entry.writer == self.writer && self.meta.pending.contains_key(&entry.counter);
-                if own {
-                    if let Some(last) = self.meta.pending.remove(&entry.counter) {
-                        let mut both = self.meta.frontier.clone();
-                        both.push(last);
-                        self.meta.frontier = self.events.history_dominators(&both);
-                    }
-                } else {
-                    let parents = self.meta.frontier.clone();
-                    if let Some(last) = self.append(&mut batch, &parents, &changes) {
-                        self.meta.frontier = vec![last];
-                        merged.push(last);
-                    }
-                }
-                self.meta.seq = entry.seq;
-                root = Some(entry.root);
-            }
-            Ok(())
-        })();
-        if let Err(error) = result {
-            self.rollback(saved);
-            return Err(error);
-        }
-        let Some(root) = root else {
-            return Ok(());
-        };
-        let mut digest = Digest::default();
-        for (id, _) in &self.meta.pages {
-            self.page(*id, &mut cache)?;
-            if let Some(runs) = cache.get(id) {
-                digest.feed(&runs.0);
-            }
-        }
-        if digest.finish() != root {
-            self.rollback(saved);
-            return Err(Error::Mismatch("the visible root"));
-        }
-        for (id, runs) in &cache {
-            batch.write(page_key(*id), runs.encode());
-        }
-        batch.write(META, self.meta.encode());
-        self.commit(batch)?;
-        if !merged.is_empty() {
-            self.view.merge(&self.events, &merged);
-        }
-        self.repair()
-    }
-
-    fn rollback(&mut self, saved: Meta) {
-        self.events.starts.retain(|start| *start < saved.next);
-        self.events.next = saved.next;
-        self.meta = saved;
-    }
-
-    /// Install a snapshot: the visible runs at `seq`, checked against `root`, then the feed
+    /// Install a snapshot: the visible leaf pages at `seq`, checked against `root`, then the feed
     /// continues from `seq`.
-    pub fn snapshot(&mut self, seq: u64, runs: Runs, root: [u8; 32]) -> Result<(), Error> {
-        if !self.meta.pending.is_empty() {
+    pub fn snapshot(
+        &mut self,
+        name: &str,
+        seq: u64,
+        pages: &[Vec<u8>],
+        root: [u8; 32],
+    ) -> Result<(), Error> {
+        let field = self.field(name)?;
+        if !field.meta.pending.is_empty() {
             return Err(Error::Pending);
         }
-        if Digest::of(&runs.0) != root {
+        let mut builder = Builder::default();
+        let mut text = String::new();
+        for bytes in pages {
+            let page = Page::decode(bytes)?;
+            let Items::Leaves(leaves) = page.items else {
+                return Err(Error::Mismatch("a snapshot page above level 0"));
+            };
+            for leaf in &leaves {
+                text.push_str(&leaf.text);
+            }
+            builder.feed(&leaves);
+        }
+        let (top, count, built) = builder.finish();
+        if Digest::root(top) != root {
             return Err(Error::Mismatch("the snapshot's root"));
         }
         let mut batch = Batch::new();
-        batch.delete_range(b"c".to_vec(), b"d".to_vec());
-        let mut pages = Vec::new();
-        let mut rest = runs.0;
-        let mut id = self.meta.next_page;
-        while !rest.is_empty() {
-            let tail = rest.split_off(rest.len().min(PAGE_RUNS / 2));
-            let page = Runs(rest);
-            pages.push((id, page.len()));
-            batch.write(page_key(id), page.encode());
-            id += 1;
-            rest = tail;
+        batch.delete_range(key(&field.prefix, b'p', &[]), key(&field.prefix, b'q', &[]));
+        for page in &built {
+            batch.write(key(&field.prefix, b'p', &page.id), page.encode());
         }
-        self.meta.pages = pages;
-        self.meta.next_page = id;
-        self.meta.seq = seq;
-        self.meta.frontier = Vec::new();
-        batch.write(META, self.meta.encode());
-        self.commit(batch)?;
-        self.reset_view()
+        field.meta.top = top;
+        field.meta.count = count;
+        field.meta.seq = seq;
+        field.meta.frontier = Vec::new();
+        field.meta.root = count;
+        field.meta.dirty = false;
+        batch.write(field.meta_key(), field.meta.encode());
+        Self::commit(&field.events.engine, batch)?;
+        field.reset_view(text);
+        Ok(())
+    }
+
+    /// The field as the device holds it: its overlay, its canonical text and root (read from the
+    /// store), its seq, its pending records, its repairs and its archived after-images.
+    pub fn state(&mut self, name: &str) -> Result<State, Error> {
+        let field = self.field(name)?;
+        let canonical = field.canonical_text()?;
+        let low = key(&field.prefix, b'a', &[]);
+        let high = key(&field.prefix, b'b', &[]);
+        let mut archive = Vec::new();
+        for (_, value) in field.events.engine.transaction().scan(
+            Bound::Included(low.as_slice()),
+            Bound::Excluded(high.as_slice()),
+            Order::Asc,
+            usize::MAX,
+        )? {
+            archive.push(String::from_utf8_lossy(&value).into_owned());
+        }
+        Ok(State {
+            text: field.view.content.text.clone(),
+            canonical,
+            root: Digest::root(field.meta.top),
+            seq: field.meta.seq,
+            pending: field.meta.pending.len(),
+            divergences: field.divergences,
+            archive,
+        })
     }
 }
 
-impl Events {
-    fn history_dominators(&self, versions: &[Lv]) -> Vec<Lv> {
-        (self as &dyn Source<char>).history().dominators(versions)
-    }
+/// A field's state, as `Device::state` reports it.
+pub struct State {
+    pub text: String,
+    pub canonical: String,
+    pub root: [u8; 32],
+    pub seq: u64,
+    pub pending: usize,
+    pub divergences: u64,
+    pub archive: Vec<String>,
 }

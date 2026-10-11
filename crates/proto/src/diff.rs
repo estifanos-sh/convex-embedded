@@ -35,4 +35,26 @@ impl Diff {
         }
         changes
     }
+
+    /// The text `changes`' deletes take from `base`, in order, each against the state the
+    /// changes before it left.
+    #[must_use]
+    pub fn removed(base: &str, changes: &[Change]) -> String {
+        let mut chars: Vec<char> = base.chars().collect();
+        let mut removed = String::new();
+        for change in changes {
+            match change {
+                Change::Delete { rank, len } => {
+                    let from = (*rank as usize).min(chars.len());
+                    let to = (from + *len as usize).min(chars.len());
+                    removed.extend(chars.drain(from..to));
+                }
+                Change::Insert { rank, text } => {
+                    let at = (*rank as usize).min(chars.len());
+                    chars.splice(at..at, text.chars());
+                }
+            }
+        }
+        removed
+    }
 }
