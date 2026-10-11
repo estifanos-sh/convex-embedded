@@ -84,7 +84,8 @@ export interface MergeOp {
   id: string;
   field: string;
   seed: unknown;
-  value: unknown;
+  /** Checked when the mutation wrote it. */
+  value: ConvexValue;
   group: Uint8Array;
 }
 

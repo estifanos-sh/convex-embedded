@@ -18,13 +18,13 @@ function wireAfterImage(table: TableDef | undefined, data: Record<string, unknow
 export function afterImages(
   batch: WriteBatch,
   tables: ReadonlyMap<string, TableDef>,
-  written: Iterable<{ table: string; id: string; field: string; value: unknown }> = [],
+  written: Iterable<{ table: string; id: string; field: string; value: ConvexValue }> = [],
 ): Image[] {
   const key = (table: string, id: string) => `${table}\u0000${id}`;
   const collaborative = new Map<string, Record<string, ConvexValue>>();
   for (const { table, id, field, value } of written) {
     const fields = collaborative.get(key(table, id)) ?? {};
-    fields[field] = Value.check(value);
+    fields[field] = value;
     collaborative.set(key(table, id), fields);
   }
   const candidates = new Map<string, Image>();

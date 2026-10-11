@@ -15,7 +15,7 @@ import type {
   TableNamesInDataModel,
   WithoutSystemFields,
 } from "convex/server";
-import type { GenericId as Id, ValidatorJSON } from "convex/values";
+import type { GenericId as Id, ValidatorJSON, Value as ConvexValue } from "convex/values";
 import type { ColEntries, StoreSchema, StoredDoc, TableDef } from "../storage/types";
 import { record } from "../lib/record";
 import { root, type Disclosure } from "../schema/disclosure";
@@ -427,7 +427,7 @@ export class Writer<DM extends GenericDataModel>
       });
     }
     const visible = data(fields);
-    this.meter?.write(def, { ...visible.value, _creationTime: creationTime });
+    this.meter?.write(def, visible.bytes);
     this.stage(def, id, visible, creationTime);
     await this.seed(def, id, fields);
     return id;
@@ -454,11 +454,12 @@ export class Writer<DM extends GenericDataModel>
         `Local functions cannot write replicated field ${def.name}.${field}.`,
       );
     }
-    const written = this.collaborative(def, current._id, partial);
+    const written = this.collaborative(def, partial);
     if (this.writes.fresh(def.name, id)) await this.seed(def, id, { ...current, ...partial });
-    const mergeOnly = written > 0 && written === Object.keys(partial).length;
+    const mergeOnly = written.length > 0 && written.length === Object.keys(partial).length;
     const mergedData = data({ ...current, ...partial });
-    this.meter?.write(def, { ...mergedData.value, _creationTime: current._creationTime });
+    this.written(def, current._id, written, mergedData.value);
+    this.meter?.write(def, mergedData.bytes);
     const patched = new Set(Object.keys(partial));
     if (!def.columns.some((column) => patched.has(root(column.field ?? column.name)))) {
       const previous = this.writes.docWrites.get(def.name)?.get(id);
@@ -509,9 +510,11 @@ export class Writer<DM extends GenericDataModel>
         `Local functions cannot replace replicated table ${table}.`,
       );
     }
-    const replaced = this.replaced(def, current._id, value);
+    const replaced = this.replaced(def, value);
+    const written = this.collaborative(def, replaced);
     const visible = data(replaced);
-    this.meter?.write(def, { ...visible.value, _creationTime: current._creationTime });
+    this.written(def, current._id, written, visible.value);
+    this.meter?.write(def, visible.bytes);
     this.stage(def, id, visible, current._creationTime);
     if (this.writes.fresh(def.name, id)) await this.seed(def, id, replaced);
   }
@@ -626,7 +629,7 @@ export class Writer<DM extends GenericDataModel>
     table: string;
     id: string;
     field: string;
-    value: unknown;
+    value: ConvexValue;
   }): Promise<{ base: unknown } | undefined> {
     const { table, id, field, value } = write;
     const def = tableDef(this.schema, table, this.view);
@@ -635,8 +638,13 @@ export class Writer<DM extends GenericDataModel>
     const marked = marks(def, field);
     this.#editable(table, id, field);
     const stored = this.base(def, id, field);
+    // A document's first write seeds nothing: its row's insert seeded it (`Seed.plan`).
     const base =
-      stored === undefined ? emptyMergeValue(kind, marked) : mergeSeed(stored, field, kind, marked);
+      kind === "doc"
+        ? null
+        : stored === undefined
+          ? emptyMergeValue(kind, marked)
+          : mergeSeed(stored, field, kind, marked);
     // The group names rows by their lineage ids, as the field's history does.
     const written = await this.#lineage(def, field, value);
     const writer = await this.store.merge.writer.read({ table: def.name, rowId: id, field }, kind);
@@ -702,12 +710,11 @@ export class Writer<DM extends GenericDataModel>
   }
 
   /**
-   * Records each collaborative field a patch writes, the value it leaves: `settle` diffs it
-   * against the field as the mutation found it. A row this mutation inserted has no lineage yet,
-   * so the value it writes is the insert's seed. Answers how many collaborative fields it wrote.
+   * The collaborative fields a patch writes, each refused here when its value crosses a bound or
+   * holds a set member the schema refuses.
    */
-  private collaborative(def: TableDef, id: string, value: Record<string, unknown>): number {
-    let written = 0;
+  private collaborative(def: TableDef, value: Record<string, unknown>): string[] {
+    const written: string[] = [];
     let paths = this.paths.get(def.name);
     if (paths === undefined) this.paths.set(def.name, (paths = Paths.compile(def.mergeFields)));
     for (const key of Object.keys(value)) {
@@ -718,7 +725,7 @@ export class Writer<DM extends GenericDataModel>
         throw new EmbeddedInvalidArgumentError(
           `${def.name}.${node.first?.field ?? key} is written by its own path`,
         );
-      written += 1;
+      written.push(key);
       if (!fits(value[key])) throw new EmbeddedInadmissibleError("limitExceeded");
       // The deployment's admission judges a set's members against the declared member validator
       // before any row validator sees them, so the device refuses them by the same law.
@@ -728,11 +735,26 @@ export class Writer<DM extends GenericDataModel>
         !value[key].every((member) => admitted(member, merge.member))
       )
         throw new EmbeddedInadmissibleError("memberSchemaMismatch");
-      if (this.writes.fresh(def.name, id)) continue;
-      this.writes.patch(def.name, id, key, Value.clone(value[key]));
-      this.tracker?.written?.(def.name, id, key);
     }
     return written;
+  }
+
+  /**
+   * Records the value each written collaborative field leaves, as the row's checked data holds
+   * it: `settle` diffs it against the field as the mutation found it. A row this mutation
+   * inserted has no lineage yet, so the value it writes is the insert's seed.
+   */
+  private written(
+    def: TableDef,
+    id: string,
+    fields: readonly string[],
+    row: Record<string, unknown>,
+  ): void {
+    if (this.writes.fresh(def.name, id)) return;
+    for (const field of fields) {
+      this.writes.patch(def.name, id, field, checked(row[field]));
+      this.tracker?.written?.(def.name, id, field);
+    }
   }
 
   /**
@@ -756,11 +778,7 @@ export class Writer<DM extends GenericDataModel>
    * A replace's value, which names every collaborative field: one it omits would be dropped by
    * a writer that may never have read it, so it is refused as Convex refuses a missing field.
    */
-  private replaced(
-    def: TableDef,
-    id: string,
-    value: Record<string, unknown>,
-  ): Record<string, unknown> {
+  private replaced(def: TableDef, value: Record<string, unknown>): Record<string, unknown> {
     for (const merge of def.mergeFields ?? []) {
       if (merge.field.includes(".")) continue;
       if (!Object.hasOwn(value, merge.field) || value[merge.field] === undefined)
@@ -768,9 +786,15 @@ export class Writer<DM extends GenericDataModel>
           `replace names every collaborative field; ${def.name}.${merge.field} is missing`,
         );
     }
-    this.collaborative(def, id, value);
     return value;
   }
+}
+
+// `Value.data` checked every field of the row it answers as a Convex value, and copied what a
+// handler could still change.
+function checked(value: unknown): ConvexValue;
+function checked(value: unknown): unknown {
+  return value ?? null;
 }
 
 function mergeKind(def: TableDef, field: string): MergeKind | undefined {

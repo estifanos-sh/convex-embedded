@@ -1,4 +1,5 @@
 import type { GenericDataModel } from "convex/server";
+import type { Value as ConvexValue } from "convex/values";
 import type {
   DeleteIn,
   DocWrite,
@@ -24,13 +25,13 @@ export interface FieldPatch {
   readonly table: string;
   readonly id: string;
   readonly field: string;
-  readonly value: unknown;
+  readonly value: ConvexValue;
 }
 
 /** One field's write: the value written, which its commit authors as the group its writer reserved. */
 export interface FieldPlan {
   readonly kind: FieldKind;
-  readonly value: unknown;
+  readonly value: ConvexValue;
   readonly group: Uint8Array;
 }
 
@@ -203,7 +204,7 @@ export class Staged {
   }
 
   /** The value a write of one collaborative field leaves: the last one written wins. */
-  patch(table: string, id: string, field: string, value: unknown): void {
+  patch(table: string, id: string, field: string, value: ConvexValue): void {
     const key = `${rowKey(table, id)}\u0000${field}`;
     const previous = this.patches.get(key);
     this.patches.set(key, { table, id, field, value });

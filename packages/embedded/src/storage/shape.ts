@@ -372,7 +372,7 @@ export function encodeOp(op: MergeOp): Call.MergeOp {
     id,
     field,
     seed: RuntimeValue.check(op.seed),
-    value: RuntimeValue.check(op.value),
+    value: op.value,
     group,
   };
 }
@@ -383,6 +383,14 @@ export function encodeBatch(batch: WriteBatch): {
   pendingCommitTs: boolean;
 } {
   let pending = batch.pendingCommitTs === true;
+  // A field a merge op writes travels in the op; the store keeps no collaborative field in a row.
+  const written = new Map<string, string[]>();
+  for (const op of batch.mergeOps ?? []) {
+    const key = `${op.table}\u0000${op.id}`;
+    const fields = written.get(key);
+    if (fields === undefined) written.set(key, [op.field]);
+    else fields.push(op.field);
+  }
   const shape: Call.WriteBatch = {
     docWrites: batch.docWrites.map((docWrite) => {
       let pendingCommitTs = docWrite.pendingCommitTs === true;
@@ -393,7 +401,7 @@ export function encodeBatch(batch: WriteBatch): {
       const write: Call.DocWrite = {
         table: docWrite.table,
         id: docWrite.id,
-        data: staged(docWrite.data),
+        data: staged(without(docWrite.data, written.get(`${docWrite.table}\u0000${docWrite.id}`))),
         cols,
         creationTime: docWrite.creationTime,
       };
@@ -412,6 +420,18 @@ export function encodeBatch(batch: WriteBatch): {
     ...(batch.completes === undefined ? {} : { completes: batch.completes }),
   };
   return { shape, pendingCommitTs: pending };
+}
+
+/** `data` without the top-level `fields`, copied only when it holds one. */
+function without(
+  data: Record<string, unknown>,
+  fields: readonly string[] | undefined,
+): Record<string, unknown> {
+  if (fields === undefined || !fields.some((field) => Object.hasOwn(data, field))) return data;
+  const kept: Record<string, unknown> = {};
+  for (const key of Object.keys(data))
+    if (!fields.includes(key)) RuntimeValue.put(kept, key, data[key]);
+  return kept;
 }
 
 /** The mutation metadata a local or device commit carries, as the table declares it. */

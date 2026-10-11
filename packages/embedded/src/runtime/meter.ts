@@ -54,6 +54,8 @@ export class Meter {
   private readonly spans = new Map<string, Span[]>();
   /** Each table's hosted id length, read once a transaction. */
   private readonly ids = new Map<string, number>();
+  /** The size of each frozen row the meter has measured, which no later read can change. */
+  private readonly sizes = new WeakMap<object, number>();
   /** The undo log of reads, recording once a nested run marks a point to rewind to. */
   private readonly reads = new Journal();
 
@@ -163,12 +165,15 @@ export class Meter {
     this.counted(1 - merged.length);
   }
 
-  /** One insert, patch, replace or delete of `def`, leaving `row` (none for a delete). */
-  write(def: TableDef, row: object | undefined): void {
+  /**
+   * One insert, patch, replace or delete of `def`, leaving a row `size` bytes long but its `_id`
+   * (`RowData.bytes`; none for a delete).
+   */
+  write(def: TableDef, size: number | undefined): void {
     const documents = this.documentsWritten;
     const bytes = this.bytesWritten;
     this.documentsWritten += 1;
-    this.bytesWritten += row === undefined ? 0 : this.document(def, row);
+    this.bytesWritten += size === undefined ? 0 : size + DocumentSize.id(this.hosted(def));
     this.journal?.record(() => {
       this.documentsWritten = documents;
       this.bytesWritten = bytes;
@@ -215,6 +220,15 @@ export class Meter {
    * the deployment holds the row under, since that is the document it counts.
    */
   private document(def: TableDef, row: object): number {
+    const frozen = Object.isFrozen(row);
+    const known = frozen ? this.sizes.get(row) : undefined;
+    if (known !== undefined) return known;
+    const size = this.measure(def, row);
+    if (frozen) this.sizes.set(row, size);
+    return size;
+  }
+
+  private measure(def: TableDef, row: object): number {
     const value = Meter.convex(row);
     const id = value["_id"];
     const size = DocumentSize.value(value) + DocumentSize.id(this.hosted(def));
