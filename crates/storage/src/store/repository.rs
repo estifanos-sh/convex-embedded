@@ -525,7 +525,9 @@ impl Txn<'_> {
             return Ok(());
         };
         let value = crate::field::merge_doc_value(doc, manifest.kind, field.shape.as_ref())?;
-        self.merge_rendered_value_write(manifest, &value)
+        self.merge_rendered_value_write(manifest, &value)?;
+        doc.render_at(manifest.version, value);
+        Ok(())
     }
 
     pub(super) fn merge_rendered_value_write(
@@ -556,6 +558,16 @@ impl Txn<'_> {
                 "merge field kind does not match its manifest".to_owned(),
             ));
         }
+        let key = merge_hydrated_field_key(manifest);
+        if let Some(value) = self
+            .store()
+            .resident_fields
+            .lock()
+            .get_mut(&key)
+            .and_then(|doc| doc.rendered_at(manifest.version))
+        {
+            return Ok(value);
+        }
         if kind == crate::types::MergeFieldKind::Text {
             let table = self.store().def(&manifest.table)?;
             let shape = table
@@ -563,15 +575,6 @@ impl Txn<'_> {
                 .iter()
                 .find(|field| field.field == manifest.field)
                 .and_then(|field| field.shape.as_ref());
-            let key = merge_hydrated_field_key(manifest);
-            let mut resident = self.store().resident_fields.lock();
-            if let Some(value) = resident
-                .get_mut(&key)
-                .and_then(|doc| doc.rendered_at(manifest.version))
-            {
-                return Ok(value);
-            }
-            drop(resident);
             let value = self.merge_projection_value(manifest, shape)?;
             if let Some(doc) = self.store().resident_fields.lock().get_mut(&key) {
                 doc.render_at(manifest.version, value.clone());
