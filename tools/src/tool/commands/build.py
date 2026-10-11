@@ -67,6 +67,10 @@ class Build(Command):
     # segments and merge outputs per level of the store, so the engine's file bound covers a
     # store of ten levels (3^9 folds of 8 MiB) before the pool caps it.
     POOL: ClassVar[int] = 48
+    # The browser module's target features. Every engine with OPFS sync access handles runs
+    # SIMD (Chrome 91, Firefox 89, Safari 16.4), and LLVM lowers memcpy and memset to v128 loads
+    # and stores, which made the module 2% smaller in brotli at no cost in speed.
+    WASM_FEATURES: ClassVar[tuple[str, ...]] = ("+simd128",)
 
     @Command.line
     def run(  # noqa: PLR0913 -- Typer reads the command line from this signature
@@ -258,6 +262,12 @@ class Build(Command):
             profile,
             "--target",
             "wasm32-wasip1-threads",
+            # Joined after `.cargo/config.toml`'s rustflags, and applied to std as build-std
+            # rebuilds it.
+            "--config",
+            "target.wasm32-wasip1-threads.rustflags=["
+            + ", ".join(f'"-Ctarget-feature={feature}"' for feature in self.WASM_FEATURES)
+            + "]",
             *(("--features", "heap") if heap else ()),
             "--locked",
             env={
@@ -273,6 +283,7 @@ class Build(Command):
         Flags(log, "node", "node").verify(
             Flags.profile(manifest, profile, self.shell.env),
             std="optimize_for_size",
+            features=self.WASM_FEATURES,
         )
         built_module = target_dir / f"wasm32-wasip1-threads/{profile}/node.wasm"
         if not built_module.exists():
@@ -380,6 +391,7 @@ class Build(Command):
             "--enable-bulk-memory",
             "--enable-bulk-memory-opt",
             "--enable-nontrapping-float-to-int",
+            "--enable-simd",
             artifact,
             "-o",
             artifact,

@@ -94,10 +94,28 @@ strip = "symbols"
 inherits = "release"
 lto = "fat"
 
+# The browser module is built for size, but the crates every read and write runs through are built
+# for speed: fat LTO keeps each function's own optimization level, so they stay fast while std,
+# merge, remote and the root stay small. AGENTS.md "Size" has the measurement.
 [profile.release-wasm]
 inherits = "release"
 lto = "fat"
 opt-level = "z"
+
+[profile.release-wasm.package.lsm]
+opt-level = 3
+
+[profile.release-wasm.package.storage]
+opt-level = 3
+
+[profile.release-wasm.package.value]
+opt-level = 3
+
+[profile.release-wasm.package.binding]
+opt-level = 3
+
+[profile.release-wasm.package.sha2]
+opt-level = 3
 
 # The browser module with function names kept, for size attribution; its own profile so it
 # never replaces the shipped module's build.

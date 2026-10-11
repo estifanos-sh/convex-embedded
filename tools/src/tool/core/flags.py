@@ -58,34 +58,67 @@ class Flags:
                     settings[key] = {"true": True, "false": False}.get(value, value)
         return settings
 
-    def verify(self, settings: Mapping[str, object], *, std: str | None = None) -> None:
-        """Check the root invocation against `settings`, and `std` built with that std feature."""
+    def verify(
+        self,
+        settings: Mapping[str, object],
+        *,
+        std: str | None = None,
+        features: tuple[str, ...] = (),
+    ) -> None:
+        """Check the build against `settings`, its package overrides and the target `features`.
+
+        The root invocation must carry the profile's settings, each overridden package its own,
+        and the root and `std` (built with the `std` feature) every target feature.
+        """
         invocations = self.invocations()
         root = invocations.get(self.crate)
         if root is None:
             if self.fresh(self.package):
                 return
             raise FailureError(what=f"the {self.crate} build", detail=f"no rustc in {self.log}")
-        applied = dict(self.OPTION.findall(root))
-        missing = [
-            f"{flag}={settings[key]}"
-            for key, flag in self.CODEGEN
-            if key in settings and applied.get(flag, self.IMPLIED.get(flag)) != str(settings[key])
-        ]
+        missing = self.mismatched(root, settings)
         lto = settings.get("lto", False)
-        if lto not in {False, "off", "false"} and "lto" not in applied:
+        if lto not in {False, "off", "false"} and "lto" not in dict(self.OPTION.findall(root)):
             missing.append(f"lto={lto}")
-        if std is not None:
-            core = invocations.get("core")
-            if (core is None and not self.fresh("core")) or (
-                core is not None and f'feature="{std}"' not in core
-            ):
-                missing.append(f"build-std feature {std}")
+        missing += self.overridden(settings.get("package"), invocations)
+        core = invocations.get("core")
+        if std is not None and (
+            (core is None and not self.fresh("core"))
+            or (core is not None and f'feature="{std}"' not in core)
+        ):
+            missing.append(f"build-std feature {std}")
+        for crate, invocation in ((self.crate, root), ("core", core)):
+            applied = self.OPTION.findall(invocation or "")
+            missing += [
+                f"{crate} target-feature={feature}"
+                for feature in features
+                if invocation is not None and ("target-feature", feature) not in applied
+            ]
         if missing:
             raise FailureError(
                 what=f"the {self.crate} build",
                 detail=f"cargo did not apply {', '.join(missing)} (log: {self.log})",
             )
+
+    def overridden(self, overrides: object, invocations: Mapping[str, str]) -> list[str]:
+        """Return each package override setting its package's invocation did not receive."""
+        missing = []
+        for package, override in overrides.items() if isinstance(overrides, dict) else ():
+            invocation = invocations.get(package.replace("-", "_"))
+            if invocation is None and not self.fresh(package):
+                missing.append(f"a rustc of {package}")
+            elif invocation is not None:
+                missing += [f"{package} {flag}" for flag in self.mismatched(invocation, override)]
+        return missing
+
+    def mismatched(self, invocation: str, settings: Mapping[str, object]) -> list[str]:
+        """Return each codegen setting of `settings` that `invocation` did not receive."""
+        applied = dict(self.OPTION.findall(invocation))
+        return [
+            f"{flag}={settings[key]}"
+            for key, flag in self.CODEGEN
+            if key in settings and applied.get(flag, self.IMPLIED.get(flag)) != str(settings[key])
+        ]
 
     def invocations(self) -> dict[str, str]:
         """Return the rustc command line of every crate the build compiled, by crate name."""

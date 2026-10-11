@@ -1464,16 +1464,28 @@ download, so it sets the bar.
 How Rust turns source into bytes decides the size; this is advice for writing it:
 
 - The build. `[profile.release-wasm]` links the whole program at once (`lto = "fat"`) and
-  optimizes for size (`opt-level = "z"`); `[profile.release-native]` is `release` with fat LTO for
-  the Node addon and the mobile libraries. `tool build wasm` also rebuilds `std` size-optimized
-  (`build-std`, `optimize_for_size`) and runs `wasm-opt -Oz`, leaving one-caller inlining to LLVM.
+  optimizes for size (`opt-level = "z"`), except the crates every read and write runs through,
+  `lsm`, `storage`, `value`, `binding` and `sha2`, which its package overrides build for speed
+  (`opt-level = 3`). That is speed bought with measured size: fat LTO keeps each function's own
+  optimization level in the merged module, so those crates run as a whole-module `opt-level = 3`
+  build does (Chromium at 100,000 rows, warm medians: load −22%, hydrate −22%, list −21%, write
+  −21%, text −18%, filter −15%) for about half its size cost (+19% brotli, against +34%), while `std`,
+  `merge`, `remote` and the root stay small. `[profile.release-native]` is `release` (every crate at
+  `opt-level = 3`) with fat LTO for the Node addon and the mobile libraries. `tool build wasm` also
+  rebuilds `std` size-optimized (`build-std`, `optimize_for_size`), compiles every crate, `std`
+  included, with the `simd128` target feature (LLVM lowers `memcpy` and `memset` to `v128`
+  loads and stores, which made the module 2% smaller in brotli at no cost in speed; Safari 16.4
+  added WASM SIMD in the release that made OPFS sync access handles synchronous, and Chrome and
+  Firefox had it before their sync handles), and runs `wasm-opt -Oz --enable-simd`, leaving
+  one-caller inlining to LLVM.
   A shipped artifact builds through `cargo rustc --lib --crate-type cdylib` (`staticlib` for iOS),
   never `cargo build`: beside the `rlib` crate type, cargo silently
-  drops the profile's LTO. `tool build` reads the root rustc invocation back from cargo's `-v` log
-  and fails unless the profile's opt-level, LTO, codegen-units, panic and strip (and for wasm,
-  `build-std` with `optimize_for_size`) were applied, and fails if `wasm-opt` left the module
-  unchanged. Those settings shrink each function but cannot merge copies or split a large one, so
-  the code's shape decides what is left.
+  drops the profile's LTO. `tool build` reads every rustc invocation back from cargo's `-v` log
+  and fails unless the root got the profile's opt-level, LTO, codegen-units, panic and strip, each
+  package override its own opt-level (and for wasm, `build-std` with `optimize_for_size`, and
+  `simd128` on the root and `core`), and fails if `wasm-opt` left the module unchanged. Those
+  settings shape each function but cannot merge copies or split a large one, so the code's shape
+  decides what is left.
 - Monomorphization. A generic function is compiled once per distinct type argument, and a closure
   is its own type, so a method taking `F: FnOnce` is copied at every call site. A generic function
   is a thin shell that converts its arguments and calls one non-generic body. Closures reach that
