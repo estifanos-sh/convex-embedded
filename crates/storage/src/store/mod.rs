@@ -17,15 +17,15 @@ pub(crate) const DEFAULT_READ_PAGE: usize = 1_024;
 use crate::types::{
     ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, ColValue, CommitMutation,
     CommitOptions, CommitResult, CommitSource, CountSpec, DeleteIn, DocWrite, FileMetadata,
-    FileStoreInput, HostedFile, IdMapping, IdMappingContent, MergeOperation, MigrationCandidate,
-    MigrationStep, MutationCall, MutationRecord, MutationStatus, OriginCursor, OriginKind,
-    OriginPage, OriginRecord, Page, PendingDownload, PendingUpload, ReadSpec, RemoteFile,
-    RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
+    FileStoreInput, HostedFile, IdMapping, IdMappingContent, Lease, MergeOperation,
+    MigrationCandidate, MigrationStep, MutationCall, MutationRecord, MutationStatus, OriginCursor,
+    OriginKind, OriginPage, OriginRecord, Page, PendingDownload, PendingUpload, ReadSpec,
+    RemoteFile, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
     RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemotePending,
     RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
     ResultSince, RevKey, RevState, RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind,
     ScheduledJob, ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement,
-    UploadLease, UploadLeaseWrite, WriteBatch, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    UploadLeaseWrite, WriteBatch, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 
 mod author;
@@ -179,6 +179,8 @@ struct LocalEditBase {
 
 pub struct EmbeddedStore {
     open_id: [u8; 16],
+    /// The owner of every `Lease` this instance takes: its stay in the partition it stands in.
+    lease: Guarded<[u8; 16]>,
     driver: Driver,
     /// Shared, so every read is a count, never a copy of the key.
     identity_key: Guarded<std::sync::Arc<str>>,

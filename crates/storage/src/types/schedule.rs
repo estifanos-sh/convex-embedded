@@ -1,8 +1,8 @@
 /// A scheduled local runtime job.
 ///
-/// A running job names the store instance that leased it: no later lease takes it while that
-/// instance holds the store, and any later instance takes it, since the one that leased it ended
-/// before it could complete, fail or cancel the job.
+/// A running job is held under the `Lease` of the stay that took it: no later lease takes it
+/// while that stay lasts, and any later one does, since the stay that took it ended before it
+/// could complete, fail or cancel the job.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScheduledJob {
     pub job_id: String,
@@ -68,10 +68,9 @@ impl ScheduledFunctionKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScheduledState {
     Pending,
-    /// Leased by the store instance `owner` names; a job written running by no lease (`None`) is
-    /// owned by no instance that holds the store.
+    /// Running under `lease`; a job written running by no lease is held by no stay.
     Running {
-        owner: Option<[u8; 16]>,
+        lease: super::Lease,
     },
     Complete,
     Canceled,
@@ -101,7 +100,9 @@ impl ScheduledState {
     pub fn decode(value: &str) -> Option<Self> {
         match value {
             Self::PENDING => Some(Self::Pending),
-            Self::RUNNING => Some(Self::Running { owner: None }),
+            Self::RUNNING => Some(Self::Running {
+                lease: super::Lease::Free,
+            }),
             Self::COMPLETE => Some(Self::Complete),
             Self::CANCELED => Some(Self::Canceled),
             Self::FAILED => Some(Self::Failed),
@@ -113,19 +114,19 @@ impl ScheduledState {
     pub(crate) fn decode_stored(value: &str, owner: Option<&[u8]>) -> Option<Self> {
         match (Self::decode(value)?, owner) {
             (Self::Running { .. }, owner) => Some(Self::Running {
-                owner: owner.map(<[u8; 16]>::try_from).transpose().ok()?,
+                lease: super::Lease::decode(owner)?,
             }),
             (state, None) => Some(state),
             (_, Some(_)) => None,
         }
     }
 
-    /// The store instance a running job is leased to.
+    /// The lease a running job is held under.
     #[must_use]
-    pub fn owner(&self) -> Option<[u8; 16]> {
+    pub fn lease(&self) -> super::Lease {
         match self {
-            Self::Running { owner } => *owner,
-            _ => None,
+            Self::Running { lease } => *lease,
+            _ => super::Lease::Free,
         }
     }
 }

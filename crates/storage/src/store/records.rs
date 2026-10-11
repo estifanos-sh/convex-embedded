@@ -37,13 +37,13 @@ use crate::keyspace::revisions::Base;
 use crate::keyspace::table::{Entry, Table};
 use crate::keyspace::Keys;
 use crate::types::{
-    ArchivedRev, ColumnDef, FileMetadata, HostedFile, IdMapping, IdMappingContent, IndexDef,
+    ArchivedRev, ColumnDef, FileMetadata, HostedFile, IdMapping, IdMappingContent, IndexDef, Lease,
     MergeCheckpointRef, MergeEffectRecord, MergeEffectStatus, MergeFieldDef, MergeFieldKind,
     MergeFieldManifest, MutationStatus, Origin, OriginCursor, OriginDisposition, OriginKind,
     OriginRecord, PendingDownload, PendingUpload, RemoteHeldPage, RemoteMember, RemotePageAttempt,
     ResultEntry, ResultRow, RevKey, RevLifecycle, RevState, RowChangeOp, RowHead, RowKey,
     ScheduledFunctionKind, ScheduledJob, ScheduledState, StoreContract, StoreSchema, TableDef,
-    TablePlacement, UploadLease, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    TablePlacement, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 
 const IDENTITY: &str = "identity";
@@ -127,9 +127,13 @@ fn cursor(full: bool, cursor: i64) -> Option<i64> {
 
 fn states() -> impl Iterator<Item = ScheduledState> {
     successors(Some(ScheduledState::Pending), |state| match state {
-        ScheduledState::Pending => Some(ScheduledState::Running { owner: Some(OWNER) }),
-        ScheduledState::Running { owner: Some(_) } => Some(ScheduledState::Running { owner: None }),
-        ScheduledState::Running { owner: None } => Some(ScheduledState::Complete),
+        ScheduledState::Pending => Some(ScheduledState::Running {
+            lease: Lease::Held { owner: OWNER },
+        }),
+        ScheduledState::Running {
+            lease: Lease::Held { .. },
+        } => Some(ScheduledState::Running { lease: Lease::Free }),
+        ScheduledState::Running { lease: Lease::Free } => Some(ScheduledState::Complete),
         ScheduledState::Complete => Some(ScheduledState::Canceled),
         ScheduledState::Canceled => Some(ScheduledState::Failed),
         ScheduledState::Failed => None,
@@ -170,10 +174,10 @@ fn field_kinds() -> impl Iterator<Item = MergeFieldKind> {
     })
 }
 
-fn leases() -> impl Iterator<Item = UploadLease> {
-    successors(Some(UploadLease::Pending), |lease| match lease {
-        UploadLease::Pending => Some(UploadLease::Claimed { owner: OWNER }),
-        UploadLease::Claimed { .. } => None,
+fn leases() -> impl Iterator<Item = Lease> {
+    successors(Some(Lease::Free), |lease| match lease {
+        Lease::Free => Some(Lease::Held { owner: OWNER }),
+        Lease::Held { .. } => None,
     })
 }
 
@@ -338,7 +342,7 @@ fn file(full: bool) -> FileMetadata {
     }
 }
 
-fn upload(id: String, lease: UploadLease, full: bool) -> PendingUpload {
+fn upload(id: String, lease: Lease, full: bool) -> PendingUpload {
     PendingUpload {
         local_storage_id: id,
         sha256: "digest".to_owned(),
@@ -357,7 +361,7 @@ fn uploads() -> Vec<PendingUpload> {
         .map(|(n, lease)| upload(format!("_storage|upload:{n}"), lease, true))
         .chain([upload(
             "_storage|upload:empty".to_owned(),
-            UploadLease::Pending,
+            Lease::Free,
             false,
         )])
         .collect()

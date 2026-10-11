@@ -28,7 +28,7 @@ fn encode(job: &ScheduledJob) -> Vec<u8> {
         .value(&job.args)
         .int(job.due_time)
         .text(job.state.as_str())
-        .opt_bytes(job.state.owner().as_ref().map(<[u8; 16]>::as_slice))
+        .opt_bytes(job.state.lease().owner().as_ref().map(<[u8; 16]>::as_slice))
         .int(job.created_time)
         .int(job.updated_time)
         .opt_text(job.error.as_deref())
@@ -205,7 +205,7 @@ impl Keys<'_> {
     }
 
     /// The running jobs `owner` did not lease, of the device's own with `local`: each was leased
-    /// by a store instance that ended before it settled the job. A store runs one job at a time,
+    /// by a stay that ended before it settled the job. A store runs one job at a time,
     /// so there are few.
     pub(crate) fn schedule_orphaned(
         &mut self,
@@ -229,7 +229,7 @@ impl Keys<'_> {
         let mut orphaned = Vec::new();
         for id in ids {
             if let Some(job) = self.schedule_read(identity, &id)? {
-                if job.state.owner() != Some(owner) {
+                if !job.state.lease().held(owner) {
                     orphaned.push(job);
                 }
             }
@@ -239,7 +239,7 @@ impl Keys<'_> {
 
     /// The job a lease by `owner` takes at `now_ms`, of the device's own with `local`: the least
     /// by due time and then id among the pending jobs due by then and the running jobs an ended
-    /// instance leased.
+    /// stay leased.
     pub(crate) fn schedule_leasable(
         &mut self,
         identity: &str,

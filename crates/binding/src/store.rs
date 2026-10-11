@@ -1462,9 +1462,9 @@ impl Handler for EmbeddedStore {
             .page(after.as_deref(), limit as usize)?
             .into_iter()
             .map(|upload| PendingUpload {
-                state: match upload.lease.as_str() {
-                    "claimed" => crate::UploadState::Claimed,
-                    _ => crate::UploadState::Pending,
+                state: match upload.lease {
+                    storage::Lease::Held { .. } => crate::UploadState::Claimed,
+                    storage::Lease::Free => crate::UploadState::Pending,
                 },
                 local_storage_id: upload.local_storage_id,
                 sha256: upload.sha256,

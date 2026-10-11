@@ -39,7 +39,7 @@ pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Bound, Budget, ColValue, ColumnDef, CommitOptions,
     CommitResult, CountSpec, DeleteIn, Digest, Disposition, DocAnswer, DocRead, DocWrite,
     DocumentSize, EffectId, FieldKey, FileMetadata, FileStoreInput, HeldRow, HostedFile, IdMapping,
-    IdMappingContent, IndexDef, JobCompletion, MergeCheckpointRef, MergeEffectRecord,
+    IdMappingContent, IndexDef, JobCompletion, Lease, MergeCheckpointRef, MergeEffectRecord,
     MergeEffectStatus, MergeFieldDef, MergeFieldKind, MergeFieldManifest, MergeOp, MergeOperation,
     MergeRemoteWrite, MergeRepositoryIntent, MergeRepositoryIntentKind, MergeSeed, MergeWireOp,
     MigrationCandidate, MigrationStep, MutationCall, MutationRecord, MutationStatus, Order,
@@ -52,6 +52,6 @@ pub use types::{
     RemoteSettlementWriteResult, ResultEntry, ResultRow, ResultSince, RetainedRevision, Row,
     RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState,
     SearchKey, SearchRanked, SearchRow, SearchSpec, StagedRow, StoreContract, StoreSchema,
-    TableDef, TablePlacement, UploadLease, UploadLeaseWrite, Walk, WriteBatch,
+    TableDef, TablePlacement, UploadLeaseWrite, Walk, WriteBatch,
 };
 pub use value::Value;

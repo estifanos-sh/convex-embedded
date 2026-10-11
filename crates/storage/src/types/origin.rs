@@ -2,8 +2,8 @@
 //! kind. A migration reads them back to rebuild a generation, so a decoder refuses anything but the
 //! exact bytes its encoder writes.
 use super::{
-    FileMetadata, IdMapping, IdMappingContent, OriginKind, PendingUpload, RemoteMember,
-    ResultEntry, RowHead, ScheduledFunctionKind, ScheduledJob, ScheduledState, UploadLease,
+    FileMetadata, IdMapping, IdMappingContent, Lease, OriginKind, PendingUpload, RemoteMember,
+    ResultEntry, RowHead, ScheduledFunctionKind, ScheduledJob, ScheduledState,
 };
 use crate::error::StorageError;
 use crate::keyspace::record::{Record, Values};
@@ -110,7 +110,7 @@ impl Origin {
                 .value(&job.args)
                 .int(job.due_time)
                 .text(job.state.as_str())
-                .opt_bytes(job.state.owner().as_ref().map(<[u8; 16]>::as_slice))
+                .opt_bytes(job.state.lease().owner().as_ref().map(<[u8; 16]>::as_slice))
                 .int(job.created_time)
                 .int(job.updated_time)
                 .opt_text(job.error.as_deref()),
@@ -119,7 +119,6 @@ impl Origin {
                 .text(&upload.sha256)
                 .int(upload.size)
                 .opt_text(upload.content_type.as_deref())
-                .text(upload.lease.as_str())
                 .opt_bytes(upload.lease.owner().as_ref().map(<[u8; 16]>::as_slice))
                 .int(upload.created_time)
                 .int(upload.updated_time),
@@ -263,11 +262,7 @@ impl Origin {
             sha256: values.text()?,
             size: values.int()?,
             content_type: values.opt_text()?,
-            lease: {
-                let state = values.text_ref()?;
-                UploadLease::decode(state, values.opt_bytes()?)
-                    .ok_or_else(|| invalid("upload lease"))?
-            },
+            lease: Lease::decode(values.opt_bytes()?).ok_or_else(|| invalid("upload lease"))?,
             created_time: values.int()?,
             updated_time: values.int()?,
         })

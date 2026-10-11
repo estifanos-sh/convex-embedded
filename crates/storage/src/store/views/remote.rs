@@ -382,7 +382,7 @@ impl RemotePage<'_> {
                             "remote page receipt does not match durable attempt".to_owned(),
                         ));
                     }
-                    if attempt.opened_by != txn.store().open_id {
+                    if attempt.opened_by != txn.store().owner() {
                         return Err(StorageError::Unsatisfiable(
                             "remote page attempt belongs to a previous store instance".to_owned(),
                         ));
@@ -475,7 +475,7 @@ impl PageAttempt<'_> {
                 subscription: subscription.to_owned(),
                 page_id: page_id.to_owned(),
                 previous_page_id: None,
-                opened_by: txn.store().open_id,
+                opened_by: txn.store().owner(),
                 ready_to_repull: false,
             }
             .decode()?;
@@ -485,7 +485,7 @@ impl PageAttempt<'_> {
                     .map(|receipt| receipt.page_id);
                 if let Some(existing) = txn.page_attempt_read(subscription)? {
                     if existing.page_id == page_id {
-                        if existing.opened_by == txn.store().open_id {
+                        if existing.opened_by == txn.store().owner() {
                             if !existing.ready_to_repull {
                                 return Ok(existing);
                             }
@@ -498,7 +498,7 @@ impl PageAttempt<'_> {
                     }
                     if previous.as_deref() != Some(existing.page_id.as_str())
                         && !(existing.ready_to_repull
-                            && existing.opened_by == txn.store().open_id
+                            && existing.opened_by == txn.store().owner()
                             && previous == existing.previous_page_id)
                     {
                         return Err(StorageError::Unsatisfiable(
@@ -512,7 +512,7 @@ impl PageAttempt<'_> {
                     subscription: subscription.to_owned(),
                     page_id: page_id.to_owned(),
                     previous_page_id: previous.filter(|previous| previous != page_id),
-                    opened_by: txn.store().open_id,
+                    opened_by: txn.store().owner(),
                     ready_to_repull: false,
                 };
                 attempt.decode()?;
@@ -557,7 +557,7 @@ impl PageAttempt<'_> {
                     ));
                 };
                 let identity = txn.identity_key.read();
-                let open_id = txn.store().open_id;
+                let open_id = txn.store().owner();
                 txn.driver.keys(&mut |keys| {
                     if resolution == RemotePageAttemptResolution::Applied {
                         keys.page_attempt_delete(&identity, subscription)?;

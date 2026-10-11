@@ -37,7 +37,7 @@ impl Upload<'_> {
         })
     }
 
-    /// Records the hosted id of an upload this store instance holds claimed, and deletes the
+    /// Records the hosted id of an upload this stay holds claimed, and deletes the
     /// upload; answers whether it held it.
     pub fn complete(
         &self,
@@ -55,7 +55,7 @@ impl Upload<'_> {
             txn.atomic(|| {
                 let existing = txn.id_read("_storage", local_storage_id)?;
                 let identity = txn.identity_key.read();
-                let owner = txn.store().open_id;
+                let owner = txn.store().owner();
                 let completed = txn
                     .driver
                     .keys(&mut |keys| keys.upload_complete(&identity, local_storage_id, owner))?;
@@ -107,7 +107,7 @@ impl Lease<'_> {
         })
     }
 
-    /// The upload of `local_storage_id` while this store instance holds it claimed.
+    /// The upload of `local_storage_id` while this stay holds it claimed.
     pub fn held(&self, local_storage_id: &str) -> Result<Option<PendingUpload>, StorageError> {
         self.store
             .read(|txn| txn.atomic(|| txn.upload_lease_held(local_storage_id)))

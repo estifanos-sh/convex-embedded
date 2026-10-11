@@ -2,6 +2,7 @@
 //! must stay byte-parity with the TypeScript source of truth.
 
 mod doc;
+mod lease;
 mod migration;
 mod mutation;
 pub(crate) mod origin;
@@ -15,6 +16,7 @@ mod size;
 mod upload;
 
 pub use doc::*;
+pub use lease::Lease;
 pub use migration::*;
 pub use mutation::*;
 pub(crate) use origin::*;

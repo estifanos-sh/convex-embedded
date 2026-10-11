@@ -10,7 +10,7 @@ use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
 use crate::types::Walk;
-use crate::types::{FileMetadata, HostedFile, PendingDownload, PendingUpload, UploadLease};
+use crate::types::{FileMetadata, HostedFile, Lease, PendingDownload, PendingUpload};
 
 fn file_encode(file: &FileMetadata) -> Vec<u8> {
     Record::default()
@@ -41,7 +41,6 @@ fn upload_encode(upload: &PendingUpload) -> Vec<u8> {
         .text(&upload.sha256)
         .int(upload.size)
         .opt_text(upload.content_type.as_deref())
-        .text(upload.lease.as_str())
         .opt_bytes(upload.lease.owner().as_ref().map(<[u8; 16]>::as_slice))
         .int(upload.created_time)
         .int(upload.updated_time)
@@ -53,12 +52,10 @@ fn upload_decode(local_storage_id: String, bytes: &[u8]) -> Result<PendingUpload
     let sha256 = values.text()?;
     let size = values.int()?;
     let content_type = values.opt_text()?;
-    let state = values.text()?;
-    let owner = values.opt_bytes()?;
-    let lease = UploadLease::decode(&state, owner).ok_or(StorageError::Decode {
-        expected: "upload state",
+    let lease = Lease::decode(values.opt_bytes()?).ok_or(StorageError::Decode {
+        expected: "upload lease",
         index: 0,
-        got: state,
+        got: String::new(),
     })?;
     Ok(PendingUpload {
         local_storage_id,
@@ -357,7 +354,7 @@ impl Keys<'_> {
     ) -> Result<bool, StorageError> {
         let claimed = self
             .upload_read(identity, storage_id)?
-            .is_some_and(|upload| upload.lease.owner() == Some(owner));
+            .is_some_and(|upload| upload.lease.held(owner));
         if claimed {
             self.upload_delete(identity, storage_id)?;
         }

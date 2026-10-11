@@ -2,8 +2,7 @@ use base64::Engine as _;
 
 use super::scoped;
 use crate::store::{
-    FileMetadata, FileStoreInput, IdMapping, IdMappingContent, PendingUpload, StorageError,
-    UploadLease,
+    FileMetadata, FileStoreInput, IdMapping, IdMappingContent, Lease, PendingUpload, StorageError,
 };
 
 /// The bytes one digest names: their content id, size, and the bytes a chunk holds.
@@ -123,7 +122,7 @@ impl File<'_> {
                 sha256: metadata.sha256.clone(),
                 size,
                 content_type: metadata.content_type.clone(),
-                lease: UploadLease::Pending,
+                lease: Lease::Free,
                 created_time,
                 updated_time,
             };

@@ -33,7 +33,7 @@ pub struct PendingUpload {
     pub sha256: String,
     pub size: i64,
     pub content_type: Option<String>,
-    pub lease: UploadLease,
+    pub lease: super::Lease,
     pub created_time: i64,
     pub updated_time: i64,
 }
@@ -41,56 +41,12 @@ pub struct PendingUpload {
 /// Exact target states for an upload-lease lifecycle write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UploadLeaseWrite {
-    /// Claims the next pending upload, or one an ended store instance claimed.
+    /// Claims the next pending upload, or one an ended stay claimed.
     Claimed { now_ms: i64 },
     Pending {
         local_storage_id: String,
         now_ms: i64,
     },
-}
-
-/// Pending upload lifecycle state.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UploadLease {
-    Pending,
-    /// Claimed by the store instance `owner` names: no later claim takes it while that instance
-    /// holds the store, and the next instance does, since the one that claimed it ended.
-    Claimed {
-        owner: [u8; 16],
-    },
-}
-
-impl UploadLease {
-    pub(crate) const CLAIMED: &'static str = "claimed";
-    pub(crate) const PENDING: &'static str = "pending";
-
-    #[must_use]
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Pending => Self::PENDING,
-            Self::Claimed { .. } => Self::CLAIMED,
-        }
-    }
-
-    /// The lease as the store keeps it: its state, and a claim's owner.
-    pub(crate) fn decode(state: &str, owner: Option<&[u8]>) -> Option<Self> {
-        match (state, owner) {
-            (Self::PENDING, None) => Some(Self::Pending),
-            (Self::CLAIMED, Some(owner)) => Some(Self::Claimed {
-                owner: <[u8; 16]>::try_from(owner).ok()?,
-            }),
-            _ => None,
-        }
-    }
-
-    /// The store instance that holds the upload claimed.
-    #[must_use]
-    pub fn owner(&self) -> Option<[u8; 16]> {
-        match self {
-            Self::Pending => None,
-            Self::Claimed { owner } => Some(*owner),
-        }
-    }
 }
 
 /// A file the rows of a page name, as the deployment answered it while it ran the page: what it

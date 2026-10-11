@@ -85,6 +85,7 @@ impl EmbeddedStore {
         };
         let store = Self {
             open_id: *uuid::Uuid::new_v4().as_bytes(),
+            lease: Guarded::new(*uuid::Uuid::new_v4().as_bytes()),
             driver,
             identity_key: Guarded::new(identity_key.into()),
             selector_key: selector_key.to_owned(),
@@ -261,9 +262,17 @@ impl EmbeddedStore {
     /// Forget what the store holds in memory about one identity partition's fields. Their keys
     /// name a field by its local row id and version alone, which another partition, or the same
     /// one after a reset, can hold for other content.
+    /// A move or a reset of the partition ends this stay in it: what the stay holds leased is
+    /// left as a crash leaves it, for the next stay's claim.
     pub(super) fn partition_forget(&self) {
         self.merge_writer_reserved.lock().clear();
         self.resident_fields.lock().clear();
+        self.lease.write(*uuid::Uuid::new_v4().as_bytes());
+    }
+
+    /// The owner a lease taken now is held by.
+    pub(super) fn owner(&self) -> [u8; 16] {
+        self.lease.read()
     }
 
     pub(super) fn reset_commit_seq_cache(&self, max_seq: i64) {
