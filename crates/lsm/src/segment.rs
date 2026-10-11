@@ -28,6 +28,9 @@ use crate::range::Ranges;
 use crate::{Error, File, Io};
 
 const BLOCK: usize = 4 * 1024;
+/// Bytes of closed blocks a builder writes at once: an OPFS write costs about 4 µs a call beside
+/// its bytes, so 16 KiB writes move 3.5 GB/s in Chromium where 256 KiB writes move 12.
+const WRITE: usize = 256 * 1024;
 /// Bytes a scan's first read of uncached blocks takes: one block, so a short scan reads about
 /// what it returns. Each later read of the same scan doubles it, up to `READAHEAD_MAX`.
 const READAHEAD: usize = BLOCK;
@@ -146,7 +149,7 @@ impl Builder {
             id,
             file,
             at: 0,
-            out: Vec::with_capacity(BLOCK * 4),
+            out: Vec::with_capacity(WRITE + BLOCK),
             blocks: Closed::default(),
             lasts: Keys::default(),
             block: Vec::with_capacity(BLOCK + 1024),
@@ -255,7 +258,7 @@ impl Builder {
         self.buffered += self.block.len();
         std::mem::swap(&mut self.block, &mut self.last_block);
         self.block.clear();
-        if self.buffered >= BLOCK * 4 {
+        if self.out.len() >= WRITE {
             self.flush()?;
         }
         Ok(())
