@@ -1,5 +1,3 @@
-import type { Value as ConvexValue } from "convex/values";
-
 import { commitTsPlaceholder } from "../lib/commit";
 import { StoredMark, Value } from "../runtime/value";
 import { Reader } from "../lib/reader";
@@ -57,12 +55,11 @@ export class Rows {
           size += 58;
         } else if ((bitmap[step >> 3] & (1 << (step & 7))) !== 0) {
           const name = shape[step];
-          const value = input.field();
-          Value.put(doc, name, value);
-          const held = Rows.held(value);
-          if (held === undefined) shareable = false;
+          const held = input.held();
+          Value.put(doc, name, held.value);
+          if (held.binary) shareable = false;
           else nested = Math.max(nested, held.depth);
-          size += 24 + name.length * 2 + (held?.bytes ?? 0);
+          size += 24 + name.length * 2 + (held.binary ? 0 : held.bytes);
         }
       }
       const extra = input.count();
@@ -73,12 +70,11 @@ export class Rows {
           if (last !== undefined && last >= name) input.refuse("extra fields in ascending order");
           if (shape.includes(name)) input.refuse("an extra field the shape does not hold");
           last = name;
-          const value = input.field();
-          Value.put(doc, name, value);
-          const held = Rows.held(value);
-          if (held === undefined) shareable = false;
+          const held = input.held();
+          Value.put(doc, name, held.value);
+          if (held.binary) shareable = false;
           else nested = Math.max(nested, held.depth);
-          size += 24 + name.length * 2 + (held?.bytes ?? 0);
+          size += 24 + name.length * 2 + (held.binary ? 0 : held.bytes);
         }
       }
       input.reach(end);
@@ -141,25 +137,6 @@ export class Rows {
     }
     while (next < system.length) plan.push(system[next++][1]);
     return plan;
-  }
-
-  /**
-   * What holding a field's value costs and how deep its objects nest, freezing it in one walk;
-   * `undefined` for binary.
-   */
-  private static held(value: ConvexValue): { bytes: number; depth: number } | undefined {
-    switch (typeof value) {
-      case "string":
-        return { bytes: 24 + value.length * 2, depth: 0 };
-      case "number":
-      case "boolean":
-        return { bytes: 8, depth: 0 };
-      case "bigint":
-        return { bytes: 16, depth: 0 };
-    }
-    if (value === null || value === commitTsPlaceholder) return { bytes: 16, depth: 0 };
-    const frozen = Value.freeze(value);
-    return frozen.shareable ? { bytes: frozen.bytes, depth: frozen.depth } : undefined;
   }
 
   /** The document with its fields in ascending name order, as a row with extra fields needs. */

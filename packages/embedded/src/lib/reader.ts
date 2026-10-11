@@ -247,6 +247,92 @@ export class Reader {
     return this.nested(1);
   }
 
+  /**
+   * A value one level inside a document, as {@link field} reads it, each array and object frozen
+   * as it is built, with what `Value.freeze` counts of it: what holding it costs, how deep its
+   * arrays and objects nest, and whether it holds bytes, which no shared value may.
+   */
+  held(): Held {
+    const held: Held = { value: null, bytes: 0, depth: 0, binary: false };
+    const tag = this.message[this.at];
+    if (tag === Tag.ARRAY || tag === Tag.OBJECT) {
+      held.value = this.frozen(1, 0, held);
+      return held;
+    }
+    const value = this.field();
+    held.value = value;
+    switch (typeof value) {
+      case "string":
+        held.bytes = 24 + value.length * 2;
+        break;
+      case "number":
+      case "boolean":
+        held.bytes = 8;
+        break;
+      default:
+        if (value instanceof ArrayBuffer) {
+          held.binary = true;
+          held.bytes = 24 + value.byteLength;
+        } else held.bytes = 16;
+    }
+    return held;
+  }
+
+  /** {@link nested}, freezing each array and object it builds and counting them into `held`. */
+  private frozen(depth: number, level: number, held: Held): ConvexValue {
+    const start = this.at;
+    const tag = this.message[start];
+    if (tag !== Tag.ARRAY && tag !== Tag.OBJECT) {
+      const value = this.nested(depth);
+      switch (typeof value) {
+        case "string":
+          held.bytes += 24 + value.length * 2;
+          break;
+        case "number":
+        case "boolean":
+          held.bytes += 8;
+          break;
+        default:
+          if (value instanceof ArrayBuffer) {
+            held.binary = true;
+            held.bytes += 24 + value.byteLength;
+          } else held.bytes += 16;
+      }
+      return value;
+    }
+    if (depth >= LIMITS.valueNesting) this.refuse("a value nested within the depth limit");
+    this.at = start + 1;
+    if (level + 1 > held.depth) held.depth = level + 1;
+    if (tag === Tag.ARRAY) {
+      const count = this.count();
+      held.bytes += 32 + count * 8;
+      const items: ConvexValue[] = [];
+      for (let index = 0; index < count; index++)
+        items.push(this.frozen(depth + 1, level + 1, held));
+      Object.freeze(items);
+      return items;
+    }
+    const count = this.count();
+    held.bytes += 48;
+    const values: Record<string, ConvexValue> = {};
+    let last: Uint8Array | undefined;
+    for (let index = 0; index < count; index++) {
+      const at = this.at;
+      const key = this.bytes();
+      if (last !== undefined && compareBytes(last, key) >= 0) {
+        this.at = at;
+        this.refuse("map keys in ascending order");
+      }
+      last = key;
+      this.at = at;
+      const name = this.str();
+      held.bytes += 24 + name.length * 2;
+      put(values, name, this.frozen(depth + 1, level + 1, held));
+    }
+    Object.freeze(values);
+    return values;
+  }
+
   private nested(depth: number): ConvexValue {
     const start = this.at;
     const tag = this.byte();
@@ -296,6 +382,14 @@ export class Reader {
         return this.refuse("a value tag");
     }
   }
+}
+
+/** A field {@link Reader.held} read, frozen, and what holding it costs. */
+export interface Held {
+  value: ConvexValue;
+  bytes: number;
+  depth: number;
+  binary: boolean;
 }
 
 /** Stores a decoded key as an own data property, never through the `__proto__` accessor. */
