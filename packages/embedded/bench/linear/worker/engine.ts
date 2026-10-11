@@ -74,19 +74,25 @@ class Payload {
   private pointer = 0;
   private capacity = 0;
   private used = 0;
+  /** Views of the module's memory, made again only once growing it replaced its buffer. */
+  private buffer: ArrayBuffer | undefined;
+  private bytes = new Uint8Array(0);
+  private view = new DataView(new ArrayBuffer(0));
 
   constructor(private readonly exports: Exports) {}
 
   write(key: string, value: string): void {
     this.reserve(1 + 8 + 3 * (key.length + value.length));
-    this.byte(1);
+    this.bytes[this.pointer + this.used] = 1;
+    this.used += 1;
     this.field(key);
     this.field(value);
   }
 
   delete(key: string): void {
     this.reserve(1 + 4 + 3 * key.length);
-    this.byte(2);
+    this.bytes[this.pointer + this.used] = 2;
+    this.used += 1;
     this.field(key);
   }
 
@@ -94,8 +100,7 @@ class Payload {
   place(text: string): [number, number] {
     this.reserve(3 * text.length);
     const at = this.pointer + this.used;
-    const memory = new Uint8Array(this.exports.memory.buffer);
-    const { written } = encoder.encodeInto(text, memory.subarray(at, at + 3 * text.length));
+    const { written } = encoder.encodeInto(text, this.bytes.subarray(at, at + 3 * text.length));
     return [at, written];
   }
 
@@ -106,32 +111,37 @@ class Payload {
     return this.exports.lsm_commit(this.pointer, used, durable ? 1 : 0);
   }
 
-  private byte(value: number): void {
-    new Uint8Array(this.exports.memory.buffer)[this.pointer + this.used] = value;
-    this.used += 1;
-  }
-
   /** `[length u32][UTF-8]`: at most three bytes a UTF-16 unit, which `reserve` holds room for. */
   private field(text: string): void {
-    const memory = new Uint8Array(this.exports.memory.buffer);
     const at = this.pointer + this.used;
-    const { written } = encoder.encodeInto(text, memory.subarray(at + 4, at + 4 + 3 * text.length));
-    new DataView(memory.buffer).setUint32(at, written, true);
+    const written =
+      text.length === 0
+        ? 0
+        : encoder.encodeInto(text, this.bytes.subarray(at + 4, at + 4 + 3 * text.length)).written;
+    this.view.setUint32(at, written, true);
     this.used += 4 + written;
   }
 
+  /** Room for `bytes` more past the staged operations, and views of the memory that holds them. */
   private reserve(bytes: number): void {
-    if (this.used + bytes <= this.capacity) return;
-    const capacity = Math.max(2 * this.capacity, this.used + bytes, 1 << 16);
-    const pointer = this.exports.lsm_alloc(capacity);
-    new Uint8Array(this.exports.memory.buffer).copyWithin(
-      pointer,
-      this.pointer,
-      this.pointer + this.used,
-    );
-    if (this.capacity > 0) this.exports.lsm_free(this.pointer, this.capacity);
-    this.pointer = pointer;
-    this.capacity = capacity;
+    if (this.used + bytes > this.capacity) {
+      const capacity = Math.max(2 * this.capacity, this.used + bytes, 1 << 16);
+      const pointer = this.exports.lsm_alloc(capacity);
+      new Uint8Array(this.exports.memory.buffer).copyWithin(
+        pointer,
+        this.pointer,
+        this.pointer + this.used,
+      );
+      if (this.capacity > 0) this.exports.lsm_free(this.pointer, this.capacity);
+      this.pointer = pointer;
+      this.capacity = capacity;
+    }
+    const buffer = this.exports.memory.buffer;
+    if (buffer !== this.buffer) {
+      this.buffer = buffer;
+      this.bytes = new Uint8Array(buffer);
+      this.view = new DataView(buffer);
+    }
   }
 }
 
