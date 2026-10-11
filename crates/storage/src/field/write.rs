@@ -717,7 +717,7 @@ impl<'a> Writer<'a> {
         let mut pieces: Vec<Piece> = Vec::new();
         let mut kept = 0;
         let mut at = 0;
-        let diff = text_diff(&base_text, &written_text);
+        let diff = text_diff(base_text, written_text);
         let located = self.locate(held, patch_indexes(&diff))?;
         let keep = |pieces: &mut Vec<Piece>, at: &mut usize, kept: usize, until: usize| {
             if until <= kept {
@@ -927,9 +927,9 @@ impl<'a> Writer<'a> {
         let base = occurrences(array(before)?);
         let written = array(after)?;
         let keys = occurrences(written);
-        let kept: HashSet<&String> = keys.iter().collect();
-        let mut elements: Vec<(String, BaseElement)> = Vec::new();
-        let mut known: HashMap<String, usize> = HashMap::new();
+        let kept: HashSet<&(Vec<u8>, usize)> = keys.iter().collect();
+        let mut elements: Vec<((Vec<u8>, usize), BaseElement)> = Vec::new();
+        let mut known: HashMap<(Vec<u8>, usize), usize> = HashMap::new();
         for (index, key) in base.into_iter().enumerate() {
             // Each key names one occurrence, so no two base elements share one.
             if let Some(element) = held.get(index) {
@@ -1487,24 +1487,24 @@ fn object(value: Option<&Value>) -> Result<Object, StorageError> {
     }
 }
 
-fn string(value: Option<&Value>, what: &str) -> Result<String, StorageError> {
+fn string<'v>(value: Option<&'v Value>, what: &str) -> Result<&'v str, StorageError> {
     match value {
-        Some(Value::String(text)) => Ok(text.clone()),
+        Some(Value::String(text)) => Ok(text),
         _ => Err(invalid(format!("A text field's {what} value is a string."))),
     }
 }
 
 /// A rich text as written: its characters and marks, each mark's range checked.
-fn rich(value: Option<&Value>) -> Result<(String, Vec<Mark<'_>>), StorageError> {
+fn rich(value: Option<&Value>) -> Result<(&str, Vec<Mark<'_>>), StorageError> {
     let Some(Value::Object(fields)) = value else {
         return match value {
-            None | Some(Value::Null) => Ok((String::new(), Vec::new())),
+            None | Some(Value::Null) => Ok(("", Vec::new())),
             Some(_) => Err(invalid("A document or item is written as an object.")),
         };
     };
     let text = match fields.get("text") {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(text)) => text.clone(),
+        None | Some(Value::Null) => "",
+        Some(Value::String(text)) => text,
         Some(_) => return Err(invalid("A rich text is written as { text, marks }.")),
     };
     let marks = match fields.get("marks") {
@@ -1512,7 +1512,12 @@ fn rich(value: Option<&Value>) -> Result<(String, Vec<Mark<'_>>), StorageError> 
         Some(Value::Array(marks)) => marks.as_slice(),
         Some(_) => return Err(invalid("A rich text is written as { text, marks }.")),
     };
-    let length = text.chars().count();
+    // Only a mark's range needs the length, and a text without marks counts nothing.
+    let length = if marks.is_empty() {
+        0
+    } else {
+        text.chars().count()
+    };
     let refused =
         || invalid("A mark names a key and a range of the text's characters, from up to to.");
     let marks = marks
@@ -1594,16 +1599,16 @@ fn integer(value: &Value) -> Option<merge::integer::Integer> {
 }
 
 /// Each value keyed by its occurrence: the `n`th time a value appears.
-fn occurrences(values: &[Value]) -> Vec<String> {
-    let mut seen: HashMap<String, usize> = HashMap::new();
+fn occurrences(values: &[Value]) -> Vec<(Vec<u8>, usize)> {
+    let mut seen: HashMap<Vec<u8>, usize> = HashMap::new();
     values
         .iter()
         .map(|value| {
-            let spelled = super::state::hex(&value_key(value));
-            let count = seen.entry(spelled.clone()).or_insert(0);
-            let key = format!("{count}:{spelled}");
+            let key = value_key(value);
+            let count = seen.entry(key.clone()).or_insert(0);
+            let occurrence = *count;
             *count += 1;
-            key
+            (key, occurrence)
         })
         .collect()
 }
@@ -1660,37 +1665,42 @@ fn patch_indexes(diff: &[Splice]) -> Vec<usize> {
 
 /// The text law (`Diff.#text`): the common prefix and suffix trimmed in UTF-16 code units and
 /// pulled back off any surrogate pair they split, the window between diffed by Myers.
+///
+/// The trim compares the UTF-8 bytes in place, a chunk at a time, and steps back to a scalar
+/// boundary: a common UTF-16 prefix pulled back off a split pair is exactly the common prefix of
+/// whole scalars, and likewise the suffix. The one place the code units differ is a prefix that
+/// split a pair (both strings' next scalars share their high surrogate): the law caps the suffix
+/// one unit short of the shorter string's remainder there, which drops that pair from a suffix
+/// that would cover it.
 fn text_diff(base: &str, written: &str) -> Vec<Splice> {
-    let base: Vec<u16> = base.encode_utf16().collect();
-    let written: Vec<u16> = written.encode_utf16().collect();
-    let shorter = base.len().min(written.len());
-    let mut prefix = 0;
-    while prefix < shorter && base[prefix] == written[prefix] {
-        prefix += 1;
-    }
-    let mut suffix = 0;
-    while suffix < shorter - prefix
-        && base[base.len() - 1 - suffix] == written[written.len() - 1 - suffix]
-    {
-        suffix += 1;
-    }
-    if prefix > 0 && high(base[prefix - 1]) {
+    let (old, new) = (base.as_bytes(), written.as_bytes());
+    let shorter = old.len().min(new.len());
+    let mut prefix = common_prefix(old, new);
+    while !base.is_char_boundary(prefix) {
         prefix -= 1;
     }
-    if suffix > 0 && low(base[base.len() - suffix]) {
+    let mut suffix = common_suffix(&old[prefix..], &new[prefix..]);
+    while !base.is_char_boundary(old.len() - suffix) {
         suffix -= 1;
     }
-    let removed = code_points(&base[prefix..base.len() - suffix]);
-    let inserted = code_points(&written[prefix..written.len() - suffix]);
-    if removed.is_empty() && inserted.is_empty() {
+    if prefix + suffix == shorter && split_pair(&base[prefix..], &written[prefix..]) {
+        suffix -= 4;
+    }
+    let (old_window, new_window) = (
+        &base[prefix..base.len() - suffix],
+        &written[prefix..written.len() - suffix],
+    );
+    if old_window.is_empty() && new_window.is_empty() {
         return Vec::new();
     }
-    let offset = base[..prefix].iter().filter(|unit| !low(**unit)).count();
+    let removed: Vec<u32> = old_window.chars().map(u32::from).collect();
+    let inserted: Vec<u32> = new_window.chars().map(u32::from).collect();
+    let offset = base[..prefix].chars().count();
     let hunks = window(&removed, &inserted).unwrap_or_else(|| {
         vec![Splice {
             index: 0,
             remove: removed.len(),
-            insert: String::from_utf16_lossy(&written[prefix..written.len() - suffix]),
+            insert: new_window.to_owned(),
         }]
     });
     hunks
@@ -1700,6 +1710,50 @@ fn text_diff(base: &str, written: &str) -> Vec<Splice> {
             ..hunk
         })
         .collect()
+}
+
+/// The bytes `left` and `right` share from their start, compared a chunk at a time.
+fn common_prefix(left: &[u8], right: &[u8]) -> usize {
+    const CHUNK: usize = 16;
+    let shorter = left.len().min(right.len());
+    let mut at = 0;
+    while at + CHUNK <= shorter && left[at..at + CHUNK] == right[at..at + CHUNK] {
+        at += CHUNK;
+    }
+    while at < shorter && left[at] == right[at] {
+        at += 1;
+    }
+    at
+}
+
+/// The bytes `left` and `right` share at their end, compared a chunk at a time.
+fn common_suffix(left: &[u8], right: &[u8]) -> usize {
+    const CHUNK: usize = 16;
+    let shorter = left.len().min(right.len());
+    let (left_end, right_end) = (left.len(), right.len());
+    let mut at = 0;
+    while at + CHUNK <= shorter
+        && left[left_end - at - CHUNK..left_end - at]
+            == right[right_end - at - CHUNK..right_end - at]
+    {
+        at += CHUNK;
+    }
+    while at < shorter && left[left_end - at - 1] == right[right_end - at - 1] {
+        at += 1;
+    }
+    at
+}
+
+/// Whether `left` and `right` each start with a scalar outside the Basic Multilingual Plane and
+/// the two share their high surrogate, so a UTF-16 prefix running into them splits the pair.
+fn split_pair(left: &str, right: &str) -> bool {
+    let high = |text: &str| {
+        text.chars()
+            .next()
+            .filter(|scalar| u32::from(*scalar) > 0xffff)
+            .map(|scalar| (u32::from(scalar) - 0x1_0000) >> 10)
+    };
+    high(left).is_some_and(|unit| high(right) == Some(unit))
 }
 
 /// Myers' greedy diff of the window, or `None` once it spends its work budget or needs more
@@ -1923,21 +1977,6 @@ impl<'w> Myers<'w> {
         }
         (halfway, Self::at(&ancestor, kb + b))
     }
-}
-
-const fn high(unit: u16) -> bool {
-    matches!(unit, 0xd800..=0xdbff)
-}
-
-const fn low(unit: u16) -> bool {
-    matches!(unit, 0xdc00..=0xdfff)
-}
-
-/// The code points of UTF-16 `units`, a pair as one and a lone surrogate as itself.
-fn code_points(units: &[u16]) -> Vec<u32> {
-    char::decode_utf16(units.iter().copied())
-        .map(|unit| unit.map_or_else(|lone| u32::from(lone.unpaired_surrogate()), u32::from))
-        .collect()
 }
 
 /// Strings compared as JavaScript's default sort compares them: by UTF-16 code units.
