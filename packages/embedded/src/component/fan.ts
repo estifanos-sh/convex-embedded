@@ -2,7 +2,9 @@ import { v, type Infer } from "convex/values";
 
 import { sha256Digest } from "../lib/sha";
 import { IndexKey } from "../server/key";
+import { internal } from "./_generated/api";
 import { Allowance } from "./allowance";
+import { changedRowValidator } from "./model";
 import { Flags } from "./flags";
 import { Holders, type Range } from "./holders";
 import type { Doc, Id, MutationCtx } from "./server";
@@ -13,16 +15,6 @@ export const FAN_ROWS = 1_024;
 const ROW_HOLDERS = 64;
 /** Holders one `rows.touch` slice reads at most. */
 const TOUCH_HOLDERS = 1_000;
-
-/**
- * A row a replicated mutation wrote, as the fan finds what held it: its id, and each field its
- * table's indexes read, encoded as one `IndexKey` element. A deleted row has no keys.
- */
-export const changedRowValidator = v.object({
-  table: v.string(),
-  id: v.string(),
-  keys: v.array(v.object({ field: v.string(), key: v.bytes() })),
-});
 
 /**
  * Where a replica's walk of a topic resumes: the cluster whose members it was reading (`null`
@@ -79,6 +71,34 @@ export class Fan {
     this.#allowance = new Allowance(ctx);
     this.#holders = new Holders(ctx, this.#allowance);
     this.#flags = new Flags(ctx);
+  }
+
+  /**
+   * Hands `rows` to the fan, one job per `FAN_ROWS`: those of a table some page holds without
+   * watching it. A watched page registers no holders, so a table none holds has nothing to fan;
+   * a holder registered after this read conflicts with it and orders after the write.
+   */
+  async schedule(changed: readonly ChangedRow[]): Promise<void> {
+    const held = new Map<string, Promise<boolean>>();
+    for (const { table } of changed) {
+      if (!held.has(table))
+        held.set(
+          table,
+          this.ctx.db
+            .query("holders")
+            .withIndex("by_table", (q) => q.eq("table", table))
+            .first()
+            .then((holder) => holder !== null),
+        );
+    }
+    const holding = new Set<string>();
+    for (const [table, found] of held) if (await found) holding.add(table);
+    const rows = changed.filter(({ table }) => holding.has(table));
+    for (let start = 0; start < rows.length; start += FAN_ROWS) {
+      await this.ctx.scheduler.runAfter(0, internal.rows.fan, {
+        rows: rows.slice(start, start + FAN_ROWS),
+      });
+    }
   }
 
   /** Runs from `at` until every row is fanned, or answers where the next job resumes. */

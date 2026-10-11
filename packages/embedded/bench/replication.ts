@@ -24,7 +24,8 @@ import { Replica } from "./linear/replica";
  * - `push`: the device goes offline and types `operations` keystrokes round the notes; timed from
  *   coming back online until the deployment holds them all.
  *
- * It writes `PREFIX.backend.NOTES.WORKLOAD.json`, rows as the Linear race writes them, and logs
+ * It writes `PREFIX.backend.NOTES.WORKLOAD.json`, rows as the Linear race writes them with the
+ * timed part's bounds in epoch seconds (`timed`), which the backend's logs are read by, and logs
  * the totals of the device's spans over the timed part (`replication split`): where its time went.
  */
 const env = process.env;
@@ -71,6 +72,8 @@ const begin = () => {
   counter?.start();
   started = performance.now();
 };
+/** Seconds since the epoch, as the backend's logs stamp each execution. */
+const epoch = (at: number) => (performance.timeOrigin + at) / 1000;
 if (workload === "remote-edits") {
   begin();
   const device = replica.mutation(type, { id: first, text: "d" });
@@ -114,7 +117,8 @@ if (workload === "remote-edits") {
 } else {
   throw new Error(`unknown replication workload ${workload}; one of remote-edits, catch-up, push`);
 }
-const ms = performance.now() - started;
+const ended = performance.now();
+const ms = ended - started;
 const memory: Memory = {
   process: Footprint.read(),
   ...(counter === undefined ? {} : { heap: counter.read() }),
@@ -135,7 +139,8 @@ const row: Row = {
 if (out !== undefined) {
   const path = `${out}.backend.${notes}.${workload}.json`;
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, JSON.stringify({ browser: "node", rows: [row] }, null, 2));
+  const timed = [epoch(started), epoch(ended)];
+  await writeFile(path, JSON.stringify({ browser: "node", rows: [row], timed }, null, 2));
 }
 const split = [...replica.split].filter(([key, value]) => value !== 0 && !key.startsWith("queued"));
 console.info(`replication split ${workload}: ${JSON.stringify(Object.fromEntries(split))}`);

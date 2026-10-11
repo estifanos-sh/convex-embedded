@@ -4,6 +4,7 @@ import { Commit } from "./commit";
 import { Writer } from "./merge/writer";
 import { Ledger } from "./ledger";
 import { Materialize } from "./materialize";
+import { Mirrored } from "./mirror";
 import { Fields } from "./merge/field";
 import { Images } from "./merge/images";
 import {
@@ -24,6 +25,8 @@ import {
   effectWireValidator,
   imageCursorValidator,
   mergeCheckpointManifestValidator,
+  mirrorRequestValidator,
+  mirroredValidator,
   retentionReasonValidator,
   settlementValidator,
   sweptValidator,
@@ -45,7 +48,7 @@ const effectPage = {
 };
 export const commit = mutation({
   args: { request: commitRequestValidator },
-  returns: settlementValidator,
+  returns: v.object({ settlement: settlementValidator, mirror: v.array(mirroredValidator) }),
   handler: (ctx, args) => new Commit(ctx).apply(args.request),
 });
 
@@ -237,27 +240,11 @@ export const materialize = query({
   handler: (ctx, args) => new Materialize(ctx).read(args.rows),
 });
 
-export const sync = query({
-  args: {
-    rows: v.array(v.object({ table: v.string(), rowId: v.string(), fields: v.array(v.string()) })),
-  },
-  returns: v.array(
-    v.object({
-      table: v.string(),
-      rowId: v.string(),
-      fields: v.array(v.object({ field: v.string(), lineage: v.bytes(), moved: v.boolean() })),
-    }),
-  ),
-  handler: async (ctx, args) => {
-    const fields = new Fields(ctx);
-    return await Promise.all(
-      args.rows.map(async ({ table, rowId, fields: names }) => ({
-        table,
-        rowId,
-        fields: await Promise.all(names.map((field) => fields.sync({ table, rowId, field }))),
-      })),
-    );
-  },
+/** What a mutation's copy of each row needs once its groups landed, read in one call. */
+export const mirror = query({
+  args: { rows: v.array(mirrorRequestValidator) },
+  returns: v.array(mirroredValidator),
+  handler: (ctx, args) => new Mirrored(ctx).read(args.rows),
 });
 
 export const progress = mutation({

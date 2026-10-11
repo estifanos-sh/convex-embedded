@@ -4,7 +4,8 @@ import { hostedError } from "../lib/error";
 import { api, internal } from "./_generated/api";
 import { Allowance } from "./allowance";
 import { Collection, collectionValidator } from "./collection";
-import { FAN_ROWS, Fan, changedRowValidator, fanCursorValidator } from "./fan";
+import { Fan, fanCursorValidator } from "./fan";
+import { changedRowValidator } from "./model";
 import { Flags } from "./flags";
 import { Grants } from "./grants";
 import { Holders } from "./holders";
@@ -83,18 +84,14 @@ export const close = mutation({
 });
 
 /**
- * The rows a replicated mutation wrote, handed to the fan: one job per `FAN_ROWS`, scheduled
- * without reading or writing a document, so the write takes on no contention here.
+ * The rows a hosted mutation wrote, handed to the fan (`Fan.schedule`); a replay hands its rows
+ * over in its commit.
  */
 export const changed = mutation({
   args: { rows: v.array(changedRowValidator) },
   returns: v.null(),
   handler: async (ctx, { rows }) => {
-    for (let start = 0; start < rows.length; start += FAN_ROWS) {
-      await ctx.scheduler.runAfter(0, internal.rows.fan, {
-        rows: rows.slice(start, start + FAN_ROWS),
-      });
-    }
+    await new Fan(ctx).schedule(rows);
     return null;
   },
 });

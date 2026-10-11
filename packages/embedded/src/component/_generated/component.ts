@@ -138,6 +138,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           request:
             | {
+                changed: Array<{
+                  id: string;
+                  keys: Array<{ field: string; key: ArrayBuffer }>;
+                  table: string;
+                }>;
                 changes: Array<
                   | {
                       fields: any;
@@ -172,6 +177,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   kind: "text" | "count" | "doc" | "set";
                   payload: ArrayBuffer;
                   rowId: string;
+                  table: string;
+                }>;
+                mirror: Array<{
+                  fields: Array<string>;
+                  render: Array<string>;
+                  rowId: string;
+                  shapes?: any;
                   table: string;
                 }>;
                 replayId: string;
@@ -306,128 +318,156 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 tokenHash: string;
               };
         },
-        | {
-            authoritative: Array<
-              | {
-                  fields: any;
-                  lineage?: string;
-                  op: "put";
-                  plainHash: string;
+        {
+          mirror: Array<{
+            fields: Array<{
+              field: string;
+              lineage: ArrayBuffer;
+              moved: boolean;
+            }>;
+            rowId: string;
+            table: string;
+            values: any;
+          }>;
+          settlement:
+            | {
+                authoritative: Array<
+                  | {
+                      fields: any;
+                      lineage?: string;
+                      op: "put";
+                      plainHash: string;
+                      rowId: string;
+                      table: string;
+                    }
+                  | {
+                      op: "del";
+                      plainHash: string;
+                      rowId: string;
+                      table: string;
+                    }
+                >;
+                inserts: Array<{ id: string; ordinal: number; table: string }>;
+                merge: Array<{
+                  effectId: ArrayBuffer;
+                  field: string;
+                  hash: ArrayBuffer;
+                  kind: "text" | "count" | "doc" | "set";
                   rowId: string;
                   table: string;
-                }
-              | { op: "del"; plainHash: string; rowId: string; table: string }
-            >;
-            inserts: Array<{ id: string; ordinal: number; table: string }>;
-            merge: Array<{
-              effectId: ArrayBuffer;
-              field: string;
-              hash: ArrayBuffer;
-              kind: "text" | "count" | "doc" | "set";
-              rowId: string;
-              table: string;
-            }>;
-            mutationId: string;
-            outcome: "applied";
-            result: any;
-            revisions: Array<{ ordinal: number; revId: string }>;
-            schedules: Array<{ id: string; ordinal: number }>;
-            uploads: Array<{ ordinal: number; url: string }>;
-          }
-        | {
-            authoritative: Array<
-              | {
-                  fields: any;
-                  lineage?: string;
-                  op: "put";
-                  plainHash: string;
+                }>;
+                mutationId: string;
+                outcome: "applied";
+                result: any;
+                revisions: Array<{ ordinal: number; revId: string }>;
+                schedules: Array<{ id: string; ordinal: number }>;
+                uploads: Array<{ ordinal: number; url: string }>;
+              }
+            | {
+                authoritative: Array<
+                  | {
+                      fields: any;
+                      lineage?: string;
+                      op: "put";
+                      plainHash: string;
+                      rowId: string;
+                      table: string;
+                    }
+                  | {
+                      op: "del";
+                      plainHash: string;
+                      rowId: string;
+                      table: string;
+                    }
+                >;
+                error:
+                  | { code: "EMBEDDED_REJECTED"; data?: any; reason?: string }
+                  | {
+                      code: "EMBEDDED_INADMISSIBLE";
+                      reason?: string;
+                      refusal:
+                        | "actorChain"
+                        | "actorMismatch"
+                        | "containerKindMismatch"
+                        | "contextMismatch"
+                        | "crossContainerReference"
+                        | "declaredLengthMismatch"
+                        | "dependencyCycle"
+                        | "duplicateIdentity"
+                        | "emptyGroup"
+                        | "foreignField"
+                        | "intentMismatch"
+                        | "invalidTextMarkRange"
+                        | "invalidUtf8"
+                        | "limitExceeded"
+                        | "memberSchemaMismatch"
+                        | "nonCanonical"
+                        | "noncausalReference"
+                        | "ownerNotUnique"
+                        | "ownershipCycle"
+                        | "referenceKindMismatch"
+                        | "scalarOffsetOverflow"
+                        | "scalarOutOfRange"
+                        | "selfDependency"
+                        | "structuralIdentityNotLive"
+                        | "targetNotLive"
+                        | "trailingBytes"
+                        | "truncated"
+                        | "unadmitted"
+                        | "unknownDependency"
+                        | "unknownReference"
+                        | "unknownTag"
+                        | "zeroActor";
+                    };
+                inserts: Array<{ id: string; ordinal: number; table: string }>;
+                merge: Array<{
+                  effectId: ArrayBuffer;
+                  field: string;
+                  hash: ArrayBuffer;
+                  kind: "text" | "count" | "doc" | "set";
                   rowId: string;
                   table: string;
-                }
-              | { op: "del"; plainHash: string; rowId: string; table: string }
-            >;
-            error:
-              | { code: "EMBEDDED_REJECTED"; data?: any; reason?: string }
-              | {
-                  code: "EMBEDDED_INADMISSIBLE";
-                  reason?: string;
-                  refusal:
-                    | "actorChain"
-                    | "actorMismatch"
-                    | "containerKindMismatch"
-                    | "contextMismatch"
-                    | "crossContainerReference"
-                    | "declaredLengthMismatch"
-                    | "dependencyCycle"
-                    | "duplicateIdentity"
-                    | "emptyGroup"
-                    | "foreignField"
-                    | "intentMismatch"
-                    | "invalidTextMarkRange"
-                    | "invalidUtf8"
-                    | "limitExceeded"
-                    | "memberSchemaMismatch"
-                    | "nonCanonical"
-                    | "noncausalReference"
-                    | "ownerNotUnique"
-                    | "ownershipCycle"
-                    | "referenceKindMismatch"
-                    | "scalarOffsetOverflow"
-                    | "scalarOutOfRange"
-                    | "selfDependency"
-                    | "structuralIdentityNotLive"
-                    | "targetNotLive"
-                    | "trailingBytes"
-                    | "truncated"
-                    | "unadmitted"
-                    | "unknownDependency"
-                    | "unknownReference"
-                    | "unknownTag"
-                    | "zeroActor";
-                };
-            inserts: Array<{ id: string; ordinal: number; table: string }>;
-            merge: Array<{
-              effectId: ArrayBuffer;
-              field: string;
-              hash: ArrayBuffer;
-              kind: "text" | "count" | "doc" | "set";
-              rowId: string;
-              table: string;
-            }>;
-            mutationId: string;
-            outcome: "rejected";
-            revisions: Array<{ ordinal: number; revId: string }>;
-            schedules: Array<{ id: string; ordinal: number }>;
-            uploads: Array<{ ordinal: number; url: string }>;
-          }
-        | {
-            authoritative: Array<
-              | {
-                  fields: any;
-                  lineage?: string;
-                  op: "put";
-                  plainHash: string;
+                }>;
+                mutationId: string;
+                outcome: "rejected";
+                revisions: Array<{ ordinal: number; revId: string }>;
+                schedules: Array<{ id: string; ordinal: number }>;
+                uploads: Array<{ ordinal: number; url: string }>;
+              }
+            | {
+                authoritative: Array<
+                  | {
+                      fields: any;
+                      lineage?: string;
+                      op: "put";
+                      plainHash: string;
+                      rowId: string;
+                      table: string;
+                    }
+                  | {
+                      op: "del";
+                      plainHash: string;
+                      rowId: string;
+                      table: string;
+                    }
+                >;
+                error: { code: "EMBEDDED_REBASE" };
+                inserts: Array<{ id: string; ordinal: number; table: string }>;
+                merge: Array<{
+                  effectId: ArrayBuffer;
+                  field: string;
+                  hash: ArrayBuffer;
+                  kind: "text" | "count" | "doc" | "set";
                   rowId: string;
                   table: string;
-                }
-              | { op: "del"; plainHash: string; rowId: string; table: string }
-            >;
-            error: { code: "EMBEDDED_REBASE" };
-            inserts: Array<{ id: string; ordinal: number; table: string }>;
-            merge: Array<{
-              effectId: ArrayBuffer;
-              field: string;
-              hash: ArrayBuffer;
-              kind: "text" | "count" | "doc" | "set";
-              rowId: string;
-              table: string;
-            }>;
-            mutationId: string;
-            outcome: "rebase";
-            revisions: Array<{ ordinal: number; revId: string }>;
-            schedules: Array<{ id: string; ordinal: number }>;
-            uploads: Array<{ ordinal: number; url: string }>;
-          },
+                }>;
+                mutationId: string;
+                outcome: "rebase";
+                revisions: Array<{ ordinal: number; revId: string }>;
+                schedules: Array<{ id: string; ordinal: number }>;
+                uploads: Array<{ ordinal: number; url: string }>;
+              };
+        },
         Name
       >;
       cut: FunctionReference<
@@ -523,6 +563,30 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<{ rowId: string; table: string; values: any }>,
         Name
       >;
+      mirror: FunctionReference<
+        "query",
+        "internal",
+        {
+          rows: Array<{
+            fields: Array<string>;
+            render: Array<string>;
+            rowId: string;
+            shapes?: any;
+            table: string;
+          }>;
+        },
+        Array<{
+          fields: Array<{
+            field: string;
+            lineage: ArrayBuffer;
+            moved: boolean;
+          }>;
+          rowId: string;
+          table: string;
+          values: any;
+        }>,
+        Name
+      >;
       preview: FunctionReference<
         "query",
         "internal",
@@ -572,23 +636,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           update: ArrayBuffer;
         },
         Array<ArrayBuffer | null>,
-        Name
-      >;
-      sync: FunctionReference<
-        "query",
-        "internal",
-        {
-          rows: Array<{ fields: Array<string>; rowId: string; table: string }>;
-        },
-        Array<{
-          fields: Array<{
-            field: string;
-            lineage: ArrayBuffer;
-            moved: boolean;
-          }>;
-          rowId: string;
-          table: string;
-        }>,
         Name
       >;
       write: FunctionReference<

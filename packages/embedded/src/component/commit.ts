@@ -8,6 +8,7 @@ import { Structure } from "../merge/structure";
 import { Arena } from "./merge/arena";
 import { bytesHash } from "../lib/hash";
 import { Addresses } from "../lib/address";
+import { Fan } from "./fan";
 import { Ledger } from "./ledger";
 import { Effects } from "./merge/effect";
 import {
@@ -24,6 +25,7 @@ import { Admission, type Following, type Placed } from "./merge/admission";
 import { Rows } from "./merge/rows";
 import { Tallies } from "./merge/tallies";
 import { Materialize } from "./materialize";
+import { Mirrored } from "./mirror";
 import { fits } from "../merge/limits";
 import { Writer } from "./merge/writer";
 import { FieldEngine, Update, groupId, rootKind } from "./merge/engine";
@@ -34,6 +36,7 @@ import type {
   editRequestValidator,
   editedValidator,
   mergeEffectValidator,
+  mirroredValidator,
   settlementValidator,
   writeRequestValidator,
   writtenValidator,
@@ -52,6 +55,8 @@ type Written = Infer<typeof writtenValidator>;
 
 type Target = { table: string; rowId: string };
 type Witnesses = Extract<Request, { kind: "apply" }>["witnesses"];
+
+type Mirror = Infer<typeof mirroredValidator>;
 
 /** The actor an effect's first group names: the author of its groups, which must all share it. */
 const actorOf = (frames: readonly Frame[] | Refusal): string | undefined =>
@@ -102,7 +107,7 @@ export class Commit {
     this.#ledger = new Ledger(ctx);
   }
 
-  async apply(request: Request): Promise<Settlement> {
+  async apply(request: Request): Promise<{ settlement: Settlement; mirror: Mirror[] }> {
     this.#bounds(request);
     // The fields the effects address are independent of the replay checks, so their rows are
     // read in the same round as the ledger rather than one round later, effect by effect.
@@ -207,6 +212,7 @@ export class Commit {
         fields.set(key, Promise.resolve(written));
       }
       await this.#apply();
+      await new Fan(this.ctx).schedule(request.changed);
     }
     const settlement: Settlement = {
       ...request.settlement,
@@ -223,8 +229,11 @@ export class Commit {
           : [],
       authoritative: request.changes,
     };
-    if (settlement.outcome === "rebase") return settlement;
-    return await this.#ledger.write(request, settlement, token);
+    // The rows the caller's copy reads once its groups landed, read here in the same call.
+    const mirror =
+      request.kind === "apply" ? await new Mirrored(this.ctx).read(request.mirror) : [];
+    if (settlement.outcome === "rebase") return { settlement, mirror };
+    return { settlement: await this.#ledger.write(request, settlement, token), mirror };
   }
 
   /**

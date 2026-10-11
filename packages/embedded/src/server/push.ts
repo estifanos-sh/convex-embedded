@@ -250,7 +250,7 @@ export class Push {
               refusal: "limitExceeded",
             });
       try {
-        return await ctx.runMutation(component.protocol.commit, {
+        const { settlement: committed } = await ctx.runMutation(component.protocol.commit, {
           request: {
             kind: "failure",
             replicaId: args.replicaId,
@@ -266,6 +266,7 @@ export class Push {
             changes,
           },
         });
+        return committed;
       } catch (error) {
         // A retried failure was already settled; the ledger answers with what it recorded.
         const settled = duplicateSettlement(error);

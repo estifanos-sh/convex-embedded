@@ -51,6 +51,7 @@ import type * as merge_unpacker from "../merge/unpacker.js";
 import type * as merge_view from "../merge/view.js";
 import type * as merge_walk from "../merge/walk.js";
 import type * as merge_writer from "../merge/writer.js";
+import type * as mirror from "../mirror.js";
 import type * as model from "../model.js";
 import type * as pages from "../pages.js";
 import type * as protocol from "../protocol.js";
@@ -114,6 +115,7 @@ const fullApi: ApiFromModules<{
   "merge/view": typeof merge_view;
   "merge/walk": typeof merge_walk;
   "merge/writer": typeof merge_writer;
+  mirror: typeof mirror;
   model: typeof model;
   pages: typeof pages;
   protocol: typeof protocol;

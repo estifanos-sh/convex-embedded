@@ -1,20 +1,27 @@
+import contextlib
 from enum import StrEnum
 import json
 import os
 from pathlib import Path
 import re
 import shutil
-from typing import Annotated, ClassVar
+import time
+from typing import TYPE_CHECKING, Annotated, ClassVar
 import uuid
 
 import typer
 
+from tool.bench.functions import Functions
 from tool.bench.linear import Linear
 from tool.bench.profile import Profile
+from tool.bench.revisions import Revisions
 from tool.commands.build import Build
 from tool.core.backend import Backend
 from tool.core.command import Command
 from tool.core.error import FailureError
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 class Subject(StrEnum):
@@ -351,11 +358,13 @@ class Bench(Command):
         stores = workspace.scratch / "bench/replication"
         shutil.rmtree(stores, ignore_errors=True)
         stores.mkdir(parents=True)
-        runner = workspace.package / "node_modules/.cache/linear-node-build/replication.mjs"
         before = self.others()
-        written: list[Path] = []
-        with Backend.open(workspace, self.shell, f"bench-{os.getpid()}") as backend:
-            self.deploy(backend)
+        functions = prefix.with_name(f"{prefix.name}.backend.functions.jsonl")
+        with (
+            Backend.open(workspace, self.shell, f"bench-{os.getpid()}") as backend,
+            self.deployed(backend) as project,
+            self.logged(backend, project, functions),
+        ):
             env = {
                 **workspace.environment(),
                 **flags,
@@ -364,35 +373,83 @@ class Bench(Command):
                 "EMBEDDED_BENCH_URL": backend.url,
                 **({"EMBEDDED_LINEAR_HEAP": "1"} if heap else {}),
             }
-            for scale in scales:
-                for workload in names:
-                    self.shell.run(
-                        "node",
-                        str(runner),
-                        cwd=workspace.package,
-                        env={
-                            **env,
-                            "EMBEDDED_LINEAR_SCALES": str(scale),
-                            "EMBEDDED_LINEAR_PHASE": workload,
-                        },
-                    )
-                    written.append(
-                        prefix.with_name(f"{prefix.name}.backend.{scale}.{workload}.json"),
-                    )
+            written, windows, revisions = self.replicate(backend, env, prefix, scales, names)
+        stats = Functions.open(functions, windows, revisions)
+        prefix.with_name(f"{prefix.name}.backend.functions.json").write_text(
+            json.dumps(stats.report(), indent=2),
+        )
         shutil.rmtree(stores, ignore_errors=True)
         rows = [row for path in written for row in self.rows(path)]
         prefix.with_name(f"{prefix.name}.backend.json").write_text(
             json.dumps({"browser": "node", "rows": rows}, indent=2),
         )
         self.show(prefix, "backend")
+        self.output.table(stats.table())
         self.quiet(before)
 
-    def deploy(self, backend: Backend) -> None:
-        """Deploy the bench's application to `backend`, from a project of its own.
+    def replicate(
+        self,
+        backend: Backend,
+        env: dict[str, str],
+        prefix: Path,
+        scales: list[int],
+        names: list[str],
+    ) -> tuple[list[Path], list[tuple[str, float, float]], dict[str, dict[str, int]]]:
+        """Run each workload at each scale; return their reports, timed parts and revisions."""
+        workspace = self.workspace
+        runner = workspace.package / "node_modules/.cache/linear-node-build/replication.mjs"
+        written: list[Path] = []
+        windows: list[tuple[str, float, float]] = []
+        revisions: dict[str, dict[str, int]] = {}
+        for scale in scales:
+            for workload in names:
+                counted = Revisions.read(backend.database)
+                started = time.time()
+                self.shell.run(
+                    "node",
+                    str(runner),
+                    cwd=workspace.package,
+                    env={
+                        **env,
+                        "EMBEDDED_LINEAR_SCALES": str(scale),
+                        "EMBEDDED_LINEAR_PHASE": workload,
+                    },
+                )
+                name = f"{scale} {workload}"
+                report = prefix.with_name(f"{prefix.name}.backend.{scale}.{workload}.json")
+                windows.append((name, *self.timed(report, (started, time.time()))))
+                revisions[name] = Revisions.read(backend.database).since(counted)
+                written.append(report)
+        return written, windows, revisions
+
+    @contextlib.contextmanager
+    def logged(self, backend: Backend, project: Path, path: Path) -> Iterator[None]:
+        """Stream every execution `backend` completes to `path`, as JSON lines, while open."""
+        path.unlink(missing_ok=True)
+        logs = self.shell.at(project).spawn(
+            self.workspace.bin("convex"),
+            "logs",
+            "--jsonl",
+            "--success",
+            log=path,
+            env=backend.env,
+        )
+        try:
+            yield
+        finally:
+            # The CLI streams what the backend logged; the last runs' lines land meanwhile.
+            time.sleep(Functions.SETTLE)
+            logs.terminate()
+            logs.wait()
+
+    @contextlib.contextmanager
+    def deployed(self, backend: Backend) -> Iterator[Path]:
+        """Deploy the bench's application to `backend`, from a project of its own, held open.
 
         The bench's functions are no project's, so a throwaway one names their directory. It sits
         in the package's build cache, as the bench's builds do, so the Convex CLI bundles them with
-        the package's own install, and it writes nothing into the checkout's tracked files.
+        the package's own install, and it writes nothing into the checkout's tracked files. It
+        stays while the race runs, the directory the CLI streams the backend's logs from.
         """
         workspace = self.workspace
         project = workspace.package / "node_modules/.cache/linear-backend-app"
@@ -417,8 +474,18 @@ class Bench(Command):
                 cwd=project,
                 env=backend.env,
             )
+            yield project
         finally:
             shutil.rmtree(project, ignore_errors=True)
+
+    @staticmethod
+    def timed(path: Path, ran: tuple[float, float]) -> tuple[float, float]:
+        """Return a workload's timed part in epoch seconds, else its whole process (`ran`)."""
+        try:
+            first, last = json.loads(path.read_text())["timed"]
+            return float(first), float(last)
+        except OSError, KeyError, TypeError, ValueError:
+            return ran
 
     @staticmethod
     def rows(path: Path) -> list[object]:

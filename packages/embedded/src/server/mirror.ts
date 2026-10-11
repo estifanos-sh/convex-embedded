@@ -32,6 +32,14 @@ type Row = {
   lineage?: string;
 };
 type Synced = { field: string; lineage: ArrayBuffer; moved: boolean };
+type MirrorRequest = {
+  table: string;
+  rowId: string;
+  fields: string[];
+  render: string[];
+  shapes?: Record<string, unknown>;
+};
+type Mirrored = { table: string; rowId: string; fields: Synced[]; values: Record<string, Value> };
 
 /**
  * The rendered value of every collaborative field and the sync state of its row, kept in its app
@@ -46,8 +54,68 @@ export class Mirror {
     private readonly capture: Capture,
   ) {}
 
-  /** Rewrites the copy and sync state of every field `edited` reached and every row inserted. */
-  async write(edited: Iterable<Edited>, inserted: Iterable<Inserted> = []): Promise<void> {
+  /**
+   * The reads the copy of every field `edited` reached and every row inserted needs, in the batches
+   * one call reads. A commit that lands those fields' groups answers the first in its own call, so
+   * a mutation whose rows fit one batch reads nothing more for its copy.
+   */
+  requests(edited: Iterable<Edited>, inserted: Iterable<Inserted> = []): MirrorRequest[][] {
+    return this.#requests(this.#rows(edited, inserted));
+  }
+
+  /**
+   * Rewrites the copy and sync state of every field `edited` reached and every row inserted.
+   * `known` is what a commit already read for them; a batch it does not answer is read here.
+   */
+  async write(
+    edited: Iterable<Edited>,
+    inserted: Iterable<Inserted> = [],
+    known: { requests: readonly MirrorRequest[]; answers: readonly Mirrored[] } = {
+      requests: [],
+      answers: [],
+    },
+  ): Promise<void> {
+    const reached = this.#rows(edited, inserted);
+    if (reached.length === 0) return;
+    const answered = new Map(
+      known.requests.map((request, index) => [Mirror.#key(request), known.answers[index]]),
+    );
+    const values = new Map<string, Record<string, Value>>();
+    const synced = new Map<string, Synced[]>();
+    for (const batch of this.#requests(reached)) {
+      const found = batch.map((request) => answered.get(Mirror.#key(request)));
+      const read = found.every((each) => each !== undefined)
+        ? found
+        : await this.ctx.runQuery(this.installation.component.protocol.mirror, { rows: batch });
+      for (const each of read) {
+        if (each === undefined) continue;
+        const key = `${each.table}\u0000${each.rowId}`;
+        values.set(key, { ...values.get(key), ...each.values });
+        synced.set(key, [...(synced.get(key) ?? []), ...each.fields]);
+      }
+    }
+    for (const at of reached) {
+      const key = `${at.table}\u0000${at.rowId}`;
+      const id = this.ctx.db.normalizeId(at.table, at.rowId);
+      // The row as the mutation last read or wrote it: its sync state is unchanged since.
+      const current = id === null ? null : await this.capture.row(at.table, id);
+      if (id === null || current === null) continue;
+      const patch: Record<string, Value> = Object.fromEntries(
+        this.capture.empties(at.table, at.rowId),
+      );
+      const rendered = values.get(key) ?? {};
+      for (const field of at.stored) {
+        const value = at.rendered.has(field) ? at.rendered.get(field) : rendered[field];
+        if (value !== undefined) patch[field] = value;
+      }
+      patch[SYNC_FIELD] = this.#sync(decodeSync(current[SYNC_FIELD]), at, synced.get(key));
+      await this.ctx.db.patch(id, patch);
+      this.capture.patched(at.table, id, patch);
+    }
+  }
+
+  /** The rows `edited` and `inserted` reach, each with the fields its copy rewrites. */
+  #rows(edited: Iterable<Edited>, inserted: Iterable<Inserted>): Row[] {
     const rows = new Map<string, Row>();
     const row = (table: string, rowId: string) => {
       const key = `${table}\u0000${rowId}`;
@@ -77,71 +145,45 @@ export class Mirror {
       for (const field of merge?.keys() ?? []) held.fields.add(field);
       if (lineage !== undefined) held.lineage = lineage;
     }
-    if (rows.size === 0) return;
-    const reached = [...rows.values()];
-    const values = await this.#render(reached);
-    const synced = new Map<string, readonly Synced[]>();
-    for (const batch of Mirror.#batches(reached, (at) => at.fields.size)) {
-      const read = await this.ctx.runQuery(this.installation.component.protocol.sync, {
-        rows: batch.map(({ table, rowId, fields }) => ({ table, rowId, fields: [...fields] })),
-      });
-      for (const each of read) synced.set(`${each.table}\u0000${each.rowId}`, each.fields);
-    }
-    for (const at of reached) {
-      const key = `${at.table}\u0000${at.rowId}`;
-      const id = this.ctx.db.normalizeId(at.table, at.rowId);
-      // The row as the mutation last read or wrote it: its sync state is unchanged since.
-      const current = id === null ? null : await this.capture.row(at.table, id);
-      if (id === null || current === null) continue;
-      const patch: Record<string, Value> = Object.fromEntries(
-        this.capture.empties(at.table, at.rowId),
-      );
-      const rendered = values.get(key) ?? {};
-      for (const field of at.stored) {
-        const value = at.rendered.has(field) ? at.rendered.get(field) : rendered[field];
-        if (value !== undefined) patch[field] = value;
-      }
-      patch[SYNC_FIELD] = this.#sync(decodeSync(current[SYNC_FIELD]), at, synced.get(key));
-      await this.ctx.db.patch(id, patch);
-      this.capture.patched(at.table, id, patch);
-    }
+    return [...rows.values()];
   }
 
   /**
-   * The rendered value of each field a row's groups moved that its write did not read back, read
-   * in bounded batches.
+   * Each row's sync state, and the rendered value of each field its groups moved that its write did
+   * not read back, as reads in bounded batches. A row's fields are split into slices of what one
+   * call reads, so a row holds any number of collaborative fields, as many as Convex lets a
+   * document hold.
    */
-  async #render(reached: readonly Row[]): Promise<Map<string, Record<string, Value>>> {
-    const values = new Map<string, Record<string, Value>>();
-    // A row's fields are split into slices of what one call reads, so a row holds any number of
-    // collaborative fields, as many as Convex lets a document hold.
-    const unread = reached.flatMap((at) => {
-      const stored = [...at.stored].filter((field) => !at.rendered.has(field));
+  #requests(reached: readonly Row[]): MirrorRequest[][] {
+    const slices = reached.flatMap((at) => {
+      const fields = [...at.fields];
       return Array.from(
-        { length: Math.ceil(stored.length / MAX_MATERIALIZE_FIELDS) },
+        { length: Math.ceil(fields.length / MAX_MATERIALIZE_FIELDS) },
         (_, slice) => ({
           ...at,
-          stored: new Set(
-            stored.slice(slice * MAX_MATERIALIZE_FIELDS, (slice + 1) * MAX_MATERIALIZE_FIELDS),
+          fields: new Set(
+            fields.slice(slice * MAX_MATERIALIZE_FIELDS, (slice + 1) * MAX_MATERIALIZE_FIELDS),
           ),
         }),
       );
     });
-    for (const batch of Mirror.#batches(unread, (at) => at.stored.size)) {
-      const rendered = await this.ctx.runQuery(this.installation.component.protocol.materialize, {
-        rows: batch.map(({ table, rowId, stored: fields }) => ({
-          table,
-          rowId,
-          fields: [...fields],
-          ...this.#shapes(table, [...fields]),
-        })),
-      });
-      for (const each of rendered) {
-        const key = `${each.table}\u0000${each.rowId}`;
-        values.set(key, { ...values.get(key), ...each.values });
-      }
-    }
-    return values;
+    return [...Mirror.#batches(slices, (at) => at.fields.size)].map((batch) =>
+      batch.map(({ table, rowId, fields, stored, rendered }) => {
+        const render = [...fields].filter((field) => stored.has(field) && !rendered.has(field));
+        return { table, rowId, fields: [...fields], render, ...this.#shapes(table, render) };
+      }),
+    );
+  }
+
+  /** A read, by everything it asks. */
+  static #key(this: void, request: MirrorRequest): string {
+    return JSON.stringify([
+      request.table,
+      request.rowId,
+      request.fields,
+      request.render,
+      request.shapes,
+    ]);
   }
 
   /** Rows in batches the component reads at once: its row bound, and its field bound per row. */

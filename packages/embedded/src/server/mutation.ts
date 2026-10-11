@@ -211,8 +211,27 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         uploads: uploads.list().map((url, ordinal) => ({ ordinal, url })),
         revisions: [...revisions.named()],
       };
-      await fan(ctx, installation, capture);
-      const committed = await ctx
+      const changed = await capture.changed();
+      const minted = new Map(
+        inserts.taken.map(({ table, id, localId }) => [`${table}\u0000${id}`, localId]),
+      );
+      const reached = () => ({
+        edited: [...capture.initializers(), ...effects.all()],
+        inserted: capture.inserts().map(({ table, id }) => ({
+          table,
+          rowId: id,
+          lineage: minted.get(`${table}\u0000${id}`),
+        })),
+      });
+      const mirror = new Mirror(ctx, installation, capture);
+      // The commit reads the copy's first batch with its own call; a row the run made that the
+      // deployment seeds after the commit is read once the seed has landed.
+      const seeded = new Set(seeds.map(({ table, rowId }) => `${table}\u0000${rowId}`));
+      const { edited, inserted } = reached();
+      const requests = (mirror.requests(edited, inserted)[0] ?? []).filter(
+        ({ table, rowId }) => !seeded.has(`${table}\u0000${rowId}`),
+      );
+      const { settlement: committed, mirror: answers } = await ctx
         .runMutation(component.protocol.commit, {
           request: {
             kind: "apply",
@@ -239,6 +258,8 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
             lineages: inserts.taken.flatMap(({ ordinal, localId }) =>
               localId === undefined ? [] : [{ ordinal, lineage: localId }],
             ),
+            changed,
+            mirror: requests,
           },
         })
         .catch(async (error: unknown) => {
@@ -258,17 +279,8 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       // A row the run made that no device seed names is the deployment's: it seeds the row as a
       // hosted insert does, once the commit has recorded the lineage the row's fields are keyed by.
       await new Edits(ctx, capture, installation).seed(seeds);
-      const minted = new Map(
-        inserts.taken.map(({ table, id, localId }) => [`${table}\u0000${id}`, localId]),
-      );
-      await new Mirror(ctx, installation, capture).write(
-        [...capture.initializers(), ...effects.all()],
-        capture.inserts().map(({ table, id }) => ({
-          table,
-          rowId: id,
-          lineage: minted.get(`${table}\u0000${id}`),
-        })),
-      );
+      const after = reached();
+      await mirror.write(after.edited, after.inserted, { requests, answers });
       return withCarriedEffectRows(replay.merge, committed);
     },
   });

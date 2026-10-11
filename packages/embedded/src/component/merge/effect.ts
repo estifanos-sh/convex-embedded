@@ -226,6 +226,11 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
       .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", field._id))
       .order("desc")
       .take(1);
+    return Effects.standing(newest);
+  }
+
+  /** The image a field's newest checkpoint stands on, read once by a caller that holds it. */
+  static standing(this: void, newest: Doc<"checkpoints"> | undefined): Standing {
     const image = newest?.image;
     if (image === undefined) return null;
     const through = image.through;

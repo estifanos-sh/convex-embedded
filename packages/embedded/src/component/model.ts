@@ -302,6 +302,33 @@ const commitFields = {
   changes: v.array(changeValidator),
 };
 
+/**
+ * A row a replicated mutation wrote, as the fan finds what held it: its id, and each field its
+ * table's indexes read, encoded as one `IndexKey` element. A deleted row has no keys.
+ */
+export const changedRowValidator = v.object({
+  table: v.string(),
+  id: v.string(),
+  keys: v.array(v.object({ field: v.string(), key: v.bytes() })),
+});
+
+/** A row whose copy a mutation rewrites once its groups land: what it syncs and renders. */
+export const mirrorRequestValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  fields: v.array(v.string()),
+  render: v.array(v.string()),
+  shapes: v.optional(v.any()),
+});
+
+/** A row's sync state and rendered values, as a mutation's copy of it needs them. */
+export const mirroredValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  fields: v.array(v.object({ field: v.string(), lineage: v.bytes(), moved: v.boolean() })),
+  values: v.any(),
+});
+
 export const commitRequestValidator = v.union(
   v.object({
     ...commitFields,
@@ -331,6 +358,10 @@ export const commitRequestValidator = v.union(
     merge: v.array(mergeEffectValidator),
     /** The id the replica minted for each row the replay inserted, by insert ordinal. */
     lineages: v.optional(v.array(v.object({ ordinal: v.number(), lineage: v.string() }))),
+    /** The rows the run wrote, handed to the fan in the commit's transaction. */
+    changed: v.array(changedRowValidator),
+    /** The rows whose copy the caller rewrites once the commit lands, read in the same call. */
+    mirror: v.array(mirrorRequestValidator),
   }),
   v.object({
     ...commitFields,

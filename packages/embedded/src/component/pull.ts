@@ -28,7 +28,8 @@ export class Pull {
   async causal(request: FieldRequest & { cursor: bigint | null; limit?: number }) {
     const field = await this.#fields.read(request);
     if (!field || field.detached) return { kind: "stale" as const };
-    const manifest = Fields.manifest(await this.#fields.checkpoint(field));
+    const newest = await this.#fields.checkpoint(field);
+    const manifest = Fields.manifest(newest);
     const offered = manifest === undefined ? {} : { checkpoint: manifest };
     const after = request.cursor ?? undefined;
     const floor = await this.ctx.db
@@ -41,7 +42,10 @@ export class Pull {
       MAX_PULL_MERGE_PAYLOADS,
       Math.max(1, request.limit ?? MAX_PULL_MERGE_PAYLOADS),
     );
-    return { ...(await this.#effects.page(field, after, limit)), ...offered };
+    return {
+      ...(await this.#effects.page(field, after, limit, Effects.standing(newest))),
+      ...offered,
+    };
   }
 
   /**
@@ -91,8 +95,7 @@ export class Pull {
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge checkpoint chunk cursor is invalid.");
       const blob = await this.ctx.db.get("blobs", image);
       if (blob === null) return stale;
-      const page = await new Blobs(this.ctx).slice(blob, ordinal, ordinal + share + 1);
-      const chunks = page.slice(0, share);
+      const chunks = await new Blobs(this.ctx).slice(blob, ordinal, ordinal + share);
       // Collection deletes a blob's row before any of its chunks, over as many slices as it
       // takes, so a slice that stops at a missing chunk is partly collected and reads as stale,
       // never torn.
@@ -102,7 +105,7 @@ export class Pull {
       )
         return stale;
       const wired = chunks.map(({ ordinal, bytes, hash }) => ({ ordinal, bytes, hash }));
-      if (page.length > chunks.length)
+      if (ordinal + chunks.length < blob.chunks)
         return {
           checkpoint: manifest,
           chunks: wired,

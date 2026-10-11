@@ -27,6 +27,8 @@ if TYPE_CHECKING:
 class Backend:
     url: str
     key: str
+    # The SQLite file it persists to, which `tool bench` reads its revision counts from.
+    database: Path
     # Where the Convex CLI caches the backend binary, one directory per release.
     BINARIES: ClassVar[Path] = Path.home() / ".cache/convex/binaries"
     # How long a backend may take to answer once started; only a hang guard.
@@ -67,12 +69,12 @@ class Backend:
                 "--local-storage",
                 str(Path(scratch) / "storage"),
                 "--disable-beacon",
-                str(Path(scratch) / "db.sqlite3"),
+                str(database := Path(scratch) / "db.sqlite3"),
                 log=Path(scratch) / "backend.log",
             )
             try:
                 cls.ready(cloud, process)
-                yield cls(f"http://127.0.0.1:{cloud}", key)
+                yield cls(f"http://127.0.0.1:{cloud}", key, database)
             finally:
                 process.terminate()
                 process.wait()
