@@ -3,6 +3,7 @@ package expo.modules.convexembedded
 import dev.convex.embedded.mobile.Native
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.jni.NativeArrayBuffer
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.sharedobjects.SharedObject
@@ -21,6 +22,8 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import okio.BufferedSink
 
 class ConvexEmbeddedNativeModule : Module() {
@@ -93,9 +96,19 @@ class ConvexEmbeddedNativeModule : Module() {
       Function("callSync") { store: ConvexEmbeddedNativeStore, request: NativeArrayBuffer ->
         store.call(request)
       }
-      // A frame the socket received, handed to the replication client with no call around it.
-      Function("frame") { store: ConvexEmbeddedNativeStore, message: String ->
-        store.frame(message)
+      // The replication client's socket, owned here so its frames reach the client with no
+      // JavaScript between: each is read only once the client took the one before it.
+      AsyncFunction("socketOpen") { store: ConvexEmbeddedNativeStore, id: Int, url: String, headers: Map<String, String>, promise: Promise ->
+        store.sockets.open(id, url, headers, { store.frame(it) }, promise)
+      }
+      AsyncFunction("socketGone") { store: ConvexEmbeddedNativeStore, id: Int, promise: Promise ->
+        store.sockets.gone(id, promise)
+      }
+      Function("socketSend") { store: ConvexEmbeddedNativeStore, id: Int, message: String ->
+        store.sockets.send(id, message)
+      }
+      Function("socketClose") { store: ConvexEmbeddedNativeStore, id: Int, code: Int, reason: String ->
+        store.sockets.close(id, code, reason)
       }
       Function("clockRead") { store: ConvexEmbeddedNativeStore ->
         store.clockRead()
@@ -163,6 +176,7 @@ class ConvexEmbeddedNativeStore(
   val files: Files,
 ) : SharedObject(appContext) {
   private val calls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
+  val sockets = Sockets()
 
   // The reply crosses to JavaScript as an ArrayBuffer over the direct buffer the library wrote.
   fun call(request: NativeArrayBuffer): NativeArrayBuffer {
@@ -170,6 +184,10 @@ class ConvexEmbeddedNativeStore(
     return NativeArrayBuffer.wrap(Native.call(current, request.toDirectBuffer()))
   }
 
+  /**
+   * Hands the replication client one frame its socket read, waiting until the actor has taken
+   * it; whether the actor still reads. Only a socket's reader thread calls it.
+   */
   fun frame(message: String): Boolean = Native.frame(openHandle(), message)
 
   fun clockRead(): Double = Native.clockRead(openHandle())
@@ -294,6 +312,7 @@ class ConvexEmbeddedNativeStore(
     if (current == 0L) return
     handle = 0
     abortTransfers()
+    sockets.closeAll()
     files.clear()
     Native.close(current)
   }
@@ -343,6 +362,115 @@ class Files private constructor(private val directory: File) {
       }
       return Files(File(root, UUID.randomUUID().toString()))
     }
+  }
+}
+
+/** The replication client's sockets, by the id the JavaScript host gave each. */
+class Sockets {
+  private val open = ConcurrentHashMap<Int, Socket>()
+
+  fun open(id: Int, url: String, headers: Map<String, String>, frame: (String) -> Boolean, promise: Promise) {
+    val request = Request.Builder().url(url)
+    for ((name, value) in headers) request.header(name, value)
+    val socket = Socket(frame, promise)
+    open[id] = socket
+    socket.start(request.build())
+  }
+
+  fun gone(id: Int, promise: Promise) {
+    val socket = open[id] ?: return promise.resolve("websocket closed")
+    socket.whenGone(promise)
+  }
+
+  fun send(id: Int, message: String) {
+    val socket = open[id] ?: throw NativeStoreException("websocket is not connected")
+    socket.send(message)
+  }
+
+  fun close(id: Int, code: Int, reason: String) {
+    open.remove(id)?.close(code, reason)
+  }
+
+  fun closeAll() {
+    for (id in open.keys.toList()) open.remove(id)?.close(1001, "the store closed")
+  }
+}
+
+/**
+ * One OkHttp WebSocket on React Native's own client. OkHttp hands each message to `onMessage` on
+ * its reader thread and reads the next frame only once `onMessage` returns, so blocking it until
+ * the replication client takes the frame leaves the rest in the TCP connection and the server's
+ * send blocks, rather than frames queueing here. Measured (2026-10-10, 100 MB offered, OkHttp
+ * 4.12): with `onMessage` held, the reader takes nothing past its own frame and the kernel's
+ * buffer. Holding the reader also holds OkHttp's automatic pong, which the server's 120 s
+ * timeout bounds; that ends in a reconnect.
+ */
+private class Socket(private val frame: (String) -> Boolean, private var opened: Promise?) : WebSocketListener() {
+  private var socket: WebSocket? = null
+  private var reason: String? = null
+  private var waiting: Promise? = null
+
+  fun start(request: Request) {
+    socket = OkHttpClientProvider.getOkHttpClient().newWebSocket(request, this)
+  }
+
+  override fun onOpen(webSocket: WebSocket, response: Response) {
+    val promise = synchronized(this) { opened.also { opened = null } }
+    promise?.resolve()
+  }
+
+  override fun onMessage(webSocket: WebSocket, text: String) {
+    val taken = try {
+      frame(text)
+    } catch (error: Exception) {
+      false
+    }
+    if (!taken) close(1000, ACTOR_ENDED)
+  }
+
+  override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+    webSocket.close(code, null)
+    finish(reason.ifEmpty { "websocket closed with code $code" })
+  }
+
+  override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+    finish(reason.ifEmpty { "websocket closed with code $code" })
+  }
+
+  override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+    finish("websocket error: ${t.message ?: t.javaClass.simpleName}")
+  }
+
+  fun send(message: String) {
+    if (socket?.send(message) != true) finish("websocket is not connected")
+  }
+
+  fun close(code: Int, reason: String) {
+    socket?.close(code, reason)
+    finish(reason.ifEmpty { "websocket closed with code $code" })
+  }
+
+  fun whenGone(promise: Promise) {
+    val ended = synchronized(this) { reason ?: run { waiting = promise; null } }
+    if (ended != null) promise.resolve(ended)
+  }
+
+  /** Ends the socket once: a connect still pending fails with `text`, a waiting host hears it. */
+  private fun finish(text: String) {
+    val (pending, gone) = synchronized(this) {
+      if (reason != null) return
+      reason = text
+      val ended = opened to waiting
+      opened = null
+      waiting = null
+      ended
+    }
+    pending?.reject(NativeStoreException(text))
+    gone?.resolve(text)
+  }
+
+  private companion object {
+    const val ACTOR_ENDED = "the replication actor ended"
   }
 }
 
