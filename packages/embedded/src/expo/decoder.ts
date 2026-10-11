@@ -3,7 +3,7 @@ import { EmbeddedInvariantError } from "../lib/error";
 import type { RowDecoder } from "../storage/decoder";
 import { Rows } from "../storage/rows";
 
-/** The JSI host function the iOS module installs (`ios/ConvexEmbeddedRows.mm`). */
+/** The JSI host function both modules install (`cpp/ConvexEmbeddedRows.cpp`). */
 export interface NativeRows {
   /** `[docs, marks]` (`Rows.built`), or the walk's refusal. */
   docs(

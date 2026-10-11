@@ -80,6 +80,8 @@ class Artifacts:
             "close",
         )
     )
+    # The C the Android module's row builder (`android/CMakeLists.txt`) links against.
+    ROW_SYMBOLS: ClassVar[tuple[str, ...]] = ("cem_rows_walk", "cem_buffer_free")
     CONTRACTS: ClassVar[tuple[tuple[str, str, str], ...]] = (
         ("mobile bridge", "src/expo/contract.ts", "CURRENT_MOBILE_BRIDGE_CONTRACT_ID"),
         ("storage binding", "src/storage/contract.ts", "CURRENT_STORAGE_BINDING_CONTRACT_ID"),
@@ -175,6 +177,10 @@ class Artifacts:
             destination = self.native / "android" / abi / f"{self.LIBRARY}.so"
             destination.parent.mkdir(parents=True, exist_ok=True)
             source.replace(destination)
+        # The module's row builder (`android/CMakeLists.txt`) compiles against the library's header.
+        include = self.native / "android/include"
+        include.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(self.header, include / "convex_embedded_mobile.h")
         self.verify_android()
 
     def log(self, slice_: str) -> Path:
@@ -302,6 +308,7 @@ class Artifacts:
 
     def verify_android(self) -> None:
         self.verify_header()
+        self.require(self.native / "android/include/convex_embedded_mobile.h")
         readelf, nm = self.android_tool("llvm-readelf"), self.android_tool("llvm-nm")
         for abi in self.sdk.slices(Sdk.ANDROID_ABIS):
             library = self.native / "android" / abi / f"{self.LIBRARY}.so"
@@ -321,6 +328,7 @@ class Artifacts:
                 )
             symbols = self.shell.read(nm, "-D", "--defined-only", "--just-symbol-name", library)
             self.require_symbols(symbols, self.JNI_SYMBOLS, abi)
+            self.require_symbols(symbols, self.ROW_SYMBOLS, abi)
 
     def android_tool(self, name: str) -> str:
         try:

@@ -1,7 +1,9 @@
 package expo.modules.convexembedded
 
 import dev.convex.embedded.mobile.Native
+import dev.convex.embedded.mobile.Rows
 import expo.modules.kotlin.exception.CodedException
+import expo.modules.kotlin.jni.JavaScriptObject
 import expo.modules.kotlin.jni.NativeArrayBuffer
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
@@ -28,6 +30,9 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.BufferedSink
 
+/** The global the row builder passes through, for the moment the module takes it back. */
+private const val ROWS = "__convexEmbeddedRows"
+
 class ConvexEmbeddedNativeModule : Module() {
   private val hold = Hold()
 
@@ -44,6 +49,20 @@ class ConvexEmbeddedNativeModule : Module() {
 
     Function("storageBindingContractId") {
       Native.storageBindingContractId()
+    }
+
+    // The row decoder Hermes runs a page through (`src/expo/decoder.ts`): sets `docs` on `target`,
+    // the JSI host function that builds a page's documents in the runtime. The module hands C++ no
+    // JSI object and returns none to JavaScript, so the builder passes through a global.
+    Function("rows") { target: JavaScriptObject ->
+      val runtime = context().javaScriptContextHolder?.get()?.takeIf { it != 0L }
+        ?: throw NativeStoreException("The JavaScript runtime is gone.")
+      Rows.install(runtime, ROWS)
+      val global = appContext.runtime.jsiContext.global()
+      val docs = global.getProperty(ROWS)
+      global.setProperty(ROWS, null)
+      if (!docs.isFunction()) throw NativeStoreException("The row builder was not installed.")
+      target.setProperty("docs", docs)
     }
 
     // Diagnostics for the memory reports, outside the package's API: the process's resident set

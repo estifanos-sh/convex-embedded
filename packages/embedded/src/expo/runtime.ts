@@ -1,5 +1,5 @@
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { EmbeddedError, storageError } from "../lib/error";
+import { EmbeddedError, EmbeddedInvariantError, storageError } from "../lib/error";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
 import { Host } from "../storage/host";
 import { NativeStore } from "../storage/native";
@@ -10,7 +10,6 @@ import { ExpoBinding } from "./store";
 import { NativeDialer } from "./dialer";
 import { ExpoTransfer } from "./transfer";
 import { JsiDecoder, type NativeRows } from "./decoder";
-import { type RowDecoder, ScriptDecoder } from "../storage/decoder";
 /** A reply as the module hands it over: an `ArrayBuffer` over the library's buffer. */
 export type NativeReply = Uint8Array | ArrayBuffer;
 
@@ -80,11 +79,8 @@ export interface NativeModule {
   wireContractId(): string;
   open(path: string, selectorKey: string, defaultIdentityKey: string): Promise<NativeStoreObject>;
   delete(path: string): Promise<void>;
-  /**
-   * The row decoder of a module whose host builds documents faster over JSI than in JavaScript:
-   * iOS's (`JsiDecoder`). Android's module has none, and its rows decode in JavaScript.
-   */
-  rows?(): NativeRows;
+  /** Sets `docs` on `target`: the JSI row builder (`cpp/ConvexEmbeddedRows.cpp`, `JsiDecoder`). */
+  rows(target: Partial<NativeRows>): void;
 }
 
 const CONTRACTS = [
@@ -95,10 +91,14 @@ const CONTRACTS = [
 
 /** The linked native module, admitted only once it has proved it was built from this package. */
 export class ExpoRuntime {
-  private readonly rows: RowDecoder;
+  private readonly rows: JsiDecoder;
 
   private constructor(private readonly native: NativeModule) {
-    this.rows = native.rows === undefined ? new ScriptDecoder() : new JsiDecoder(native.rows());
+    const target: Partial<NativeRows> = {};
+    native.rows(target);
+    const { docs } = target;
+    if (docs === undefined) throw new EmbeddedInvariantError("the module installed no row builder");
+    this.rows = new JsiDecoder({ docs });
   }
 
   static open(native: NativeModule | null): ExpoRuntime {

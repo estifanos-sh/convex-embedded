@@ -50,17 +50,15 @@ public final class ConvexEmbeddedNativeModule: Module {
     }
     #endif
 
-    // The row decoder Hermes runs a page through (`src/expo/decoder.ts`): an object holding the
-    // JSI host function that builds a page's documents in the runtime.
-    Function("rows") { () throws -> JavaScriptValue in
+    // The row decoder Hermes runs a page through (`src/expo/decoder.ts`): sets `docs` on `target`,
+    // the JSI host function that builds a page's documents in the runtime.
+    Function("rows") { (target: JavaScriptValue) throws in
       guard let runtime = try self.appContext?.runtime else {
         throw NativeStoreException("The JavaScript runtime is gone.")
       }
-      let target = runtime.createObject()
       runtime.withUnsafePointee { raw in
-        target.withUnsafePointee { object in ConvexEmbeddedRowsInstall(raw, object) }
+        target.withUnsafePointee { value in ConvexEmbeddedRowsInstall(raw, value) }
       }
-      return target.asValue()
     }
 
     AsyncFunction("open") { (path: String, selectorKey: String, defaultIdentityKey: String) in

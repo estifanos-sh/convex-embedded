@@ -25,7 +25,7 @@ Pod::Spec.new do |s|
   s.dependency "ExpoModulesCore"
   s.frameworks = "CoreFoundation"
   s.libraries = "iconv"
-  s.source_files = "ios/**/*.{h,m,mm,swift}"
+  s.source_files = "ios/**/*.{h,m,mm,swift}", "cpp/**/*.{h,cpp}"
   s.vendored_frameworks = "native/apple/ConvexEmbedded.xcframework"
   # The xcframework's only simulator slice is arm64, so a simulator build that also builds
   # x86_64 (a Release build builds every architecture) has no module to compile against.
@@ -44,6 +44,7 @@ Pod::Spec.new do |s|
   s.user_target_xcconfig = {
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]" => "x86_64"
   }
-  # The JSI headers the row builder (`ios/ConvexEmbeddedRows.mm`) compiles against.
+  # The JSI headers the row builder (`cpp/ConvexEmbeddedRows.cpp`, shared with Android) compiles
+  # against.
   install_modules_dependencies(s)
 end

@@ -1,4 +1,4 @@
-#import "ConvexEmbeddedRows.h"
+#include "ConvexEmbeddedRows.h"
 
 #include <jsi/jsi.h>
 
@@ -218,7 +218,7 @@ jsi::Value refused(jsi::Runtime &runtime, CemBuffer error) {
 
 void ConvexEmbeddedRowsInstall(void *runtimePointer, const void *targetPointer) {
   jsi::Runtime &runtime = *static_cast<jsi::Runtime *>(runtimePointer);
-  const jsi::Object &target = *static_cast<const jsi::Object *>(targetPointer);
+  jsi::Object target = static_cast<const jsi::Value *>(targetPointer)->asObject(runtime);
   target.setProperty(
       runtime, "docs",
       jsi::Function::createFromHostFunction(

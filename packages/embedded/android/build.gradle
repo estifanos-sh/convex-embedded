@@ -15,10 +15,23 @@ android {
     // `tool demo diagnose` builds with CONVEX_EMBEDDED_DIAGNOSTICS=1, compiling in the reconnect
     // check's socket hold; every other build leaves it out.
     buildConfigField "boolean", "DIAGNOSTICS", (System.getenv("CONVEX_EMBEDDED_DIAGNOSTICS") == "1").toString()
+    externalNativeBuild {
+      cmake {
+        arguments "-DANDROID_STL=c++_shared", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
+      }
+    }
   }
 
   buildFeatures {
     buildConfig true
+    // React Native's JSI headers and library, which the row builder links (`CMakeLists.txt`).
+    prefab true
+  }
+
+  externalNativeBuild {
+    cmake {
+      path "CMakeLists.txt"
+    }
   }
 
   sourceSets {
