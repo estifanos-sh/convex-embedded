@@ -571,7 +571,8 @@ export class Writer<DM extends GenericDataModel>
     if (def.document)
       validateJson(data, ordinaryDocument(def.document, mergeFields(def)), def.name);
     const oversized = DocumentSize.refusal(
-      visible.bytes + DocumentSize.id(this.store.id.hosted.length(def.name)),
+      visible.bytes +
+        DocumentSize.id(this.meter?.hosted(def) ?? this.store.id.hosted.length(def.name)),
     );
     if (oversized !== undefined) throw new EmbeddedInvalidArgumentError(oversized);
     const { writes } = this;
