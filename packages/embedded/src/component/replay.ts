@@ -47,3 +47,8 @@ export const prepare = query({
     };
   },
 });
+
+// Convex keeps this module's evaluated context for the next call it serves (convex-backend
+// `AnalyzedModule::reuse_context`), so a call evaluates no module; the component keeps no module
+// state, so nothing leaks between calls.
+export const experimental_reuseContext = true;
