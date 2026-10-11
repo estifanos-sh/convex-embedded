@@ -389,6 +389,277 @@ impl Subject for Yrs {
     }
 }
 
+/// The sequenced protocol's device (`arch/protocol.md` v2): a field's value is a rope, an edit is
+/// a rope edit, and a mutation's outgoing update is its whole push record. The record raced is the
+/// one an app mutation naming its edit sends (`{ id, at, remove, text }`); `Sequenced::detail`
+/// measures the rest of the protocol a row reports apart.
+struct Sequenced {
+    value: jumprope::JumpRope,
+    seq: u64,
+    out: Vec<u8>,
+}
+
+/// The id of the row a record's field belongs to, as Convex spells one.
+const ROW_ID: &str = "k57a1q2w3e4r5t6y7u8i9o0p1a2s3d4f";
+
+fn varint(mut value: u64, out: &mut Vec<u8>) {
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn zigzag(value: i64) -> u64 {
+    ((value << 1) ^ (value >> 63)).cast_unsigned()
+}
+
+fn length(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
+}
+
+fn key(name: &str, out: &mut Vec<u8>) {
+    varint(length(name.len()), out);
+    out.extend_from_slice(name.as_bytes());
+}
+
+fn string(text: &str, out: &mut Vec<u8>) {
+    out.push(0x03);
+    varint(length(text.len()), out);
+    out.extend_from_slice(text.as_bytes());
+}
+
+fn number(value: usize, out: &mut Vec<u8>) {
+    out.push(0x05);
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a trace position fits an f64 exactly"
+    )]
+    out.extend_from_slice(&(value as f64).to_bits().to_be_bytes());
+}
+
+impl Sequenced {
+    /// A record's protocol header (§3.1): counter and time deltas, the runtime digest, the field
+    /// it wrote (table, the row as the path of its id in the arguments, field) and its base. The
+    /// base needs no capability here: the deployment knows the replica holds every entry it
+    /// settled, and in a one-author trace those are all of them.
+    fn header(seq: u64, out: &mut Vec<u8>) {
+        varint(1, out);
+        varint(120, out);
+        out.extend_from_slice(&[0; 8]);
+        varint(0, out);
+        varint(1, out);
+        varint(0, out);
+        varint(seq, out);
+    }
+
+    /// `{ at, id, remove, text }` in the binding's value encoding, keys in order.
+    fn positional(patch: &Patch, out: &mut Vec<u8>) {
+        out.push(0x09);
+        varint(4, out);
+        key("at", out);
+        number(patch.index, out);
+        key("id", out);
+        string(ROW_ID, out);
+        key("remove", out);
+        number(patch.remove, out);
+        key("text", out);
+        string(&patch.insert, out);
+    }
+
+    /// The entry a reader applies (§3.3): replica index, counter delta, base delta, then the op.
+    fn entry(patch: &Patch, out: &mut Vec<u8>) {
+        varint(0, out);
+        varint(1, out);
+        varint(0, out);
+        let inserted = patch.insert.chars().count();
+        varint(zigzag(i64::try_from(patch.index).unwrap_or(i64::MAX)), out);
+        varint((length(patch.remove) << 1) | u64::from(inserted > 0), out);
+        if inserted > 0 {
+            varint(length(patch.insert.len()), out);
+            out.extend_from_slice(patch.insert.as_bytes());
+        }
+    }
+
+    fn edit(&mut self, patch: &Patch) {
+        if patch.remove > 0 {
+            self.value.remove(patch.index..patch.index + patch.remove);
+        }
+        if !patch.insert.is_empty() {
+            self.value.insert(patch.index, &patch.insert);
+        }
+        self.seq += 1;
+    }
+
+    /// Every measure the row reports beside the race's own: the protocol header, app arguments
+    /// for a mutation naming its edit and for one writing the whole value (raw, and as the
+    /// transport's delta against the field's base), the feed entry, the pending record a device
+    /// persists offline, the heap of the value with every edit still pending, and the
+    /// whole-value compare Convex's API forces: trimming the written value against its base.
+    fn detail(trace: &Trace) -> Json {
+        let mut header = 0;
+        let mut positional = 0;
+        let mut whole = 0;
+        let mut delta = 0;
+        let mut entries = 0;
+        let mut pending = 0;
+        let mut out = Vec::new();
+        let (offline, held) = HEAP.measure(|| {
+            let mut value = jumprope::JumpRope::new();
+            let mut queue: Vec<(u32, u32, Box<str>)> = Vec::new();
+            for patch in &trace.patches {
+                if patch.remove > 0 {
+                    value.remove(patch.index..patch.index + patch.remove);
+                }
+                if !patch.insert.is_empty() {
+                    value.insert(patch.index, &patch.insert);
+                }
+                let at = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+                queue.push((
+                    at(patch.index),
+                    at(patch.remove),
+                    patch.insert.as_str().into(),
+                ));
+            }
+            (value, queue)
+        });
+        drop(held);
+        let mut base = String::new();
+        let mut compare = 0.0;
+        for (seq, patch) in (1..).zip(&trace.patches) {
+            out.clear();
+            Self::header(seq, &mut out);
+            header += out.len();
+            let before = out.len();
+            Self::positional(patch, &mut out);
+            positional += out.len() - before;
+            let record = out.len();
+            out.clear();
+            Self::entry(patch, &mut out);
+            entries += out.len();
+            pending += record + out.len();
+            let start = base
+                .char_indices()
+                .nth(patch.index)
+                .map_or(base.len(), |(at, _)| at);
+            let end = base[start..]
+                .char_indices()
+                .nth(patch.remove)
+                .map_or(base.len(), |(at, _)| start + at);
+            let mut written = String::with_capacity(base.len() + patch.insert.len());
+            written.push_str(&base[..start]);
+            written.push_str(&patch.insert);
+            written.push_str(&base[end..]);
+            let started = Instant::now();
+            let (prefix, suffix) = trimmed(base.as_bytes(), written.as_bytes());
+            compare += milliseconds(started);
+            out.clear();
+            out.push(0x09);
+            varint(2, &mut out);
+            key("body", &mut out);
+            string(&written, &mut out);
+            key("id", &mut out);
+            string(ROW_ID, &mut out);
+            whole += out.len();
+            let literal = &written.as_bytes()[prefix..written.len() - suffix];
+            out.clear();
+            out.push(0x09);
+            varint(2, &mut out);
+            key("body", &mut out);
+            out.push(0x0a);
+            varint(length(prefix), &mut out);
+            varint(length(suffix), &mut out);
+            varint(length(literal.len()), &mut out);
+            out.extend_from_slice(literal);
+            key("id", &mut out);
+            string(ROW_ID, &mut out);
+            delta += out.len();
+            base = written;
+        }
+        json!({
+            "headerBytes": header,
+            "positionalArgsBytes": positional,
+            "wholeArgsBytes": whole,
+            "deltaArgsBytes": delta,
+            "entryBytes": entries,
+            "pendingBytes": pending,
+            "offlineResidentBytes": offline.live,
+            "compareMs": compare,
+        })
+    }
+}
+
+/// The common prefix and suffix of `base` and `written`, compared a 64-byte block at a time.
+fn trimmed(base: &[u8], written: &[u8]) -> (usize, usize) {
+    let shorter = base.len().min(written.len());
+    let mut prefix = 0;
+    while prefix + 64 <= shorter && base[prefix..prefix + 64] == written[prefix..prefix + 64] {
+        prefix += 64;
+    }
+    while prefix < shorter && base[prefix] == written[prefix] {
+        prefix += 1;
+    }
+    let room = shorter - prefix;
+    let mut suffix = 0;
+    while suffix + 64 <= room
+        && base[base.len() - suffix - 64..base.len() - suffix]
+            == written[written.len() - suffix - 64..written.len() - suffix]
+    {
+        suffix += 64;
+    }
+    while suffix < room && base[base.len() - suffix - 1] == written[written.len() - suffix - 1] {
+        suffix += 1;
+    }
+    (prefix, suffix)
+}
+
+impl Subject for Sequenced {
+    const NAME: &'static str = "sequenced";
+
+    fn new() -> Self {
+        Self {
+            value: jumprope::JumpRope::new(),
+            seq: 0,
+            out: Vec::with_capacity(128),
+        }
+    }
+
+    fn apply(&mut self, patch: &Patch) {
+        self.edit(patch);
+    }
+
+    fn update(&mut self, patch: &Patch) -> usize {
+        self.edit(patch);
+        self.out.clear();
+        Self::header(self.seq, &mut self.out);
+        Self::positional(patch, &mut self.out);
+        self.out.len()
+    }
+
+    fn save(&self) -> Vec<u8> {
+        self.value.to_string().into_bytes()
+    }
+
+    fn load(saved: &[u8]) -> Self {
+        let Ok(text) = std::str::from_utf8(saved) else {
+            panic!("sequenced's save is not UTF-8");
+        };
+        Self {
+            value: jumprope::JumpRope::from(text),
+            seq: 0,
+            out: Vec::new(),
+        }
+    }
+
+    fn text(&self) -> String {
+        self.value.to_string()
+    }
+}
+
 fn milliseconds(started: Instant) -> f64 {
     started.elapsed().as_secs_f64() * 1_000.0
 }
@@ -483,6 +754,13 @@ fn run(arguments: &[String]) -> Result<(), Failure> {
         rows.push(race::<Yrs>(&trace)?);
         rows.push(race::<Automerge>(&trace)?);
         rows.push(race::<Ours>(&trace)?);
+        let mut sequenced = race::<Sequenced>(&trace)?;
+        if let (Json::Object(row), Json::Object(detail)) =
+            (&mut sequenced, Sequenced::detail(&trace))
+        {
+            row.extend(detail);
+        }
+        rows.push(sequenced);
     }
     let report = json!({ "host": "native", "rows": rows });
     fs::write(out, report.to_string()).map_err(|error| format!("{out}: {error}"))

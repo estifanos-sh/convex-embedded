@@ -1608,6 +1608,7 @@ dependencies = [
  "automerge",
  "diamond-types",
  "heap",
+ "jumprope",
  "loro",
  "merge",
  "serde_json",

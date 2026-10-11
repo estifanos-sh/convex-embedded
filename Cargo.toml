@@ -64,6 +64,7 @@ heap = { path = "crates/heap" }
 imbl = "7"
 libc = "0.2"
 jni = { version = "0.22", default-features = false }
+jumprope = "1"
 loro = "1"
 lsm = { path = "crates/lsm" }
 merge = { path = "crates/merge" }
