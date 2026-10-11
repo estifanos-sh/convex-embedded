@@ -501,6 +501,9 @@ impl Txn<'_> {
             if searched {
                 self.search_text(manifest, doc, changed.as_deref())?;
             }
+            if let Some(value) = doc.written_rendering() {
+                doc.render_at(manifest.version, value);
+            }
             return Ok(());
         }
         let identity = self.identity_key.read();
@@ -558,7 +561,20 @@ impl Txn<'_> {
                 .iter()
                 .find(|field| field.field == manifest.field)
                 .and_then(|field| field.shape.as_ref());
-            return self.merge_projection_value(manifest, shape);
+            let key = merge_hydrated_field_key(manifest);
+            let mut resident = self.store().resident_fields.lock();
+            if let Some(value) = resident
+                .get_mut(&key)
+                .and_then(|doc| doc.rendered_at(manifest.version))
+            {
+                return Ok(value);
+            }
+            drop(resident);
+            let value = self.merge_projection_value(manifest, shape)?;
+            if let Some(doc) = self.store().resident_fields.lock().get_mut(&key) {
+                doc.render_at(manifest.version, value.clone());
+            }
+            return Ok(value);
         }
         let identity = self.identity_key.read();
         let rendered = self

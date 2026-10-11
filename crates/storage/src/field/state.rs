@@ -90,6 +90,10 @@ pub(crate) struct MergeField {
     /// nothing else has moved the field since: the base the next write diffs against, which the
     /// field then renders exactly, so no write renders the field to find it.
     written: Option<(MergeFieldKind, Value)>,
+    /// What the field renders at the manifest version it names, so a row read at that version
+    /// renders nothing: every change to what a field renders moves its version, so the value
+    /// stands exactly while the version does.
+    rendered: RefCell<Option<(i64, Value)>>,
 }
 
 /// The state image a field stands on, decoded once and kept as it decoded, and what it reads
@@ -220,6 +224,7 @@ impl Default for MergeField {
             lineage: [0; 32],
             base: None,
             written: None,
+            rendered: RefCell::new(None),
         }
     }
 }
@@ -847,6 +852,28 @@ impl MergeField {
 
     /// The field's value as its shape declares it: a text the shape marks rich reads as
     /// `{ text, marks }`.
+    /// What the field renders at manifest `version`, when it was kept at that version.
+    pub(crate) fn rendered_at(&self, version: i64) -> Option<Value> {
+        self.rendered
+            .borrow()
+            .as_ref()
+            .filter(|(at, _)| *at == version)
+            .map(|(_, value)| value.clone())
+    }
+
+    /// Keeps `value` as what the field renders at manifest `version`.
+    pub(crate) fn render_at(&self, version: i64, value: Value) {
+        *self.rendered.borrow_mut() = Some((version, value));
+    }
+
+    /// What the text this replica last wrote renders, while nothing else has moved the field.
+    pub(crate) fn written_rendering(&self) -> Option<Value> {
+        match &self.written {
+            Some((MergeFieldKind::Text, written)) => super::write::rendered_text(written),
+            _ => None,
+        }
+    }
+
     /// Authors the group a write of `written` compiles into against this field as it stands,
     /// under `actor`'s `counter`; `None` when the write changes nothing. Answers the group's frame
     /// and the `_id` the group assigns each list item and tree node it inserts, by its place in

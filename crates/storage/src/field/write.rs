@@ -1494,6 +1494,37 @@ fn string<'v>(value: Option<&'v Value>, what: &str) -> Result<&'v str, StorageEr
     }
 }
 
+/// What a text field renders once `written` is written to it, its marks as a read renders them:
+/// each key's coverage in maximal runs, ordered by start and then key, a later mark winning where
+/// marks of a key overlap. A write leaves the field reading back as written, so this is what it
+/// renders until something else moves it; `None` for a value no text write accepts.
+pub(crate) fn rendered_text(written: &Value) -> Option<Value> {
+    if let Value::String(text) = written {
+        return Some(Value::String(text.clone()));
+    }
+    let (text, marks) = rich(Some(written)).ok()?;
+    let valued: HashMap<Vec<u8>, &Value> = marks
+        .iter()
+        .map(|mark| (value_key(mark.value), mark.value))
+        .collect();
+    let mut runs = Vec::new();
+    for (key, spans) in spans(&marks) {
+        for span in spans {
+            let value = valued.get(&span.value)?;
+            let value =
+                super::project::canonical(&super::hydrate::canonical(value), 3, &mut |_, _| {
+                    Err(invalid("A mark's value names no container."))
+                })
+                .ok()?;
+            runs.push((usize_of(span.from), usize_of(span.to), key.clone(), value));
+        }
+    }
+    Some(Value::Object(value::Object::from([
+        ("text", Value::String(text.to_owned())),
+        ("marks", super::project::mark_runs(runs)),
+    ])))
+}
+
 /// A rich text as written: its characters and marks, each mark's range checked.
 fn rich(value: Option<&Value>) -> Result<(&str, Vec<Mark<'_>>), StorageError> {
     let Some(Value::Object(fields)) = value else {
