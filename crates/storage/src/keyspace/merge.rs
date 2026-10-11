@@ -21,6 +21,7 @@
 //!   effect, and `[MergeEffectsApplied]…[append cursor][created time][effect id]` → empty, for
 //!   each applied one, so a hydration reads only what its checkpoint does not cover.
 
+use super::documents::{id_field, read_id};
 use super::key::{Fields, Key};
 use super::record::{Record, Values};
 use super::table::Table;
@@ -241,12 +242,28 @@ fn duplicate(table: &str) -> StorageError {
 }
 
 impl Keys<'_> {
-    fn field_key(&self, table: Table, place: Place<'_>) -> Key {
-        self.table(table)
-            .text(place.identity)
-            .text(place.table)
-            .text(place.row)
-            .text(place.field)
+    /// The prefix of `place`'s records in `table`: its identity, table and field by their
+    /// ordinals and its row as a document key holds it ([`super::documents::id_field`]).
+    pub(crate) fn place(&self, table: Table, place: Place<'_>) -> Result<Key, StorageError> {
+        let key = self.table_named(self.scoped(table, place.identity)?, place.table)?;
+        self.field_named(id_field(key, place.table, place.row), place.field)
+    }
+
+    /// `prefix` with a field's table, row and field after it, as [`Self::place`] files them.
+    fn place_after(
+        &self,
+        prefix: Key,
+        (table, row, field): (&str, &str, &str),
+    ) -> Result<Key, StorageError> {
+        let key = self.table_named(prefix, table)?;
+        self.field_named(id_field(key, table, row), field)
+    }
+
+    /// The table, row and field a key's next fields name, as [`Self::place`] files them.
+    fn place_of(&self, fields: &mut Fields<'_>) -> Result<FieldPlace, StorageError> {
+        let table = self.table_of(fields)?;
+        let row = read_id(fields, &table)?;
+        Ok((table, row, self.field_of(fields)?))
     }
 
     pub(crate) fn manifest_write(
@@ -254,9 +271,9 @@ impl Keys<'_> {
         identity: &str,
         manifest: &MergeFieldManifest,
         updated_ms: i64,
-    ) {
+    ) -> Result<(), StorageError> {
         let key = self
-            .field_key(
+            .place(
                 Table::MergeManifest,
                 Place {
                     identity,
@@ -264,16 +281,17 @@ impl Keys<'_> {
                     row: &manifest.row_id,
                     field: &manifest.field,
                 },
-            )
+            )?
             .into_bytes();
         self.write(key, manifest_encode(manifest, updated_ms));
+        Ok(())
     }
 
     pub(crate) fn manifest_read(
         &mut self,
         place: Place<'_>,
     ) -> Result<Option<MergeFieldManifest>, StorageError> {
-        let key = self.field_key(Table::MergeManifest, place);
+        let key = self.place(Table::MergeManifest, place)?;
         self.read(key.as_bytes())?
             .map(|bytes| {
                 manifest_decode(
@@ -294,11 +312,12 @@ impl Keys<'_> {
         row: &str,
         select: &dyn Fn(&str) -> bool,
     ) -> Result<Vec<MergeFieldManifest>, StorageError> {
-        let prefix = self
-            .table(Table::MergeManifest)
-            .text(identity)
-            .text(table)
-            .text(row);
+        let prefix = id_field(
+            self.table_named(self.scoped(Table::MergeManifest, identity)?, table)?,
+            table,
+            row,
+        );
+        let keys = &*self;
         let mut out = Vec::new();
         self.range(
             &prefix,
@@ -306,7 +325,7 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, value| {
-                let field = fields.text()?;
+                let field = keys.field_of(&mut fields)?;
                 if select(&field) {
                     out.push(manifest_decode(
                         table.to_owned(),
@@ -326,7 +345,7 @@ impl Keys<'_> {
         &mut self,
         place: Place<'_>,
     ) -> Result<Option<(i64, value::Value)>, StorageError> {
-        let key = self.field_key(Table::MergeRendered, place);
+        let key = self.place(Table::MergeRendered, place)?;
         let mut rendered = None;
         self.read_with(key.as_bytes(), &mut |bytes| {
             let mut values = Values::new(bytes);
@@ -344,7 +363,7 @@ impl Keys<'_> {
         &mut self,
         place: Place<'_>,
     ) -> Result<Option<i64>, StorageError> {
-        let key = self.field_key(Table::MergeRendered, place);
+        let key = self.place(Table::MergeRendered, place)?;
         let mut version = None;
         self.read_with(key.as_bytes(), &mut |bytes| {
             version = Some(Values::new(bytes).int());
@@ -352,10 +371,16 @@ impl Keys<'_> {
         version.transpose()
     }
 
-    pub(crate) fn rendered_write(&mut self, place: Place<'_>, version: i64, value: &value::Value) {
-        let key = self.field_key(Table::MergeRendered, place).into_bytes();
+    pub(crate) fn rendered_write(
+        &mut self,
+        place: Place<'_>,
+        version: i64,
+        value: &value::Value,
+    ) -> Result<(), StorageError> {
+        let key = self.place(Table::MergeRendered, place)?.into_bytes();
         let record = Record::default().int(version).value(value);
         self.write(key, record.into_bytes());
+        Ok(())
     }
 
     /// Up to `limit` of `identity`'s manifests in key order, strictly after `after`.
@@ -365,15 +390,11 @@ impl Keys<'_> {
         after: Option<(&str, &str, &str)>,
         bytes: usize,
     ) -> Result<Vec<MergeFieldManifest>, StorageError> {
-        let prefix = self.key(Table::MergeManifest, &[identity]);
-        let after = after.map(|(table, row, field)| {
-            prefix
-                .clone()
-                .text(table)
-                .text(row)
-                .text(field)
-                .into_bytes()
-        });
+        let prefix = self.scoped(Table::MergeManifest, identity)?;
+        let after = after
+            .map(|place| self.place_after(prefix.clone(), place).map(Key::into_bytes))
+            .transpose()?;
+        let keys = &*self;
         let mut out = Vec::new();
         let mut held = 0usize;
         self.range(
@@ -382,7 +403,7 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, value| {
-                let (table, row, field) = (fields.text()?, fields.text()?, fields.text()?);
+                let (table, row, field) = keys.place_of(&mut fields)?;
                 held = held.saturating_add(table.len() + row.len() + field.len() + value.len());
                 out.push(manifest_decode(table, row, field, value)?);
                 Ok(held < bytes)
@@ -401,20 +422,19 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         if let Some(replaced) = self.checkpoint_head_read(place)? {
             if replaced.image != head.image {
-                self.image_clear(place.identity, &replaced.image);
+                self.image_clear(place.identity, &replaced.image)?;
             }
         }
-        let key = self.field_key(Table::MergeCheckpoint, place).into_bytes();
+        let key = self.place(Table::MergeCheckpoint, place)?.into_bytes();
         self.write(key, head.encode());
-        self.staging_unmark(place.identity, owner, &head.image);
-        Ok(())
+        self.staging_unmark(place.identity, owner, &head.image)
     }
 
     pub(crate) fn checkpoint_head_read(
         &mut self,
         place: Place<'_>,
     ) -> Result<Option<CheckpointHead>, StorageError> {
-        let key = self.field_key(Table::MergeCheckpoint, place);
+        let key = self.place(Table::MergeCheckpoint, place)?;
         let mut head = None;
         self.read_with(key.as_bytes(), &mut |bytes| {
             head = Some(CheckpointHead::decode(bytes));
@@ -422,10 +442,8 @@ impl Keys<'_> {
         head.transpose()
     }
 
-    fn image_key(&self, identity: &str, image: &[u8; 16]) -> Key {
-        self.table(Table::MergeImageChunks)
-            .text(identity)
-            .fixed(image)
+    fn image_key(&self, identity: &str, image: &[u8; 16]) -> Result<Key, StorageError> {
+        Ok(self.scoped(Table::MergeImageChunks, identity)?.fixed(image))
     }
 
     pub(crate) fn image_chunk_write(
@@ -434,12 +452,13 @@ impl Keys<'_> {
         image: &[u8; 16],
         ordinal: usize,
         bytes: &[u8],
-    ) {
+    ) -> Result<(), StorageError> {
         let key = self
-            .image_key(identity, image)
+            .image_key(identity, image)?
             .ordinal(ordinal as u64)
             .into_bytes();
         self.write(key, bytes.to_vec());
+        Ok(())
     }
 
     /// Hands the chunks of `image` from ordinal `from` to `visit`, in order, borrowed where the
@@ -452,7 +471,7 @@ impl Keys<'_> {
         from: u64,
         visit: &mut dyn FnMut(&[u8]) -> Result<bool, StorageError>,
     ) -> Result<(), StorageError> {
-        let prefix = self.image_key(identity, image);
+        let prefix = self.image_key(identity, image)?;
         let after = (from > 0).then(|| prefix.clone().ordinal(from - 1).into_bytes());
         self.range_as(
             &prefix,
@@ -472,7 +491,7 @@ impl Keys<'_> {
         image: &[u8; 16],
         visit: &mut dyn FnMut(&[u8]) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
-        let prefix = self.image_key(identity, image);
+        let prefix = self.image_key(identity, image)?;
         self.range_as(
             &prefix,
             None,
@@ -486,15 +505,20 @@ impl Keys<'_> {
         )
     }
 
-    pub(crate) fn image_clear(&mut self, identity: &str, image: &[u8; 16]) {
-        let prefix = self.image_key(identity, image);
+    pub(crate) fn image_clear(
+        &mut self,
+        identity: &str,
+        image: &[u8; 16],
+    ) -> Result<(), StorageError> {
+        let prefix = self.image_key(identity, image)?;
         self.clear(&prefix);
+        Ok(())
     }
 
-    fn staging_key(&self, identity: &str, owner: &[u8; 16]) -> Key {
-        self.table(Table::MergeImageStaging)
-            .text(identity)
-            .fixed(owner)
+    fn staging_key(&self, identity: &str, owner: &[u8; 16]) -> Result<Key, StorageError> {
+        Ok(self
+            .scoped(Table::MergeImageStaging, identity)?
+            .fixed(owner))
     }
 
     /// Marks `image` as staged by `owner`, and drops every image staged by any other owner: a
@@ -505,8 +529,8 @@ impl Keys<'_> {
         owner: &[u8; 16],
         image: &[u8; 16],
     ) -> Result<(), StorageError> {
-        let all = self.table(Table::MergeImageStaging).text(identity);
-        let own = self.staging_key(identity, owner);
+        let all = self.scoped(Table::MergeImageStaging, identity)?;
+        let own = self.staging_key(identity, owner)?;
         let skip = all.as_bytes().len();
         let mut left = Vec::new();
         for (lower, upper) in [
@@ -524,34 +548,45 @@ impl Keys<'_> {
         }
         for marker in left {
             if let Some(Ok(image)) = marker.get(16..32).map(<[u8; 16]>::try_from) {
-                self.image_clear(identity, &image);
+                self.image_clear(identity, &image)?;
             }
         }
-        let key = self.staging_key(identity, owner).fixed(image).into_bytes();
+        let key = self.staging_key(identity, owner)?.fixed(image).into_bytes();
         self.write(key, Vec::new());
         Ok(())
     }
 
-    pub(crate) fn staging_unmark(&mut self, identity: &str, owner: &[u8; 16], image: &[u8; 16]) {
-        let key = self.staging_key(identity, owner).fixed(image).into_bytes();
+    pub(crate) fn staging_unmark(
+        &mut self,
+        identity: &str,
+        owner: &[u8; 16],
+        image: &[u8; 16],
+    ) -> Result<(), StorageError> {
+        let key = self.staging_key(identity, owner)?.fixed(image).into_bytes();
         self.delete(key);
+        Ok(())
     }
 
     pub(crate) fn learned_read(
         &mut self,
         place: Place<'_>,
     ) -> Result<Option<Vec<u8>>, StorageError> {
-        let key = self.field_key(Table::MergeLearned, place);
+        let key = self.place(Table::MergeLearned, place)?;
         self.read(key.as_bytes())
     }
 
     /// Keeps `learned` beside the field's checkpoint, or drops what was kept when it is `None`.
-    pub(crate) fn learned_write(&mut self, place: Place<'_>, learned: Option<&[u8]>) {
-        let key = self.field_key(Table::MergeLearned, place).into_bytes();
+    pub(crate) fn learned_write(
+        &mut self,
+        place: Place<'_>,
+        learned: Option<&[u8]>,
+    ) -> Result<(), StorageError> {
+        let key = self.place(Table::MergeLearned, place)?.into_bytes();
         match learned {
             Some(learned) => self.write(key, learned.to_vec()),
             None => self.delete(key),
         }
+        Ok(())
     }
 
     /// Up to `limit` of `identity`'s checkpoint heads in key order, strictly after `after`, each
@@ -562,13 +597,9 @@ impl Keys<'_> {
         after: (&str, &str, &str),
         limit: usize,
     ) -> Result<Vec<(FieldPlace, CheckpointHead)>, StorageError> {
-        let prefix = self.key(Table::MergeCheckpoint, &[identity]);
-        let after = prefix
-            .clone()
-            .text(after.0)
-            .text(after.1)
-            .text(after.2)
-            .into_bytes();
+        let prefix = self.scoped(Table::MergeCheckpoint, identity)?;
+        let after = self.place_after(prefix.clone(), after)?.into_bytes();
+        let keys = &*self;
         let mut out = Vec::new();
         self.range(
             &prefix,
@@ -576,7 +607,7 @@ impl Keys<'_> {
             lsm::Order::Asc,
             limit,
             &mut |mut fields, value| {
-                let place = (fields.text()?, fields.text()?, fields.text()?);
+                let place = keys.place_of(&mut fields)?;
                 out.push((place, CheckpointHead::decode(value)?));
                 Ok(true)
             },
@@ -584,15 +615,20 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    fn effect_id_key(&self, place: Place<'_>, effect_id: &EffectId) -> Key {
-        self.field_key(Table::MergeEffectsById, place)
-            .fixed(effect_id)
+    fn effect_id_key(&self, place: Place<'_>, effect_id: &EffectId) -> Result<Key, StorageError> {
+        Ok(self.place(Table::MergeEffectsById, place)?.fixed(effect_id))
     }
 
-    fn effect_key(&self, place: Place<'_>, created_time: i64, effect_id: &EffectId) -> Key {
-        self.field_key(Table::MergeEffects, place)
+    fn effect_key(
+        &self,
+        place: Place<'_>,
+        created_time: i64,
+        effect_id: &EffectId,
+    ) -> Result<Key, StorageError> {
+        Ok(self
+            .place(Table::MergeEffects, place)?
             .int(created_time)
-            .fixed(effect_id)
+            .fixed(effect_id))
     }
 
     fn effect_unplaced_key(
@@ -600,10 +636,11 @@ impl Keys<'_> {
         place: Place<'_>,
         created_time: i64,
         effect_id: &EffectId,
-    ) -> Key {
-        self.field_key(Table::MergeEffectsUnplaced, place)
+    ) -> Result<Key, StorageError> {
+        Ok(self
+            .place(Table::MergeEffectsUnplaced, place)?
             .int(created_time)
-            .fixed(effect_id)
+            .fixed(effect_id))
     }
 
     fn effect_applied_key(
@@ -612,29 +649,36 @@ impl Keys<'_> {
         cursor: i64,
         created_time: i64,
         effect_id: &EffectId,
-    ) -> Key {
-        self.field_key(Table::MergeEffectsApplied, place)
+    ) -> Result<Key, StorageError> {
+        Ok(self
+            .place(Table::MergeEffectsApplied, place)?
             .int(cursor)
             .int(created_time)
-            .fixed(effect_id)
+            .fixed(effect_id))
     }
 
     /// Files `effect` under the index its status names, or takes it out of it.
-    fn effect_index(&mut self, place: Place<'_>, effect: &MergeEffectRecord, held: bool) {
+    fn effect_index(
+        &mut self,
+        place: Place<'_>,
+        effect: &MergeEffectRecord,
+        held: bool,
+    ) -> Result<(), StorageError> {
         let key = if unplaced(effect.status) {
-            self.effect_unplaced_key(place, effect.created_time, &effect.effect_id)
+            self.effect_unplaced_key(place, effect.created_time, &effect.effect_id)?
         } else if let (MergeEffectStatus::Applied, Some(cursor)) =
             (effect.status, effect.append_cursor)
         {
-            self.effect_applied_key(place, cursor, effect.created_time, &effect.effect_id)
+            self.effect_applied_key(place, cursor, effect.created_time, &effect.effect_id)?
         } else {
-            return;
+            return Ok(());
         };
         if held {
             self.write(key.into_bytes(), Vec::new());
         } else {
             self.delete(key.into_bytes());
         }
+        Ok(())
     }
 
     fn effect_time(
@@ -642,7 +686,7 @@ impl Keys<'_> {
         place: Place<'_>,
         effect_id: &EffectId,
     ) -> Result<Option<i64>, StorageError> {
-        let key = self.effect_id_key(place, effect_id);
+        let key = self.effect_id_key(place, effect_id)?;
         self.read(key.as_bytes())?
             .map(|bytes| Values::new(&bytes).int())
             .transpose()
@@ -663,17 +707,16 @@ impl Keys<'_> {
         if self.effect_time(place, &effect.effect_id)?.is_some() {
             return Err(duplicate("merge effect"));
         }
-        let by_id = self.effect_id_key(place, &effect.effect_id).into_bytes();
+        let by_id = self.effect_id_key(place, &effect.effect_id)?.into_bytes();
         self.write(
             by_id,
             Record::default().int(effect.created_time).into_bytes(),
         );
         let key = self
-            .effect_key(place, effect.created_time, &effect.effect_id)
+            .effect_key(place, effect.created_time, &effect.effect_id)?
             .into_bytes();
         self.write(key, effect_encode(effect));
-        self.effect_index(place, effect, true);
-        Ok(())
+        self.effect_index(place, effect, true)
     }
 
     /// Moves a held effect whose status is in `from` to `status`, replacing its append cursor
@@ -694,18 +737,18 @@ impl Keys<'_> {
         }
         let both = unplaced(effect.status) && unplaced(status);
         if !both {
-            self.effect_index(place, &effect, false);
+            self.effect_index(place, &effect, false)?;
         }
         effect.status = status;
         if let Some(cursor) = cursor {
             effect.append_cursor = Some(cursor);
         }
         let key = self
-            .effect_key(place, effect.created_time, effect_id)
+            .effect_key(place, effect.created_time, effect_id)?
             .into_bytes();
         self.write(key, effect_encode(&effect));
         if !both {
-            self.effect_index(place, &effect, true);
+            self.effect_index(place, &effect, true)?;
         }
         Ok(true)
     }
@@ -718,7 +761,7 @@ impl Keys<'_> {
         let Some(created_time) = self.effect_time(place, effect_id)? else {
             return Ok(None);
         };
-        let key = self.effect_key(place, created_time, effect_id);
+        let key = self.effect_key(place, created_time, effect_id)?;
         self.read(key.as_bytes())?
             .map(|bytes| effect_decode(place, created_time, *effect_id, &bytes))
             .transpose()
@@ -731,7 +774,7 @@ impl Keys<'_> {
         place: Place<'_>,
         visit: &mut Payload<'_>,
     ) -> Result<(), StorageError> {
-        let index = self.field_key(Table::MergeEffectsUnplaced, place);
+        let index = self.place(Table::MergeEffectsUnplaced, place)?;
         self.effects_indexed(
             place,
             &index,
@@ -757,7 +800,7 @@ impl Keys<'_> {
         after: Option<i64>,
         visit: &mut dyn FnMut(&[u8]) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
-        let applied = self.field_key(Table::MergeEffectsApplied, place);
+        let applied = self.place(Table::MergeEffectsApplied, place)?;
         let start = after.map(|cursor| applied.clone().int(cursor).into_bytes());
         self.effects_indexed(
             place,
@@ -766,7 +809,7 @@ impl Keys<'_> {
             &mut |fields| Ok(after != Some(fields.int()?)),
             &mut |_, _, payload| visit(payload).map(|()| true),
         )?;
-        let unplaced = self.field_key(Table::MergeEffectsUnplaced, place);
+        let unplaced = self.place(Table::MergeEffectsUnplaced, place)?;
         self.effects_indexed(
             place,
             &unplaced,
@@ -789,7 +832,7 @@ impl Keys<'_> {
         visit: &mut Effect<'_>,
     ) -> Result<bool, StorageError> {
         const BATCH: usize = 64;
-        let effects = self.field_key(Table::MergeEffects, place);
+        let effects = self.place(Table::MergeEffects, place)?;
         let mut outcome = Ok(true);
         loop {
             let mut batch = Vec::with_capacity(BATCH);
@@ -847,14 +890,12 @@ impl Keys<'_> {
         after: (&str, &str, &str, &[u8]),
         bytes: usize,
     ) -> Result<Vec<MergeEffectRecord>, StorageError> {
-        let prefix = self.key(Table::MergeEffectsById, &[identity]);
-        let after = prefix
-            .clone()
-            .text(after.0)
-            .text(after.1)
-            .text(after.2)
+        let prefix = self.scoped(Table::MergeEffectsById, identity)?;
+        let after = self
+            .place_after(prefix.clone(), (after.0, after.1, after.2))?
             .fixed(after.3)
             .into_bytes();
+        let keys = &*self;
         let mut found = Vec::new();
         let mut held = 0usize;
         self.range(
@@ -863,7 +904,7 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, value| {
-                let place = (fields.text()?, fields.text()?, fields.text()?);
+                let place = keys.place_of(&mut fields)?;
                 let effect_id = effect_id(&mut fields)?;
                 held = held.saturating_add(place.0.len() + place.1.len() + place.2.len() + 40);
                 found.push((place, effect_id, Values::new(value).int()?));
@@ -878,7 +919,7 @@ impl Keys<'_> {
                 row: &row,
                 field: &field,
             };
-            let key = self.effect_key(place, created_time, &effect_id);
+            let key = self.effect_key(place, created_time, &effect_id)?;
             let bytes = self
                 .read(key.as_bytes())?
                 .ok_or_else(|| invalid("merge effect by id"))?;

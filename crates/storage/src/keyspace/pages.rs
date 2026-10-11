@@ -15,22 +15,12 @@ use crate::error::StorageError;
 pub(crate) type Root = (i64, String, String);
 
 impl Keys<'_> {
-    fn place_key(&self, table: Table, place: Place<'_>) -> Key {
-        self.table(table)
-            .text(place.identity)
-            .text(place.table)
-            .text(place.row)
-            .text(place.field)
-    }
-
     pub(crate) fn projection_root_read(
         &mut self,
         place: Place<'_>,
         container: &str,
     ) -> Result<Option<Root>, StorageError> {
-        let key = self
-            .place_key(Table::ProjectionRoots, place)
-            .text(container);
+        let key = self.place(Table::ProjectionRoots, place)?.text(container);
         let Some(bytes) = self.read(key.as_bytes())? else {
             return Ok(None);
         };
@@ -44,13 +34,14 @@ impl Keys<'_> {
         place: Place<'_>,
         container: &str,
         root: (i64, &str, &str),
-    ) {
+    ) -> Result<(), StorageError> {
         let key = self
-            .place_key(Table::ProjectionRoots, place)
+            .place(Table::ProjectionRoots, place)?
             .text(container)
             .into_bytes();
         let record = Record::default().int(root.0).text(root.1).text(root.2);
         self.write(key, record.into_bytes());
+        Ok(())
     }
 
     pub(crate) fn projection_page_read(
@@ -58,13 +49,13 @@ impl Keys<'_> {
         place: Place<'_>,
         digest: &[u8],
     ) -> Result<Option<Vec<u8>>, StorageError> {
-        let key = self.place_key(Table::ProjectionPages, place).fixed(digest);
+        let key = self.place(Table::ProjectionPages, place)?.fixed(digest);
         self.read(key.as_bytes())
     }
 
     /// The key `place`'s pages are filed under, which each page's digest extends.
-    pub(crate) fn projection_pages_key(&self, place: Place<'_>) -> Key {
-        self.place_key(Table::ProjectionPages, place)
+    pub(crate) fn projection_pages_key(&self, place: Place<'_>) -> Result<Key, StorageError> {
+        self.place(Table::ProjectionPages, place)
     }
 
     /// Copies the page `digest` names under `pages` into `out`; answers whether it is held.
@@ -90,24 +81,31 @@ impl Keys<'_> {
         place: Place<'_>,
         digest: &[u8],
         bytes: Vec<u8>,
-    ) {
+    ) -> Result<(), StorageError> {
         let key = self
-            .place_key(Table::ProjectionPages, place)
+            .place(Table::ProjectionPages, place)?
             .fixed(digest)
             .into_bytes();
         self.write(key, bytes);
+        Ok(())
     }
 
-    pub(crate) fn projection_page_delete(&mut self, place: Place<'_>, digest: &[u8]) {
+    pub(crate) fn projection_page_delete(
+        &mut self,
+        place: Place<'_>,
+        digest: &[u8],
+    ) -> Result<(), StorageError> {
         let key = self
-            .place_key(Table::ProjectionPages, place)
+            .place(Table::ProjectionPages, place)?
             .fixed(digest)
             .into_bytes();
         self.delete(key);
+        Ok(())
     }
 
-    pub(crate) fn projection_pages_clear(&mut self, place: Place<'_>) {
-        let pages = self.place_key(Table::ProjectionPages, place);
+    pub(crate) fn projection_pages_clear(&mut self, place: Place<'_>) -> Result<(), StorageError> {
+        let pages = self.place(Table::ProjectionPages, place)?;
         self.clear(&pages);
+        Ok(())
     }
 }

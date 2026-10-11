@@ -645,7 +645,7 @@ impl Txn<'_> {
         value: &[u8],
     ) -> Result<(), StorageError> {
         self.driver.keys(&mut |keys| {
-            keys.meta_write(identity_key, key, value);
+            keys.meta_write(identity_key, key, value)?;
             Ok(())
         })
     }
@@ -732,7 +732,7 @@ impl Txn<'_> {
         let identity = self.store().identity_key.read();
         self.driver.keys(&mut |keys| {
             if keys.mark_read(Mark::CommitSeq, &identity)?.unwrap_or(0) < value {
-                keys.mark_write(Mark::CommitSeq, &identity, value);
+                keys.mark_write(Mark::CommitSeq, &identity, value)?;
             }
             Ok(())
         })
@@ -741,7 +741,7 @@ impl Txn<'_> {
     pub(super) fn commit_seq_high_delete(&self) -> Result<(), StorageError> {
         let identity = self.store().identity_key.read();
         self.driver.keys(&mut |keys| {
-            keys.mark_delete(Mark::CommitSeq, &identity);
+            keys.mark_delete(Mark::CommitSeq, &identity)?;
             Ok(())
         })
     }

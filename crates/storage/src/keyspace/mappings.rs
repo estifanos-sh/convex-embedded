@@ -4,6 +4,7 @@
 //! names a hosted id: writing another replaces it. A deleted mapping's hosted id is indexed under
 //! `[IdMappingsDeletedByConvex]` the same way.
 
+use super::documents::{id_field, read_id};
 use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
@@ -41,20 +42,30 @@ fn index(mapping: &IdMapping) -> Option<(Table, &str)> {
 }
 
 impl Keys<'_> {
-    fn mapping_key(&self, identity: &str, table: &str, local_id: &str) -> Key {
-        self.key(Table::IdMappings, &[identity, table, local_id])
+    fn mapping_key(
+        &self,
+        identity: &str,
+        table: &str,
+        local_id: &str,
+    ) -> Result<Key, StorageError> {
+        self.rowed(Table::IdMappings, identity, table, local_id)
     }
 
-    fn mapping_index_key(&self, identity: &str, mapping: &IdMapping) -> Option<Vec<u8>> {
-        index(mapping).map(|(space, convex_id)| {
-            self.table(space)
-                .text(identity)
-                .text(&mapping.table)
-                .text(convex_id)
-                .int(mapping.created_time)
-                .text(&mapping.local_id)
-                .into_bytes()
-        })
+    fn mapping_index_key(
+        &self,
+        identity: &str,
+        mapping: &IdMapping,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let Some((space, convex_id)) = index(mapping) else {
+            return Ok(None);
+        };
+        let key = self
+            .tabled(space, identity, &mapping.table)?
+            .text(convex_id)
+            .int(mapping.created_time);
+        Ok(Some(
+            id_field(key, &mapping.table, &mapping.local_id).into_bytes(),
+        ))
     }
 
     pub(crate) fn id_mapping_read(
@@ -63,7 +74,7 @@ impl Keys<'_> {
         table: &str,
         local_id: &str,
     ) -> Result<Option<IdMapping>, StorageError> {
-        let key = self.mapping_key(identity, table, local_id);
+        let key = self.mapping_key(identity, table, local_id)?;
         self.read(key.as_bytes())?
             .map(|bytes| decode(table.to_owned(), local_id.to_owned(), &bytes))
             .transpose()
@@ -87,7 +98,7 @@ impl Keys<'_> {
             }
         }
         let key = self
-            .mapping_key(identity, &mapping.table, &mapping.local_id)
+            .mapping_key(identity, &mapping.table, &mapping.local_id)?
             .into_bytes();
         let record = Record::default()
             .opt_text(mapping.convex_id())
@@ -95,7 +106,7 @@ impl Keys<'_> {
             .int(mapping.created_time)
             .int(mapping.updated_time);
         self.write(key, record.into_bytes());
-        if let Some(entry) = self.mapping_index_key(identity, mapping) {
+        if let Some(entry) = self.mapping_index_key(identity, mapping)? {
             self.write(entry, Vec::new());
         }
         Ok(())
@@ -110,10 +121,10 @@ impl Keys<'_> {
         let Some(held) = self.id_mapping_read(identity, table, local_id)? else {
             return Ok(());
         };
-        if let Some(entry) = self.mapping_index_key(identity, &held) {
+        if let Some(entry) = self.mapping_index_key(identity, &held)? {
             self.delete(entry);
         }
-        let key = self.mapping_key(identity, table, local_id).into_bytes();
+        let key = self.mapping_key(identity, table, local_id)?.into_bytes();
         self.delete(key);
         Ok(())
     }
@@ -127,8 +138,13 @@ impl Keys<'_> {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<IdMapping>, StorageError> {
-        let prefix = self.key(Table::IdMappings, &[identity, table]);
-        let after = after.map(|local_id| self.mapping_key(identity, table, local_id).into_bytes());
+        let prefix = self.tabled(Table::IdMappings, identity, table)?;
+        let after = after
+            .map(|local_id| {
+                self.mapping_key(identity, table, local_id)
+                    .map(Key::into_bytes)
+            })
+            .transpose()?;
         let mut local_ids = Vec::new();
         self.range(
             &prefix,
@@ -136,7 +152,7 @@ impl Keys<'_> {
             lsm::Order::Asc,
             limit,
             &mut |mut fields, _| {
-                local_ids.push(fields.text()?);
+                local_ids.push(read_id(&mut fields, table)?);
                 Ok(true)
             },
         )?;
@@ -164,7 +180,7 @@ impl Keys<'_> {
             limit,
             &mut |mut fields, _| {
                 fields.int()?;
-                local_ids.push(fields.text()?);
+                local_ids.push(read_id(&mut fields, table)?);
                 Ok(true)
             },
         )?;
@@ -185,7 +201,7 @@ impl Keys<'_> {
         convex_id: &str,
         limit: usize,
     ) -> Result<Vec<IdMapping>, StorageError> {
-        let prefix = self.key(space, &[identity, table, convex_id]);
+        let prefix = self.tabled(space, identity, table)?.text(convex_id);
         self.id_mappings_indexed(identity, table, &prefix, limit)
     }
 
@@ -209,7 +225,7 @@ impl Keys<'_> {
         table: &str,
     ) -> Result<Option<String>, StorageError> {
         for space in [Table::IdMappingsByConvex, Table::IdMappingsDeletedByConvex] {
-            let prefix = self.key(space, &[identity, table]);
+            let prefix = self.tabled(space, identity, table)?;
             let mut found = None;
             self.range(&prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
                 found = Some(fields.text()?);
@@ -233,14 +249,13 @@ impl Keys<'_> {
         if let Some(live) = self.id_mapping_by_convex(identity, table, convex_id)? {
             return Ok(Some(live));
         }
-        let prefix = self.key(
-            Table::IdMappingsDeletedByConvex,
-            &[identity, table, convex_id],
-        );
+        let prefix = self
+            .tabled(Table::IdMappingsDeletedByConvex, identity, table)?
+            .text(convex_id);
         let mut last = None;
         self.range(&prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
             fields.int()?;
-            last = Some(fields.text()?);
+            last = Some(read_id(&mut fields, table)?);
             Ok(false)
         })?;
         match last {

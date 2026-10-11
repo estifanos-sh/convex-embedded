@@ -490,7 +490,7 @@ impl Txn<'_> {
             order: None,
         };
         self.driver.keys(&mut |keys| {
-            keys.membership_write(&record.identity_key, subscription, member, range);
+            keys.membership_write(&record.identity_key, subscription, member, range)?;
             Ok(())
         })?;
         Ok(())

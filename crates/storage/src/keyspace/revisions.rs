@@ -83,14 +83,18 @@ impl Dirty {
 }
 
 impl Keys<'_> {
-    fn rev_key(&self, identity: &str, key: &RevKey) -> Key {
-        self.key(
-            Table::Revs,
-            &[identity, &key.row.table, &key.row.document_id, &key.rev_id],
-        )
+    fn rev_key(&self, identity: &str, key: &RevKey) -> Result<Key, StorageError> {
+        Ok(self
+            .rowed(Table::Revs, identity, &key.row.table, &key.row.document_id)?
+            .text(&key.rev_id))
     }
 
-    pub(crate) fn rev_write(&mut self, identity: &str, state: &RevState, now_ms: i64) {
+    pub(crate) fn rev_write(
+        &mut self,
+        identity: &str,
+        state: &RevState,
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
         let archived = state.lifecycle.archived();
         let record = Record::default()
             .bytes(&state.snapshot)
@@ -100,8 +104,9 @@ impl Keys<'_> {
             .opt_text(archived.and_then(|value| value.base_root_id.as_deref()))
             .opt_text(archived.and_then(|value| value.base_node_id.as_deref()))
             .int(now_ms);
-        let key = self.rev_key(identity, &state.key).into_bytes();
+        let key = self.rev_key(identity, &state.key)?.into_bytes();
         self.write(key, record.into_bytes());
+        Ok(())
     }
 
     pub(crate) fn rev_read(
@@ -109,7 +114,7 @@ impl Keys<'_> {
         identity: &str,
         key: &RevKey,
     ) -> Result<Option<RevState>, StorageError> {
-        let Some(bytes) = self.read(self.rev_key(identity, key).as_bytes())? else {
+        let Some(bytes) = self.read(self.rev_key(identity, key)?.as_bytes())? else {
             return Ok(None);
         };
         let mut values = Values::new(&bytes);
@@ -132,21 +137,23 @@ impl Keys<'_> {
         }))
     }
 
-    pub(crate) fn rev_delete(&mut self, identity: &str, key: &RevKey) {
-        let key = self.rev_key(identity, key).into_bytes();
+    pub(crate) fn rev_delete(&mut self, identity: &str, key: &RevKey) -> Result<(), StorageError> {
+        let key = self.rev_key(identity, key)?.into_bytes();
         self.delete(key);
+        Ok(())
     }
 
-    fn dirty_key(&self, identity: &str, row: &RowKey) -> Key {
-        self.key(Table::DirtyHeads, &[identity, &row.table, &row.document_id])
+    fn dirty_key(&self, identity: &str, row: &RowKey) -> Result<Key, StorageError> {
+        self.rowed(Table::DirtyHeads, identity, &row.table, &row.document_id)
     }
 
-    fn dirty_seq_key(&self, identity: &str, dirty: &Dirty) -> Vec<u8> {
-        self.key(Table::DirtyHeadsBySeq, &[identity])
-            .int(dirty.updated_commit_seq)
-            .text(&dirty.row.table)
-            .text(&dirty.row.document_id)
-            .into_bytes()
+    fn dirty_seq_key(&self, identity: &str, dirty: &Dirty) -> Result<Vec<u8>, StorageError> {
+        let at = self
+            .scoped(Table::DirtyHeadsBySeq, identity)?
+            .int(dirty.updated_commit_seq);
+        Ok(self
+            .row_named(at, &dirty.row.table, &dirty.row.document_id)?
+            .into_bytes())
     }
 
     pub(crate) fn dirty_read(
@@ -154,14 +161,14 @@ impl Keys<'_> {
         identity: &str,
         row: &RowKey,
     ) -> Result<Option<Dirty>, StorageError> {
-        self.read(self.dirty_key(identity, row).as_bytes())?
+        self.read(self.dirty_key(identity, row)?.as_bytes())?
             .map(|bytes| Dirty::decode(row.clone(), &bytes))
             .transpose()
     }
 
     pub(crate) fn dirty_has(&mut self, identity: &str, row: &RowKey) -> Result<bool, StorageError> {
         Ok(self
-            .read(self.dirty_key(identity, row).as_bytes())?
+            .read(self.dirty_key(identity, row)?.as_bytes())?
             .is_some())
     }
 
@@ -181,7 +188,7 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let held = self.dirty_read(identity, row)?;
         if let Some(held) = &held {
-            let index = self.dirty_seq_key(identity, held);
+            let index = self.dirty_seq_key(identity, held)?;
             self.delete(index);
         }
         let mut dirty = held.unwrap_or_else(|| Dirty {
@@ -207,9 +214,9 @@ impl Keys<'_> {
             dirty.base_root_id = base.root_id;
             dirty.base_node_id = base.node_id;
         }
-        let index = self.dirty_seq_key(identity, &dirty);
+        let index = self.dirty_seq_key(identity, &dirty)?;
         self.write(index, Vec::new());
-        let key = self.dirty_key(identity, row).into_bytes();
+        let key = self.dirty_key(identity, row)?.into_bytes();
         self.write(key, dirty.encode());
         Ok(())
     }
@@ -220,9 +227,9 @@ impl Keys<'_> {
         row: &RowKey,
     ) -> Result<(), StorageError> {
         if let Some(held) = self.dirty_read(identity, row)? {
-            let index = self.dirty_seq_key(identity, &held);
+            let index = self.dirty_seq_key(identity, &held)?;
             self.delete(index);
-            let key = self.dirty_key(identity, row).into_bytes();
+            let key = self.dirty_key(identity, row)?.into_bytes();
             self.delete(key);
         }
         Ok(())
@@ -235,8 +242,9 @@ impl Keys<'_> {
         commit_seq: i64,
     ) -> Result<Vec<RowKey>, StorageError> {
         let prefix = self
-            .key(Table::DirtyHeadsBySeq, &[identity])
+            .scoped(Table::DirtyHeadsBySeq, identity)?
             .int(commit_seq);
+        let keys = &*self;
         let mut rows = Vec::new();
         self.range(
             &prefix,
@@ -244,10 +252,8 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, _| {
-                rows.push(RowKey {
-                    table: fields.text()?,
-                    document_id: fields.text()?,
-                });
+                let (table, document_id) = keys.row_of(&mut fields)?;
+                rows.push(RowKey { table, document_id });
                 Ok(true)
             },
         )?;
@@ -256,7 +262,7 @@ impl Keys<'_> {
 
     /// The highest commit sequence a pending change of `identity` holds, or 0.
     pub(crate) fn dirty_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
-        let prefix = self.key(Table::DirtyHeadsBySeq, &[identity]);
+        let prefix = self.scoped(Table::DirtyHeadsBySeq, identity)?;
         let mut high = 0;
         self.range(&prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
             high = fields.int()?;

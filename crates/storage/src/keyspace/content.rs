@@ -13,6 +13,7 @@
 //! its stage marker or its entry does, never both.
 
 use super::key::Key;
+use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
@@ -78,12 +79,18 @@ impl Keys<'_> {
             .into_bytes()
     }
 
-    fn hold_key(&self, generation: i64, identity: &str, storage_id: &str) -> Vec<u8> {
-        self.table(Table::FileHolds)
+    fn hold_key(
+        &self,
+        generation: i64,
+        identity: &str,
+        storage_id: &str,
+    ) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .table(Table::FileHolds)
             .int(generation)
-            .text(identity)
+            .ordinal(self.ordinal(Kind::Identity, identity)?)
             .text(storage_id)
-            .into_bytes()
+            .into_bytes())
     }
 
     /// The length of a chunk's key: every chunk key has it.
@@ -192,7 +199,7 @@ impl Keys<'_> {
     ) -> Result<Option<[u8; 32]>, StorageError> {
         let key = self.hold_key(generation, identity, storage_id);
         let mut held = None;
-        self.read_with(&key, &mut |bytes| held = Some(<[u8; 32]>::try_from(bytes)))?;
+        self.read_with(&key?, &mut |bytes| held = Some(<[u8; 32]>::try_from(bytes)))?;
         held.transpose().map_err(|_| invalid("a file hold"))
     }
 
@@ -202,14 +209,21 @@ impl Keys<'_> {
         identity: &str,
         storage_id: &str,
         sha256: &[u8; 32],
-    ) {
+    ) -> Result<(), StorageError> {
         let key = self.hold_key(generation, identity, storage_id);
-        self.write(key, sha256.to_vec());
+        self.write(key?, sha256.to_vec());
+        Ok(())
     }
 
-    pub(crate) fn hold_delete(&mut self, generation: i64, identity: &str, storage_id: &str) {
+    pub(crate) fn hold_delete(
+        &mut self,
+        generation: i64,
+        identity: &str,
+        storage_id: &str,
+    ) -> Result<(), StorageError> {
         let key = self.hold_key(generation, identity, storage_id);
-        self.delete(key);
+        self.delete(key?);
+        Ok(())
     }
 
     /// The first holds under `generation`, and `identity` when it names one, up to `bytes` worth
@@ -222,9 +236,10 @@ impl Keys<'_> {
     ) -> Result<Vec<(String, String)>, StorageError> {
         let mut prefix = self.table(Table::FileHolds).int(generation);
         if let Some(identity) = identity {
-            prefix = prefix.text(identity);
+            prefix = prefix.ordinal(self.ordinal(Kind::Identity, identity)?);
         }
         let named = identity.map(str::to_owned);
+        let keys = &*self;
         let mut out = Vec::new();
         let mut held = 0usize;
         self.range(
@@ -235,7 +250,7 @@ impl Keys<'_> {
             &mut |mut fields, value| {
                 let identity = match &named {
                     Some(identity) => identity.clone(),
-                    None => fields.text()?,
+                    None => keys.identity_of(&mut fields)?,
                 };
                 let storage_id = fields.text()?;
                 held = held.saturating_add(identity.len() + storage_id.len() + value.len());

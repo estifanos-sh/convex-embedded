@@ -725,15 +725,15 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         payload,
                         payload_hash: vec![8; 32],
                     },
-                );
+                )
             };
             for kind in OriginKind::ALL {
                 for payload in origin(kind) {
-                    origin_write(kind, 0, payload.encode());
+                    origin_write(kind, 0, payload.encode())?;
                 }
             }
             for (flags, payload) in dispositions() {
-                origin_write(OriginKind::PushEnvelope, flags, payload);
+                origin_write(OriginKind::PushEnvelope, flags, payload)?;
             }
         }
         Table::FileContents => keys.content_write(
@@ -746,13 +746,13 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         ),
         Table::FileChunks => keys.chunk_write(7, 0, &[1, 2, 3]),
         Table::FileStages => keys.stage_write(7),
-        Table::FileHolds => keys.hold_write(2, IDENTITY, "storage", &[8; 32]),
+        Table::FileHolds => keys.hold_write(2, IDENTITY, "storage", &[8; 32])?,
         Table::Meta => {
             let schema = StoreSchema {
                 hash: "schema".to_owned(),
                 tables: tables_declared(),
             };
-            keys.meta_write(IDENTITY, "schema_manifest", &schema.encode());
+            keys.meta_write(IDENTITY, "schema_manifest", &schema.encode())?;
             keys.meta_write(
                 IDENTITY,
                 &format!("{HOSTED_TABLE_META}{TABLE}"),
@@ -761,7 +761,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     7.5_f64.to_le_bytes().as_slice(),
                 ]
                 .concat(),
-            );
+            )?;
         }
         Table::Mutations => {
             let rows = statuses()
@@ -801,7 +801,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         updated_time: 2,
                     },
                     3,
-                );
+                )?;
             }
         }
         Table::DirtyHeads => {
@@ -846,7 +846,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                             held: full,
                         },
                         2,
-                    );
+                    )?;
                 }
             }
             keys.manifest_write(
@@ -865,7 +865,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     held: true,
                 },
                 2,
-            );
+            )?;
         }
         Table::MergeEffects => {
             for effect in effects() {
@@ -891,17 +891,17 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 }
             }
         }
-        Table::MergeImageChunks => keys.image_chunk_write(IDENTITY, &[8; 16], 0, &[1, 2, 3]),
+        Table::MergeImageChunks => keys.image_chunk_write(IDENTITY, &[8; 16], 0, &[1, 2, 3])?,
         Table::MergeImageStaging => keys.staging_mark(IDENTITY, &[7; 16], &[8; 16])?,
-        Table::MergeLearned => keys.learned_write(place(FIELD), Some(&[1, 2, 3])),
-        Table::MergeRendered => keys.rendered_write(place(FIELD), 3, &value()),
+        Table::MergeLearned => keys.learned_write(place(FIELD), Some(&[1, 2, 3]))?,
+        Table::MergeRendered => keys.rendered_write(place(FIELD), 3, &value())?,
         Table::ProjectionRoots => {
             let (root, _) = projection()?;
-            keys.projection_root_write(place(FIELD), "text", (3, "layout", &root));
+            keys.projection_root_write(place(FIELD), "text", (3, "layout", &root))?;
         }
         Table::ProjectionPages => {
             for (digest, page) in projection()?.1 {
-                keys.projection_page_write(place(FIELD), &digest, page);
+                keys.projection_page_write(place(FIELD), &digest, page)?;
             }
         }
         Table::Projections => {
@@ -920,7 +920,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         upper: full.then_some("upper"),
                         order: full.then_some("order"),
                     },
-                );
+                )?;
             }
         }
         Table::Results => {
@@ -932,11 +932,11 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     .record(crate::keyspace::record::Record::default())
                     .into_bytes(),
                 &[5; 32],
-            );
+            )?;
         }
-        Table::ResultsLeft => keys.result_left_write(IDENTITY, "result", "0001"),
+        Table::ResultsLeft => keys.result_left_write(IDENTITY, "result", "0001")?,
         Table::ResultsByMember => {
-            keys.result_member_write(IDENTITY, &member("hosted"), "result", true);
+            keys.result_member_write(IDENTITY, &member("hosted"), "result", true)?;
         }
         Table::Replicas => keys.replica_write(
             IDENTITY,
@@ -944,8 +944,8 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 id: OWNER,
                 root: [8; 16],
             },
-        ),
-        Table::RemoteRetiredReplicas => keys.retired_write(IDENTITY, &OWNER),
+        )?,
+        Table::RemoteRetiredReplicas => keys.retired_write(IDENTITY, &OWNER)?,
         Table::Files => {
             for full in BRANCHES {
                 keys.file_write(IDENTITY, &file(full))?;
@@ -974,7 +974,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 )?;
             }
         }
-        Table::RemotePageReceipts => keys.page_receipt_write(IDENTITY, "subscription", "page"),
+        Table::RemotePageReceipts => keys.page_receipt_write(IDENTITY, "subscription", "page")?,
         Table::RemotePageAttempts => {
             for full in BRANCHES {
                 keys.page_attempt_write(
@@ -986,7 +986,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         opened_by: OWNER,
                         ready_to_repull: full,
                     },
-                );
+                )?;
             }
         }
         Table::RemoteHeldPages => {
@@ -1005,10 +1005,10 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         epoch: 3,
                         result_key: "result".to_owned(),
                     },
-                );
+                )?;
             }
         }
-        Table::RemoteSettled => keys.settled_write(IDENTITY, 3, TABLE, "hosted"),
+        Table::RemoteSettled => keys.settled_write(IDENTITY, 3, TABLE, "hosted")?,
         Table::Schedules => {
             for job in jobs() {
                 keys.schedule_write(IDENTITY, &job)?;
@@ -1034,10 +1034,10 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                             url: "https://files/hosted".to_owned(),
                         },
                     },
-                );
+                )?;
             }
         }
-        Table::FileHolders => keys.file_holder_write(IDENTITY, "subscription", "hosted"),
+        Table::FileHolders => keys.file_holder_write(IDENTITY, "subscription", "hosted")?,
         Table::FileHoldersByFile
         | Table::ResultDigests
         | Table::MutationsByOwner
@@ -1096,7 +1096,7 @@ impl Samples {
             }
             document_write(keys)?;
             for mark in marks() {
-                keys.mark_write(mark, IDENTITY, 300);
+                keys.mark_write(mark, IDENTITY, 300)?;
             }
             Ok(())
         })?;

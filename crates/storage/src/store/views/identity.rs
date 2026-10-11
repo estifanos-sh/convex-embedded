@@ -123,10 +123,10 @@ impl Identity<'_> {
                     txn.documents(&table, |documents| documents.clear())?;
                 }
                 txn.driver.keys(&mut |keys| {
-                    keys.identity_clear(&identity_key);
+                    keys.identity_clear(&identity_key)?;
                     keys.bootstrap_clear(&MergeWriterState::bindings(&identity_key));
                     for replica in &retired {
-                        keys.retired_write(&identity_key, replica);
+                        keys.retired_write(&identity_key, replica)?;
                     }
                     keys.origin_identity_clear(&identity_key)
                 })?;

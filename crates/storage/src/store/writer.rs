@@ -171,7 +171,7 @@ impl Txn<'_> {
         replica: ReplicaRecord,
     ) -> Result<(), StorageError> {
         self.driver.keys(&mut |keys| {
-            keys.replica_write(identity_key, &replica);
+            keys.replica_write(identity_key, &replica)?;
             Ok(())
         })
     }
@@ -196,7 +196,7 @@ impl Txn<'_> {
         let root = match self.read_replica_for_identity(&identity_key)? {
             Some(left) => {
                 self.driver.keys(&mut |keys| {
-                    keys.retired_write(&identity_key, &left.id);
+                    keys.retired_write(&identity_key, &left.id)?;
                     Ok(())
                 })?;
                 left.root

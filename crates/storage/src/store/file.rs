@@ -90,7 +90,7 @@ impl Txn<'_> {
                 }
                 Some(file) if held.as_ref().is_some_and(|held| held.sha256 == file.sha256) => {
                     self.driver.keys(&mut |keys| {
-                        keys.download_delete(&identity, &local);
+                        keys.download_delete(&identity, &local)?;
                         Ok(())
                     })?;
                 }
@@ -101,7 +101,7 @@ impl Txn<'_> {
                         file: file.clone(),
                     };
                     self.driver.keys(&mut |keys| {
-                        keys.download_write(&identity, &download);
+                        keys.download_write(&identity, &download)?;
                         Ok(())
                     })?;
                     waiting = true;
@@ -133,12 +133,12 @@ impl Txn<'_> {
         self.driver.keys(&mut |keys| {
             for file in &current {
                 if !previous.contains(*file) {
-                    keys.file_holder_write(&identity, subscription, file);
+                    keys.file_holder_write(&identity, subscription, file)?;
                 }
             }
             for file in &previous {
                 if !current.contains(file.as_str()) {
-                    keys.file_holder_delete(&identity, subscription, file);
+                    keys.file_holder_delete(&identity, subscription, file)?;
                     if !keys.file_held(&identity, file)? {
                         released.push(file.clone());
                     }
@@ -156,7 +156,7 @@ impl Txn<'_> {
                 if keys.upload_read(&identity, &local)?.is_some() {
                     return Ok(false);
                 }
-                keys.download_delete(&identity, &local);
+                keys.download_delete(&identity, &local)?;
                 let held = keys.file_read(&identity, &local)?.is_some();
                 if held {
                     keys.file_delete(&identity, &local)?;
@@ -183,7 +183,7 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            keys.download_delete(&identity, local);
+            keys.download_delete(&identity, local)?;
             if held {
                 keys.file_delete(&identity, local)?;
             }
@@ -250,7 +250,7 @@ impl Txn<'_> {
             })?,
         };
         self.driver.keys(&mut |keys| {
-            keys.download_delete(&identity, local);
+            keys.download_delete(&identity, local)?;
             Ok(())
         })?;
         drop(identity);

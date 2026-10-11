@@ -110,7 +110,7 @@ impl PageStore for StoredPages<'_, '_> {
             *pages = Some(
                 self.txn
                     .driver
-                    .keys(&mut |keys| Ok(keys.projection_pages_key(self.place(&identity))))?,
+                    .keys(&mut |keys| keys.projection_pages_key(self.place(&identity)))?,
             );
         }
         let Some(key) = pages.as_mut() else {
@@ -276,7 +276,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             for (digest, bytes) in std::mem::take(&mut pages) {
-                keys.projection_page_write(store.place(&identity), &digest, bytes);
+                keys.projection_page_write(store.place(&identity), &digest, bytes)?;
             }
             keys.projection_root_write(
                 Place {
@@ -287,7 +287,7 @@ impl Txn<'_> {
                 },
                 &text.key(),
                 (manifest.version, layout(), &root),
-            );
+            )?;
             Ok(())
         })?;
         Ok(changed)
@@ -329,10 +329,10 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             if full {
-                keys.projection_pages_clear(store.place(&identity));
+                keys.projection_pages_clear(store.place(&identity))?;
             } else {
                 for digest in released {
-                    keys.projection_page_delete(store.place(&identity), digest);
+                    keys.projection_page_delete(store.place(&identity), digest)?;
                 }
             }
             Ok(())

@@ -101,7 +101,7 @@ impl Subscription<'_> {
                                 .result_part_digest(&identity, &held.result_key, &held.position)?
                                 .is_some()
                         {
-                            keys.result_left_write(&identity, &held.result_key, &held.position);
+                            keys.result_left_write(&identity, &held.result_key, &held.position)?;
                         }
                     }
                     Ok(())
@@ -109,7 +109,7 @@ impl Subscription<'_> {
                 let (files, _) = txn.remote_files_write(subscription, &[], now_ms)?;
                 txn.page_forget(subscription)?;
                 txn.driver.keys(&mut |keys| {
-                    keys.held_page_delete(&identity, subscription);
+                    keys.held_page_delete(&identity, subscription)?;
                     Ok(())
                 })?;
                 Ok(RemotePageWriteResult {
@@ -173,8 +173,8 @@ impl Txn<'_> {
     fn page_forget(&self, subscription: &str) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            keys.page_receipt_delete(&identity, subscription);
-            keys.page_attempt_delete(&identity, subscription);
+            keys.page_receipt_delete(&identity, subscription)?;
+            keys.page_attempt_delete(&identity, subscription)?;
             Ok(())
         })
     }
@@ -414,7 +414,7 @@ impl RemotePage<'_> {
                                         ready_to_repull: true,
                                         ..held
                                     },
-                                );
+                                )?;
                             }
                             Ok(())
                         })?;
@@ -424,9 +424,9 @@ impl RemotePage<'_> {
                 if let Some(receipt) = receipt {
                     let identity = txn.identity_key.read();
                     txn.driver.keys(&mut |keys| {
-                        keys.page_receipt_write(&identity, &pull.subscription, &receipt.page_id);
+                        keys.page_receipt_write(&identity, &pull.subscription, &receipt.page_id)?;
                         if let Some(held) = held {
-                            keys.held_page_write(&identity, held);
+                            keys.held_page_write(&identity, held)?;
                         }
                         Ok(())
                     })?;
@@ -524,7 +524,7 @@ impl PageAttempt<'_> {
                             ready_to_repull: false,
                             ..attempt.clone()
                         },
-                    );
+                    )?;
                     Ok(())
                 })?;
                 Ok(attempt)
@@ -560,7 +560,7 @@ impl PageAttempt<'_> {
                 let open_id = txn.store().open_id;
                 txn.driver.keys(&mut |keys| {
                     if resolution == RemotePageAttemptResolution::Applied {
-                        keys.page_attempt_delete(&identity, subscription);
+                        keys.page_attempt_delete(&identity, subscription)?;
                     } else if let Some(held) = keys.page_attempt_read(&identity, subscription)? {
                         keys.page_attempt_write(
                             &identity,
@@ -569,7 +569,7 @@ impl PageAttempt<'_> {
                                 ready_to_repull: true,
                                 ..held
                             },
-                        );
+                        )?;
                     }
                     Ok(())
                 })?;
@@ -595,7 +595,7 @@ impl Retired<'_> {
             let identity = txn.identity_key.read();
             txn.atomic(|| {
                 txn.driver.keys(&mut |keys| {
-                    keys.retired_delete(&identity, replica_id);
+                    keys.retired_delete(&identity, replica_id)?;
                     Ok(())
                 })
             })
@@ -617,7 +617,7 @@ impl Image<'_> {
                     if ordinal == 0 {
                         keys.staging_mark(&identity, &owner, id)?;
                     }
-                    keys.image_chunk_write(&identity, id, ordinal, bytes);
+                    keys.image_chunk_write(&identity, id, ordinal, bytes)?;
                     Ok(())
                 })
             })

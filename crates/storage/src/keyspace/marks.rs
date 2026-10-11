@@ -1,7 +1,9 @@
 //! Per-identity high marks the store raises on commit, each `[MARKS][mark][identity]` → a
-//! varint: a one-field commit carries its mark in a few bytes rather than a text bootstrap row.
+//! varint, the identity by its ordinal: a one-field commit carries its mark in a few bytes rather
+//! than a text bootstrap row.
 
 use super::key::Key;
+use super::names::Kind;
 use super::Keys;
 use crate::error::StorageError;
 
@@ -12,10 +14,6 @@ const MARKS: u8 = 0x11;
 pub(crate) enum Mark {
     /// The highest commit sequence the identity reserved.
     CommitSeq = 0,
-}
-
-fn key(mark: Mark, identity: &str) -> Vec<u8> {
-    Key::new(MARKS).tag(mark as u8).text(identity).into_bytes()
 }
 
 fn encode(mut value: u64) -> Vec<u8> {
@@ -56,21 +54,37 @@ fn decode(bytes: &[u8]) -> Result<u64, StorageError> {
 }
 
 impl Keys<'_> {
+    fn mark_key(&self, mark: Mark, identity: &str) -> Result<Vec<u8>, StorageError> {
+        Ok(Key::new(MARKS)
+            .tag(mark as u8)
+            .ordinal(self.ordinal(Kind::Identity, identity)?)
+            .into_bytes())
+    }
+
     pub(crate) fn mark_read(
         &mut self,
         mark: Mark,
         identity: &str,
     ) -> Result<Option<u64>, StorageError> {
-        self.read(&key(mark, identity))?
+        self.read(&self.mark_key(mark, identity)?)?
             .map(|bytes| decode(&bytes))
             .transpose()
     }
 
-    pub(crate) fn mark_write(&mut self, mark: Mark, identity: &str, value: u64) {
-        self.write(key(mark, identity), encode(value));
+    pub(crate) fn mark_write(
+        &mut self,
+        mark: Mark,
+        identity: &str,
+        value: u64,
+    ) -> Result<(), StorageError> {
+        let key = self.mark_key(mark, identity)?;
+        self.write(key, encode(value));
+        Ok(())
     }
 
-    pub(crate) fn mark_delete(&mut self, mark: Mark, identity: &str) {
-        self.delete(key(mark, identity));
+    pub(crate) fn mark_delete(&mut self, mark: Mark, identity: &str) -> Result<(), StorageError> {
+        let key = self.mark_key(mark, identity)?;
+        self.delete(key);
+        Ok(())
     }
 }

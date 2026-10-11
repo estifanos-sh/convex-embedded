@@ -369,11 +369,13 @@ impl Driver {
         if let Some(txn) = &mut open.txn {
             let mut keys = Keys::new(txn, &self.names, generation);
             let done = work(&mut keys);
+            keys.names_flush();
             return done;
         }
         let mut alone = self.engine.transaction();
         let mut keys = Keys::new(&mut alone, &self.names, generation);
         let done = work(&mut keys);
+        keys.names_flush();
         let committed = done.and_then(|()| {
             alone
                 .commit(self.durable())
@@ -399,7 +401,7 @@ impl Driver {
         snapshot: &mut lsm::Transaction,
         work: &mut dyn FnMut(&mut Keys<'_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        let mut keys = Keys::new(snapshot, &self.names, self.generation());
+        let mut keys = Keys::reading(snapshot, &self.names, self.generation());
         let out = work(&mut keys)?;
         if snapshot.staged() {
             return Err(StorageError::Invariant(

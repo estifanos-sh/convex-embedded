@@ -1485,7 +1485,7 @@ impl Txn<'_> {
 
         for member in &exited {
             self.driver.keys(&mut |keys| {
-                keys.membership_delete(&identity, subscription, member);
+                keys.membership_delete(&identity, subscription, member)?;
                 Ok(())
             })?;
             self.origin_delete(
@@ -1499,7 +1499,7 @@ impl Txn<'_> {
         }
         self.driver.keys(&mut |keys| {
             for member in &entered {
-                keys.membership_write(&identity, subscription, member, Range::default());
+                keys.membership_write(&identity, subscription, member, Range::default())?;
             }
             Ok(())
         })?;
@@ -1568,7 +1568,7 @@ impl Txn<'_> {
                     at,
                     &projection.table,
                     &projection.server_document_id,
-                );
+                )?;
                 Ok(())
             })?;
         }
@@ -1604,7 +1604,7 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.settled_through(&identity, through, limit))?;
         for (at, table, hosted) in &due {
             self.driver.keys(&mut |keys| {
-                keys.settled_delete(&identity, *at, table, hosted);
+                keys.settled_delete(&identity, *at, table, hosted)?;
                 Ok(())
             })?;
             let member = RemoteMember {

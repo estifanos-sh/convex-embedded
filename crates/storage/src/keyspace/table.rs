@@ -7,6 +7,7 @@
 use std::ops::Bound;
 
 use super::key::{Fields, Key};
+use super::names::Kind;
 use super::Keys;
 use crate::error::StorageError;
 use crate::types::{Order, Walk};
@@ -184,7 +185,7 @@ impl Keys<'_> {
         page: &Walk<'_>,
     ) -> Result<Vec<String>, StorageError> {
         let (prefix, after) = if page.created {
-            let prefix = self.key(by_created, &[identity]);
+            let prefix = self.scoped(by_created, identity)?;
             let after = page.time.map(|time| {
                 let key = prefix.clone().int(time);
                 match page.id {
@@ -195,10 +196,11 @@ impl Keys<'_> {
             });
             (prefix, after)
         } else {
-            let prefix = self.key(by_id, &[identity]);
+            let prefix = self.scoped(by_id, identity)?;
             let after = page
                 .id
-                .map(|id| self.key(by_id, &[identity, id]).into_bytes());
+                .map(|id| self.keyed(by_id, identity, &[id]).map(Key::into_bytes))
+                .transpose()?;
             (prefix, after)
         };
         let created = page.created;
@@ -222,20 +224,97 @@ impl Keys<'_> {
         Ok(ids)
     }
 
+    /// `table`'s prefix in `identity`'s partition, the identity by its ordinal.
+    pub(crate) fn scoped(&self, table: Table, identity: &str) -> Result<Key, StorageError> {
+        Ok(self
+            .table(table)
+            .ordinal(self.ordinal(Kind::Identity, identity)?))
+    }
+
+    /// The key of `table` in `identity`'s partition that `fields` spell after it, each a text
+    /// field.
+    pub(crate) fn keyed(
+        &self,
+        table: Table,
+        identity: &str,
+        fields: &[&str],
+    ) -> Result<Key, StorageError> {
+        Ok(fields
+            .iter()
+            .fold(self.scoped(table, identity)?, |key, field| key.text(field)))
+    }
+
+    /// `table`'s prefix in `identity`'s partition with the store table `name` after it.
+    pub(crate) fn tabled(
+        &self,
+        table: Table,
+        identity: &str,
+        name: &str,
+    ) -> Result<Key, StorageError> {
+        self.table_named(self.scoped(table, identity)?, name)
+    }
+
+    /// `table`'s key of the row `row` of the store table `name` in `identity`'s partition, the
+    /// row as a document key holds it ([`super::documents::id_field`]).
+    pub(crate) fn rowed(
+        &self,
+        table: Table,
+        identity: &str,
+        name: &str,
+        row: &str,
+    ) -> Result<Key, StorageError> {
+        self.row_named(self.scoped(table, identity)?, name, row)
+    }
+
+    /// `key` with the store table `name` after it, by its ordinal.
+    pub(crate) fn table_named(&self, key: Key, name: &str) -> Result<Key, StorageError> {
+        Ok(key.ordinal(self.ordinal(Kind::Table, name)?))
+    }
+
+    /// `key` with the field `name` after it, by its ordinal.
+    pub(crate) fn field_named(&self, key: Key, name: &str) -> Result<Key, StorageError> {
+        Ok(key.ordinal(self.ordinal(Kind::Field, name)?))
+    }
+
+    /// `key` with the row `row` of the store table `name` after it: the table by its ordinal,
+    /// the row as a document key holds it ([`super::documents::id_field`]).
+    pub(crate) fn row_named(&self, key: Key, name: &str, row: &str) -> Result<Key, StorageError> {
+        Ok(super::documents::id_field(
+            self.table_named(key, name)?,
+            name,
+            row,
+        ))
+    }
+
+    /// The store table and row a key's next fields name, as [`Self::row_named`] files them.
+    pub(crate) fn row_of(&self, fields: &mut Fields<'_>) -> Result<(String, String), StorageError> {
+        let table = self.table_of(fields)?;
+        let row = super::documents::read_id(fields, &table)?;
+        Ok((table, row))
+    }
+
+    /// The identity a key's next field names.
+    pub(crate) fn identity_of(&self, fields: &mut Fields<'_>) -> Result<String, StorageError> {
+        self.named(Kind::Identity, fields.ordinal()?)
+    }
+
+    /// The store table a key's next field names.
+    pub(crate) fn table_of(&self, fields: &mut Fields<'_>) -> Result<String, StorageError> {
+        self.named(Kind::Table, fields.ordinal()?)
+    }
+
+    /// The field a key's next field names.
+    pub(crate) fn field_of(&self, fields: &mut Fields<'_>) -> Result<String, StorageError> {
+        self.named(Kind::Field, fields.ordinal()?)
+    }
+
     /// The prefix every key of `table` shares, in the active generation.
     pub(crate) fn table(&self, table: Table) -> Key {
         Self::table_at(table, self.generation)
     }
 
-    /// The key of `table` that `fields` spell, each a text field, in the active generation.
-    pub(crate) fn key(&self, table: Table, fields: &[&str]) -> Key {
-        fields
-            .iter()
-            .fold(self.table(table), |key, field| key.text(field))
-    }
-
     /// Whether any entry lies under `prefix`.
-    pub(crate) fn held(&mut self, prefix: &Key) -> Result<bool, StorageError> {
+    pub(crate) fn held(&self, prefix: &Key) -> Result<bool, StorageError> {
         let mut held = false;
         self.range(prefix, None, lsm::Order::Asc, 1, &mut |_, _| {
             held = true;
@@ -256,7 +335,7 @@ impl Keys<'_> {
     /// answers `false`. Entries are read in batches, so a visit that stops early reads little past
     /// where it stopped.
     pub(crate) fn range(
-        &mut self,
+        &self,
         prefix: &Key,
         after: Option<&[u8]>,
         order: lsm::Order,
@@ -268,7 +347,7 @@ impl Keys<'_> {
 
     /// [`Self::range`], keeping what the engine decodes in its cache as `admit` says.
     pub(crate) fn range_as(
-        &mut self,
+        &self,
         prefix: &Key,
         after: Option<&[u8]>,
         order: lsm::Order,
@@ -328,11 +407,12 @@ impl Keys<'_> {
 
     /// Deletes every record `identity` holds in the active generation: every table's key starts
     /// with the identity.
-    pub(crate) fn identity_clear(&mut self, identity: &str) {
+    pub(crate) fn identity_clear(&mut self, identity: &str) -> Result<(), StorageError> {
         for table in Table::GENERATION {
-            let prefix = self.table(table).text(identity);
+            let prefix = self.scoped(table, identity)?;
             self.clear(&prefix);
         }
+        Ok(())
     }
 
     /// Deletes every table of `generation` but those in `kept`.

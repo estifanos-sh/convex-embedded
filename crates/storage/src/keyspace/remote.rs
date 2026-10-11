@@ -83,8 +83,8 @@ fn attempt_decode(subscription: String, bytes: &[u8]) -> Result<RemotePageAttemp
 }
 
 impl Keys<'_> {
-    fn watermark_key(&self, identity: &str, watermark: &str) -> Key {
-        self.key(Table::Remote, &[identity, watermark])
+    fn watermark_key(&self, identity: &str, watermark: &str) -> Result<Key, StorageError> {
+        self.keyed(Table::Remote, identity, &[watermark])
     }
 
     pub(crate) fn remote_read(
@@ -92,7 +92,7 @@ impl Keys<'_> {
         identity: &str,
         watermark: &str,
     ) -> Result<Option<Watermark>, StorageError> {
-        let key = self.watermark_key(identity, watermark);
+        let key = self.watermark_key(identity, watermark)?;
         self.read(key.as_bytes())?
             .map(|bytes| Watermark::decode(&bytes))
             .transpose()
@@ -107,11 +107,11 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         self.remote_delete(identity, watermark)?;
         if row.envelope.is_some() {
-            let entry = self.envelope_key(identity, row.commit_seq, watermark);
+            let entry = self.envelope_key(identity, row.commit_seq, watermark)?;
             self.write(entry, Vec::new());
             self.count_add(identity, Count::Envelopes, 1)?;
         }
-        let key = self.watermark_key(identity, watermark).into_bytes();
+        let key = self.watermark_key(identity, watermark)?.into_bytes();
         self.write(key, row.encode());
         Ok(())
     }
@@ -124,21 +124,26 @@ impl Keys<'_> {
         if let Some(held) = self.remote_read(identity, watermark)? {
             if held.envelope.is_some() {
                 let entry = self.envelope_key(identity, held.commit_seq, watermark);
-                self.delete(entry);
+                self.delete(entry?);
                 self.count_add(identity, Count::Envelopes, -1)?;
             }
         }
-        let key = self.watermark_key(identity, watermark).into_bytes();
+        let key = self.watermark_key(identity, watermark)?.into_bytes();
         self.delete(key);
         Ok(())
     }
 
-    fn envelope_key(&self, identity: &str, commit_seq: i64, watermark: &str) -> Vec<u8> {
-        self.table(Table::RemoteEnvelopes)
-            .text(identity)
+    fn envelope_key(
+        &self,
+        identity: &str,
+        commit_seq: i64,
+        watermark: &str,
+    ) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .scoped(Table::RemoteEnvelopes, identity)?
             .int(commit_seq)
             .text(watermark)
-            .into_bytes()
+            .into_bytes())
     }
 
     /// The first `limit` queued push envelopes as stored, by commit sequence and then watermark.
@@ -147,7 +152,7 @@ impl Keys<'_> {
         identity: &str,
         limit: usize,
     ) -> Result<Vec<Vec<u8>>, StorageError> {
-        let prefix = self.key(Table::RemoteEnvelopes, &[identity]);
+        let prefix = self.scoped(Table::RemoteEnvelopes, identity)?;
         let mut entries = Vec::new();
         self.range(
             &prefix,
@@ -178,7 +183,7 @@ impl Keys<'_> {
 
     /// The commit sequence of the oldest queued push envelope, read off the queue's key alone.
     pub(crate) fn remote_seq_low(&mut self, identity: &str) -> Result<Option<i64>, StorageError> {
-        let prefix = self.key(Table::RemoteEnvelopes, &[identity]);
+        let prefix = self.scoped(Table::RemoteEnvelopes, identity)?;
         let mut low = None;
         self.range(&prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
             low = Some(fields.int()?);
@@ -189,7 +194,7 @@ impl Keys<'_> {
 
     /// The highest commit sequence a queued push envelope holds, or 0.
     pub(crate) fn remote_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
-        let prefix = self.key(Table::RemoteEnvelopes, &[identity]);
+        let prefix = self.scoped(Table::RemoteEnvelopes, identity)?;
         let mut high = 0;
         self.range(&prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
             high = fields.int()?;
@@ -198,8 +203,8 @@ impl Keys<'_> {
         Ok(high)
     }
 
-    fn receipt_key(&self, identity: &str, subscription: &str) -> Key {
-        self.key(Table::RemotePageReceipts, &[identity, subscription])
+    fn receipt_key(&self, identity: &str, subscription: &str) -> Result<Key, StorageError> {
+        self.keyed(Table::RemotePageReceipts, identity, &[subscription])
     }
 
     /// The page id of the receipt `subscription` holds.
@@ -208,24 +213,35 @@ impl Keys<'_> {
         identity: &str,
         subscription: &str,
     ) -> Result<Option<String>, StorageError> {
-        let key = self.receipt_key(identity, subscription);
+        let key = self.receipt_key(identity, subscription)?;
         self.read(key.as_bytes())?
             .map(|bytes| Values::new(&bytes).text())
             .transpose()
     }
 
-    pub(crate) fn page_receipt_write(&mut self, identity: &str, subscription: &str, page_id: &str) {
-        let key = self.receipt_key(identity, subscription).into_bytes();
+    pub(crate) fn page_receipt_write(
+        &mut self,
+        identity: &str,
+        subscription: &str,
+        page_id: &str,
+    ) -> Result<(), StorageError> {
+        let key = self.receipt_key(identity, subscription)?.into_bytes();
         self.write(key, Record::default().text(page_id).into_bytes());
+        Ok(())
     }
 
-    pub(crate) fn page_receipt_delete(&mut self, identity: &str, subscription: &str) {
-        let key = self.receipt_key(identity, subscription).into_bytes();
+    pub(crate) fn page_receipt_delete(
+        &mut self,
+        identity: &str,
+        subscription: &str,
+    ) -> Result<(), StorageError> {
+        let key = self.receipt_key(identity, subscription)?.into_bytes();
         self.delete(key);
+        Ok(())
     }
 
-    fn attempt_key(&self, identity: &str, subscription: &str) -> Key {
-        self.key(Table::RemotePageAttempts, &[identity, subscription])
+    fn attempt_key(&self, identity: &str, subscription: &str) -> Result<Key, StorageError> {
+        self.keyed(Table::RemotePageAttempts, identity, &[subscription])
     }
 
     pub(crate) fn page_attempt_read(
@@ -234,14 +250,18 @@ impl Keys<'_> {
         subscription: &str,
     ) -> Result<Option<RemotePageAttempt>, StorageError> {
         let key = self.attempt_key(identity, subscription);
-        self.read(key.as_bytes())?
+        self.read(key?.as_bytes())?
             .map(|bytes| attempt_decode(subscription.to_owned(), &bytes))
             .transpose()
     }
 
-    pub(crate) fn page_attempt_write(&mut self, identity: &str, attempt: &RemotePageAttempt) {
+    pub(crate) fn page_attempt_write(
+        &mut self,
+        identity: &str,
+        attempt: &RemotePageAttempt,
+    ) -> Result<(), StorageError> {
         let key = self
-            .attempt_key(identity, &attempt.subscription)
+            .attempt_key(identity, &attempt.subscription)?
             .into_bytes();
         let record = Record::default()
             .text(&attempt.page_id)
@@ -249,11 +269,17 @@ impl Keys<'_> {
             .bytes(&attempt.opened_by)
             .flag(attempt.ready_to_repull);
         self.write(key, record.into_bytes());
+        Ok(())
     }
 
-    pub(crate) fn page_attempt_delete(&mut self, identity: &str, subscription: &str) {
-        let key = self.attempt_key(identity, subscription).into_bytes();
+    pub(crate) fn page_attempt_delete(
+        &mut self,
+        identity: &str,
+        subscription: &str,
+    ) -> Result<(), StorageError> {
+        let key = self.attempt_key(identity, subscription)?.into_bytes();
         self.delete(key);
+        Ok(())
     }
 
     /// Up to `limit` attempts after `after`, by subscription.
@@ -263,7 +289,7 @@ impl Keys<'_> {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<RemotePageAttempt>, StorageError> {
-        let prefix = self.key(Table::RemotePageAttempts, &[identity]);
+        let prefix = self.scoped(Table::RemotePageAttempts, identity)?;
         let after = after.map(|after| prefix.clone().text(after).into_bytes());
         let mut out = Vec::new();
         self.range(
@@ -279,12 +305,16 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    fn held_key(&self, identity: &str, subscription: &str) -> Key {
-        self.key(Table::RemoteHeldPages, &[identity, subscription])
+    fn held_key(&self, identity: &str, subscription: &str) -> Result<Key, StorageError> {
+        self.keyed(Table::RemoteHeldPages, identity, &[subscription])
     }
 
-    pub(crate) fn held_page_write(&mut self, identity: &str, page: &RemoteHeldPage) {
-        let key = self.held_key(identity, &page.subscription).into_bytes();
+    pub(crate) fn held_page_write(
+        &mut self,
+        identity: &str,
+        page: &RemoteHeldPage,
+    ) -> Result<(), StorageError> {
+        let key = self.held_key(identity, &page.subscription)?.into_bytes();
         let record = Record::default()
             .text(&page.scope)
             .text(&page.function)
@@ -296,11 +326,17 @@ impl Keys<'_> {
             .int(page.epoch)
             .text(&page.result_key);
         self.write(key, record.into_bytes());
+        Ok(())
     }
 
-    pub(crate) fn held_page_delete(&mut self, identity: &str, subscription: &str) {
-        let key = self.held_key(identity, subscription).into_bytes();
+    pub(crate) fn held_page_delete(
+        &mut self,
+        identity: &str,
+        subscription: &str,
+    ) -> Result<(), StorageError> {
+        let key = self.held_key(identity, subscription)?.into_bytes();
         self.delete(key);
+        Ok(())
     }
 
     /// Every page the identity holds, by subscription.
@@ -308,7 +344,7 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
     ) -> Result<Vec<RemoteHeldPage>, StorageError> {
-        let prefix = self.key(Table::RemoteHeldPages, &[identity]);
+        let prefix = self.scoped(Table::RemoteHeldPages, identity)?;
         let mut out = Vec::new();
         self.range(
             &prefix,
@@ -329,7 +365,7 @@ impl Keys<'_> {
         identity: &str,
         subscription: &str,
     ) -> Result<Option<RemoteHeldPage>, StorageError> {
-        let key = self.held_key(identity, subscription).into_bytes();
+        let key = self.held_key(identity, subscription)?.into_bytes();
         self.read(&key)?
             .map(|value| Self::held_page_decode(subscription.to_owned(), &value))
             .transpose()
@@ -354,22 +390,39 @@ impl Keys<'_> {
         })
     }
 
-    fn settled_key(&self, identity: &str, at: i64, table: &str, hosted: &str) -> Key {
-        self.table(Table::RemoteSettled)
-            .text(identity)
-            .int(at)
-            .text(table)
-            .text(hosted)
+    fn settled_key(
+        &self,
+        identity: &str,
+        at: i64,
+        table: &str,
+        hosted: &str,
+    ) -> Result<Key, StorageError> {
+        let key = self.scoped(Table::RemoteSettled, identity)?.int(at);
+        Ok(self.table_named(key, table)?.text(hosted))
     }
 
-    pub(crate) fn settled_write(&mut self, identity: &str, at: i64, table: &str, hosted: &str) {
-        let key = self.settled_key(identity, at, table, hosted).into_bytes();
+    pub(crate) fn settled_write(
+        &mut self,
+        identity: &str,
+        at: i64,
+        table: &str,
+        hosted: &str,
+    ) -> Result<(), StorageError> {
+        let key = self.settled_key(identity, at, table, hosted)?.into_bytes();
         self.write(key, Vec::new());
+        Ok(())
     }
 
-    pub(crate) fn settled_delete(&mut self, identity: &str, at: i64, table: &str, hosted: &str) {
-        let key = self.settled_key(identity, at, table, hosted).into_bytes();
+    pub(crate) fn settled_delete(
+        &mut self,
+        identity: &str,
+        at: i64,
+        table: &str,
+        hosted: &str,
+    ) -> Result<(), StorageError> {
+        let key = self.settled_key(identity, at, table, hosted)?.into_bytes();
         self.delete(key);
+        Ok(())
     }
 
     /// The settled rows written strictly before `through`, oldest first, at most `limit` of them.
@@ -379,7 +432,8 @@ impl Keys<'_> {
         through: i64,
         limit: usize,
     ) -> Result<Vec<(i64, String, String)>, StorageError> {
-        let prefix = self.table(Table::RemoteSettled).text(identity);
+        let prefix = self.scoped(Table::RemoteSettled, identity)?;
+        let keys = &*self;
         let mut out = Vec::new();
         self.range(
             &prefix,
@@ -391,7 +445,7 @@ impl Keys<'_> {
                 if at >= through {
                     return Ok(false);
                 }
-                out.push((at, fields.text()?, fields.text()?));
+                out.push((at, keys.table_of(&mut fields)?, fields.text()?));
                 Ok(true)
             },
         )?;
@@ -400,7 +454,7 @@ impl Keys<'_> {
 
     /// Whether any settled row waits under `identity`.
     pub(crate) fn settled_any(&mut self, identity: &str) -> Result<bool, StorageError> {
-        let prefix = self.table(Table::RemoteSettled).text(identity);
+        let prefix = self.scoped(Table::RemoteSettled, identity)?;
         self.held(&prefix)
     }
 }

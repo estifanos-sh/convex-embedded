@@ -50,7 +50,7 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.result_part_digest(&identity, &entry.key, &entry.position))?;
         if held == Some(digest) {
             self.driver.keys(&mut |keys| {
-                keys.result_left_delete(&identity, &entry.key, &entry.position);
+                keys.result_left_delete(&identity, &entry.key, &entry.position)?;
                 Ok(())
             })?;
             self.origin_remote_result_write(entry)?;
@@ -67,13 +67,13 @@ impl Txn<'_> {
         let part = entry.part();
         let mut record = Some(record);
         self.driver.keys(&mut |keys| {
-            keys.result_write(&identity, entry, record.take().unwrap_or_default(), &digest);
-            keys.result_left_delete(&identity, &entry.key, &entry.position);
+            keys.result_write(&identity, entry, record.take().unwrap_or_default(), &digest)?;
+            keys.result_left_delete(&identity, &entry.key, &entry.position)?;
             for member in before.difference(&after) {
-                keys.result_member_write(&identity, member, &part, false);
+                keys.result_member_write(&identity, member, &part, false)?;
             }
             for member in after.difference(&before) {
-                keys.result_member_write(&identity, member, &part, true);
+                keys.result_member_write(&identity, member, &part, true)?;
             }
             Ok(())
         })?;
@@ -92,7 +92,7 @@ impl Txn<'_> {
         }
         self.driver.keys(&mut |keys| {
             for position in keys.results_left(&identity, key)? {
-                keys.result_left_delete(&identity, key, &position);
+                keys.result_left_delete(&identity, key, &position)?;
             }
             Ok(())
         })
@@ -106,7 +106,7 @@ impl Txn<'_> {
     ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         let Some(stored) = self.driver.keys(&mut |keys| {
-            keys.result_left_delete(&identity, key, position);
+            keys.result_left_delete(&identity, key, position)?;
             keys.result_part_read(&identity, key, position)
         })?
         else {
@@ -115,10 +115,10 @@ impl Txn<'_> {
         let part = stored.part();
         let disclosed = stored.disclosed();
         self.driver.keys(&mut |keys| {
-            keys.result_part_delete(&identity, key, position);
-            keys.result_left_delete(&identity, key, position);
+            keys.result_part_delete(&identity, key, position)?;
+            keys.result_left_delete(&identity, key, position)?;
             for member in &disclosed {
-                keys.result_member_write(&identity, member, &part, false);
+                keys.result_member_write(&identity, member, &part, false)?;
             }
             Ok(())
         })?;

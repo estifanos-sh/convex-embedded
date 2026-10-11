@@ -48,6 +48,8 @@ pub(crate) struct Keys<'t> {
     txn: &'t mut lsm::Transaction,
     names: &'t Guarded<names::Names>,
     pub(crate) generation: i64,
+    /// Whether it may stage writes, a name's ordinal among them: a snapshot read may not.
+    writable: bool,
 }
 
 impl<'t> Keys<'t> {
@@ -60,17 +62,47 @@ impl<'t> Keys<'t> {
             txn,
             names,
             generation,
+            writable: true,
         }
     }
 
-    pub(crate) fn read(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
+    /// Keyspaces over `txn` that only read: a name they do not find they read as absent.
+    pub(crate) fn reading(
+        txn: &'t mut lsm::Transaction,
+        names: &'t Guarded<names::Names>,
+        generation: i64,
+    ) -> Self {
+        Self {
+            txn,
+            names,
+            generation,
+            writable: false,
+        }
+    }
+
+    /// The last key in `[lower, upper)`.
+    fn peek_last(&self, lower: &[u8], upper: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
+        let mut last = None;
+        self.txn
+            .visit(
+                Bound::Included(lower),
+                Bound::Excluded(upper),
+                lsm::Order::Desc,
+                1,
+                &mut |key, _| last = Some(key.to_vec()),
+            )
+            .map_err(engine)?;
+        Ok(last)
+    }
+
+    pub(crate) fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
         self.txn.read(key).map_err(engine)
     }
 
     /// Hands the value `key` holds to `visit`, borrowed from where the engine keeps it; answers
     /// whether it holds one.
     pub(crate) fn read_with(
-        &mut self,
+        &self,
         key: &[u8],
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, StorageError> {
@@ -79,7 +111,7 @@ impl<'t> Keys<'t> {
 
     /// [`Self::read_with`], keeping what the engine decodes in its cache as `admit` says.
     pub(crate) fn read_as(
-        &mut self,
+        &self,
         key: &[u8],
         admit: lsm::Admit,
         visit: &mut dyn FnMut(&[u8]),
@@ -90,7 +122,7 @@ impl<'t> Keys<'t> {
     /// Hands the value each of `keys` holds to `visit` with its position among them. Keys in
     /// ascending order share the engine's seeks.
     pub(crate) fn read_many(
-        &mut self,
+        &self,
         keys: &[&[u8]],
         visit: &mut dyn FnMut(usize, &[u8]),
     ) -> Result<(), StorageError> {
@@ -113,7 +145,7 @@ impl<'t> Keys<'t> {
     /// Hands up to `limit` entries within the bounds to `visit`, borrowed from where the engine
     /// keeps them.
     pub(crate) fn visit(
-        &mut self,
+        &self,
         lower: Bound<&[u8]>,
         upper: Bound<&[u8]>,
         order: lsm::Order,
@@ -125,7 +157,7 @@ impl<'t> Keys<'t> {
 
     /// [`Self::visit`], keeping what the engine decodes in its cache as `admit` says.
     pub(crate) fn visit_as(
-        &mut self,
+        &self,
         lower: Bound<&[u8]>,
         upper: Bound<&[u8]>,
         order: lsm::Order,
@@ -139,7 +171,7 @@ impl<'t> Keys<'t> {
     }
 
     pub(crate) fn scan(
-        &mut self,
+        &self,
         lower: Bound<&[u8]>,
         upper: Bound<&[u8]>,
         order: lsm::Order,

@@ -18,28 +18,28 @@ pub(crate) struct Range<'a> {
 }
 
 impl Keys<'_> {
-    fn membership_key(&self, identity: &str, subscription: &str, member: &RemoteMember) -> Key {
-        self.key(
-            Table::Memberships,
-            &[
-                identity,
-                subscription,
-                &member.table,
-                &member.server_document_id,
-            ],
-        )
+    fn membership_key(
+        &self,
+        identity: &str,
+        subscription: &str,
+        member: &RemoteMember,
+    ) -> Result<Key, StorageError> {
+        let key = self.keyed(Table::Memberships, identity, &[subscription])?;
+        Ok(self
+            .table_named(key, &member.table)?
+            .text(&member.server_document_id))
     }
 
-    fn membership_row_key(&self, identity: &str, subscription: &str, member: &RemoteMember) -> Key {
-        self.key(
-            Table::MembershipsByRow,
-            &[
-                identity,
-                &member.table,
-                &member.server_document_id,
-                subscription,
-            ],
-        )
+    fn membership_row_key(
+        &self,
+        identity: &str,
+        subscription: &str,
+        member: &RemoteMember,
+    ) -> Result<Key, StorageError> {
+        Ok(self
+            .tabled(Table::MembershipsByRow, identity, &member.table)?
+            .text(&member.server_document_id)
+            .text(subscription))
     }
 
     pub(crate) fn membership_write(
@@ -48,9 +48,9 @@ impl Keys<'_> {
         subscription: &str,
         member: &RemoteMember,
         range: Range<'_>,
-    ) {
+    ) -> Result<(), StorageError> {
         let key = self
-            .membership_key(identity, subscription, member)
+            .membership_key(identity, subscription, member)?
             .into_bytes();
         let record = Record::default()
             .opt_text(range.lower)
@@ -58,9 +58,10 @@ impl Keys<'_> {
             .opt_text(range.order);
         self.write(key, record.into_bytes());
         let row = self
-            .membership_row_key(identity, subscription, member)
+            .membership_row_key(identity, subscription, member)?
             .into_bytes();
         self.write(row, Vec::new());
+        Ok(())
     }
 
     pub(crate) fn membership_delete(
@@ -68,15 +69,16 @@ impl Keys<'_> {
         identity: &str,
         subscription: &str,
         member: &RemoteMember,
-    ) {
+    ) -> Result<(), StorageError> {
         let key = self
-            .membership_key(identity, subscription, member)
+            .membership_key(identity, subscription, member)?
             .into_bytes();
         self.delete(key);
         let row = self
-            .membership_row_key(identity, subscription, member)
+            .membership_row_key(identity, subscription, member)?
             .into_bytes();
         self.delete(row);
+        Ok(())
     }
 
     /// The rows `subscription` holds, by table and server id.
@@ -85,10 +87,8 @@ impl Keys<'_> {
         identity: &str,
         subscription: &str,
     ) -> Result<Vec<RemoteMember>, StorageError> {
-        let prefix = self
-            .table(Table::Memberships)
-            .text(identity)
-            .text(subscription);
+        let prefix = self.keyed(Table::Memberships, identity, &[subscription])?;
+        let keys = &*self;
         let mut out = Vec::new();
         self.range(
             &prefix,
@@ -97,7 +97,7 @@ impl Keys<'_> {
             usize::MAX,
             &mut |mut fields, _| {
                 out.push(RemoteMember {
-                    table: fields.text()?,
+                    table: keys.table_of(&mut fields)?,
                     server_document_id: fields.text()?,
                 });
                 Ok(true)
@@ -111,7 +111,7 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
     ) -> Result<Vec<String>, StorageError> {
-        let prefix = self.key(Table::Memberships, &[identity]);
+        let prefix = self.scoped(Table::Memberships, identity)?;
         let mut out: Vec<String> = Vec::new();
         loop {
             let after = out.last().map(|last| prefix.clone().text(last).end());
@@ -142,9 +142,7 @@ impl Keys<'_> {
         limit: usize,
     ) -> Result<Vec<String>, StorageError> {
         let prefix = self
-            .table(Table::MembershipsByRow)
-            .text(identity)
-            .text(table)
+            .tabled(Table::MembershipsByRow, identity, table)?
             .text(server_document_id);
         let mut out = Vec::new();
         self.range(

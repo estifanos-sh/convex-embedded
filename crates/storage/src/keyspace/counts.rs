@@ -24,9 +24,10 @@ impl Count {
 }
 
 impl Keys<'_> {
-    fn count_key(&self, identity: &str, count: Count) -> Vec<u8> {
-        self.key(Table::Counts, &[identity, count.name()])
-            .into_bytes()
+    fn count_key(&self, identity: &str, count: Count) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .keyed(Table::Counts, identity, &[count.name()])?
+            .into_bytes())
     }
 
     pub(crate) fn count_read(
@@ -34,7 +35,7 @@ impl Keys<'_> {
         identity: &str,
         count: Count,
     ) -> Result<usize, StorageError> {
-        let Some(bytes) = self.read(&self.count_key(identity, count))? else {
+        let Some(bytes) = self.read(&self.count_key(identity, count)?)? else {
             return Ok(0);
         };
         let held = Values::new(&bytes).int()?;
@@ -48,7 +49,7 @@ impl Keys<'_> {
         delta: i64,
     ) -> Result<(), StorageError> {
         let held = i64::try_from(self.count_read(identity, count)?).unwrap_or(i64::MAX);
-        let key = self.count_key(identity, count);
+        let key = self.count_key(identity, count)?;
         match held.saturating_add(delta) {
             ..=0 => self.delete(key),
             next => self.write(key, Record::default().int(next).into_bytes()),

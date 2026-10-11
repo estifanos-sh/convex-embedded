@@ -7,6 +7,7 @@
 
 use sha2::{Digest as _, Sha256};
 
+use super::documents::{id_field, read_id};
 use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
@@ -62,12 +63,14 @@ impl Keys<'_> {
         table: &str,
         server_document_id: &str,
         local_document_id: &str,
-    ) -> Vec<u8> {
-        self.key(
-            Table::ProjectionsByServer,
-            &[identity, table, server_document_id, local_document_id],
+    ) -> Result<Vec<u8>, StorageError> {
+        Ok(id_field(
+            self.tabled(Table::ProjectionsByServer, identity, table)?
+                .text(server_document_id),
+            table,
+            local_document_id,
         )
-        .into_bytes()
+        .into_bytes())
     }
 
     pub(crate) fn projection_read(
@@ -76,7 +79,7 @@ impl Keys<'_> {
         table: &str,
         local_document_id: &str,
     ) -> Result<Option<RowHead>, StorageError> {
-        let key = self.key(Table::Projections, &[identity, table, local_document_id]);
+        let key = self.rowed(Table::Projections, identity, table, local_document_id)?;
         self.read(key.as_bytes())?
             .map(|bytes| head_decode(table, local_document_id, &bytes))
             .transpose()
@@ -90,16 +93,17 @@ impl Keys<'_> {
         local_ids: &[&str],
         visit: &mut dyn FnMut(&str, f64),
     ) -> Result<(), StorageError> {
-        let mut order: Vec<usize> = (0..local_ids.len()).collect();
-        order.sort_by(|&left, &right| local_ids[left].cmp(local_ids[right]));
-        let keys: Vec<Vec<u8>> = order
+        let unsorted = local_ids
             .iter()
-            .map(|&at| {
-                self.key(Table::Projections, &[identity, table, local_ids[at]])
-                    .into_bytes()
+            .map(|local_id| {
+                self.rowed(Table::Projections, identity, table, local_id)
+                    .map(Key::into_bytes)
             })
-            .collect();
-        let borrowed: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut order: Vec<usize> = (0..local_ids.len()).collect();
+        order.sort_by(|&left, &right| unsorted[left].cmp(&unsorted[right]));
+        let keys: Vec<&Vec<u8>> = order.iter().map(|&at| &unsorted[at]).collect();
+        let borrowed: Vec<&[u8]> = keys.iter().map(|key| key.as_slice()).collect();
         let mut failed = None;
         self.read_many(&borrowed, &mut |at, bytes| {
             let local_id = local_ids[order[at]];
@@ -122,13 +126,15 @@ impl Keys<'_> {
             &head.table,
             &head.server_document_id,
             &head.local_document_id,
-        );
+        )?;
         self.write(index, Vec::new());
         let key = self
-            .key(
+            .rowed(
                 Table::Projections,
-                &[identity, &head.table, &head.local_document_id],
-            )
+                identity,
+                &head.table,
+                &head.local_document_id,
+            )?
             .into_bytes();
         self.write(key, head_encode(head));
         Ok(())
@@ -142,7 +148,7 @@ impl Keys<'_> {
         local_document_id: &str,
     ) -> Result<bool, StorageError> {
         let key = self
-            .key(Table::Projections, &[identity, table, local_document_id])
+            .rowed(Table::Projections, identity, table, local_document_id)?
             .into_bytes();
         // Only the server id is read, from the head's second column, borrowed where the engine
         // keeps it.
@@ -162,7 +168,7 @@ impl Keys<'_> {
             index: 0,
             got: "a malformed record".to_owned(),
         })?;
-        let index = self.projection_server_key(identity, table, &server, local_document_id);
+        let index = self.projection_server_key(identity, table, &server, local_document_id)?;
         self.delete(index);
         self.delete(key);
         Ok(true)
@@ -176,9 +182,7 @@ impl Keys<'_> {
         server_document_id: &str,
     ) -> Result<Vec<RowHead>, StorageError> {
         let prefix = self
-            .table(Table::ProjectionsByServer)
-            .text(identity)
-            .text(table)
+            .tabled(Table::ProjectionsByServer, identity, table)?
             .text(server_document_id);
         let mut local_ids = Vec::new();
         self.range(
@@ -187,7 +191,7 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, _| {
-                local_ids.push(fields.text()?);
+                local_ids.push(read_id(&mut fields, table)?);
                 Ok(true)
             },
         )?;
@@ -200,8 +204,8 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    fn result_key(&self, identity: &str, key: &str, position: &str) -> Key {
-        self.key(Table::Results, &[identity, key, position])
+    fn result_key(&self, identity: &str, key: &str, position: &str) -> Result<Key, StorageError> {
+        self.keyed(Table::Results, identity, &[key, position])
     }
 
     /// Every part of the result at `key`, in position order, each with the bytes it is stored as.
@@ -210,7 +214,7 @@ impl Keys<'_> {
         identity: &str,
         key: &str,
     ) -> Result<Vec<(String, Vec<u8>)>, StorageError> {
-        let prefix = self.key(Table::Results, &[identity, key]);
+        let prefix = self.keyed(Table::Results, identity, &[key])?;
         let mut parts = Vec::new();
         self.range(
             &prefix,
@@ -255,7 +259,7 @@ impl Keys<'_> {
         key: &str,
         position: &str,
     ) -> Result<Option<ResultEntry>, StorageError> {
-        let Some(bytes) = self.read(self.result_key(identity, key, position).as_bytes())? else {
+        let Some(bytes) = self.read(self.result_key(identity, key, position)?.as_bytes())? else {
             return Ok(None);
         };
         ResultEntry::decode(
@@ -266,8 +270,13 @@ impl Keys<'_> {
         .map(Some)
     }
 
-    fn result_digest_key(&self, identity: &str, key: &str, position: &str) -> Key {
-        self.key(Table::ResultDigests, &[identity, key, position])
+    fn result_digest_key(
+        &self,
+        identity: &str,
+        key: &str,
+        position: &str,
+    ) -> Result<Key, StorageError> {
+        self.keyed(Table::ResultDigests, identity, &[key, position])
     }
 
     /// The SHA-256 of the record one part of the result at `key` is stored as, kept beside it.
@@ -278,7 +287,7 @@ impl Keys<'_> {
         position: &str,
     ) -> Result<Option<[u8; 32]>, StorageError> {
         Ok(self
-            .read(self.result_digest_key(identity, key, position).as_bytes())?
+            .read(self.result_digest_key(identity, key, position)?.as_bytes())?
             .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok()))
     }
 
@@ -291,7 +300,7 @@ impl Keys<'_> {
         key: &str,
         known: Option<&[u8]>,
     ) -> Result<Option<ResultSince>, StorageError> {
-        let prefix = self.key(Table::ResultDigests, &[identity, key]);
+        let prefix = self.keyed(Table::ResultDigests, identity, &[key])?;
         let mut hash = Sha256::new();
         let mut held = false;
         self.range(
@@ -337,39 +346,60 @@ impl Keys<'_> {
         entry: &ResultEntry,
         record: Vec<u8>,
         digest: &[u8; 32],
-    ) {
+    ) -> Result<(), StorageError> {
         let key = self
-            .result_key(identity, &entry.key, &entry.position)
+            .result_key(identity, &entry.key, &entry.position)?
             .into_bytes();
         self.write(key, record);
         let key = self
-            .result_digest_key(identity, &entry.key, &entry.position)
+            .result_digest_key(identity, &entry.key, &entry.position)?
             .into_bytes();
         self.write(key, digest.to_vec());
+        Ok(())
     }
 
     /// Deletes one part of the result at `key`, and its digest.
-    pub(crate) fn result_part_delete(&mut self, identity: &str, key: &str, position: &str) {
-        let part = self.result_key(identity, key, position).into_bytes();
+    pub(crate) fn result_part_delete(
+        &mut self,
+        identity: &str,
+        key: &str,
+        position: &str,
+    ) -> Result<(), StorageError> {
+        let part = self.result_key(identity, key, position)?.into_bytes();
         self.delete(part);
-        let digest = self.result_digest_key(identity, key, position).into_bytes();
+        let digest = self
+            .result_digest_key(identity, key, position)?
+            .into_bytes();
         self.delete(digest);
+        Ok(())
     }
 
     /// Marks the part of the result at `key` at `position` as one whose page left: it stays, and
     /// keeps what it discloses, until the next write of the result replaces or drops it.
-    pub(crate) fn result_left_write(&mut self, identity: &str, key: &str, position: &str) {
+    pub(crate) fn result_left_write(
+        &mut self,
+        identity: &str,
+        key: &str,
+        position: &str,
+    ) -> Result<(), StorageError> {
         let entry = self
-            .key(Table::ResultsLeft, &[identity, key, position])
+            .keyed(Table::ResultsLeft, identity, &[key, position])?
             .into_bytes();
         self.write(entry, Vec::new());
+        Ok(())
     }
 
-    pub(crate) fn result_left_delete(&mut self, identity: &str, key: &str, position: &str) {
+    pub(crate) fn result_left_delete(
+        &mut self,
+        identity: &str,
+        key: &str,
+        position: &str,
+    ) -> Result<(), StorageError> {
         let entry = self
-            .key(Table::ResultsLeft, &[identity, key, position])
+            .keyed(Table::ResultsLeft, identity, &[key, position])?
             .into_bytes();
         self.delete(entry);
+        Ok(())
     }
 
     /// The positions of the parts of the result at `key` whose page left.
@@ -378,7 +408,7 @@ impl Keys<'_> {
         identity: &str,
         key: &str,
     ) -> Result<Vec<String>, StorageError> {
-        let prefix = self.key(Table::ResultsLeft, &[identity, key]);
+        let prefix = self.keyed(Table::ResultsLeft, identity, &[key])?;
         let mut positions = Vec::new();
         self.range(
             &prefix,
@@ -399,7 +429,7 @@ impl Keys<'_> {
         identity: &str,
         key: &str,
     ) -> Result<Vec<String>, StorageError> {
-        let prefix = self.key(Table::Results, &[identity, key]);
+        let prefix = self.keyed(Table::Results, identity, &[key])?;
         let mut positions = Vec::new();
         self.range(
             &prefix,
@@ -420,18 +450,18 @@ impl Keys<'_> {
         member: &RemoteMember,
         key: &str,
         held: bool,
-    ) {
+    ) -> Result<(), StorageError> {
         let entry = self
-            .key(
-                Table::ResultsByMember,
-                &[identity, &member.table, &member.server_document_id, key],
-            )
+            .tabled(Table::ResultsByMember, identity, &member.table)?
+            .text(&member.server_document_id)
+            .text(key)
             .into_bytes();
         if held {
             self.write(entry, Vec::new());
         } else {
             self.delete(entry);
         }
+        Ok(())
     }
 
     /// Whether a retained result part other than those `except` names discloses `member`.
@@ -441,10 +471,9 @@ impl Keys<'_> {
         member: &RemoteMember,
         except: &[String],
     ) -> Result<bool, StorageError> {
-        let prefix = self.key(
-            Table::ResultsByMember,
-            &[identity, &member.table, &member.server_document_id],
-        );
+        let prefix = self
+            .tabled(Table::ResultsByMember, identity, &member.table)?
+            .text(&member.server_document_id);
         let mut disclosed = false;
         self.range(
             &prefix,

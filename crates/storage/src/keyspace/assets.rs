@@ -4,6 +4,7 @@
 //! [subscription]` → empty, so a file finds the pages holding it.
 
 use super::counts::Count;
+use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
@@ -101,13 +102,16 @@ fn download_decode(
 }
 
 impl Keys<'_> {
-    fn file_key(&self, identity: &str, storage_id: &str) -> Vec<u8> {
-        self.key(Table::Files, &[identity, storage_id]).into_bytes()
+    fn file_key(&self, identity: &str, storage_id: &str) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .keyed(Table::Files, identity, &[storage_id])?
+            .into_bytes())
     }
 
-    fn upload_key(&self, identity: &str, storage_id: &str) -> Vec<u8> {
-        self.key(Table::Uploads, &[identity, storage_id])
-            .into_bytes()
+    fn upload_key(&self, identity: &str, storage_id: &str) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .keyed(Table::Uploads, identity, &[storage_id])?
+            .into_bytes())
     }
 
     pub(crate) fn file_read(
@@ -115,17 +119,22 @@ impl Keys<'_> {
         identity: &str,
         storage_id: &str,
     ) -> Result<Option<FileMetadata>, StorageError> {
-        self.read(&self.file_key(identity, storage_id))?
+        self.read(&self.file_key(identity, storage_id)?)?
             .map(|bytes| file_decode(storage_id.to_owned(), &bytes))
             .transpose()
     }
 
-    fn file_order_key(&self, identity: &str, created_time: i64, storage_id: &str) -> Vec<u8> {
-        self.table(Table::FilesByCreated)
-            .text(identity)
+    fn file_order_key(
+        &self,
+        identity: &str,
+        created_time: i64,
+        storage_id: &str,
+    ) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .scoped(Table::FilesByCreated, identity)?
             .int(created_time)
             .text(storage_id)
-            .into_bytes()
+            .into_bytes())
     }
 
     pub(crate) fn file_write(
@@ -134,9 +143,9 @@ impl Keys<'_> {
         file: &FileMetadata,
     ) -> Result<(), StorageError> {
         self.file_delete(identity, &file.storage_id)?;
-        let entry = self.file_order_key(identity, file.created_time, &file.storage_id);
+        let entry = self.file_order_key(identity, file.created_time, &file.storage_id)?;
         self.write(entry, Vec::new());
-        let key = self.file_key(identity, &file.storage_id);
+        let key = self.file_key(identity, &file.storage_id)?;
         self.write(key, file_encode(file));
         Ok(())
     }
@@ -148,9 +157,9 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         if let Some(held) = self.file_read(identity, storage_id)? {
             let entry = self.file_order_key(identity, held.created_time, storage_id);
-            self.delete(entry);
+            self.delete(entry?);
             let key = self.file_key(identity, storage_id);
-            self.delete(key);
+            self.delete(key?);
         }
         Ok(())
     }
@@ -176,7 +185,7 @@ impl Keys<'_> {
         identity: &str,
         storage_id: &str,
     ) -> Result<Option<PendingUpload>, StorageError> {
-        self.read(&self.upload_key(identity, storage_id))?
+        self.read(&self.upload_key(identity, storage_id)?)?
             .map(|bytes| upload_decode(storage_id.to_owned(), &bytes))
             .transpose()
     }
@@ -198,12 +207,17 @@ impl Keys<'_> {
         self.upload_write(identity, upload)
     }
 
-    fn upload_order_key(&self, identity: &str, created_time: i64, storage_id: &str) -> Vec<u8> {
-        self.table(Table::UploadsByCreated)
-            .text(identity)
+    fn upload_order_key(
+        &self,
+        identity: &str,
+        created_time: i64,
+        storage_id: &str,
+    ) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .scoped(Table::UploadsByCreated, identity)?
             .int(created_time)
             .text(storage_id)
-            .into_bytes()
+            .into_bytes())
     }
 
     pub(crate) fn upload_write(
@@ -212,9 +226,10 @@ impl Keys<'_> {
         upload: &PendingUpload,
     ) -> Result<(), StorageError> {
         self.upload_delete(identity, &upload.local_storage_id)?;
-        let entry = self.upload_order_key(identity, upload.created_time, &upload.local_storage_id);
+        let entry =
+            self.upload_order_key(identity, upload.created_time, &upload.local_storage_id)?;
         self.write(entry, Vec::new());
-        let key = self.upload_key(identity, &upload.local_storage_id);
+        let key = self.upload_key(identity, &upload.local_storage_id)?;
         self.write(key, upload_encode(upload));
         self.count_add(identity, Count::Uploads, 1)
     }
@@ -226,9 +241,9 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         if let Some(held) = self.upload_read(identity, storage_id)? {
             let entry = self.upload_order_key(identity, held.created_time, storage_id);
-            self.delete(entry);
+            self.delete(entry?);
             let key = self.upload_key(identity, storage_id);
-            self.delete(key);
+            self.delete(key?);
             self.count_add(identity, Count::Uploads, -1)?;
         }
         Ok(())
@@ -241,7 +256,7 @@ impl Keys<'_> {
         identity: &str,
         visit: &mut dyn FnMut(PendingUpload) -> bool,
     ) -> Result<(), StorageError> {
-        let prefix = self.key(Table::UploadsByCreated, &[identity]);
+        let prefix = self.scoped(Table::UploadsByCreated, identity)?;
         let mut after: Option<Vec<u8>> = None;
         loop {
             let mut ids = Vec::new();
@@ -268,7 +283,7 @@ impl Keys<'_> {
             }
             match last {
                 Some((created_time, id)) if ids.len() == 64 => {
-                    after = Some(self.upload_order_key(identity, created_time, &id));
+                    after = Some(self.upload_order_key(identity, created_time, &id)?);
                 }
                 _ => return Ok(()),
             }
@@ -282,11 +297,13 @@ impl Keys<'_> {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<PendingUpload>, StorageError> {
-        let prefix = self.key(Table::Uploads, &[identity]);
-        let after = after.map(|storage_id| {
-            self.key(Table::Uploads, &[identity, storage_id])
-                .into_bytes()
-        });
+        let prefix = self.scoped(Table::Uploads, identity)?;
+        let after = after
+            .map(|storage_id| {
+                self.keyed(Table::Uploads, identity, &[storage_id])
+                    .map(Key::into_bytes)
+            })
+            .transpose()?;
         let mut ids = Vec::new();
         self.range(
             &prefix,
@@ -327,7 +344,7 @@ impl Keys<'_> {
     }
 
     pub(crate) fn upload_has(&mut self, identity: &str) -> Result<bool, StorageError> {
-        let prefix = self.key(Table::Uploads, &[identity]);
+        let prefix = self.scoped(Table::Uploads, identity)?;
         self.held(&prefix)
     }
 
@@ -347,9 +364,10 @@ impl Keys<'_> {
         Ok(claimed)
     }
 
-    fn download_key(&self, identity: &str, storage_id: &str) -> Vec<u8> {
-        self.key(Table::Downloads, &[identity, storage_id])
-            .into_bytes()
+    fn download_key(&self, identity: &str, storage_id: &str) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .keyed(Table::Downloads, identity, &[storage_id])?
+            .into_bytes())
     }
 
     pub(crate) fn download_read(
@@ -357,25 +375,35 @@ impl Keys<'_> {
         identity: &str,
         storage_id: &str,
     ) -> Result<Option<PendingDownload>, StorageError> {
-        self.read(&self.download_key(identity, storage_id))?
+        self.read(&self.download_key(identity, storage_id)?)?
             .map(|bytes| download_decode(storage_id.to_owned(), &bytes))
             .transpose()
     }
 
-    pub(crate) fn download_write(&mut self, identity: &str, download: &PendingDownload) {
-        let key = self.download_key(identity, &download.local_storage_id);
+    pub(crate) fn download_write(
+        &mut self,
+        identity: &str,
+        download: &PendingDownload,
+    ) -> Result<(), StorageError> {
+        let key = self.download_key(identity, &download.local_storage_id)?;
         self.write(key, download_encode(download));
+        Ok(())
     }
 
     /// Whether any hosted file of `identity` waits for its bytes.
     pub(crate) fn download_has(&mut self, identity: &str) -> Result<bool, StorageError> {
-        let prefix = self.key(Table::Downloads, &[identity]);
+        let prefix = self.scoped(Table::Downloads, identity)?;
         self.held(&prefix)
     }
 
-    pub(crate) fn download_delete(&mut self, identity: &str, storage_id: &str) {
+    pub(crate) fn download_delete(
+        &mut self,
+        identity: &str,
+        storage_id: &str,
+    ) -> Result<(), StorageError> {
         let key = self.download_key(identity, storage_id);
-        self.delete(key);
+        self.delete(key?);
+        Ok(())
     }
 
     /// Up to `limit` downloads of `identity` past the download `after`, by local storage id.
@@ -385,8 +413,10 @@ impl Keys<'_> {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<PendingDownload>, StorageError> {
-        let prefix = self.key(Table::Downloads, &[identity]);
-        let after = after.map(|storage_id| self.download_key(identity, storage_id));
+        let prefix = self.scoped(Table::Downloads, identity)?;
+        let after = after
+            .map(|storage_id| self.download_key(identity, storage_id))
+            .transpose()?;
         let mut downloads = Vec::new();
         self.range(
             &prefix,
@@ -407,7 +437,7 @@ impl Keys<'_> {
         identity: &str,
         subscription: &str,
     ) -> Result<Vec<String>, StorageError> {
-        let prefix = self.key(Table::FileHolders, &[identity, subscription]);
+        let prefix = self.keyed(Table::FileHolders, identity, &[subscription])?;
         let mut out = Vec::new();
         self.range(
             &prefix,
@@ -422,31 +452,43 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    pub(crate) fn file_holder_write(&mut self, identity: &str, subscription: &str, file: &str) {
+    pub(crate) fn file_holder_write(
+        &mut self,
+        identity: &str,
+        subscription: &str,
+        file: &str,
+    ) -> Result<(), StorageError> {
         let key = self
-            .key(Table::FileHolders, &[identity, subscription, file])
+            .keyed(Table::FileHolders, identity, &[subscription, file])?
             .into_bytes();
         self.write(key, Vec::new());
         let key = self
-            .key(Table::FileHoldersByFile, &[identity, file, subscription])
+            .keyed(Table::FileHoldersByFile, identity, &[file, subscription])?
             .into_bytes();
         self.write(key, Vec::new());
+        Ok(())
     }
 
-    pub(crate) fn file_holder_delete(&mut self, identity: &str, subscription: &str, file: &str) {
+    pub(crate) fn file_holder_delete(
+        &mut self,
+        identity: &str,
+        subscription: &str,
+        file: &str,
+    ) -> Result<(), StorageError> {
         let key = self
-            .key(Table::FileHolders, &[identity, subscription, file])
+            .keyed(Table::FileHolders, identity, &[subscription, file])?
             .into_bytes();
         self.delete(key);
         let key = self
-            .key(Table::FileHoldersByFile, &[identity, file, subscription])
+            .keyed(Table::FileHoldersByFile, identity, &[file, subscription])?
             .into_bytes();
         self.delete(key);
+        Ok(())
     }
 
     /// Whether any page names the deployment's file `file`.
     pub(crate) fn file_held(&mut self, identity: &str, file: &str) -> Result<bool, StorageError> {
-        let prefix = self.key(Table::FileHoldersByFile, &[identity, file]);
+        let prefix = self.keyed(Table::FileHoldersByFile, identity, &[file])?;
         self.held(&prefix)
     }
 }

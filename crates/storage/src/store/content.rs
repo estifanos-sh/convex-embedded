@@ -150,7 +150,7 @@ impl Txn<'_> {
             })?;
             content.holders += 1;
             keys.content_write(sha256, content);
-            keys.hold_write(generation, identity, storage_id, sha256);
+            keys.hold_write(generation, identity, storage_id, sha256)?;
             Ok(())
         })
     }
@@ -167,7 +167,7 @@ impl Txn<'_> {
             let Some(sha256) = keys.hold_read(generation, identity, storage_id)? else {
                 return Ok(());
             };
-            keys.hold_delete(generation, identity, storage_id);
+            keys.hold_delete(generation, identity, storage_id)?;
             if let Some(mut content) = keys.content_read(&sha256)? {
                 content.holders = content.holders.saturating_sub(1);
                 if content.holders == 0 {

@@ -442,7 +442,7 @@ impl Txn<'_> {
             let identity = self.identity_key.read();
             if let Some(image) = &abandoned {
                 self.driver.keys(&mut |keys| {
-                    keys.image_clear(&identity, image);
+                    keys.image_clear(&identity, image)?;
                     Ok(())
                 })?;
             }
@@ -454,7 +454,7 @@ impl Txn<'_> {
                             &checkpoint.head.image,
                             usize::try_from(ordinal).unwrap_or(usize::MAX),
                             chunk,
-                        );
+                        )?;
                     }
                     Ok(())
                 })?;

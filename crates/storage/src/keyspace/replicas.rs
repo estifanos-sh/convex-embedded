@@ -48,15 +48,20 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
     ) -> Result<Option<ReplicaRecord>, StorageError> {
-        let key = self.key(Table::Replicas, &[identity]);
+        let key = self.scoped(Table::Replicas, identity)?;
         self.read(key.as_bytes())?
             .map(|bytes| ReplicaRecord::decode(&bytes))
             .transpose()
     }
 
-    pub(crate) fn replica_write(&mut self, identity: &str, replica: &ReplicaRecord) {
-        let key = self.key(Table::Replicas, &[identity]).into_bytes();
+    pub(crate) fn replica_write(
+        &mut self,
+        identity: &str,
+        replica: &ReplicaRecord,
+    ) -> Result<(), StorageError> {
+        let key = self.scoped(Table::Replicas, identity)?.into_bytes();
         self.write(key, replica.encode());
+        Ok(())
     }
 
     /// The identities after `after` with their replicas, in identity order, until they reach
@@ -67,7 +72,8 @@ impl Keys<'_> {
         bytes: usize,
     ) -> Result<Vec<(String, ReplicaRecord)>, StorageError> {
         let prefix = self.table(Table::Replicas);
-        let after = prefix.clone().text(after).into_bytes();
+        let after = self.scoped(Table::Replicas, after)?.into_bytes();
+        let keys = &*self;
         let mut out = Vec::new();
         let mut held = 0usize;
         self.range(
@@ -76,7 +82,7 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, value| {
-                let identity = fields.text()?;
+                let identity = keys.identity_of(&mut fields)?;
                 held = held.saturating_add(identity.len() + value.len());
                 out.push((identity, ReplicaRecord::decode(value)?));
                 Ok(held < bytes)
@@ -85,20 +91,28 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    pub(crate) fn retired_write(&mut self, identity: &str, replica_id: &[u8]) {
+    pub(crate) fn retired_write(
+        &mut self,
+        identity: &str,
+        replica_id: &[u8],
+    ) -> Result<(), StorageError> {
         let key = self
-            .table(Table::RemoteRetiredReplicas)
-            .text(identity)
+            .scoped(Table::RemoteRetiredReplicas, identity)?
             .bytes(replica_id);
         self.write(key.into_bytes(), Vec::new());
+        Ok(())
     }
 
-    pub(crate) fn retired_delete(&mut self, identity: &str, replica_id: &[u8]) {
+    pub(crate) fn retired_delete(
+        &mut self,
+        identity: &str,
+        replica_id: &[u8],
+    ) -> Result<(), StorageError> {
         let key = self
-            .table(Table::RemoteRetiredReplicas)
-            .text(identity)
+            .scoped(Table::RemoteRetiredReplicas, identity)?
             .bytes(replica_id);
         self.delete(key.into_bytes());
+        Ok(())
     }
 
     /// Up to `limit` of the replicas the identity left, in id order.
@@ -107,7 +121,7 @@ impl Keys<'_> {
         identity: &str,
         limit: usize,
     ) -> Result<Vec<Vec<u8>>, StorageError> {
-        let prefix = self.table(Table::RemoteRetiredReplicas).text(identity);
+        let prefix = self.scoped(Table::RemoteRetiredReplicas, identity)?;
         let mut out = Vec::new();
         self.range(
             &prefix,

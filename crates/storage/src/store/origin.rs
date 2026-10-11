@@ -60,7 +60,7 @@ impl Txn<'_> {
         record: &OriginRecord,
     ) -> Result<(), StorageError> {
         self.driver.keys(&mut |keys| {
-            keys.origin_write(generation, record);
+            keys.origin_write(generation, record)?;
             Ok(())
         })
     }
@@ -72,7 +72,7 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            keys.origin_delete(keys.generation, &identity, kind as i64, record_key);
+            keys.origin_delete(keys.generation, &identity, kind as i64, record_key)?;
             Ok(())
         })
     }
@@ -173,7 +173,7 @@ impl Txn<'_> {
         }
         self.driver.keys(&mut |keys| {
             for record in &records {
-                keys.origin_write(generation, record);
+                keys.origin_write(generation, record)?;
             }
             Ok(())
         })

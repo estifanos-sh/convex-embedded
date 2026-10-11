@@ -63,7 +63,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let updated = millis(wall_ms()?);
         self.driver.keys(&mut |keys| {
-            keys.manifest_write(&identity, manifest, updated);
+            keys.manifest_write(&identity, manifest, updated)?;
             Ok(())
         })?;
         Ok(true)
@@ -190,7 +190,7 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            keys.learned_write(Place::new(&identity, at), learned);
+            keys.learned_write(Place::new(&identity, at), learned)?;
             Ok(())
         })
     }
@@ -247,8 +247,8 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let owner = self.store().open_id;
         self.driver.keys(&mut |keys| {
-            keys.image_clear(&identity, image);
-            keys.staging_unmark(&identity, &owner, image);
+            keys.image_clear(&identity, image)?;
+            keys.staging_unmark(&identity, &owner, image)?;
             Ok(())
         })
     }
@@ -534,7 +534,7 @@ impl Txn<'_> {
                 Place::new(&identity, &manifest.at()),
                 manifest.version,
                 value,
-            );
+            )?;
             Ok(())
         })
     }

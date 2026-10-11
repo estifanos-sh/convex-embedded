@@ -60,31 +60,48 @@ fn decode(job_id: String, bytes: &[u8]) -> Result<ScheduledJob, StorageError> {
 }
 
 impl Keys<'_> {
-    fn schedule_key(&self, identity: &str, job_id: &str) -> Vec<u8> {
-        self.key(Table::Schedules, &[identity, job_id]).into_bytes()
+    fn schedule_key(&self, identity: &str, job_id: &str) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .keyed(Table::Schedules, identity, &[job_id])?
+            .into_bytes())
     }
 
     /// The prefix of the jobs in `state`: every job's, or with `local` only the device's own.
-    fn schedule_state_prefix(&self, identity: &str, state: &str, local: bool) -> Key {
+    fn schedule_state_prefix(
+        &self,
+        identity: &str,
+        state: &str,
+        local: bool,
+    ) -> Result<Key, StorageError> {
         let table = if local {
             Table::SchedulesLocalByState
         } else {
             Table::SchedulesByState
         };
-        self.key(table, &[identity, state])
+        self.keyed(table, identity, &[state])
     }
 
-    fn schedule_index_key(&self, identity: &str, job: &ScheduledJob, local: bool) -> Vec<u8> {
-        self.schedule_state_prefix(identity, job.state.as_str(), local)
+    fn schedule_index_key(
+        &self,
+        identity: &str,
+        job: &ScheduledJob,
+        local: bool,
+    ) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .schedule_state_prefix(identity, job.state.as_str(), local)?
             .int(job.due_time)
             .text(&job.job_id)
-            .into_bytes()
+            .into_bytes())
     }
 
-    fn schedule_index(&mut self, identity: &str, job: &ScheduledJob, write: bool) {
+    fn schedule_index(
+        &mut self,
+        identity: &str,
+        job: &ScheduledJob,
+        write: bool,
+    ) -> Result<(), StorageError> {
         let created = self
-            .table(Table::SchedulesByCreated)
-            .text(identity)
+            .scoped(Table::SchedulesByCreated, identity)?
             .int(job.created_time)
             .text(&job.job_id)
             .into_bytes();
@@ -97,13 +114,14 @@ impl Keys<'_> {
             if local && !job.local() {
                 continue;
             }
-            let key = self.schedule_index_key(identity, job, local);
+            let key = self.schedule_index_key(identity, job, local)?;
             if write {
                 self.write(key, Vec::new());
             } else {
                 self.delete(key);
             }
         }
+        Ok(())
     }
 
     pub(crate) fn schedule_read(
@@ -111,7 +129,7 @@ impl Keys<'_> {
         identity: &str,
         job_id: &str,
     ) -> Result<Option<ScheduledJob>, StorageError> {
-        self.read(&self.schedule_key(identity, job_id))?
+        self.read(&self.schedule_key(identity, job_id)?)?
             .map(|bytes| decode(job_id.to_owned(), &bytes))
             .transpose()
     }
@@ -122,11 +140,11 @@ impl Keys<'_> {
         job: &ScheduledJob,
     ) -> Result<(), StorageError> {
         if let Some(old) = self.schedule_read(identity, &job.job_id)? {
-            self.schedule_index(identity, &old, false);
+            self.schedule_index(identity, &old, false)?;
         }
-        self.schedule_index(identity, job, true);
+        self.schedule_index(identity, job, true)?;
         let key = self.schedule_key(identity, &job.job_id);
-        self.write(key, encode(job));
+        self.write(key?, encode(job));
         Ok(())
     }
 
@@ -163,7 +181,7 @@ impl Keys<'_> {
         identity: &str,
         local: bool,
     ) -> Result<Option<i64>, StorageError> {
-        let prefix = self.schedule_state_prefix(identity, ScheduledState::PENDING, local);
+        let prefix = self.schedule_state_prefix(identity, ScheduledState::PENDING, local)?;
         let mut next = None;
         self.range(&prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
             next = Some(fields.int()?);
@@ -195,7 +213,7 @@ impl Keys<'_> {
         owner: [u8; 16],
         local: bool,
     ) -> Result<Vec<ScheduledJob>, StorageError> {
-        let prefix = self.schedule_state_prefix(identity, ScheduledState::RUNNING, local);
+        let prefix = self.schedule_state_prefix(identity, ScheduledState::RUNNING, local)?;
         let mut ids = Vec::new();
         self.range(
             &prefix,
@@ -231,7 +249,7 @@ impl Keys<'_> {
     ) -> Result<Option<ScheduledJob>, StorageError> {
         let prefix = self.schedule_state_prefix(identity, ScheduledState::PENDING, local);
         let mut due = None;
-        self.range(&prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
+        self.range(&prefix?, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
             if fields.int()? <= now_ms {
                 due = Some(fields.text()?);
             }

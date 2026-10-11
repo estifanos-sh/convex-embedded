@@ -325,7 +325,7 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            keys.rev_write(&identity, state, now_ms);
+            keys.rev_write(&identity, state, now_ms)?;
             Ok(())
         })
     }
@@ -495,7 +495,7 @@ impl Txn<'_> {
             },
         };
         self.driver.keys(&mut |keys| {
-            keys.rev_delete(&identity, &key);
+            keys.rev_delete(&identity, &key)?;
             Ok(())
         })
     }

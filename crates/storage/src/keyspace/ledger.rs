@@ -84,8 +84,8 @@ impl Stored {
 }
 
 impl Keys<'_> {
-    fn meta_key(&self, identity: &str, key: &str) -> Vec<u8> {
-        self.key(Table::Meta, &[identity, key]).into_bytes()
+    fn meta_key(&self, identity: &str, key: &str) -> Result<Vec<u8>, StorageError> {
+        Ok(self.keyed(Table::Meta, identity, &[key])?.into_bytes())
     }
 
     pub(crate) fn meta_read(
@@ -93,22 +93,35 @@ impl Keys<'_> {
         identity: &str,
         key: &str,
     ) -> Result<Option<Vec<u8>>, StorageError> {
-        self.read(&self.meta_key(identity, key))
+        self.read(&self.meta_key(identity, key)?)
     }
 
-    pub(crate) fn meta_write(&mut self, identity: &str, key: &str, value: &[u8]) {
-        let key = self.meta_key(identity, key);
+    pub(crate) fn meta_write(
+        &mut self,
+        identity: &str,
+        key: &str,
+        value: &[u8],
+    ) -> Result<(), StorageError> {
+        let key = self.meta_key(identity, key)?;
         self.write(key, value.to_vec());
+        Ok(())
     }
 
-    fn mutation_key(&self, identity: &str, mutation_id: &str) -> Vec<u8> {
-        self.key(Table::Mutations, &[identity, mutation_id])
-            .into_bytes()
+    fn mutation_key(&self, identity: &str, mutation_id: &str) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .keyed(Table::Mutations, identity, &[mutation_id])?
+            .into_bytes())
     }
 
-    fn mutation_owner_key(&self, identity: &str, owner: &str, mutation_id: &str) -> Vec<u8> {
-        self.key(Table::MutationsByOwner, &[identity, owner, mutation_id])
-            .into_bytes()
+    fn mutation_owner_key(
+        &self,
+        identity: &str,
+        owner: &str,
+        mutation_id: &str,
+    ) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .keyed(Table::MutationsByOwner, identity, &[owner, mutation_id])?
+            .into_bytes())
     }
 
     fn mutation_stored(
@@ -116,7 +129,7 @@ impl Keys<'_> {
         identity: &str,
         mutation_id: &str,
     ) -> Result<Option<Stored>, StorageError> {
-        self.read(&self.mutation_key(identity, mutation_id))?
+        self.read(&self.mutation_key(identity, mutation_id)?)?
             .map(|bytes| Stored::decode(&bytes))
             .transpose()
     }
@@ -144,12 +157,12 @@ impl Keys<'_> {
         mutation_id: &str,
         row: &MutationRow<'_>,
     ) -> Result<(), StorageError> {
-        let key = self.mutation_key(identity, mutation_id);
+        let key = self.mutation_key(identity, mutation_id)?;
         if self.read(&key)?.is_some() {
             return Err(held("__embedded_mutations.mutation_id"));
         }
         self.write(key, row.encode());
-        let index = self.mutation_owner_key(identity, row.owner, mutation_id);
+        let index = self.mutation_owner_key(identity, row.owner, mutation_id)?;
         self.write(index, Vec::new());
         Ok(())
     }
@@ -175,7 +188,7 @@ impl Keys<'_> {
             data,
             ..stored.row()
         };
-        let key = self.mutation_key(identity, mutation_id);
+        let key = self.mutation_key(identity, mutation_id)?;
         self.write(key, row.encode());
         Ok(())
     }
@@ -192,9 +205,9 @@ impl Keys<'_> {
                 .mutation_stored(identity, mutation_id)?
                 .is_some_and(|stored| stored.owner == owner);
             if held {
-                let key = self.mutation_key(identity, mutation_id);
+                let key = self.mutation_key(identity, mutation_id)?;
                 self.delete(key);
-                let index = self.mutation_owner_key(identity, owner, mutation_id);
+                let index = self.mutation_owner_key(identity, owner, mutation_id)?;
                 self.delete(index);
             }
         }
@@ -207,7 +220,7 @@ impl Keys<'_> {
         identity: &str,
         owner: &str,
     ) -> Result<(), StorageError> {
-        let prefix = self.key(Table::MutationsByOwner, &[identity, owner]);
+        let prefix = self.keyed(Table::MutationsByOwner, identity, &[owner])?;
         let mut held = Vec::new();
         self.range(
             &prefix,
@@ -221,7 +234,7 @@ impl Keys<'_> {
         )?;
         for mutation_id in &held {
             let key = self.mutation_key(identity, mutation_id);
-            self.delete(key);
+            self.delete(key?);
         }
         self.clear(&prefix);
         Ok(())
@@ -232,7 +245,7 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
     ) -> Result<Vec<String>, StorageError> {
-        let prefix = self.key(Table::MutationsByOwner, &[identity]);
+        let prefix = self.scoped(Table::MutationsByOwner, identity)?;
         let mut owners = Vec::new();
         let mut after = None;
         loop {

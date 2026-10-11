@@ -528,8 +528,8 @@ impl Documents<'_, '_> {
         }
         let (table, identity) = if create {
             (
-                self.keys.name_create(Kind::Table, self.table)?,
-                self.keys.name_create(Kind::Identity, self.identity)?,
+                self.keys.ordinal(Kind::Table, self.table)?,
+                self.keys.ordinal(Kind::Identity, self.identity)?,
             )
         } else {
             let (Some(table), Some(identity)) = (
@@ -573,7 +573,7 @@ impl Documents<'_, '_> {
     ) -> Result<Option<Key>, StorageError> {
         let name = self.index_name(index);
         let ordinal = if create {
-            Some(self.keys.name_create(Kind::Index, &name)?)
+            Some(self.keys.ordinal(Kind::Index, &name)?)
         } else {
             self.keys.name(Kind::Index, &name)?
         };
@@ -977,7 +977,7 @@ impl Documents<'_, '_> {
         name.push('\0');
         name.push_str(&index.name);
         let ordinal = if create {
-            Some(self.keys.name_create(Kind::Index, &name)?)
+            Some(self.keys.ordinal(Kind::Index, &name)?)
         } else {
             self.keys.name(Kind::Index, &name)?
         };

@@ -8,6 +8,7 @@
 use std::ops::Bound;
 
 use super::key::{Fields, Key};
+use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
@@ -36,27 +37,44 @@ impl Keys<'_> {
         self.table(Table::Origin).int(generation)
     }
 
-    fn origin_key(&self, generation: i64, identity: &str, kind: i64, record_key: &[u8]) -> Key {
-        self.origin_generation(generation)
-            .text(identity)
-            .int(kind)
-            .bytes(record_key)
+    fn origin_identity(&self, generation: i64, identity: &str) -> Result<Key, StorageError> {
+        Ok(self
+            .origin_generation(generation)
+            .ordinal(self.ordinal(Kind::Identity, identity)?))
     }
 
-    pub(crate) fn origin_write(&mut self, generation: i64, record: &OriginRecord) {
+    fn origin_key(
+        &self,
+        generation: i64,
+        identity: &str,
+        kind: i64,
+        record_key: &[u8],
+    ) -> Result<Key, StorageError> {
+        Ok(self
+            .origin_identity(generation, identity)?
+            .int(kind)
+            .bytes(record_key))
+    }
+
+    pub(crate) fn origin_write(
+        &mut self,
+        generation: i64,
+        record: &OriginRecord,
+    ) -> Result<(), StorageError> {
         let key = self
             .origin_key(
                 generation,
                 &record.identity_key,
                 record.kind,
                 &record.record_key,
-            )
+            )?
             .into_bytes();
         let value = Record::with_capacity(record.payload.len() + record.payload_hash.len() + 24)
             .int(record.flags)
             .bytes(&record.payload)
             .bytes(&record.payload_hash);
         self.write(key, value.into_bytes());
+        Ok(())
     }
 
     pub(crate) fn origin_delete(
@@ -65,11 +83,12 @@ impl Keys<'_> {
         identity: &str,
         kind: i64,
         record_key: &[u8],
-    ) {
+    ) -> Result<(), StorageError> {
         let key = self
-            .origin_key(generation, identity, kind, record_key)
+            .origin_key(generation, identity, kind, record_key)?
             .into_bytes();
         self.delete(key);
+        Ok(())
     }
 
     pub(crate) fn origin_read(
@@ -80,7 +99,7 @@ impl Keys<'_> {
         record_key: &[u8],
     ) -> Result<Option<OriginRecord>, StorageError> {
         let key = self.origin_key(generation, identity, kind, record_key);
-        self.read(key.as_bytes())?
+        self.read(key?.as_bytes())?
             .map(|bytes| record_decode(identity.to_owned(), kind, record_key.to_vec(), &bytes))
             .transpose()
     }
@@ -95,7 +114,7 @@ impl Keys<'_> {
     ) -> Result<Option<Vec<u8>>, StorageError> {
         let key = self.origin_key(generation, identity, kind, record_key);
         let mut hash = None;
-        self.read_with(key.as_bytes(), &mut |bytes| {
+        self.read_with(key?.as_bytes(), &mut |bytes| {
             let mut values = Values::new(bytes);
             hash = Some(
                 values
@@ -118,8 +137,9 @@ impl Keys<'_> {
     ) -> Result<Vec<OriginRecord>, StorageError> {
         let prefix = self.origin_generation(generation);
         let after = self
-            .origin_key(generation, after.0, after.1, after.2)
+            .origin_key(generation, after.0, after.1, after.2)?
             .into_bytes();
+        let keys = &*self;
         let mut out = Vec::new();
         let mut held = 0usize;
         self.range(
@@ -128,7 +148,7 @@ impl Keys<'_> {
             lsm::Order::Asc,
             limit,
             &mut |mut fields, value| {
-                let identity = fields.text()?;
+                let identity = keys.identity_of(&mut fields)?;
                 let kind = fields.int()?;
                 let record_key = fields.bytes()?;
                 out.push(record_decode(identity, kind, record_key, value)?);
@@ -152,13 +172,18 @@ impl Keys<'_> {
         match kind {
             None => {
                 let prefix = self.origin_generation(generation);
+                let keys = &*self;
                 self.range(
                     &prefix,
                     None,
                     lsm::Order::Asc,
                     usize::MAX,
                     &mut |mut fields, _| {
-                        let record = (fields.text()?, fields.int()?, fields.bytes()?);
+                        let record = (
+                            keys.identity_of(&mut fields)?,
+                            fields.int()?,
+                            fields.bytes()?,
+                        );
                         held = held.saturating_add(record.0.len() + record.2.len() + 8);
                         doomed.push(record);
                         Ok(held < bytes)
@@ -167,7 +192,7 @@ impl Keys<'_> {
             }
             Some(kind) => {
                 for identity in self.origin_identities(generation)? {
-                    let prefix = self.origin_generation(generation).text(&identity).int(kind);
+                    let prefix = self.origin_identity(generation, &identity)?.int(kind);
                     self.range(
                         &prefix,
                         None,
@@ -187,7 +212,7 @@ impl Keys<'_> {
             }
         }
         for (identity, held, record_key) in &doomed {
-            self.origin_delete(generation, identity, *held, record_key);
+            self.origin_delete(generation, identity, *held, record_key)?;
         }
         Ok(doomed.len())
     }
@@ -199,7 +224,7 @@ impl Keys<'_> {
         kind: i64,
     ) -> Result<bool, StorageError> {
         for identity in self.origin_identities(generation)? {
-            let prefix = self.origin_generation(generation).text(&identity).int(kind);
+            let prefix = self.origin_identity(generation, &identity)?.int(kind);
             if self.held(&prefix)? {
                 return Ok(true);
             }
@@ -221,14 +246,14 @@ impl Keys<'_> {
                 lsm::Order::Asc,
                 1,
                 &mut |key, _| {
-                    found = Some(Fields::new(key, scope.as_bytes().len()).text());
+                    found = Some(Fields::new(key, scope.as_bytes().len()).ordinal());
                 },
             )?;
-            let Some(identity) = found.transpose()? else {
+            let Some(ordinal) = found.transpose()? else {
                 return Ok(identities);
             };
-            from = scope.clone().text(&identity).end();
-            identities.push(identity);
+            from = scope.clone().ordinal(ordinal).end();
+            identities.push(self.named(Kind::Identity, ordinal)?);
         }
     }
 
@@ -253,7 +278,8 @@ impl Keys<'_> {
                 return Ok(());
             };
             let scope = self.origin_generation(generation);
-            self.clear(&scope.clone().text(identity));
+            let scope_identity = self.origin_identity(generation, identity)?;
+            self.clear(&scope_identity);
             from = scope.end();
         }
     }
