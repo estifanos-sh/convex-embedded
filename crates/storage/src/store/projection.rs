@@ -8,6 +8,7 @@
 //! within their field: a version that changes one leaf writes that leaf, its interior page and a
 //! root, and the pages the superseded root named and the new one does not are deleted with it.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use merge::hash::HashMap;
@@ -15,6 +16,7 @@ use merge::protocol::Address;
 
 use super::{StorageError, Txn};
 use crate::field::{changes, Located, MergeField, PageStore, TextRoot};
+use crate::keyspace::key::Key;
 use crate::keyspace::merge::Place;
 use crate::types::{MergeFieldKind, MergeFieldManifest};
 
@@ -50,6 +52,9 @@ pub(crate) struct StoredPages<'a, 'txn> {
     scope: String,
     /// Pages written in this transaction but not yet flushed, read before the table.
     fresh: Option<&'a HashMap<[u8; 32], Vec<u8>>>,
+    /// The key the text's pages are filed under, made at the first page read and kept for the
+    /// rest, so a read of many pages builds it once.
+    pages: RefCell<Option<Key>>,
 }
 
 impl<'a, 'txn> StoredPages<'a, 'txn> {
@@ -66,6 +71,7 @@ impl<'a, 'txn> StoredPages<'a, 'txn> {
             manifest,
             scope,
             fresh: None,
+            pages: RefCell::new(None),
         }
     }
 
@@ -90,6 +96,29 @@ impl PageStore for StoredPages<'_, '_> {
             .driver
             .keys(&mut |keys| keys.projection_page_read(self.place(&identity), digest))?
             .map(Rc::from))
+    }
+
+    fn read_into(&self, digest: &[u8; 32], out: &mut Vec<u8>) -> Result<bool, StorageError> {
+        if let Some(page) = self.fresh.and_then(|fresh| fresh.get(digest)) {
+            out.clear();
+            out.extend_from_slice(page);
+            return Ok(true);
+        }
+        let mut pages = self.pages.borrow_mut();
+        if pages.is_none() {
+            let identity = self.txn.identity_key.read();
+            *pages = Some(
+                self.txn
+                    .driver
+                    .keys(&mut |keys| Ok(keys.projection_pages_key(self.place(&identity))))?,
+            );
+        }
+        let Some(key) = pages.as_mut() else {
+            return Ok(false);
+        };
+        self.txn
+            .driver
+            .keys(&mut |keys| keys.projection_page_copy(key, digest, out))
     }
 }
 

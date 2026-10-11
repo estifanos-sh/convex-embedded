@@ -82,6 +82,12 @@ impl Key {
         self
     }
 
+    /// Appends a field [`Self::fixed`] would, in place: a caller reading many keys under one
+    /// prefix appends each one's field and truncates it off again.
+    pub(crate) fn append(&mut self, value: &[u8]) {
+        self.0.extend_from_slice(value);
+    }
+
     pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.0
     }

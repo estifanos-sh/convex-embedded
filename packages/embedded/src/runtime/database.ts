@@ -353,14 +353,16 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
    * be the size of the field's whole history, and nothing the function observes depends on it.
    */
   protected base(def: TableDef, id: string, field?: string) {
-    const key = `${def.name}${SEP}${id}${field === undefined ? "" : `${SEP}${field}`}`;
-    let pending = this.bases.get(key);
-    if (pending) return pending;
-    const { store } = this;
     // A table without collaborative fields reads through the store's shared row cache.
     const selected = def.mergeFields?.length ? this.disclosure?.fields(def.name) : undefined;
     if (field !== undefined && selected !== undefined && !selected.includes(field))
       selected.push(field);
+    // Keyed by the fields the read builds, so a read naming a field the row's read builds
+    // already, as every field of a mutation's reads is, shares it rather than reading again.
+    const key = `${def.name}${SEP}${id}${selected === undefined ? "" : `${SEP}${selected.join(SEP)}`}`;
+    let pending = this.bases.get(key);
+    if (pending) return pending;
+    const { store } = this;
     pending = store.doc.read(def.name, id, selected);
     this.bases.set(key, pending);
     return pending;

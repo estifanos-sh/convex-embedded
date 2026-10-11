@@ -861,7 +861,7 @@ impl MergeField {
             let text = engine.materialized().text_string(ROOT).unwrap_or_default();
             return Ok(Value::String(text));
         }
-        if engine.observed(ROOT).is_none() {
+        if !engine.renders(ROOT) {
             return Ok(empty_shaped(kind, shape));
         }
         project_shaped(&engine, ROOT, shape)

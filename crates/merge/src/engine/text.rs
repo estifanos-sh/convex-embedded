@@ -185,11 +185,11 @@ impl Characters {
             .unwrap_or_default()
     }
 
-    fn run(&self, source: &OpRef, first: usize, last: usize) -> String {
+    fn run<'s>(&self, source: &'s OpRef, first: usize, last: usize) -> &'s str {
         let text = inserted(source);
         let start = self.byte(text, first);
         let end = self.byte(text, last + 1);
-        text[start..end].to_owned()
+        &text[start..end]
     }
 }
 
@@ -849,7 +849,7 @@ impl TextState {
         let mut position = self.order.position(0);
         while let Some(segment) = self.order.next(&mut position) {
             let insert = &self.inserts[&segment.insert];
-            out.push_str(&insert.characters.run(
+            out.push_str(insert.characters.run(
                 &insert.source,
                 usize::from(segment.first),
                 usize::from(segment.last),

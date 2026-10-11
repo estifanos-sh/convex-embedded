@@ -213,6 +213,17 @@ function codePoints(value: string, from: number, to: number): Uint32Array {
   return points;
 }
 
+/**
+ * The scalars `value` holds, counted as `Array.from` counts them (a pair as one, a lone surrogate
+ * as itself) without building the array.
+ */
+export function scalarLength(value: string): number {
+  let length = 0;
+  for (let at = 0; at < value.length; length += 1)
+    at += (value.codePointAt(at) ?? 0) > 0xffff ? 2 : 1;
+  return length;
+}
+
 /** The scalars the first `units` code units of `value` hold. */
 function scalars(value: string, units: number): number {
   let count = 0;

@@ -12,6 +12,7 @@ import {
   type Token,
 } from "./commands";
 import { CONTAINER_KINDS, type ContainerKind } from "./operation";
+import { scalarLength } from "./diff";
 import { encodeMagnitude } from "./value";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 
@@ -366,7 +367,7 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
       });
       return Object.freeze({
         id: new PlanSymbol(this, "text-write", slot),
-        scalarCount: Array.from(args.text).length,
+        scalarCount: scalarLength(args.text),
       });
     };
     const group = {

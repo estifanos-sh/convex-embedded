@@ -41,6 +41,17 @@ pub(crate) type PageDigest = [u8; 32];
 /// Where a projection's pages live. A durable store answers by digest; a missing page is `None`.
 pub(crate) trait PageStore {
     fn read(&self, digest: &PageDigest) -> Result<Option<Rc<[u8]>>, StorageError>;
+
+    /// The page `digest` names, copied into `out`, whose allocation a walk of many pages reuses;
+    /// answers whether the page is held.
+    fn read_into(&self, digest: &PageDigest, out: &mut Vec<u8>) -> Result<bool, StorageError> {
+        let Some(page) = self.read(digest)? else {
+            return Ok(false);
+        };
+        out.clear();
+        out.extend_from_slice(&page);
+        Ok(true)
+    }
 }
 
 /// What a build changed in the insertion index: the chunks rebuilt or dropped, whose index rows
@@ -76,6 +87,9 @@ struct Mark {
     operation: String,
     value: CanonicalValue,
 }
+
+/// What a walk of a text's runs hands each one: its text and its marks.
+type RunVisit<'v> = dyn FnMut(&str, &[Mark]) -> Result<(), StorageError> + 'v;
 
 /// Scalars one insertion wrote at consecutive offsets under the same marks, stored once.
 pub(super) struct Run {
@@ -175,10 +189,6 @@ fn digest(bytes: &[u8]) -> PageDigest {
         .chain_update(bytes)
         .finalize()
         .into()
-}
-
-fn unhex(text: &str) -> Result<Vec<u8>, StorageError> {
-    merge::bytes::decode_hex(text).map_err(|_| corrupt("a page names a malformed identity"))
 }
 
 /// The text a chunk page's leaves hold.
@@ -415,14 +425,14 @@ impl Out {
 /// What a page is read from; `None` is a page that does not decode.
 pub(super) struct In<'b>(&'b [u8]);
 
-impl In<'_> {
+impl<'b> In<'b> {
     fn count(&mut self) -> Option<usize> {
         let (head, rest) = self.0.split_first_chunk::<8>()?;
         self.0 = rest;
         usize::try_from(u64::from_le_bytes(*head)).ok()
     }
 
-    fn bytes(&mut self) -> Option<&[u8]> {
+    fn bytes(&mut self) -> Option<&'b [u8]> {
         let width = self.count()?;
         let (field, rest) = self.0.split_at_checked(width)?;
         self.0 = rest;
@@ -431,6 +441,10 @@ impl In<'_> {
 
     fn text(&mut self) -> Option<String> {
         String::from_utf8(self.bytes()?.to_vec()).ok()
+    }
+
+    fn str(&mut self) -> Option<&'b str> {
+        std::str::from_utf8(self.bytes()?).ok()
     }
 }
 
@@ -474,6 +488,67 @@ impl Paged for Run {
             text,
             marks,
         })
+    }
+}
+
+impl Run {
+    /// Hands each run of a leaf page to `visit` as its text and marks, read in place.
+    fn visit_in(bytes: &[u8], visit: &mut RunVisit<'_>) -> Result<(), StorageError> {
+        let undecoded = || corrupt("a page does not decode");
+        let mut input = In(bytes);
+        let count = input.count().ok_or_else(undecoded)?;
+        let mut marks = Vec::new();
+        for _ in 0..count {
+            let text = (|| {
+                input.bytes()?;
+                u16::try_from(input.count()?).ok()?;
+                let text = input.str()?;
+                marks.clear();
+                for _ in 0..input.count()? {
+                    let key = input.text()?;
+                    let operation = input.text()?;
+                    marks.push(Mark {
+                        key,
+                        operation,
+                        value: super::canonical::Canonical::decode(input.bytes()?).ok()?,
+                    });
+                }
+                Some(text)
+            })()
+            .ok_or_else(undecoded)?;
+            visit(text, &marks)?;
+        }
+        if input.0.is_empty() {
+            Ok(())
+        } else {
+            Err(undecoded())
+        }
+    }
+}
+
+impl Leaf {
+    fn digest_in<'b>(input: &mut In<'b>) -> Option<&'b str> {
+        input.count()?;
+        input.str()
+    }
+}
+
+impl Node {
+    fn digest_in<'b>(input: &mut In<'b>) -> Option<&'b str> {
+        input.count()?;
+        input.count()?;
+        input.bytes()?;
+        input.bytes()?;
+        input.str()
+    }
+}
+
+impl Entry {
+    fn digest_in<'b>(input: &mut In<'b>) -> Option<&'b str> {
+        input.bytes()?;
+        input.bytes()?;
+        input.count()?;
+        input.str()
     }
 }
 
@@ -716,14 +791,14 @@ impl TextRoot {
         // Each key's mark still open: where it starts and the value it holds.
         let mut open: BTreeMap<String, (usize, value::Value)> = BTreeMap::new();
         let mut marks = Vec::new();
-        self.visit(store, &mut |run| {
-            text.push_str(&run.text);
+        self.visit(store, &mut |run, named| {
+            text.push_str(run);
             if !rich {
                 return Ok(());
             }
-            let count = run.text.chars().count();
-            let mut held: Vec<(&str, value::Value)> = Vec::with_capacity(run.marks.len());
-            for mark in &run.marks {
+            let count = run.chars().count();
+            let mut held: Vec<(&str, value::Value)> = Vec::with_capacity(named.len());
+            for mark in named {
                 let value = super::project::canonical(&mark.value, 3, &mut |_, _| {
                     Err(corrupt("a text mark names a container"))
                 })?;
@@ -762,33 +837,35 @@ impl TextRoot {
     }
 
     /// Hands every run of the projection to `visit`, in order.
-    fn visit(
-        &self,
-        store: &dyn PageStore,
-        visit: &mut dyn FnMut(&Run) -> Result<(), StorageError>,
-    ) -> Result<(), StorageError> {
+    fn visit(&self, store: &dyn PageStore, visit: &mut RunVisit<'_>) -> Result<(), StorageError> {
         // Each level's pages still to read, the deepest last: a node page of the level, or at
-        // level 1 the page of a chunk.
-        let mut pending: Vec<(usize, String)> = self
-            .nodes
-            .iter()
-            .rev()
-            .map(|node| (self.height, node.digest.clone()))
-            .collect();
+        // level 1 the page of a chunk. Each level of the walk reads its pages into one buffer
+        // and parses them in place, so a read allocates for the tree's depth, never per page
+        // or per run, unless a run carries marks.
+        let mut pending = Vec::with_capacity(self.nodes.len());
+        for node in self.nodes.iter().rev() {
+            pending.push((self.height, named(&node.digest)?));
+        }
+        let mut below = Vec::new();
+        let (mut list, mut chunk, mut leaf) = (Vec::new(), Vec::new(), Vec::new());
         while let Some((level, digest)) = pending.pop() {
+            page(store, &digest, &mut list)?;
             if level > 1 {
-                for node in fetch::<Node>(store, &digest)?.into_iter().rev() {
-                    pending.push((level - 1, node.digest));
-                }
+                below.clear();
+                listed(&list, Node::digest_in, &mut |digest| {
+                    below.push(named(digest)?);
+                    Ok(())
+                })?;
+                pending.extend(below.iter().rev().map(|digest| (level - 1, *digest)));
                 continue;
             }
-            for entry in fetch::<Entry>(store, &digest)? {
-                for leaf in fetch::<Leaf>(store, &entry.digest)? {
-                    for run in fetch::<Run>(store, &leaf.digest)? {
-                        visit(&run)?;
-                    }
-                }
-            }
+            listed(&list, Entry::digest_in, &mut |entry| {
+                page(store, &named(entry)?, &mut chunk)?;
+                listed(&chunk, Leaf::digest_in, &mut |digest| {
+                    page(store, &named(digest)?, &mut leaf)?;
+                    Run::visit_in(&leaf, visit)
+                })
+            })?;
         }
         Ok(())
     }
@@ -1326,10 +1403,56 @@ impl TextRoot {
 }
 
 fn named(text: &str) -> Result<PageDigest, StorageError> {
-    unhex(text)?
-        .as_slice()
-        .try_into()
-        .map_err(|_| corrupt("a digest is not 32 bytes"))
+    let malformed = || corrupt("a page names a malformed identity");
+    let hex = text.as_bytes();
+    if hex.len() != 64 {
+        return Err(corrupt("a digest is not 32 bytes"));
+    }
+    let nibble = |byte: u8| char::from(byte).to_digit(16).ok_or_else(malformed);
+    let mut digest = [0; 32];
+    for (at, byte) in digest.iter_mut().enumerate() {
+        let high = nibble(hex[2 * at])?;
+        let low = nibble(hex[2 * at + 1])?;
+        *byte = u8::try_from(high << 4 | low).map_err(|_| malformed())?;
+    }
+    Ok(digest)
+}
+
+/// The page named `expected`, read into `out` once it hashes to it.
+fn page(
+    store: &dyn PageStore,
+    expected: &PageDigest,
+    out: &mut Vec<u8>,
+) -> Result<(), StorageError> {
+    if !store.read_into(expected, out)? {
+        return Err(corrupt("a named page is missing"));
+    }
+    if digest(out) != *expected {
+        return Err(corrupt(
+            "a page does not hash to the digest its parent names",
+        ));
+    }
+    Ok(())
+}
+
+/// Hands the digest each item of a node, chunk or leaf list page names to `visit`, read in
+/// place by `digest_in`.
+fn listed(
+    bytes: &[u8],
+    digest_in: for<'b> fn(&mut In<'b>) -> Option<&'b str>,
+    visit: &mut dyn FnMut(&str) -> Result<(), StorageError>,
+) -> Result<(), StorageError> {
+    let undecoded = || corrupt("a page does not decode");
+    let mut input = In(bytes);
+    let count = input.count().ok_or_else(undecoded)?;
+    for _ in 0..count {
+        visit(digest_in(&mut input).ok_or_else(undecoded)?)?;
+    }
+    if input.0.is_empty() {
+        Ok(())
+    } else {
+        Err(undecoded())
+    }
 }
 
 fn fetch<T: Paged>(store: &dyn PageStore, named: &str) -> Result<Vec<T>, StorageError> {

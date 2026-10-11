@@ -11,7 +11,7 @@ import type {
   ScalarRun,
   ScalarSelector,
 } from "./binding";
-import { Diff } from "./diff";
+import { Diff, scalarLength } from "./diff";
 import { mergeValue, valueKey } from "./value.js";
 import { Patch } from "./patch";
 import type { Editor, PlacementAnchor, Target } from "./editor";
@@ -238,12 +238,12 @@ export class Nested {
         text: change.insert,
       });
       if (!marked) continue;
-      const length = Array.from(change.insert).length;
+      const length = scalarLength(change.insert);
       pieces.push({ at, length, operationId: inserted.id, anchor: change.index });
       at += length;
     }
     if (!marked) return;
-    keep(Array.from(String(base.text)).length);
+    keep(scalarLength(String(base.text)));
     const had = spans(base.marks);
     const has = spans(written.marks);
     const valued = new Map(written.marks.map(({ value }) => [convexKey(value), value]));
@@ -548,7 +548,7 @@ function rich(value: unknown): { text: string; marks: readonly Mark[] } {
   const marks = fields["marks"] ?? [];
   if (typeof text !== "string" || !Array.isArray(marks))
     throw new EmbeddedInvalidArgumentError("A rich text is written as { text, marks }.");
-  const length = Array.from(text).length;
+  const length = scalarLength(text);
   return {
     text,
     marks: marks.map((entry: unknown) => {

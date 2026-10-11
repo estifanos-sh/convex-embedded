@@ -693,16 +693,22 @@ impl Engine {
     /// What the active container `id` renders, or `None` when no active container has that id.
     #[must_use]
     pub fn observed(&self, id: Address) -> Option<Observed> {
+        self.renders(id)
+            .then(|| self.slots.get(&id))
+            .flatten()
+            .map(|slot| slot.out.observed())
+    }
+
+    /// Whether container `id` renders, which [`Self::observed`] answers with its whole value.
+    #[must_use]
+    pub fn renders(&self, id: Address) -> bool {
         let rendered = match id {
             Address::Root => true,
             Address::Created(created) => {
                 self.creates.contains_key(&created) && self.active.contains(&id)
             }
         };
-        rendered
-            .then(|| self.slots.get(&id))
-            .flatten()
-            .map(|slot| slot.out.observed())
+        rendered && self.slots.contains_key(&id)
     }
 
     fn ensure_slot(&mut self, container_id: Address, kind: ContainerKind) {

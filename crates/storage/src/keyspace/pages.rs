@@ -62,6 +62,29 @@ impl Keys<'_> {
         self.read(key.as_bytes())
     }
 
+    /// The key `place`'s pages are filed under, which each page's digest extends.
+    pub(crate) fn projection_pages_key(&self, place: Place<'_>) -> Key {
+        self.place_key(Table::ProjectionPages, place)
+    }
+
+    /// Copies the page `digest` names under `pages` into `out`; answers whether it is held.
+    /// `pages` comes back as it went in, so one key serves every page of a read.
+    pub(crate) fn projection_page_copy(
+        &mut self,
+        pages: &mut Key,
+        digest: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<bool, StorageError> {
+        let len = pages.as_bytes().len();
+        pages.append(digest);
+        let held = self.read_with(pages.as_bytes(), &mut |bytes| {
+            out.clear();
+            out.extend_from_slice(bytes);
+        });
+        pages.truncate(len);
+        held
+    }
+
     pub(crate) fn projection_page_write(
         &mut self,
         place: Place<'_>,
