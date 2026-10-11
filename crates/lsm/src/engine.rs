@@ -895,12 +895,12 @@ impl Engine {
         synced
     }
 
-    /// A fresh, empty log file: a crash after an earlier fold or freeze wrote this generation but
-    /// before it published leaves the file behind, and the new log starts empty whatever it held.
+    /// A fresh, empty log file. It needs no sync before a manifest names it: whatever a crash
+    /// leaves in it (nothing, its header, or what its slot held before) holds no frame carrying
+    /// the log's first sequence, since every frame of a retired log precedes it, so an open finds
+    /// the log empty and cuts the rest; the fence that first syncs a frame of it syncs the file.
     fn fresh(io: &dyn Io, name: &str) -> Result<(), Error> {
-        let file = io.open(name)?;
-        file.truncate(0)?;
-        file.order().map_err(|_| Error::Indeterminate)
+        io.open(name)?.truncate(0)
     }
 
     /// Freezes the log for a sliced fold: syncs it, starts the next log, and publishes a manifest
