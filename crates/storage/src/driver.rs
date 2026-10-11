@@ -17,7 +17,7 @@ fn not_run() -> StorageError {
 // 45 bytes an entry beside them, at most about twice `BACKLOG` of them.
 // Maintenance scales with the backlog and holds its laws at any size: a step is a sixteenth of
 // it, a store of `S` bytes keeps `log3(S / BACKLOG) + 1` levels and rewrites each byte once a
-// level, and a commit pays twice the levels in work a byte, so each threefold shrink of the
+// level, and a commit accrues twice the levels in work a byte, so each threefold shrink of the
 // backlog costs one more rewrite of each byte; a 200 MB store keeps 4 levels at 4 MiB, 3 at
 // 8 MiB, and the browser's 48 file handles hold a store of ten levels either way. Every budget is
 // a whole number of pages: 64 KiB in WebAssembly, 16 KiB on iOS, 4 or 16 KiB on Android.

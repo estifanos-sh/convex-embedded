@@ -18,9 +18,11 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Pressure {
     None,
-    /// Commits paid for work under way or called for and not yet done.
+    /// Commits owe at least the least step of work under way or called for, so a commit's wake
+    /// hands out a step its debt pays for whole.
     Soft,
-    /// The log passed its backlog: commits pay twice their pace until its fold catches up.
+    /// The log passed its backlog: commits accrue twice their pace, and pay it at once while its
+    /// fold is owed, until the fold catches up.
     Hard,
 }
 
@@ -28,7 +30,7 @@ pub enum Pressure {
 /// the pressure they make.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Load {
-    /// Work commits paid for that maintenance has not done.
+    /// Work commits accrued that maintenance has not done.
     pub debt: u64,
     /// Bytes of fold and merge work under way or called for.
     pub extent: u64,
@@ -75,13 +77,19 @@ impl<'e> Maintenance<'e> {
         Ok(self.load(&state))
     }
 
+    /// The least step a commit's wake hands out: a quarter of the most.
+    fn least(&self) -> usize {
+        (self.engine.options().step() / 4).max(1)
+    }
+
     fn load(&self, state: &State) -> Load {
         let backlog = self.engine.options().backlog;
         let log = state.log.size();
-        let extent = Engine::pending(state);
+        let extent = self.engine.pending(state);
+        let least = self.least() as u64;
         let pressure = if log > backlog {
             Pressure::Hard
-        } else if state.debt > 0 && extent > 0 {
+        } else if state.debt >= least && extent > 0 {
             Pressure::Soft
         } else {
             Pressure::None
@@ -106,7 +114,7 @@ impl<'e> Maintenance<'e> {
         let mut state = self.engine.state()?;
         let load = self.load(&state);
         let most = self.engine.options().step();
-        let least = (most / 4).max(1);
+        let least = self.least();
         let closing = matches!(load.phase, Phase::Closing { .. });
         let due = match wake {
             _ if load.phase == Phase::Closed => false,
@@ -127,10 +135,12 @@ impl<'e> Maintenance<'e> {
         Ok(Next::Step { budget })
     }
 
-    /// One bounded step of at most about `budget` bytes of work.
+    /// One bounded step of about `budget` bytes of work, or of the debt when that is more, up to
+    /// the most a step does. Steps run one at a time; a step holds the engine's state only to
+    /// read what it slices and to publish what it finished, so a commit, a read or a wake beside
+    /// it waits on a publish at most.
     pub fn step(&self, budget: usize) -> Result<Step, Error> {
-        let mut state = self.engine.state()?;
-        self.engine.step_locked(&mut state, budget)
+        self.engine.step(budget)
     }
 
     /// Captures the log's end as the close target and makes every commit to it durable; later

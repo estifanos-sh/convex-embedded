@@ -192,7 +192,8 @@ pub(crate) extern "C" fn lsm_open(slots: u32) -> i32 {
     }
 }
 
-/// Commits a batch encoded as a log frame's payload.
+/// Commits a batch encoded as a log frame's payload, then runs the step its wake asks for, as a
+/// host that runs its store's jobs on the calling thread does.
 ///
 /// # Safety
 /// `pointer` is valid for `length` bytes.
@@ -213,7 +214,12 @@ pub(crate) unsafe extern "C" fn lsm_commit(pointer: *const u8, length: usize, du
                 payload = rest;
             }
         }
-        engine.commit(batch, durable != 0)
+        engine.commit(batch, durable != 0)?;
+        let maintenance = engine.maintenance();
+        if let Next::Step { budget } = maintenance.wake(Wake::Commit)? {
+            maintenance.step(budget)?;
+        }
+        Ok(())
     })
 }
 

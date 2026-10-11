@@ -36,21 +36,19 @@ impl Maintenance<'_> {
             MaintenanceWake::Commit => lsm::Wake::Commit,
             MaintenanceWake::Idle => lsm::Wake::Idle,
         };
-        self.store
-            .read(|txn| Ok(txn.driver.wake(wake)?.unwrap_or(0)))
+        Ok(self.store.driver.wake(wake)?.unwrap_or(0))
     }
 
-    /// One bounded step of at most about `frames` frames of fold and merge work, each its own
-    /// store job so queued author work runs between steps.
+    /// One bounded step of about `frames` frames of fold and merge work, or of the engine's debt
+    /// when that is more, each its own store job so queued author work runs between steps. It takes the engine's own locks and
+    /// not the store's, so a commit or a read beside it waits on the step's publish at most.
     pub fn step(&self, frames: u64) -> Result<MaintenanceStep, StorageError> {
-        self.store.read(|txn| {
-            let (done, remaining) = txn.driver.step(frames)?;
-            let next = txn.driver.wake(lsm::Wake::Commit)?.unwrap_or(0);
-            Ok(MaintenanceStep {
-                frames: done,
-                remaining,
-                next,
-            })
+        let driver = &self.store.driver;
+        let (done, remaining) = driver.step(frames)?;
+        Ok(MaintenanceStep {
+            frames: done,
+            remaining,
+            next: driver.wake(lsm::Wake::Commit)?.unwrap_or(0),
         })
     }
 

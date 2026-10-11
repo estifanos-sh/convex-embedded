@@ -957,11 +957,18 @@ Maintenance (folding the log, merging segments) is the engine's one state machin
 (`lsm::Maintenance`), which keeps its debt (work commits paid for and not yet done) and extent (work
 under way or called for) as counters, hands out at most one step at a time, and is counted, never
 timed. A commit
-pays a share of fold and merge work in proportion to the bytes it appends, at a pace of twice the
-store's levels (eight at least; twice that while the log is past its backlog or a fold waits on the
-file bound), and no commit or step folds a whole log or runs a merge to its end: every job occupies
-a bounded step of work units (bytes read and written, and each sync at its weight) that grows only
-with the store's depth, and an author waits behind at most one step. A host learns of work through
+does no fold or merge work: it accrues debt in proportion to the bytes it appends, at a pace of
+twice the store's levels (eight at least; twice that while a fold is under way and the log is past
+its backlog or the fold waits on the file bound), and steps pay it. Steps run one at a time under
+the engine's work lock, never the store's: a step slices its fold or merge holding that lock alone,
+and takes the state lock commits take only to read what it slices and to publish (a freeze of a log
+past its backlog, or a finished segment named by a synced manifest, and the version readers pin),
+LevelDB's and RocksDB's compaction discipline, so a commit or a wake waits on a publish at most and
+a read on nothing. A commit pays its share at once only as backpressure, while its log is past its
+backlog and that log's fold is under way or the step that freezes it has not run, so the logs an
+open replays stay within three backlogs. No commit or step folds a whole log or runs a merge to its
+end: every job occupies a bounded step of work units (bytes read and written, and each sync at its
+weight) that grows only with the store's depth, and an author waits behind at most one step. A host learns of work through
 `store.maintenance`: a commit's result carries the budget of one step to queue at the tail of its
 store jobs (`maintenance.due` for a host whose commit returns only a sequence), a host whose queue
 drained asks `maintenance.wake("idle")`, and a native host's store thread (the Node addon's and the
