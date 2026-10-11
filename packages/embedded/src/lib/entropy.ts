@@ -77,10 +77,11 @@ export async function withEntropy<T>(
   const realNow = Date.now;
   const realRandom = Math.random;
   const crypto = globalThis.crypto;
-  const realUuid = crypto ? crypto.randomUUID.bind(crypto) : undefined;
-  const realFill = crypto ? crypto.getRandomValues.bind(crypto) : undefined;
-  const ownUuid = crypto ? Object.hasOwn(crypto, "randomUUID") : false;
-  const ownFill = crypto ? Object.hasOwn(crypto, "getRandomValues") : false;
+  // Each member is put back as the very property it was, never rebound: a host that installs them
+  // as own properties (Expo's crypto on Hermes) would otherwise gain one more bound layer, and its
+  // name one more "bound ", every replicated mutation.
+  const uuid = crypto ? Object.getOwnPropertyDescriptor(crypto, "randomUUID") : undefined;
+  const fill = crypto ? Object.getOwnPropertyDescriptor(crypto, "getRandomValues") : undefined;
   Date.now = () => Math.trunc(mutationTime);
   Math.random = () => stream.random();
   if (crypto) {
@@ -93,9 +94,9 @@ export async function withEntropy<T>(
     Date.now = realNow;
     Math.random = realRandom;
     if (crypto) {
-      if (ownUuid && realUuid) crypto.randomUUID = realUuid;
+      if (uuid) Object.defineProperty(crypto, "randomUUID", uuid);
       else Reflect.deleteProperty(crypto, "randomUUID");
-      if (ownFill && realFill) crypto.getRandomValues = realFill;
+      if (fill) Object.defineProperty(crypto, "getRandomValues", fill);
       else Reflect.deleteProperty(crypto, "getRandomValues");
     }
   }
