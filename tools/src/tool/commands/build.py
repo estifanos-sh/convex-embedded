@@ -302,24 +302,42 @@ class Build(Command):
         return artifact
 
     def lsm(self) -> Path:
-        """Build the log-structured engine's WASM module the browser bench loads."""
-        self.shell.run(
+        """Build the log-structured engine's WASM module the browser bench loads.
+
+        It goes through the shipped browser module's pipeline (`release-wasm` as one cdylib,
+        size-optimized std, `wasm-opt -Oz`), so the bench compares the engine as the store ships it.
+        """
+        profile = "release-wasm"
+        target_dir = self.workspace.target_dir / profile
+        log = self.log("wasm-lsm")
+        self.shell.logged(log).run(
             "cargo",
-            "build",
+            "rustc",
             "-p",
             "lsm",
-            "--release",
+            *self.LIBRARY,
+            "cdylib",
+            "--profile",
+            profile,
             "--target",
             "wasm32-unknown-unknown",
-            env={"CARGO_TARGET_DIR": str(self.workspace.target_dir)},
+            "--locked",
+            env={
+                "CARGO_TARGET_DIR": str(target_dir),
+                "RUSTC": self.shell.read("rustup", "which", "rustc").strip(),
+                "CARGO_UNSTABLE_BUILD_STD": "std,panic_abort",
+                "CARGO_UNSTABLE_BUILD_STD_FEATURES": "optimize_for_size",
+            },
+        )
+        Flags(log, "lsm", "lsm").verify(
+            Flags.profile(self.workspace.root / "Cargo.toml", profile, self.shell.env),
+            std="optimize_for_size",
         )
         output = self.workspace.package / "dist/lsm"
         output.mkdir(parents=True, exist_ok=True)
         artifact = output / "lsm.wasm"
-        shutil.copyfile(
-            self.workspace.target_dir / "wasm32-unknown-unknown/release/lsm.wasm",
-            artifact,
-        )
+        shutil.copyfile(target_dir / f"wasm32-unknown-unknown/{profile}/lsm.wasm", artifact)
+        self.optimize(artifact)
         self.shell.say(f"Built engine WASM module: {artifact}")
         return artifact
 

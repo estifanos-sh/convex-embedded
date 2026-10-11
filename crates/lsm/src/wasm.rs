@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::frame::{length, take};
 use crate::range::Layer;
-use crate::{Batch, Engine, Error, File, Next, Order, PoolIo, Wake};
+use crate::{Batch, Engine, Error, File, Next, Options, Order, PoolIo, Wake};
 
 #[link(wasm_import_module = "env")]
 unsafe extern "C" {
@@ -172,13 +172,25 @@ pub(crate) extern "C" fn lsm_result_length() -> usize {
         .len()
 }
 
-/// Opens the engine over the pool's `slots` handles, numbered from 0.
+/// Opens the engine over the pool's `slots` handles, numbered from 0, with `backlog` bytes of
+/// log before a fold and `cache` bytes of decoded blocks: the caller provisions it as the store it
+/// is compared against.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn lsm_open(slots: u32) -> i32 {
+pub(crate) extern "C" fn lsm_open(slots: u32, backlog: f64, cache: f64) -> i32 {
     let files = (0..slots)
         .map(|handle| Arc::new(Handle(handle)) as Arc<dyn File>)
         .collect();
-    let opened = PoolIo::open(files).and_then(|io| Engine::open(Arc::new(io), "store"));
+    let options = integer(backlog).and_then(|backlog| {
+        let cache = usize::try_from(integer(cache)?).map_err(|_| failed("cache"))?;
+        Ok(Options {
+            backlog,
+            cache,
+            ..Options::default()
+        })
+    });
+    let opened = options.and_then(|options| {
+        PoolIo::open(files).and_then(|io| Engine::open_with(Arc::new(io), "store", options))
+    });
     let mut entry = ENTRY.lock().unwrap_or_else(PoisonError::into_inner);
     match opened {
         Ok(engine) => {
@@ -293,15 +305,26 @@ pub(crate) extern "C" fn lsm_flush() -> i32 {
     with(|engine, _| engine.flush())
 }
 
+/// Runs the one maintenance step the machine asks for after a commit (`idle` 0) or once the host's
+/// queue drained (`idle` 1), as the store's hosts run it: answers 1 when it ran a step, 0 when the
+/// machine asked for none.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn lsm_idle() -> i32 {
-    with(|engine, _| {
+pub(crate) extern "C" fn lsm_step(idle: u32) -> i32 {
+    let mut stepped = false;
+    let answered = with(|engine, _| {
         let maintenance = engine.maintenance();
-        while let Next::Step { budget } = maintenance.wake(Wake::Idle)? {
+        let wake = if idle == 0 { Wake::Commit } else { Wake::Idle };
+        if let Next::Step { budget } = maintenance.wake(wake)? {
             maintenance.step(budget)?;
+            stepped = true;
         }
         Ok(())
-    })
+    });
+    if answered == 0 {
+        i32::from(stepped)
+    } else {
+        answered
+    }
 }
 
 #[unsafe(no_mangle)]
