@@ -496,10 +496,11 @@ impl Sequenced {
     }
 
     /// Every measure the row reports beside the race's own: the protocol header, app arguments
-    /// for a mutation naming its edit and for one writing the whole value (raw, and as the
-    /// transport's delta against the field's base), the feed entry, the pending record a device
-    /// persists offline, the heap of the value with every edit still pending, and the
-    /// whole-value compare Convex's API forces: trimming the written value against its base.
+    /// for a mutation naming its edit and for one writing the whole value (raw, and as a delta
+    /// against the field's base, which only an app-level delta API could send), the feed entry,
+    /// the pending record a device persists offline, the heap of the value with every edit still
+    /// pending, the whole-value compare Convex's API forces (trimming the written value against
+    /// its base), and the keystroke end to end.
     fn detail(trace: &Trace) -> Json {
         let mut header = 0;
         let mut positional = 0;
@@ -580,6 +581,7 @@ impl Sequenced {
             delta += out.len();
             base = written;
         }
+        let end_to_end = Self::end_to_end(trace);
         json!({
             "headerBytes": header,
             "positionalArgsBytes": positional,
@@ -589,7 +591,70 @@ impl Sequenced {
             "pendingBytes": pending,
             "offlineResidentBytes": offline.live,
             "compareMs": compare,
+            "endToEndMs": end_to_end,
         })
+    }
+    /// A keystroke as the device runs it, every step but the handler's own building of the
+    /// written value: the whole-value compare against the base, the operation the window yields,
+    /// the rope edit, the record and its operation encoded as the pending record, and that record
+    /// committed to the store's engine with the maintenance share each commit calls for.
+    fn end_to_end(trace: &Trace) -> f64 {
+        let engine = match lsm::Engine::open(Arc::new(lsm::MemoryIo::new()), "race") {
+            Ok(engine) => engine,
+            Err(error) => panic!("the store engine refused to open: {error:?}"),
+        };
+        let mut value = jumprope::JumpRope::new();
+        let mut base = String::new();
+        let mut out = Vec::with_capacity(256);
+        let mut elapsed = 0.0;
+        for (seq, patch) in (1..).zip(&trace.patches) {
+            let start = base
+                .char_indices()
+                .nth(patch.index)
+                .map_or(base.len(), |(at, _)| at);
+            let end = base[start..]
+                .char_indices()
+                .nth(patch.remove)
+                .map_or(base.len(), |(at, _)| start + at);
+            let mut written = String::with_capacity(base.len() + patch.insert.len());
+            written.push_str(&base[..start]);
+            written.push_str(&patch.insert);
+            written.push_str(&base[end..]);
+            let started = Instant::now();
+            let (prefix, suffix) = trimmed(base.as_bytes(), written.as_bytes());
+            let removed = base.len() - prefix - suffix;
+            let inserted = &written.as_bytes()[prefix..written.len() - suffix];
+            std::hint::black_box((removed, inserted));
+            if patch.remove > 0 {
+                value.remove(patch.index..patch.index + patch.remove);
+            }
+            if !patch.insert.is_empty() {
+                value.insert(patch.index, &patch.insert);
+            }
+            out.clear();
+            Self::header(seq, &mut out);
+            Self::positional(patch, &mut out);
+            Self::entry(patch, &mut out);
+            let mut batch = lsm::Batch::new();
+            batch.write(seq.to_be_bytes().to_vec(), out.clone());
+            if let Err(error) = engine.commit(batch, false) {
+                panic!("the store engine refused a commit: {error:?}");
+            }
+            let maintenance = engine.maintenance();
+            match maintenance.wake(lsm::Wake::Commit) {
+                Ok(lsm::Next::Step { budget }) => {
+                    if let Err(error) = maintenance.step(budget) {
+                        panic!("the store engine refused a step: {error:?}");
+                    }
+                }
+                Ok(lsm::Next::None) => {}
+                Err(error) => panic!("the store engine refused a wake: {error:?}"),
+            }
+            elapsed += milliseconds(started);
+            base = written;
+        }
+        std::hint::black_box(&value);
+        elapsed
     }
 }
 
