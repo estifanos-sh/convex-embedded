@@ -91,7 +91,11 @@ impl Hosted<'_> {
     /// table still empty, and for a device table, which the deployment never holds, it is the
     /// shortest, so a bound measured with it never refuses what the deployment accepts.
     pub fn length(&self, table: &str) -> Result<usize, StorageError> {
-        self.store.read(|txn| {
+        let key = (self.store.identity_key.read(), table.to_owned());
+        if let Some(length) = self.store.hosted_lengths.lock().get(&key) {
+            return Ok(*length);
+        }
+        let length = self.store.read(|txn| -> Result<usize, StorageError> {
             Ident::decode(table)?;
             if txn.store().def(table)?.placement != TablePlacement::Replicated {
                 return Ok(SHORTEST_HOSTED_ID);
@@ -107,7 +111,9 @@ impl Hosted<'_> {
                     StorageError::Invariant(format!("hosted id length of {table} is not 12 bytes"))
                 })?;
             Ok(usize::try_from(u32::from_le_bytes(length)).unwrap_or(SHORTEST_HOSTED_ID))
-        })
+        })?;
+        self.store.hosted_lengths.lock().insert(key, length);
+        Ok(length)
     }
 
     /// A hosted id of `table` some mapping names, live or deleted: every id of one deployment

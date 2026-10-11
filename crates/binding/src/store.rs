@@ -733,12 +733,18 @@ impl Handler for EmbeddedStore {
 
     fn commit(&self, batch: WriteBatch, options: CommitOptions) -> Result<CommitResult, Failure> {
         let include_changes = options.include_changes;
+        let gate = options.gate;
         for write in &batch.doc_writes {
             sized(&write.data, self.id().hosted().length(&write.table)?)?;
         }
         let batch = batch.try_into()?;
         let options = options.try_into()?;
         let result = self.doc().commit(batch, &options)?;
+        // The committing mutation's hold ends in its commit's job, so its caller never waits a
+        // second store job, behind the maintenance step the commit paid for, to release it.
+        if gate {
+            self.gate().delete();
+        }
         CommitResult::encode_result(result, include_changes)
     }
 
@@ -1029,15 +1035,6 @@ impl Handler for EmbeddedStore {
             .map(|manifest| Manifest {
                 accepted_cursor: manifest.accepted_cursor,
             }))
-    }
-
-    fn merge_value_read(
-        &self,
-        field: FieldRef,
-        ops: Vec<MergeOp>,
-    ) -> Result<Option<Value>, Failure> {
-        let ops = operations(ops)?;
-        Ok(self.merge().value().read(&field.at(), &ops)?)
     }
 
     fn merge_field_has(&self, field: FieldRef) -> Result<bool, Failure> {

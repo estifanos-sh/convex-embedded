@@ -3,18 +3,6 @@ use crate::keyspace::replicas::ReplicaRecord;
 use super::{hex, FieldAt, MergeWriterReservation, MergeWriterState, StorageError, Txn};
 
 impl Txn<'_> {
-    pub(super) fn merge_fork_replica(&self) -> Result<[u8; 16], StorageError> {
-        if let Some(replica_id) = *self.store().replica_id.lock() {
-            return Ok(replica_id);
-        }
-        let replica = self.read_replica()?.ok_or_else(|| {
-            StorageError::IncompatibleStore(
-                "durable replica identity is missing; the store was preserved".to_owned(),
-            )
-        })?;
-        Ok(replica.id)
-    }
-
     pub(super) fn merge_writer_state_read(
         &self,
         at: &FieldAt<'_>,
@@ -175,10 +163,6 @@ impl Txn<'_> {
     ) -> Result<Option<ReplicaRecord>, StorageError> {
         self.driver
             .keys(&mut |keys| keys.replica_read(identity_key))
-    }
-
-    pub(super) fn read_replica(&self) -> Result<Option<ReplicaRecord>, StorageError> {
-        self.read_replica_for_identity(&self.identity_key.read())
     }
 
     pub(super) fn write_replica_for_identity(

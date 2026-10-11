@@ -1,5 +1,5 @@
 use super::{
-    merge_hydrated_field_key, millis, wall_ms, FieldAt, MergeField, MergeOp, StorageError, Txn,
+    merge_hydrated_field_key, millis, wall_ms, FieldAt, MergeField, StorageError, Txn,
     MERGE_MATERIALIZED_CURSOR_KEY,
 };
 use crate::keyspace::merge::{CheckpointHead, Place};
@@ -304,71 +304,6 @@ impl Txn<'_> {
             .into_iter()
             .map(|request| reader.execute(request))
             .collect())
-    }
-
-    pub(super) fn merge_forked_field(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &crate::types::MergeFieldDef,
-        ops: &[MergeOp],
-        replica_id: [u8; 16],
-    ) -> Result<Option<MergeField>, StorageError> {
-        let field_ops = ops.iter().filter(|op| {
-            op.row.table == table && op.row.document_id == row_id && op.field == field.field
-        });
-        let manifest = self.merge_manifest_read(&FieldAt::new(table, row_id, &field.field))?;
-        if manifest
-            .as_ref()
-            .is_some_and(|manifest| manifest.kind != field.kind)
-        {
-            return Err(StorageError::Unsatisfiable(
-                "merge field kind does not match its manifest".to_owned(),
-            ));
-        }
-        let doc = match manifest.as_ref() {
-            Some(manifest) => self.merge_field_current_read(manifest, |doc| Ok(doc.fork()))?,
-            None => MergeField::default().scoped(self.merge_lineage_key(&FieldAt::new(
-                table,
-                row_id,
-                &field.field,
-            ))?),
-        };
-        let mut doc = doc;
-        let mut wrote = manifest.is_some();
-        for op in field_ops {
-            let intent = if !wrote && field.kind != crate::types::MergeFieldKind::Doc {
-                let seed = match &op.seed {
-                    Some(seed) => Some(seed.clone()),
-                    None => self.read_plain_field_value(table, row_id, &field.field)?,
-                };
-                seed.map_or_else(
-                    || crate::types::MergeRepositoryIntentKind::Operation(op.operation.clone()),
-                    |seed| crate::types::MergeRepositoryIntentKind::SeededOperation {
-                        operation: op.operation.clone(),
-                        seed,
-                    },
-                )
-            } else {
-                crate::types::MergeRepositoryIntentKind::Operation(op.operation.clone())
-            };
-            // A plan bound to its writer's group reads as that group: a visibility edit names an
-            // earlier group of the same writer, which no other actor may author.
-            let (actor, counter) = match &op.operation {
-                crate::types::MergeOperation::Plan {
-                    group: Some(group), ..
-                } if group.len() == 24 => (
-                    group[..16].try_into().unwrap_or(replica_id),
-                    group[16..].try_into().ok().map(u64::from_be_bytes),
-                ),
-                crate::types::MergeOperation::Plan { .. } => (replica_id, None),
-            };
-            let _ = crate::field::apply_repository_intent(
-                &mut doc, field.kind, actor, counter, &intent,
-            )?;
-            wrote = true;
-        }
-        Ok(wrote.then_some(doc))
     }
 
     pub(super) fn ensure_merge_manifest(

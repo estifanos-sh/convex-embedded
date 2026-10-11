@@ -176,16 +176,6 @@ export class Staged {
     this.journal.record(() => this.dropOp(seq, op));
   }
 
-  /** The merge ops staged on one row, in the order they were authored. */
-  mergeOpsOf(table: string, id: string): MergeOp[] {
-    const out: MergeOp[] = [];
-    for (const seq of this.rowOps.get(rowKey(table, id)) ?? []) {
-      const op = this.ops.get(seq);
-      if (op !== undefined) out.push(op);
-    }
-    return out;
-  }
-
   dropMergeOps(table: string, id: string): void {
     for (const seq of [...(this.rowOps.get(rowKey(table, id)) ?? [])]) {
       const op = this.ops.get(seq);

@@ -121,6 +121,8 @@ type CommitChanges = { changes: "include" | "omit" };
 type CommitTimestampOption = {
   commitTs?: boolean;
   mutationResultCommitTs?: true;
+  /** Releases the gate the committing mutation holds, in the commit's own store job. */
+  gate?: true;
 };
 
 /** The answer a call commits with, kept as the receipt of the worker that may replay it. */
@@ -406,7 +408,6 @@ export interface MergeManifest {
 
 export interface MergeReads {
   manifest: { read(at: FieldRef): Promise<MergeManifest | undefined> };
-  value: { read(at: FieldRef, ops?: MergeOp[]): Promise<unknown> };
   /** The group the field's writer authors next, and the scope its identities name. */
   writer: { read(at: FieldRef, kind: MergeFieldKind): Promise<MergeWriter> };
 }
@@ -475,7 +476,8 @@ export interface WalSurface {
  * its reads.
  */
 export interface GateSurface {
-  write(): Promise<void>;
+  /** Adds a holder, on the calling thread: it takes the gate's own lock, never the store's. */
+  write(): void;
   delete(): Promise<void>;
 }
 

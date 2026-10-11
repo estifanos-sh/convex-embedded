@@ -17,7 +17,7 @@ import type {
   WithoutSystemFields,
 } from "convex/server";
 import type { GenericId as Id, ValidatorJSON } from "convex/values";
-import type { ColEntries, MergeOp, StoreSchema, StoredDoc, TableDef } from "../storage/types";
+import type { ColEntries, StoreSchema, StoredDoc, TableDef } from "../storage/types";
 import { record } from "../lib/record";
 import { root, type Disclosure } from "../schema/disclosure";
 import { emptyMergeValue, fieldValue } from "../schema/field";
@@ -62,11 +62,6 @@ export function tables(schema: StoreSchema): Schema {
 
 type StoreView = "replicated" | "device";
 type MergeKind = "count" | "doc" | "set" | "text";
-type Intent = MergeOp extends infer Op
-  ? Op extends MergeOp
-    ? Omit<Op, "table" | "id" | "field" | "seed">
-    : never
-  : never;
 type Patch<D> = { [P in keyof D]?: undefined extends D[P] ? D[P] | undefined : D[P] };
 
 function tableDef(schema: Schema, table: string, view: StoreView): TableDef {
@@ -156,16 +151,6 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     protected readonly disclosure?: Disclosure,
     protected readonly meter?: Meter,
   ) {}
-
-  /** Whether this function edited a field of the row: a query edits nothing. */
-  protected editing(_table: string, _id: string): boolean {
-    return false;
-  }
-
-  /** A row as the handler reads it: a query edits nothing, so it reads as stored. */
-  protected edited(_def: TableDef, document: StoredDoc): Promise<StoredDoc> {
-    return Promise.resolve(document);
-  }
 
   /** One read of a collaborative field as it stands. */
   protected async fieldRead<K extends ContainerKind, M extends wire.Method<K>>(
@@ -294,10 +279,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     if (staged === null) return null;
     if (staged !== undefined) meter?.read(def, staged);
     const witnessed = typeof witness === "object" && "field" in witness ? witness.field : undefined;
-    const edited = witness === "observed" && disclosed && this.editing(def.name, id);
-    if (staged !== undefined && (tracker === undefined || witnessed === undefined)) {
-      return edited ? await this.edited(def, staged) : staged;
-    }
+    if (staged !== undefined && (tracker === undefined || witnessed === undefined)) return staged;
     let localId = id;
     if (minted === undefined) {
       const found = store.remote === undefined ? undefined : await mapped(store, def.name, id);
@@ -326,14 +308,15 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     if (tracker?.point !== undefined) {
       tracker.point({ table: def.name, id: localId, merge: observed });
     }
-    if (staged !== undefined) return edited ? await this.edited(def, staged) : staged;
+    if (staged !== undefined) return staged;
     if (!stored) return null;
     meter?.read(def, stored);
     const shownDocument =
       (disclosed ? this.disclosure?.watch(def.name, stored, mergeFields(def)) : undefined) ??
       stored;
-    const document = edited ? await this.edited(def, shownDocument) : shownDocument;
-    return witness === "observed" ? this.observed(document, available, observed) : document;
+    return witness === "observed"
+      ? this.observed(shownDocument, available, observed)
+      : shownDocument;
   }
 
   /** `document` recording each merge field the handler reads of it, when a tracker witnesses one. */
@@ -653,74 +636,6 @@ export class Writer<DM extends GenericDataModel>
     return tableDef(this.schema, table, this.view);
   }
 
-  /** Stages the field's next projection and records the intent that produced it. */
-  private contribute(
-    def: TableDef,
-    current: StoredDoc,
-    field: string,
-    next: unknown,
-    intent: Intent,
-    seed: unknown,
-  ): MergeOp {
-    const op: MergeOp = { table: def.name, id: current._id, field, seed, ...intent };
-    if (!fits(next)) throw new EmbeddedInadmissibleError("limitExceeded");
-    this.stage(
-      def,
-      current._id,
-      data(withValueAtPath(current, field, next)),
-      current._creationTime,
-      { mergeOnly: true },
-    );
-    this.writes.mergeOp(op);
-    return op;
-  }
-
-  /**
-   * A row with each field this mutation edited read as its edits so far leave it, as Convex reads
-   * a mutation's own writes: the field's value with the group so far placed on it, unplaced. A
-   * field the handler's view does not show reads as it is.
-   */
-  protected override editing(table: string, id: string): boolean {
-    for (const edit of this.writes.edits.values())
-      if (edit.table === table && edit.id === id && !edit.editor.empty) return true;
-    return false;
-  }
-
-  protected override async edited(def: TableDef, document: StoredDoc): Promise<StoredDoc> {
-    let next = document;
-    for (const { table, id, field, editor } of this.writes.edits.values()) {
-      const group = editor.scope?.group;
-      if (
-        table !== def.name ||
-        id !== document._id ||
-        editor.empty ||
-        group === undefined ||
-        !Object.hasOwn(document, field)
-      )
-        continue;
-      const seeded = await this.read(table, id, { seed: field }, false);
-      const op: MergeOp = {
-        table,
-        id,
-        field,
-        seed:
-          seeded === null ? emptyMergeValue(editor.kind) : mergeSeed(seeded, field, editor.kind),
-        plan: editor.plan(),
-        group,
-      };
-      const value = await this.store.merge.value.read({ table, rowId: id, field }, [
-        ...this.writes.mergeOpsOf(table, id),
-        op,
-      ]);
-      next = {
-        ...withValueAtPath(next, field, value),
-        _id: next._id,
-        _creationTime: next._creationTime,
-      };
-    }
-    return next;
-  }
-
   /**
    * The editor of one collaborative field: its edits commit as one group with the mutation. An
    * unstaged one compiles the same group without committing it.
@@ -833,30 +748,26 @@ export class Writer<DM extends GenericDataModel>
       const compiled = await this.#compile(write, true);
       if (compiled !== undefined) bases.set(key, compiled.base);
     }
+    // The row already holds the value the mutation wrote, which is what a later read of it
+    // returns; the engine assigns any new item's `_id` at commit, and the next read carries it.
     for (const { table, id, field, editor } of this.writes.edits.values()) {
       const group = editor.scope?.group;
       if (editor.empty || group === undefined) continue;
-      const def = tableDef(this.schema, table, this.view);
-      const kind = editor.kind;
-      const current = await this.read(table, id, "none", false);
-      if (!current) throw new EmbeddedInvalidArgumentError(`field: document not found: ${id}`);
-      const plan = editor.plan();
-      const seeded = await this.read(table, id, { seed: field }, false);
-      if (!seeded) throw new EmbeddedInvalidArgumentError(`field: document not found: ${id}`);
       const key = `${table}\u0000${id}\u0000${field}`;
-      const op: MergeOp = {
-        table: def.name,
+      let seed = bases.get(key);
+      if (!bases.has(key)) {
+        const seeded = await this.read(table, id, { seed: field }, false);
+        if (!seeded) throw new EmbeddedInvalidArgumentError(`field: document not found: ${id}`);
+        seed = mergeSeed(seeded, field, editor.kind);
+      }
+      this.writes.mergeOp({
+        table: tableDef(this.schema, table, this.view).name,
         id,
         field,
-        seed: bases.has(key) ? bases.get(key) : mergeSeed(seeded, field, kind),
-        plan,
+        seed,
+        plan: editor.plan(),
         group,
-      };
-      const projection = await this.store.merge.value.read({ table: def.name, rowId: id, field }, [
-        ...this.writes.mergeOpsOf(def.name, id),
-        op,
-      ]);
-      this.contribute(def, seeded, field, projection, op, op.seed);
+      });
     }
   }
 
@@ -1038,26 +949,6 @@ function optionalAtPath(validator: ValidatorJSON, [head, ...tail]: string[]): Va
           : { ...entry, fieldType: optionalAtPath(entry.fieldType, tail) },
     },
   };
-}
-
-function withValueAtPath(
-  value: Record<string, unknown>,
-  field: string,
-  next: unknown,
-): Record<string, unknown> {
-  const segments = field.split(".");
-  const last = segments.pop() ?? field;
-  const root = Value.clone(value);
-  let cursor = root;
-  for (const segment of segments) {
-    const child = Value.clone(
-      Value.plain(Object.hasOwn(cursor, segment) ? cursor[segment] : {}) ?? {},
-    );
-    Value.put(cursor, segment, child);
-    cursor = child;
-  }
-  Value.put(cursor, last, Value.clone(next));
-  return root;
 }
 
 function getArgs(tableOrId: string, maybeId?: string): { table: string; id: string } {

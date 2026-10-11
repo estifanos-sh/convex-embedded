@@ -25,7 +25,6 @@ import {
   encodeCountSpec,
   encodeDocRead,
   encodeMapping,
-  encodeOp,
   encodeOptions,
   encodeSchema,
   encodeScope,
@@ -232,13 +231,6 @@ export class NativeStore implements StoreBinding {
     };
     this.merge = {
       manifest: { read: async (at) => maybe(await merge.manifestRead(at)) },
-      value: {
-        read: async (at, ops) =>
-          merge.valueRead(
-            at,
-            (ops ?? []).map((op) => encodeOp(op)),
-          ),
-      },
       writer: {
         read: async (at, kind) => {
           const writer = await merge.fieldWriter({ ...at, kind });

@@ -223,13 +223,6 @@ impl std::fmt::Debug for MergeField {
 }
 
 impl MergeField {
-    /// Every held structure is persistent, so a fork shares them all and each side's writes
-    /// path-copy: a speculative edit costs the edit, never the history held.
-    #[must_use]
-    pub(crate) fn fork(&self) -> Self {
-        self.clone()
-    }
-
     /// This field scoped to its canonical lineage key.
     #[must_use]
     pub(crate) fn scoped(mut self, lineage: [u8; 32]) -> Self {

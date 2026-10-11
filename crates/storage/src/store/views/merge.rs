@@ -1,13 +1,12 @@
 use super::FieldAt;
 use super::{scoped, subviews};
-use crate::store::{MergeOp, StorageError};
+use crate::store::StorageError;
 
 scoped! {
     Merge,
     Manifest,
     Effect,
     Author,
-    ProjectedValue,
     Materialized,
 }
 
@@ -15,7 +14,6 @@ subviews!(Merge {
     manifest: Manifest,
     effect: Effect,
     author: Author,
-    value: ProjectedValue,
     materialized: Materialized,
 });
 
@@ -91,40 +89,6 @@ impl Author<'_> {
                     lineage: scope.lineage_key,
                 })
             })
-        })
-    }
-}
-
-impl ProjectedValue<'_> {
-    pub fn read(
-        &self,
-        at: &FieldAt<'_>,
-        ops: &[MergeOp],
-    ) -> Result<Option<value::Value>, StorageError> {
-        self.store.read(|txn| {
-            let table = txn.store().def(at.table)?;
-            let Some(definition) = table
-                .merge_fields
-                .iter()
-                .find(|candidate| candidate.field == at.field)
-            else {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "{}.{} is not a merge field",
-                    at.table, at.field
-                )));
-            };
-            let replica_id = txn.merge_fork_replica()?;
-            txn.merge_forked_field(at.table, at.row_id, definition, ops, replica_id)?
-                .map(|doc| {
-                    let mut value = crate::field::merge_doc_value(
-                        &doc,
-                        definition.kind,
-                        definition.shape.as_ref(),
-                    )?;
-                    txn.localize_ids(&table, at.field, &mut value)?;
-                    crate::field::Bounds::checked(value)
-                })
-                .transpose()
         })
     }
 }

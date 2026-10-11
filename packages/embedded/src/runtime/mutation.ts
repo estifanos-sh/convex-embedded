@@ -96,6 +96,11 @@ interface MutationDeps {
   wake: { scheduler(this: void, delayMs: number): void; remote(this: void): void };
 }
 
+/** A run's hold on the store's gate, which its commit releases when it commits. */
+interface Held {
+  released: boolean;
+}
+
 /** Runs mutations: each one in its own transaction, nested ones inside the parent's. */
 export class Mutations {
   constructor(
@@ -109,7 +114,7 @@ export class Mutations {
       : this.core.trace.span(
           "runner.mutation",
           { mutation: functionName(ref) },
-          (live) => this.held(() => this.execute(ref, args, options, live)),
+          (live) => this.held((gate) => this.execute(ref, args, options, live, gate)),
           options.parent,
         );
   }
@@ -119,13 +124,14 @@ export class Mutations {
    * after it, never between its reads. A gate that cannot come down belongs to a store that has
    * ended, which answers every later call itself.
    */
-  private async held<T>(work: () => Promise<T>): Promise<T> {
+  private async held<T>(work: (gate: Held) => Promise<T>): Promise<T> {
     const { gate } = this.core.store;
-    await gate.write();
+    gate.write();
+    const held: Held = { released: false };
     try {
-      return await work();
+      return await work(held);
     } finally {
-      await gate.delete().catch(() => undefined);
+      if (!held.released) await gate.delete().catch(() => undefined);
     }
   }
 
@@ -134,6 +140,7 @@ export class Mutations {
     args: Record<string, unknown>,
     options: MutationRun,
     live?: Live,
+    gate?: Held,
   ): Promise<unknown> {
     const { core, deps } = this;
     const { store } = core;
@@ -485,8 +492,14 @@ export class Mutations {
           writes: batchInfo.batch.docWrites.length + (batchInfo.batch.idMappings?.length ?? 0),
           deletes: batchInfo.batch.deletes.length,
         },
-        () => store.commit(batchInfo.batch, commitOptions),
+        () =>
+          store.commit(
+            batchInfo.batch,
+            gate === undefined ? commitOptions : { ...commitOptions, gate: true },
+          ),
       );
+      // The commit's own job released the gate this run held.
+      if (gate !== undefined) gate.released = true;
       if (requiresCommitTs && commit.commitTs === undefined) {
         throw new EmbeddedInvariantError(
           "storage committed db.vars.commitTs without returning its allocated timestamp",
