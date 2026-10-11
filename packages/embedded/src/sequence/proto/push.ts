@@ -1,15 +1,16 @@
 /**
- * The deployment's push of one text record under model A (protocol §2.2, §4.2, §4.4): render the
- * record's base `B` (canonical(S) and the replica's own entries past S) with the walker, compile
- * the handler's write `W` against it, merge the record's changes when the compile reproduces them
- * byte for byte and the run's compile under the deployment's writer otherwise (Head), and emit
- * the canonical entry: its ops at the head, each with the ids it expects and mints.
+ * The deployment's push of one text record under model A (protocol §2.2, §4.2, §4.4): the
+ * handler reads the record's base `B` (canonical(S) and the replica's own entries past S), the
+ * push compiles the handler's write `W` against that same `B`, merges the record's changes when
+ * the compile reproduces them byte for byte and the run's compile under the deployment's writer
+ * otherwise (Head), and emits the canonical entry: its ops at the head, each with the ids it
+ * expects and mints, read from and applied to the visible tree (`pages.ts`) at the cost of the
+ * pages they touch.
  *
- * The walker reads the canonical history as one writer's branch sees it (§4.4): every other
- * writer's entry is its canonical ops, applied in seq order on the prefix before it, and only this
- * writer's own entries keep the bases they were authored against. So a push replays the entries
- * past its writer's oldest base still in play, and never the history behind it, however long the
- * writers have been typing concurrently.
+ * When no other writer's entry stands past `S`, `B` is the head's text and the push reads no log.
+ * Otherwise the walker reads the canonical history as one writer's branch sees it (§4.4): every
+ * other writer's entry is its canonical ops, applied in seq order on the prefix before it, and
+ * only this writer's own entries keep the bases they were authored against.
  */
 import { EmbeddedInvariantError } from "../../lib/error";
 import { type Entries, type Entry as GraphEntry, History } from "../history";
@@ -19,7 +20,9 @@ import { type Out, Walker } from "../walker";
 import { Diff } from "./diff";
 import { Scalar, Writer } from "./id";
 import { type Change, Entry, type Op, Record } from "./op";
-import { Run, Runs } from "./visible";
+import { Delta } from "./delta";
+import type { Tree } from "./pages";
+import { Run } from "./visible";
 
 /** A scalar the walker places: its character and its id. */
 export interface Element {
@@ -34,10 +37,13 @@ export interface Logged {
   readonly base: number;
   readonly writer: Uint8Array;
   readonly counter: number;
-  /** The changes as authored, against canonical(base) and the writer's own entries past it. */
-  readonly changes: Uint8Array;
-  /** The text the authored changes' deletes removed, in order. */
-  readonly removed: string;
+  /**
+   * The changes as authored, against canonical(base) and the writer's own entries past it, kept
+   * only where they are not the entry's ops: a record merged at the head authored exactly those.
+   */
+  readonly changes?: Uint8Array | undefined;
+  /** The text the authored changes' deletes removed, kept only where it is not `erased`. */
+  readonly removed?: string | undefined;
   /** The canonical entry: its ops at the prefix before it, with ids. */
   readonly entry: Uint8Array;
   /** The text the canonical ops' deletes removed, in order. */
@@ -46,17 +52,21 @@ export interface Logged {
   readonly length: number;
 }
 
-export interface Head {
-  readonly seq: number;
-  readonly runs: Runs;
-}
-
-/** What a commit writes: its outcome, the log row and the head after it. */
+/** What a commit writes: its outcome, the log row, and its change to the head's text. */
 export interface Committed {
   readonly merged: boolean;
   readonly entry: Entry;
   readonly logged: Logged;
-  readonly head: Head;
+  readonly delta: Delta;
+}
+
+/** The log a push reads when another writer's entry stands past its record's base. */
+export interface Branch {
+  /** canonical(floor − 1)'s visible length: the placeholder every loaded entry stands on. */
+  readonly length: number;
+  /** The log from `floor` through the head. */
+  readonly logged: readonly Logged[];
+  readonly floor: number;
 }
 
 const unknown = new Scalar(new Writer(new Uint8Array(17)), 0, 0, 0);
@@ -140,11 +150,15 @@ export class Logs implements Source<Element>, Entries {
     let last: number | undefined;
     if (new Writer(logged.writer).hex === this.writer) {
       const writer = new Writer(logged.writer);
+      const changes =
+        logged.changes === undefined
+          ? Push.changes(Entry.decode(logged.entry).ops)
+          : Record.parse(logged.changes);
       last = this.add(
         this.version(logged.base),
         edits(
-          Record.parse(logged.changes),
-          logged.removed,
+          changes,
+          logged.removed ?? logged.erased,
           (ordinal) => new Scalar(writer, logged.counter, ordinal, 0),
         ),
       );
@@ -152,11 +166,7 @@ export class Logs implements Source<Element>, Entries {
     } else {
       const entry = Entry.decode(logged.entry);
       const firsts = entry.ops.flatMap((op) => (op.kind === "insert" ? [op.first] : []));
-      const changes: Change[] = entry.ops.map((op) =>
-        op.kind === "delete"
-          ? { kind: "delete", rank: op.rank, len: op.len }
-          : { kind: "insert", rank: op.rank, text: op.text },
-      );
+      const changes = Push.changes(entry.ops);
       last = this.add(
         this.#frontier,
         edits(changes, logged.erased, (insert) => firsts[insert] ?? unknown),
@@ -208,18 +218,21 @@ export class Logs implements Source<Element>, Entries {
 }
 
 export class Push {
-  readonly #logs: Logs;
+  readonly #logs: Logs | undefined;
+  readonly #length: number;
 
   constructor(
-    readonly head: Head,
+    readonly tree: Tree,
+    /** The head's seq. */
+    readonly seq: number,
     readonly writer: Uint8Array,
-    /** canonical(floor − 1)'s visible length: the placeholder every loaded entry stands on. */
-    readonly length: number,
-    /** The log from `floor` through the head. */
-    readonly logged: readonly Logged[],
-    floor: number,
+    branch: Branch | undefined,
   ) {
-    this.#logs = new Logs(new Writer(writer).hex, floor, logged);
+    this.#logs =
+      branch === undefined
+        ? undefined
+        : new Logs(new Writer(writer).hex, branch.floor, branch.logged);
+    this.#length = branch?.length ?? 0;
   }
 
   /** The seq a push of a record on `base` loads from, given the entries past `base`. */
@@ -231,93 +244,78 @@ export class Push {
     return floor + 1;
   }
 
-  #current(base: number): boolean {
-    const hex = new Writer(this.writer).hex;
-    return this.logged.every((entry) => entry.seq <= base || new Writer(entry.writer).hex === hex);
+  static changes(ops: readonly Op[]): Change[] {
+    return ops.map((op) =>
+      op.kind === "delete"
+        ? { kind: "delete", rank: op.rank, len: op.len }
+        : { kind: "insert", rank: op.rank, text: op.text },
+    );
   }
 
-  #content(): Element[] {
-    const content: Element[] = [];
-    for (const run of this.head.runs.runs) {
-      let at = 0;
-      for (const ch of run.text) content.push({ ch, id: run.first.add(at++) });
-    }
-    return content;
-  }
-
-  /** `B`: the text the record's handler reads. */
-  base(base: number): string {
-    if (this.#current(base)) return this.head.runs.text;
+  /** `B`, the text the record's handler reads, from the head's text `head`. */
+  base(base: number, head: string): string {
+    const logs = this.#logs;
+    if (logs === undefined) return head;
+    const content = Array.from(head, (ch): Element => ({ ch, id: unknown }));
     const rendered = Walker.render(
-      this.#logs,
-      this.#logs.frontier,
-      this.#content(),
-      { root: this.length },
-      this.#logs.version(base),
+      logs,
+      logs.frontier,
+      content,
+      { root: this.#length },
+      logs.version(base),
     );
     if (rendered === undefined) throw new EmbeddedInvariantError("proto: a base did not render");
     return rendered.map((element) => element.ch).join("");
   }
 
-  /** Commit `record`, whose handler wrote `written` against `B`: Merge or Head. */
-  commit(record: Record, written: string): Committed | undefined {
-    const base = this.base(record.base);
+  /** Commit `record`, whose handler wrote `written` against `base`, the `B` it read. */
+  async commit(record: Record, base: string, written: string): Promise<Committed | undefined> {
     const compiled = Diff.changes(base, written);
     if (compiled.length === 0) return undefined;
     const bytes = Record.changes(compiled);
     const merged = equal(bytes, Record.changes(record.changes));
-    const seq = this.head.seq + 1;
+    const seq = this.seq + 1;
     const author = merged ? this.writer : Writer.deployment().bytes;
     const counter = merged ? record.counter : seq;
     const writer = new Writer(author);
-    const removed = Push.#removed(base, compiled);
+    const removed = Diff.removed(base, compiled);
     const authored = edits(compiled, removed, (ordinal) => new Scalar(writer, counter, ordinal, 0));
-    const runs = new Runs(this.head.runs.runs.map((run) => new Run(run.first, run.text)));
-    const ops: Op[] = [];
-    let erased = "";
     let outs: Out<Element>[];
-    if (this.#current(record.base)) outs = authored.map((edit) => Push.#out(edit));
+    const logs = this.#logs;
+    if (logs === undefined) outs = authored.map((edit) => Push.#out(edit));
     else {
       outs = [];
-      const last = this.#logs.add(this.#logs.version(record.base), authored);
+      const last = logs.add(logs.version(record.base), authored);
       if (last !== undefined)
-        Walker.merge(this.#logs, this.#logs.frontier, { root: this.length }, [last], outs);
+        Walker.merge(logs, logs.frontier, { root: this.#length }, [last], outs);
     }
+    const ops: Op[] = [];
+    let erased = "";
+    let delta = new Delta();
     for (const out of outs) {
-      const [op, text] = Push.#op(runs, out);
+      const [op, text] = await this.#op(out);
       ops.push(op);
       erased += text;
+      delta = delta.compose(Delta.of(Push.changes([op])[0] as Change));
     }
-    const entry = new Entry(seq, writer, counter, runs.root, ops);
+    const entry = new Entry(seq, writer, counter, this.tree.root, ops);
+    const exact = equal(Record.changes(Push.changes(ops)), bytes);
     return {
       merged,
       entry,
+      delta,
       logged: {
         seq,
         base: record.base,
         writer: author,
         counter,
-        changes: bytes,
-        removed,
+        changes: merged && !exact ? bytes : undefined,
+        removed: merged && removed !== erased ? removed : undefined,
         entry: entry.encode(),
         erased,
-        length: runs.len,
+        length: this.tree.count,
       },
-      head: { seq, runs },
     };
-  }
-
-  /** The text `changes`' deletes take from `base`, in order. */
-  static #removed(base: string, changes: readonly Change[]): string {
-    const chars = Array.from(base);
-    let removed = "";
-    for (const change of changes) {
-      if (change.kind === "delete") {
-        removed += chars.slice(change.rank, change.rank + change.len).join("");
-        chars.splice(change.rank, change.len);
-      } else chars.splice(change.rank, 0, ...Array.from(change.text));
-    }
-    return removed;
   }
 
   static #out(edit: Edit<Element>): Out<Element> {
@@ -327,19 +325,20 @@ export class Push {
   }
 
   /** An output op at the head as a canonical op, its expected ids read before it applies. */
-  static #op(runs: Runs, out: Out<Element>): [Op, string] {
+  async #op(out: Out<Element>): Promise<[Op, string]> {
+    const tree = this.tree;
     if (out.kind === "delete") {
-      const text = Array.from(runs.text)
-        .slice(out.pos, out.pos + out.len)
-        .join("");
-      const first = runs.delete(out.pos, out.len);
-      if (first === undefined) throw new EmbeddedInvariantError("proto: a delete past the end");
+      const first = await tree.id(out.pos);
+      if (first === undefined || out.pos + out.len > tree.count)
+        throw new EmbeddedInvariantError("proto: a delete past the end");
+      const text = await tree.text(out.pos, out.len);
+      await tree.replace(out.pos, out.pos + out.len, []);
       return [{ kind: "delete", rank: out.pos, len: out.len, first }, text];
     }
-    const left = out.pos === 0 ? undefined : runs.id(out.pos - 1);
+    const left = out.pos === 0 ? undefined : await tree.id(out.pos - 1);
     const first = (out.content[0] as Element).id;
     const text = out.content.map((element) => element.ch).join("");
-    runs.insert(out.pos, first, text);
+    await tree.replace(out.pos, out.pos, [new Run(first, text)]);
     return [{ kind: "insert", rank: out.pos, left, first, text }, ""];
   }
 }

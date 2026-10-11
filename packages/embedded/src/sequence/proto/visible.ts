@@ -1,5 +1,5 @@
 /**
- * The visible identity-bearing state of a text field and its digest (protocol §2.5).
+ * The visible identity-bearing state of a text field and its digest's primitives (protocol §2.5).
  * `crates/proto/src/visible.rs` is the same, byte for byte.
  */
 import { Bytes, Read } from "./codec";
@@ -122,50 +122,23 @@ export class Runs {
     read.finish();
     return new Runs(runs);
   }
-
-  get root(): Uint8Array {
-    const digest = new Digest();
-    digest.feed(this.runs);
-    return digest.finish();
-  }
 }
 
-type Child = readonly [key: Uint8Array, digest: Uint8Array];
-
+/** The digest's primitives (§2.5), which the paged tree (`pages.ts`) composes. */
 export class Digest {
-  #pending: Run | undefined;
-  readonly #levels: { open: Child[]; closed: number }[] = [];
-
-  feed(runs: readonly Run[]): void {
-    for (const run of runs) {
-      const pending = this.#pending;
-      if (pending !== undefined && pending.joins(run)) pending.text += run.text;
-      else {
-        this.#pending = new Run(run.first, run.text);
-        if (pending !== undefined) this.#leaves(pending);
-      }
-    }
+  /** A leaf's digest: `H(leaf, 0x01 ‖ scalar(first) ‖ u16be(n) ‖ lp(utf8))`. */
+  static leaf(run: Run): Uint8Array {
+    const utf8 = encoder.encode(run.text);
+    const leaf = new Uint8Array(1 + 29 + 2 + 4 + utf8.length);
+    leaf[0] = TEXT;
+    leaf.set(run.first.bytes, 1);
+    new DataView(leaf.buffer).setUint16(30, run.len);
+    leaf.set(Hash.lp(utf8), 32);
+    return Hash.of("leaf", leaf);
   }
 
-  #leaves(run: Run): void {
-    const chars = Array.from(run.text);
-    let at = 0;
-    while (at < chars.length) {
-      const offset = run.first.offset + at;
-      const take = Math.min(LEAF - (offset % LEAF), chars.length - at);
-      const first = run.first.add(at);
-      const utf8 = encoder.encode(chars.slice(at, at + take).join(""));
-      const leaf = new Uint8Array(1 + 29 + 2 + 4 + utf8.length);
-      leaf[0] = TEXT;
-      leaf.set(first.bytes, 1);
-      new DataView(leaf.buffer).setUint16(30, take);
-      leaf.set(Hash.lp(utf8), 32);
-      this.#push(0, first.bytes, Hash.of("leaf", leaf));
-      at += take;
-    }
-  }
-
-  static #level(key: Uint8Array): number {
+  /** `⌊clz256(H(level, key))/5⌋`, capped at 51: the content-defined boundary a key makes. */
+  static level(key: Uint8Array): number {
     let zeros = 0;
     for (const byte of Hash.of("level", key)) {
       if (byte === 0) zeros += 8;
@@ -177,46 +150,33 @@ export class Digest {
     return Math.min(Math.floor(zeros / 5), LEVEL_CAP);
   }
 
-  #push(level: number, key: Uint8Array, digest: Uint8Array): void {
-    while (this.#levels.length <= level) this.#levels.push({ open: [], closed: 0 });
-    (this.#levels[level] as { open: Child[] }).open.push([key, digest]);
-    if (Digest.#level(key) > level) this.#close(level);
-  }
-
-  static #page(level: number, children: readonly Child[]): Uint8Array {
-    const bytes = new Uint8Array(5 + children.length * 32);
+  /** `H(page, u8(level) ‖ u32be(count) ‖ child digests)`. */
+  static page(level: number, digests: readonly Uint8Array[]): Uint8Array {
+    const bytes = new Uint8Array(5 + digests.length * 32);
     bytes[0] = level;
-    new DataView(bytes.buffer).setUint32(1, children.length);
-    children.forEach(([, digest], at) => bytes.set(digest, 5 + at * 32));
+    new DataView(bytes.buffer).setUint32(1, digests.length);
+    digests.forEach((digest, at) => bytes.set(digest, 5 + at * 32));
     return Hash.of("page", bytes);
   }
 
-  #close(level: number): void {
-    const held = this.#levels[level] as { open: Child[]; closed: number };
-    const children = held.open;
-    held.open = [];
-    held.closed++;
-    const last = children.at(-1);
-    if (last !== undefined) this.#push(level + 1, last[0], Digest.#page(level, children));
+  /** `H(root, 0x01 ‖ tree)`, `tree = H(tree, u8(top) ‖ digest(top))`, or `H(tree, 0xFF)` empty. */
+  static root(top: { readonly id: Uint8Array; readonly level: number } | undefined): Uint8Array {
+    const tree =
+      top === undefined
+        ? Hash.of("tree", new Uint8Array([0xff]))
+        : Hash.of("tree", new Uint8Array([top.level]), top.id);
+    return Hash.of("root", new Uint8Array([TEXT]), tree);
   }
 
-  finish(): Uint8Array {
-    const pending = this.#pending;
-    this.#pending = undefined;
-    if (pending !== undefined) this.#leaves(pending);
-    let tree: Uint8Array;
-    for (let level = 0; ; level++) {
-      const held = this.#levels[level];
-      if (held === undefined) {
-        tree = Hash.of("tree", new Uint8Array([0xff]));
-        break;
-      }
-      if (held.closed === 0) {
-        tree = Hash.of("tree", new Uint8Array([level]), Digest.#page(level, held.open));
-        break;
-      }
-      if (held.open.length > 0) this.#close(level);
+  /** Cut a maximal run into leaves at offsets that are multiples of 256. */
+  static cut(run: Run, out: Run[]): void {
+    const chars = Array.from(run.text);
+    let at = 0;
+    while (at < chars.length) {
+      const offset = run.first.offset + at;
+      const take = Math.min(LEAF - (offset % LEAF), chars.length - at);
+      out.push(new Run(run.first.add(at), chars.slice(at, at + take).join("")));
+      at += take;
     }
-    return Hash.of("root", new Uint8Array([TEXT]), tree);
   }
 }

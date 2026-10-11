@@ -14,35 +14,68 @@ import {
 
 export default defineSchema({
   /**
-   * Protocol v19's prototype (`sequence/proto`), text fields only: a field's head (its seq and
-   * visible runs inline), its log of entries, each replica's admission cursor, and its receipts.
-   * Paging, checkpoints and collection are out of the prototype's slice.
+   * Protocol v19's prototype (`sequence/proto`), text fields only. A field's row holds its seq,
+   * its visible tree's top page, the writers of its newest entries, and its text copy's newest
+   * delta; its pages (`Pages`, keyed by their digest), its text copy's base and older deltas, and
+   * its log are documents of their own; each replica's admission cursor and its receipts are keyed
+   * by the replica. Checkpoints and collection are out of the prototype's slice: superseded pages
+   * stay, counted.
    */
   protoFields: defineTable({
     field: v.string(),
     seq: v.number(),
-    runs: v.bytes(),
+    top: v.optional(v.object({ id: v.bytes(), level: v.number() })),
+    count: v.number(),
+    /** The visible length at seq 0, which a seed sets. */
+    initial: v.number(),
+    /** The writer of the newest entry, and the newest seq any other writer's entry holds. */
+    last: v.optional(v.object({ writer: v.string(), seq: v.number() })),
+    prior: v.number(),
+    /** The text copy's newest delta, and each level's pushes and bytes. */
+    delta: v.bytes(),
+    levels: v.array(v.object({ pushes: v.number(), bytes: v.number() })),
+    base: v.number(),
+    /** Pages the tree reaches, page documents written, and writes a stored page answered. */
+    pages: v.number(),
+    written: v.number(),
+    reused: v.number(),
   }).index("by_field", ["field"]),
+  protoPages: defineTable({
+    field: v.string(),
+    id: v.bytes(),
+    data: v.bytes(),
+  }).index("by_field_and_id", ["field", "id"]),
+  protoText: defineTable({
+    field: v.string(),
+    part: v.number(),
+    text: v.string(),
+  }).index("by_field_and_part", ["field", "part"]),
+  protoDeltas: defineTable({
+    field: v.string(),
+    level: v.number(),
+    delta: v.bytes(),
+  }).index("by_field_and_level", ["field", "level"]),
   protoLog: defineTable({
     field: v.string(),
     seq: v.number(),
     base: v.number(),
     writer: v.bytes(),
     counter: v.number(),
-    changes: v.bytes(),
-    removed: v.string(),
+    changes: v.optional(v.bytes()),
+    removed: v.optional(v.string()),
     entry: v.bytes(),
     erased: v.string(),
     length: v.number(),
   }).index("by_field_and_seq", ["field", "seq"]),
-  protoWriters: defineTable({
-    field: v.string(),
+  protoReplicas: defineTable({
     writer: v.string(),
     readyThrough: v.number(),
-  }).index("by_field_and_writer", ["field", "writer"]),
+  }).index("by_writer", ["writer"]),
   protoLedger: defineTable({
     writer: v.string(),
     counter: v.number(),
+    field: v.string(),
+    claim: v.string(),
     outcome: v.string(),
     seq: v.number(),
   }).index("by_writer_and_counter", ["writer", "counter"]),

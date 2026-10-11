@@ -28,8 +28,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          base: string;
+          digest: string;
           field: string;
           record: ArrayBuffer;
+          seq: number;
           writer: ArrayBuffer;
           written: string;
         },
@@ -54,14 +57,37 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         { base: number; field: string; writer: ArrayBuffer },
-        string,
+        { digest: string; seq: number; text: string },
+        Name
+      >;
+      seed: FunctionReference<
+        "mutation",
+        "internal",
+        { chars: number; field: string; run: number },
+        { count: number; pages: number },
         Name
       >;
       snapshot: FunctionReference<
         "query",
         "internal",
         { field: string },
-        { root: ArrayBuffer; runs: ArrayBuffer; seq: number },
+        { pages: Array<ArrayBuffer>; root: ArrayBuffer; seq: number },
+        Name
+      >;
+      stats: FunctionReference<
+        "query",
+        "internal",
+        { field: string },
+        null | {
+          base: number;
+          count: number;
+          level: null | number;
+          levels: Array<{ bytes: number; pushes: number }>;
+          pages: number;
+          reused: number;
+          seq: number;
+          written: number;
+        },
         Name
       >;
     };
