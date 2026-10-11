@@ -642,8 +642,8 @@ impl Engine {
         }
     }
 
-    /// A host's step: with nothing pending it freezes the log first. While closing it folds
-    /// the log to the close target and merges only what the file bound holds that fold behind.
+    /// A host's step: the fold or merges under way or called for. While closing it folds the log
+    /// to the close target and merges only what the file bound holds that fold behind.
     fn stepped(&self, state: &mut State, budget: usize) -> Result<usize, Error> {
         match state.phase {
             Phase::Closed => Ok(0),
@@ -657,13 +657,7 @@ impl Engine {
                 }
                 Ok(work + self.advance(state, budget - work)?)
             }
-            Phase::Open => {
-                if state.frozen.is_none() && !state.memtable.is_empty() && Self::pending(state) == 0
-                {
-                    self.freeze(state)?;
-                }
-                self.work(state, budget)
-            }
+            Phase::Open => self.work(state, budget),
         }
     }
 

@@ -1,6 +1,7 @@
-//! An immutable sorted run. Blocks of entries, each `[length u32][checksum u32][size varint]` then
-//! the entries compressed by [`Codec`] into `size` bytes, or `size` 0 and the entries as they are
-//! when compression would not pay; the checksum covers what follows it. An entry is
+//! An immutable sorted run. Blocks of entries, each `[length u32][checksum u32]` then the entries
+//! as they are, which the checksum covers: nothing is compressed, since a fold and every merge
+//! level would search each block again, and the bytes a store keeps most of (file chunks, images)
+//! do not compress. An entry is
 //! `[shared varint][suffix length varint][suffix][value varint]` and, when present, the
 //! value: the key is the first `shared` bytes of the key before it in the block then the suffix,
 //! so keys that share a table, partition and index prefix store it once per block; the value
@@ -19,7 +20,6 @@ use std::sync::Arc;
 
 use crate::cache::Cache;
 use crate::checksum::Checksum;
-use crate::codec::Codec;
 use crate::engine::Admit;
 use crate::filter::{self, Filter};
 use crate::frame::{length, take, varint, Item, Source};
@@ -40,7 +40,7 @@ const FOOTER: usize = 20;
 /// Blocks of one input a merge's hot check looks at for one block it writes: an output block
 /// holds about one input block's entries, and a few more cover the edges of its range.
 const HOT: usize = 8;
-const MAGIC: u32 = 0x4c53_4d34;
+const MAGIC: u32 = 0x4c53_4d35;
 
 pub(crate) struct Segment {
     pub(crate) id: u64,
@@ -48,7 +48,7 @@ pub(crate) struct Segment {
     table: Table,
     cache: Arc<Cache>,
     /// The work its entries stand for: each key, value and nine bytes, as folds and merges count
-    /// it, whatever its blocks compress to, so which runs merge is a function of the entries.
+    /// it, so which runs merge is a function of the entries.
     pub(crate) work: u64,
 }
 
@@ -82,12 +82,8 @@ pub(crate) struct Builder {
     /// Keys pushed.
     count: usize,
     work: u64,
-    codec: Codec,
-    /// The open block as it is written: compressed, or whole when compression would not pay.
-    packed: Vec<u8>,
     /// Entry bytes the blocks in `out` hold, and those written since the file last synced:
-    /// writes and syncs are paced by the entries, so a builder makes the same IO calls whatever
-    /// its blocks compress to.
+    /// writes and syncs are paced by the entries.
     buffered: usize,
     unsynced: u64,
     /// The index table and footer once every entry is in, and how much of it is written.
@@ -155,8 +151,6 @@ impl Builder {
             filter: Filter::sized(keys),
             count: 0,
             work: 0,
-            codec: Codec::default(),
-            packed: Vec::new(),
             buffered: 0,
             unsynced: 0,
             tail: None,
@@ -230,26 +224,18 @@ impl Builder {
         if self.block.is_empty() {
             return Ok(());
         }
-        let packed = &mut self.packed;
-        packed.clear();
-        varint(packed, self.block.len());
-        self.codec.compress(&self.block, packed);
-        if packed.len() > self.block.len() {
-            packed.clear();
-            packed.push(0);
-            packed.extend_from_slice(&self.block);
-        }
+        let entries = &self.block;
         self.index.push(
             &self.first,
             self.at + self.out.len() as u64,
-            length(packed.len() + 8),
+            length(entries.len() + 8),
         );
         self.lasts.push(&self.last);
         self.out
-            .extend_from_slice(&length(packed.len()).to_le_bytes());
+            .extend_from_slice(&length(entries.len()).to_le_bytes());
         self.out
-            .extend_from_slice(&crate::checksum::of(packed).to_le_bytes());
-        self.out.extend_from_slice(packed);
+            .extend_from_slice(&crate::checksum::of(entries).to_le_bytes());
+        self.out.extend_from_slice(entries);
         self.fresh = true;
         self.buffered += self.block.len();
         std::mem::swap(&mut self.block, &mut self.last_block);
@@ -540,7 +526,7 @@ fn read_key(bytes: &[u8], at: &mut usize, base: &[u8], key: &mut Vec<u8>) -> Opt
 }
 
 impl Block {
-    /// The block a segment stores in `bytes`, its header and entries, compressed or not.
+    /// The block a segment stores in `bytes`: its header and entries.
     fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let corrupt = |detail: &str| Error::corrupt("segment block", detail.to_owned());
         let word = |at: usize| -> Result<u32, Error> {
@@ -556,14 +542,7 @@ impl Block {
         if crate::checksum::of(body) != checksum {
             return Err(corrupt("checksum"));
         }
-        let mut at = 8;
-        let raw = read_varint(bytes, &mut at).ok_or_else(|| corrupt("size"))?;
-        if raw == 0 {
-            return Self::parse(&bytes[at..end]);
-        }
-        let entries =
-            Codec::decompress(&bytes[at..end], raw).ok_or_else(|| corrupt("compressed entries"))?;
-        Self::parse(&entries)
+        Self::parse(body)
     }
 
     /// The block whose entries are `body`. A first pass measures its keys and values, so the

@@ -915,7 +915,11 @@ store jobs (`maintenance.due` for a host whose commit returns only a sequence), 
 drained asks `maintenance.wake("idle")`, and a native host's store thread (the Node addon's and the
 mobile library's) runs those idle steps itself between jobs, checking its queue after each. No host
 paces maintenance by a timer: the browser's `Recovery` issues each step the machine asks for as one
-store job behind those already queued, and one idle wake when a run of steps ends. A fold at the
+store job behind those already queued, and one idle wake when a run of steps ends. Only a log past
+its backlog, or a close, calls for a fold: an idle wake runs work already under way or called for
+and never creates any. The log is synced only by a fence (`flush`, close, a FULL commit) or to order
+a fold (the log is synced before a manifest names the next), and a fence with nothing appended
+since the last sync syncs nothing, so one sync answers every fence of a drained queue. A fold at the
 file bound waits on the merges under way. The engine sizes that bound to the store's depth, four
 segments and merge outputs per level, within what its files hold: the browser's OPFS pool keeps 48
 sync access handles, enough for a store of ten levels, and WebKit refuses one past about 250. So at any depth the files stay within the

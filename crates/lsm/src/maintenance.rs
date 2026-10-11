@@ -18,7 +18,7 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Pressure {
     None,
-    /// The log reached half its backlog, or commits paid for work not yet done.
+    /// Commits paid for work under way or called for and not yet done.
     Soft,
     /// The log passed its backlog: commits pay twice their pace until its fold catches up.
     Hard,
@@ -81,7 +81,7 @@ impl<'e> Maintenance<'e> {
         let extent = Engine::pending(state);
         let pressure = if log > backlog {
             Pressure::Hard
-        } else if log >= backlog / 2 || (state.debt > 0 && extent > 0) {
+        } else if state.debt > 0 && extent > 0 {
             Pressure::Soft
         } else {
             Pressure::None
@@ -99,12 +99,12 @@ impl<'e> Maintenance<'e> {
     /// Decides whether the host runs a step. A commit's wake while a step it handed out has not
     /// run answers `None`, so a host that queues each step at its queue's tail runs every job
     /// queued before it first. An idle host has no step queued, so its wake may take one even if
-    /// a step handed out earlier was never run. A commit calls for a step under pressure; an idle host takes one while work is
-    /// under way or called for, or while the log is worth folding.
+    /// a step handed out earlier was never run. A commit calls for a step under pressure; an idle host takes one only while work is
+    /// under way or called for: idleness finishes work already owed and never creates any, and
+    /// only a log past its backlog, or a close, calls for a fold.
     pub fn wake(&self, wake: Wake) -> Result<Next, Error> {
         let mut state = self.engine.state()?;
         let load = self.load(&state);
-        let backlog = self.engine.options().backlog;
         let most = self.engine.options().step();
         let least = (most / 4).max(1);
         let closing = matches!(load.phase, Phase::Closing { .. });
@@ -112,7 +112,7 @@ impl<'e> Maintenance<'e> {
             _ if load.phase == Phase::Closed => false,
             _ if closing => true,
             Wake::Commit => load.pressure > Pressure::None,
-            Wake::Idle => load.extent > 0 || load.log >= backlog / 8,
+            Wake::Idle => load.extent > 0,
         };
         if !due || (state.stepping && wake == Wake::Commit) {
             return Ok(Next::None);

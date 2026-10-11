@@ -6,13 +6,12 @@
 //! syncs that, and only then deletes what the old manifest named. Recovery reads the newest valid manifest slot and replays
 //! the checksum-valid prefix of its log.
 
-#![feature(optimize_attribute, vec_push_within_capacity)]
+#![feature(vec_push_within_capacity)]
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod cache;
 mod checksum;
-mod codec;
 mod engine;
 mod error;
 mod filter;

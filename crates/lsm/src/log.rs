@@ -31,6 +31,9 @@ pub(crate) struct Log {
     file: Arc<dyn File>,
     end: u64,
     next: u64,
+    /// The end the log was last synced to: a sync with nothing past it has nothing to make
+    /// durable, so every fence after one sync, until the next commit, is answered by it.
+    synced: u64,
 }
 
 /// The bytes of a log an open has read and not yet replayed: `bytes` starts at `start`.
@@ -119,11 +122,23 @@ impl Log {
             next += 1;
         }
         drop(window);
+        // Bytes an earlier run wrote may still be in the page cache alone, so the first fence
+        // syncs them, unless the cut synced them here.
+        let mut synced = 0;
         if end < size {
             file.truncate(end)?;
             file.sync().map_err(|_| Error::Indeterminate)?;
+            synced = end;
         }
-        Ok((Self { file, end, next }, memtable))
+        Ok((
+            Self {
+                file,
+                end,
+                next,
+                synced,
+            },
+            memtable,
+        ))
     }
 
     /// Where a value of `len` bytes at `at` in the frame written at `base` sits in the log.
@@ -243,8 +258,13 @@ impl Log {
         Ok(())
     }
 
-    pub(crate) fn sync(&self) -> Result<(), Error> {
-        self.file.sync().map_err(|_| Error::Indeterminate)
+    pub(crate) fn sync(&mut self) -> Result<(), Error> {
+        if self.synced == self.end {
+            return Ok(());
+        }
+        self.file.sync().map_err(|_| Error::Indeterminate)?;
+        self.synced = self.end;
+        Ok(())
     }
 
     pub(crate) fn next(&self) -> u64 {
