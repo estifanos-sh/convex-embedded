@@ -19,6 +19,13 @@ impl Object {
         Self { fields: Vec::new() }
     }
 
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            fields: Vec::with_capacity(capacity),
+        }
+    }
+
     /// Fields already in strictly ascending order of their names, each once, taken as they are.
     pub(crate) fn sorted(fields: Vec<(Arc<str>, Value)>) -> Self {
         debug_assert!(fields.windows(2).all(|pair| pair[0].0 < pair[1].0));

@@ -14,9 +14,9 @@ use std::sync::Arc;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use merge::engine::{Observed, ObservedText, ObservedTree};
-use merge::hash::{HashMap, HashSet};
 use merge::protocol::{Address, CanonicalValue};
 use merge::Engine;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use value::Value;
 
 use crate::error::StorageError;
@@ -33,11 +33,26 @@ pub(crate) fn project_shaped(
         observed: HashMap::default(),
         path: HashSet::default(),
         rich: HashSet::default(),
+        names: HashMap::default(),
+        id: Arc::from("_id"),
     };
-    if let Some(shape) = shape {
+    if let Some(shape) = shape.filter(|shape| declares_rich(shape)) {
         projector.rich = projector.rich_texts(id, shape);
     }
     projector.container(id, 1)
+}
+
+/// Whether `shape` declares a rich text anywhere: only then does a render look for one.
+fn declares_rich(shape: &value::Value) -> bool {
+    match shape.get("kind").and_then(value::Value::as_str) {
+        Some("text") => shape.get("marks").and_then(value::Value::as_bool) == Some(true),
+        Some("map") => shape
+            .get("keys")
+            .and_then(value::Value::as_object)
+            .is_some_and(|keys| keys.iter().any(|(_, shape)| declares_rich(shape))),
+        Some("list" | "tree") => shape.get("item").is_some_and(declares_rich),
+        _ => false,
+    }
 }
 
 /// The container `value` names, when it is a reference.
@@ -56,13 +71,23 @@ struct Projector<'a> {
     path: HashSet<Address>,
     /// The text containers the field's shape declares rich.
     rich: HashSet<Address>,
+    /// Each map key the walk has rendered, so every object holding it shares one name.
+    names: HashMap<String, Arc<str>>,
+    /// The name of an item's identity.
+    id: Arc<str>,
 }
 
 impl Projector<'_> {
+    /// The container as the engine observes it, read once: the shape's walk keeps what it read
+    /// for the render, which takes it.
     fn observed(&mut self, id: Address) -> Option<Arc<Observed>> {
-        if let Some(observed) = self.observed.get(&id) {
-            return observed.clone();
+        if let Some(observed) = self.observed.remove(&id) {
+            return observed;
         }
+        self.engine.observed(id).map(Arc::new)
+    }
+
+    fn walked(&mut self, id: Address) -> Option<Arc<Observed>> {
         let observed = self.engine.observed(id).map(Arc::new);
         self.observed.insert(id, observed.clone());
         observed
@@ -74,7 +99,7 @@ impl Projector<'_> {
         let mut rich = HashSet::default();
         let mut pending = vec![(root, shape)];
         while let Some((id, shape)) = pending.pop() {
-            let Some(observed) = self.observed(id) else {
+            let Some(observed) = self.walked(id) else {
                 continue;
             };
             match &*observed {
@@ -193,17 +218,19 @@ impl Projector<'_> {
                 Value::Array(items)
             }
             Observed::Map(entries) => {
-                let mut fields = Vec::with_capacity(entries.len());
+                // An item's object gains its `_id`, so it is made with room for one.
+                let mut fields = ::value::Object::with_capacity(entries.len() + 1);
                 for (key, value) in entries {
-                    fields.push((key.as_str(), self.scalar(value, depth + 1)?));
+                    let value = self.scalar(value, depth + 1)?;
+                    fields.insert(self.name(key), value);
                 }
-                Value::Object(fields.into_iter().collect())
+                Value::Object(fields)
             }
             Observed::Sequence(elements) => {
                 let mut items = Vec::with_capacity(elements.len());
                 for (element, value) in elements {
                     let value = self.scalar(value, depth + 1)?;
-                    items.push(item(*element, value));
+                    items.push(self.item(*element, value));
                 }
                 Value::Array(items)
             }
@@ -228,7 +255,7 @@ impl Projector<'_> {
             }
             let node = &tree.nodes[*index];
             let value = self.scalar(&node.value, depth + 1)?;
-            let mut object = match item(node.id, value) {
+            let mut object = match self.item(node.id, value) {
                 Value::Object(object) => object,
                 other => ::value::Object::from([
                     ("_id".to_owned(), Value::String(merge::item_id(&node.id))),
@@ -274,6 +301,26 @@ impl Projector<'_> {
                 .map(|(from, to, key, value)| (from, to, key.to_owned(), value))
                 .collect(),
         ))
+    }
+
+    fn name(&mut self, key: &str) -> Arc<str> {
+        if let Some(name) = self.names.get(key) {
+            return Arc::clone(name);
+        }
+        let name: Arc<str> = Arc::from(key);
+        self.names.insert(key.to_owned(), Arc::clone(&name));
+        name
+    }
+
+    /// A list item or tree node as it renders: an object value carries its engine identity under
+    /// the reserved key `_id`, as a Convex document carries its own; any other value renders as
+    /// itself.
+    fn item(&self, id: merge::OperationId, value: Value) -> Value {
+        let Value::Object(mut fields) = value else {
+            return value;
+        };
+        fields.insert(Arc::clone(&self.id), Value::String(merge::item_id(&id)));
+        Value::Object(fields)
     }
 
     /// One canonical value at `depth`, with a container reference replaced by what it names.
@@ -355,16 +402,6 @@ pub(crate) fn mark_runs(mut runs: Vec<(usize, usize, String, Value)>) -> Value {
 )]
 fn offset(at: usize) -> Value {
     Value::Float64(at as f64)
-}
-
-/// A list item or tree node as it renders: an object value carries its engine identity under the
-/// reserved key `_id`, as a Convex document carries its own; any other value renders as itself.
-fn item(id: merge::OperationId, value: Value) -> Value {
-    let Value::Object(mut fields) = value else {
-        return value;
-    };
-    fields.insert("_id".to_owned(), Value::String(merge::item_id(&id)));
-    Value::Object(fields)
 }
 
 #[cold]
