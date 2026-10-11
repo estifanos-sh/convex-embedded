@@ -206,11 +206,7 @@ impl Builder {
             self.restarts.push(length(before));
             0
         } else {
-            self.last
-                .iter()
-                .zip(key)
-                .take_while(|(held, new)| held == new)
-                .count()
+            common(&self.last, key)
         };
         self.entries += 1;
         varint(&mut self.block, shared);
@@ -501,9 +497,16 @@ fn malformed(detail: &str) -> Error {
     Error::corrupt("segment block", detail.to_owned())
 }
 
-/// How many leading bytes `a` and `b` share.
+/// How many leading bytes `a` and `b` share, compared eight bytes at a time.
 fn common(a: &[u8], b: &[u8]) -> usize {
-    a.iter().zip(b).take_while(|(a, b)| a == b).count()
+    let (left, _) = a.as_chunks::<8>();
+    let (right, _) = b.as_chunks::<8>();
+    let at = 8 * left.iter().zip(right).take_while(|(a, b)| a == b).count();
+    at + a[at..]
+        .iter()
+        .zip(&b[at..])
+        .take_while(|(a, b)| a == b)
+        .count()
 }
 
 impl Block {

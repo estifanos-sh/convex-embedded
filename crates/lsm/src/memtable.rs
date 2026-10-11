@@ -182,15 +182,12 @@ impl Memtable {
     fn copy(&self, address: u64, at: usize, len: usize, out: &mut Vec<u8>) {
         out.reserve(len);
         let words = self.record(address).get(at..).unwrap_or_default();
-        let mut left = len;
-        for word in words {
-            if left == 0 {
-                break;
-            }
-            let bytes = word.load(Ordering::Relaxed).to_le_bytes();
-            let take = left.min(8);
-            out.extend_from_slice(&bytes[..take]);
-            left -= take;
+        let whole = words.get(..len / 8).unwrap_or_default();
+        for word in whole {
+            out.extend_from_slice(&word.load(Ordering::Relaxed).to_le_bytes());
+        }
+        if let Some(last) = words.get(len / 8).filter(|_| !len.is_multiple_of(8)) {
+            out.extend_from_slice(&last.load(Ordering::Relaxed).to_le_bytes()[..len % 8]);
         }
     }
 
