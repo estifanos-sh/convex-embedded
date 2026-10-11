@@ -6,6 +6,9 @@ import { Tag } from "./tag";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const TWO_POW_32 = 2 ** 32;
+const TWO_POW_35 = 2 ** 35;
+/** The high groups below which a zigzag value is a safe integer: under 2^53 in all. */
+const SAFE_HIGH = 2 ** 18;
 /** Below this length an ASCII string is read without a call into the decoder. */
 const SHORT_TEXT = 12;
 
@@ -115,16 +118,29 @@ export class Reader {
     return rest;
   }
 
+  /**
+   * A zigzag 64-bit integer. Hermes allocates for every BigInt operation, so the groups are
+   * gathered as numbers, five to a half, and a value that fits a safe integer is decoded as one.
+   */
   bigint(): bigint {
-    let value = 0n;
-    for (let shift = 0n; shift < 70n; shift += 7n) {
+    let low = 0;
+    let high = 0;
+    let scale = 1;
+    for (let group = 0; group < 10; group++) {
       const byte = this.byte();
-      if (shift === 63n && byte > 1) this.refuse("a varint within 64 bits");
-      value |= BigInt(byte & 0x7f) << shift;
+      if (group === 9 && byte > 1) this.refuse("a varint within 64 bits");
+      if (group < 5) low += (byte & 0x7f) * scale;
+      else high += (byte & 0x7f) * scale;
       if (byte < 0x80) {
-        if (byte === 0 && shift > 0n) this.refuse("a varint without trailing zero groups");
-        return (value >> 1n) ^ -(value & 1n);
+        if (byte === 0 && group > 0) this.refuse("a varint without trailing zero groups");
+        if (high < SAFE_HIGH) {
+          const zigzag = high * TWO_POW_35 + low;
+          return BigInt(zigzag % 2 === 0 ? zigzag / 2 : -(zigzag + 1) / 2);
+        }
+        const zigzag = (BigInt(high) << 35n) | BigInt(low);
+        return (zigzag >> 1n) ^ -(zigzag & 1n);
       }
+      scale = group === 4 ? 1 : scale * 0x80;
     }
     return this.refuse("a varint within 64 bits");
   }

@@ -42,15 +42,15 @@ import { PENDING_COMMIT_TS, pendingColumn } from "./types";
  * pending commit timestamp flagged so the artifact allocates one.
  */
 
+const I64_MIN = -(1n << 63n);
+const I64_MAX = (1n << 63n) - 1n;
+
 function checkedI64(value: bigint): bigint {
-  const min = -(1n << 63n);
-  const max = (1n << 63n) - 1n;
-  if (value < min || value > max)
+  if (value < I64_MIN || value > I64_MAX)
     throw new EmbeddedInvalidArgumentError(`bigint out of i64 range: ${value}`);
   return value;
 }
 
-const I64_MAX = (1n << 63n) - 1n;
 const REJECTED = ["EMBEDDED_REJECTED", "EMBEDDED_REPLAY_RECLAIMED"] as const;
 
 function scalar(value: ColValue, allowPending = false): Call.Scalar {

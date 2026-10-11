@@ -7,6 +7,8 @@ const encoder = new TextEncoder();
 const TWO_POW_32 = 2 ** 32;
 const MIN_INT64 = -(2n ** 63n);
 const MAX_INT64 = 2n ** 63n - 1n;
+const MIN_SAFE = BigInt(Number.MIN_SAFE_INTEGER);
+const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 
 /** The encoder of the call protocol (`crates/binding`): one growing buffer every value appends to. */
 export class Writer {
@@ -106,14 +108,34 @@ export class Writer {
     this.varint(rest);
   }
 
+  /**
+   * A 64-bit integer, zigzag encoded as `i64` writes one. Hermes allocates for every BigInt
+   * operation, so a safe value is written as a number, and any other zigzags once and is written
+   * from its two 32-bit halves.
+   */
   bigint(value: bigint): void {
-    let zigzag = BigInt.asUintN(64, (value << 1n) ^ (value >> 63n));
-    this.reserve(10);
-    while (zigzag >= 0x80n) {
-      this.buffer[this.at++] = Number(zigzag & 0x7fn) | 0x80;
-      zigzag >>= 7n;
+    if (value >= MIN_SAFE && value <= MAX_SAFE) {
+      this.i64(Number(value));
+      return;
     }
-    this.buffer[this.at++] = Number(zigzag);
+    const zigzag = BigInt.asUintN(64, (value << 1n) ^ (value >> 63n));
+    let low = Number(BigInt.asUintN(32, zigzag));
+    let high = Number(zigzag >> 32n);
+    this.reserve(10);
+    // The value passes 2^53, so it takes at least eight groups: four whole ones from `low`, the
+    // fifth straddling both halves, and the rest from `high`.
+    for (let group = 0; group < 4; group++) {
+      this.buffer[this.at++] = (low & 0x7f) | 0x80;
+      low >>>= 7;
+    }
+    let rest = low | ((high & 0x7) << 4);
+    high >>>= 3;
+    while (high > 0) {
+      this.buffer[this.at++] = rest | 0x80;
+      rest = high & 0x7f;
+      high >>>= 7;
+    }
+    this.buffer[this.at++] = rest;
   }
 
   f64(value: number): void {
