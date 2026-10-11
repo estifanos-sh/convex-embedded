@@ -3,8 +3,9 @@ from enum import StrEnum
 import json
 import os
 from pathlib import Path
-import re
+import random
 import shutil
+import socket
 import time
 from typing import TYPE_CHECKING, Annotated, ClassVar
 import uuid
@@ -15,7 +16,10 @@ from tool.bench.functions import Functions
 from tool.bench.linear import Linear
 from tool.bench.merge import Merge
 from tool.bench.profile import Profile
+from tool.bench.provenance import Provenance
+from tool.bench.quiet import Monitor
 from tool.bench.revisions import Revisions
+from tool.bench.runs import Runs, Schedule
 from tool.bench.traces import Traces
 from tool.commands.build import Build
 from tool.core.backend import Backend
@@ -40,7 +44,7 @@ class Subject(StrEnum):
     EMBEDDED_DEV = "embedded-dev"
     EMBEDDED_HEAP = "embedded-heap"
     INDEXEDDB = "indexeddb"
-    OPFS_FLOOR = "opfs-floor"
+    HAND_ORACLE = "hand-oracle"
     LSM_ENGINE = "lsm-engine"
     TURSO = "turso"
 
@@ -99,7 +103,6 @@ class Bench(Command):
     TRACE_TOP = 25
     # The workloads after load, in the order `Race.WORKLOADS` (bench/linear/measure.ts) runs them.
     WORKLOADS: ClassVar[tuple[str, ...]] = (
-        "first-list",
         "hydrate",
         "list",
         "filter",
@@ -118,9 +121,15 @@ class Bench(Command):
         "push",
         "push-refused",
     )
-    # Work that skews a wall-clock race when another lane runs it beside the bench.
-    HEAVY: ClassVar[re.Pattern[str]] = re.compile(
-        r"(^|/)(cargo|rustc|wasm-opt)( |$)|vitest|playwright",
+    # The embedded-only field and file workloads, which a browser race runs once.
+    FEATURES: ClassVar[frozenset[str]] = frozenset({"text", "items", "files"})
+    # The subjects a race runs when none is named: the stores it ranks, and the hand-coded oracle.
+    SUBJECTS: ClassVar[tuple[Subject, ...]] = (
+        Subject.EMBEDDED,
+        Subject.INDEXEDDB,
+        Subject.LSM_ENGINE,
+        Subject.TURSO,
+        Subject.HAND_ORACLE,
     )
 
     @Command.line
@@ -145,10 +154,28 @@ class Bench(Command):
                 metavar="SUBJECT...",
                 help=(
                     "The stores to race: embedded is its production build, embedded-dev the dev "
-                    "server's, embedded-heap the production build counting its heap (built "
-                    "with tool build wasm --heap), and turso is Turso's published browser build."
+                    "server's and embedded-heap the production build counting its heap (built "
+                    "with tool build wasm --heap), both diagnostics; turso is Turso's published "
+                    "browser build; hand-oracle the hand-coded workload oracle, never ranked."
                 ),
-                show_default="all but embedded-heap",
+                show_default="embedded indexeddb lsm-engine turso hand-oracle",
+            ),
+        ] = None,
+        trials: Annotated[
+            int,
+            typer.Option(
+                min=1,
+                help=(
+                    "Browser trials: each runs every subject once more, in an order of its own; "
+                    "tables show the median and the spread across trials."
+                ),
+            ),
+        ] = 3,
+        seed: Annotated[
+            int | None,
+            typer.Option(
+                help="The seed the trials' subject orders are drawn from.",
+                show_default="random",
             ),
         ] = None,
         browsers: Annotated[
@@ -182,7 +209,7 @@ class Bench(Command):
             typer.Option(
                 metavar="WORKLOAD...",
                 help=(
-                    "The workloads to measure after load: first-list, hydrate, list, filter, "
+                    "The workloads to measure after load: hydrate, list, filter, "
                     "point, detail, write, text, items, files; with --venue backend, "
                     "remote-edits, remote-edits-hidden, catch-up, push and push-refused."
                 ),
@@ -242,37 +269,130 @@ class Bench(Command):
                 heap=Subject.EMBEDDED_HEAP in (subjects or ()),
             )
             return
-        flags = self.flags(
-            EMBEDDED_LINEAR_SCALES=scales,
-            EMBEDDED_LINEAR_OPERATIONS=operations,
-            EMBEDDED_LINEAR_BATCH=batch,
-            EMBEDDED_LINEAR_SUBJECTS=subjects,
-            EMBEDDED_LINEAR_OUT=str(prefix),
-            EMBEDDED_LINEAR_TRACE=str(trace.resolve()) if trace else None,
-            EMBEDDED_LINEAR_WORKLOADS=workloads,
+        self.browsers(
+            prefix,
+            flags=self.flags(
+                EMBEDDED_LINEAR_OPERATIONS=operations,
+                EMBEDDED_LINEAR_BATCH=batch,
+                EMBEDDED_LINEAR_TRACE=str(trace.resolve()) if trace else None,
+                EMBEDDED_LINEAR_WORKLOADS=workloads,
+            ),
+            subjects=[subject.value for subject in subjects or self.SUBJECTS],
+            names=[browser.value for browser in browsers or (Browser.CHROMIUM, Browser.WEBKIT)],
+            schedule=Schedule.draw(
+                [subject.value for subject in subjects or self.SUBJECTS],
+                trials,
+                random.SystemRandom().randrange(2**31) if seed is None else seed,
+            ),
+            scales=scales or [10_000, 100_000],
         )
-        names = [browser.value for browser in browsers or (Browser.CHROMIUM, Browser.WEBKIT)]
-        flags |= self.prepare(flags, traced=trace is not None)
-        before = self.others()
-        for browser in names:
-            self.shell.run(
-                self.workspace.vp,
-                "test",
-                "run",
-                "--config",
-                "bench/vite.config.ts",
-                "--project",
-                f"linear-{browser}",
-                "--disableConsoleIntercept",
-                cwd=self.workspace.package,
-                env={**self.workspace.environment(), **flags},
-            )
-        for browser in names:
-            self.show(prefix, browser)
-        self.quiet(before)
         if trace is not None:
             for path in sorted(trace.glob("*.json")):
                 self.output.result(Profile.open(path).render(self.TRACE_TOP))
+
+    def browsers(  # noqa: PLR0913 -- what one browser race reads
+        self,
+        prefix: Path,
+        *,
+        flags: dict[str, str],
+        subjects: list[str],
+        names: list[str],
+        schedule: Schedule,
+        scales: list[int],
+    ) -> None:
+        """Race the subjects in each browser, every run in a browser process of its own.
+
+        Each trial runs every subject once, in the trial's own order, at each scale in a fresh
+        profile: one process opens it cold, loads it and runs the workloads, and a second reopens
+        the store it left. A monitor samples the machine throughout each run, and a run that was
+        not quiet is kept and marked invalid. Each browser's report is PREFIX.BROWSER.json.
+        """
+        flags |= self.prepare(subjects, traced="EMBEDDED_LINEAR_TRACE" in flags)
+        provenance = Provenance.open(self.shell, self.workspace, flags)
+        header = {
+            "seed": schedule.seed,
+            "orders": schedule.orders,
+            "provenance": provenance.encode(),
+        }
+        for browser in names:
+            runs = Runs(browser)
+            for trial, order in enumerate(schedule.orders):
+                for subject in order:
+                    for scale in scales:
+                        # The field and file workloads are unranked diagnostics that read none of
+                        # the Linear data: they run once, in the first trial at the first scale.
+                        once = trial == 0 and scale == scales[0]
+                        self.pair(
+                            runs,
+                            flags | ({} if once else self.ranked(flags)),
+                            (browser, trial, subject, scale),
+                        )
+                        flags["EMBEDDED_LINEAR_PREBUILT"] = "1"
+            runs.write(prefix.with_name(f"{prefix.name}.{browser}.json"), header)
+        failed = [failure for browser in names for failure in self.show(prefix, browser)]
+        if failed:
+            raise FailureError(what="the Linear bench", detail="\n".join(failed))
+
+    def ranked(self, flags: dict[str, str]) -> dict[str, str]:
+        """Return the workloads option without the field and file workloads."""
+        named = flags.get("EMBEDDED_LINEAR_WORKLOADS")
+        wanted = self.WORKLOADS if named is None else tuple(named.split(","))
+        kept = [name for name in wanted if name not in self.FEATURES]
+        return {"EMBEDDED_LINEAR_WORKLOADS": ",".join(kept) or "none"}
+
+    def pair(self, runs: Runs, flags: dict[str, str], run: tuple[str, int, str, int]) -> None:
+        """One subject at one scale: a cold run in a fresh profile, then its restart."""
+        browser, trial, subject, scale = run
+        identity = uuid.uuid4().hex[:8]
+        # One port for both processes: the page's origin, and so its storage, is the port's.
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = str(probe.getsockname()[1])
+        reports = self.workspace.scratch / "bench/runs"
+        reports.mkdir(parents=True, exist_ok=True)
+        with self.workspace.temporary(f"bench-{browser}-") as profile:
+            for mode in ("run", "restart"):
+                out = reports / f"{browser}.{trial}.{subject}.{scale}.{mode}"
+                written = out.with_name(f"{out.name}.json")
+                written.unlink(missing_ok=True)
+                env = {
+                    **self.workspace.environment(),
+                    **flags,
+                    "EMBEDDED_LINEAR_SUBJECTS": subject,
+                    "EMBEDDED_LINEAR_SCALES": str(scale),
+                    "EMBEDDED_LINEAR_MODE": mode,
+                    "EMBEDDED_LINEAR_ID": identity,
+                    "EMBEDDED_LINEAR_PROFILE": profile,
+                    "EMBEDDED_LINEAR_PORT": port,
+                    "EMBEDDED_LINEAR_OUT": str(out),
+                }
+                with Monitor(self.shell) as monitor:
+                    code = self.vitest(f"linear-{browser}", env)
+                runs.add(
+                    written,
+                    trial=trial,
+                    subject=subject,
+                    mode=mode,
+                    verdict=monitor.verdict,
+                    code=code,
+                )
+                if code != 0:
+                    return
+
+    def vitest(self, project: str, env: dict[str, str]) -> int:
+        return self.shell.run(
+            self.workspace.vp,
+            "test",
+            "run",
+            "--config",
+            "bench/vite.config.ts",
+            "--project",
+            project,
+            "--disableConsoleIntercept",
+            cwd=self.workspace.package,
+            env=env,
+            check=False,
+        )
 
     def native(  # noqa: PLR0913 -- the options a Node race reads
         self,
@@ -349,7 +469,10 @@ class Bench(Command):
         before = self.others()
         written: list[Path] = []
         for scale in scales:
-            for phase in ("load", *(workloads or self.WORKLOADS)):
+            # Reads before writes, as `Race.WORKLOADS` orders them, so the oracle of each
+            # process knows every write the store holds.
+            wanted = [name for name in self.WORKLOADS if workloads is None or name in workloads]
+            for phase in ("load", *wanted):
                 self.shell.run(
                     "node",
                     str(runner),
@@ -362,12 +485,26 @@ class Bench(Command):
                 )
                 written.append(prefix.with_name(f"{prefix.name}.node.{scale}.{phase}.json"))
         shutil.rmtree(stores, ignore_errors=True)
-        rows = [row for path in written for row in self.rows(path)]
+        reports = [report for path in written if (report := Linear.open(path)) is not None]
         prefix.with_name(f"{prefix.name}.node.json").write_text(
-            json.dumps({"browser": "node", "rows": rows}, indent=2),
+            json.dumps(
+                {
+                    "browser": "node",
+                    "certificates": {
+                        name: value
+                        for report in reports
+                        for name, value in report.certificates.items()
+                    },
+                    "rows": [row for report in reports for row in report.rows],
+                    "checks": [check for report in reports for check in report.checks],
+                },
+                indent=2,
+            ),
         )
-        self.show(prefix, "node")
+        failed = self.show(prefix, "node")
         self.quiet(before)
+        if failed:
+            raise FailureError(what="the Node race", detail="\n".join(failed))
 
     def merge(self, prefix: Path, names: tuple[str, ...], *, browsers: list[Browser]) -> None:
         """Replay editing traces through each merge engine natively, then in each browser.
@@ -586,18 +723,19 @@ class Bench(Command):
         report = Linear.open(path)
         return [] if report is None else list(report.rows)
 
-    def show(self, prefix: Path, name: str) -> None:
-        """Show the report the race in `name` wrote: its timings, then its memory."""
+    def show(self, prefix: Path, name: str) -> list[str]:
+        """Show the report the race in `name` wrote; return each failed check and run."""
         report = Linear.open(prefix.with_name(f"{prefix.name}.{name}.json"))
         if report is None:
             raise FailureError(what=f"the {name} race", detail="it wrote no report")
-        self.output.table(report.table())
-        memory = report.memory()
-        if memory is not None:
-            self.output.table(memory)
+        for table in report.tables():
+            self.output.table(table)
         for refusal in report.refusals():
             self.output.result(f"refused on purpose: {refusal}")
+        for noise in report.noise():
+            self.output.warning(noise)
         self.output.result()
+        return report.failures()
 
     def quiet(self, before: tuple[str, ...]) -> None:
         """Warn when heavy work ran beside the race, as it began (`before`) or as it ended."""
@@ -622,27 +760,11 @@ class Bench(Command):
 
     def others(self) -> tuple[str, ...]:
         """Return the heavy processes running now outside this process's own tree."""
-        listed = self.shell.read("ps", "-Ao", "pid=,ppid=,command=", check=False)
-        parents: dict[int, int] = {}
-        commands: dict[int, str] = {}
-        for line in listed.splitlines():
-            fields = line.split(None, 2)
-            if len(fields) == 3 and fields[0].isdigit() and fields[1].isdigit():  # noqa: PLR2004
-                parents[int(fields[0])] = int(fields[1])
-                commands[int(fields[0])] = fields[2]
-        ours = {os.getpid()}
-        grown = True
-        while grown:
-            children = {pid for pid, parent in parents.items() if parent in ours} - ours
-            ours |= children
-            grown = bool(children)
-        return tuple(
-            f"{pid} {command[:160]}"
-            for pid, command in sorted(commands.items())
-            if pid not in ours and self.HEAVY.search(command)
-        )
+        monitor = Monitor(self.shell)
+        monitor.sample()
+        return tuple(monitor.heavy)
 
-    def prepare(self, flags: dict[str, str], *, traced: bool) -> dict[str, str]:
+    def prepare(self, subjects: list[str], *, traced: bool) -> dict[str, str]:
         """Build what the race loads: the package, its WASM artifact, and the engine's module.
 
         A traced run builds the artifact with function names, so its profile can name them.
@@ -660,9 +782,9 @@ class Bench(Command):
             served.mkdir(parents=True, exist_ok=True)
             for name in ("index.wasm", "memory.json"):
                 shutil.copyfile(artifact.parent / name, served / name)
-        subjects = flags.get("EMBEDDED_LINEAR_SUBJECTS", Subject.LSM_ENGINE).split(",")
-        if Subject.LSM_ENGINE in subjects:
-            build.lsm()
+        # Every run of a race serves the production build the first one makes, its engine
+        # module among it.
+        build.lsm()
         if Subject.EMBEDDED_HEAP not in subjects:
             return {}
         return {"EMBEDDED_LINEAR_HEAP": str(build.wasm(heap=True).parent)}
