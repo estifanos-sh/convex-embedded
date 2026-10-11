@@ -3,7 +3,7 @@ use crate::store::{
     millis, CommitOptions, CommitResult, CountSpec, Ident, Page, ReadSpec, StorageError, Txn,
     WriteBatch,
 };
-use crate::{DocAnswer, DocRead, Row};
+use crate::{DocAnswer, DocRead, FieldAt, Row};
 
 scoped! {
     Doc,
@@ -47,7 +47,7 @@ impl Doc<'_> {
         id: &str,
         fields: Option<&[String]>,
     ) -> Result<Option<Row>, StorageError> {
-        self.store.read(|txn| txn.doc_row(table, id, fields))
+        self.store.snapshot(|txn| txn.doc_row(table, id, fields))
     }
 
     /// The rows of `table` that `rows` names by id and creation time, in that order, with the merge
@@ -58,7 +58,28 @@ impl Doc<'_> {
         rows: &[(String, f64)],
         fields: &[String],
     ) -> Result<Page, StorageError> {
-        self.store.read(|txn| txn.doc_rows(table, rows, fields))
+        self.store.snapshot(|txn| txn.doc_rows(table, rows, fields))
+    }
+
+    /// Which of `fields` of the row the store holds a manifest of, from one snapshot.
+    pub fn held(
+        &self,
+        table: &str,
+        id: &str,
+        fields: Vec<String>,
+    ) -> Result<Vec<String>, StorageError> {
+        self.store.snapshot(|txn| {
+            let mut held = Vec::with_capacity(fields.len());
+            for field in fields {
+                if txn
+                    .merge_manifest_read(&FieldAt::new(table, id, &field))?
+                    .is_some()
+                {
+                    held.push(field);
+                }
+            }
+            Ok(held)
+        })
     }
 
     /// Answers every read in order from one snapshot; each read fails on its own.

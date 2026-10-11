@@ -60,6 +60,7 @@ pub(crate) use lsm::Io as Files;
 pub(crate) struct Driver {
     engine: Arc<lsm::Engine>,
     open: Guarded<Open>,
+    names: Guarded<Names>,
     generation: AtomicI64,
     ended: AtomicBool,
     /// Whether a commit returns only once it is durable: a FULL commit.
@@ -68,7 +69,6 @@ pub(crate) struct Driver {
 
 struct Open {
     txn: Option<lsm::Transaction>,
-    names: Names,
 }
 
 impl Driver {
@@ -175,10 +175,8 @@ impl Driver {
             })?;
         Ok(Self {
             engine: Arc::new(engine),
-            open: Guarded::new(Open {
-                txn: None,
-                names: Names::default(),
-            }),
+            open: Guarded::new(Open { txn: None }),
+            names: Guarded::new(Names::default()),
             generation: AtomicI64::new(0),
             ended: AtomicBool::new(false),
             full: AtomicBool::new(false),
@@ -286,7 +284,7 @@ impl Driver {
         {
             let mut open = self.open.lock();
             open.txn = None;
-            open.names.rollback();
+            self.names.lock().rollback();
         }
         self.live()?;
         if durable {
@@ -328,10 +326,10 @@ impl Driver {
             StorageError::Unsatisfiable("cannot commit - no transaction is active".into())
         })?;
         if let Err(error) = staged.commit(self.durable()) {
-            open.names.rollback();
+            self.names.lock().rollback();
             return Err(self.failed(error));
         }
-        open.names.commit();
+        self.names.lock().commit();
         Ok(())
     }
 
@@ -343,7 +341,7 @@ impl Driver {
                 "cannot rollback - no transaction is active".into(),
             ));
         }
-        open.names.rollback();
+        self.names.lock().rollback();
         Ok(())
     }
 
@@ -368,14 +366,13 @@ impl Driver {
         self.live()?;
         let mut open = self.open.lock();
         let generation = self.generation();
-        let Open { txn, names, .. } = &mut *open;
-        if let Some(txn) = txn {
-            let mut keys = Keys::new(txn, names, generation);
+        if let Some(txn) = &mut open.txn {
+            let mut keys = Keys::new(txn, &self.names, generation);
             let done = work(&mut keys);
             return done;
         }
         let mut alone = self.engine.transaction();
-        let mut keys = Keys::new(&mut alone, names, generation);
+        let mut keys = Keys::new(&mut alone, &self.names, generation);
         let done = work(&mut keys);
         let committed = done.and_then(|()| {
             alone
@@ -383,9 +380,32 @@ impl Driver {
                 .map_err(|error| self.failed(error))
         });
         match committed {
-            Ok(()) => names.commit(),
-            Err(_) => names.rollback(),
+            Ok(()) => self.names.lock().commit(),
+            Err(_) => self.names.lock().rollback(),
         }
         committed
+    }
+
+    /// The engine's current version, pinned: every read of the snapshot answers that one state,
+    /// on any thread, without the store's lock or the open transaction's.
+    pub(crate) fn snapshot(&self) -> Result<lsm::Transaction, StorageError> {
+        self.live()?;
+        self.engine.snapshot().map_err(|error| self.failed(error))
+    }
+
+    /// Runs `work`, which only reads, on the store's keyspaces in `snapshot`.
+    pub(crate) fn snapshot_keys<T>(
+        &self,
+        snapshot: &mut lsm::Transaction,
+        work: &mut dyn FnMut(&mut Keys<'_>) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let mut keys = Keys::new(snapshot, &self.names, self.generation());
+        let out = work(&mut keys)?;
+        if snapshot.staged() {
+            return Err(StorageError::Invariant(
+                "a snapshot read staged a write".to_owned(),
+            ));
+        }
+        Ok(out)
     }
 }

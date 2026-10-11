@@ -91,37 +91,22 @@ impl Hosted<'_> {
     /// table still empty, and for a device table, which the deployment never holds, it is the
     /// shortest, so a bound measured with it never refuses what the deployment accepts.
     pub fn length(&self, table: &str) -> Result<usize, StorageError> {
-        let key = (self.store.identity_key.read(), table.to_owned());
-        if let Some(length) = self.store.hosted_lengths.lock().get(&key) {
-            return Ok(*length);
-        }
-        // The fill is made under the store's lock, as the write that forgets a length is
-        // (`hosted_length_note`): neither can fall between the other's read and its change, so
-        // a length read before a write is never kept past it.
-        self.store.read(|txn| -> Result<usize, StorageError> {
+        self.store.snapshot(|txn| {
             Ident::decode(table)?;
-            let length = if txn.store().def(table)?.placement == TablePlacement::Replicated {
-                match txn.read_meta(&format!("{HOSTED_TABLE_META}{table}"))? {
-                    Some(held) => {
-                        let length = held
-                            .get(..4)
-                            .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
-                            .filter(|_| held.len() == 12)
-                            .ok_or_else(|| {
-                                StorageError::Invariant(format!(
-                                    "hosted id length of {table} is not 12 bytes"
-                                ))
-                            })?;
-                        usize::try_from(u32::from_le_bytes(length)).unwrap_or(SHORTEST_HOSTED_ID)
-                    }
-                    None => SHORTEST_HOSTED_ID,
-                }
-            } else {
-                SHORTEST_HOSTED_ID
+            if txn.store().def(table)?.placement != TablePlacement::Replicated {
+                return Ok(SHORTEST_HOSTED_ID);
+            }
+            let Some(held) = txn.read_meta(&format!("{HOSTED_TABLE_META}{table}"))? else {
+                return Ok(SHORTEST_HOSTED_ID);
             };
-            let key = (txn.identity_key.read(), table.to_owned());
-            txn.store().hosted_lengths.lock().insert(key, length);
-            Ok(length)
+            let length = held
+                .get(..4)
+                .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+                .filter(|_| held.len() == 12)
+                .ok_or_else(|| {
+                    StorageError::Invariant(format!("hosted id length of {table} is not 12 bytes"))
+                })?;
+            Ok(usize::try_from(u32::from_le_bytes(length)).unwrap_or(SHORTEST_HOSTED_ID))
         })
     }
 

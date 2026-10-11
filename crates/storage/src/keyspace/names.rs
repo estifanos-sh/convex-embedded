@@ -5,7 +5,9 @@
 //!
 //! The ordinals a store has read or assigned are held in memory. One assigned in a transaction is
 //! staged until it commits, so a rollback cannot leave a key naming an ordinal the store never
-//! recorded.
+//! recorded. They are locked apart from the transaction, for each lookup alone, so a snapshot
+//! read names keys while a store job runs; a staged ordinal it sees names nothing its snapshot
+//! holds.
 
 use std::ops::Bound;
 
@@ -79,14 +81,14 @@ fn corrupt() -> StorageError {
 impl Keys<'_> {
     /// The ordinal of `name`, if the store assigned it one.
     pub(crate) fn name(&mut self, kind: Kind, name: &str) -> Result<Option<u64>, StorageError> {
-        if let Some(ordinal) = self.names.held[kind as usize].get(name) {
+        if let Some(ordinal) = self.names.lock().held[kind as usize].get(name) {
             return Ok(Some(*ordinal));
         }
         let Some(bytes) = self.read(&forward(kind, name))? else {
             return Ok(None);
         };
         let ordinal = Fields::new(&bytes, 0).ordinal()?;
-        self.names.hold(kind, name, ordinal);
+        self.names.lock().hold(kind, name, ordinal);
         Ok(Some(ordinal))
     }
 
@@ -114,21 +116,22 @@ impl Keys<'_> {
             Key::default().ordinal(ordinal).into_bytes(),
         );
         self.write(base.ordinal(ordinal).into_bytes(), name.as_bytes().to_vec());
-        self.names.hold(kind, name, ordinal);
-        self.names.staged.push((kind, name.to_owned(), ordinal));
+        let mut names = self.names.lock();
+        names.hold(kind, name, ordinal);
+        names.staged.push((kind, name.to_owned(), ordinal));
         Ok(ordinal)
     }
 
     /// The name the store assigned `ordinal`.
     pub(crate) fn named(&mut self, kind: Kind, ordinal: u64) -> Result<String, StorageError> {
-        if let Some(name) = self.names.named[kind as usize].get(&ordinal) {
+        if let Some(name) = self.names.lock().named[kind as usize].get(&ordinal) {
             return Ok(name.clone());
         }
         let bytes = self
             .read(reverse(kind).ordinal(ordinal).as_bytes())?
             .ok_or_else(corrupt)?;
         let name = String::from_utf8(bytes).map_err(|_| corrupt())?;
-        self.names.hold(kind, &name, ordinal);
+        self.names.lock().hold(kind, &name, ordinal);
         Ok(name)
     }
 }

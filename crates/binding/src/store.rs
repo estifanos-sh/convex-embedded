@@ -1068,18 +1068,7 @@ impl Handler for EmbeddedStore {
         id: String,
         fields: Vec<String>,
     ) -> Result<Vec<String>, Failure> {
-        let mut held = Vec::with_capacity(fields.len());
-        for field in fields {
-            if self
-                .merge()
-                .manifest()
-                .read(&FieldAt::new(&table, &id, &field))?
-                .is_some()
-            {
-                held.push(field);
-            }
-        }
-        Ok(held)
+        Ok(self.doc().held(&table, &id, fields)?)
     }
 
     fn merge_manifest_read(&self, field: FieldRef) -> Result<Option<Manifest>, Failure> {

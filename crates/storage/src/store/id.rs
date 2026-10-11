@@ -49,11 +49,6 @@ impl Txn<'_> {
             bytes[..4].copy_from_slice(&length.to_le_bytes());
             bytes[4..].copy_from_slice(&at.to_le_bytes());
             self.write_meta(&key, &bytes)?;
-            let identity = self.identity_key.read();
-            self.store()
-                .hosted_lengths
-                .lock()
-                .remove(&(identity, table.to_owned()));
         }
         Ok(())
     }

@@ -189,10 +189,6 @@ pub struct EmbeddedStore {
     owner_lease: Guarded<Option<Arc<lease::OwnerLease>>>,
     tables: Guarded<FxHashMap<String, Arc<documents::TableRuntime>>>,
     clock: Guarded<Clock>,
-    /// The hosted id length of each replicated table a read asked for, by identity and table,
-    /// so a caller on the application's thread reads it without the store's lock; a write of the
-    /// length forgets it.
-    hosted_lengths: Guarded<FxHashMap<(std::sync::Arc<str>, String), usize>>,
     creation_time_pending: Guarded<f64>,
     commit_seq_pending: Guarded<i64>,
     replica_id: Guarded<Option<[u8; 16]>>,

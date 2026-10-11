@@ -28,6 +28,7 @@ pub(crate) mod table;
 use std::ops::Bound;
 
 use crate::error::StorageError;
+use crate::guarded::Guarded;
 
 /// An engine failure as the store answers it: a failed durable sync is indeterminate, and an
 /// engine it ended answers every later call as ended.
@@ -45,14 +46,14 @@ pub(crate) fn engine(error: lsm::Error) -> StorageError {
 /// The store's keyspaces within one engine transaction, in its active generation.
 pub(crate) struct Keys<'t> {
     txn: &'t mut lsm::Transaction,
-    names: &'t mut names::Names,
+    names: &'t Guarded<names::Names>,
     pub(crate) generation: i64,
 }
 
 impl<'t> Keys<'t> {
     pub(crate) fn new(
         txn: &'t mut lsm::Transaction,
-        names: &'t mut names::Names,
+        names: &'t Guarded<names::Names>,
         generation: i64,
     ) -> Self {
         Self {

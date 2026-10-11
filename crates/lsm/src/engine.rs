@@ -277,7 +277,7 @@ impl Engine {
             next,
             commits: 0,
         };
-        let current = Mutex::new(Arc::new(Self::snapshot(&state)));
+        let current = Mutex::new(Arc::new(Self::captured(&state)));
         Ok(Self {
             name: name.to_owned(),
             options,
@@ -300,7 +300,7 @@ impl Engine {
     }
 
     /// What `state` holds, as a version readers pin.
-    fn snapshot(state: &State) -> Version {
+    fn captured(state: &State) -> Version {
         Version {
             live: state.live.clone(),
             frozen: state.frozen.as_ref().map(|frozen| frozen.mem.clone()),
@@ -314,7 +314,7 @@ impl Engine {
     /// Publishes what `state` holds to readers, and lets go of each replaced segment no pinned
     /// version still reads.
     fn publish(&self, state: &mut State) {
-        let version = Arc::new(Self::snapshot(state));
+        let version = Arc::new(Self::captured(state));
         *self.current.lock().unwrap_or_else(PoisonError::into_inner) = version;
         let io = self.io.as_ref();
         let cache = &self.cache;
@@ -406,62 +406,24 @@ impl Engine {
         self.pin()?.read_with(key, admit, visit)
     }
 
-    /// Hands the live value of each of `keys` to `visit` with its position among them, from one
-    /// pinned version. Answers the seeks it made.
-    pub(crate) fn read_many(
-        &self,
-        overlay: &Layer,
-        keys: &[&[u8]],
-        visit: &mut dyn FnMut(usize, &[u8]),
-    ) -> Result<usize, Error> {
-        self.pin()?.read_many(overlay, keys, visit)
-    }
-
-    /// A scan with `overlay`'s writes and deletions over what the engine holds.
-    pub(crate) fn scan_over(
-        &self,
-        overlay: &Layer,
-        lower: Bound<&[u8]>,
-        upper: Bound<&[u8]>,
-        order: Order,
-        limit: usize,
-    ) -> Result<Vec<Row>, Error> {
-        let mut out = Vec::new();
-        self.visit_over(
-            overlay,
-            (lower, upper),
-            order,
-            limit,
-            Admit::Cache,
-            &mut |key, value| {
-                out.push((key.to_vec(), value.to_vec()));
-            },
-        )?;
-        Ok(out)
-    }
-
-    /// Hands up to `limit` live entries within the bounds to `visit`, in `order`, from one
-    /// pinned version.
-    pub(crate) fn visit_over(
-        &self,
-        overlay: &Layer,
-        bounds: (Bound<&[u8]>, Bound<&[u8]>),
-        order: Order,
-        limit: usize,
-        admit: Admit,
-        visit: &mut dyn FnMut(&[u8], &[u8]),
-    ) -> Result<(), Error> {
-        self.pin()?
-            .visit_over(overlay, bounds, order, limit, admit, visit)
-    }
-
     /// A transaction over the engine: its reads see its own writes, and its commit is one frame.
     #[must_use]
     pub fn transaction(self: &Arc<Self>) -> Transaction {
         Transaction {
             engine: Arc::clone(self),
             overlay: Layer::default(),
+            pinned: None,
         }
+    }
+
+    /// A transaction whose every read answers from the engine's current version, whatever
+    /// commits or steps follow: one state, read on any thread without the engine's lock.
+    pub fn snapshot(self: &Arc<Self>) -> Result<Transaction, Error> {
+        Ok(Transaction {
+            engine: Arc::clone(self),
+            overlay: Layer::default(),
+            pinned: Some(self.pin()?),
+        })
     }
 
     /// Appends the batch as one frame; a durable commit returns only once the frame is synced.
@@ -1129,14 +1091,23 @@ enum Progress {
 pub struct Transaction {
     engine: Arc<Engine>,
     overlay: Layer,
+    /// The version every read answers from, for a snapshot; otherwise each read pins the
+    /// engine's current one.
+    pinned: Option<Arc<Version>>,
 }
 
 impl Transaction {
-    pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        match self.overlay.read(key) {
-            Some(value) => Ok(value.map(<[u8]>::into_vec)),
-            None => self.engine.read(key),
+    fn version(&self) -> Result<Arc<Version>, Error> {
+        match &self.pinned {
+            Some(version) => Ok(Arc::clone(version)),
+            None => self.engine.pin(),
         }
+    }
+
+    pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let mut out = None;
+        self.read_with(key, &mut |value| out = Some(value.to_vec()))?;
+        Ok(out)
     }
 
     /// Hands the live value of `key` to `visit`, borrowed from the transaction, the memtable or
@@ -1159,7 +1130,7 @@ impl Transaction {
             }
             Some(None) => Ok(false),
             None if self.overlay.ranges.covers(key) => Ok(false),
-            None => self.engine.read_with(key, admit, visit),
+            None => self.version()?.read_with(key, admit, visit),
         }
     }
 
@@ -1170,7 +1141,7 @@ impl Transaction {
         keys: &[&[u8]],
         visit: &mut dyn FnMut(usize, &[u8]),
     ) -> Result<usize, Error> {
-        self.engine.read_many(&self.overlay, keys, visit)
+        self.version()?.read_many(&self.overlay, keys, visit)
     }
 
     pub fn scan(
@@ -1180,8 +1151,11 @@ impl Transaction {
         order: Order,
         limit: usize,
     ) -> Result<Vec<Row>, Error> {
-        self.engine
-            .scan_over(&self.overlay, lower, upper, order, limit)
+        let mut out = Vec::new();
+        self.visit(lower, upper, order, limit, &mut |key, value| {
+            out.push((key.to_vec(), value.to_vec()));
+        })?;
+        Ok(out)
     }
 
     /// Hands up to `limit` live entries within the bounds to `visit`, in `order`, borrowed from
@@ -1207,7 +1181,7 @@ impl Transaction {
         admit: Admit,
         visit: &mut dyn FnMut(&[u8], &[u8]),
     ) -> Result<(), Error> {
-        self.engine
+        self.version()?
             .visit_over(&self.overlay, (lower, upper), order, limit, admit, visit)
     }
 
@@ -1228,6 +1202,12 @@ impl Transaction {
             lower.into().into_boxed_slice(),
             upper.into().into_boxed_slice(),
         );
+    }
+
+    /// Whether it staged a write.
+    #[must_use]
+    pub fn staged(&self) -> bool {
+        !self.overlay.is_empty()
     }
 
     /// Commits every staged write as one frame; nothing staged commits nothing.

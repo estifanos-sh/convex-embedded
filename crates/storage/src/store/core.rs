@@ -95,7 +95,6 @@ impl EmbeddedStore {
             owner_lease: Guarded::new(owner_lease),
             tables: Guarded::new(FxHashMap::default()),
             clock: Guarded::new(Clock::new()),
-            hosted_lengths: Guarded::new(FxHashMap::default()),
             creation_time_pending: Guarded::new(0.0),
             commit_seq_pending: Guarded::new(0),
             replica_id: Guarded::new(None),
@@ -166,7 +165,6 @@ impl EmbeddedStore {
     /// handle may outlive its close for as long as its owner keeps it.
     fn release(&self) {
         self.tables.lock().clear();
-        self.hosted_lengths.lock().clear();
         self.absent_mutations.lock().clear();
         self.resident_fields.lock().clear();
         self.hydrated_field_staged.lock().clear();
@@ -509,7 +507,7 @@ impl Txn<'_> {
         &self,
         write: impl FnOnce() -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        if self.depth.get() > 0 {
+        if self.depth.get() > 0 || self.pinned() {
             return write();
         }
         self.transaction_begin()?;
@@ -545,8 +543,6 @@ impl Txn<'_> {
     /// Drop what a rolled-back transaction primed: the fields it cached at versions that never
     /// became durable.
     pub(super) fn rolled_back(&self) {
-        // A length a rolled-back transaction noted, or read while it was open, is forgotten.
-        self.store().hosted_lengths.lock().clear();
         let staged = std::mem::take(&mut *self.store().hydrated_field_staged.lock());
         let mut cache = self.store().resident_fields.lock();
         for key in staged {

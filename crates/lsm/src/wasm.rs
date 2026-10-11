@@ -266,7 +266,7 @@ pub(crate) unsafe extern "C" fn lsm_scan(
         } else {
             Order::Desc
         };
-        engine.visit_over(
+        engine.pin()?.visit_over(
             &Layer::default(),
             (Bound::Included(lower), upper),
             order,
