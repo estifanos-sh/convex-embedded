@@ -92,6 +92,25 @@ impl Upload<'_> {
             })
         })
     }
+
+    /// Drops an upload this stay holds claimed whose bytes the store does not hold as it names
+    /// them, so no upload will ever map its file: a replay naming the file then settles as one
+    /// naming a row no replay maps. Answers whether it held it.
+    pub fn delete(&self, local_storage_id: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                let identity = txn.identity_key.read();
+                let owner = txn.store().owner();
+                let held = txn
+                    .driver
+                    .keys(&mut |keys| keys.upload_complete(&identity, local_storage_id, owner))?;
+                if held {
+                    txn.origin_delete(OriginKind::Upload, local_storage_id.as_bytes())?;
+                }
+                Ok(held)
+            })
+        })
+    }
 }
 
 impl Lease<'_> {

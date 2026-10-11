@@ -26,6 +26,11 @@ impl Uploads {
         Self { uploader }
     }
 
+    /// Sends up to [`UPLOAD_DRAIN_LIMIT`] uploads. One upload's failure never fails its
+    /// siblings': an upload whose bytes the store does not hold as it names them is dropped, so
+    /// replays naming its file settle refused, and one the deployment refused stays claimed
+    /// through the turn, so the claims after it pass it by, and is released at the turn's end for
+    /// a later one. Only a failure of the session or the store ends the turn.
     pub(super) async fn drain(
         &mut self,
         session: &mut Session,
@@ -38,6 +43,30 @@ impl Uploads {
         {
             return Ok(tick);
         }
+        let mut failed = Vec::new();
+        let drained = self.send(session, pushes, &mut tick, &mut failed).await;
+        let now_ms = session.clock.now_ms()?;
+        let released = session.store.write(move |store| {
+            for local_storage_id in failed {
+                store.upload().lease().write(UploadLeaseWrite::Pending {
+                    local_storage_id,
+                    now_ms,
+                })?;
+            }
+            Ok(())
+        });
+        drained?;
+        released?;
+        Ok(tick)
+    }
+
+    async fn send(
+        &mut self,
+        session: &mut Session,
+        pushes: &mut PushLane,
+        tick: &mut RemoteTick,
+        failed: &mut Vec<String>,
+    ) -> RemoteResult<()> {
         for _ in 0..UPLOAD_DRAIN_LIMIT {
             let Some(claimed) = Self::claim(session)? else {
                 break;
@@ -45,6 +74,10 @@ impl Uploads {
             let (upload, content) = match claimed {
                 Claimed::Mapped(upload, storage_id) => {
                     Self::complete(session, &upload, storage_id, "mapped")?;
+                    continue;
+                }
+                Claimed::Unsendable(reason) => {
+                    tick.diagnostic(reason);
                     continue;
                 }
                 Claimed::Unsent(upload, content) => (upload, content),
@@ -55,22 +88,21 @@ impl Uploads {
                     Self::complete(session, &upload, storage_id, "claimed")?;
                 }
                 Err(error) => {
-                    let now_ms = session.clock.now_ms()?;
-                    session.store.write(move |store| {
-                        Ok(store.upload().lease().write(UploadLeaseWrite::Pending {
-                            local_storage_id: upload.local_storage_id,
-                            now_ms,
-                        })?)
-                    })?;
-                    return Err(error);
+                    failed.push(upload.local_storage_id);
+                    if !matches!(error, RemoteError::Protocol(_)) {
+                        return Err(error);
+                    }
+                    tick.diagnostic(error.describe());
                 }
             }
         }
-        Ok(tick)
+        Ok(())
     }
 
     /// Claim the next pending upload, with what completing it needs: the hosted storage id an
-    /// earlier attempt already mapped, or the content that holds the bytes to send.
+    /// earlier attempt already mapped, or the content that holds the bytes to send. An upload
+    /// whose bytes the store does not hold as it names them is dropped instead: they can never be
+    /// sent, and the deployment binds only bytes its digest names.
     fn claim(session: &Session) -> RemoteResult<Option<Claimed>> {
         let now_ms = session.clock.now_ms()?;
         session.store.write(move |store| {
@@ -91,19 +123,19 @@ impl Uploads {
             if let Some(storage_id) = mapped {
                 return Ok(Some(Claimed::Mapped(upload, storage_id)));
             }
-            let body = store.file().body(&upload.sha256)?.ok_or_else(|| {
-                RemoteError::Protocol(format!(
+            let unsendable = match store.file().body(&upload.sha256)? {
+                None => format!(
                     "pending upload {} is missing local blob bytes",
                     upload.local_storage_id
-                ))
-            })?;
-            if i64::try_from(body.size).ok() != Some(upload.size) {
-                return Err(RemoteError::Protocol(format!(
+                ),
+                Some(body) if i64::try_from(body.size).ok() != Some(upload.size) => format!(
                     "pending upload {} size mismatch: queue={}, blob={}",
                     upload.local_storage_id, upload.size, body.size
-                )));
-            }
-            Ok(Some(Claimed::Unsent(upload, body.content)))
+                ),
+                Some(body) => return Ok(Some(Claimed::Unsent(upload, body.content))),
+            };
+            store.upload().delete(&upload.local_storage_id)?;
+            Ok(Some(Claimed::Unsendable(unsendable)))
         })
     }
 
@@ -182,7 +214,7 @@ impl Uploads {
         Ok((value, tick))
     }
 
-    /// Fails unless this store instance still holds the upload claimed.
+    /// Fails unless this stay still holds the upload claimed.
     fn held(session: &Session, upload: &PendingUpload) -> RemoteResult<()> {
         let local_storage_id = upload.local_storage_id.clone();
         let held = session
@@ -203,4 +235,6 @@ impl Uploads {
 enum Claimed {
     Mapped(PendingUpload, String),
     Unsent(PendingUpload, u64),
+    /// Dropped, with why.
+    Unsendable(String),
 }
