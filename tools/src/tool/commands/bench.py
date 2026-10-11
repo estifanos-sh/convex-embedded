@@ -13,8 +13,10 @@ import typer
 
 from tool.bench.functions import Functions
 from tool.bench.linear import Linear
+from tool.bench.merge import Merge
 from tool.bench.profile import Profile
 from tool.bench.revisions import Revisions
+from tool.bench.traces import Traces
 from tool.commands.build import Build
 from tool.core.backend import Backend
 from tool.core.command import Command
@@ -22,6 +24,13 @@ from tool.core.error import FailureError
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+
+class Race(StrEnum):
+    """What `tool bench` races: stores on Linear data, or merge engines on editing traces."""
+
+    LINEAR = "linear"
+    MERGE = "merge"
 
 
 class Subject(StrEnum):
@@ -63,9 +72,9 @@ class Browser(StrEnum):
 
 class Bench(Command):
     name = "bench"
-    summary = "Race the embedded store against browser stores on Linear data."
+    summary = "Race the embedded store on Linear data, or the merge engine on editing traces."
     panel = "Measure"
-    greedy = ("--scales", "--subjects", "--browsers", "--workloads")
+    greedy = ("--scales", "--subjects", "--browsers", "--workloads", "--traces")
     examples = (
         ("tool bench --scales 1000 --browsers chromium", "a quick race, every subject"),
         ("tool bench --subjects embedded indexeddb", "two subjects, both browsers"),
@@ -77,6 +86,14 @@ class Bench(Command):
         (
             "tool bench --host node --venue backend --scales 200",
             "replication against a private local backend",
+        ),
+        (
+            "tool bench --race merge",
+            "editing traces through each merge engine, native and Chromium",
+        ),
+        (
+            "tool bench --race merge --host node --traces sveltecomponent",
+            "one trace, native only",
         ),
     )
     TRACE_TOP = 25
@@ -166,6 +183,24 @@ class Bench(Command):
                 show_default="all",
             ),
         ] = None,
+        race: Annotated[
+            Race,
+            typer.Option(
+                help=(
+                    "What to race: stores on Linear data, or merge engines on editing traces "
+                    "(merge: our engine beside Diamond Types, Loro, Yjs and Automerge, natively "
+                    "and then in each of --browsers, Chromium by default, unless --host node)."
+                ),
+            ),
+        ] = Race.LINEAR,
+        traces: Annotated[
+            list[str] | None,
+            typer.Option(
+                metavar="TRACE...",
+                help="The editing traces a merge race replays.",
+                show_default="automerge-paper seph-blog1 rustcode sveltecomponent",
+            ),
+        ] = None,
         venue: Annotated[
             Venue,
             typer.Option(
@@ -179,6 +214,13 @@ class Bench(Command):
         ] = Venue.DEVICE,
     ) -> None:
         """Race the stores on Linear-shaped data in each browser, then show the reports."""
+        if race is Race.MERGE:
+            self.merge(
+                (out or self.workspace.scratch / "bench/merge").resolve(),
+                tuple(traces or Traces.DIGESTS),
+                browsers=[] if host is Host.NODE else browsers or [Browser.CHROMIUM],
+            )
+            return
         prefix = (out or self.workspace.scratch / "bench/linear").resolve()
         venue.check(host)
         if host is Host.NODE:
@@ -319,6 +361,51 @@ class Bench(Command):
             json.dumps({"browser": "node", "rows": rows}, indent=2),
         )
         self.show(prefix, "node")
+        self.quiet(before)
+
+    def merge(self, prefix: Path, names: tuple[str, ...], *, browsers: list[Browser]) -> None:
+        """Replay editing traces through each merge engine natively, then in each browser.
+
+        The native race is one process linking every engine (`crates/race/examples/race.rs`); a
+        browser race loads our engine's module and the engines' published packages
+        (`bench/merge.ts`). Each writes PREFIX.HOST.json, shown as a table.
+        """
+        workspace = self.workspace
+        traces = Traces.open(self.shell, workspace.scratch / "bench/traces", names)
+        build = Build(workspace, self.shell, self.output)
+        before = self.others()
+        hosts = ["native"]
+        self.shell.run(
+            build.race_native(),
+            prefix.with_name(f"{prefix.name}.native.json"),
+            *traces.paths,
+        )
+        if browsers:
+            build.race()
+        for browser in browsers:
+            self.shell.run(
+                workspace.vp,
+                "test",
+                "run",
+                "--config",
+                "bench/vite.config.ts",
+                "--project",
+                f"merge-{browser}",
+                "--disableConsoleIntercept",
+                cwd=workspace.package,
+                env={
+                    **workspace.environment(),
+                    "EMBEDDED_MERGE_TRACES": ",".join(str(path) for path in traces.paths),
+                    "EMBEDDED_MERGE_OUT": str(prefix),
+                },
+            )
+            hosts.append(browser.value)
+        for host in hosts:
+            report = Merge.open(prefix.with_name(f"{prefix.name}.{host}.json"))
+            if report is None:
+                raise FailureError(what=f"the {host} merge race", detail="it wrote no report")
+            self.output.table(report.table())
+        self.output.result()
         self.quiet(before)
 
     def backend(

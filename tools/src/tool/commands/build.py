@@ -312,6 +312,47 @@ class Build(Command):
         self.shell.say(f"Built engine WASM module: {artifact}")
         return artifact
 
+    def race(self) -> Path:
+        """Build the merge trace race's WASM module the browser race loads.
+
+        It builds under the shipped browser module's profile (`release-wasm`), so the engine runs
+        as the store's module runs it.
+        """
+        self.shell.run(
+            "cargo",
+            "build",
+            "-p",
+            "race",
+            "--profile",
+            "release-wasm",
+            "--target",
+            "wasm32-unknown-unknown",
+            env={"CARGO_TARGET_DIR": str(self.workspace.target_dir)},
+        )
+        output = self.workspace.package / "dist/race"
+        output.mkdir(parents=True, exist_ok=True)
+        artifact = output / "race.wasm"
+        shutil.copyfile(
+            self.workspace.target_dir / "wasm32-unknown-unknown/release-wasm/race.wasm",
+            artifact,
+        )
+        self.shell.say(f"Built merge race WASM module: {artifact}")
+        return artifact
+
+    def race_native(self) -> Path:
+        """Build the native merge trace race, which links the engines it races ours beside."""
+        self.shell.run(
+            "cargo",
+            "build",
+            "-p",
+            "race",
+            "--release",
+            "--example",
+            "race",
+            env={"CARGO_TARGET_DIR": str(self.workspace.target_dir)},
+        )
+        return self.workspace.target_dir / "release/examples/race"
+
     def optimize(self, artifact: Path, *, names: bool = False) -> None:
         wasm_opt = shutil.which(self.workspace.bin("wasm-opt"))
         if self.workspace.value("CONVEX_EMBEDDED_SKIP_WASM_OPT") == "1":

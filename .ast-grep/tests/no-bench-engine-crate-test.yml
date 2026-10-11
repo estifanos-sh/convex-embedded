@@ -1,0 +1,9 @@
+id: no-bench-engine-crate
+valid:
+  - use merge::Engine;
+  - "fn loro() {}"
+invalid:
+  - use loro::LoroDoc;
+  - "fn root() -> automerge::ObjId { automerge::ROOT }"
+  - use yrs::{Doc, Text};
+  - "type List = diamond_types::list::ListCRDT;"

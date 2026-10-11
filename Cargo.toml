@@ -10,6 +10,7 @@ members = [
   "crates/binding",
   "crates/value",
   "crates/heap",
+  "crates/race",
 ]
 
 [workspace.package]
@@ -50,8 +51,11 @@ missing_panics_doc = "allow"
 # The one source of dependency versions (pnpm-workspace.yaml's catalog is the other half); a
 # crate names `workspace = true` and adds only its features.
 [workspace.dependencies]
+# The engines `tool bench --race merge` races, linked only by its native example.
+automerge = "0.12"
 base64 = "0.23"
 binding = { path = "crates/binding" }
+diamond-types = "1"
 value = { path = "crates/value" }
 futures-channel = "0.3"
 futures-util = "0.3"
@@ -59,6 +63,7 @@ getrandom04 = { version = "0.4", package = "getrandom" }
 heap = { path = "crates/heap" }
 imbl = "7"
 jni = { version = "0.22", default-features = false }
+loro = "1"
 lsm = { path = "crates/lsm" }
 merge = { path = "crates/merge" }
 napi = "3"
@@ -74,6 +79,7 @@ sha2 = "0.11"
 storage = { path = "crates/storage" }
 thiserror = "2"
 uuid = "1.26"
+yrs = "0.28"
 
 [profile.release]
 lto = false

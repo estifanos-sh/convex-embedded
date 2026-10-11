@@ -1,0 +1,500 @@
+//! The native merge trace race: `race <report.json> <trace.json>...` replays each editing trace
+//! (`josephg/editing-traces`' sequential format, decompressed) through each engine, one
+//! transaction per patch, and writes one row per engine and trace.
+//!
+//! A row reads: `applyMs`, the replay applying each patch locally as its own transaction;
+//! `updateMs` and `updateBytes`, a second replay that also encodes each transaction's update, the
+//! bytes a peer is sent for it; `residentBytes`, the heap the document holds once the first
+//! replay ends, counted by the allocator; `saveMs` and `saveBytes`, encoding the whole document;
+//! and `loadMs`, decoding that save into a fresh document and reading its text. Ours authors a
+//! group's frame as it applies, so its one replay is both. Every replay and load is checked
+//! against the trace's final text.
+
+use std::fs;
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+
+use serde_json::{json, Value as Json};
+
+#[global_allocator]
+static HEAP: heap::Heap = heap::Heap::new();
+
+type Failure = String;
+
+struct Patch {
+    index: usize,
+    remove: usize,
+    insert: String,
+}
+
+struct Trace {
+    name: String,
+    patches: Vec<Patch>,
+    end: String,
+}
+
+impl Trace {
+    fn open(path: &str) -> Result<Self, Failure> {
+        let text = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+        let loaded: Json =
+            serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
+        let malformed = || format!("{path}: not an editing trace");
+        let mut patches = Vec::new();
+        for txn in loaded["txns"].as_array().ok_or_else(malformed)? {
+            for patch in txn["patches"].as_array().ok_or_else(malformed)? {
+                let number = |at: usize| {
+                    patch[at]
+                        .as_u64()
+                        .and_then(|value| usize::try_from(value).ok())
+                        .ok_or_else(malformed)
+                };
+                patches.push(Patch {
+                    index: number(0)?,
+                    remove: number(1)?,
+                    insert: patch[2].as_str().ok_or_else(malformed)?.to_owned(),
+                });
+            }
+        }
+        let name = std::path::Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map_or_else(
+                || path.to_owned(),
+                |name| name.trim_end_matches(".json").to_owned(),
+            );
+        Ok(Self {
+            name,
+            patches,
+            end: loaded["endContent"]
+                .as_str()
+                .ok_or_else(malformed)?
+                .to_owned(),
+        })
+    }
+}
+
+/// One engine as the race drives it.
+trait Subject: Sized {
+    const NAME: &'static str;
+    /// Whether applying a patch already encodes its update, so one replay measures both.
+    const ENCODES: bool = false;
+    fn new() -> Self;
+    fn apply(&mut self, patch: &Patch);
+    /// Apply `patch` and answer the bytes of its transaction's update.
+    fn update(&mut self, patch: &Patch) -> usize;
+    fn save(&self) -> Vec<u8>;
+    fn load(saved: &[u8]) -> Self;
+    fn text(&self) -> String;
+}
+
+struct Ours(race::Ours);
+
+impl Subject for Ours {
+    const NAME: &'static str = "ours";
+    const ENCODES: bool = true;
+
+    fn new() -> Self {
+        Self(race::Ours::new())
+    }
+
+    fn apply(&mut self, patch: &Patch) {
+        self.update(patch);
+    }
+
+    fn update(&mut self, patch: &Patch) -> usize {
+        match self.0.apply(patch.index, patch.remove, &patch.insert) {
+            Ok(bytes) => bytes,
+            Err(error) => panic!("ours refused a patch: {error}"),
+        }
+    }
+
+    fn save(&self) -> Vec<u8> {
+        self.0.save()
+    }
+
+    fn load(saved: &[u8]) -> Self {
+        match race::Ours::load(saved) {
+            Ok(ours) => Self(ours),
+            Err(error) => panic!("ours refused its save: {error}"),
+        }
+    }
+
+    fn text(&self) -> String {
+        self.0.text()
+    }
+}
+
+struct Diamond {
+    document: diamond_types::list::ListCRDT,
+    agent: diamond_types::AgentId,
+}
+
+impl Subject for Diamond {
+    const NAME: &'static str = "diamond-types";
+
+    fn new() -> Self {
+        let mut document = diamond_types::list::ListCRDT::new();
+        let agent = document.get_or_create_agent_id("race");
+        Self { document, agent }
+    }
+
+    fn apply(&mut self, patch: &Patch) {
+        if patch.remove > 0 {
+            self.document
+                .delete_without_content(self.agent, patch.index..patch.index + patch.remove);
+        }
+        if !patch.insert.is_empty() {
+            self.document.insert(self.agent, patch.index, &patch.insert);
+        }
+    }
+
+    fn update(&mut self, patch: &Patch) -> usize {
+        let before = self.document.oplog.local_version();
+        self.apply(patch);
+        self.document
+            .oplog
+            .encode_from(diamond_types::list::encoding::ENCODE_PATCH, &before)
+            .len()
+    }
+
+    fn save(&self) -> Vec<u8> {
+        self.document
+            .oplog
+            .encode(diamond_types::list::encoding::ENCODE_FULL)
+    }
+
+    fn load(saved: &[u8]) -> Self {
+        let mut document = match diamond_types::list::ListCRDT::load_from(saved) {
+            Ok(document) => document,
+            Err(error) => panic!("diamond-types refused its save: {error:?}"),
+        };
+        let agent = document.get_or_create_agent_id("race");
+        Self { document, agent }
+    }
+
+    fn text(&self) -> String {
+        self.document.branch.content().to_string()
+    }
+}
+
+struct Loro {
+    document: loro::LoroDoc,
+    text: loro::LoroText,
+    sent: Arc<AtomicUsize>,
+    subscription: Option<loro::Subscription>,
+}
+
+impl Loro {
+    fn of(document: loro::LoroDoc) -> Self {
+        let text = document.get_text("text");
+        Self {
+            document,
+            text,
+            sent: Arc::new(AtomicUsize::new(0)),
+            subscription: None,
+        }
+    }
+}
+
+impl Subject for Loro {
+    const NAME: &'static str = "loro";
+
+    fn new() -> Self {
+        Self::of(loro::LoroDoc::new())
+    }
+
+    fn apply(&mut self, patch: &Patch) {
+        if patch.remove > 0 {
+            if let Err(error) = self.text.delete(patch.index, patch.remove) {
+                panic!("loro refused a deletion: {error}");
+            }
+        }
+        if !patch.insert.is_empty() {
+            if let Err(error) = self.text.insert(patch.index, &patch.insert) {
+                panic!("loro refused an insertion: {error}");
+            }
+        }
+        self.document.commit();
+    }
+
+    fn update(&mut self, patch: &Patch) -> usize {
+        if self.subscription.is_none() {
+            let sent = Arc::clone(&self.sent);
+            self.subscription = Some(self.document.subscribe_local_update(Box::new(
+                move |update| {
+                    sent.store(update.len(), Ordering::Relaxed);
+                    true
+                },
+            )));
+        }
+        self.apply(patch);
+        self.sent.swap(0, Ordering::Relaxed)
+    }
+
+    fn save(&self) -> Vec<u8> {
+        match self.document.export(loro::ExportMode::Snapshot) {
+            Ok(saved) => saved,
+            Err(error) => panic!("loro refused to save: {error}"),
+        }
+    }
+
+    fn load(saved: &[u8]) -> Self {
+        match loro::LoroDoc::from_snapshot(saved) {
+            Ok(document) => Self::of(document),
+            Err(error) => panic!("loro refused its save: {error}"),
+        }
+    }
+
+    fn text(&self) -> String {
+        self.text.to_string()
+    }
+}
+
+struct Automerge {
+    document: automerge::AutoCommit,
+    text: automerge::ObjId,
+}
+
+impl Subject for Automerge {
+    const NAME: &'static str = "automerge";
+
+    fn new() -> Self {
+        use automerge::transaction::Transactable as _;
+        let mut document = automerge::AutoCommit::new();
+        let text = match document.put_object(automerge::ROOT, "text", automerge::ObjType::Text) {
+            Ok(text) => text,
+            Err(error) => panic!("automerge refused its text: {error}"),
+        };
+        document.commit();
+        Self { document, text }
+    }
+
+    fn apply(&mut self, patch: &Patch) {
+        use automerge::transaction::Transactable as _;
+        let remove = isize::try_from(patch.remove).unwrap_or(isize::MAX);
+        if let Err(error) =
+            self.document
+                .splice_text(&self.text, patch.index, remove, &patch.insert)
+        {
+            panic!("automerge refused a patch: {error}");
+        }
+        self.document.commit();
+    }
+
+    fn update(&mut self, patch: &Patch) -> usize {
+        self.apply(patch);
+        self.document.save_incremental().len()
+    }
+
+    fn save(&self) -> Vec<u8> {
+        self.document.clone().save()
+    }
+
+    fn load(saved: &[u8]) -> Self {
+        use automerge::ReadDoc as _;
+        let document = match automerge::AutoCommit::load(saved) {
+            Ok(document) => document,
+            Err(error) => panic!("automerge refused its save: {error}"),
+        };
+        let Ok(Some((_, text))) = document.get(automerge::ROOT, "text") else {
+            panic!("automerge's save holds no text");
+        };
+        Self { document, text }
+    }
+
+    fn text(&self) -> String {
+        use automerge::ReadDoc as _;
+        self.document.text(&self.text).unwrap_or_default()
+    }
+}
+
+struct Yrs {
+    document: yrs::Doc,
+    text: yrs::TextRef,
+}
+
+impl Yrs {
+    fn of(document: yrs::Doc) -> Self {
+        let text = document.get_or_insert_text("text");
+        Self { document, text }
+    }
+
+    /// UTF-16 offsets, as Yjs counts them; the traces raced hold no scalar outside the basic
+    /// plane, so they count what the traces' code point offsets count.
+    fn document() -> yrs::Doc {
+        yrs::Doc::with_options(yrs::Options {
+            offset_kind: yrs::OffsetKind::Utf16,
+            ..yrs::Options::default()
+        })
+    }
+
+    fn edit(&self, patch: &Patch) -> yrs::TransactionMut<'_> {
+        use yrs::Text as _;
+        let mut txn = yrs::Transact::transact_mut(&self.document);
+        let at = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+        if patch.remove > 0 {
+            self.text
+                .remove_range(&mut txn, at(patch.index), at(patch.remove));
+        }
+        if !patch.insert.is_empty() {
+            self.text.insert(&mut txn, at(patch.index), &patch.insert);
+        }
+        txn
+    }
+}
+
+impl Subject for Yrs {
+    const NAME: &'static str = "yrs";
+
+    fn new() -> Self {
+        Self::of(Self::document())
+    }
+
+    fn apply(&mut self, patch: &Patch) {
+        self.edit(patch).commit();
+    }
+
+    fn update(&mut self, patch: &Patch) -> usize {
+        let mut txn = self.edit(patch);
+        let bytes = txn.encode_update_v1().len();
+        txn.commit();
+        bytes
+    }
+
+    fn save(&self) -> Vec<u8> {
+        use yrs::ReadTxn as _;
+        yrs::Transact::transact(&self.document)
+            .encode_state_as_update_v1(&yrs::StateVector::default())
+    }
+
+    fn load(saved: &[u8]) -> Self {
+        use yrs::updates::decoder::Decode as _;
+        let yrs = Self::of(Self::document());
+        let update = match yrs::Update::decode_v1(saved) {
+            Ok(update) => update,
+            Err(error) => panic!("yrs refused its save: {error}"),
+        };
+        if let Err(error) = yrs::Transact::transact_mut(&yrs.document).apply_update(update) {
+            panic!("yrs refused its save: {error}");
+        }
+        yrs
+    }
+
+    fn text(&self) -> String {
+        use yrs::GetString as _;
+        self.text
+            .get_string(&yrs::Transact::transact(&self.document))
+    }
+}
+
+fn milliseconds(started: Instant) -> f64 {
+    started.elapsed().as_secs_f64() * 1_000.0
+}
+
+fn checked(engine: &str, trace: &Trace, stage: &str, text: &str) -> Result<(), Failure> {
+    if text == trace.end {
+        Ok(())
+    } else {
+        Err(format!(
+            "{engine} on {}: the text after {stage} is not the trace's ({} chars, not {})",
+            trace.name,
+            text.chars().count(),
+            trace.end.chars().count()
+        ))
+    }
+}
+
+fn race<S: Subject>(trace: &Trace) -> Result<Json, Failure> {
+    let started = Instant::now();
+    let (usage, (subject, apply, encoded)) = HEAP.measure(|| {
+        let mut subject = S::new();
+        let mut encoded = 0;
+        let started = Instant::now();
+        for patch in &trace.patches {
+            if S::ENCODES {
+                encoded += subject.update(patch);
+            } else {
+                subject.apply(patch);
+            }
+        }
+        (subject, milliseconds(started), encoded)
+    });
+    checked(S::NAME, trace, "its replay", &subject.text())?;
+    let saving = Instant::now();
+    let saved = subject.save();
+    let save = milliseconds(saving);
+    drop(subject);
+    let loading = Instant::now();
+    let loaded = S::load(&saved);
+    let text = loaded.text();
+    let load = milliseconds(loading);
+    checked(S::NAME, trace, "its load", &text)?;
+    drop(loaded);
+    let (update, encoded) = if S::ENCODES {
+        (apply, encoded)
+    } else {
+        let mut subject = S::new();
+        let mut encoded = 0;
+        let started = Instant::now();
+        for patch in &trace.patches {
+            encoded += subject.update(patch);
+        }
+        let update = milliseconds(started);
+        checked(S::NAME, trace, "its update replay", &subject.text())?;
+        (update, encoded)
+    };
+    let row = json!({
+        "engine": S::NAME,
+        "trace": trace.name,
+        "host": "native",
+        "patches": trace.patches.len(),
+        "chars": trace.end.chars().count(),
+        "applyMs": apply,
+        "updateMs": update,
+        "updateBytes": encoded,
+        "residentBytes": usage.live,
+        "peakBytes": usage.peak,
+        "allocations": usage.blocks,
+        "saveMs": save,
+        "saveBytes": saved.len(),
+        "loadMs": load,
+    });
+    eprintln!(
+        "{} {}: {:.3} µs/op, {:.1} s in all",
+        trace.name,
+        S::NAME,
+        apply * 1_000.0 / f64::from(u32::try_from(trace.patches.len()).unwrap_or(u32::MAX)),
+        started.elapsed().as_secs_f64()
+    );
+    Ok(row)
+}
+
+fn run(arguments: &[String]) -> Result<(), Failure> {
+    let [out, traces @ ..] = arguments else {
+        return Err("usage: race <report.json> <trace.json>...".to_owned());
+    };
+    let mut rows = Vec::new();
+    for path in traces {
+        let trace = Trace::open(path)?;
+        rows.push(race::<Diamond>(&trace)?);
+        rows.push(race::<Loro>(&trace)?);
+        rows.push(race::<Yrs>(&trace)?);
+        rows.push(race::<Automerge>(&trace)?);
+        rows.push(race::<Ours>(&trace)?);
+    }
+    let report = json!({ "host": "native", "rows": rows });
+    fs::write(out, report.to_string()).map_err(|error| format!("{out}: {error}"))
+}
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    match run(&arguments) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => {
+            eprintln!("{failure}");
+            ExitCode::FAILURE
+        }
+    }
+}

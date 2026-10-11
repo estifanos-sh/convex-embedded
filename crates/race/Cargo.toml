@@ -1,0 +1,28 @@
+[package]
+name = "race"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The merge trace race: editing traces replayed through the merge engine beside the published text CRDTs, for `tool bench --race merge` alone"
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+# The browser race loads the replay as its own WASM module.
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+merge = { workspace = true }
+thiserror = { workspace = true }
+
+# The engines the race runs ours beside; only the native race example links them.
+[dev-dependencies]
+automerge = { workspace = true }
+diamond-types = { workspace = true }
+heap = { workspace = true }
+loro = { workspace = true }
+serde_json = { workspace = true }
+yrs = { workspace = true }

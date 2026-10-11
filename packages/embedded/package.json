@@ -207,6 +207,7 @@
     "ws": "catalog:"
   },
   "devDependencies": {
+    "@automerge/automerge": "catalog:",
     "@rspack/core": "catalog:",
     "@tursodatabase/database-wasm": "catalog:",
     "@types/node": "catalog:",
@@ -214,15 +215,18 @@
     "@vitest/browser-playwright": "catalog:",
     "binaryen": "catalog:",
     "convex": "catalog:",
+    "diamond-types-web": "catalog:",
     "expo": "catalog:",
     "expo-crypto": "catalog:",
+    "loro-crdt": "catalog:",
     "playwright": "catalog:",
     "react-native": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:",
     "vitest": "catalog:",
-    "webpack": "catalog:"
+    "webpack": "catalog:",
+    "yjs": "catalog:"
   },
   "peerDependencies": {
     "@opentelemetry/api": ">=1.9.0",

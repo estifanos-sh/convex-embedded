@@ -1,0 +1,20 @@
+id: no-bench-engine-crate
+language: rust
+severity: error
+message: A shipped crate names a merge engine the merge trace race runs ours beside; only the race may.
+note: |
+  Diamond Types, Loro, Automerge and yrs are dev-dependencies of `crates/race` alone, linked by
+  its native example (`tool bench --race merge`); no shipped crate may use them.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/race/**
+rule:
+  kind: identifier
+  regex: ^(diamond_types|loro|automerge|yrs)$
+  inside:
+    stopBy: end
+    any:
+      - kind: use_declaration
+      - kind: scoped_identifier
+      - kind: scoped_type_identifier

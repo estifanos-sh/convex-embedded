@@ -2,7 +2,12 @@ id: no-bench-subject-import
 valid:
   - import { connect } from "@estifanos-sh/convex-embedded";
   - const name = "@tursodatabase/database-wasm";
+  - import { yjsLike } from "yjs-adapter";
 invalid:
   - import { connect } from "@tursodatabase/database-wasm";
   - export { connect } from "@tursodatabase/database-wasm/vite";
   - const turso = await import("@tursodatabase/database-wasm");
+  - import * as Y from "yjs";
+  - import { LoroDoc } from "loro-crdt/web";
+  - import * as Automerge from "@automerge/automerge/slim";
+  - import init from "diamond-types-web";
