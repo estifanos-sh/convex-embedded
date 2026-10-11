@@ -105,7 +105,6 @@ impl EmbeddedStore {
             merge_writer_staged: Guarded::new(Vec::new()),
             hydrated_field_staged: Guarded::new(Vec::new()),
             candidate_seed_source: Guarded::new(None),
-            maintenance_due: std::sync::atomic::AtomicU64::new(0),
             gate: Guarded::new(super::views::gate::Held::default()),
             closed: super::AtomicBool::new(false),
             stages: Guarded::new(FxHashMap::default()),
@@ -800,14 +799,10 @@ impl Txn<'_> {
         Ok(max)
     }
 
-    /// Wakes the engine's maintenance after a commit: the step's budget in frames the host
-    /// queues behind its other jobs, or 0. Kept for a host whose commit returns only a sequence.
-    pub(super) fn maintenance_wake(&self) -> Result<u64, StorageError> {
-        let frames = self.driver.wake(lsm::Wake::Commit)?.unwrap_or(0);
-        self.store()
-            .maintenance_due
-            .store(frames, Ordering::Release);
-        Ok(frames)
+    /// The step the engine's maintenance handed out for the commits so far: its budget in frames
+    /// the host queues behind its other jobs, or 0. Left for a host that takes it with `due`.
+    pub(super) fn maintenance_owed(&self) -> u64 {
+        self.driver.owed()
     }
 
     pub(super) fn reserve_commit_seq(&self) -> Result<i64, StorageError> {

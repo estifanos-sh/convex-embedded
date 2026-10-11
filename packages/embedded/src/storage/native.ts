@@ -249,7 +249,6 @@ export class NativeStore implements StoreBinding {
     this.maintenance = {
       wake: async (reason) => maintenance.wake(reason),
       step: async (frames) => maintenance.step(frames),
-      due: () => maintenance.due(),
     };
     this.merge = {
       manifest: { read: async (at) => maybe(await merge.manifestRead(at)) },

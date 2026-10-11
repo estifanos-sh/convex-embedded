@@ -4,7 +4,7 @@ import { record } from "../../lib/record";
 import { EmbeddedError, EmbeddedInvariantError, storeReopen } from "../../lib/error";
 import { convexToJson } from "convex/values";
 import type { ConnectionFrame } from "../../runtime/connection";
-import { Trace, type Span } from "../../runtime/trace";
+import type { Span } from "../../runtime/trace";
 import { Patch } from "../patch";
 import { Recovery } from "../recovery";
 import { assertSameRuntimeIdentity } from "../identity";
@@ -95,7 +95,6 @@ export class Leader {
   private readonly failed = new Map<string, Set<string>>();
   private acking: Promise<void> | undefined;
   private readonly watches = new Map<string, SharedWatch>();
-  private readonly eventStop: () => void;
   private readonly partitionStop: (() => void) | undefined;
   /** The runner whose page the replication session takes its tokens from, once one claimed it. */
   private owner: string | undefined;
@@ -111,11 +110,6 @@ export class Leader {
   ) {
     this.identity = address.identity;
     this.storagePath = address.storagePath;
-    this.eventStop = runtime.trace.subscribe((span) => {
-      if (Trace.commit(span)?.source === "local") {
-        runtime.recovery?.changed(runtime.store.maintenance.due());
-      }
-    });
     // Every page judges for itself whether the partition the store moved to is its identity's.
     this.partitionStop = runtime.runner.remote?.partition?.subscribe((key) => {
       for (const runner of this.runners.values()) runner.post({ key, op: "partition" });
@@ -136,6 +130,7 @@ export class Leader {
       this.mutations.clear();
       onDead(error);
     });
+    runtime.store.binding.due((frames) => runtime.recovery?.changed(frames));
   }
 
   attach(runner: RunnerState): void {
@@ -374,7 +369,6 @@ export class Leader {
   }
 
   private async shutdown(): Promise<void> {
-    this.eventStop();
     this.partitionStop?.();
     for (const watch of this.watches.values()) watch.stop();
     this.watches.clear();

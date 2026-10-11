@@ -19,7 +19,10 @@ use binding::{Downloader, Outbox, Transport, Uploader};
 fn lane(store: Arc<EmbeddedStore>) -> binding::LaneStore {
     binding::LaneStore::new(move |job| {
         let store = Arc::clone(&store);
-        crate::web::host::Queue::job(Box::new(move || job(&store)));
+        crate::web::host::Queue::job(Box::new(move || {
+            job(&store);
+            crate::web::host::Queue::owed(&store);
+        }));
         Ok(())
     })
 }

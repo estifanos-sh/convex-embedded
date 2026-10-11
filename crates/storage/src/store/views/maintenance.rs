@@ -2,7 +2,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use super::scoped;
-use crate::store::{EmbeddedStore, Ordering, StorageError};
+use crate::store::{EmbeddedStore, StorageError};
 
 /// One job a native host's store thread runs against the store.
 pub type StoreJob = Box<dyn FnOnce(&EmbeddedStore) + Send>;
@@ -94,11 +94,12 @@ impl Maintenance<'_> {
         Ok(true)
     }
 
-    /// The last commit's wake, taken once and lock-free, for a host whose commit returns only its
-    /// sequence.
+    /// The step the last commits' wakes handed out, taken once and lock-free: its budget in
+    /// frames, or 0. Every commit wakes the machine, whatever made it (an open, a pulled page, the
+    /// store's own bookkeeping), so a host that queues what it takes pays each commit's debt in a
+    /// step behind it.
     #[must_use]
     pub fn due(&self) -> u64 {
-        self.store
-            .read(|txn| txn.store().maintenance_due.swap(0, Ordering::AcqRel))
+        self.store.driver.due()
     }
 }

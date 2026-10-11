@@ -644,7 +644,6 @@ export const BINDING_DECLARATION = {
     "gate.delete": {},
     "maintenance.wake": { args: { reason: "MaintenanceWake" }, returns: "u32" },
     "maintenance.step": { args: { frames: "u32" }, returns: "MaintenanceStep" },
-    "maintenance.due": { mode: "sync", returns: "u32" },
     "result.read": { args: { key: "str" }, returns: "ResultEntry?" },
     "result.since": { args: { key: "str", known: "bytes?" }, returns: "ResultSince?" },
     "result.delete": { args: { key: "str" } },

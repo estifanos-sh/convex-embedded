@@ -11,10 +11,13 @@ import { WasmAddon } from "./addon";
 export class WasmStore extends NativeStore {
   readonly remoteIngress: RemoteTransportIngress | undefined;
   readonly remoteRun: (() => Promise<void>) | undefined;
+  /** Hands `owing` each maintenance step any commit of the store owes, in frames. */
+  readonly due: (owing: (frames: number) => void) => void;
 
   private constructor(addon: WasmAddon, host: Host, transfer: Transfer, dialer: Dialer) {
     super(AddonTransport.open(addon, host), host, transfer, dialer, new ScriptDecoder());
     this.remoteRun = () => addon.remoteRun();
+    this.due = (owing) => addon.due(owing);
     this.remoteIngress = {
       closed: (reason) => addon.transportClosed(reason),
       frame: (message) => addon.transportFrame(message),

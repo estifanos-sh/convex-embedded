@@ -567,10 +567,8 @@ export interface MaintenanceStep {
 export interface MaintenanceSurface {
   /** The budget in frames of one step to queue, or 0; a commit's wake hands out one at a time. */
   wake(reason: "commit" | "idle"): Promise<number>;
-  /** One bounded step of at most about `frames` frames, as one store job. */
+  /** One bounded step of about `frames` frames, or of the debt when that is more, as one job. */
   step(frames: number): Promise<MaintenanceStep>;
-  /** The last commit's wake, taken once, for a host whose commit returns only its sequence. */
-  due(): number;
 }
 
 /**

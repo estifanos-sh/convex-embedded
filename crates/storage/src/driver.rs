@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::error::StorageError;
@@ -65,6 +65,9 @@ pub(crate) struct Driver {
     ended: AtomicBool,
     /// Whether a commit returns only once it is durable: a FULL commit.
     full: AtomicBool,
+    /// The budget in frames of the step the last commit's wake handed out, until a host takes it:
+    /// every commit wakes the machine, so whatever committed, its debt is owed a queued step.
+    due: AtomicU64,
 }
 
 struct Open {
@@ -180,6 +183,7 @@ impl Driver {
             generation: AtomicI64::new(0),
             ended: AtomicBool::new(false),
             full: AtomicBool::new(false),
+            due: AtomicU64::new(0),
         })
     }
 
@@ -224,6 +228,24 @@ impl Driver {
             lsm::Next::None => None,
             lsm::Next::Step { budget } => Some((budget as u64).div_ceil(FRAME).max(1)),
         })
+    }
+
+    /// Wakes the machine after a commit, keeping the step it hands out for a host to take. A
+    /// wake that fails leaves the engine's error to the next call.
+    fn owe(&self) {
+        if let Ok(Some(frames)) = self.wake(lsm::Wake::Commit) {
+            self.due.store(frames, Ordering::Release);
+        }
+    }
+
+    /// The step the last commits' wakes handed out, taken once: its budget in frames, or 0.
+    pub(crate) fn due(&self) -> u64 {
+        self.due.swap(0, Ordering::AcqRel)
+    }
+
+    /// [`Self::due`], left for a host to take.
+    pub(crate) fn owed(&self) -> u64 {
+        self.due.load(Ordering::Acquire)
     }
 
     /// One bounded step of at most about `frames` frames of fold and merge work; answers the
@@ -330,6 +352,7 @@ impl Driver {
             return Err(self.failed(error));
         }
         self.names.lock().commit();
+        self.owe();
         Ok(())
     }
 
@@ -382,7 +405,10 @@ impl Driver {
                 .map_err(|error| self.failed(error))
         });
         match committed {
-            Ok(()) => self.names.lock().commit(),
+            Ok(()) => {
+                self.names.lock().commit();
+                self.owe();
+            }
             Err(_) => self.names.lock().rollback(),
         }
         committed

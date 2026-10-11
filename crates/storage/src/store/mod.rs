@@ -210,8 +210,6 @@ pub struct EmbeddedStore {
     /// them, so the cache only ever describes durable versions.
     hydrated_field_staged: Guarded<Vec<crate::field::HydratedFieldKey>>,
     candidate_seed_source: Guarded<Option<Arc<StoreSchema>>>,
-    /// The last commit's wake: the step's budget in frames, or 0.
-    maintenance_due: std::sync::atomic::AtomicU64,
     gate: Guarded<views::gate::Held>,
     closed: AtomicBool,
     /// The file bytes this instance is streaming in, by content id.

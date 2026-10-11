@@ -26,6 +26,7 @@ const PENDING = 2;
 const CALL = 0;
 const JOB = 2;
 const SETTLED = 3;
+const DUE = 4;
 
 /**
  * The browser module instantiated on this worker, reached through its own exports. A request is
@@ -37,6 +38,9 @@ const SETTLED = 3;
 export class WasmInstance {
   readonly exports: Exports;
   private handler: ((request: Uint8Array) => Promise<Uint8Array>) | undefined;
+  /** Who queues the maintenance step a commit's wake handed out, and a step owed before one. */
+  private owing: ((frames: number) => void) | undefined;
+  private owed = 0;
   /**
    * What broke the module, once a call into it threw: a Rust panic aborts there, as a trap, and
    * leaves its memory however the panic found it, so nothing enters the module again.
@@ -204,6 +208,17 @@ export class WasmInstance {
     this.handler = handler;
   }
 
+  /**
+   * Hands `owing` the budget in frames of each maintenance step a commit's wake hands out, from
+   * whatever committed, and at once the one owed before it was given.
+   */
+  due(owing: (frames: number) => void): void {
+    this.owing = owing;
+    const owed = this.owed;
+    this.owed = 0;
+    if (owed > 0) owing(owed);
+  }
+
   /** The host queue has a message: drained once this turn's calls return. */
   notify(): void {
     if (this.scheduled || this.fault !== undefined) return;
@@ -241,6 +256,10 @@ export class WasmInstance {
         case SETTLED:
           this.waiting.get(token)?.(bytes);
           this.waiting.delete(token);
+          break;
+        case DUE:
+          if (this.owing === undefined) this.owed = Math.max(this.owed, token);
+          else this.owing(token);
           break;
       }
     }

@@ -60,8 +60,10 @@ function trapped(event: unknown): Error | undefined {
  *
  * It runs the store's maintenance as the store's own machine asks, with no timer: each step it
  * asks for is one store job, issued after the jobs already queued, so an author's job waits
- * behind at most one step. A commit's result names the first step; each step names the next;
- * and once a run of steps ends, one idle wake asks whether more work is worth a step.
+ * behind at most one step. Every commit's wake, whatever committed (a write, an open, a pulled
+ * page, the store's own bookkeeping), names the step its debt is owed, which the module hands
+ * this worker as it returns; each step names the next; and once a run of steps ends, one idle
+ * wake asks whether more work is worth a step.
  *
  * A Rust panic traps the wasm instance, and the job that panicked never reports back. The trap
  * surfaces on the worker global — on `error` or `unhandledrejection`, since the napi lane

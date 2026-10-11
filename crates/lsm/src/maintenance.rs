@@ -18,8 +18,7 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Pressure {
     None,
-    /// Commits owe at least the least step of work under way or called for, so a commit's wake
-    /// hands out a step its debt pays for whole.
+    /// Commits owe work under way or called for that steps have not yet done.
     Soft,
     /// The log passed its backlog: commits accrue twice their pace, and pay it at once while its
     /// fold is owed, until the fold catches up.
@@ -86,10 +85,9 @@ impl<'e> Maintenance<'e> {
         let backlog = self.engine.options().backlog;
         let log = state.log.size();
         let extent = self.engine.pending(state);
-        let least = self.least() as u64;
         let pressure = if log > backlog {
             Pressure::Hard
-        } else if state.debt >= least && extent > 0 {
+        } else if state.debt > 0 && extent > 0 {
             Pressure::Soft
         } else {
             Pressure::None

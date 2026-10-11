@@ -98,6 +98,7 @@ fn open(request: &[u8]) -> Result<u32, Failure> {
     input.finish()?;
     let store =
         EmbeddedStore::open(&path, &selector_key, &default_identity_key).map_err(storage)?;
+    Queue::owed(&store);
     let web = Arc::new(Web {
         store: Arc::new(store),
         remote: Mutex::new(None),
@@ -129,7 +130,11 @@ pub unsafe extern "C" fn store_call(handle: u32, request: *mut u8, len: usize) -
         Err(failure) => return memory::reply(Reply::failed(failure)),
     };
     match binding::route(&request) {
-        Some(Mode::Lane | Mode::Sync) => memory::reply(binding::run(&web.store, &request)),
+        Some(Mode::Lane | Mode::Sync) => {
+            let reply = binding::run(&web.store, &request);
+            Queue::owed(&web.store);
+            memory::reply(reply)
+        }
         Some(Mode::Remote) => match RemoteCall::decode(&request) {
             Ok(call) => pending(async move { call.answer(&*web).await }),
             Err(refusal) => memory::reply(Reply::refused(refusal)),

@@ -50,6 +50,11 @@ export class WasmAddon implements Addon {
     this.instance.host(handler);
   }
 
+  /** Hands `owing` each maintenance step the store's commits owe, in frames. */
+  due(owing: (frames: number) => void): void {
+    this.instance.due(owing);
+  }
+
   /** Runs the replication client as a resident actor, settling once the actor exits. */
   async remoteRun(): Promise<void> {
     const reply = await this.instance.reply(this.instance.exports.remote_run(this.handle));

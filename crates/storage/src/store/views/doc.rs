@@ -36,7 +36,7 @@ impl Doc<'_> {
     ) -> Result<CommitResult, StorageError> {
         self.store.read(|txn| {
             let mut result = txn.atomic(|| txn.commit_batch(batch, options))?;
-            result.maintenance = txn.maintenance_wake()?;
+            result.maintenance = txn.maintenance_owed();
             Ok(result)
         })
     }

@@ -1322,10 +1322,6 @@ impl Handler for EmbeddedStore {
         Ok(u32::try_from(self.doc().step()).unwrap_or(u32::MAX))
     }
 
-    fn maintenance_due(&self) -> Result<u32, Failure> {
-        Ok(frames(self.maintenance().due()))
-    }
-
     fn result_read(&self, key: String) -> Result<Option<ResultEntry>, Failure> {
         Ok(self.result().read(&key)?.map(Into::into))
     }

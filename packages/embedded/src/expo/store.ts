@@ -82,7 +82,6 @@ export class ExpoBinding extends CallBinding {
     return {
       wake: (reason) => maintenance.wake(reason),
       step: (frames) => maintenance.step(frames),
-      due: () => 0,
     };
   }
 
