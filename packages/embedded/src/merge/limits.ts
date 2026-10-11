@@ -40,12 +40,30 @@ export class JsonSize {
     return Math.max(2, size);
   }
 
-  /** `text` as `JSON.stringify` writes it, in UTF-8. */
+  /**
+   * `text` as `JSON.stringify` writes it, in UTF-8, counted from its code units: its quotes, each
+   * escape, and a lone surrogate as the six-character escape a well-formed stringify writes.
+   */
   static text(text: string): number {
-    return JsonSize.#utf8.encode(JSON.stringify(text)).length;
+    let bytes = text.length + 2;
+    for (let at = 0; at < text.length; at += 1) {
+      const unit = text.charCodeAt(at);
+      if (unit >= 0x20 && unit < 0x80) {
+        if (unit === 0x22 || unit === 0x5c) bytes += 1;
+      } else if (unit < 0x20) {
+        bytes +=
+          unit === 0x08 || unit === 0x09 || unit === 0x0a || unit === 0x0c || unit === 0x0d ? 1 : 5;
+      } else if (unit < 0x800) bytes += 1;
+      else if (unit >= 0xd800 && unit <= 0xdfff) {
+        const next = text.charCodeAt(at + 1);
+        if (unit <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 2;
+          at += 1;
+        } else bytes += 5;
+      } else bytes += 2;
+    }
+    return bytes;
   }
-
-  static readonly #utf8 = new TextEncoder();
 }
 
 /**
@@ -61,7 +79,7 @@ export function fits(value: unknown): boolean {
     const next = stack.pop();
     if (Array.isArray(next)) {
       if (next.length > LIMITS.arrayItems) return false;
-      stack.push(...next);
+      for (let at = 0; at < next.length; at += 1) stack.push(next[at]);
     } else if (
       typeof next === "object" &&
       next !== null &&

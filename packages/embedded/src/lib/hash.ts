@@ -49,24 +49,28 @@ export async function hashDocument(
   return hashValue(omitFields(rest, omitted));
 }
 
+/** `document` without `omitted`'s dotted paths: only the objects along a path are copied. */
 export function omitFields<T extends Record<string, unknown>>(
   document: T,
   omitted: readonly string[],
 ): T {
-  const result = structuredClone(document);
+  const result = { ...document };
   for (const field of omitted) deletePath(result, field.split("."));
   return result;
 }
 
 function deletePath(value: Record<string, unknown>, path: string[]): void {
   const [head, ...tail] = path;
-  if (head === undefined) return;
+  if (head === undefined || !Object.hasOwn(value, head)) return;
   if (tail.length === 0) {
     delete value[head];
     return;
   }
-  const child = Object.hasOwn(value, head) ? record(value[head]) : undefined;
-  if (child !== undefined) deletePath(child, tail);
+  const child = record(value[head]);
+  if (child === undefined) return;
+  const copy = { ...child };
+  Value.put(value, head, copy);
+  deletePath(copy, tail);
 }
 
 export function canonicalJson(value: unknown): string {
