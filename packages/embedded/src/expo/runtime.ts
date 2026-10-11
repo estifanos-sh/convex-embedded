@@ -42,10 +42,10 @@ export interface NativeStoreObject {
     chunk: number,
   ): Promise<void>;
   /**
-   * Stores the `size` bytes the store's `content` holds in React Native's blob module, read a
-   * chunk at a time, answering the blob's id, or `null` once the store lets go of them.
+   * Hands React Native's blob module the bytes of the file `key` names, answering the blob's id
+   * and size, or `null` when the store holds no bytes for it.
    */
-  exportBlob(content: number, size: number): Promise<string | null>;
+  exportBlob(key: string): Promise<{ blobId: string; size: number } | null>;
   /**
    * POSTs the `size` bytes the store's `content` holds to `uploadUrl`, read a chunk at a time,
    * answering the response's status and body.

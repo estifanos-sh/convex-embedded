@@ -509,8 +509,8 @@ export interface BlobSurface {
   readonly url: BlobUrlSurface;
   /** Appends the bytes of `blob` to `stage` in pieces of at most a chunk, each read alone. */
   write(stage: FileStage, blob: Blob): Promise<void>;
-  /** The bytes `body` holds as a Blob, or `undefined` once the store lets go of them. */
-  read(body: FileBody, contentType: string | undefined): Promise<Blob | undefined>;
+  /** The bytes of the file `key` names as a Blob, or `undefined` when the store holds none. */
+  read(key: string, contentType: string | undefined): Promise<Blob | undefined>;
 }
 
 /** URLs local to this device for the files the store holds, as `ctx.storage.getUrl` answers. */

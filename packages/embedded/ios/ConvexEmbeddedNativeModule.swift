@@ -96,8 +96,8 @@ public final class ConvexEmbeddedNativeModule: Module {
           try self.blobs(), blobId: blobId, offset: offset, size: size, stage: stage, chunk: chunk
         )
       }.runOnQueue(Self.storeQueue)
-      AsyncFunction("exportBlob") { (store: ConvexEmbeddedNativeStore, content: Int, size: Int) in
-        try store.exportBlob(try self.blobs(), content: content, size: size)
+      AsyncFunction("exportBlob") { (store: ConvexEmbeddedNativeStore, key: String) in
+        try store.exportBlob(try self.blobs(), key: key)
       }.runOnQueue(Self.storeQueue)
       AsyncFunction("upload") {
         (store: ConvexEmbeddedNativeStore, uploadUrl: String, contentType: String?, content: Int, size: Int) in
@@ -254,27 +254,26 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     }
   }
 
-  /// Stores the `size` bytes of the store's content `content` in React Native's blob module,
-  /// read a chunk at a time, and answers the blob's id, or nil once the store lets go of them.
-  func exportBlob(_ blobs: NSObject, content: Int, size: Int) throws -> String? {
-    let handle = try openHandle()
+  /// Hands React Native's blob module the bytes of the file `key` names, answering the blob's
+  /// id and size, or nil when the store holds no bytes for it. The bytes are written to a file
+  /// of the store's cache directory and the blob module holds them mapped from it, unlinked at
+  /// once: mapped file pages are the kernel's to drop and read again, so a Blob a read hands out
+  /// costs the app no memory of its own, where a copy would hold the whole file until Hermes
+  /// collects the Blob.
+  func exportBlob(_ blobs: NSObject, key: String) throws -> [String: Any]? {
     let store = NSSelectorFromString("store:")
     guard blobs.responds(to: store) else {
       throw NativeStoreException("React Native's blob module cannot store a Blob.")
     }
-    var data = Data(capacity: size)
-    var index: UInt32 = 0
-    while data.count < size {
-      guard let piece = try Self.chunk(handle, content: Int64(content), index: index), !piece.isEmpty
-      else { return nil }
-      data.append(piece)
-      index += 1
+    guard let url = try exportFile(key, contentType: nil), let file = URL(string: url) else {
+      return nil
     }
-    guard let blobId = blobs.perform(store, with: data as NSData)?.takeUnretainedValue() as? String
-    else {
+    defer { files.release(url) }
+    let data = try NSData(contentsOf: file, options: .alwaysMapped)
+    guard let blobId = blobs.perform(store, with: data)?.takeUnretainedValue() as? String else {
       throw NativeStoreException("React Native's blob module did not store the file.")
     }
-    return blobId
+    return ["blobId": blobId, "size": data.length]
   }
 
   private static func chunk(_ handle: UInt64, content: Int64, index: UInt32) throws -> Data? {

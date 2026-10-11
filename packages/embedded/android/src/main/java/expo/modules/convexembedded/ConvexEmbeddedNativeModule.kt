@@ -104,8 +104,8 @@ class ConvexEmbeddedNativeModule : Module() {
       AsyncFunction("importBlob") { store: ConvexEmbeddedNativeStore, blobId: String, offset: Long, size: Long, stage: Long, chunk: Int ->
         store.importBlob(written(), blobId, offset, size, stage, chunk)
       }.runOnQueue(appContext.backgroundCoroutineScope)
-      AsyncFunction("exportBlob") { store: ConvexEmbeddedNativeStore, content: Long, size: Long ->
-        store.exportBlob(blobs(), content, size)
+      AsyncFunction("exportBlob") { store: ConvexEmbeddedNativeStore, key: String ->
+        store.exportBlob(blobs(), key)
       }.runOnQueue(appContext.backgroundCoroutineScope)
       AsyncFunction("upload") { store: ConvexEmbeddedNativeStore, uploadUrl: String, contentType: String?, content: Long, size: Long ->
         store.upload(uploadUrl, contentType, content, size)
@@ -197,25 +197,19 @@ class ConvexEmbeddedNativeStore(
   }
 
   /**
-   * Stores the `size` bytes of the store's content `content` in React Native's blob module, read
-   * a chunk at a time, and answers the blob's id, or null once the store lets go of them.
+   * Hands React Native's blob module the bytes of the file `key` names, answering the blob's id
+   * and size, or null when the store holds no bytes for it. The module keeps a Blob's bytes as one
+   * array on the heap, so they are read whole, once, from a file written for it and removed.
    */
-  fun exportBlob(blobs: BlobModule, content: Long, size: Long): String? {
-    val handle = openHandle()
-    val data = ByteArray(Math.toIntExact(size))
-    var at = 0
-    var index = 0
-    var buffer: ByteBuffer? = null
-    while (at < data.size) {
-      val chunk = Native.fileChunk(handle, content, index, buffer) ?: return null
-      val length = chunk.remaining()
-      if (length == 0 || length > data.size - at) return null
-      chunk.get(data, at, length)
-      buffer = chunk
-      at += length
-      index += 1
+  fun exportBlob(blobs: BlobModule, key: String): Map<String, Any>? {
+    val file = files.next(null)
+    if (!Native.exportFile(openHandle(), key, file.absolutePath)) return null
+    try {
+      val data = file.readBytes()
+      return mapOf("blobId" to blobs.store(data), "size" to data.size)
+    } finally {
+      file.delete()
     }
-    return blobs.store(data)
   }
 
   /**

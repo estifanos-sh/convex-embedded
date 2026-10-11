@@ -1,5 +1,5 @@
 import { owned } from "./file";
-import type { BlobSurface, BlobUrlSurface, FileBody, FileStage, FileSurface } from "./types";
+import type { BlobSurface, BlobUrlSurface, FileStage, FileSurface } from "./types";
 import { ObjectUrls } from "./urls";
 
 /**
@@ -12,7 +12,7 @@ export class WebBlobs implements BlobSurface {
   readonly url: BlobUrlSurface;
 
   constructor(private readonly file: FileSurface) {
-    this.url = new ObjectUrls(file, this);
+    this.url = new ObjectUrls(this);
   }
 
   async write({ stage, chunk }: FileStage, blob: Blob): Promise<void> {
@@ -22,7 +22,10 @@ export class WebBlobs implements BlobSurface {
     }
   }
 
-  async read(body: FileBody, contentType: string | undefined): Promise<Blob | undefined> {
+  async read(key: string, contentType: string | undefined): Promise<Blob | undefined> {
+    const metadata = await this.file.read(key);
+    const body = metadata === undefined ? undefined : await this.file.body(metadata.sha256);
+    if (body === undefined) return undefined;
     const parts: Blob[] = [];
     for (let at = 0, index = 0; at < body.size; at += body.chunk, index += 1) {
       const piece = await this.file.chunk(body.content, index);

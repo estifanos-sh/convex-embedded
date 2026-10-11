@@ -2,7 +2,7 @@ import BlobManager from "react-native/Libraries/Blob/BlobManager";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { number, record, text } from "../lib/record";
 import { getWallTime } from "../lib/time";
-import type { BlobSurface, FileBody, FileStage } from "../storage/types";
+import type { BlobSurface, FileStage } from "../storage/types";
 import type { NativeStoreObject } from "./runtime";
 import { ExpoUrls } from "./urls";
 
@@ -41,13 +41,13 @@ export class ExpoBlobs implements BlobSurface {
     }
   }
 
-  async read(body: FileBody, contentType: string | undefined): Promise<Blob | undefined> {
-    const blobId = await this.native.exportBlob(body.content, body.size);
-    if (blobId === null) return undefined;
+  async read(key: string, contentType: string | undefined): Promise<Blob | undefined> {
+    const exported = await this.native.exportBlob(key);
+    if (exported === null) return undefined;
     return BlobManager.createFromOptions({
-      blobId,
+      blobId: exported.blobId,
       offset: 0,
-      size: body.size,
+      size: exported.size,
       type: contentType ?? "",
       lastModified: getWallTime(),
     });

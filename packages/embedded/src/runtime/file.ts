@@ -75,9 +75,7 @@ export class FileReader {
     const local = await this.local(storageId);
     const metadata = await this.metadata(local);
     if (metadata === undefined) return null;
-    const body = await this.service.file.body(metadata.sha256);
-    if (body === undefined) return null;
-    return (await this.service.blob.read(body, metadata.contentType)) ?? null;
+    return (await this.service.blob.read(local, metadata.contentType)) ?? null;
   }
 
   /**
