@@ -32,10 +32,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
       write: (identityKey) => binding.identity.write(identityKey),
     };
     this.doc = {
-      read: (table, id, merge) =>
-        merge !== undefined
-          ? binding.doc.read(table, id, merge)
-          : this.batch.read({ kind: "doc", table, id }).then(Batch.doc),
+      read: (table, id, merge) => binding.doc.read(table, id, merge),
       batch: binding.doc.batch,
       step: () => binding.doc.step(),
       version: binding.doc.version,

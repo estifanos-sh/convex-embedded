@@ -2683,7 +2683,7 @@ class MutationCalls implements NativeMutation {
 }
 
 export interface NativeDoc {
-  read(table: string, id: string, merge?: readonly string[]): Promise<Row | null>;
+  read(table: string, id: string, merge?: readonly string[]): Row | null;
   versionRead(table: string, id: string): Promise<number | null>;
   pageRead(spec: ReadSpec): Promise<Page>;
   countRead(spec: CountSpec): Promise<number | null>;
@@ -2702,10 +2702,10 @@ export interface NativeDoc {
 
 class DocCalls implements NativeDoc {
   constructor(private readonly transport: Transport) {}
-  async read(table: string, id: string, merge?: readonly string[]): Promise<Row | null> {
+  read(table: string, id: string, merge?: readonly string[]): Row | null {
     const out = new Writer();
     requestDocRead(out, table, id, merge);
-    return Reader.reply(await this.transport.call(out.finish()), (input) =>
+    return Reader.reply(this.transport.callSync(out.finish()), (input) =>
       input.bool() ? readRow(input) : null,
     );
   }

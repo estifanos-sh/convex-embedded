@@ -532,7 +532,11 @@ export const BINDING_DECLARATION = {
     "mutation.receiptDelete": { args: { owner: "str", mutationIds: "str[]" } },
     "mutation.receiptClear": { args: { owner: "str" } },
     "mutation.ownersRead": { returns: "str[]" },
-    "doc.read": { args: { table: "str", id: "str", merge: "str[]?" }, returns: "Row?" },
+    "doc.read": {
+      mode: "sync",
+      args: { table: "str", id: "str", merge: "str[]?" },
+      returns: "Row?",
+    },
     "doc.versionRead": { args: { table: "str", id: "str" }, returns: "i64?" },
     "doc.pageRead": { args: { spec: "ReadSpec" }, returns: "Page" },
     "doc.countRead": { args: { spec: "CountSpec" }, returns: "i64?" },
