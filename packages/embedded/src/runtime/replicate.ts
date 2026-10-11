@@ -1,5 +1,5 @@
 import { remoteClosed } from "../lib/error";
-import { Backoff } from "../lib/backoff";
+import { Retry } from "../lib/retry";
 import { getTimerTime } from "../lib/time";
 import { consumeRemoteTick, remoteDiagnostics, remotePendingIsEmpty, remotePullError } from "./rev";
 import {
@@ -10,9 +10,6 @@ import {
 import type { Runner } from "./runner";
 import type { Attributes, Live, Trace } from "./trace";
 import type { RemoteSurface, RemoteTick } from "../storage/types";
-
-export const REMOTE_REPLICATE_ERROR_DELAY_MS = 5_000;
-const REPLICATE_BACKOFF = new Backoff(REMOTE_REPLICATE_ERROR_DELAY_MS, 60_000);
 
 interface ReplicationOptions {
   paused?: () => boolean;
@@ -43,7 +40,7 @@ export class Replication {
   private queued = false;
   private turn: Promise<void> | undefined;
   private attempt = 0;
-  private errors = 0;
+  private readonly retry = new Retry();
   private diagnostic: EmbeddedReplicationConnectionState | undefined;
   private reported: EmbeddedReplicationConnectionState = { status: "starting" };
   private readonly scopeWrite: RemoteSurface["scope"]["write"];
@@ -77,7 +74,7 @@ export class Replication {
   wake(immediate = false, progress = false): void {
     if (immediate) {
       this.notBefore = 0;
-      this.errors = 0;
+      this.retry.reset();
       this.immediate = true;
     }
     this.wakes++;
@@ -179,10 +176,6 @@ export class Replication {
     this.timer.unref?.();
   }
 
-  private backoff(): number {
-    return REPLICATE_BACKOFF.wait(this.errors - 1);
-  }
-
   private run(): void {
     if (this.state !== "idle" || this.paused()) return;
     if (this.timer !== undefined) {
@@ -219,15 +212,14 @@ export class Replication {
         // off for a held diagnostic would starve every other subscription of its results.
         if (tick.pullDiagnostics > 0 && this.diagnostic) {
           if (progress) this.progress = true;
-          this.errors += 1;
-          const retryDelay = this.backoff();
+          const retryDelay = this.retry.fail();
           this.notBefore = getTimerTime() + retryDelay;
           live.set({ next_run_at: this.notBefore });
           nextDelay = retryDelay;
           return;
         }
         this.notBefore = 0;
-        this.errors = 0;
+        this.retry.reset();
         if (tick.connected === false && progress) this.progress = true;
         // A turn drains a bounded number of uploads, and a replay naming a file waits for its
         // upload: while a turn shrinks the queue, the next one takes up the rest.
@@ -255,15 +247,15 @@ export class Replication {
         if (this.paused()) {
           this.immediate = false;
           this.notBefore = 0;
-          this.errors = 0;
+          this.retry.reset();
           this.frame({ status: "offline" });
           this.runner.trace.close(live, error);
           return;
         }
         const retryImmediately = this.immediate;
         this.immediate = false;
-        this.errors += 1;
-        const delay = retryImmediately ? 0 : this.backoff();
+        const wait = this.retry.fail();
+        const delay = retryImmediately ? 0 : wait;
         this.notBefore = getTimerTime() + delay;
         live.set({ next_run_at: this.notBefore });
         this.frame(this.failed(error));

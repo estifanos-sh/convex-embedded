@@ -25,6 +25,7 @@ mod dispatch;
 mod downloads;
 mod exit;
 mod history;
+mod retry;
 pub(crate) mod rows;
 mod scope;
 pub(crate) mod session;
@@ -54,7 +55,6 @@ const DOWNLOAD_DRAIN_LIMIT: usize = 4;
 /// push carries the sequence itself, so a report only prunes what the last push left behind.
 const PROGRESS_IDLE_MS: u64 = 1_000;
 const MAX_CHECKPOINT_CHUNK_BYTES: usize = storage::WIRE_BLOB_CHUNK_BYTES;
-const RECONNECT_RETRY_DELAY: Duration = Duration::from_millis(250);
 
 /// The pull subscription a client publishes (§11 D3): the query `fn(args)` the server re-runs to
 /// authorize, scope, and pull initial state. The server, not the client, computes each read-set, so the
@@ -706,7 +706,7 @@ impl RemoteDriver {
 
     /// Work that falls due later has no socket event to announce it, so the host is asked to wake
     /// the actor at the earliest deadline any lane owes: a refused page or failed entry asked
-    /// again, a download, or, while disconnected, the next reconnect attempt. A host may keep
+    /// again, a download, or, while disconnected, the next connect attempt. A host may keep
     /// only its latest arm, so the one arm is always for that earliest deadline, recomputed after
     /// every wake.
     fn arm_wake(&mut self) {
@@ -716,7 +716,7 @@ impl RemoteDriver {
                 .flatten()
                 .min()
         } else {
-            Some(self.session.deadline_after(RECONNECT_RETRY_DELAY))
+            Some(self.session.reconnect_at)
         };
         if let Some(at) = due {
             self.session.wake_at(at);

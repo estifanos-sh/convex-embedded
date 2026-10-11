@@ -3,7 +3,7 @@ import type { Incoming, Outgoing } from "../storage/transfer";
 import { BrowserTransfer } from "./transfer";
 import type { Standing } from "../runtime/runner";
 import type { EmbeddedReplicationConnectionState } from "../runtime/connection";
-import { Backoff } from "../lib/backoff";
+import { Retry } from "../lib/retry";
 import { connectionError } from "../runtime/connection";
 import { describe, Replication } from "../runtime/replicate";
 import { Trace } from "../runtime/trace";
@@ -36,8 +36,6 @@ import type { Worker } from "./runtime";
 
 /** The actor reading this socket's frames has ended, so nothing reads them any more. */
 const ACTOR_ENDED = "the replication actor ended";
-const START_DELAY_MS = 500;
-const START_BACKOFF = new Backoff(START_DELAY_MS, 30_000);
 
 /**
  * The one socket lifecycle. `idle` holds no socket; `connect` holds one that has not opened and
@@ -125,7 +123,7 @@ export class WorkerRemote {
    */
   private transfers = new AbortController();
   private startImmediate = false;
-  private startAttempt = 0;
+  private starts = new Retry();
   private startTimer?: ReturnType<typeof setTimeout>;
   private authPending?: Map<number, RemoteAuthPending>;
   private authRequestId = 0;
@@ -189,12 +187,12 @@ export class WorkerRemote {
       this.emit(this.networkOnline === false ? "offline" : "starting", {
         generation: eventGeneration,
       });
-      const span = host.trace.open("remote.attach", { attempt: this.startAttempt });
+      const span = host.trace.open("remote.attach", { attempt: this.starts.failures });
       try {
         await this.start(attached.init, attached.post, eventGeneration);
         host.trace.close(span);
         if (this.stale(eventGeneration)) return;
-        this.startAttempt = 0;
+        this.starts.reset();
         this.emit("started", { generation: eventGeneration });
       } catch (error) {
         host.trace.close(span, error);
@@ -212,7 +210,7 @@ export class WorkerRemote {
             ? "offline"
             : this.retryStatus(nextRunIn);
         this.emit(status, {
-          attempt: this.startAttempt,
+          attempt: this.starts.failures,
           error,
           generation: eventGeneration,
           nextRunIn,
@@ -391,7 +389,7 @@ export class WorkerRemote {
 
   private async restart(error: unknown): Promise<void> {
     this.error(error);
-    const attempt = this.startAttempt;
+    const starts = this.starts;
     const attached = this.attached;
     const closing = this.close();
     if (attached !== undefined) {
@@ -401,7 +399,7 @@ export class WorkerRemote {
     await closing;
     if (this.host.closed) return;
     if (this.ready) return;
-    this.startAttempt = attempt;
+    this.starts = starts;
     if (remoteDeploymentMismatch(error) || storeReopen(error)) {
       this.emit("error", { error });
       if (storeReopen(error)) this.host.reopen?.(error);
@@ -424,10 +422,12 @@ export class WorkerRemote {
     return closing;
   }
 
-  // A failed turn that retries after the base delay reads as a restart. One that keeps failing
-  // has doubled its delay; then the failure is the state, and its message is what a page shows.
+  // A start that failed once and retries reads as a restart. One that keeps failing has failed
+  // twice in a row; then the failure is the state, and its message is what a page shows.
   private retryStatus(nextRunIn: number | undefined): RemoteStatus {
-    return nextRunIn !== undefined && nextRunIn >= 2 * START_DELAY_MS ? "error" : "starting";
+    return nextRunIn !== undefined && nextRunIn > 0 && this.starts.failures > 1
+      ? "error"
+      : "starting";
   }
 
   private schedule(): number | undefined {
@@ -435,10 +435,10 @@ export class WorkerRemote {
     if (this.host.closed || this.startTimer !== undefined || attached === undefined) {
       return undefined;
     }
-    const attempt = ++this.startAttempt;
+    const wait = this.starts.fail();
     const immediate = this.startImmediate;
     this.startImmediate = false;
-    const delayMs = immediate ? 0 : START_BACKOFF.wait(attempt - 1);
+    const delayMs = immediate ? 0 : wait;
     this.startTimer = setTimeout(() => {
       this.startTimer = undefined;
       void this.ensure(attached.init, attached.post);
@@ -468,7 +468,7 @@ export class WorkerRemote {
     this.pending = undefined;
     this.ready = undefined;
     this.attached = undefined;
-    this.startAttempt = 0;
+    this.starts = new Retry();
     this.startImmediate = false;
     this.key = undefined;
     this.pullDiagnostic = undefined;
@@ -499,7 +499,7 @@ export class WorkerRemote {
       this.emit("starting");
       if (this.control) this.wake(true);
       else {
-        this.startAttempt = 0;
+        this.starts.reset();
         if (this.startTimer !== undefined) {
           clearTimeout(this.startTimer);
           this.startTimer = undefined;

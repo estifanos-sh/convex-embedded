@@ -11,6 +11,7 @@ use super::{
     backlog::Backlog,
     dispatch::PushLane,
     history::{PreparedMerge, Query},
+    retry::Retry,
     scope::Scope,
     session::{function_result_error, Session},
     subscription::{HeldWrite, PendingRemoteWrite, PullLane, RemoteWrite, WriteQueue},
@@ -246,20 +247,9 @@ impl Standing {
 
 /// What falls due: a refused page read again, or a failed entry opened again.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Retry {
+enum Due {
     Page(String),
     Entry(String),
-}
-
-/// The first wait before asking again, and the longest: each retry waits twice the last.
-const RETRY_FIRST_MS: u64 = 250;
-const RETRY_LONGEST_MS: u64 = 30_000;
-
-/// The wait before asking again what failed `attempts` times in a row.
-pub(crate) fn retry_wait(attempts: u32) -> u64 {
-    RETRY_FIRST_MS
-        .saturating_mul(1 << attempts.min(16))
-        .min(RETRY_LONGEST_MS)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -332,10 +322,10 @@ pub(crate) struct RowsLane {
     /// Each refused page's retries so far and when it is read again, by page; and each entry
     /// held back after a failure, by entry. A refusal is never a resting state: what is refused
     /// is asked again, ever less often, until it lands.
-    retries: BTreeMap<String, (u32, u64)>,
-    reopens: BTreeMap<String, (u32, u64)>,
+    retries: BTreeMap<String, (Retry, u64)>,
+    reopens: BTreeMap<String, (Retry, u64)>,
     /// The same, in the order they fall due.
-    due: BTreeSet<(u64, Retry)>,
+    due: BTreeSet<(u64, Due)>,
     /// The deployment time each held page's landed answer was read at, by page, and the same
     /// pages ordered by it: the earliest is the time every held page has answered at or after.
     answered: BTreeMap<String, u64>,
@@ -445,7 +435,7 @@ impl RowsLane {
     /// Drops a held page; an entry in the scope left with no page opens one again.
     fn forget(&mut self, page_id: &str) -> bool {
         self.landed.remove(page_id);
-        self.retried(Retry::Page(page_id.to_owned()));
+        self.retried(Due::Page(page_id.to_owned()));
         if let Some(at) = self.answered.remove(page_id) {
             self.answered_order.remove(&(at, page_id.to_owned()));
         }
@@ -529,7 +519,7 @@ impl RowsLane {
             self.orphans.remove(key);
             self.stale.remove(key);
             self.rereading.remove(key);
-            self.retried(Retry::Entry(key.clone()));
+            self.retried(Due::Entry(key.clone()));
             self.pins.remove(key);
             self.repinning.remove(key);
             // The key stays named: pages of it that restore finds later close there.
@@ -807,33 +797,33 @@ impl RowsLane {
         if self.mark(&scope, Mark::Failed, true) {
             self.refusals.insert(scope.clone(), Some(error.describe()));
         }
-        self.retry(Retry::Entry(scope), session.clock.monotonic_ms());
+        self.retry(Due::Entry(scope), session.clock.monotonic_ms());
         Ok(())
     }
 
     /// Schedules `retry` its next attempt from `now`, each wait twice the last.
-    fn retry(&mut self, retry: Retry, now: u64) {
+    fn retry(&mut self, retry: Due, now: u64) {
         let held = match &retry {
-            Retry::Page(page_id) => self.retries.get(page_id),
-            Retry::Entry(scope) => self.reopens.get(scope),
+            Due::Page(page_id) => self.retries.get(page_id),
+            Due::Entry(scope) => self.reopens.get(scope),
         };
-        let (attempts, before) = held.copied().unwrap_or((0, 0));
-        if attempts > 0 {
+        let (mut schedule, before) = held.copied().unwrap_or_default();
+        if held.is_some() {
             self.due.remove(&(before, retry.clone()));
         }
-        let at = now.saturating_add(retry_wait(attempts));
+        let at = now.saturating_add(schedule.fail());
         match &retry {
-            Retry::Page(page_id) => self.retries.insert(page_id.clone(), (attempts + 1, at)),
-            Retry::Entry(scope) => self.reopens.insert(scope.clone(), (attempts + 1, at)),
+            Due::Page(page_id) => self.retries.insert(page_id.clone(), (schedule, at)),
+            Due::Entry(scope) => self.reopens.insert(scope.clone(), (schedule, at)),
         };
         self.due.insert((at, retry));
     }
 
     /// Forgets `retry`: what it asked again landed, or left.
-    fn retried(&mut self, retry: Retry) {
+    fn retried(&mut self, retry: Due) {
         let held = match &retry {
-            Retry::Page(page_id) => self.retries.remove(page_id),
-            Retry::Entry(scope) => self.reopens.remove(scope),
+            Due::Page(page_id) => self.retries.remove(page_id),
+            Due::Entry(scope) => self.reopens.remove(scope),
         };
         if let Some((_, at)) = held {
             self.due.remove(&(at, retry));
@@ -854,12 +844,12 @@ impl RowsLane {
             }
             self.due.remove(&(at, retry.clone()));
             match retry {
-                Retry::Page(page_id) => {
+                Due::Page(page_id) => {
                     if self.pages.contains_key(&page_id) {
                         self.backlog.push_back(page_id);
                     }
                 }
-                Retry::Entry(scope) => {
+                Due::Entry(scope) => {
                     self.mark(&scope, Mark::Failed, false);
                     if self
                         .standings
@@ -904,7 +894,7 @@ impl RowsLane {
         self.rereading.remove(&page.scope);
         let entry = page.scope.clone();
         let scope = page.primary().then(|| page.scope.clone());
-        self.retried(Retry::Entry(entry));
+        self.retried(Due::Entry(entry));
         self.landed.insert(page_id.to_owned());
         if let Some(scope) = scope {
             self.mark(&scope, Mark::Landed, true);
@@ -2132,7 +2122,7 @@ impl RowsLane {
         if self.mark(&scope, Mark::Failed, true) {
             self.refusals.insert(scope.clone(), Some(error.describe()));
         }
-        self.retry(Retry::Entry(scope), session.clock.monotonic_ms());
+        self.retry(Due::Entry(scope), session.clock.monotonic_ms());
         Ok(tick)
     }
 
@@ -2154,7 +2144,7 @@ impl RowsLane {
                 PageAnswer::Rows {
                     page_id, mut page, ..
                 } => {
-                    self.retried(Retry::Page(page_id.clone()));
+                    self.retried(Due::Page(page_id.clone()));
                     if held.primary() {
                         self.mark(&held.scope, Mark::Refused, false);
                         self.stale.remove(&held.scope);
@@ -2165,7 +2155,7 @@ impl RowsLane {
                 PageAnswer::Refused {
                     page_id, refused, ..
                 } => {
-                    self.retry(Retry::Page(page_id.clone()), session.clock.monotonic_ms());
+                    self.retry(Due::Page(page_id.clone()), session.clock.monotonic_ms());
                     if held.primary() && self.mark(&held.scope, Mark::Refused, true) {
                         self.refusals.insert(
                             held.scope.clone(),
@@ -2195,10 +2185,7 @@ impl RowsLane {
                     } else if held.primary() {
                         // An open the deployment did not grant (its first, before it has a key)
                         // holds nothing; the entry opens again and reads granted.
-                        self.retry(
-                            Retry::Entry(held.scope.clone()),
-                            session.clock.monotonic_ms(),
-                        );
+                        self.retry(Due::Entry(held.scope.clone()), session.clock.monotonic_ms());
                     }
                     None
                 }

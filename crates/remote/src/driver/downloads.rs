@@ -2,7 +2,7 @@
 
 use storage::PendingDownload;
 
-use super::{rows::retry_wait, session::Session, DOWNLOAD_DRAIN_LIMIT};
+use super::{retry::Retry, session::Session, DOWNLOAD_DRAIN_LIMIT};
 use crate::{download::RemoteDownloader, ChangedRow, RemoteResult, RemoteTick};
 
 /// The download lane: the host's read of each waiting file's bytes, checked against what the
@@ -12,8 +12,8 @@ pub(super) struct Downloads {
     /// The download a turn took last, so one whose transfer keeps failing never stands in front
     /// of those after it: the next turn starts past it, and wraps around.
     after: Option<String>,
-    /// Turns in a row whose every transfer failed.
-    failures: u32,
+    /// Paces the turns after one whose every transfer failed.
+    retry: Retry,
     /// When the lane next owes a turn: at once while downloads wait behind the ones a turn took,
     /// and after a turn whose every transfer failed, twice the last wait, as a refused page does.
     due: Option<u64>,
@@ -25,7 +25,7 @@ impl Downloads {
         Self {
             downloader,
             after: None,
-            failures: 0,
+            retry: Retry::default(),
             due: None,
         }
     }
@@ -84,12 +84,10 @@ impl Downloads {
             }
         }
         if installed_any || !failed {
-            self.failures = 0;
+            self.retry.reset();
             self.due = (installed_any && (more || failed)).then_some(now);
         } else {
-            let wait = retry_wait(self.failures);
-            self.failures = self.failures.saturating_add(1);
-            self.due = Some(now.saturating_add(wait));
+            self.due = Some(now.saturating_add(self.retry.fail()));
         }
         Ok(tick)
     }

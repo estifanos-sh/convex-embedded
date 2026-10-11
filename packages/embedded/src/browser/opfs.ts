@@ -1,5 +1,5 @@
 import { EmbeddedError, EmbeddedInvariantError, StorageUnavailableError } from "../lib/error";
-import { Backoff } from "../lib/backoff";
+import { Retry } from "../lib/retry";
 import { record } from "../lib/record";
 import { getTimerTime } from "../lib/time";
 import type { Attributes } from "../runtime/trace";
@@ -34,7 +34,6 @@ declare const navigator:
 declare const DedicatedWorkerGlobalScope: undefined | (new () => unknown);
 declare const self: unknown;
 
-const ACCESS_HANDLE_BACKOFF = new Backoff(10, 250);
 /**
  * Every file either store artifact keeps beside its storage path: the SQL database's log and
  * shared memory, or the log-structured engine's pool. A reset removes all of them, whichever
@@ -226,6 +225,7 @@ export class Opfs {
    */
   private async acquire(root: DirectoryHandle, path: string): Promise<SyncAccessHandle> {
     const startedAt = getTimerTime();
+    const retry = new Retry(10, 250);
     for (let attempt = 0; ; attempt += 1) {
       try {
         const sync = await exclusive(await fileHandle(root, path));
@@ -239,7 +239,7 @@ export class Opfs {
         return sync;
       } catch (error) {
         if (!RETRYABLE_ACCESS_HANDLE.has(errorName(error))) throw error;
-        const delay = ACCESS_HANDLE_BACKOFF.wait(attempt);
+        const delay = retry.fail();
         this.debug?.("degraded", {
           kind: "opfs-acquire-retry",
           attempt,

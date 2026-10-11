@@ -112,9 +112,10 @@ pub(crate) struct Session {
     /// latest arm, so an arm is made only for a deadline earlier than this one, and a wake clears
     /// it for the actor to arm its earliest deadline again.
     pub wake_armed: Option<u64>,
-    /// When a foreground wait may next retry a lost connection: a refused connect is retried at
-    /// the idle actor's reconnect pace, never once per receive.
-    reconnect_at: u64,
+    /// When the next connect may be attempted: each attempt since the deployment last answered
+    /// waits out the `retry` the one before it earned, whoever asks for it.
+    pub reconnect_at: u64,
+    retry: super::retry::Retry,
     pub last_close_reason: String,
     /// `Closing` once the actor starts closing: it reports its progress only over the connection
     /// it still has, and never connects again, so a torn-down actor holding stale auth cannot open
@@ -155,6 +156,7 @@ impl Session {
             connection_count: 0,
             wake_armed: None,
             reconnect_at: 0,
+            retry: super::retry::Retry::default(),
             last_close_reason: "InitialConnect".to_owned(),
             lifecycle: Lifecycle::Open,
             results_ts: None,
@@ -368,6 +370,12 @@ impl Session {
         }
         let mut sent = 0;
         if !self.connected {
+            if !self.pace() {
+                return Err(RemoteError::Transport(
+                    "the last connect failed; the session connects again once its wait ends"
+                        .to_owned(),
+                ));
+            }
             self.open().await?;
             sent += 1;
         }
@@ -512,6 +520,9 @@ impl Session {
         match event {
             TransportEvent::ServerMessage(message) => {
                 tick.received = 1;
+                if !matches!(message, ServerMessage::AuthError { .. }) {
+                    self.retry.reset();
+                }
                 match &message {
                     ServerMessage::Transition {
                         start_version,
@@ -570,13 +581,22 @@ impl Session {
         self.wake_armed = Some(at);
     }
 
+    /// Whether a connect may be attempted now; one that may sets the wait before the next.
+    fn pace(&mut self) -> bool {
+        let now = self.clock.monotonic_ms();
+        if now < self.reconnect_at {
+            return false;
+        }
+        self.reconnect_at = now.saturating_add(self.retry.fail());
+        true
+    }
+
     pub(crate) async fn reconnect(&mut self, reason: String) -> RemoteResult<bool> {
         self.connected = false;
         self.last_close_reason = reason;
-        self.reconnect_at = self
-            .clock
-            .monotonic_ms()
-            .saturating_add(u64::try_from(super::RECONNECT_RETRY_DELAY.as_millis()).unwrap_or(0));
+        if !self.pace() {
+            return Ok(false);
+        }
         match self.open().await {
             Ok(()) => Ok(true),
             Err(error) if error.is_transient() => Ok(false),
