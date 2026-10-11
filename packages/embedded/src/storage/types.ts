@@ -75,13 +75,16 @@ export interface DeleteIn {
   id: string;
 }
 
-/** A mutation's edits to one field, as the plan its commit authors under the group `group`. */
+/**
+ * A mutation's write of one collaborative field: the value it wrote, which the commit diffs against
+ * the field as the store holds it and authors as the group `group`.
+ */
 export interface MergeOp {
   table: string;
   id: string;
   field: string;
   seed: unknown;
-  plan: Uint8Array;
+  value: unknown;
   group: Uint8Array;
 }
 

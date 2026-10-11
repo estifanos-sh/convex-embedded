@@ -25,9 +25,9 @@ impl<'a> BatchRows<'a> {
             seeded: batch
                 .merge_ops
                 .iter()
-                // A plan stands on the field its initializer seeds, as an edit made after the
-                // insert would.
-                .filter(|op| !matches!(op.operation, crate::types::MergeOperation::Plan { .. }))
+                // A written value stands on the field its initializer seeds, as an edit made after
+                // the insert would.
+                .filter(|op| !matches!(op.operation, crate::types::MergeOperation::Value { .. }))
                 .map(|op| {
                     (
                         op.row.table.as_str(),

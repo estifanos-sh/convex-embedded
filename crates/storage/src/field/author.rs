@@ -94,6 +94,11 @@ pub struct MergeAuthorPlan {
 }
 
 impl MergeAuthorPlan {
+    /// Commands a device compiled, which the compile already held to the command bound.
+    pub(crate) const fn new(commands: Vec<Command>) -> Self {
+        Self { commands }
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
         let mut input = Reader::new(bytes);
         let plan = Commands::decode(&mut input)

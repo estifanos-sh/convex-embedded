@@ -39,6 +39,13 @@ use value::Value;
 pub(crate) const SEED_ACTOR: [u8; 16] =
     [0x73, 0x65, 0x65, 0x64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
 
+/// A write's authored group: its frame, and the `_id` assigned each list item and tree node it
+/// inserted, by its place in the written value.
+pub(crate) struct Authored {
+    pub(crate) frame: Vec<u8>,
+    pub(crate) assigned: Vec<(Vec<super::write::Step>, String)>,
+}
+
 /// The reserved address of a field's one schema-typed root container.
 const ROOT: merge::protocol::Address = merge::protocol::Address::Root;
 
@@ -79,6 +86,10 @@ pub(crate) struct MergeField {
     /// The state image this field was installed from, when it was: every group in `groups`
     /// follows its cut.
     base: Option<Base>,
+    /// The value this replica last wrote to the field, its new items' `_id`s filled in, while
+    /// nothing else has moved the field since: the base the next write diffs against, which the
+    /// field then renders exactly, so no write renders the field to find it.
+    written: Option<(MergeFieldKind, Value)>,
 }
 
 /// The state image a field stands on, decoded once and kept as it decoded, and what it reads
@@ -208,6 +219,7 @@ impl Default for MergeField {
             projected: Cell::new(None),
             lineage: [0; 32],
             base: None,
+            written: None,
         }
     }
 }
@@ -361,6 +373,7 @@ impl MergeField {
         self.frames.truncate(held);
         self.unverified.get_mut().retain(|at| *at < held);
         *self.history.get_mut() = None;
+        self.written = None;
     }
 
     fn admit_frame(
@@ -377,6 +390,7 @@ impl MergeField {
         if self.held_frame_matches(&group.id, frame)? {
             return Ok(());
         }
+        self.written = None;
         if self.is_empty() {
             let engine = Engine::new(root_kind(kind), engine_seed()).scoped(self.lineage);
             *self.engine.get_mut() = Some((kind, Materialized::new(engine)));
@@ -497,6 +511,7 @@ impl MergeField {
         counter: u64,
         operations: &[AuthoredOperation],
     ) -> Result<Vec<u8>, StorageError> {
+        self.written = None;
         let (context_root, witness) = self.author_context(kind, &actor)?;
         let header = GroupHeader {
             lineage: self.lineage,
@@ -524,6 +539,7 @@ impl MergeField {
         counter: Option<u64>,
         plan: crate::field::MergeAuthorPlan,
     ) -> Result<Vec<u8>, StorageError> {
+        self.written = None;
         let (context_root, witness) = self.author_context(kind, &actor)?;
         let counter = counter.unwrap_or_else(|| self.next_counter(&actor));
         let scope = merge::checkpoint::CausalScope {
@@ -580,6 +596,7 @@ impl MergeField {
         self.base = Some(base);
         *self.engine.get_mut() = Some((kind, Materialized::new(engine)));
         *self.history.get_mut() = None;
+        self.written = None;
         Ok(())
     }
 
@@ -830,6 +847,97 @@ impl MergeField {
 
     /// The field's value as its shape declares it: a text the shape marks rich reads as
     /// `{ text, marks }`.
+    /// Authors the group a write of `written` compiles into against this field as it stands,
+    /// under `actor`'s `counter`; `None` when the write changes nothing. Answers the group's frame
+    /// and the `_id` the group assigns each list item and tree node it inserts, by its place in
+    /// the written value.
+    pub(crate) fn author_write(
+        &mut self,
+        kind: MergeFieldKind,
+        shape: Option<&value::Value>,
+        actor: [u8; 16],
+        counter: Option<u64>,
+        written: &value::Value,
+    ) -> Result<Option<Authored>, StorageError> {
+        let compiled = self.compile(kind, shape, written)?;
+        if compiled.commands.is_empty() {
+            self.written = Some((kind, written.clone()));
+            return Ok(None);
+        }
+        let counter = counter.unwrap_or_else(|| self.next_counter(&actor));
+        let frame = self.author_plan(
+            kind,
+            actor,
+            Some(counter),
+            crate::field::MergeAuthorPlan::new(compiled.commands),
+        )?;
+        let group = merge::GroupId::of(actor, counter).ok_or_else(|| {
+            StorageError::Invariant("a writer's group has no identity".to_owned())
+        })?;
+        let assigned = compiled
+            .inserted
+            .into_iter()
+            .map(|(slot, path)| {
+                let ordinal = u16::try_from(slot).map_err(|_| {
+                    StorageError::Invariant("a plan slot past an ordinal".to_owned())
+                })?;
+                Ok((
+                    path,
+                    merge::item_id(&merge::OperationId::of(group, ordinal)),
+                ))
+            })
+            .collect::<Result<Vec<_>, StorageError>>()?;
+        let mut next = written.clone();
+        for (path, id) in &assigned {
+            super::write::assign(&mut next, path, id);
+        }
+        self.written = Some((kind, next));
+        Ok(Some(Authored { frame, assigned }))
+    }
+
+    /// The commands a write of `written` compiles into against this field as it stands.
+    fn compile(
+        &self,
+        kind: MergeFieldKind,
+        shape: Option<&value::Value>,
+        written: &value::Value,
+    ) -> Result<super::write::Compiled, StorageError> {
+        let rendered;
+        let before = match &self.written {
+            Some((held, value)) if *held == kind => value,
+            _ => {
+                rendered = self.value_shaped(kind, shape)?;
+                &rendered
+            }
+        };
+        let rich = shape
+            .and_then(|shape| shape.get("marks"))
+            .and_then(value::Value::as_bool)
+            == Some(true);
+        let scope = merge::checkpoint::CausalScope {
+            lineage_key: self.lineage,
+        };
+        self.with_materialized_engine(kind, |engine| {
+            let mut writer = super::write::Writer::new(engine, scope);
+            match kind {
+                MergeFieldKind::Doc => {
+                    writer.document(&super::write::Shape::document(shape), before, written)?;
+                }
+                MergeFieldKind::Text if rich => writer.rich_text(before, written)?,
+                MergeFieldKind::Text => {
+                    writer.field(merge::protocol::ContainerKind::Text, before, written)?;
+                }
+                MergeFieldKind::Count => {
+                    writer.field(merge::protocol::ContainerKind::Count, before, written)?;
+                }
+                MergeFieldKind::Set => {
+                    writer.field(merge::protocol::ContainerKind::Set, before, written)?;
+                }
+            }
+            Ok(writer.finish())
+        })
+    }
+
     pub(crate) fn value_shaped(
         &self,
         kind: MergeFieldKind,

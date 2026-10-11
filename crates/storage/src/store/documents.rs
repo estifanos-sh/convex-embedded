@@ -733,12 +733,15 @@ impl Txn<'_> {
                 let offset = initial_merge.len();
                 result.merge_ops =
                     self.capture_initial_merge_wire_ops(initial_merge, result.commit_seq)?;
+                let mut assigned = Vec::new();
                 result.merge_ops.extend(self.capture_merge_wire_ops(
                     batch,
                     result.commit_seq,
                     &merge_seeds,
                     offset,
+                    &mut assigned,
                 )?);
+                result.assigned = assigned;
             } else if !initial_merge.is_empty() {
                 result.merge_ops =
                     self.capture_initial_merge_wire_ops(initial_merge, result.commit_seq)?;

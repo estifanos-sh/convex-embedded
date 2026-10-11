@@ -441,10 +441,10 @@ pub struct MergeOp {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum MergeOperation {
-    /// The edits a mutation made to the field, as a plan the commit authors into one group under
-    /// the field's writer: the group `group` names, when the mutation named its identities.
-    Plan {
-        plan: Vec<u8>,
+    /// The value a mutation wrote to the field, which the commit diffs against the field as it
+    /// holds it and authors as one group under the field's writer: the group `group` names.
+    Value {
+        value: value::Value,
         group: Option<Vec<u8>>,
     },
 }

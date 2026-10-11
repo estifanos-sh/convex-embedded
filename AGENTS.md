@@ -297,6 +297,13 @@ it, per kind:
 | `list` (`sequence`) | an array of plain objects                                                    | each item carries the engine's element identity under the reserved key `_id`, as a Convex document does: an item with no `_id` is inserted after the item before it (the start when there is none), an `_id` the value drops is retracted, and a reorder moves only the items outside the longest run the base already orders (LIS, O(n log n)); an item's other keys are diffed as a map |
 | `tree`              | an array of plain objects with `children`                                    | each node carries `_id` and nests its children under the reserved key `children`: the list law per sibling array, where a node whose parent changed is a move under its new parent, and a dropped `_id` retracts its subtree                                                                                                                                                              |
 
+This diff law has two implementations, held to one output byte for byte: the device's, in Rust
+(`crates/storage/src/field/write.rs`), which its commit runs against the field it holds, and the
+deployment's, in TypeScript (`packages/embedded/src/merge/nested.ts`, `diff.ts`, `myers.ts`,
+`patch.ts`), which compiles a replay to verify it (Exactness, below). A change to either is a change
+to both, and the generative write-parity harness kept beside the repository's audits compares them
+before it lands.
+
 A list of plain values (`e.list(v.id("blocks"))`, a row order) is its own identity: a dropped
 value is retracted, a new one inserted after the value before it, and only values outside the
 longest run the base already orders move; a value held twice is told apart by its occurrence.

@@ -272,12 +272,13 @@ impl Txn<'_> {
     /// holds its row's plain value and reads as that seed, the group the edit authors first, so
     /// what a read locates is what the edit anchors on. No manifest is written, or the edit would
     /// find the field already seeded.
-    pub(super) fn merge_seed_read(
+    /// The field a plain value the row holds seeds, before any group of its own: what a write to a
+    /// field made collaborative after its row was written stands on.
+    pub(super) fn merge_seeded(
         &self,
         at: &FieldAt<'_>,
         kind: crate::types::MergeFieldKind,
-        requests: Vec<crate::MergeRead>,
-    ) -> Result<Vec<Result<crate::MergeReadAnswer, StorageError>>, StorageError> {
+    ) -> Result<(MergeField, merge::checkpoint::CausalScope), StorageError> {
         let seed = self
             .read_plain_field_value(at.table, at.row_id, at.field)?
             .ok_or(StorageError::Inadmissible(merge::Refusal::TargetNotLive))?;
@@ -286,6 +287,7 @@ impl Txn<'_> {
         crate::field::apply_repository_intent(
             &mut doc,
             kind,
+            None,
             crate::field::SEED_ACTOR,
             None,
             &crate::types::MergeRepositoryIntentKind::Initializer {
@@ -293,6 +295,16 @@ impl Txn<'_> {
                 plan: None,
             },
         )?;
+        Ok((doc, scope))
+    }
+
+    pub(super) fn merge_seed_read(
+        &self,
+        at: &FieldAt<'_>,
+        kind: crate::types::MergeFieldKind,
+        requests: Vec<crate::MergeRead>,
+    ) -> Result<Vec<Result<crate::MergeReadAnswer, StorageError>>, StorageError> {
+        let (doc, scope) = self.merge_seeded(at, kind)?;
         let reader = crate::field::MergeMaterializedReader::new(
             &doc,
             kind,

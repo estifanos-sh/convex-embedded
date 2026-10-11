@@ -228,18 +228,18 @@ pub(super) fn merge_repository_intent(
             fields.insert("op".to_owned(), text("initialize"));
             fields.insert("value".to_owned(), value.clone());
         }
-        crate::types::MergeRepositoryIntentKind::Operation(MergeOperation::Plan {
-            plan, ..
+        crate::types::MergeRepositoryIntentKind::Operation(MergeOperation::Value {
+            value, ..
         }) => {
-            fields.insert("op".to_owned(), text("plan"));
-            fields.insert("plan".to_owned(), value::Value::Bytes(plan.clone()));
+            fields.insert("op".to_owned(), text("write"));
+            fields.insert("value".to_owned(), value.clone());
         }
         crate::types::MergeRepositoryIntentKind::SeededOperation {
-            operation: MergeOperation::Plan { plan, .. },
+            operation: MergeOperation::Value { value, .. },
             seed,
         } => {
-            fields.insert("op".to_owned(), text("plan"));
-            fields.insert("plan".to_owned(), value::Value::Bytes(plan.clone()));
+            fields.insert("op".to_owned(), text("write"));
+            fields.insert("value".to_owned(), value.clone());
             fields.insert("seed".to_owned(), seed.clone());
         }
     }

@@ -4,7 +4,6 @@ import {
   EmbeddedInadmissibleError,
   EmbeddedInvalidArgumentError,
   EmbeddedUnsupportedError,
-  storageError,
 } from "../lib/error";
 import { fits } from "../merge/limits";
 import { DocumentSize } from "../lib/size";
@@ -21,8 +20,6 @@ import type { ColEntries, StoreSchema, StoredDoc, TableDef } from "../storage/ty
 import { record } from "../lib/record";
 import { root, type Disclosure } from "../schema/disclosure";
 import { emptyMergeValue, fieldValue } from "../schema/field";
-import type * as wire from "../merge/wire";
-import * as reads from "../storage/reads";
 import type { Meter } from "./meter";
 import { Query, type QueryOverlay, type ReadTracker, typed } from "./query";
 import { admitted, validateJson } from "./validate";
@@ -40,16 +37,10 @@ import {
 import { Staged } from "./transaction";
 import { Pointer } from "../lib/pointer";
 import { validatorIdReferences } from "../schema/id";
-import { Editor, type EditorPort } from "../merge/editor";
-import { Diff } from "../merge/diff";
-import { Patch as FieldPatch } from "../merge/patch";
-import { Nested } from "../merge/nested";
-import { Reads } from "../merge/reads";
 import { documentShape } from "../schema/shape";
 import { Seed } from "../merge/seed";
-import type { ContainerKind } from "../merge/operation";
+import type { FieldKind } from "../merge/editor";
 import { commitTsPlaceholder } from "../lib/commit";
-import type { ContainerRef, ScalarSelector } from "../merge/binding";
 import { Value, type RowData } from "./value";
 import type { Effects } from "./effects";
 import { System } from "./system";
@@ -151,30 +142,6 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     protected readonly disclosure?: Disclosure,
     protected readonly meter?: Meter,
   ) {}
-
-  /** One read of a collaborative field as it stands. */
-  protected async fieldRead<K extends ContainerKind, M extends wire.Method<K>>(
-    table: string,
-    id: string,
-    field: string,
-    request: wire.Request<unknown, K, M>,
-  ): Promise<wire.Result<unknown, K, M>> {
-    const port = this.store.merge.field;
-    if (port === undefined)
-      throw new EmbeddedUnsupportedError("This store reads no collaborative field");
-    // The function's outcome now depends on the field as it stands: a replay that finds it moved
-    // runs the function again rather than keep what it located against another text. A written
-    // field's diff locates against the cut its group names, which the replay reads too.
-    if (!this.patched(table, id, field)) await this.read(table, id, { field }, false);
-    const [answer] = await port({ table, rowId: id, field }).read([reads.request(request)]);
-    if (answer === undefined || answer.kind === "error") throw storageError(answer?.error);
-    return reads.result(request, answer);
-  }
-
-  /** Whether this function wrote the collaborative field: a query writes nothing. */
-  protected patched(_table: string, _id: string, _field: string): boolean {
-    return false;
-  }
 
   #system: System | undefined;
 
@@ -426,10 +393,6 @@ export class Writer<DM extends GenericDataModel>
     return row && Value.clone(row);
   }
 
-  protected override patched(table: string, id: string, field: string): boolean {
-    return this.writes.patches.has(`${table}\u0000${id}\u0000${field}`);
-  }
-
   protected override overlay(def: TableDef): QueryOverlay {
     return this.writes.overlay(def.name);
   }
@@ -637,10 +600,9 @@ export class Writer<DM extends GenericDataModel>
   }
 
   /**
-   * The editor of one collaborative field: its edits commit as one group with the mutation. An
-   * unstaged one compiles the same group without committing it.
+   * Checks that a collaborative field may be edited in this mutation, and answers its kind.
    */
-  private edit(table: string, id: string, field: string, staged = true): Editor {
+  #editable(table: string, id: string, field: string): FieldKind {
     const def = this.mergeTarget("field", table, id);
     const kind = mergeKind(def, field);
     if (kind === undefined)
@@ -651,121 +613,65 @@ export class Writer<DM extends GenericDataModel>
       throw new EmbeddedInvalidArgumentError(
         `field: ${table}.${field} is edited in a mutation after the one that inserts its row`,
       );
-    const at = { table: def.name, rowId: id, field };
-    const { store } = this;
-    const port: EditorPort = {
-      open: async () => {
-        const writer = await store.merge.writer.read(at, kind);
-        return {
-          group: writer.group,
-          scope: { lineage: writer.lineage },
-        };
-      },
-      read: (request) => this.fieldRead(def.name, id, field, request),
-    };
-    return staged ? this.writes.editor(def.name, id, field, kind, port) : new Editor(kind, port);
+    return kind;
   }
 
   /**
-   * Compiles one written collaborative field, the change from the value the mutation found to the
-   * value it wrote, into its editor; answers that base, and the editor when the field changed.
+   * Stages one written collaborative field for its commit, which diffs the value written against
+   * the field the store holds, by each kind's law, as the deployment's compile of the replay does,
+   * and authors the change as one group. Answers the base the mutation found.
    */
-  async #compile(
-    write: { table: string; id: string; field: string; value: unknown },
-    staged: boolean,
-  ): Promise<{ base: unknown; editor: Editor | undefined } | undefined> {
+  async #compile(write: {
+    table: string;
+    id: string;
+    field: string;
+    value: unknown;
+  }): Promise<{ base: unknown } | undefined> {
     const { table, id, field, value } = write;
     const def = tableDef(this.schema, table, this.view);
     const kind = mergeKind(def, field);
     if (kind === undefined) return undefined;
     const marked = marks(def, field);
+    this.#editable(table, id, field);
     const stored = await this.base(def, id, field);
     const base =
       stored === undefined ? emptyMergeValue(kind, marked) : mergeSeed(stored, field, kind, marked);
     // The group names rows by their lineage ids, as the field's history does.
-    const [from, to] = await Promise.all([
-      this.#lineage(def, field, base),
-      this.#lineage(def, field, value),
-    ]);
-    const locate = (ref: ContainerRef<unknown, "text"> | null, indexes: readonly number[]) =>
-      this.#locate(def.name, id, field, ref, indexes);
-    if (kind === "doc" || marked) {
-      const editor = this.edit(table, id, field, staged);
-      const nested = new Nested(editor, new Reads(editor, locate));
-      await (marked ? nested.text(from, to) : nested.write(documentShape(def, field), from, to));
-      return { base, editor };
-    }
-    const diff = new Diff(kind, from, to);
-    if (diff.empty) return { base, editor: undefined };
-    const editor = this.edit(table, id, field, staged);
-    await new FieldPatch(editor, await locate(null, FieldPatch.indexes(diff))).write(diff);
-    return { base, editor };
+    const written = await this.#lineage(def, field, value);
+    const writer = await this.store.merge.writer.read({ table: def.name, rowId: id, field }, kind);
+    this.writes.plan(def.name, id, field, { kind, value: written, group: writer.group });
+    return { base };
   }
 
   /**
-   * The scalars a written text renders at each of `indexes`, in one read of the field: a diff
-   * names every base scalar it removes or anchors at before it edits, as the deployment's cut
-   * answers them.
-   */
-  async #locate(
-    table: string,
-    id: string,
-    field: string,
-    ref: ContainerRef<unknown, "text"> | null,
-    indexes: readonly number[],
-  ): Promise<ReadonlyMap<number, ScalarSelector<unknown>>> {
-    const found = new Map<number, ScalarSelector<unknown>>();
-    if (indexes.length === 0) return found;
-    const port = this.store.merge.field;
-    if (port === undefined)
-      throw new EmbeddedUnsupportedError("This store reads no collaborative field");
-    const requests = indexes.map((index): wire.Request<unknown, "text", "locate"> => ({
-      address: { kind: "text", ref },
-      method: "locate",
-      args: { index: BigInt(index) },
-    }));
-    const answers = await port({ table, rowId: id, field }).read(
-      requests.map((request) => reads.request(request)),
-    );
-    for (const [at, request] of requests.entries()) {
-      const answer = answers[at];
-      if (answer === undefined || answer.kind === "error") throw storageError(answer?.error);
-      const located = reads.result(request, answer);
-      if (located !== null) found.set(indexes[at] ?? 0, located.id);
-    }
-    return found;
-  }
-
-  /**
-   * Stages each edited field's plan as the op the commit authors, and the projection the row
-   * carries. The group is authored against whatever the field holds when the mutation commits and
-   * merges wherever it has moved since, so no read here is a witness of the mutation's outcome.
+   * Stages each written field as the op its commit authors. The group is authored against whatever
+   * the field holds when the mutation commits and merges wherever it has moved since, so no read
+   * here is a witness of the mutation's outcome.
    */
   async settle(): Promise<void> {
     // A written field's seed is the value the mutation found, never the one it staged.
     const bases = new Map<string, unknown>();
     for (const [key, write] of this.writes.patches) {
-      const compiled = await this.#compile(write, true);
+      const compiled = await this.#compile(write);
       if (compiled !== undefined) bases.set(key, compiled.base);
     }
     // The row already holds the value the mutation wrote, which is what a later read of it
-    // returns; the engine assigns any new item's `_id` at commit, and the next read carries it.
-    for (const { table, id, field, editor } of this.writes.edits.values()) {
-      const group = editor.scope?.group;
-      if (editor.empty || group === undefined) continue;
+    // returns; the engine assigns any new item's `_id` at commit, and the commit's reply names it.
+    for (const { table, id, field, edit } of this.writes.edits.values()) {
+      const { kind, value, group } = edit;
       const key = `${table}\u0000${id}\u0000${field}`;
       let seed = bases.get(key);
       if (!bases.has(key)) {
         const seeded = await this.read(table, id, { seed: field }, false);
         if (!seeded) throw new EmbeddedInvalidArgumentError(`field: document not found: ${id}`);
-        seed = mergeSeed(seeded, field, editor.kind);
+        seed = mergeSeed(seeded, field, kind);
       }
       this.writes.mergeOp({
         table: tableDef(this.schema, table, this.view).name,
         id,
         field,
         seed,
-        plan: editor.plan(),
+        value,
         group,
       });
     }

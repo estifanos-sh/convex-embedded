@@ -6,7 +6,7 @@
 //! every other device merges.
 
 use crate::error::StorageError;
-use crate::field::state::{empty_shaped, MergeField, SEED_ACTOR};
+use crate::field::state::{empty_shaped, Authored, MergeField, SEED_ACTOR};
 use crate::field::MergeAuthorPlan;
 use crate::types::{MergeFieldKind, MergeFieldManifest, MergeOperation, MergeRepositoryIntentKind};
 use merge::{checkpoint::Checkpoint, protocol::CanonicalValue, AuthoredOperation};
@@ -35,7 +35,7 @@ pub(crate) fn hydrate_field(
 /// One Convex value as the engine's value model. A float keeps its bits, because a decimal
 /// rendering of a float round-trips differently on a different platform and these bytes are
 /// compared across replicas.
-fn canonical(value: &value::Value) -> CanonicalValue {
+pub(crate) fn canonical(value: &value::Value) -> CanonicalValue {
     use base64::Engine as _;
     match value {
         value::Value::Null | value::Value::CommitTs => CanonicalValue::Null,
@@ -154,21 +154,25 @@ fn seed_operations(
 fn authored_operation(
     field: &mut MergeField,
     kind: MergeFieldKind,
+    shape: Option<&value::Value>,
     actor: [u8; 16],
     counter: Option<u64>,
     operation: &MergeOperation,
-) -> Result<Vec<u8>, StorageError> {
+) -> Result<Option<Authored>, StorageError> {
     match operation {
-        MergeOperation::Plan { plan, .. } => {
-            let frame = field.author_plan(kind, actor, counter, MergeAuthorPlan::decode(plan)?)?;
+        MergeOperation::Value { value, .. } => {
+            let authored = field.author_write(kind, shape, actor, counter, value)?;
             // A count that cannot be read back as a number is a field the application can no
             // longer see, so the sum an edit reaches must stay inside i64.
-            if kind == MergeFieldKind::Count && i64::try_from(field.count()?).is_err() {
+            if authored.is_some()
+                && kind == MergeFieldKind::Count
+                && i64::try_from(field.count()?).is_err()
+            {
                 return Err(StorageError::Unsatisfiable(
                     "count result is outside the representable range".to_owned(),
                 ));
             }
-            Ok(frame)
+            Ok(authored)
         }
     }
 }
@@ -176,10 +180,15 @@ fn authored_operation(
 pub(crate) fn apply_repository_intent(
     field: &mut MergeField,
     kind: MergeFieldKind,
+    shape: Option<&value::Value>,
     actor: [u8; 16],
     reserved_counter: Option<u64>,
     intent: &MergeRepositoryIntentKind,
-) -> Result<Option<Vec<u8>>, StorageError> {
+) -> Result<Option<Authored>, StorageError> {
+    let seeding = |frame: Vec<u8>| Authored {
+        frame,
+        assigned: Vec::new(),
+    };
     match intent {
         MergeRepositoryIntentKind::Initializer { value, plan } => {
             if actor != SEED_ACTOR || !field.is_empty() {
@@ -191,13 +200,15 @@ pub(crate) fn apply_repository_intent(
             if let Some(plan) = plan {
                 return field
                     .author_plan(kind, SEED_ACTOR, None, MergeAuthorPlan::decode(plan)?)
-                    .map(Some);
+                    .map(|frame| Some(seeding(frame)));
             }
             let operations = seed_operations(kind, value)?;
             if operations.is_empty() {
                 return Ok(None);
             }
-            field.author(kind, SEED_ACTOR, &operations).map(Some)
+            field
+                .author(kind, SEED_ACTOR, &operations)
+                .map(|frame| Some(seeding(frame)))
         }
         MergeRepositoryIntentKind::Operation(operation) => {
             if actor == SEED_ACTOR {
@@ -205,7 +216,7 @@ pub(crate) fn apply_repository_intent(
                     "merge operation cannot use the reserved seed actor".to_owned(),
                 ));
             }
-            authored_operation(field, kind, actor, reserved_counter, operation).map(Some)
+            authored_operation(field, kind, shape, actor, reserved_counter, operation)
         }
         MergeRepositoryIntentKind::SeededOperation { operation, seed } => {
             if actor == SEED_ACTOR {
@@ -226,13 +237,18 @@ pub(crate) fn apply_repository_intent(
             } else {
                 Some(field.author(kind, SEED_ACTOR, &seeded)?)
             };
-            let frame = authored_operation(field, kind, actor, reserved_counter, operation)?;
+            let authored =
+                authored_operation(field, kind, shape, actor, reserved_counter, operation)?;
             // Both groups travel, seed first. The operation anchors to a scalar the seed created,
             // so a peer handed only the second frame cannot place it and reads the field as empty.
-            Ok(Some(match seed_frame {
-                None => frame,
-                Some(seed_frame) => Checkpoint::new(vec![&seed_frame, &frame]).encode(),
-            }))
+            Ok(match (seed_frame, authored) {
+                (None, authored) => authored,
+                (Some(seed_frame), None) => Some(seeding(seed_frame)),
+                (Some(seed_frame), Some(authored)) => Some(Authored {
+                    frame: Checkpoint::new(vec![&seed_frame, &authored.frame]).encode(),
+                    assigned: authored.assigned,
+                }),
+            })
         }
     }
 }

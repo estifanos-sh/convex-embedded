@@ -85,7 +85,7 @@ export const BINDING_DECLARATION = {
         id: "str",
         field: "str",
         seed: "value",
-        plan: "bytes",
+        value: "value",
         group: "bytes",
       },
     },
@@ -161,10 +161,15 @@ export const BINDING_DECLARATION = {
     },
     ChangeOp: { values: ["write", "delete"] },
     RowChange: { fields: { op: "ChangeOp", table: "str", id: "str", row: "value?" } },
+    PathStep: { tag: "kind", variants: { index: { index: "u32" }, key: { key: "str" } } },
+    AssignedId: {
+      fields: { table: "str", id: "str", field: "str", path: "PathStep[]", itemId: "str" },
+    },
     CommitResult: {
       fields: {
         changedTables: "str[]",
         changes: "RowChange[]",
+        assigned: "AssignedId[]",
         commitSeq: "i64",
         maintenance: "u32",
         commitTs: "bigint?",

@@ -77,7 +77,7 @@ export interface MergeOp {
   id: string;
   field: string;
   seed: ConvexValue;
-  plan: Uint8Array;
+  value: ConvexValue;
   group: Uint8Array;
 }
 export interface MergeSeed {
@@ -154,9 +154,18 @@ export interface RowChange {
   id: string;
   row?: ConvexValue;
 }
+export type PathStep = { kind: "index"; index: number } | { kind: "key"; key: string };
+export interface AssignedId {
+  table: string;
+  id: string;
+  field: string;
+  path: PathStep[];
+  itemId: string;
+}
 export interface CommitResult {
   changedTables: string[];
   changes: RowChange[];
+  assigned: AssignedId[];
   commitSeq: number;
   maintenance: number;
   commitTs?: bigint;
@@ -719,7 +728,7 @@ function writeMergeOp(out: Writer, value: MergeOp): void {
   out.str(value.id);
   out.str(value.field);
   out.value(value.seed);
-  out.bytes(value.plan);
+  out.value(value.value);
   out.bytes(value.group);
 }
 function writeMergeSeed(out: Writer, value: MergeSeed): void {
@@ -1007,15 +1016,46 @@ function readRowChange(input: Reader): RowChange {
   if ($row !== undefined) result.row = $row;
   return result;
 }
+function readPathStep(input: Reader): PathStep {
+  switch (input.tag(2)) {
+    case 0: {
+      const $index = input.u32();
+      const result: Extract<PathStep, { kind: "index" }> = { kind: "index", index: $index };
+      return result;
+    }
+    default: {
+      const $key = input.str();
+      const result: Extract<PathStep, { kind: "key" }> = { kind: "key", key: $key };
+      return result;
+    }
+  }
+}
+function readAssignedId(input: Reader): AssignedId {
+  const $table = input.str();
+  const $id = input.str();
+  const $field = input.str();
+  const $path = input.list(() => readPathStep(input));
+  const $itemId = input.str();
+  const result: AssignedId = {
+    table: $table,
+    id: $id,
+    field: $field,
+    path: $path,
+    itemId: $itemId,
+  };
+  return result;
+}
 function readCommitResult(input: Reader): CommitResult {
   const $changedTables = input.list(() => input.str());
   const $changes = input.list(() => readRowChange(input));
+  const $assigned = input.list(() => readAssignedId(input));
   const $commitSeq = input.i64();
   const $maintenance = input.u32();
   const $commitTs = input.bool() ? input.bigint() : undefined;
   const result: CommitResult = {
     changedTables: $changedTables,
     changes: $changes,
+    assigned: $assigned,
     commitSeq: $commitSeq,
     maintenance: $maintenance,
   };

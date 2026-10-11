@@ -261,7 +261,7 @@ pub struct MergeOp {
     pub id: String,
     pub field: String,
     pub seed: Value,
-    pub plan: Vec<u8>,
+    pub value: Value,
     pub group: Vec<u8>,
 }
 
@@ -272,7 +272,7 @@ impl MergeOp {
             id: input.str()?,
             field: input.str()?,
             seed: Value::read(input)?,
-            plan: input.bytes()?,
+            value: Value::read(input)?,
             group: input.bytes()?,
         })
     }
@@ -659,9 +659,52 @@ impl RowChange {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum PathStep {
+    Index { index: u32 },
+    Key { key: String },
+}
+
+impl PathStep {
+    pub fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Index { index } => {
+                out.u64(0);
+                out.u32(*index);
+            }
+            Self::Key { key } => {
+                out.u64(1);
+                out.str(key);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssignedId {
+    pub table: String,
+    pub id: String,
+    pub field: String,
+    pub path: Vec<PathStep>,
+    pub item_id: String,
+}
+
+impl AssignedId {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.table);
+        out.str(&self.id);
+        out.str(&self.field);
+        out.list(&self.path, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.str(&self.item_id);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct CommitResult {
     pub changed_tables: Vec<String>,
     pub changes: Vec<RowChange>,
+    pub assigned: Vec<AssignedId>,
     pub commit_seq: i64,
     pub maintenance: u32,
     pub commit_ts: Option<i64>,
@@ -673,6 +716,9 @@ impl CommitResult {
             out.str(v0);
         });
         out.list(&self.changes, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.assigned, &mut |out, v0| {
             v0.encode(out);
         });
         out.i64(self.commit_seq);

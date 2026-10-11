@@ -8,7 +8,7 @@ import type {
   StoredDoc,
   WriteBatch,
 } from "../storage/types";
-import { Editor, type EditorPort, type FieldKind } from "../merge/editor";
+import type { FieldKind } from "../merge/editor";
 import { Change } from "./change";
 import type { Core } from "./core";
 import { Writer } from "./database";
@@ -27,11 +27,18 @@ export interface FieldPatch {
   readonly value: unknown;
 }
 
+/** One field's write: the value written, which its commit authors as the group its writer reserved. */
+export interface FieldPlan {
+  readonly kind: FieldKind;
+  readonly value: unknown;
+  readonly group: Uint8Array;
+}
+
 export interface FieldEdit {
   readonly table: string;
   readonly id: string;
   readonly field: string;
-  readonly editor: Editor;
+  readonly edit: FieldPlan;
 }
 
 interface StagedWrite {
@@ -70,7 +77,7 @@ export class Staged {
   readonly deviceViews = new Map<string, Map<string, StoredDoc>>();
   readonly freshIds: DeleteIn[] = [];
   readonly idMappings: IdMapping[] = [];
-  /** Each field this mutation edits, in the order it first edited it, with its one editor. */
+  /** Each field this mutation edits, in the order it first edited it, with its compiled plan. */
   readonly edits = new Map<string, FieldEdit>();
   /** Each collaborative field this mutation wrote, with the last value written to it. */
   readonly patches = new Map<string, FieldPatch>();
@@ -185,15 +192,14 @@ export class Staged {
     }
   }
 
-  /** The editor of one field in this mutation: every edit of the field goes through it. */
-  editor(table: string, id: string, field: string, kind: FieldKind, port: EditorPort): Editor {
+  /** Stages one field's write: the last one written to the field wins. */
+  plan(table: string, id: string, field: string, edit: FieldPlan): void {
     const key = `${rowKey(table, id)}\u0000${field}`;
-    const existing = this.edits.get(key);
-    if (existing !== undefined) return existing.editor;
-    const editor = new Editor(kind, port);
-    this.edits.set(key, { table, id, field, editor });
-    this.journal.record(() => this.edits.delete(key));
-    return editor;
+    const previous = this.edits.get(key);
+    this.edits.set(key, { table, id, field, edit });
+    this.journal.record(() =>
+      previous === undefined ? this.edits.delete(key) : this.edits.set(key, previous),
+    );
   }
 
   /** The value a write of one collaborative field leaves: the last one written wins. */

@@ -177,15 +177,15 @@ impl TryFrom<MergeOp> for storage::MergeOp {
             id,
             field,
             seed,
-            plan,
+            value,
             group,
         } = op;
         Ok(Self {
             row: row(table, id),
             field,
             seed: Some(seed),
-            operation: storage::MergeOperation::Plan {
-                plan,
+            operation: storage::MergeOperation::Value {
+                value,
                 group: Some(group),
             },
         })
@@ -447,6 +447,24 @@ impl CommitResult {
     ) -> Result<Self, Failure> {
         Ok(Self {
             changed_tables: result.changed_tables,
+            assigned: result
+                .assigned
+                .into_iter()
+                .map(|assigned| crate::AssignedId {
+                    table: assigned.table,
+                    id: assigned.row_id,
+                    field: assigned.field,
+                    path: assigned
+                        .path
+                        .into_iter()
+                        .map(|step| match step {
+                            storage::PathStep::Index(index) => crate::PathStep::Index { index },
+                            storage::PathStep::Key(key) => crate::PathStep::Key { key },
+                        })
+                        .collect(),
+                    item_id: assigned.id,
+                })
+                .collect(),
             changes: if include_changes {
                 result
                     .changes

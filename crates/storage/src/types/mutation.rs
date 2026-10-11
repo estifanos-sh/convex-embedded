@@ -18,6 +18,42 @@ pub struct MergeWireOp {
     pub intent: value::Value,
 }
 
+/// One step from a written value to a value inside it: an array index or an object key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PathStep {
+    Index(u32),
+    Key(String),
+}
+
+impl Ord for PathStep {
+    /// In the written value's order: indexes by number, keys as JavaScript orders them.
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Index(left), Self::Index(right)) => left.cmp(right),
+            (Self::Key(left), Self::Key(right)) => left.encode_utf16().cmp(right.encode_utf16()),
+            (Self::Index(_), Self::Key(_)) => std::cmp::Ordering::Less,
+            (Self::Key(_), Self::Index(_)) => std::cmp::Ordering::Greater,
+        }
+    }
+}
+
+impl PartialOrd for PathStep {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// The `_id` a commit assigned one list item or tree node a mutation wrote without one, and the
+/// item's place in the field's written value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssignedId {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub path: Vec<PathStep>,
+    pub id: String,
+}
+
 /// A queued push, and the record of each merge effect it references, in its order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueuedPush {
@@ -445,6 +481,9 @@ pub struct CommitResult {
     /// carries verbatim on the one push (`PushCall.merge_ops`). Empty for remote-sourced
     /// commits and for commits with no collaborative-field edits.
     pub merge_ops: Vec<MergeWireOp>,
+    /// The `_id` each list item and tree node the batch's writes inserted was assigned, field by
+    /// field in the batch's order and, within a field, in the order of its place in the value.
+    pub assigned: Vec<AssignedId>,
     /// The engine's maintenance machine's answer to this commit: the budget in frames of one
     /// step the host queues behind the jobs already queued, or 0 for none. The commit already paid
     /// its own share of fold and merge work.
