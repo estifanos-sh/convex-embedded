@@ -21,6 +21,8 @@ use std::ops::Bound;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
+use crate::Error;
+
 /// Words an arena chunk is made with, unless a record needs more: it then gets a chunk of its
 /// own. A chunk never grows, so each full chunk leaves less than one record unused.
 const CHUNK: usize = 8 * 1024;
@@ -50,6 +52,9 @@ const VERSION_VALUE: usize = 3;
 const WRITE: u64 = 1 << 32;
 
 type Directory = Box<[OnceLock<Box<[AtomicU64]>>]>;
+
+/// What a walk hands each key and its version to: whether to go on.
+pub(crate) type Walk<'a> = dyn FnMut(&[u8], Spot) -> Result<bool, Error> + 'a;
 
 /// What the writer alone keeps: the chunk being filled and its free words, the chunks made, the
 /// generator that draws heights, and its finger: at each level, the last node before or at the key
@@ -471,6 +476,33 @@ impl Memtable {
             descending,
             stamp,
         }
+    }
+
+    /// Each key past `lower` (every key with `None`), ascending, with its newest version at or
+    /// before `stamp`, until `visit` answers false: the key is read into one buffer the walk
+    /// reuses, so a walk allocates nothing per key.
+    pub(crate) fn walk(
+        &self,
+        lower: Option<&[u8]>,
+        stamp: u64,
+        visit: &mut Walk<'_>,
+    ) -> Result<(), Error> {
+        let mut node = match lower {
+            Some(lower) => self.search(lower, true).1,
+            None => self.next(HEAD, 0),
+        };
+        let mut key = Vec::new();
+        while node != NIL {
+            key.clear();
+            self.key(node, &mut key);
+            if let Some(spot) = self.at(node, stamp) {
+                if !visit(&key, spot)? {
+                    return Ok(());
+                }
+            }
+            node = self.next(node, 0);
+        }
+        Ok(())
     }
 
     /// Keys it holds a version of, deletions among them.

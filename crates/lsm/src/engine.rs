@@ -1054,28 +1054,25 @@ impl Engine {
         };
         let mut done: usize = 0;
         if !fold.exhausted {
-            let lower = fold
-                .after
-                .as_deref()
-                .map_or(Bound::Unbounded, Bound::Excluded);
-            let mut last = None;
+            let resume = fold.after.take();
+            let mut last = Vec::new();
             let mut exhausted = true;
-            for item in mem.source(lower, Bound::Unbounded, false, u64::MAX) {
-                let item = item?;
-                let (key, value) = (item.key(), item.value());
+            let builder = &mut fold.builder;
+            let read = &mut fold.read;
+            mem.walk(resume.as_deref(), &mut |key, value| {
                 let cost = key.len() + value.map_or(0, <[u8]>::len) + 9;
                 if done > 0 && done.saturating_add(cost) > budget {
                     exhausted = false;
-                    break;
+                    return Ok(false);
                 }
-                fold.builder.push(key, value)?;
+                builder.push(key, value)?;
                 done += cost;
-                fold.read += cost as u64;
-                last = Some(key.to_vec());
-            }
-            if last.is_some() {
-                fold.after = last;
-            }
+                *read += cost as u64;
+                last.clear();
+                last.extend_from_slice(key);
+                Ok(true)
+            })?;
+            fold.after = if done > 0 { Some(last) } else { resume };
             fold.exhausted = exhausted;
             if !exhausted {
                 return Ok((done, None));
