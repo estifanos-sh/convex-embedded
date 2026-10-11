@@ -10,6 +10,7 @@ import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import type { Memory } from "./linear/probe";
 import { Replica } from "./linear/replica";
+import { Wire } from "./linear/wire";
 
 /**
  * The replication workloads in a Node process: a device on the addon an application loads,
@@ -27,6 +28,11 @@ import { Replica } from "./linear/replica";
  *   collaborative field; timed until a note the second client inserts after its edits shows.
  * - `push-refused`: as `push`, with every other note deleted meanwhile, so half the replays are
  *   refused; timed until every replay has settled.
+ * - `keystrokes`: the device types `operations` keystrokes into one note, each awaited until the
+ *   deployment's own subscription shows it (its push latency); the device's socket bytes are
+ *   counted. Protocol v19's prototype runs the same keystrokes (`bench/proto.ts`).
+ * - `text-catch-up`: the device goes offline holding one note, the second client types
+ *   `operations` keystrokes into it, and the device comes back; timed until it shows them all.
  *
  * It writes `PREFIX.backend.NOTES.WORKLOAD.json`, rows as the Linear race writes them with the
  * timed part's bounds in epoch seconds (`timed`), which the backend's logs are read by, and logs
@@ -64,21 +70,32 @@ const run = crypto.randomUUID().slice(0, 8);
 const hosted = new ConvexHttpClient(url);
 const listArgs = { run, paginationOpts: { numItems: notes, cursor: null } };
 const typed = (answer: Listed) => answer.page.reduce((total, note) => total + note.length, 0);
-const replica = new Replica(join(stores, `replication-${workload}-${run}.db`), url);
+const wire = new Wire();
+const replica = new Replica(join(stores, `replication-${workload}-${run}.db`), url, wire.dialer);
+const single = workload === "keystrokes" || workload === "text-catch-up";
+const latencies: number[] = [];
 
-const hostedIds = (await hosted.mutation(seed, { run, count: notes })) as GenericId<"notes">[];
+const hostedIds = (await hosted.mutation(seed, {
+  run,
+  count: single ? 1 : notes,
+})) as GenericId<"notes">[];
 await replica.open(true);
 // The hidden workload holds no list of the notes' text: only its own list of their ids.
 const held =
   workload === "remote-edits-hidden"
     ? ({ page: [] } satisfies Listed)
-    : await replica.until<Listed>(list, listArgs, (answer) => answer.page.length === notes);
+    : await replica.until<Listed>(
+        list,
+        listArgs,
+        (answer) => answer.page.length === (single ? 1 : notes),
+      );
 const first = held.page[0]?._id;
 
 let expected = 0;
 let started = 0;
 const begin = () => {
   replica.split.clear();
+  wire.clear();
   counter?.start();
   started = performance.now();
 };
@@ -155,9 +172,39 @@ if (workload === "remote-edits") {
   begin();
   await replica.open(true);
   await replica.idle();
+} else if (workload === "keystrokes") {
+  // The device holds its list while it types, so the note stays among the rows it keeps.
+  void replica.until<Listed>(list, listArgs, () => false);
+  const watcher = new ConvexClient(url);
+  let shown = 0;
+  let waiting: { length: number; resolve: () => void } | undefined;
+  watcher.onUpdate(list, listArgs, (answer) => {
+    shown = typed(answer as Listed);
+    if (waiting !== undefined && shown >= waiting.length) waiting.resolve();
+  });
+  begin();
+  for (let at = 1; at <= operations; at += 1) {
+    const sent = performance.now();
+    await replica.mutation(type, { id: first!, text: "d" });
+    if (shown < at)
+      await new Promise<void>((resolve) => {
+        waiting = { length: at, resolve };
+      });
+    latencies.push(performance.now() - sent);
+  }
+  expected = operations;
+  await watcher.close();
+} else if (workload === "text-catch-up") {
+  await replica.close();
+  for (let at = 0; at < operations; at += 1)
+    await hosted.mutation(type, { id: hostedIds[0]!, text: "h" });
+  expected = operations;
+  begin();
+  await replica.open(true);
+  await replica.until<Listed>(list, listArgs, (answer) => typed(answer) === expected);
 } else {
   throw new Error(
-    `unknown replication workload ${workload}; one of remote-edits, remote-edits-hidden, catch-up, push, push-refused`,
+    `unknown replication workload ${workload}; one of remote-edits, remote-edits-hidden, catch-up, push, push-refused, keystrokes, text-catch-up`,
   );
 }
 const ended = performance.now();
@@ -183,7 +230,17 @@ if (out !== undefined) {
   const path = `${out}.backend.${notes}.${workload}.json`;
   await mkdir(dirname(path), { recursive: true });
   const timed = [epoch(started), epoch(ended)];
-  await writeFile(path, JSON.stringify({ browser: "node", rows: [row], timed }, null, 2));
+  const sorted = [...latencies].sort((a, b) => a - b);
+  const quantile = (q: number) =>
+    sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
+  const report = {
+    browser: "node",
+    rows: [row],
+    timed,
+    wire: { sent: wire.sent, received: wire.received },
+    ...(sorted.length === 0 ? {} : { latency: { p50: quantile(0.5), p90: quantile(0.9) } }),
+  };
+  await writeFile(path, JSON.stringify(report, null, 2));
 }
 const split = [...replica.split].filter(([key, value]) => value !== 0 && !key.startsWith("queued"));
 console.info(`replication split ${workload}: ${JSON.stringify(Object.fromEntries(split))}`);

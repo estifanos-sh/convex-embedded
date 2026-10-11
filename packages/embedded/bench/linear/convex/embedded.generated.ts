@@ -47,6 +47,28 @@ export const embeddedManifest = {
       visibility: "public",
     },
   },
+  proto: {
+    create: {
+      kind: "mutation",
+      placement: "remote",
+      visibility: "public",
+    },
+    feed: {
+      kind: "query",
+      placement: "remote",
+      visibility: "public",
+    },
+    snapshot: {
+      kind: "query",
+      placement: "remote",
+      visibility: "public",
+    },
+    type: {
+      kind: "mutation",
+      placement: "remote",
+      visibility: "public",
+    },
+  },
 } as const;
 
 export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(schema);

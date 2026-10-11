@@ -10,6 +10,7 @@ import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
 import { NativeHost } from "../../src/node/host";
 import { NodeTransfer } from "../../src/node/transfer";
 import { WsDialer } from "../../src/node/socket";
+import type { Dialer } from "../../src/storage/socket";
 import { EmbeddedClient, type Watch } from "../../src/runtime/client";
 import { NativeStore } from "../../src/storage/native";
 import type { Span } from "../../src/runtime/trace";
@@ -28,6 +29,7 @@ export class Replica {
   constructor(
     private readonly path: string,
     private readonly url: string,
+    private readonly dialer: Dialer = new WsDialer(),
   ) {}
 
   /** Opens the store, replicating when `online`. */
@@ -48,7 +50,7 @@ export class Replica {
             await NativeStore.open(
               artifact.module.Store,
               new NodeTransfer(),
-              new WsDialer(),
+              this.dialer,
               path,
               path,
               EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,

@@ -122,6 +122,11 @@ class Bench(Command):
         "catch-up",
         "push",
         "push-refused",
+        "keystrokes",
+        "text-catch-up",
+        "proto-keystrokes",
+        "proto-catch-up",
+        "proto-converge",
     )
     # The embedded-only field and file workloads, which a browser race runs once.
     FEATURES: ClassVar[frozenset[str]] = frozenset({"text", "items", "files"})
@@ -660,7 +665,9 @@ class Bench(Command):
             )
         workspace = self.workspace
         self.shell.run(workspace.vp, "pack", cwd=workspace.package)
-        addon = Build(workspace, self.shell, self.output).native(heap=heap)
+        build = Build(workspace, self.shell, self.output)
+        addon = build.native(heap=heap)
+        device = build.proto_device()
         self.shell.run(
             workspace.vp,
             "build",
@@ -684,6 +691,7 @@ class Bench(Command):
                 "CONVEX_EMBEDDED_NATIVE": str(addon),
                 "EMBEDDED_LINEAR_STORES": str(stores),
                 "EMBEDDED_BENCH_URL": backend.url,
+                "EMBEDDED_PROTO_DEVICE": str(device),
                 **({"EMBEDDED_LINEAR_HEAP": "1"} if heap else {}),
             }
             written, windows, revisions = self.replicate(backend, env, prefix, scales, names)
@@ -710,7 +718,7 @@ class Bench(Command):
     ) -> tuple[list[Path], list[tuple[str, float, float]], dict[str, dict[str, int]]]:
         """Run each workload at each scale; return their reports, timed parts and revisions."""
         workspace = self.workspace
-        runner = workspace.package / "node_modules/.cache/linear-node-build/replication.mjs"
+        build = workspace.package / "node_modules/.cache/linear-node-build"
         written: list[Path] = []
         windows: list[tuple[str, float, float]] = []
         revisions: dict[str, dict[str, int]] = {}
@@ -718,6 +726,10 @@ class Bench(Command):
             for workload in names:
                 counted = Revisions.read(backend.database)
                 started = time.time()
+                # Protocol v19's prototype runs its own devices (`bench/proto.ts`).
+                runner = build / (
+                    "proto.mjs" if workload.startswith("proto-") else "replication.mjs"
+                )
                 self.shell.run(
                     "node",
                     str(runner),
