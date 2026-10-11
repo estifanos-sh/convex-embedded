@@ -23,6 +23,8 @@ import { Replica } from "./linear/replica";
  *   keystrokes into every note, and the device comes back; timed until its list shows them all.
  * - `push`: the device goes offline and types `operations` keystrokes round the notes; timed from
  *   coming back online until the deployment holds them all.
+ * - `remote-edits-hidden`: as `remote-edits`, the device holding a list that reads no
+ *   collaborative field; timed until a note the second client inserts after its edits shows.
  * - `push-refused`: as `push`, with every other note deleted meanwhile, so half the replays are
  *   refused; timed until every replay has settled.
  *
@@ -48,6 +50,7 @@ const seed = makeFunctionReference<"mutation">("notes:seed");
 const type = makeFunctionReference<"mutation">("notes:type");
 const typeAll = makeFunctionReference<"mutation">("notes:typeAll");
 const remove = makeFunctionReference<"mutation">("notes:remove");
+const idList = makeFunctionReference<"query">("notes:ids");
 const list = makeFunctionReference<"query">("notes:list");
 
 interface Listed {
@@ -65,8 +68,12 @@ const replica = new Replica(join(stores, `replication-${workload}-${run}.db`), u
 
 const hostedIds = (await hosted.mutation(seed, { run, count: notes })) as GenericId<"notes">[];
 await replica.open(true);
-const held = await replica.until<Listed>(list, listArgs, (answer) => answer.page.length === notes);
-const first = held.page[0]!._id;
+// The hidden workload holds no list of the notes' text: only its own list of their ids.
+const held =
+  workload === "remote-edits-hidden"
+    ? ({ page: [] } satisfies Listed)
+    : await replica.until<Listed>(list, listArgs, (answer) => answer.page.length === notes);
+const first = held.page[0]?._id;
 
 let expected = 0;
 let started = 0;
@@ -79,7 +86,7 @@ const begin = () => {
 const epoch = (at: number) => (performance.timeOrigin + at) / 1000;
 if (workload === "remote-edits") {
   begin();
-  const device = replica.mutation(type, { id: first, text: "d" });
+  const device = replica.mutation(type, { id: first!, text: "d" });
   for (const id of hostedIds) await hosted.mutation(type, { id, text: "h" });
   await device;
   expected = notes + 1;
@@ -117,6 +124,20 @@ if (workload === "remote-edits") {
   await replica.open(true);
   await landed;
   await watcher.close();
+} else if (workload === "remote-edits-hidden") {
+  // As `remote-edits`, but the device holds a list that reads no collaborative field: a remote
+  // edit changes nothing it shows, and a note the second client then inserts ends the run.
+  const listed = { run, paginationOpts: { numItems: notes + 1, cursor: null } };
+  await replica.until<{ page: string[] }>(idList, listed, (answer) => answer.page.length === notes);
+  begin();
+  for (const id of hostedIds) await hosted.mutation(type, { id, text: "h" });
+  await hosted.mutation(seed, { run, count: 1 });
+  expected = notes;
+  await replica.until<{ page: string[] }>(
+    idList,
+    listed,
+    (answer) => answer.page.length === notes + 1,
+  );
 } else if (workload === "push-refused") {
   // As `push`, but the second client deletes every other note while the device is offline, so
   // half the replays are refused: each settles through `embedded:push` after its direct call.
@@ -136,7 +157,7 @@ if (workload === "remote-edits") {
   await replica.idle();
 } else {
   throw new Error(
-    `unknown replication workload ${workload}; one of remote-edits, catch-up, push, push-refused`,
+    `unknown replication workload ${workload}; one of remote-edits, remote-edits-hidden, catch-up, push, push-refused`,
   );
 }
 const ended = performance.now();

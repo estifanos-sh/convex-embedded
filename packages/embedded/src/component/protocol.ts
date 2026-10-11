@@ -4,7 +4,7 @@ import { Commit } from "./commit";
 import { Writer } from "./merge/writer";
 import { Ledger } from "./ledger";
 import { Materialize } from "./materialize";
-import { Mirrored } from "./mirror";
+import { Copies } from "./copies";
 import { Fields } from "./merge/field";
 import { Images } from "./merge/images";
 import {
@@ -24,6 +24,7 @@ import {
   effectWireValidator,
   imageCursorValidator,
   mergeCheckpointManifestValidator,
+  copyRequestValidator,
   mirrorRequestValidator,
   mirroredValidator,
   retentionReasonValidator,
@@ -233,11 +234,18 @@ export const materialize = query({
   handler: (ctx, args) => new Materialize(ctx).read(args.rows),
 });
 
-/** What a mutation's copy of each row needs once its groups landed, read in one call. */
+/** What hosted reads read of replicated rows: each row's copy, one point read a row. */
 export const mirror = query({
   args: { rows: v.array(mirrorRequestValidator) },
   returns: v.array(mirroredValidator),
-  handler: (ctx, args) => new Mirrored(ctx).read(args.rows),
+  handler: (ctx, args) => new Copies(ctx).read(args.rows),
+});
+
+/** Rewrites the copies hosted reads read of rows a mutation no device ran edited or inserted. */
+export const copy = mutation({
+  args: { rows: v.array(copyRequestValidator) },
+  returns: v.array(mirroredValidator),
+  handler: (ctx, args) => new Copies(ctx).write(args.rows),
 });
 
 export const progress = mutation({

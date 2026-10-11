@@ -58,6 +58,18 @@ export const list = replicated.query({
   },
 });
 
+/** The ids of the notes of `run`, a page at a time: a list that reads no collaborative field. */
+export const ids = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) => {
+    const result = await ctx.db
+      .query("notes")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts);
+    return { ...result, page: result.page.map((note) => note._id) };
+  },
+});
+
 /**
  * `text` typed at the end of each of `ids`, one keystroke each, in one mutation: a caller passes
  * as many as one transaction's index ranges cover.

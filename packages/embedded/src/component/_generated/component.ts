@@ -132,6 +132,33 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         >,
         Name
       >;
+      copy: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          rows: Array<{
+            fields: Array<string>;
+            lineage?: string;
+            render: Array<string>;
+            rowId: string;
+            shapes?: any;
+            table: string;
+            values?: any;
+          }>;
+        },
+        Array<{
+          fields: Array<{
+            cursor?: bigint;
+            field: string;
+            lineage: ArrayBuffer;
+          }>;
+          lineage?: string;
+          rowId: string;
+          table: string;
+          values: any;
+        }>,
+        Name
+      >;
       cut: FunctionReference<
         "query",
         "internal",
@@ -239,10 +266,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Array<{
           fields: Array<{
+            cursor?: bigint;
             field: string;
             lineage: ArrayBuffer;
-            moved: boolean;
           }>;
+          lineage?: string;
           rowId: string;
           table: string;
           values: any;
@@ -358,6 +386,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 >;
                 commitSeq: bigint;
                 consumedSeq: bigint;
+                copies: Array<{
+                  fields: Array<string>;
+                  lineage?: string;
+                  render: Array<string>;
+                  rowId: string;
+                  shapes?: any;
+                  table: string;
+                  values?: any;
+                }>;
                 fingerprint: string;
                 identity?: string;
                 identityKey: string;
@@ -374,13 +411,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   kind: "text" | "count" | "doc" | "set";
                   payload: ArrayBuffer;
                   rowId: string;
-                  table: string;
-                }>;
-                mirror: Array<{
-                  fields: Array<string>;
-                  render: Array<string>;
-                  rowId: string;
-                  shapes?: any;
                   table: string;
                 }>;
                 replayId: string;
@@ -518,10 +548,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           mirror: Array<{
             fields: Array<{
+              cursor?: bigint;
               field: string;
               lineage: ArrayBuffer;
-              moved: boolean;
             }>;
+            lineage?: string;
             rowId: string;
             table: string;
             values: any;
@@ -683,6 +714,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           identity?: string;
           mutationId: string;
           replayId: string;
+          rows: Array<{
+            fields: Array<string>;
+            render: Array<string>;
+            rowId: string;
+            shapes?: any;
+            table: string;
+          }>;
         },
         {
           behind: boolean;
@@ -701,6 +739,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
             | { refusal: string }
           >;
+          rows: Array<{
+            fields: Array<{
+              cursor?: bigint;
+              field: string;
+              lineage: ArrayBuffer;
+            }>;
+            lineage?: string;
+            rowId: string;
+            table: string;
+            values: any;
+          }>;
           settled: boolean;
         },
         Name

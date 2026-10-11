@@ -16,6 +16,11 @@ export const embeddedManifest = {
       placement: "replicated",
       visibility: "public",
     },
+    ids: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
     list: {
       kind: "query",
       placement: "replicated",

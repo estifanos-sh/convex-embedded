@@ -356,7 +356,7 @@ device provably held:
 | Exactness | For a group whose context is not stale, the deployment diffs the value the handler writes against that base and compiles it, anchors and retractions read from the same cut; the carried group's operations must be the compiled ones byte for byte, in order, however many groups raced it. Nothing is taken as carried except the group's identity, counter and context: moves and marks compile from the plan like every other operation, so a device cannot carry a group its handler would not write. A stale group, and only one whose context reaches below the collection floor, is judged by the admission laws alone and merges as any group does: its collaborative content is not proven to be what its handler writes. |
 | Refusal   | A carried group that is not the compiled one is `EMBEDDED_MERGE_EFFECT` once the commit's witnesses hold; a field the handler writes that no effect carries and the deployment cannot seed is `EMBEDDED_MERGE_EFFECT`. A carried group whose field the run does not write is not admitted: the run wins, the settlement acknowledges every other effect and not it, and the device keeps it `Rejected` with its bytes and lists its row's after-image as a `rejected` revision.                                                                                                                                                                                                                                                     |
 | Merge     | A group from an older cut is never re-authored against the deployment's newer state: it merges with every concurrent group the deployment holds outside its context, so a blind `patch` carrying a whole string overwrites nothing it did not see. A collaborative field never conflicts and never rebases.                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Hosted    | A mutation no device ran (internal, scheduled, cron, `ctx.runMutation`) writes with the same `patch`; its base is the field as its transaction reads it, the group is `protocol.writer`'s next under the field's hosted writer, and `protocol.edit` authors the compiled diff in the mutation's own transaction; a document or rich text is diffed, authored, applied and read back for its row's copy by `protocol.write` in one call, which reads each arena page once. A replay never authors as it.                                                                                                                                                                                                                             |
+| Hosted    | A mutation no device ran (internal, scheduled, cron, `ctx.runMutation`) writes with the same `patch`; its base is the field as its transaction reads it, the group is `protocol.writer`'s next under the field's hosted writer, and `protocol.edit` authors the compiled diff in the mutation's own transaction; a document or rich text is diffed, authored, applied and read back for a searched text's copy by `protocol.write` in one call, which reads each arena page once. A replay never authors as it.                                                                                                                                                                                                                     |
 
 The rest of the hosted job laws hold unchanged:
 
@@ -619,6 +619,31 @@ path it arrives by; every ingest path in both languages gives it the same code.
   frames the store verified when it first held them and hashes nothing.
 - Empty: an update carries at least one frame; empty bytes are `truncated` on every path.
 
+### App tables and the component
+
+An app row holds only the fields the application declared. Every piece of protocol state lives
+in the component, keyed by its table and row id: each collaborative field's history, arena and
+images, its lineage key and the commit of its newest group, the lineage id of a row a replica
+inserted offline, the ledger, pages and holders. Nothing is added to an app table's schema.
+
+- The component keeps a copy of each replicated row for hosted reads (`copies`, keyed by table
+  and row id): the row's lineage, and each collaborative field's lineage key, the commit of its
+  newest group and its rendered value. The transaction that lands a group rewrites the copy of
+  each field it moved (a replay's in its `replay.commit`, a hosted mutation's in one
+  `protocol.copy`), and a row's insert writes its first copy.
+- A collaborative field's value lives in the component alone, except a text a `searchIndex`
+  names: its row also keeps the rendered text as a plain string, written in the same transaction,
+  because Convex's index reads only the row. A group of any other field writes nothing to the app
+  row, so it runs again no query that reads only the row.
+- A hosted read of replicated rows (a query, a page run, a mutation's handler) reads the rows'
+  copies from the component, one call a read batch and one point read a row, for every
+  collaborative field's rendered value and the rows' sync state. Only a replay's base and history
+  read the arena. A replay reads the copies of the rows its device wrote in its `replay.prepare`,
+  so its handler's reads of them make no call of their own.
+- A page answers each row's lineage and each field's lineage key and newest commit from that read,
+  and its watch runs again when a group lands in a field of its rows, since the copy it reads is
+  rewritten.
+
 ### Search
 
 A `searchIndex` on a replicated or local table is kept by the device store as well as by the
@@ -692,12 +717,11 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   field; its filter fields stay plain. The device indexes the field's rendered text in the
   transaction that moves the field to a new version (an edit, a pull, a restore), keeping the
   row's creation time and filter values; a write of the row's plain fields moves those and keeps
-  the text's terms. The deployment keeps every collaborative field's rendered value as a plain
-  copy in the app row (a searched text's is `v.optional(v.string())` in the hosted schema, any
-  other's `v.optional(v.any())`), written in the transaction that lands the group — a replayed
-  device mutation, a hosted job's patch, or the row's insert — so Convex's own index covers a
-  searched text, and a hosted read reads the field from the row it reads anyway. A device search and a hosted
-  search over the same rendered titles agree.
+  the text's terms. The deployment keeps a searched text's rendered text, and nothing else of a
+  collaborative field, as a plain string in the app row (`v.optional(v.string())` in the hosted
+  schema), written in the transaction that lands the group — a replayed device mutation, a hosted
+  job's patch, or the row's insert — so Convex's own index covers it ("App tables and the
+  component"). A device search and a hosted search over the same rendered titles agree.
   An edit is indexed by what it changed: the text projection's update names the chunks it wrote
   or dropped between chunks it kept, and each such run's text before (from the superseded
   chunk pages) and after (from the engine), widened by the kept text on either side to the
@@ -734,7 +758,8 @@ once. On the device that read builds the field from the store on the calling thr
 in every row the store answered with it that holds it unread (a page's rows, a search's), so a
 page whose rows the handler reads costs one read of the store, not one a row; a row gone since the
 run read it reads as the run found it. On the deployment a row carries every field's
-rendered copy, so a read builds nothing more and a handler may branch on a collaborative value
+rendered value read from the rows' copies in the component, one call a read batch, so a read builds
+nothing more and a handler may branch on a collaborative value
 before it paginates. A run goes again only where the store moved under a search's rows it had
 already handed out (`Disclosure.stale`, "Search"). Every page run
 builds the fields it reads; none counts rows with its fields read as empty. A field no run reads is never built and replicates as a lazy manifest, so its edits never
@@ -836,7 +861,7 @@ A device replays each write by calling its replicated mutation directly, the rep
 reserved argument `embeddedReplay`: the handler runs in that one context, beside two calls into
 the component, `replay.prepare` (the ledger's record of the replay and every carried group's cut,
 read before the handler) and `replay.commit` (admission, the arena, the ledger, the fan and what
-the row's copy reads). A direct call lands only when it applies. Anything else (the handler
+what a searched text's copy reads). A direct call lands only when it applies. Anything else (the handler
 throws, the commit refuses a group or answers a rebase, the run reads past what a refusal could
 still settle within, the ledger already holds the replay, or Convex fails the transaction) throws,
 and Convex rolls the whole call back, so it writes nothing. The device then settles that replay
@@ -1050,10 +1075,10 @@ transaction, so a reopened entry's result never shrinks before it grows. The pag
 only whether it answered and where a later page continues it, never a second copy of its part. A
 page that arrives costs that page, never the whole list; a read costs the result it returns.
 
-A page answers from its rows alone. A replicated row keeps its sync state in the reserved field
-`embeddedSync`, written by `Mirror` beside the rendered values in the transaction that lands a
-group or inserts the row: the lineage id of a row a replica inserted offline, and each
-collaborative field's lineage key and the commit of its newest group. A page's answer discloses
+A page answers from its rows and their copies in the component ("App tables and the component"),
+read with the rows' collaborative values in one call a read batch: the lineage id of a row a replica inserted offline,
+and each collaborative field's lineage key and the commit of its newest group. Those reads are the
+page run's, so its watch runs again when a group lands in a field of its rows. A page's answer discloses
 exactly that: each row's lineage, and each field's kind, lineage and newest commit
 (`latestCursor`), as a lazy manifest for a field no run read. Opening a page reads its rows and
 their page membership whatever their fields hold, the edits they had and the rows beneath them. A device that accepted a field through that commit holds every group

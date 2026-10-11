@@ -16,7 +16,8 @@ import { record } from "../lib/record";
 import { assertReplicatedTable, projectWireDoc } from "../schema/define";
 import type { Disclosure } from "../schema/disclosure";
 import { emptyMergeValue, fieldValue, fillMergeValues } from "../schema/field";
-import { SYNC_FIELD, decodeSync } from "../schema/sync";
+import { MAX_MATERIALIZE_FIELDS, MAX_MATERIALIZE_ROWS } from "../component/bounds";
+import { rich } from "../merge/shape";
 import { ProjectedQuery } from "./hosted";
 import { DocumentSize } from "../lib/size";
 import { TableNumber } from "../lib/table";
@@ -32,6 +33,12 @@ export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
 // Convex does not export its `PatchValue`; this is its definition.
 export type PatchValue<T> = { [P in keyof T]?: undefined extends T[P] ? T[P] | undefined : T[P] };
 type Address = { table: string; rowId: string };
+/** A row as the component answers it: its lineage, its fields' sync state, rendered values. */
+type Read = {
+  lineage?: string;
+  fields: Array<{ field: string; lineage: ArrayBuffer; cursor?: bigint }>;
+  values: Record<string, Value>;
+};
 
 export function memberKey(table: string, rowId: string): string {
   return `${table}\u0000${rowId}`;
@@ -44,6 +51,7 @@ export function memberKey(table: string, rowId: string): string {
  */
 export class Capture implements HostedWriter {
   private readonly real: HostedReader;
+  private readonly reader: Pick<GenericQueryCtx<GenericDataModel>, "runQuery">;
   private readonly tables: readonly string[];
   private readonly touched = new Map<
     string,
@@ -57,6 +65,10 @@ export class Capture implements HostedWriter {
   /** Each field this mutation edited, by row: its value with the edits made so far. */
   readonly #previews = new Map<string, Map<string, () => Promise<Value>>>();
   readonly #merged = new Map<string, { table: string; id: string; field: string; value: Value }>();
+  /** Each row's sync state as the component answered it, by row. */
+  readonly #syncs = new Map<string, Read>();
+  /** What the component answered for rows before the handler read them, by row. */
+  readonly #held = new Map<string, Read>();
   /** The rows this query's own handler read, as the deployment materialized them. */
   private readonly captured = new Map<string, QueryRow>();
   /** The rows nested queries read, each disclosed by its own handler. */
@@ -95,6 +107,7 @@ export class Capture implements HostedWriter {
     recording = false,
   ) {
     this.real = ctx.db;
+    this.reader = ctx;
     this.lineages = new Lineages(ctx, installation);
     this.tables = [...installation.tableNames, ...installation.placements.remoteTables];
     this.reads = recording && writes === undefined ? new Reads(installation.indexes) : undefined;
@@ -192,10 +205,9 @@ export class Capture implements HostedWriter {
     this.collaborative(table, id, value, true);
     this.track(table, id, true);
     const next: GenericDocument = this.plainValue(table, value);
-    // The rendered copies and the row's sync state stay until the groups this replace authors
-    // rewrite them.
+    // A searched text's copy stays until the group this replace authors rewrites it.
     const current = await this.row(table, id);
-    for (const field of [...(this.installation.mergeFields.get(table)?.keys() ?? []), SYNC_FIELD]) {
+    for (const field of this.installation.searched.get(table) ?? []) {
       const copy = current?.[field];
       if (copy !== undefined) next[field] = copy;
     }
@@ -276,15 +288,20 @@ export class Capture implements HostedWriter {
         ? [value]
         : [],
     );
-    // A row keeps every collaborative field's rendered value, written with the group that moves
-    // it: a read reads the row and nothing per field.
+    // The component holds every collaborative field and the row's sync state, read for the batch
+    // in one call; a searched text is the string its row keeps for Convex's index.
+    const read = await this.#component(table, missing);
     for (const value of missing) {
       const rowId = String(value._id);
-      const held: Record<string, Value> = {};
+      const key = memberKey(table, rowId);
+      const searched = this.installation.searched.get(table);
+      const held: Record<string, Value> = { ...read.get(key)?.values };
       for (const field of declared) {
         const copy = value[field];
-        if (copy !== undefined) held[field] = copy;
+        if (searched?.has(field) === true && copy !== undefined) held[field] = copy;
       }
+      const synced = read.get(key);
+      if (synced !== undefined) this.#syncs.set(key, synced);
       const values = fillMergeValues(required, held);
       for (const [field, each] of Object.entries(values))
         values[field] = await this.lineages.hosted(table, field, each);
@@ -322,23 +339,86 @@ export class Capture implements HostedWriter {
               throw hostedError("EMBEDDED_INVARIANT", `Unknown merge field ${table}.${field}.`);
             return definition.kind;
           }),
-          ...Capture.#sync(values[index]?.[SYNC_FIELD]),
+          ...Capture.#sync(this.#syncs.get(key)),
         });
       }
       return this.disclosure?.watch(table, materialized, watched) ?? materialized;
     });
   }
 
-  /** A row's sync state as its page carries it; a query reads only committed cursors. */
-  static #sync(value: unknown) {
-    const sync = decodeSync(value);
-    if (sync === undefined) return {};
-    const fields = sync.fields.map(({ field, lineage, cursor }) => ({
-      field,
-      lineage,
-      ...(typeof cursor === "bigint" ? { cursor } : {}),
-    }));
-    return { sync: { ...(sync.lineage === undefined ? {} : { lineage: sync.lineage }), fields } };
+  /** A row's sync state as its page carries it, as the component holds it. */
+  static #sync(read: Read | undefined) {
+    if (read === undefined) return {};
+    const { lineage, fields } = read;
+    return { sync: { ...(lineage === undefined ? {} : { lineage }), fields } };
+  }
+
+  /**
+   * What a read of `rowIds` asks the component for: every collaborative field's sync state, and the
+   * rendered value of each the row does not keep and this mutation has not written.
+   */
+  requests(table: string, rowIds: readonly string[]) {
+    const merge = this.installation.mergeFields.get(table);
+    if (merge === undefined || merge.size === 0) return [];
+    const searched = this.installation.searched.get(table);
+    const fields = [...merge.keys()];
+    return rowIds.map((rowId) => {
+      const written = this.#previews.get(memberKey(table, rowId));
+      const render = fields.filter(
+        (field) => searched?.has(field) !== true && written?.has(field) !== true,
+      );
+      const shapes = Object.fromEntries(
+        render.flatMap((field): [string, unknown][] => {
+          const definition = merge.get(field);
+          if (definition?.kind === "doc" && rich(definition.shape))
+            return [[field, definition.shape]];
+          if (definition?.kind === "text" && definition.marks === true)
+            return [[field, { kind: "text", marks: true }]];
+          return [];
+        }),
+      );
+      return {
+        table,
+        rowId,
+        fields,
+        render,
+        ...(Object.keys(shapes).length === 0 ? {} : { shapes }),
+      };
+    });
+  }
+
+  /** What the component answered for rows read before the handler ran, as {@link requests} asked. */
+  held(reads: readonly (Read & { table: string; rowId: string })[]): void {
+    for (const read of reads) this.#held.set(memberKey(read.table, read.rowId), read);
+  }
+
+  /**
+   * What the component holds of `rows`: each row's sync state, and the rendered value of each
+   * collaborative field the row does not keep, read in batches of what one call reads.
+   */
+  async #component(table: string, rows: readonly GenericDocument[]): Promise<Map<string, Read>> {
+    const read = new Map<string, Read>();
+    const unread: string[] = [];
+    for (const row of rows) {
+      const key = memberKey(table, String(row._id));
+      const held = this.#held.get(key);
+      if (held === undefined) unread.push(String(row._id));
+      else read.set(key, held);
+    }
+    const requests = this.requests(table, unread);
+    if (requests.length === 0) return read;
+    const width = Math.max(1, requests[0]?.fields.length ?? 1);
+    const size = Math.max(
+      1,
+      Math.min(MAX_MATERIALIZE_ROWS, Math.floor(MAX_MATERIALIZE_FIELDS / width)),
+    );
+    for (let start = 0; start < requests.length; start += size) {
+      const answers = await this.reader.runQuery(this.installation.component.protocol.mirror, {
+        rows: requests.slice(start, start + size),
+      });
+      for (const answer of answers) read.set(memberKey(table, answer.rowId), answer);
+    }
+    return read;
   }
 
   /** Rows a nested replicated query read, joined to this capture's. */

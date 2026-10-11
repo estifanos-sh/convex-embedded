@@ -153,7 +153,12 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         replayId: replay.replayId,
         ...(replay.after === undefined ? {} : { after: replay.after }),
         cuts: effects.requests(),
+        // The rows the device's run wrote, which the handler reads again here.
+        rows: [...rowsOf(replay.afterImages)].flatMap(([table, ids]) =>
+          capture.requests(table, ids),
+        ),
       });
+      capture.held(prepared.rows);
       if (direct && (prepared.settled || prepared.behind)) throw settled();
       effects.held(prepared.cuts);
       const schedules = new Allocations(
@@ -252,8 +257,8 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         })),
       });
       const mirror = new Mirror(ctx, installation, capture);
-      // The commit reads the copy's first batch with its own call; a row the run made that the
-      // deployment seeds after the commit is read once the seed has landed.
+      // The commit writes the copies' first batch in its own call; a row the run made that the
+      // deployment seeds after the commit is copied once the seed has landed.
       const seeded = new Set(seeds.map(({ table, rowId }) => `${table}\u0000${rowId}`));
       const { edited, inserted } = reached();
       const requests = (mirror.requests(edited, inserted)[0] ?? []).filter(
@@ -287,7 +292,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
               localId === undefined ? [] : [{ ordinal, lineage: localId }],
             ),
             changed,
-            mirror: requests,
+            copies: requests,
           },
         })
         .catch(async (error: unknown) => {
@@ -390,4 +395,11 @@ function settled() {
     "EMBEDDED_REPLICATION",
     "This replay settles through embedded:push, which runs it nested so a refusal settles.",
   );
+}
+
+/** The rows a replay's after-images name, by table. */
+function rowsOf(images: ReadonlyArray<{ table: string; rowId: string }>): Map<string, string[]> {
+  const rows = new Map<string, Set<string>>();
+  for (const { table, rowId } of images) rows.set(table, (rows.get(table) ?? new Set()).add(rowId));
+  return new Map([...rows].map(([table, ids]) => [table, [...ids]]));
 }

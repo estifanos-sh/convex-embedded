@@ -18,6 +18,11 @@ export class Installation {
   readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
   /** Each replicated table's document validator, which says where its values hold ids. */
   readonly documents: ReadonlyMap<string, unknown>;
+  /**
+   * The collaborative texts a search index names, by table: the only collaborative fields whose
+   * rendered value the app row keeps, as the string Convex's index reads.
+   */
+  readonly searched: ReadonlyMap<string, ReadonlySet<string>>;
 
   constructor({ component, manifest, schema }: DefineEmbeddedOptions<EmbeddedSchema>) {
     this.component = component;
@@ -39,5 +44,18 @@ export class Installation {
       ),
     );
     this.documents = new Map(storeSchema.tables.map((table) => [table.name, table.document]));
+    this.searched = new Map(
+      storeSchema.tables.map((table) => {
+        const merge = new Set(table.mergeFields?.map(({ field }) => field));
+        return [
+          table.name,
+          new Set(
+            (table.searchIndexes ?? []).flatMap(({ fields: [field] }) =>
+              field !== undefined && merge.has(field) ? [field] : [],
+            ),
+          ),
+        ];
+      }),
+    );
   }
 }

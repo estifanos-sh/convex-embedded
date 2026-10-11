@@ -25,7 +25,7 @@ import { Admission, type Following, type Placed } from "./merge/admission";
 import { Rows } from "./merge/rows";
 import { Tallies } from "./merge/tallies";
 import { Materialize } from "./materialize";
-import { Mirrored } from "./mirror";
+import { Copies } from "./copies";
 import { fits } from "../merge/limits";
 import { Writer } from "./merge/writer";
 import { FieldEngine, Update, groupId, rootKind } from "./merge/engine";
@@ -229,9 +229,9 @@ export class Commit {
           : [],
       authoritative: request.changes,
     };
-    // The rows the caller's copy reads once its groups landed, read here in the same call.
-    const mirror =
-      request.kind === "apply" ? await new Mirrored(this.ctx).read(request.mirror) : [];
+    // Each row whose fields a group moved keeps its copy for hosted reads, written here once the
+    // arena holds the groups; the caller's searched texts take the values it wrote.
+    const mirror = request.kind === "apply" ? await new Copies(this.ctx).write(request.copies) : [];
     if (settlement.outcome === "rebase") return { settlement, mirror };
     return { settlement: await this.#ledger.write(request, settlement, token), mirror };
   }

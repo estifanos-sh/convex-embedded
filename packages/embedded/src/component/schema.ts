@@ -188,6 +188,26 @@ export default defineSchema({
    * ordinal. Every merge field of the row is canonical under the provisional key it derives,
    * whenever the field is first written.
    */
+  /**
+   * What a hosted read of a replicated row reads of it, kept by the commit that lands each group:
+   * the lineage id of a row a replica inserted offline, and each collaborative field's lineage key,
+   * the commit of its newest group, and its rendered value. One point read answers a row; the
+   * arena is read only for a replay's base and for history.
+   */
+  copies: defineTable({
+    table: v.string(),
+    rowId: v.string(),
+    lineage: v.optional(v.string()),
+    fields: v.array(
+      v.object({
+        field: v.string(),
+        lineage: v.bytes(),
+        cursor: v.optional(v.commitTs()),
+        value: v.optional(v.any()),
+      }),
+    ),
+  }).index("by_table_and_rowid", ["table", "rowId"]),
+
   insertions: defineTable({
     table: v.string(),
     rowId: v.string(),

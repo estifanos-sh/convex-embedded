@@ -170,6 +170,44 @@ export const cutRequestValidator = v.object({
   shape: v.optional(v.any()),
 });
 
+/** A replicated row a read asks the component for: the fields it syncs and those it renders. */
+export const mirrorRequestValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  fields: v.array(v.string()),
+  render: v.array(v.string()),
+  shapes: v.optional(v.any()),
+});
+
+/**
+ * A replicated row as the component holds it: the lineage id of a row a replica inserted
+ * offline, each named field's lineage key and the commit of its newest group, and the rendered
+ * value of each field asked.
+ */
+export const copyRequestValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  /** Every collaborative field the row's table declares. */
+  fields: v.array(v.string()),
+  /** Those whose group this commit landed, or the insert seeded, whose copy is rewritten. */
+  render: v.array(v.string()),
+  /** The rendered value of each of them a write already read back. */
+  values: v.optional(v.any()),
+  shapes: v.optional(v.any()),
+  /** The id the replica that inserted the row offline minted for it. */
+  lineage: v.optional(v.string()),
+});
+
+export const mirroredValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  lineage: v.optional(v.string()),
+  fields: v.array(
+    v.object({ field: v.string(), lineage: v.bytes(), cursor: v.optional(v.int64()) }),
+  ),
+  values: v.any(),
+});
+
 /**
  * What a replay asks before its handler runs: whether the ledger already holds it, whether the
  * replay it was sent behind landed, and the cut of each group it carries.
@@ -181,6 +219,8 @@ export const prepareRequestValidator = v.object({
   /** The mutation this replay was sent behind while that one was unanswered. */
   after: v.optional(v.string()),
   cuts: v.array(cutRequestValidator),
+  /** The rows the replay names, as its handler's reads will ask the component for them. */
+  rows: v.array(mirrorRequestValidator),
 });
 
 /** The scalar a carried group's cut renders at each index asked. */
@@ -209,6 +249,7 @@ export const preparedValidator = v.object({
   /** The replay it was sent behind has no record: it did not land, so this one must not. */
   behind: v.boolean(),
   cuts: v.array(v.union(v.object({ cut: cutValidator }), v.object({ refusal: v.string() }))),
+  rows: v.array(mirroredValidator),
 });
 
 /** The scalar a text renders at an index, and its value. */
@@ -337,23 +378,6 @@ export const changedRowValidator = v.object({
   keys: v.array(v.object({ field: v.string(), key: v.bytes() })),
 });
 
-/** A row whose copy a mutation rewrites once its groups land: what it syncs and renders. */
-export const mirrorRequestValidator = v.object({
-  table: v.string(),
-  rowId: v.string(),
-  fields: v.array(v.string()),
-  render: v.array(v.string()),
-  shapes: v.optional(v.any()),
-});
-
-/** A row's sync state and rendered values, as a mutation's copy of it needs them. */
-export const mirroredValidator = v.object({
-  table: v.string(),
-  rowId: v.string(),
-  fields: v.array(v.object({ field: v.string(), lineage: v.bytes(), moved: v.boolean() })),
-  values: v.any(),
-});
-
 export const commitRequestValidator = v.union(
   v.object({
     ...commitFields,
@@ -386,7 +410,7 @@ export const commitRequestValidator = v.union(
     /** The rows the run wrote, handed to the fan in the commit's transaction. */
     changed: v.array(changedRowValidator),
     /** The rows whose copy the caller rewrites once the commit lands, read in the same call. */
-    mirror: v.array(mirrorRequestValidator),
+    copies: v.array(copyRequestValidator),
   }),
   v.object({
     ...commitFields,

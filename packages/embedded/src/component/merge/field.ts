@@ -333,6 +333,12 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
           await this.ctx.db.patch("fields", field._id, { detached: true, updatedAt: readTime() });
         }
       }
+      // A deleted row has nothing for a hosted read to read.
+      const copy = await this.ctx.db
+        .query("copies")
+        .withIndex("by_table_and_rowid", (q) => q.eq("table", row.table).eq("rowId", row.rowId))
+        .unique();
+      if (copy !== null) await this.ctx.db.delete("copies", copy._id);
     }
   }
 
@@ -396,24 +402,18 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * The field's lineage key, and whether this transaction placed a group in it: an effect it
-   * appended still holds the commit's placeholder for its cursor.
+   * The cursor of the field's newest group: a commit's placeholder for one the transaction reading
+   * it placed, absent while it has none.
    */
-  async sync(at: Address): Promise<{ field: string; lineage: ArrayBuffer; moved: boolean }> {
+  async head(at: Address): Promise<Doc<"effects">["appendCursor"] | undefined> {
     const field = await this.read(at);
-    const newest =
-      field === null
-        ? null
-        : await this.ctx.db
-            .query("effects")
-            .withIndex("by_fieldid_and_appendcursor", (q) => q.eq("fieldId", field._id))
-            .order("desc")
-            .first();
-    return {
-      field: at.field,
-      lineage: buffer(await this.canonical(at)),
-      moved: newest !== null && typeof newest.appendCursor !== "bigint",
-    };
+    if (field === null) return undefined;
+    const newest = await this.ctx.db
+      .query("effects")
+      .withIndex("by_fieldid_and_appendcursor", (q) => q.eq("fieldId", field._id))
+      .order("desc")
+      .first();
+    return newest?.appendCursor;
   }
 
   /**

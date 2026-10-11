@@ -111,7 +111,13 @@ class Bench(Command):
         "files",
     )
     # The workloads of the backend venue, in the order it runs them (bench/replication.ts).
-    REPLICATION: ClassVar[tuple[str, ...]] = ("remote-edits", "catch-up", "push", "push-refused")
+    REPLICATION: ClassVar[tuple[str, ...]] = (
+        "remote-edits",
+        "remote-edits-hidden",
+        "catch-up",
+        "push",
+        "push-refused",
+    )
     # Work that skews a wall-clock race when another lane runs it beside the bench.
     HEAVY: ClassVar[re.Pattern[str]] = re.compile(
         r"(^|/)(cargo|rustc|wasm-opt)( |$)|vitest|playwright",
@@ -178,7 +184,7 @@ class Bench(Command):
                 help=(
                     "The workloads to measure after load: first-list, hydrate, list, filter, "
                     "point, detail, write, text, items, files; with --venue backend, "
-                    "remote-edits, catch-up, push and push-refused."
+                    "remote-edits, remote-edits-hidden, catch-up, push and push-refused."
                 ),
                 show_default="all",
             ),
