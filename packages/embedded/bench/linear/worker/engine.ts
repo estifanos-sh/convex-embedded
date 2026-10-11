@@ -54,11 +54,85 @@ function sequence(position: number): string {
 }
 
 /** A non-negative double as text that sorts as the number does: its IEEE bits, big-endian. */
+const bits = new DataView(new ArrayBuffer(8));
+const HEX = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, "0"));
+
 function ordered(value: number): string {
   if (!(value >= 0)) throw new Error(`cannot order ${value}`);
-  const view = new DataView(new ArrayBuffer(8));
-  view.setFloat64(0, value);
-  return view.getBigUint64(0).toString(16).padStart(16, "0");
+  bits.setFloat64(0, value);
+  let text = "";
+  for (let at = 0; at < 8; at += 1) text += HEX[bits.getUint8(at)]!;
+  return text;
+}
+
+/**
+ * One commit's operations, encoded as they are staged straight into a buffer in the module's
+ * memory (`[kind u8][key length u32][key]`, then `[value length u32][value]` for a write) and
+ * committed from there: no array per field and no copy of the batch.
+ */
+class Payload {
+  private pointer = 0;
+  private capacity = 0;
+  private used = 0;
+
+  constructor(private readonly exports: Exports) {}
+
+  write(key: string, value: string): void {
+    this.reserve(1 + 8 + 3 * (key.length + value.length));
+    this.byte(1);
+    this.field(key);
+    this.field(value);
+  }
+
+  delete(key: string): void {
+    this.reserve(1 + 4 + 3 * key.length);
+    this.byte(2);
+    this.field(key);
+  }
+
+  /** `text` as UTF-8 past the staged operations, staging nothing: its pointer and length. */
+  place(text: string): [number, number] {
+    this.reserve(3 * text.length);
+    const at = this.pointer + this.used;
+    const memory = new Uint8Array(this.exports.memory.buffer);
+    const { written } = encoder.encodeInto(text, memory.subarray(at, at + 3 * text.length));
+    return [at, written];
+  }
+
+  /** Commits the staged operations and starts the next batch empty: answers the engine's code. */
+  commit(durable: boolean): number {
+    const used = this.used;
+    this.used = 0;
+    return this.exports.lsm_commit(this.pointer, used, durable ? 1 : 0);
+  }
+
+  private byte(value: number): void {
+    new Uint8Array(this.exports.memory.buffer)[this.pointer + this.used] = value;
+    this.used += 1;
+  }
+
+  /** `[length u32][UTF-8]`: at most three bytes a UTF-16 unit, which `reserve` holds room for. */
+  private field(text: string): void {
+    const memory = new Uint8Array(this.exports.memory.buffer);
+    const at = this.pointer + this.used;
+    const { written } = encoder.encodeInto(text, memory.subarray(at + 4, at + 4 + 3 * text.length));
+    new DataView(memory.buffer).setUint32(at, written, true);
+    this.used += 4 + written;
+  }
+
+  private reserve(bytes: number): void {
+    if (this.used + bytes <= this.capacity) return;
+    const capacity = Math.max(2 * this.capacity, this.used + bytes, 1 << 16);
+    const pointer = this.exports.lsm_alloc(capacity);
+    new Uint8Array(this.exports.memory.buffer).copyWithin(
+      pointer,
+      this.pointer,
+      this.pointer + this.used,
+    );
+    if (this.capacity > 0) this.exports.lsm_free(this.pointer, this.capacity);
+    this.pointer = pointer;
+    this.capacity = capacity;
+  }
 }
 
 class Store {
@@ -67,6 +141,7 @@ class Store {
   private count: IoCount = Store.zero();
   private durable = false;
   private idle: ReturnType<typeof setTimeout> | undefined;
+  private batch: Payload | undefined;
 
   constructor(private readonly name: string) {}
 
@@ -153,42 +228,44 @@ class Store {
     for (const handle of this.handles) handle.close();
     this.handles = [];
     this.exports = undefined;
+    this.batch = undefined;
   }
 
   /** Commits each batch as one transaction, never synced: the race's fence or close syncs. */
   load(dataset: Dataset, batches: readonly Batch[]): void {
+    const payload = this.payload();
     for (const { table, from, to } of batches) {
-      const writes: [string, string][] = [];
       for (let at = from; at < to; at += 1) {
         if (table === "issues") {
-          writes.push(...this.issueKeys(dataset.issues[at]!, sequence(at)));
+          this.issueKeys(payload, dataset.issues[at]!, sequence(at));
         } else if (table === "labels") {
-          writes.push([`r/labels/${sequence(at)}`, JSON.stringify(dataset.labels[at])]);
+          payload.write(`r/labels/${sequence(at)}`, JSON.stringify(dataset.labels[at]));
         } else if (table === "issueLabels") {
           const link = dataset.issueLabels[at]!;
-          writes.push([`x/label/${sequence(link.label)}/${sequence(at)}`, sequence(link.issue)]);
-          writes.push([`x/labels/${sequence(link.issue)}/${sequence(at)}`, sequence(link.label)]);
+          payload.write(`x/label/${sequence(link.label)}/${sequence(at)}`, sequence(link.issue));
+          payload.write(`x/labels/${sequence(link.issue)}/${sequence(at)}`, sequence(link.label));
         } else {
           const comment = dataset.comments[at]!;
-          writes.push([
+          payload.write(
             `r/comments/${sequence(comment.issue)}/${ordered(comment.createdAt)}/${sequence(at)}`,
             JSON.stringify(comment),
-          ]);
+          );
         }
       }
-      this.commit(writes, false);
+      this.check(payload.commit(false));
       // A load is one request, so the step each commit's wake asks for runs behind that commit,
       // as the store's queue runs it behind the mutation that committed.
       this.check(this.wasm().lsm_step(0));
     }
   }
 
-  private issueKeys(issue: Issue, at: string): [string, string][] {
-    return [
-      [`r/issues/${at}`, JSON.stringify(issue)],
-      [`x/team_state/${issue.team}/${issue.state}/${ordered(issue.sortOrder)}/${at}`, ""],
-      [`x/assignee/${issue.assignee}/${ordered(issue.updatedAt)}/${at}`, ""],
-    ];
+  private issueKeys(payload: Payload, issue: Issue, at: string): void {
+    payload.write(`r/issues/${at}`, JSON.stringify(issue));
+    payload.write(
+      `x/team_state/${issue.team}/${issue.state}/${ordered(issue.sortOrder)}/${at}`,
+      "",
+    );
+    payload.write(`x/assignee/${issue.assignee}/${ordered(issue.updatedAt)}/${at}`, "");
   }
 
   /** The issues' values in creation order, moved to the page whole. */
@@ -231,14 +308,11 @@ class Store {
     const at = sequence(position);
     const issue = this.row(`r/issues/${at}`) as Issue;
     const next = { ...issue, priority, updatedAt };
-    this.commit(
-      [
-        [`r/issues/${at}`, JSON.stringify(next)],
-        [`x/assignee/${issue.assignee}/${ordered(updatedAt)}/${at}`, ""],
-      ],
-      this.durable,
-      [`x/assignee/${issue.assignee}/${ordered(issue.updatedAt)}/${at}`],
-    );
+    const payload = this.payload();
+    payload.delete(`x/assignee/${issue.assignee}/${ordered(issue.updatedAt)}/${at}`);
+    payload.write(`r/issues/${at}`, JSON.stringify(next));
+    payload.write(`x/assignee/${issue.assignee}/${ordered(updatedAt)}/${at}`, "");
+    this.check(payload.commit(this.durable));
   }
 
   /** Syncs the log: every commit before it is durable. */
@@ -274,10 +348,8 @@ class Store {
   }
 
   private text(key: string): string {
-    const exports = this.wasm();
-    const answered = this.call(encoder.encode(key), (pointer, length) =>
-      exports.lsm_read(pointer, length),
-    );
+    const [pointer, length] = this.payload().place(key);
+    const answered = this.wasm().lsm_read(pointer, length);
     if (answered === 1) throw new Error(`engine holds no ${key}`);
     this.check(answered);
     return decoder.decode(this.result());
@@ -338,47 +410,9 @@ class Store {
     return out;
   }
 
-  private commit(writes: [string, string][], durable: boolean, deletes: string[] = []): void {
-    const parts: Uint8Array[] = [];
-    let total = 0;
-    const field = (bytes: Uint8Array) => {
-      const size = new Uint8Array(4);
-      new DataView(size.buffer).setUint32(0, bytes.length, true);
-      parts.push(size, bytes);
-      total += 4 + bytes.length;
-    };
-    for (const key of deletes) {
-      parts.push(Uint8Array.of(2));
-      total += 1;
-      field(encoder.encode(key));
-    }
-    for (const [key, value] of writes) {
-      parts.push(Uint8Array.of(1));
-      total += 1;
-      field(encoder.encode(key));
-      field(encoder.encode(value));
-    }
-    const payload = new Uint8Array(total);
-    let offset = 0;
-    for (const part of parts) {
-      payload.set(part, offset);
-      offset += part.length;
-    }
-    const exports = this.wasm();
-    this.check(
-      this.call(payload, (pointer, length) => exports.lsm_commit(pointer, length, durable ? 1 : 0)),
-    );
-  }
-
-  private call(bytes: Uint8Array, work: (pointer: number, length: number) => number): number {
-    const exports = this.wasm();
-    const pointer = exports.lsm_alloc(bytes.length);
-    new Uint8Array(exports.memory.buffer).set(bytes, pointer);
-    try {
-      return work(pointer, bytes.length);
-    } finally {
-      exports.lsm_free(pointer, bytes.length);
-    }
+  private payload(): Payload {
+    this.batch ??= new Payload(this.wasm());
+    return this.batch;
   }
 
   private result(): Uint8Array {
