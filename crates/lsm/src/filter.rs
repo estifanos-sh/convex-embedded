@@ -52,10 +52,10 @@ impl Filter {
         usize::try_from((keys as u64 * BITS_PER_KEY).div_ceil(LINE_BITS).max(1)).unwrap_or(1)
     }
 
-    /// The most keys the filter's size was called for by: a segment's, as a bound for a merge of
-    /// it.
-    pub(crate) fn keys(&self) -> usize {
-        usize::try_from(self.lines as u64 * LINE_BITS / BITS_PER_KEY).unwrap_or(usize::MAX)
+    /// The most keys a filter of `bytes` was called for by: a segment's, as a bound for a merge
+    /// of it.
+    pub(crate) fn bounds(bytes: usize) -> usize {
+        usize::try_from((bytes / LINE) as u64 * LINE_BITS / BITS_PER_KEY).unwrap_or(usize::MAX)
     }
 
     /// An empty filter for at most `keys` keys, its pages made as keys reach them.
@@ -146,36 +146,24 @@ impl Filter {
         }
     }
 
-    pub(crate) fn decode(bytes: &[u8]) -> Self {
-        let whole = bytes.len() / LINE * LINE;
-        let words = bytes[..whole].as_chunks::<8>().0;
-        Self {
-            lines: whole / LINE,
-            pages: words
-                .chunks(PAGE)
-                .map(|page| {
-                    Some(
-                        page.iter()
-                            .map(|word| u64::from_le_bytes(*word))
-                            .collect::<Box<[u64]>>(),
-                    )
-                })
-                .collect(),
-        }
-    }
-
     /// Appends word `at`'s bytes to `out`.
     pub(crate) fn write_word(&self, at: usize, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.word(at).to_le_bytes());
     }
 
-    /// Whether the segment may hold the key whose hash is `hash`. An empty filter holds any.
-    pub(crate) fn may_hold(&self, hash: u64) -> bool {
-        let lines = self.lines as u64;
+    /// Whether the filter whose bits are `bits`, whole lines, may hold the key whose hash is
+    /// `hash`. An empty filter holds any.
+    pub(crate) fn holds(bits: &[u8], hash: u64) -> bool {
+        let words = bits.as_chunks::<8>().0;
+        let lines = (bits.len() / LINE) as u64;
         if lines == 0 {
             return true;
         }
-        Self::probes(hash, lines).all(|(word, mask)| self.word(word) & mask != 0)
+        Self::probes(hash, lines).all(|(word, mask)| {
+            words
+                .get(word)
+                .is_some_and(|word| u64::from_le_bytes(*word) & mask != 0)
+        })
     }
 
     /// The bits a key sets, as a word and the bit's mask there: its line from the hash's high

@@ -1,20 +1,33 @@
-//! A segment's block index: where each block lies in its file, and its first key. The keys lie
-//! end to end in shared pages rather than in an allocation a block, and the places in fixed-size
-//! pages, so the index holds its key bytes and 28 bytes a block, and grows by at most a page in
-//! any one step, however large the segment. A block's last key is written to the file, as the
-//! segment's format holds it, and kept only while the segment is built: a read finds a key's
-//! block by the first keys alone, and a key past a block's last reads that block and finds
-//! nothing there, which its filter makes rare.
+//! A segment's block index: where each block lies in its file, and its first key.
 //!
-//! A sealed index also keeps each first key's normalized word: the eight bytes past the prefix
-//! every first key shares, big-endian, zero-padded. Words order as their keys do wherever they
-//! differ, so a search compares words, branch-free, and compares whole keys only among the blocks
-//! whose words tie with the key's (Graefe's "poor man's normalized keys").
+//! While a segment is built, [`Closed`] keeps them: the keys end to end in shared pages rather
+//! than in an allocation a block, and the places in fixed-size pages, so it holds its key bytes
+//! and 28 bytes a block, and grows by at most a page in any one step, however large the segment.
+//!
+//! A sealed segment's table holds the index as a read uses it, so an open reads it and checks its
+//! offsets, never decoding a key ([`Index`]):
+//!
+//! `[count u32][prefix length u32][prefix][last length u32][last]` (the segment's largest key)
+//! `[word u64]` a block, `[end u64]` a block (where it
+//! ends in the file: blocks lie end to end from its start), `[key end u32]` a block (where its
+//! first key's bytes past the prefix end in the heap), the heap, then the segment's range
+//! deletions `[count u32]` and `[lower length u32][lower][upper length u32][upper]` each, its
+//! Bloom filter `[length u32][bits]`, and the work its entries stand for `[work u64]`.
+//!
+//! The prefix is the one every first key shares, and a block's word the eight bytes of its first
+//! key past it, big-endian and zero-padded. Words order as their keys do wherever they differ, so
+//! a search compares words, branch-free, and compares whole keys only among the blocks whose
+//! words tie with the key's (Graefe's "poor man's normalized keys"). A key past a block's last
+//! reads that block and finds nothing there, which its filter makes rare.
 
 use std::cmp::Ordering;
+use std::ops::{Bound, Range};
 
+use crate::filter::{self, Filter};
 use crate::frame::length;
 use crate::pages::Pages;
+use crate::range::Ranges;
+use crate::Error;
 
 /// Bytes a page of keys holds; a key longer gets a page of its own.
 const KEY_PAGE: usize = 16_384;
@@ -60,14 +73,13 @@ impl Keys {
     }
 }
 
+/// The blocks a builder has closed: where each lies and its first key.
 #[derive(Default)]
-pub(crate) struct Index {
+pub(crate) struct Closed {
     places: Pages<Place>,
     firsts: Keys,
-    /// The prefix every first key shares, once sealed.
-    prefix: Vec<u8>,
-    /// Each block's normalized word, once sealed.
-    words: Pages<u64>,
+    /// The first keys' bytes.
+    bytes: usize,
 }
 
 struct Place {
@@ -75,10 +87,11 @@ struct Place {
     size: u32,
 }
 
-impl Index {
+impl Closed {
     /// Adds the block at `at` of `size` bytes, whose first key is `first`.
     pub(crate) fn push(&mut self, first: &[u8], at: u64, size: u32) {
         self.firsts.push(first);
+        self.bytes += first.len();
         self.places.push(Place { at, size });
     }
 
@@ -86,41 +99,218 @@ impl Index {
         self.places.len()
     }
 
-    /// Where block `number` starts in the file.
-    pub(crate) fn at(&self, number: usize) -> u64 {
-        self.places[number].at
-    }
-
-    /// The bytes block `number` takes in the file.
-    pub(crate) fn size(&self, number: usize) -> u32 {
-        self.places[number].size
+    /// Where block `number` ends in the file.
+    pub(crate) fn end(&self, number: usize) -> u64 {
+        let place = &self.places[number];
+        place.at + u64::from(place.size)
     }
 
     pub(crate) fn first(&self, number: usize) -> &[u8] {
         self.firsts.get(number)
     }
 
-    /// Normalizes block `number`'s first key, once every block is pushed: each block in turn
-    /// from the first, so a builder seals its index a bounded slice at a time.
-    pub(crate) fn seal(&mut self, number: usize) {
-        if number == 0 {
-            let last = self.first(self.len() - 1);
-            let first = self.first(0);
-            let shared = first.iter().zip(last).take_while(|(a, b)| a == b).count();
-            self.prefix = first[..shared].to_vec();
+    /// The prefix every first key shares: the first's and the last's.
+    pub(crate) fn prefix(&self) -> &[u8] {
+        let Some(last) = self.len().checked_sub(1) else {
+            return &[];
+        };
+        let (first, last) = (self.first(0), self.first(last));
+        &first[..common(first, last)]
+    }
+
+    /// The bytes the index's part of a table takes, through its heap, beside its last key.
+    pub(crate) fn encoded(&self) -> usize {
+        let (count, prefix) = (self.len(), self.prefix().len());
+        12 + prefix + count * 20 + self.bytes - count * prefix
+    }
+}
+
+/// How many leading bytes `a` and `b` share.
+pub(crate) fn common(a: &[u8], b: &[u8]) -> usize {
+    a.iter().zip(b).take_while(|(a, b)| a == b).count()
+}
+
+/// The first eight bytes of `key`, big-endian and zero-padded: a key orders below another
+/// whenever its word does.
+pub(crate) fn word(key: &[u8]) -> u64 {
+    let mut bytes = [0; 8];
+    let take = key.len().min(8);
+    bytes[..take].copy_from_slice(&key[..take]);
+    u64::from_be_bytes(bytes)
+}
+
+/// A sealed segment's table, read in place: its block index, range deletions, filter and work.
+pub(crate) struct Index {
+    bytes: Box<[u8]>,
+    count: usize,
+    prefix: Range<usize>,
+    last: Range<usize>,
+    words: usize,
+    ends: usize,
+    keys: usize,
+    heap: usize,
+    filter: Range<usize>,
+    pub(crate) ranges: Ranges,
+    pub(crate) work: u64,
+}
+
+/// A little-endian word of `bytes` at `at`, which the caller checked lies within them.
+fn u64_at(bytes: &[u8], at: usize) -> u64 {
+    let mut word = [0; 8];
+    word.copy_from_slice(&bytes[at..at + 8]);
+    u64::from_le_bytes(word)
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    let mut word = [0; 4];
+    word.copy_from_slice(&bytes[at..at + 4]);
+    u32::from_le_bytes(word)
+}
+
+#[cold]
+#[inline(never)]
+fn malformed(detail: &str) -> Error {
+    Error::corrupt("segment table", detail.to_owned())
+}
+
+/// Reads a table's fields in order, each checked to lie within it.
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Cursor<'_> {
+    /// The place of the next `size` bytes, past which it moves.
+    fn take(&mut self, size: usize) -> Result<Range<usize>, Error> {
+        let end = self
+            .at
+            .checked_add(size)
+            .filter(|end| *end <= self.bytes.len())
+            .ok_or_else(|| malformed("truncated"))?;
+        let place = self.at..end;
+        self.at = end;
+        Ok(place)
+    }
+
+    fn u32(&mut self) -> Result<usize, Error> {
+        let place = self.take(4)?;
+        Ok(u32_at(self.bytes, place.start) as usize)
+    }
+
+    /// A `[length u32][bytes]` field.
+    fn field(&mut self) -> Result<&[u8], Error> {
+        let size = self.u32()?;
+        let place = self.take(size)?;
+        Ok(&self.bytes[place])
+    }
+}
+
+impl Index {
+    /// The table in `bytes`, its offsets checked so every read of it stays within it.
+    pub(crate) fn decode(bytes: Vec<u8>) -> Result<Self, Error> {
+        let mut cursor = Cursor {
+            bytes: &bytes,
+            at: 0,
+        };
+        let count = cursor.u32()?;
+        let size = cursor.u32()?;
+        let prefix = cursor.take(size)?;
+        let size = cursor.u32()?;
+        let last = cursor.take(size)?;
+        let words = cursor.take(count.saturating_mul(8))?;
+        let ends = cursor.take(count.saturating_mul(8))?;
+        let keys = cursor.take(count.saturating_mul(4))?;
+        let mut before = 0;
+        for number in 0..count {
+            let end = u32_at(&bytes, keys.start + number * 4) as usize;
+            if end < before {
+                return Err(malformed("first keys out of order"));
+            }
+            before = end;
         }
-        let word = word(&self.first(number)[self.prefix.len()..]);
-        self.words.push(word);
+        let heap = cursor.take(before)?;
+        let mut at = 0;
+        for number in 0..count {
+            let end = u64_at(&bytes, ends.start + number * 8);
+            if end <= at {
+                return Err(malformed("blocks out of order"));
+            }
+            at = end;
+        }
+        let mut ranges = Ranges::default();
+        for _ in 0..cursor.u32()? {
+            let lower = cursor.field()?.into();
+            let upper = cursor.field()?.into();
+            ranges.insert(lower, upper);
+        }
+        let size = cursor.u32()?;
+        let filter = cursor.take(size / filter::LINE * filter::LINE)?;
+        cursor.take(size % filter::LINE)?;
+        let work = cursor.take(8)?;
+        if cursor.at != bytes.len() {
+            return Err(malformed("bytes past its work"));
+        }
+        let work = u64_at(&bytes, work.start);
+        Ok(Self {
+            bytes: bytes.into_boxed_slice(),
+            count,
+            prefix,
+            last,
+            words: words.start,
+            ends: ends.start,
+            keys: keys.start,
+            heap: heap.start,
+            filter,
+            ranges,
+            work,
+        })
+    }
+
+    /// Where block `number` ends in the file.
+    fn end(&self, number: usize) -> u64 {
+        u64_at(&self.bytes, self.ends + number * 8)
+    }
+
+    /// Where block `number` starts in the file.
+    pub(crate) fn at(&self, number: usize) -> u64 {
+        number.checked_sub(1).map_or(0, |before| self.end(before))
+    }
+
+    /// The bytes block `number` takes in the file.
+    pub(crate) fn size(&self, number: usize) -> u32 {
+        u32::try_from(self.end(number) - self.at(number)).unwrap_or(u32::MAX)
+    }
+
+    fn prefix(&self) -> &[u8] {
+        &self.bytes[self.prefix.clone()]
+    }
+
+    /// Block `number`'s first key past the prefix.
+    fn suffix(&self, number: usize) -> &[u8] {
+        let end = |number: usize| u32_at(&self.bytes, self.keys + number * 4) as usize;
+        let start = number.checked_sub(1).map_or(0, end);
+        &self.bytes[self.heap + start..self.heap + end(number)]
+    }
+
+    /// How block `number`'s first key orders against `key`.
+    pub(crate) fn order(&self, number: usize, key: &[u8]) -> Ordering {
+        let prefix = self.prefix();
+        let lead = key.get(..prefix.len()).unwrap_or(key);
+        match prefix[..lead.len()].cmp(lead) {
+            Ordering::Equal if lead.len() < prefix.len() => Ordering::Greater,
+            Ordering::Equal => self.suffix(number).cmp(&key[prefix.len()..]),
+            other => other,
+        }
     }
 
     /// The first block whose first key is past `key`, or is `key` itself unless `inclusive`:
-    /// the end of the blocks before it. The index is sealed.
+    /// the end of the blocks before it.
     pub(crate) fn bound(&self, key: &[u8], inclusive: bool) -> usize {
-        let prefix = &*self.prefix;
+        let prefix = self.prefix();
         let lead = key.get(..prefix.len()).unwrap_or(key);
         match lead.cmp(&prefix[..lead.len()]) {
             Ordering::Less => return 0,
-            Ordering::Greater => return self.words.len(),
+            Ordering::Greater => return self.count,
             Ordering::Equal if lead.len() < prefix.len() => return 0,
             Ordering::Equal => {}
         }
@@ -128,11 +318,11 @@ impl Index {
         let word = word(rest);
         let mut high = word
             .checked_add(1)
-            .map_or(self.words.len(), |past| self.rank(past));
+            .map_or(self.count, |past| self.rank(past));
         let mut low = self.rank(word);
         while low < high {
             let middle = low + (high - low) / 2;
-            let held = &self.first(middle)[prefix.len()..];
+            let held = self.suffix(middle);
             if held < rest || (inclusive && held == rest) {
                 low = middle + 1;
             } else {
@@ -144,7 +334,9 @@ impl Index {
 
     /// How many words lie below `word`, found without a branch on the words.
     fn rank(&self, word: u64) -> usize {
-        let words = &self.words;
+        let words = self.bytes[self.words..self.words + self.count * 8]
+            .as_chunks::<8>()
+            .0;
         let mut size = words.len();
         if size == 0 {
             return 0;
@@ -153,18 +345,61 @@ impl Index {
         while size > 1 {
             let half = size / 2;
             let middle = base + half;
-            base = if words[middle] < word { middle } else { base };
+            base = if u64::from_le_bytes(words[middle]) < word {
+                middle
+            } else {
+                base
+            };
             size -= half;
         }
-        base + usize::from(words[base] < word)
+        base + usize::from(u64::from_le_bytes(words[base]) < word)
     }
-}
 
-/// The first eight bytes of `key`, big-endian and zero-padded: a key orders below another
-/// whenever its word does.
-fn word(key: &[u8]) -> u64 {
-    let mut bytes = [0; 8];
-    let take = key.len().min(8);
-    bytes[..take].copy_from_slice(&key[..take]);
-    u64::from_be_bytes(bytes)
+    /// Whether the segment may hold `key`, whose filter hash is `hash`: a key outside its range
+    /// is ruled out by two comparisons, before the filter's probes.
+    pub(crate) fn may_hold(&self, key: &[u8], hash: u64) -> bool {
+        self.count > 0
+            && self.order(0, key) != Ordering::Greater
+            && key <= &self.bytes[self.last.clone()]
+            && Filter::holds(&self.bytes[self.filter.clone()], hash)
+    }
+
+    /// The most keys it holds, as its filter's size bounds them.
+    pub(crate) fn keys(&self) -> usize {
+        Filter::bounds(self.filter.len())
+    }
+
+    /// The block that would hold `key`: the last whose first key is at most `key`, if any is.
+    pub(crate) fn containing(&self, key: &[u8]) -> Option<usize> {
+        self.bound(key, true).checked_sub(1)
+    }
+
+    /// The blocks that may hold a key within the bounds, `first..=last`, or `None` when none can.
+    pub(crate) fn overlapping(
+        &self,
+        lower: Bound<&[u8]>,
+        upper: Bound<&[u8]>,
+    ) -> Option<(usize, usize)> {
+        let first = match lower {
+            Bound::Included(key) | Bound::Excluded(key) => self.containing(key).unwrap_or(0),
+            Bound::Unbounded => 0,
+        };
+        let end = match upper {
+            Bound::Included(key) => self.bound(key, true),
+            Bound::Excluded(key) => self.bound(key, false),
+            Bound::Unbounded => self.count,
+        };
+        (first < end).then(|| (first, end - 1))
+    }
+
+    /// The blocks holding keys from `first` to `last`, found by the block index alone.
+    pub(crate) fn spanning(&self, first: &[u8], last: &[u8]) -> Option<(usize, usize)> {
+        self.overlapping(Bound::Included(first), Bound::Included(last))
+    }
+
+    /// Whether block `number`'s range holds `key`.
+    pub(crate) fn covers(&self, number: usize, key: &[u8]) -> bool {
+        self.order(number, key) != Ordering::Greater
+            && (number + 1 == self.count || self.order(number + 1, key) == Ordering::Greater)
+    }
 }
