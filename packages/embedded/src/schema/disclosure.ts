@@ -62,6 +62,8 @@ export class Disclosure {
   readonly #layouts = new WeakMap<readonly Declared[], readonly Root[]>();
   /** Each row handed out, by the object the handler received. */
   readonly #held = new WeakMap<object, Held>();
+  /** Whether any row was handed out with accessors, so the result may hold one to settle. */
+  #wrapped = false;
   #stale = false;
 
   constructor(built: ReadonlyMap<string, ReadonlySet<string>> = new Map(), rows?: Rows) {
@@ -83,7 +85,8 @@ export class Disclosure {
       const disclosure = new Disclosure(built, rows);
       let value: unknown;
       try {
-        value = disclosure.#settle(await pass(disclosure));
+        const result = await pass(disclosure);
+        value = disclosure.#wrapped ? disclosure.#settle(result) : result;
       } catch (error) {
         if (!disclosure.#stale) throw error;
         continue;
@@ -173,6 +176,7 @@ export class Disclosure {
     }
     for (; next < absent.length; next += 1) place(absent[next] ?? "");
     handed.push(row);
+    this.#wrapped = true;
     this.#held.set(row, { table, at: { id, time }, fields, pending, handed });
     return row;
   }
