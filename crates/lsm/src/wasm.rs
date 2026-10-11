@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::frame::{length, take};
 use crate::range::Layer;
-use crate::{Batch, Engine, Error, File, Next, Options, Order, PoolIo, Wake};
+use crate::{Engine, Error, File, Next, Options, Order, PoolIo, Wake};
 
 #[link(wasm_import_module = "env")]
 unsafe extern "C" {
@@ -95,7 +95,7 @@ impl File for Handle {
 }
 
 struct Entry {
-    engine: Option<Engine>,
+    engine: Option<Arc<Engine>>,
     result: Vec<u8>,
 }
 
@@ -114,7 +114,7 @@ fn code(error: &Error) -> i32 {
     }
 }
 
-fn with(work: impl FnOnce(&Engine, &mut Vec<u8>) -> Result<(), Error>) -> i32 {
+fn with(work: impl FnOnce(&Arc<Engine>, &mut Vec<u8>) -> Result<(), Error>) -> i32 {
     let mut entry = ENTRY.lock().unwrap_or_else(PoisonError::into_inner);
     let Entry { engine, result } = &mut *entry;
     let Some(engine) = engine.as_ref() else {
@@ -194,7 +194,7 @@ pub(crate) extern "C" fn lsm_open(slots: u32, backlog: f64, cache: f64) -> i32 {
     let mut entry = ENTRY.lock().unwrap_or_else(PoisonError::into_inner);
     match opened {
         Ok(engine) => {
-            entry.engine = Some(engine);
+            entry.engine = Some(Arc::new(engine));
             0
         }
         Err(error) => {
@@ -204,8 +204,9 @@ pub(crate) extern "C" fn lsm_open(slots: u32, backlog: f64, cache: f64) -> i32 {
     }
 }
 
-/// Commits a batch encoded as a log frame's payload, then runs the step its wake asks for, as a
-/// host that runs its store's jobs on the calling thread does.
+/// Commits a batch encoded as a log frame's payload through a transaction, as the store stages
+/// every write, then runs the step its wake asks for, as a host that runs its store's jobs on the
+/// calling thread does.
 ///
 /// # Safety
 /// `pointer` is valid for `length` bytes.
@@ -214,19 +215,19 @@ pub(crate) unsafe extern "C" fn lsm_commit(pointer: *const u8, length: usize, du
     // SAFETY: the caller's contract.
     let mut payload = unsafe { bytes(pointer, length) };
     with(|engine, _| {
-        let mut batch = Batch::new();
+        let mut transaction = engine.transaction();
         while let Some((&kind, rest)) = payload.split_first() {
             let (key, rest) = take(rest)?;
             if kind == 1 {
                 let (value, rest) = take(rest)?;
-                batch.write(key, value);
+                transaction.write(key, value);
                 payload = rest;
             } else {
-                batch.delete(key);
+                transaction.delete(key);
                 payload = rest;
             }
         }
-        engine.commit(batch, durable != 0)?;
+        transaction.commit(durable != 0)?;
         let maintenance = engine.maintenance();
         if let Next::Step { budget } = maintenance.wake(Wake::Commit)? {
             maintenance.step(budget)?;

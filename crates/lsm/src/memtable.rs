@@ -51,14 +51,16 @@ const WRITE: u64 = 1 << 32;
 
 type Directory = Box<[OnceLock<Box<[AtomicU64]>>]>;
 
-/// What the writer alone keeps: the chunk being filled and its free words, the chunks made, and
-/// the generator that draws heights.
+/// What the writer alone keeps: the chunk being filled and its free words, the chunks made, the
+/// generator that draws heights, and its finger: at each level, the last node before or at the key
+/// written last, so a write near it, as a sorted commit's next key is, starts its search there.
 struct Cursor {
     chunk: usize,
     used: usize,
     room: usize,
     chunks: usize,
     seed: u64,
+    finger: [u64; LEVELS],
 }
 
 pub(crate) struct Memtable {
@@ -82,6 +84,7 @@ impl Default for Memtable {
                 room: 0,
                 chunks: 0,
                 seed: 0,
+                finger: [HEAD; LEVELS],
             }),
         };
         let mut cursor = memtable.writer();
@@ -276,14 +279,8 @@ impl Memtable {
 
     /// The last node whose key is less than `key`, or at most it with `inclusive`, the head when
     /// none is; the node after it as the search read it, the first past it in that order but
-    /// for one the writer links between them afterwards; and with `preds`, the first at every
-    /// level.
-    fn search(
-        &self,
-        key: &[u8],
-        inclusive: bool,
-        mut preds: Option<&mut [u64; LEVELS]>,
-    ) -> (u64, u64) {
+    /// for one the writer links between them afterwards.
+    fn search(&self, key: &[u8], inclusive: bool) -> (u64, u64) {
         let mut node = HEAD;
         let mut after = NIL;
         for level in (0..self.top.load(Ordering::Relaxed)).rev() {
@@ -300,25 +297,59 @@ impl Memtable {
                 }
                 node = after;
             }
-            if let Some(preds) = preds.as_deref_mut() {
-                preds[level] = node;
-            }
         }
         (node, after)
+    }
+
+    /// The last node before `key` at every level, found from the writer's finger: from the
+    /// lowest level where the finger still stands before `key` with nothing between, which
+    /// holds at every level above it too, so the search descends from there and costs the
+    /// distance from the key written last, not the memtable's size. Answers the node after the
+    /// found one at the bottom level.
+    fn seek(&self, key: &[u8], preds: &mut [u64; LEVELS]) -> u64 {
+        let top = self.top.load(Ordering::Relaxed);
+        let before = |node: u64| node == HEAD || self.compare(node, key) == Order::Less;
+        let mut level = top;
+        let mut node = HEAD;
+        for (at, &pred) in preds.iter().enumerate().take(top) {
+            let next = self.next(pred, at);
+            if before(pred) && (next == NIL || self.compare(next, key) != Order::Less) {
+                level = at;
+                node = pred;
+                break;
+            }
+        }
+        let mut after = if level == top {
+            NIL
+        } else {
+            self.next(node, level)
+        };
+        for at in (0..level.min(top)).rev() {
+            loop {
+                after = self.next(node, at);
+                if after == NIL || self.compare(after, key) != Order::Less {
+                    break;
+                }
+                node = after;
+            }
+            preds[at] = node;
+        }
+        after
     }
 
     /// Writes `key`'s newest version, stamped `stamp`, which is later than every stamp it holds:
     /// `None` deletes the key. Only the one writer calls it.
     pub(crate) fn write(&self, key: &[u8], value: Option<&[u8]>, stamp: u64) {
         let mut cursor = self.writer();
-        let mut preds = [HEAD; LEVELS];
-        let (_, after) = self.search(key, false, Some(&mut preds));
+        let mut preds = cursor.finger;
+        let after = self.seek(key, &mut preds);
         if after != NIL && self.compare(after, key) == Order::Equal {
             let older = self.load(after, NODE_CHAIN);
             let version = self.version(&mut cursor, value, stamp, older);
             if let Some(chain) = self.word(after, NODE_CHAIN) {
                 chain.store(version, Ordering::Release);
             }
+            cursor.finger = preds;
             return;
         }
         let version = self.version(&mut cursor, value, stamp, NIL);
@@ -327,10 +358,12 @@ impl Memtable {
         if height > self.top.load(Ordering::Relaxed) {
             self.top.store(height, Ordering::Relaxed);
         }
-        for (level, pred) in preds.iter().enumerate().take(height) {
+        for (level, pred) in preds.iter_mut().enumerate().take(height) {
             self.link(node, level, self.next(*pred, level));
             self.link(*pred, level, node);
+            *pred = node;
         }
+        cursor.finger = preds;
         self.len.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -350,7 +383,7 @@ impl Memtable {
 
     /// `key`'s version a reader at `stamp` sees: its newest stamped at or before it.
     pub(crate) fn get(&self, key: &[u8], stamp: u64) -> Option<Spot> {
-        let (_, node) = self.search(key, false, None);
+        let (_, node) = self.search(key, false);
         if node == NIL || self.compare(node, key) != Order::Equal {
             return None;
         }
@@ -419,14 +452,14 @@ impl Memtable {
     ) -> Entries<'a> {
         let node = if descending {
             match upper {
-                Bound::Included(upper) => self.search(upper, true, None).0,
-                Bound::Excluded(upper) => self.search(upper, false, None).0,
+                Bound::Included(upper) => self.search(upper, true).0,
+                Bound::Excluded(upper) => self.search(upper, false).0,
                 Bound::Unbounded => self.last(),
             }
         } else {
             match lower {
-                Bound::Included(lower) => self.search(lower, false, None).1,
-                Bound::Excluded(lower) => self.search(lower, true, None).1,
+                Bound::Included(lower) => self.search(lower, false).1,
+                Bound::Excluded(lower) => self.search(lower, true).1,
                 Bound::Unbounded => self.next(HEAD, 0),
             }
         };
@@ -492,7 +525,7 @@ impl Iterator for Entries<'_> {
                 return None;
             }
             self.node = if self.descending {
-                let prior = memtable.search(&key, false, None).0;
+                let prior = memtable.search(&key, false).0;
                 if prior == HEAD {
                     NIL
                 } else {
