@@ -58,7 +58,22 @@ export const embeddedManifest = {
       placement: "remote",
       visibility: "public",
     },
+    seed: {
+      kind: "mutation",
+      placement: "remote",
+      visibility: "public",
+    },
+    shout: {
+      kind: "mutation",
+      placement: "remote",
+      visibility: "public",
+    },
     snapshot: {
+      kind: "query",
+      placement: "remote",
+      visibility: "public",
+    },
+    stats: {
       kind: "query",
       placement: "remote",
       visibility: "public",

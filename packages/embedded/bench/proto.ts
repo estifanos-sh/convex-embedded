@@ -14,7 +14,10 @@ import { Wire } from "./linear/wire";
  * Protocol v19's prototype (`crates/proto`, `src/sequence/proto`) against the private backend
  * `tool bench --venue backend` deployed the bench's application to. Each device is a process of
  * the Rust device (`crates/proto/examples/device.rs`), its store on disk, driven here over a
- * Convex client whose socket bytes are counted:
+ * Convex client whose socket bytes are counted. The scale is the field's size: each field is
+ * seeded with that many characters in runs of `EMBEDDED_PROTO_RUN` (default 1: every character
+ * its own group, as a document typed one record a keystroke holds it), and every device installs
+ * the seeded field from a snapshot before it is timed.
  *
  * - `proto-keystrokes`: one device types `operations` keystrokes at the end of a field, each
  *   awaited until the deployment committed it (its push latency), its feed subscribed.
@@ -24,15 +27,23 @@ import { Wire } from "./linear/wire";
  * - `proto-converge`: three devices type `operations` keystrokes each at random places at once;
  *   timed until every device's feed reached the head. Every device's view, canonical text and root
  *   must equal the deployment's.
+ * - `proto-head`: two devices type `operations` keystrokes each at random places at once, every
+ *   fourth of the first device's through a handler that writes the keystroke upper-cased (a value
+ *   the device did not author, so the outcome is Head); as `proto-converge`, and each Head record's
+ *   archived after-image must be the one the device rendered when it wrote.
+ * - `proto-fields`: one replica types into two fields in turn while a second types into the first:
+ *   one counter and one admission cursor across the replica's fields (finding 8).
  *
  * It writes `PREFIX.backend.NOTES.WORKLOAD.json` as `bench/replication.ts` does, with the wire's
- * bytes, the push latencies, the devices' counted heaps and the outcomes beside the row.
+ * bytes, the push latencies, the devices' counted heaps, the outcomes and the deployment's page
+ * counts beside the row.
  */
 const env = process.env;
 const url = env.EMBEDDED_BENCH_URL;
 const workload = env.EMBEDDED_LINEAR_PHASE;
-const notes = Number(env.EMBEDDED_LINEAR_SCALES ?? 200);
+const scale = Number(env.EMBEDDED_LINEAR_SCALES ?? 200);
 const operations = Number(env.EMBEDDED_LINEAR_OPERATIONS ?? 200);
+const run = Number(env.EMBEDDED_PROTO_RUN ?? 1);
 const out = env.EMBEDDED_LINEAR_OUT;
 const stores = env.EMBEDDED_LINEAR_STORES ?? join(process.cwd(), "node_modules/.cache/replication");
 const binary = env.EMBEDDED_PROTO_DEVICE;
@@ -42,11 +53,15 @@ if (url === undefined || workload === undefined || binary === undefined)
   );
 
 const create = makeFunctionReference<"mutation">("proto:create");
+const seed = makeFunctionReference<"mutation">("proto:seed");
 const type = makeFunctionReference<"mutation">("proto:type");
+const shout = makeFunctionReference<"mutation">("proto:shout");
 const feed = makeFunctionReference<"query">("proto:feed");
 const snapshot = makeFunctionReference<"query">("proto:snapshot");
+const stats = makeFunctionReference<"query">("proto:stats");
 
 const FEED_PAGE = 256;
+const SEED_BATCH = 10_000;
 const base64 = (bytes: ArrayBuffer): string => Buffer.from(bytes).toString("base64");
 const buffer = (text: string): ArrayBuffer => new Uint8Array(Buffer.from(text, "base64")).buffer;
 
@@ -63,6 +78,10 @@ class Process {
       this.#waiting.shift()?.(JSON.parse(line) as Answer);
     });
     this.#child.stderr.on("data", (data: Buffer) => process.stderr.write(data));
+    // A device that dies answers every command it still owes, so no workload waits on it.
+    this.#child.on("exit", (code) => {
+      for (const waiting of this.#waiting.splice(0)) waiting({ error: `device exited ${code}` });
+    });
   }
 
   ask(command: Answer): Promise<Answer> {
@@ -86,23 +105,31 @@ interface Settled {
   readonly seq: number;
 }
 
-/** A device online: its process, its Convex client and its feed subscription. */
-class Device {
+/** One field a device holds: its seq, its length, its feed and who waits on it. */
+class Held {
   seq = 0;
   len = 0;
+  stop: (() => void) | undefined;
+  waiters: { seq: number; resolve: () => void }[] = [];
+
+  constructor(readonly name: string) {}
+}
+
+/** A device online: its process, its Convex client, and a feed subscription per field it holds. */
+class Device {
   readonly outcomes = new Map<string, number>();
+  /** Each Head record's after-image as the device rendered it when it wrote, by field. */
+  readonly images = new Map<string, string[]>();
   snapshots = 0;
   #writer = new ArrayBuffer(0);
   #process: Process | undefined;
   #client: ConvexClient | undefined;
-  #stop: (() => void) | undefined;
   #applying = Promise.resolve();
-  #waiters: { seq: number; resolve: () => void }[] = [];
+  readonly #fields = new Map<string, Held>();
 
   constructor(
     readonly dir: string,
     readonly replica: string,
-    readonly field: string,
     readonly wire: Wire,
   ) {}
 
@@ -111,7 +138,11 @@ class Device {
     return this.#process;
   }
 
-  async open(): Promise<void> {
+  len(field: string): number {
+    return this.#fields.get(field)?.len ?? 0;
+  }
+
+  async open(fields: readonly string[]): Promise<void> {
     await mkdir(this.dir, { recursive: true });
     this.#process = new Process(binary!);
     const opened = await this.#device.ask({
@@ -121,75 +152,98 @@ class Device {
       replica: this.replica,
     });
     this.#writer = buffer(String(opened.writer));
-    this.seq = Number(opened.seq);
     this.#client = new ConvexClient(url!, { webSocketConstructor: this.wire.socket });
-    this.#subscribe();
+    for (const name of fields) {
+      const held = this.#fields.get(name) ?? new Held(name);
+      this.#fields.set(name, held);
+      held.seq = Number((await this.#device.ask({ op: "seq", field: name })).seq);
+      if (held.seq === 0 && scale > 0) await this.install(name);
+      else this.#subscribe(held);
+    }
   }
 
-  #subscribe(): void {
-    this.#stop?.();
-    const after = this.seq;
-    this.#stop = this.#client!.onUpdate(
+  #subscribe(held: Held): void {
+    held.stop?.();
+    held.stop = this.#client!.onUpdate(
       feed,
-      { field: this.field, after, limit: FEED_PAGE },
+      { field: held.name, after: held.seq, limit: FEED_PAGE },
       (answer) => {
         const page = answer as { entries: ArrayBuffer[]; seq: number };
         if (page.entries.length === 0) return;
-        this.#applying = this.#applying.then(() => this.#answer(page.entries));
+        this.#applying = this.#applying.then(() => this.#answer(held, page.entries));
       },
     );
   }
 
-  async #answer(entries: ArrayBuffer[]): Promise<void> {
-    const answered = await this.#device.ask({ op: "answer", entries: entries.map(base64) });
+  async #answer(held: Held, entries: ArrayBuffer[]): Promise<void> {
+    const answered = await this.#device.ask({
+      op: "answer",
+      field: held.name,
+      entries: entries.map(base64),
+    });
     if (answered.ok === true) {
       const seq = Number(answered.seq);
-      if (seq > this.seq) {
-        this.seq = seq;
-        this.#subscribe();
+      if (seq > held.seq) {
+        held.seq = seq;
+        this.#subscribe(held);
       }
     } else if (answered.gap === true) {
-      await this.install();
+      await this.install(held.name);
     } else {
       throw new Error(`proto device ${this.replica}: ${String(answered.error)}`);
     }
-    this.#waiters = this.#waiters.filter((waiter) => {
-      if (this.seq < waiter.seq) return true;
+    held.waiters = held.waiters.filter((waiter) => {
+      if (held.seq < waiter.seq) return true;
       waiter.resolve();
       return false;
     });
   }
 
   /** Install the head's visible state, then follow the feed from it. */
-  async install(): Promise<void> {
-    const head = (await this.#client!.query(snapshot, { field: this.field })) as {
+  async install(field: string): Promise<void> {
+    const held = this.#fields.get(field)!;
+    const head = (await this.#client!.query(snapshot, { field })) as {
       seq: number;
-      runs: ArrayBuffer;
+      pages: ArrayBuffer[];
       root: ArrayBuffer;
     };
-    await this.#device.ask({
+    const installed = await this.#device.ask({
       op: "snapshot",
+      field,
       seq: head.seq,
-      runs: base64(head.runs),
+      pages: head.pages.map(base64),
       root: base64(head.root),
     });
     this.snapshots += 1;
-    this.seq = head.seq;
-    this.#subscribe();
+    held.seq = head.seq;
+    held.len = Number(installed.len);
+    this.#subscribe(held);
   }
 
-  /** Resolves once the feed has brought this device to `seq`. */
-  reach(seq: number): Promise<void> {
-    if (this.seq >= seq) return Promise.resolve();
-    return new Promise((resolve) => this.#waiters.push({ seq, resolve }));
+  /** Resolves once the feed has brought `field` to `seq`. */
+  reach(field: string, seq: number): Promise<void> {
+    const held = this.#fields.get(field)!;
+    if (held.seq >= seq) return Promise.resolve();
+    return new Promise((resolve) => held.waiters.push({ seq, resolve }));
   }
 
-  /** The handler's keystroke: author the record, push it, and settle it by the deployment's answer. */
-  async type(pos: number, remove: number, text: string): Promise<Settled> {
-    const authored = await this.#device.ask({ op: "edit", pos, remove, text });
-    this.len = Number(authored.len);
-    const settled = (await this.#client!.mutation(type, {
-      field: this.field,
+  /**
+   * The handler's keystroke: author the record, push it through `handler`, and settle it by the
+   * deployment's answer.
+   */
+  async type(
+    field: string,
+    pos: number,
+    remove: number,
+    text: string,
+    handler = type,
+  ): Promise<Settled> {
+    const held = this.#fields.get(field)!;
+    const image = handler !== type;
+    const authored = await this.#device.ask({ op: "edit", field, pos, remove, text, image });
+    held.len = Number(authored.len);
+    const settled = (await this.#client!.mutation(handler, {
+      field,
       writer: this.#writer,
       base: Number(authored.base),
       record: buffer(String(authored.record)),
@@ -198,34 +252,46 @@ class Device {
       text,
     })) as Settled;
     this.outcomes.set(settled.outcome, (this.outcomes.get(settled.outcome) ?? 0) + 1);
-    await this.#device.ask({
+    if (settled.outcome === "head")
+      this.images.set(field, [...(this.images.get(field) ?? []), String(authored.text)]);
+    const answered = await this.#device.ask({
       op: "settle",
+      field,
       counter: Number(authored.counter),
       merged: settled.outcome !== "head",
     });
+    held.len = Number(answered.len);
     return settled;
   }
 
-  state(): Promise<Answer> {
-    return this.#device.ask({ op: "state" });
+  state(field: string): Promise<Answer> {
+    return this.#device.ask({ op: "state", field });
   }
 
   async close(): Promise<void> {
     await this.#applying;
-    this.#stop?.();
+    for (const held of this.#fields.values()) held.stop?.();
     await this.#client?.close();
     this.#process?.close();
     this.#process = undefined;
   }
 }
 
-const run = crypto.randomUUID().slice(0, 8);
-const field = `proto-${workload}-${run}`;
-const root = join(stores, `proto-${run}`);
+const id = crypto.randomUUID().slice(0, 8);
+const root = join(stores, `proto-${id}`);
 const admin = new ConvexClient(url);
-await admin.mutation(create, { field });
-const head = async () =>
-  (await admin.query(snapshot, { field })) as { seq: number; runs: ArrayBuffer; root: ArrayBuffer };
+const name = (suffix: string) => `proto-${workload}-${id}-${suffix}`;
+const head = async (field: string) =>
+  (await admin.query(snapshot, { field })) as { seq: number; root: ArrayBuffer };
+
+/** A field seeded with `scale` characters. */
+async function field(suffix: string): Promise<string> {
+  const field = name(suffix);
+  await admin.mutation(create, { field });
+  for (let at = 0; at < scale; at += SEED_BATCH)
+    await admin.mutation(seed, { field, chars: Math.min(SEED_BATCH, scale - at), run });
+  return field;
+}
 
 const wire = new Wire();
 const latencies: number[] = [];
@@ -238,85 +304,132 @@ const begin = () => {
 };
 const epoch = (at: number) => (performance.timeOrigin + at) / 1000;
 const devices: Device[] = [];
+const fields: string[] = [];
+let random = 7;
+const pick = (bound: number) => {
+  random = (random * 1103515245 + 12345) % 2147483648;
+  return bound <= 0 ? 0 : random % (bound + 1);
+};
 
 if (workload === "proto-keystrokes") {
-  const device = new Device(join(root, "a"), `a-${run}`, field, wire);
+  const x = await field("x");
+  fields.push(x);
+  const device = new Device(join(root, "a"), `a-${id}`, wire);
   devices.push(device);
-  await device.open();
+  await device.open([x]);
   begin();
   for (let at = 0; at < operations; at += 1) {
     const sent = performance.now();
-    await device.type(device.len, 0, "d");
+    await device.type(x, device.len(x), 0, "d");
     latencies.push(performance.now() - sent);
   }
-  await device.reach((await head()).seq);
+  await device.reach(x, (await head(x)).seq);
 } else if (workload === "proto-catch-up") {
-  const writer = new Device(join(root, "a"), `a-${run}`, field, new Wire());
-  const reader = new Device(join(root, "b"), `b-${run}`, field, wire);
+  const x = await field("x");
+  fields.push(x);
+  const writer = new Device(join(root, "a"), `a-${id}`, new Wire());
+  const reader = new Device(join(root, "b"), `b-${id}`, wire);
   devices.push(writer, reader);
-  await writer.open();
-  await reader.open();
+  await writer.open([x]);
+  await reader.open([x]);
   await reader.close();
-  for (let at = 0; at < operations; at += 1) await writer.type(writer.len, 0, "d");
-  const target = (await head()).seq;
+  for (let at = 0; at < operations; at += 1) await writer.type(x, writer.len(x), 0, "d");
+  const target = (await head(x)).seq;
   begin();
-  await reader.open();
-  await reader.reach(target);
+  await reader.open([x]);
+  await reader.reach(x, target);
   const caught = performance.now();
-  const fresh = new Device(join(root, "c"), `c-${run}`, field, new Wire());
+  const fresh = new Device(join(root, "c"), `c-${id}`, new Wire());
   devices.push(fresh);
-  await fresh.open();
   const installing = performance.now();
-  await fresh.install();
-  await fresh.reach(target);
+  await fresh.open([x]);
+  if (fresh.snapshots === 0) await fresh.install(x);
+  await fresh.reach(x, target);
   extra.snapshotMs = performance.now() - installing;
-  extra.snapshotBytes = (await head()).runs.byteLength;
   extra.feedMs = caught - started;
-} else if (workload === "proto-converge") {
-  for (const name of ["a", "b", "c"]) {
-    const device = new Device(join(root, name), `${name}-${run}`, field, wire);
-    devices.push(device);
-    await device.open();
+} else if (workload === "proto-converge" || workload === "proto-head") {
+  const x = await field("x");
+  fields.push(x);
+  const names = workload === "proto-converge" ? ["a", "b", "c"] : ["a", "b"];
+  for (const device of names) {
+    const opened = new Device(join(root, device), `${device}-${id}`, wire);
+    devices.push(opened);
+    await opened.open([x]);
   }
   begin();
-  let seed = 7;
-  const random = (bound: number) => {
-    seed = (seed * 1103515245 + 12345) % 2147483648;
-    return bound <= 0 ? 0 : seed % (bound + 1);
-  };
   await Promise.all(
     devices.map(async (device, index) => {
       for (let at = 0; at < operations; at += 1) {
-        const pos = random(device.len);
-        const remove = at % 7 === 6 && pos < device.len ? 1 : 0;
-        await device.type(pos, remove, "abc"[index] ?? "x");
+        const pos = pick(device.len(x));
+        const remove = at % 7 === 6 && pos < device.len(x) ? 1 : 0;
+        const handler = workload === "proto-head" && index === 0 && at % 4 === 3 ? shout : type;
+        await device.type(x, pos, remove, "abc"[index] ?? "x", handler);
       }
     }),
   );
-  const target = (await head()).seq;
-  await Promise.all(devices.map((device) => device.reach(target)));
+  const target = (await head(x)).seq;
+  await Promise.all(devices.map((device) => device.reach(x, target)));
   expected = operations * devices.length;
+} else if (workload === "proto-fields") {
+  const x = await field("x");
+  const y = await field("y");
+  fields.push(x, y);
+  const a = new Device(join(root, "a"), `a-${id}`, wire);
+  const b = new Device(join(root, "b"), `b-${id}`, wire);
+  devices.push(a, b);
+  await a.open([x, y]);
+  await b.open([x]);
+  begin();
+  await Promise.all([
+    (async () => {
+      for (let at = 0; at < operations; at += 1) {
+        const into = at % 2 === 0 ? x : y;
+        await a.type(into, pick(a.len(into)), 0, "a");
+      }
+    })(),
+    (async () => {
+      for (let at = 0; at < operations; at += 1) await b.type(x, pick(b.len(x)), 0, "b");
+    })(),
+  ]);
+  for (const into of [x, y]) {
+    const target = (await head(into)).seq;
+    await a.reach(into, target);
+    if (into === x) await b.reach(into, target);
+  }
+  expected = operations * 2;
 } else {
   throw new Error(
-    `unknown proto workload ${workload}; one of proto-keystrokes, proto-catch-up, proto-converge`,
+    `unknown proto workload ${workload}; one of proto-keystrokes, proto-catch-up, proto-converge, proto-head, proto-fields`,
   );
 }
 const ended = performance.now();
 const ms = ended - started;
 
-const final = await head();
-const deployed = Buffer.from(final.root).toString("base64");
-const states = await Promise.all(devices.map((device) => device.state()));
-const checks = states.map((state, index) => ({
-  device: devices[index]!.replica,
-  seq: state.seq,
-  rootMatches: state.root === deployed,
-  viewMatchesCanonical: state.text === state.canonical,
-  pending: state.pending,
-  divergences: state.divergences,
-  live: state.live,
-  peak: state.peak,
-}));
+const checks: Answer[] = [];
+for (const into of fields) {
+  const deployed = Buffer.from((await head(into)).root).toString("base64");
+  for (const device of devices) {
+    if (workload === "proto-fields" && device !== devices[0] && into !== fields[0]) continue;
+    const state = await device.state(into);
+    const images = device.images.get(into) ?? [];
+    const archive = (state.archive as string[] | undefined) ?? [];
+    checks.push({
+      device: device.replica,
+      field: into.slice(-1),
+      seq: state.seq,
+      rootMatches: state.root === deployed,
+      viewMatchesCanonical: state.text === state.canonical,
+      pending: state.pending,
+      divergences: state.divergences,
+      archived: archive.length,
+      archiveMatches:
+        archive.length === images.length && archive.every((text, at) => text === images[at]),
+      live: state.live,
+      peak: state.peak,
+    });
+  }
+}
+const pages = await Promise.all(fields.map((into) => admin.query(stats, { field: into })));
 const outcomes: Record<string, number> = {};
 for (const device of devices)
   for (const [outcome, count] of device.outcomes)
@@ -327,7 +440,7 @@ await rm(root, { recursive: true, force: true });
 
 const row: Row = {
   browser: "node",
-  scale: notes,
+  scale,
   subject: "proto",
   workload,
   phase: "once",
@@ -344,23 +457,32 @@ const report = {
   timed: [epoch(started), epoch(ended)],
   wire: { sent: wire.sent, received: wire.received },
   ...(sorted.length === 0 ? {} : { latency: { p50: quantile(0.5), p90: quantile(0.9) } }),
-  seq: final.seq,
   outcomes,
   devices: checks,
+  pages,
   ...extra,
 };
 if (out !== undefined) {
-  const path = `${out}.backend.${notes}.${workload}.json`;
+  const path = `${out}.backend.${scale}.${workload}.json`;
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, JSON.stringify(report, null, 2));
 }
 console.info(
-  `proto bench ${workload}: ${ms.toFixed(1)} ms over ${expected} edits ${JSON.stringify({ outcomes, checks })}`,
+  `proto bench ${workload}: ${ms.toFixed(1)} ms over ${expected} edits ${JSON.stringify({ outcomes, checks, pages })}`,
 );
 const converged = checks.every(
-  (check) => check.rootMatches && check.viewMatchesCanonical && check.pending === 0,
+  (check) =>
+    check.rootMatches === true &&
+    check.viewMatchesCanonical === true &&
+    check.pending === 0 &&
+    check.archiveMatches === true,
 );
-if (!converged) {
-  console.error(`proto bench ${workload}: devices parted from the deployment`);
+const refused = Object.keys(outcomes).some(
+  (outcome) => !["merge", "head", "none"].includes(outcome),
+);
+if (!converged || refused) {
+  console.error(
+    `proto bench ${workload}: devices parted from the deployment, or a push was refused`,
+  );
   process.exitCode = 1;
 }

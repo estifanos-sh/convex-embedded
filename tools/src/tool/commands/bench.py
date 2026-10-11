@@ -127,6 +127,8 @@ class Bench(Command):
         "proto-keystrokes",
         "proto-catch-up",
         "proto-converge",
+        "proto-head",
+        "proto-fields",
     )
     # The embedded-only field and file workloads, which a browser race runs once.
     FEATURES: ClassVar[frozenset[str]] = frozenset({"text", "items", "files"})

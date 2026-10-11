@@ -28,7 +28,8 @@ import { Wire } from "./linear/wire";
  *   collaborative field; timed until a note the second client inserts after its edits shows.
  * - `push-refused`: as `push`, with every other note deleted meanwhile, so half the replays are
  *   refused; timed until every replay has settled.
- * - `keystrokes`: the device types `operations` keystrokes into one note, each awaited until the
+ * - `keystrokes`: the device types `operations` keystrokes into one note already holding as many
+ *   characters as the scale names, each awaited until the
  *   deployment's own subscription shows it (its push latency); the device's socket bytes are
  *   counted. Protocol v19's prototype runs the same keystrokes (`bench/proto.ts`).
  * - `text-catch-up`: the device goes offline holding one note, the second client types
@@ -68,17 +69,25 @@ const TYPED_NOTES = 25;
 
 const run = crypto.randomUUID().slice(0, 8);
 const hosted = new ConvexHttpClient(url);
-const listArgs = { run, paginationOpts: { numItems: notes, cursor: null } };
+const single = workload === "keystrokes" || workload === "text-catch-up";
+const listArgs = { run, paginationOpts: { numItems: single ? 1 : notes, cursor: null } };
 const typed = (answer: Listed) => answer.page.reduce((total, note) => total + note.length, 0);
 const wire = new Wire();
 const replica = new Replica(join(stores, `replication-${workload}-${run}.db`), url, wire.dialer);
-const single = workload === "keystrokes" || workload === "text-catch-up";
 const latencies: number[] = [];
 
 const hostedIds = (await hosted.mutation(seed, {
   run,
   count: single ? 1 : notes,
 })) as GenericId<"notes">[];
+// The keystrokes type into a note already holding `notes` characters: the scale is the field's
+// size, written by hosted mutations below the 65,536 scalars one insertion holds.
+const prefill = workload === "keystrokes" ? notes : 0;
+for (let at = 0; at < prefill; at += 50_000)
+  await hosted.mutation(type, {
+    id: hostedIds[0]!,
+    text: "abcdefghijklmnopqrstuvwxyz ".repeat(1852).slice(0, Math.min(50_000, prefill - at)),
+  });
 await replica.open(true);
 // The hidden workload holds no list of the notes' text: only its own list of their ids.
 const held =
@@ -186,9 +195,9 @@ if (workload === "remote-edits") {
   for (let at = 1; at <= operations; at += 1) {
     const sent = performance.now();
     await replica.mutation(type, { id: first!, text: "d" });
-    if (shown < at)
+    if (shown < prefill + at)
       await new Promise<void>((resolve) => {
-        waiting = { length: at, resolve };
+        waiting = { length: prefill + at, resolve };
       });
     latencies.push(performance.now() - sent);
   }
