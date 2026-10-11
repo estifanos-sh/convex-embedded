@@ -330,6 +330,7 @@ impl Builder {
                     let start = tail.chunk.len();
                     let mut at = from;
                     while at < self.index.len() && tail.chunk.len() - start < left {
+                        self.index.seal(at);
                         let (index, lasts) = (&self.index, &self.lasts);
                         let previous = at
                             .checked_sub(1)
@@ -647,20 +648,8 @@ impl Block {
 }
 
 impl Table {
-    /// The first block whose first key is past `key`, or is `key` itself unless `inclusive`:
-    /// the end of the blocks before it.
     fn bound(&self, key: &[u8], inclusive: bool) -> usize {
-        let (mut low, mut high) = (0, self.index.len());
-        while low < high {
-            let middle = low + (high - low) / 2;
-            let held = self.index.first(middle);
-            if held < key || (inclusive && held == key) {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        low
+        self.index.bound(key, inclusive)
     }
 
     /// The block that would hold `key`: the last whose first key is at most `key`, if any is.
@@ -792,6 +781,9 @@ impl Segment {
             index.push(&first, at, size);
             at += u64::from(size);
             rest = &rest[at_key..];
+        }
+        for number in 0..index.len() {
+            index.seal(number);
         }
         let count = u32::from_le_bytes(
             rest.get(..4)

@@ -5,6 +5,13 @@
 //! segment's format holds it, and kept only while the segment is built: a read finds a key's
 //! block by the first keys alone, and a key past a block's last reads that block and finds
 //! nothing there, which its filter makes rare.
+//!
+//! A sealed index also keeps each first key's normalized word: the eight bytes past the prefix
+//! every first key shares, big-endian, zero-padded. Words order as their keys do wherever they
+//! differ, so a search compares words, branch-free, and compares whole keys only among the blocks
+//! whose words tie with the key's (Graefe's "poor man's normalized keys").
+
+use std::cmp::Ordering;
 
 use crate::frame::length;
 use crate::pages::Pages;
@@ -57,6 +64,10 @@ impl Keys {
 pub(crate) struct Index {
     places: Pages<Place>,
     firsts: Keys,
+    /// The prefix every first key shares, once sealed.
+    prefix: Vec<u8>,
+    /// Each block's normalized word, once sealed.
+    words: Pages<u64>,
 }
 
 struct Place {
@@ -88,4 +99,72 @@ impl Index {
     pub(crate) fn first(&self, number: usize) -> &[u8] {
         self.firsts.get(number)
     }
+
+    /// Normalizes block `number`'s first key, once every block is pushed: each block in turn
+    /// from the first, so a builder seals its index a bounded slice at a time.
+    pub(crate) fn seal(&mut self, number: usize) {
+        if number == 0 {
+            let last = self.first(self.len() - 1);
+            let first = self.first(0);
+            let shared = first.iter().zip(last).take_while(|(a, b)| a == b).count();
+            self.prefix = first[..shared].to_vec();
+        }
+        let word = word(&self.first(number)[self.prefix.len()..]);
+        self.words.push(word);
+    }
+
+    /// The first block whose first key is past `key`, or is `key` itself unless `inclusive`:
+    /// the end of the blocks before it. The index is sealed.
+    pub(crate) fn bound(&self, key: &[u8], inclusive: bool) -> usize {
+        let prefix = &*self.prefix;
+        let lead = key.get(..prefix.len()).unwrap_or(key);
+        match lead.cmp(&prefix[..lead.len()]) {
+            Ordering::Less => return 0,
+            Ordering::Greater => return self.words.len(),
+            Ordering::Equal if lead.len() < prefix.len() => return 0,
+            Ordering::Equal => {}
+        }
+        let rest = &key[prefix.len()..];
+        let word = word(rest);
+        let mut high = word
+            .checked_add(1)
+            .map_or(self.words.len(), |past| self.rank(past));
+        let mut low = self.rank(word);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let held = &self.first(middle)[prefix.len()..];
+            if held < rest || (inclusive && held == rest) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+
+    /// How many words lie below `word`, found without a branch on the words.
+    fn rank(&self, word: u64) -> usize {
+        let words = &self.words;
+        let mut size = words.len();
+        if size == 0 {
+            return 0;
+        }
+        let mut base = 0;
+        while size > 1 {
+            let half = size / 2;
+            let middle = base + half;
+            base = if words[middle] < word { middle } else { base };
+            size -= half;
+        }
+        base + usize::from(words[base] < word)
+    }
+}
+
+/// The first eight bytes of `key`, big-endian and zero-padded: a key orders below another
+/// whenever its word does.
+fn word(key: &[u8]) -> u64 {
+    let mut bytes = [0; 8];
+    let take = key.len().min(8);
+    bytes[..take].copy_from_slice(&key[..take]);
+    u64::from_be_bytes(bytes)
 }
