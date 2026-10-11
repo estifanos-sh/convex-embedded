@@ -90,14 +90,23 @@ export class Meter {
   /** A row an index read of `def` yielded, before any filter tests it. */
   read(def: TableDef, row: object): void {
     if (def.name.startsWith("_")) return;
+    this.charge(def, 1, this.document(def, row));
+  }
+
+  /**
+   * `rows` rows an index read of `def` yielded, before any filter, `bytes` their size as the
+   * deployment holds them.
+   */
+  charge(def: TableDef, rows: number, bytes: number): void {
+    if (def.name.startsWith("_")) return;
     const documents = this.documentsRead;
-    const bytes = this.bytesRead;
+    const read = this.bytesRead;
     this.reads.record(() => {
       this.documentsRead = documents;
-      this.bytesRead = bytes;
+      this.bytesRead = read;
     });
-    this.documentsRead += 1;
-    this.bytesRead += this.document(def, row);
+    this.documentsRead += rows;
+    this.bytesRead += bytes;
     if (this.documentsRead > DOCUMENTS_READ)
       Meter.refuse(
         `Too many documents read in a single function execution (limit: ${DOCUMENTS_READ}). ${OVER_LIMIT_HELP}`,
@@ -106,6 +115,19 @@ export class Meter {
       Meter.refuse(
         `Too many bytes read in a single function execution (limit: ${BYTES_READ} bytes). ${OVER_LIMIT_HELP}`,
       );
+  }
+
+  /** What the transaction may still read before Convex refuses it. */
+  get budget(): { rows: number; bytes: number } {
+    return { rows: DOCUMENTS_READ - this.documentsRead, bytes: BYTES_READ - this.bytesRead };
+  }
+
+  /** The length of the hosted ids `def`'s rows hold, which a document is measured with. */
+  hosted(def: TableDef): number {
+    let length = this.ids.get(def.name);
+    if (length === undefined)
+      this.ids.set(def.name, (length = this.store.id.hosted.length(def.name)));
+    return length;
   }
 
   /** A point read of `id` in `table`, the row it found charged once it is read. */
@@ -203,10 +225,7 @@ export class Meter {
   private document(def: TableDef, row: object): number {
     const value = Meter.convex(row);
     const id = value["_id"];
-    let length = this.ids.get(def.name);
-    if (length === undefined)
-      this.ids.set(def.name, (length = this.store.id.hosted.length(def.name)));
-    const size = getConvexSize(value) + DocumentSize.id(length);
+    const size = getConvexSize(value) + DocumentSize.id(this.hosted(def));
     return typeof id === "string" ? size - DocumentSize.id(id.length) : size;
   }
 

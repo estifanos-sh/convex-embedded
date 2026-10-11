@@ -9,6 +9,7 @@ scoped! {
     Doc,
     Version,
     DocPage,
+    DocPlan,
     Count,
     Search,
 }
@@ -16,6 +17,7 @@ scoped! {
 subviews!(Doc {
     version: Version,
     page: DocPage,
+    plan: DocPlan,
     count: Count,
     search: Search,
 });
@@ -125,6 +127,15 @@ impl Version<'_> {
 impl DocPage<'_> {
     pub fn read(&self, spec: &ReadSpec) -> Result<Page, StorageError> {
         self.store.read(|txn| txn.read_page(spec))
+    }
+}
+
+impl DocPlan<'_> {
+    pub fn read(
+        &self,
+        plan: &crate::types::Plan,
+    ) -> Result<crate::types::PlanAnswer, StorageError> {
+        self.store.read(|txn| txn.plan_read(plan))
     }
 }
 

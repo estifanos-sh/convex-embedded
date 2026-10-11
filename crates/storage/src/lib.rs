@@ -10,6 +10,7 @@ mod keyspace;
 #[cfg(target_arch = "wasm32")]
 pub mod opfs;
 mod paths;
+pub mod query;
 mod store;
 mod types;
 pub use clock::{wall_ms, wall_ns};
@@ -33,21 +34,22 @@ pub use store::{
 };
 pub use types::push;
 pub use types::{
-    AuthoritativeApplyResult, AuthoritativeRow, Bound, ColValue, ColumnDef, CommitOptions,
+    AuthoritativeApplyResult, AuthoritativeRow, Bound, Budget, ColValue, ColumnDef, CommitOptions,
     CommitResult, CountSpec, DeleteIn, Digest, Disposition, DocAnswer, DocRead, DocWrite,
     DocumentSize, EffectId, FieldKey, FileMetadata, FileStoreInput, HeldRow, HostedFile, IdMapping,
     IdMappingContent, IndexDef, JobCompletion, MergeCheckpointRef, MergeEffectRecord,
     MergeEffectStatus, MergeFieldDef, MergeFieldKind, MergeFieldManifest, MergeOp, MergeOperation,
     MergeRemoteWrite, MergeRepositoryIntent, MergeRepositoryIntentKind, MergeSeed, MergeWireOp,
     MigrationCandidate, MigrationStep, MutationCall, MutationRecord, MutationStatus, Order,
-    OriginCursor, OriginPage, Page, PathStep, PendingDownload, PendingUpload, QueuePolicy,
-    QueuePolicyState, QueuedPush, ReadSpec, Rejection, RemoteFile, RemoteHeldPage, RemoteIdMapping,
-    RemoteMember, RemoteMergeChange, RemoteMergeCheckpoint, RemoteMergeEffect, RemotePageAttempt,
-    RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
-    RemoteRevisionMapping, RemoteRowTarget, RemoteScheduleMapping, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, ResultRow, ResultSince,
-    RetainedRevision, Row, RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind,
-    ScheduledJob, ScheduledState, SearchKey, SearchRanked, SearchRow, SearchSpec, StoreContract,
-    StoreSchema, TableDef, TablePlacement, UploadLease, UploadLeaseWrite, Walk, WriteBatch,
+    OriginCursor, OriginPage, Page, PageLimits, PathStep, PendingDownload, PendingUpload, Plan,
+    PlanAnswer, QueuePolicy, QueuePolicyState, QueuedPush, ReadSpec, Rejection, RemoteFile,
+    RemoteHeldPage, RemoteIdMapping, RemoteMember, RemoteMergeChange, RemoteMergeCheckpoint,
+    RemoteMergeEffect, RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt,
+    RemotePageWrite, RemotePageWriteResult, RemoteRevisionMapping, RemoteRowTarget,
+    RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
+    RemoteSettlementWriteResult, ResultEntry, ResultRow, ResultSince, RetainedRevision, Row,
+    RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState,
+    SearchKey, SearchRanked, SearchRow, SearchSpec, StagedRow, StoreContract, StoreSchema,
+    TableDef, TablePlacement, UploadLease, UploadLeaseWrite, Walk, WriteBatch,
 };
 pub use value::Value;

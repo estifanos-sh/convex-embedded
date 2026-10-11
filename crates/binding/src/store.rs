@@ -7,12 +7,13 @@ use crate::Value;
 use crate::{
     AuthorRequest, Bound, Column, CommitOptions, CommitResult, ContainerKind, CountSpec,
     DispositionWrite, DocReadAnswer, DocReadRequest, Failure, FieldRef, FieldWriter, FileBody,
-    FileMetadata, FileStage, FileStoreInput, Handler, IdMapping, IdentityState, MaintenanceStep,
-    MaintenanceWake, Manifest, MapEntry, MergeEntry, MergeOp, MergePagination, MergeRead, MergeRef,
-    MergeValue, MigrationCandidate, MigrationStep, MutationCall, MutationRecord, OriginCursor,
-    OriginPage, Page, PendingUpload, QueuePolicy, QueuePolicyState, ReadAnswer, ReadSpec,
-    ResultEntry, ResultMember, ResultRow, ResultSince, Row, Scalar, ScalarId, ScheduledJob, Schema,
-    SearchRanked, SearchSpec, SequenceEntry, TextScalar, Token, TreeEntry, Walk, WriteBatch,
+    FileMetadata, FileStage, FileStoreInput, FilterExpr, Handler, IdMapping, IdentityState,
+    MaintenanceStep, MaintenanceWake, Manifest, MapEntry, MergeEntry, MergeOp, MergePagination,
+    MergeRead, MergeRef, MergeValue, MigrationCandidate, MigrationStep, MutationCall,
+    MutationRecord, OriginCursor, OriginPage, Page, PendingUpload, PlanPage, PlanSpec, QueuePolicy,
+    QueuePolicyState, ReadAnswer, ReadSpec, ResultEntry, ResultMember, ResultRow, ResultSince, Row,
+    Scalar, ScalarId, ScheduledJob, Schema, SearchRanked, SearchSpec, SequenceEntry, TextScalar,
+    Token, TreeEntry, Walk, WriteBatch,
 };
 
 /// A count of frames as the call table carries it, saturating past what it holds.
@@ -24,7 +25,13 @@ impl From<StorageError> for Failure {
     #[cold]
     #[inline(never)]
     fn from(error: StorageError) -> Self {
-        Self(format!("[convex-embedded:{}] {error}", error.code()))
+        // A refusal in Convex's words is marked so the host hands on the words alone.
+        let words = if matches!(error, StorageError::Convex(_)) {
+            ":convex"
+        } else {
+            ""
+        };
+        Self(format!("[convex-embedded:{}{words}] {error}", error.code()))
     }
 }
 
@@ -104,6 +111,132 @@ impl From<Bound> for storage::Bound {
                 upper_inclusive,
             },
         }
+    }
+}
+
+impl From<storage::ColValue> for Scalar {
+    fn from(value: storage::ColValue) -> Self {
+        match value {
+            storage::ColValue::Null => Self::Null,
+            storage::ColValue::Undefined => Self::Undefined,
+            storage::ColValue::Text(value) => Self::Text { value },
+            storage::ColValue::Real(value) => Self::Real { value },
+            storage::ColValue::Integer(value) => Self::Int { value },
+            storage::ColValue::Bool(value) => Self::Bool { value },
+            storage::ColValue::PendingCommitTs => Self::CommitTs,
+        }
+    }
+}
+
+fn key(key: Vec<Scalar>) -> Vec<storage::ColValue> {
+    key.into_iter().map(Into::into).collect()
+}
+
+fn scalars(key: Vec<storage::ColValue>) -> Vec<Scalar> {
+    key.into_iter().map(Into::into).collect()
+}
+
+/// A filter expression as the store evaluates it: each operation with its arity, each field path
+/// parsed as Convex parses it.
+fn expression(expr: FilterExpr) -> Result<storage::query::Expression, Failure> {
+    use crate::FilterOp;
+    use storage::query::{Arithmetic, Comparison, Expression};
+    let (op, args) = match expr {
+        FilterExpr::Field { path } => {
+            return storage::query::FieldPath::decode(&path)
+                .map(Expression::Field)
+                .map_err(|refused| StorageError::Convex(refused.0).into());
+        }
+        FilterExpr::Literal { value } => return Ok(Expression::Literal(value)),
+        FilterExpr::Apply { op, args } => (op, args),
+    };
+    let args = args
+        .into_iter()
+        .map(expression)
+        .collect::<Result<Vec<_>, _>>()?;
+    let arity = |_| invalid("filter expression arity");
+    match op {
+        FilterOp::And => return Ok(Expression::And(args)),
+        FilterOp::Or => return Ok(Expression::Or(args)),
+        FilterOp::Neg | FilterOp::Not => {
+            let [inner] = <[Expression; 1]>::try_from(args).map_err(arity)?;
+            let inner = Box::new(inner);
+            return Ok(if op == FilterOp::Neg {
+                Expression::Neg(inner)
+            } else {
+                Expression::Not(inner)
+            });
+        }
+        _ => {}
+    }
+    let [left, right] = <[Expression; 2]>::try_from(args).map_err(arity)?;
+    let (left, right) = (Box::new(left), Box::new(right));
+    Ok(match op {
+        FilterOp::Eq => Expression::Compare(Comparison::Eq, left, right),
+        FilterOp::Neq => Expression::Compare(Comparison::Neq, left, right),
+        FilterOp::Lt => Expression::Compare(Comparison::Lt, left, right),
+        FilterOp::Lte => Expression::Compare(Comparison::Lte, left, right),
+        FilterOp::Gt => Expression::Compare(Comparison::Gt, left, right),
+        FilterOp::Gte => Expression::Compare(Comparison::Gte, left, right),
+        FilterOp::Add => Expression::Arithmetic(Arithmetic::Add, left, right),
+        FilterOp::Sub => Expression::Arithmetic(Arithmetic::Sub, left, right),
+        FilterOp::Mul => Expression::Arithmetic(Arithmetic::Mul, left, right),
+        FilterOp::Div => Expression::Arithmetic(Arithmetic::Div, left, right),
+        FilterOp::Mod => Expression::Arithmetic(Arithmetic::Mod, left, right),
+        FilterOp::And | FilterOp::Or | FilterOp::Neg | FilterOp::Not => {
+            return Err(invalid("filter expression arity"))
+        }
+    })
+}
+
+impl TryFrom<PlanSpec> for storage::Plan {
+    type Error = Failure;
+
+    fn try_from(spec: PlanSpec) -> Result<Self, Failure> {
+        let count = |value: u32| usize::try_from(value).unwrap_or(usize::MAX);
+        Ok(Self {
+            table: spec.table,
+            index: spec.index,
+            bounds: bounds(spec.bounds),
+            order: match spec.order {
+                crate::Order::Asc => storage::Order::Asc,
+                crate::Order::Desc => storage::Order::Desc,
+            },
+            after: spec.after.map(key),
+            merge: spec.merge,
+            filters: spec
+                .filters
+                .into_iter()
+                .map(expression)
+                .collect::<Result<_, _>>()?,
+            declared: spec.declared,
+            staged: spec
+                .staged
+                .into_iter()
+                .map(|row| match row.fields {
+                    Value::Object(fields) => Ok(storage::StagedRow {
+                        id: row.id,
+                        creation_time: row.creation_time,
+                        fields,
+                        key: key(row.key),
+                    }),
+                    _ => Err(invalid("staged row")),
+                })
+                .collect::<Result<_, _>>()?,
+            shadowed: spec.shadowed,
+            take: count(spec.take),
+            page: spec.page.map(|limits| storage::PageLimits {
+                rows: limits.rows.map(count),
+                bytes: limits.bytes.map(count),
+                pinned: limits.pinned,
+            }),
+            end: spec.end.map(key),
+            budget: storage::Budget {
+                rows: count(spec.budget_rows),
+                bytes: count(spec.budget_bytes),
+            },
+            hosted: count(spec.hosted),
+        })
     }
 }
 
@@ -942,6 +1075,25 @@ impl Handler for EmbeddedStore {
 
     fn doc_page_read(&self, spec: ReadSpec) -> Result<Page, Failure> {
         self.doc().page().read(&spec.try_into()?)?.try_into()
+    }
+
+    fn doc_plan_read(&self, spec: PlanSpec) -> Result<PlanPage, Failure> {
+        let answer = self.doc().plan().read(&spec.try_into()?)?;
+        let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+        Ok(PlanPage {
+            page: answer.page.try_into()?,
+            order: answer.order,
+            staged: count(answer.staged),
+            read: count(answer.read),
+            bytes: count(answer.bytes),
+            scanned: count(answer.scanned),
+            after: answer.after.map(scalars),
+            exhausted: answer.exhausted,
+            cut: answer.cut,
+            last: answer.last.map(scalars),
+            middle: answer.middle.map(scalars),
+            disclosed: answer.disclosed,
+        })
     }
 
     fn doc_count_read(&self, spec: CountSpec) -> Result<Option<i64>, Failure> {

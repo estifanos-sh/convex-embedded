@@ -134,7 +134,11 @@ export class EmbeddedError extends Error {
 /** @internal */
 export function storageError(error: unknown): Error {
   const message = errorMessage(error);
-  const marker = /\[convex-embedded:([A-Z_]+)\]/.exec(message)?.[1];
+  const marked = /\[convex-embedded:([A-Z_]+)(:convex)?\] ?/.exec(message);
+  const marker = marked?.[1];
+  // A refusal in Convex's words reaches the caller as Convex words it.
+  if (marked?.[2] !== undefined && marker === "EMBEDDED_INVALID_ARGUMENT")
+    return new EmbeddedInvalidArgumentError(message.slice(marked.index + marked[0].length));
   // The store refused an append by the one vocabulary both engines share: it surfaces with the
   // refusal the deployment's `ConvexError` carries, so a caller branches on one code wherever it ran.
   const named = /refused (\w+)$/.exec(message)?.[1];

@@ -52,6 +52,11 @@ pub enum StorageError {
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
 
+    /// Input Convex refuses with a documented error, carried in Convex's own words: a filter's
+    /// field path or evaluation.
+    #[error("{0}")]
+    Convex(String),
+
     /// A token the caller passed that names nothing in the scope it was spent in.
     #[error("invalid argument: token refused {}", .0.code())]
     Token(merge::token::TokenRefusal),
@@ -100,7 +105,9 @@ impl StorageError {
             Self::Ended => "EMBEDDED_STORE_ENDED",
             Self::Invariant(_) => "EMBEDDED_INVARIANT",
             Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
-            Self::InvalidArgument(_) | Self::Token(_) => "EMBEDDED_INVALID_ARGUMENT",
+            Self::InvalidArgument(_) | Self::Convex(_) | Self::Token(_) => {
+                "EMBEDDED_INVALID_ARGUMENT"
+            }
             Self::LineagePending(_) => "EMBEDDED_LINEAGE_PENDING",
             Self::FieldPending(_) => "EMBEDDED_FIELD_PENDING",
             Self::Layout(_) => "EMBEDDED_STORE_INCOMPATIBLE",
@@ -126,6 +133,7 @@ impl StorageError {
             | Self::Desync { .. }
             | Self::Inadmissible(_)
             | Self::InvalidArgument(_)
+            | Self::Convex(_)
             | Self::Token(_)
             | Self::IncompatibleStore(_)
             | Self::Layout(_)

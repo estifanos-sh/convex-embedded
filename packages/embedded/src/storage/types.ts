@@ -213,6 +213,53 @@ export interface ReadSpec {
   merge?: readonly string[];
 }
 
+/**
+ * One execution of a query plan (`crates/storage/src/store/plan.rs`): the index range walked in
+ * `order` past `after`, the mutation's `staged` rows laid over the store's, each row counted as
+ * the index yields it and handed on only when every filter passes.
+ */
+export interface PlanSpec {
+  table: string;
+  index?: string;
+  bounds?: Bound[];
+  order: "asc" | "desc";
+  after?: readonly ColValue[];
+  merge?: readonly string[];
+  /** Each `.filter`'s expression, as convex-js serializes it. */
+  filters: readonly JSONValue[];
+  /** The table's collaborative field paths, which a filter reading one discloses. */
+  declared: readonly string[];
+  /** The staged rows inside the range and past `after`, in its order, each with its key. */
+  staged: readonly { doc: StoredDoc; key: readonly ColValue[] }[];
+  /** The ids of the store's rows a staged row or delete stands in for. */
+  shadowed: readonly string[];
+  take: number;
+  page?: { rows?: number; bytes?: number; pinned: boolean };
+  end?: readonly ColValue[];
+  budget: { rows: number; bytes: number };
+  hosted: number;
+}
+
+/** What one execution read and hands on. */
+export interface PlanRead {
+  /** The store's rows every filter passed, in order. */
+  docs: StoredDoc[];
+  /** The order rows are handed on in: `0` the next store row, `k + 1` the `k`th staged row. */
+  order: readonly number[];
+  /** The staged rows read, kept or not. */
+  staged: number;
+  read: number;
+  bytes: number;
+  /** The bytes of the rows read as the device holds them, which a page's limits count. */
+  scanned: number;
+  after?: ColValue[];
+  exhausted: boolean;
+  cut: boolean;
+  last?: ColValue[];
+  middle?: ColValue[];
+  disclosed: readonly string[];
+}
+
 export interface DocPage {
   docs: StoredDoc[];
   cursor: string | null;
@@ -391,6 +438,7 @@ export interface DocSurface {
   step(): number;
   version: { read(table: string, id: string): Promise<number | undefined> };
   page: { read(spec: ReadSpec): Promise<DocPage> };
+  plan: { read(spec: PlanSpec): Promise<PlanRead> };
   count: { read(spec: CountSpec): Promise<number | null> };
   search: {
     read(spec: SearchSpec, rows: number, merge?: readonly string[]): Promise<SearchRanked>;

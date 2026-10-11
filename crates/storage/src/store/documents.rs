@@ -71,7 +71,7 @@ impl TableRuntime {
 
 /// The merge fields a document page materialises. `disclosed` is the caller's declared field set;
 /// `None` keeps the legacy behavior of materialising every declared field.
-fn page_merge_fields(
+pub(super) fn page_merge_fields(
     table: &TableDef,
     disclosed: Option<&[String]>,
 ) -> Vec<crate::types::MergeFieldDef> {

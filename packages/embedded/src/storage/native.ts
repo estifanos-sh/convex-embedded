@@ -20,6 +20,7 @@ import {
   decodeIdentity,
   decodeMapping,
   decodePage,
+  decodePlan,
   decodeTick,
   encodeBatch,
   encodeCountSpec,
@@ -29,6 +30,7 @@ import {
   encodeSchema,
   encodeScope,
   encodeSearchSpec,
+  encodePlanSpec,
   encodeSpec,
 } from "./shape";
 import { WebBlobs } from "./blobs";
@@ -212,6 +214,7 @@ export class NativeStore implements StoreBinding {
       },
       version: { read: async (table, id) => maybe(await doc.versionRead(table, id)) },
       page: { read: async (spec) => decodePage(await doc.pageRead(encodeSpec(spec))) },
+      plan: { read: async (spec) => decodePlan(await doc.planRead(encodePlanSpec(spec))) },
       count: { read: async (spec) => doc.countRead(encodeCountSpec(spec)) },
       search: {
         read: async (spec, rows, merge) => {

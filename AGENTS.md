@@ -1400,6 +1400,19 @@ component's (`Fields.apply`, in the push that places them); the device engine in
 replays tails, and never builds an arena. A second implementation standing beside the product
 one as a "reference" or "oracle" is dead code, and dead code is deleted.
 
+Where the specification is Convex's own algorithm, the device runs that algorithm as Convex does,
+as Search runs Convex's ranking. `.filter` is the expression convex-js serializes
+(`server/impl/filter_builder_impl.ts`) evaluated as convex-backend's `Expression::eval` evaluates
+it (`crates/common/src/query.rs` at `35d505238218a365d24b381a12c4410cc0716943`): its operations,
+its index value order and its refusals, word for word. It has two hosts and no third:
+
+- The device store's query executor, in Rust (`crates/storage/src/query/expression.rs`).
+- TypeScript (`src/lib/expression.ts`), for the rows the deployment rebuilds a page from and the
+  rows the device walks in JavaScript (a search's and a virtual system table's).
+
+A generative parity harness holds the two equal. The device never compiles a filter to a
+JavaScript closure.
+
 ## Size
 
 Every shipped artifact should be as small as it can be, and speed is never bought with size without

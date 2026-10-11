@@ -23,14 +23,16 @@ import {
   DEFAULT_READ_PAGE,
   type Bound,
   type ColValue,
-  type DocPage,
   type DocSurface,
   type IndexDef,
   PENDING_COMMIT_TS,
+  type PlanRead,
+  type PlanSpec,
   type StoredDoc,
   type TableDef,
 } from "../storage/types";
 import { base64url, unbase64url } from "../lib/base64";
+import { Expression } from "../lib/expression";
 import { sha256Text } from "../lib/sha";
 import { fieldValue } from "../schema/field";
 import type { Disclosure, Handed } from "../schema/disclosure";
@@ -106,12 +108,22 @@ export interface Paged {
   signature: string;
 }
 
+/** One page's rows, whether its range ran out, the keys it ends and splits at, and its status. */
+interface PageWalk {
+  page: StoredDoc[];
+  exhausted: boolean;
+  last?: KeyTuple;
+  middle?: KeyTuple;
+  status: PaginationResult<unknown>["pageStatus"];
+}
+
 /** What a query reads its rows through: the store, or a system table's own rows. */
 export interface QueryStore {
-  readonly doc: Pick<DocSurface, "page" | "count" | "search"> & {
-    /** A row, as the store reads it on the calling thread or a system table answers it. */
-    read(table: string, id: string): StoredDoc | undefined | Promise<StoredDoc | undefined>;
-  };
+  readonly doc: Pick<DocSurface, "page" | "count" | "search"> &
+    Partial<Pick<DocSurface, "plan">> & {
+      /** A row, as the store reads it on the calling thread or a system table answers it. */
+      read(table: string, id: string): StoredDoc | undefined | Promise<StoredDoc | undefined>;
+    };
 }
 
 /** The rows a mutation staged over one table, as its queries read them. */
@@ -120,6 +132,8 @@ export interface QueryOverlay {
   readonly shadows: number;
   readonly empty: boolean;
   has(id: string): boolean;
+  /** The ids of the stored rows a staged row or delete stands in for. */
+  hidden(): string[];
   ordered(fields: readonly string[]): Ordered<StoredDoc>;
 }
 
@@ -328,7 +342,10 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   private limitCount: number | undefined;
   private orderDir: "asc" | "desc" = "asc";
   private ordered = false;
-  private readonly predicates: ((doc: StoredDoc) => boolean)[] = [];
+  /** Each `.filter`'s expression, as convex-js serializes it. */
+  private readonly filters: JSONValue[] = [];
+  /** The filters as JavaScript evaluates them, for rows the store's executor does not walk. */
+  private tests: Expression[] | undefined;
   private searching: (SearchExpression & { index: string }) | undefined;
   /** Each result's score, as the search read it, by id. */
   private readonly scores = new Map<string, number>();
@@ -420,7 +437,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
 
   filter(predicate: FilterPredicate<DM, T>): Query<DM, T> {
     const query = this.chain();
-    query.predicates.push(Filter.compile<ConvexFilterBuilder<TableInfo<DM, T>>>(predicate));
+    query.filters.push(Filter.serialize<ConvexFilterBuilder<TableInfo<DM, T>>>(predicate));
     return query;
   }
 
@@ -443,7 +460,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     for await (const batch of query.batches(undefined, Infinity)) docs.push(...batch);
     // A plain index read is served from the store's frozen rows and shared as it is; staged rows
     // and a filtered result stay the handler's to change, and a guard hiding keys cannot freeze.
-    if (query.activeOverlay() === undefined && !query.predicates.length && !query.hidden()) {
+    if (query.activeOverlay() === undefined && !query.filters.length && !query.hidden()) {
       Object.freeze(docs);
     }
     return typed<DM, T>(docs);
@@ -455,7 +472,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     query.tracker?.authority?.readCount();
     if (
       query.searching === undefined &&
-      !query.predicates.length &&
+      !query.filters.length &&
       query.activeOverlay() === undefined &&
       boundsExact(query.bounds)
     ) {
@@ -520,24 +537,103 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const endKey =
       end === undefined || end.end ? undefined : await query.standing(end, orderFields);
     query.windowed = query.searching === undefined && query.bounds?.[0]?.kind !== "eq";
+    const plan = query.searching === undefined ? query.store.doc.plan : undefined;
+    const walk =
+      plan === undefined
+        ? await query.pageWalked(options, after, end, endKey, orderFields)
+        : await query.pagePlanned(plan, options, after, end, endKey, orderFields);
+    const { page, exhausted, last } = walk;
+    if (query.windowed)
+      query.trackWindow(after, endKey ?? (exhausted || last === undefined ? undefined : last));
+    const cursorAfter = (key: KeyTuple): string => PageCursor.encode(key, orderFields, signature);
+    const continueCursor =
+      endCursor !== null
+        ? endCursor
+        : exhausted || last === undefined
+          ? PageCursor.provisional(key)
+          : cursorAfter(last);
+    const isDone = end === undefined ? exhausted : end.end && exhausted;
+    query.tracker?.paged?.({ ...read, continueCursor, isDone });
+    return {
+      continueCursor,
+      isDone,
+      page: typed<DM, T>(page),
+      splitCursor: walk.middle === undefined ? null : cursorAfter(walk.middle),
+      pageStatus: walk.status,
+    };
+  }
+
+  /**
+   * One page as the store's executor reads it, in one call: its rows counted before any filter,
+   * cut where `maximumRowsRead` or `maximumBytesRead` cut it, and ending where it ends.
+   */
+  private async pagePlanned(
+    plan: NonNullable<QueryStore["doc"]["plan"]>,
+    options: PaginationOptions,
+    after: KeyTuple | undefined,
+    end: PageCursor | undefined,
+    endKey: KeyTuple | undefined,
+    orderFields: readonly string[],
+  ): Promise<PageWalk> {
+    this.track();
+    if (this.limitCount === 0) return { page: [], exhausted: true, status: null };
+    const { docs, read } = await this.execute(plan, {
+      after,
+      staged: this.stagedRows(after),
+      take: Math.min(end === undefined ? options.numItems : Infinity, this.limitCount ?? Infinity),
+      metered: true,
+      page: {
+        ...(options.maximumRowsRead === undefined ? {} : { rows: options.maximumRowsRead }),
+        ...(options.maximumBytesRead === undefined ? {} : { bytes: options.maximumBytesRead }),
+        pinned: end !== undefined,
+      },
+      end: endKey,
+    });
+    const walked = this.walked(after, read.last, read.exhausted);
+    if (walked !== undefined)
+      this.meter?.range(this.def.name, this.indexName ?? CREATION_INDEX, walked);
+    // A page a limit cut ends after the last row it read, whether or not that row passed.
+    const kept = docs.at(-1);
+    const last = read.cut
+      ? read.last
+      : kept === undefined
+        ? undefined
+        : this.key(kept, orderFields);
+    return {
+      page: docs,
+      exhausted: read.exhausted,
+      ...(last === undefined ? {} : { last }),
+      ...(read.middle === undefined ? {} : { middle: read.middle }),
+      status: Scan.status(options, read.cut, read.read, read.scanned, docs.length),
+    };
+  }
+
+  /** One page as JavaScript walks it: a search's, or a virtual system table's. */
+  private async pageWalked(
+    options: PaginationOptions,
+    after: KeyTuple | undefined,
+    end: PageCursor | undefined,
+    endKey: KeyTuple | undefined,
+    orderFields: readonly string[],
+  ): Promise<PageWalk> {
     // Convex does not hold a search to `maximumRowsRead` or `maximumBytesRead`.
     const scan =
-      query.searching === undefined ? new Scan<StoredDoc>(options, end !== undefined) : undefined;
+      this.searching === undefined ? new Scan<StoredDoc>(options, end !== undefined) : undefined;
     const batches =
       scan !== undefined
-        ? query.batches(after, options.numItems, scan)
-        : query.searchBatches(after, options.numItems, after === undefined, (kept) => {
+        ? this.batches(after, options.numItems, scan)
+        : this.searchBatches(after, options.numItems, after === undefined, (kept) => {
             const last = kept.at(-1);
             if (last === undefined) return false;
             if (endKey !== undefined)
-              return query.compareKeys(query.key(last, orderFields), endKey) > 0;
+              return this.compareKeys(this.key(last, orderFields), endKey) > 0;
             return end === undefined && kept.length >= options.numItems;
           });
     const page: StoredDoc[] = [];
     let exhausted = true;
     outer: for await (const batch of batches) {
       for (const doc of batch) {
-        if (endKey !== undefined && query.compareKeys(query.key(doc, orderFields), endKey) > 0) {
+        if (endKey !== undefined && this.compareKeys(this.key(doc, orderFields), endKey) > 0) {
           exhausted = false;
           break outer;
         }
@@ -553,26 +649,13 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const cut = scan?.cut === true ? scan.last : undefined;
     if (cut !== undefined) exhausted = false;
     const last = cut ?? page.at(-1);
-    if (query.windowed)
-      query.trackWindow(
-        after,
-        endKey ?? (exhausted || last === undefined ? undefined : query.key(last, orderFields)),
-      );
-    const cursorAfter = (doc: StoredDoc): string =>
-      PageCursor.encode(query.key(doc, orderFields), orderFields, signature);
-    const continueCursor =
-      endCursor !== null
-        ? endCursor
-        : exhausted || last === undefined
-          ? PageCursor.provisional(key)
-          : cursorAfter(last);
-    const isDone = end === undefined ? exhausted : end.end && exhausted;
-    query.tracker?.paged?.({ ...read, continueCursor, isDone });
+    const middle = scan?.middle;
     return {
-      continueCursor,
-      isDone,
-      page: typed<DM, T>(page),
-      ...(scan?.split(page.length, cursorAfter) ?? { pageStatus: null, splitCursor: null }),
+      page,
+      exhausted,
+      ...(last === undefined ? {} : { last: this.key(last, orderFields) }),
+      ...(middle === undefined ? {} : { middle: this.key(middle, orderFields) }),
+      status: scan?.status(page.length) ?? null,
     };
   }
 
@@ -637,6 +720,11 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     }
     this.track();
     if (this.limitCount === 0) return;
+    const plan = this.store.doc.plan;
+    if (plan !== undefined) {
+      yield* this.planned(plan, after, limitHint, metered);
+      return;
+    }
     const orderFields = this.orderFields();
     const byOrder = (a: StoredDoc, b: StoredDoc): number =>
       this.compareKeys(this.key(a, orderFields), this.key(b, orderFields));
@@ -654,7 +742,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const beyond = (doc: StoredDoc): boolean =>
       after === undefined || this.compareKeys(this.key(doc, orderFields), after) > 0;
     const inside = (doc: StoredDoc): boolean => this.matchesBounds(doc) && beyond(doc);
-    const kept = (doc: StoredDoc): boolean => this.predicates.every((predicate) => predicate(doc));
+    const kept = (doc: StoredDoc): boolean => this.passes(doc);
 
     const { bounds, def } = this;
     const resumeAfterKey = after?.map((value) => column(value, "index key"));
@@ -686,7 +774,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
           resumeAfterKey: cursor === undefined ? resumeAfterKey : undefined,
           merge,
         });
-        this.recordPage(read);
+        this.recordPage(read.docs);
         const stored = exact && watch === undefined ? beyond : inside;
         const out: StoredDoc[] = [];
         const handed: Handed = [];
@@ -743,9 +831,130 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       }
       if (out.length) yield out;
     } finally {
-      const walked = this.walked(after, last, exhausted);
+      const walked = this.walked(
+        after,
+        last === undefined ? undefined : this.key(last, orderFields),
+        exhausted,
+      );
       if (walked !== undefined) meter?.range(def.name, this.indexName ?? CREATION_INDEX, walked);
     }
+  }
+
+  /**
+   * The rows the store's executor hands on, a chunk at a time: each call walks on past where the
+   * last stood, with the staged rows it has not read yet, and an iteration asking past a chunk
+   * takes twice as many the next time.
+   */
+  private async *planned(
+    plan: NonNullable<QueryStore["doc"]["plan"]>,
+    after: KeyTuple | undefined,
+    limitHint: number | undefined,
+    metered: boolean,
+  ): AsyncGenerator<readonly StoredDoc[], void, undefined> {
+    const limit = this.limitCount ?? Infinity;
+    let staged = this.stagedRows(after);
+    let position: KeyTuple | undefined = after;
+    let hint = Math.min(limitHint ?? 1, limit);
+    let emitted = 0;
+    let last: KeyTuple | undefined;
+    let exhausted = false;
+    try {
+      for (;;) {
+        const { docs, read } = await this.execute(plan, {
+          after: position,
+          staged,
+          take: Math.min(hint, limit - emitted),
+          metered,
+        });
+        last = read.last ?? last;
+        emitted += docs.length;
+        staged = staged.slice(read.staged);
+        position = read.after ?? position;
+        if (docs.length > 0) yield docs;
+        if (read.exhausted) {
+          exhausted = true;
+          return;
+        }
+        if (emitted >= limit) return;
+        hint *= 2;
+      }
+    } finally {
+      const walked = this.walked(after, last, exhausted);
+      if (walked !== undefined && metered)
+        this.meter?.range(this.def.name, this.indexName ?? CREATION_INDEX, walked);
+    }
+  }
+
+  /**
+   * One call of the store's executor: the rows it hands on, the store's watched and the staged
+   * ones as the handler staged them, interleaved in walk order, the rows it read charged to the
+   * transaction and the collaborative fields a filter read disclosed.
+   */
+  private async execute(
+    plan: NonNullable<QueryStore["doc"]["plan"]>,
+    options: {
+      after: KeyTuple | undefined;
+      staged: PlanSpec["staged"];
+      take: number;
+      metered: boolean;
+      page?: PlanSpec["page"];
+      end?: KeyTuple;
+    },
+  ): Promise<{ docs: StoredDoc[]; read: PlanRead }> {
+    const { def } = this;
+    const watch = this.watcher();
+    const meter = options.metered ? this.meter : undefined;
+    const merge = watch ? this.disclosure?.fields(def.name) : undefined;
+    const key = (tuple: KeyTuple | undefined) => tuple?.map((value) => column(value, "index key"));
+    const after = key(options.after);
+    const end = key(options.end);
+    const read = await plan.read({
+      table: def.name,
+      ...(this.indexName === undefined ? {} : { index: this.indexName }),
+      ...(this.bounds === undefined ? {} : { bounds: this.bounds }),
+      order: this.orderDir,
+      ...(after === undefined ? {} : { after }),
+      ...(merge === undefined ? {} : { merge }),
+      filters: this.filters,
+      declared: watch ? (def.mergeFields ?? []).map(({ field }) => field) : [],
+      staged: options.staged,
+      shadowed: this.activeOverlay()?.hidden() ?? [],
+      take: options.take,
+      ...(options.page === undefined ? {} : { page: options.page }),
+      ...(end === undefined ? {} : { end }),
+      budget: meter?.budget ?? { rows: Infinity, bytes: Infinity },
+      hosted: meter?.hosted(def) ?? 0,
+    });
+    meter?.charge(def, read.read, read.bytes);
+    if (read.disclosed.length > 0) this.disclosure?.touch(def.name, read.disclosed);
+    this.recordPage(read.docs);
+    const docs: StoredDoc[] = [];
+    const handed: Handed = [];
+    let at = 0;
+    for (const source of read.order) {
+      const doc = source === 0 ? read.docs[at++] : options.staged[source - 1]?.doc;
+      if (doc === undefined)
+        throw new EmbeddedInvariantError(`the ${def.name} plan handed on a row it did not read`);
+      docs.push(source !== 0 ? Value.clone(doc) : watch ? watch(doc, handed) : doc);
+    }
+    return { docs, read };
+  }
+
+  /** The staged rows inside the query's range and past `after`, in its order, each with its key. */
+  private stagedRows(after: KeyTuple | undefined): PlanSpec["staged"] {
+    const overlay = this.activeOverlay();
+    if (overlay === undefined) return [];
+    const orderFields = this.orderFields();
+    return [...this.staged(overlay, orderFields, after)].map((doc) => ({
+      doc,
+      key: this.key(doc, orderFields).map((value) => column(value, "index key")),
+    }));
+  }
+
+  /** Whether `doc` passes every filter, as JavaScript evaluates them. */
+  private passes(doc: StoredDoc): boolean {
+    this.tests ??= this.filters.map((json) => Expression.decode(json));
+    return this.tests.every((test) => test.passes(doc));
   }
 
   /**
@@ -755,7 +964,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
    */
   private walked(
     after: KeyTuple | undefined,
-    last: StoredDoc | undefined,
+    last: KeyTuple | undefined,
     exhausted: boolean,
   ): Interval | undefined {
     if (!exhausted && last === undefined) return undefined;
@@ -776,10 +985,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const descending = this.orderDir === "desc";
     const side = descending ? -1 : 1;
     const start: End | undefined = after === undefined ? undefined : { key: after, side };
-    const stop: End | undefined =
-      exhausted || last === undefined
-        ? undefined
-        : { key: this.key(last, this.orderFields()), side };
+    const stop: End | undefined = exhausted || last === undefined ? undefined : { key: last, side };
     return descending
       ? { lower: stop ?? lower, upper: start ?? upper }
       : { lower: start ?? lower, upper: stop ?? upper };
@@ -869,7 +1075,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         this.tracker?.doc?.(this.def.name, stored._id);
         const doc = watch ? watch(stored, together) : stored;
         this.scores.set(doc._id, ranked.scores[at] ?? 0);
-        if (!this.predicates.every((predicate) => predicate(doc))) continue;
+        if (!this.passes(doc)) continue;
         kept.push(doc);
         out.push(doc);
         answered = (limit !== undefined && kept.length >= limit) || enough?.(kept) === true;
@@ -1065,8 +1271,8 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   }
 
   /** Records a page's reads with the tracker. */
-  private recordPage(page: DocPage): void {
-    for (const doc of page.docs) this.tracker?.doc?.(this.def.name, doc._id);
+  private recordPage(docs: readonly StoredDoc[]): void {
+    for (const doc of docs) this.tracker?.doc?.(this.def.name, doc._id);
     this.tracker?.authority?.readRange(this.indexName !== undefined);
   }
 

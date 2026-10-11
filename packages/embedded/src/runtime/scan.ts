@@ -83,16 +83,37 @@ export class Scan<Row extends object> {
     returned: number,
     cursor: (row: Row) => string,
   ): Pick<PaginationResult<unknown>, "splitCursor" | "pageStatus"> {
-    const { maximumRowsRead, maximumBytesRead } = this.options;
-    const middle = this.rows.length > 2 ? this.rows[Math.floor(this.rows.length / 2)] : undefined;
-    const recommended =
-      this.rows.length > (Math.min(maximumRowsRead ?? Infinity, Meter.ROWS) * 3) / 4 ||
-      this.bytes > (Math.min(maximumBytesRead ?? Infinity, Meter.BYTES) * 3) / 4 ||
-      returned > SOFT_PAGE_ROWS;
+    const { middle } = this;
     return {
       splitCursor: middle === undefined ? null : cursor(middle),
-      pageStatus: this.cut ? "SplitRequired" : recommended ? "SplitRecommended" : null,
+      pageStatus: this.status(returned),
     };
+  }
+
+  /** The row a page splits after, once it read more than two. */
+  get middle(): Row | undefined {
+    return this.rows.length > 2 ? this.rows[Math.floor(this.rows.length / 2)] : undefined;
+  }
+
+  /** The page's status, having handed on `returned` rows. */
+  status(returned: number): PaginationResult<unknown>["pageStatus"] {
+    return Scan.status(this.options, this.cut, this.rows.length, this.bytes, returned);
+  }
+
+  /** A page's status: cut by a limit, past three quarters of one, or neither. */
+  static status(
+    options: Pick<PaginationOptions, "maximumRowsRead" | "maximumBytesRead">,
+    cut: boolean,
+    rows: number,
+    bytes: number,
+    returned: number,
+  ): PaginationResult<unknown>["pageStatus"] {
+    const { maximumRowsRead, maximumBytesRead } = options;
+    const recommended =
+      rows > (Math.min(maximumRowsRead ?? Infinity, Meter.ROWS) * 3) / 4 ||
+      bytes > (Math.min(maximumBytesRead ?? Infinity, Meter.BYTES) * 3) / 4 ||
+      returned > SOFT_PAGE_ROWS;
+    return cut ? "SplitRequired" : recommended ? "SplitRecommended" : null;
   }
 }
 

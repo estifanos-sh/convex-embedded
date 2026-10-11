@@ -7,7 +7,8 @@ import type {
   Query,
   QueryInitializer,
 } from "convex/server";
-import { hostedError } from "../lib/error";
+import { errorMessage, hostedError } from "../lib/error";
+import { Expression } from "../lib/expression";
 
 import { jsonToConvex, type JSONValue } from "convex/values";
 
@@ -50,7 +51,10 @@ interface Source {
   index: string;
   range: Range;
   order: "asc" | "desc";
-  /** Each `filter` as a row test: a seek reads its rows unfiltered, to count them as Convex does. */
+  /**
+   * Each `filter` as a row test over the expression convex-js serializes: a seek reads its rows
+   * unfiltered, to count them as Convex does.
+   */
   predicates: readonly ((row: GenericDocument) => boolean)[];
 }
 
@@ -110,7 +114,15 @@ export class ProjectedQuery implements HostedQuery {
     const make = this.make;
     // Hosted queries narrow through one object; `filter` keeps the query's own type.
     this.make = () => make().filter(predicate) as HostedQuery;
-    this.source.predicates = [...this.source.predicates, Filter.compile(predicate)];
+    const expression = Expression.decode(Filter.serialize(predicate));
+    const test = (row: GenericDocument): boolean => {
+      try {
+        return expression.passes(row);
+      } catch (error) {
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", errorMessage(error));
+      }
+    };
+    this.source.predicates = [...this.source.predicates, test];
     return this;
   }
 

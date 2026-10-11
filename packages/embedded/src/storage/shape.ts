@@ -1,5 +1,5 @@
 import type { UserIdentity } from "convex/server";
-import type { Value as ConvexValue } from "convex/values";
+import { jsonToConvex, type JSONValue, type Value as ConvexValue } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError, storageError } from "../lib/error";
 import { ADMISSION_CODES } from "../merge/refusal";
@@ -19,6 +19,8 @@ import type {
   IdMapping,
   MergeFieldDef,
   MergeOp,
+  PlanRead,
+  PlanSpec,
   ReadSpec,
   RemoteMutationSettlement,
   RemoteScope,
@@ -31,7 +33,7 @@ import type {
   WriteBatch,
 } from "./types";
 import { Rows } from "./rows";
-import { pendingColumn } from "./types";
+import { PENDING_COMMIT_TS, pendingColumn } from "./types";
 
 /*
  * What crosses to an artifact as the call table declares it (`./call`), and what comes back. An
@@ -169,6 +171,150 @@ export function encodeSpec(spec: ReadSpec): Call.ReadSpec {
     encoded.resumeAfterKey = spec.resumeAfterKey.map((value) => scalar(value));
   if (spec.merge !== undefined) encoded.merge = [...spec.merge];
   return encoded;
+}
+
+/** The largest count the call table carries, which stands for no bound. */
+const U32_MAX = 0xffff_ffff;
+
+function count(value: number): number {
+  return Math.min(Math.max(0, Math.floor(value)), U32_MAX);
+}
+
+/**
+ * A plan's bounds: unlike a page read's, an end bounded against `undefined` crosses as one, so the
+ * store walks the range exactly.
+ */
+function planBounds(value: Bound[] | undefined): Call.Bound[] | undefined {
+  return value?.map((bound): Call.Bound => {
+    if (bound.kind === "eq") return { kind: "eq", value: scalar(bound.value) };
+    const range: Call.Bound = { kind: "range" };
+    if (bound.lowerInclusive !== undefined) {
+      range.lower = scalar(bound.lower);
+      if (bound.lowerInclusive) range.lowerInclusive = true;
+    }
+    if (bound.upperInclusive !== undefined) {
+      range.upper = scalar(bound.upper);
+      if (bound.upperInclusive) range.upperInclusive = true;
+    }
+    return range;
+  });
+}
+
+const OPERATIONS: ReadonlySet<string> = new Set([
+  "eq",
+  "neq",
+  "lt",
+  "lte",
+  "gt",
+  "gte",
+  "add",
+  "sub",
+  "mul",
+  "div",
+  "mod",
+  "neg",
+  "not",
+  "and",
+  "or",
+]);
+
+function malformed(): never {
+  throw new EmbeddedInvalidArgumentError("invalid filter expression");
+}
+
+/** A serialized filter expression as the store evaluates it, each operand list as written. */
+function encodeFilter(json: JSONValue): Call.FilterExpr {
+  const fields = typeof json === "object" && json !== null && !Array.isArray(json) ? json : {};
+  const [entry, ...rest] = Object.entries(fields);
+  if (entry === undefined || rest.length > 0) malformed();
+  const [key, operand] = entry;
+  const op = key.slice(1);
+  if (key === "$field") {
+    if (typeof operand !== "string") malformed();
+    return { kind: "field", path: operand };
+  }
+  if (key === "$literal") {
+    const undefinedLiteral =
+      typeof operand === "object" &&
+      operand !== null &&
+      !Array.isArray(operand) &&
+      Object.keys(operand).length === 1 &&
+      "$undefined" in operand;
+    return undefinedLiteral
+      ? { kind: "literal" }
+      : { kind: "literal", value: jsonToConvex(operand as JSONValue) };
+  }
+  if (!OPERATIONS.has(op) || operand === undefined) malformed();
+  // `$neg` and `$not` take one operand; the rest a list.
+  const args = op === "neg" || op === "not" ? [operand] : operand;
+  if (!Array.isArray(args)) malformed();
+  return { kind: "apply", op: op as Call.FilterOp, args: args.map(encodeFilter) };
+}
+
+export function encodePlanSpec(spec: PlanSpec): Call.PlanSpec {
+  const encoded: Call.PlanSpec = {
+    table: spec.table,
+    order: spec.order,
+    filters: spec.filters.map(encodeFilter),
+    declared: [...spec.declared],
+    staged: spec.staged.map(({ doc: { _id, _creationTime, ...fields }, key }) => ({
+      id: _id,
+      creationTime: _creationTime,
+      fields: encodeDocData(fields),
+      key: key.map((value) => scalar(value)),
+    })),
+    shadowed: [...spec.shadowed],
+    take: count(spec.take),
+    budgetRows: count(spec.budget.rows),
+    budgetBytes: count(spec.budget.bytes),
+    hosted: count(spec.hosted),
+  };
+  if (spec.index !== undefined) encoded.index = spec.index;
+  const bounds = planBounds(spec.bounds);
+  if (bounds !== undefined) encoded.bounds = bounds;
+  if (spec.after !== undefined) encoded.after = spec.after.map((value) => scalar(value));
+  if (spec.merge !== undefined) encoded.merge = [...spec.merge];
+  if (spec.page !== undefined) {
+    const { rows, bytes, pinned } = spec.page;
+    encoded.page = {
+      ...(rows === undefined ? {} : { rows: count(rows) }),
+      ...(bytes === undefined ? {} : { bytes: count(bytes) }),
+      ...(pinned ? { pinned } : {}),
+    };
+  }
+  if (spec.end !== undefined) encoded.end = spec.end.map((value) => scalar(value));
+  return encoded;
+}
+
+function column(value: Call.Scalar): ColValue {
+  switch (value.kind) {
+    case "null":
+      return null;
+    case "undefined":
+      return undefined;
+    case "commitTs":
+      return PENDING_COMMIT_TS;
+    default:
+      return value.value;
+  }
+}
+
+export function decodePlan(read: Call.PlanPage): PlanRead {
+  const key = (values: Call.Scalar[] | undefined) => values?.map(column);
+  return {
+    docs: decodePage(read.page).docs,
+    order: read.order,
+    staged: read.staged,
+    read: read.read,
+    bytes: read.bytes,
+    scanned: read.scanned,
+    after: key(read.after),
+    exhausted: read.exhausted,
+    cut: read.cut,
+    last: key(read.last),
+    middle: key(read.middle),
+    disclosed: read.disclosed,
+  };
 }
 
 export function encodeCountSpec(spec: CountSpec): Call.CountSpec {

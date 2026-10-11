@@ -43,6 +43,7 @@ mod lease;
 mod ledger;
 mod mutation;
 mod origin;
+mod plan;
 pub(crate) mod projection;
 mod records;
 mod references;

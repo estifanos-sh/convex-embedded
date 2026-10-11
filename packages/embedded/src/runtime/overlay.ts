@@ -29,6 +29,13 @@ export class Overlay {
     return this.rows.get(id);
   }
 
+  /** The ids of the stored rows a staged row or delete stands in for. */
+  hidden(): string[] {
+    return [...new Set([...this.rows.keys(), ...this.deleted])].filter(
+      (id) => !this.inserted.has(id),
+    );
+  }
+
   /** The staged rows ascending by `fields`, which end in `_id`; the handle never changes after. */
   ordered(fields: readonly string[]): Ordered<StoredDoc> {
     const key = fields.join("\0");

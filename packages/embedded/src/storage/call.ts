@@ -53,6 +53,69 @@ export interface CountSpec {
   index?: string;
   bounds?: Bound[];
 }
+export type FilterOp =
+  | "eq"
+  | "neq"
+  | "lt"
+  | "lte"
+  | "gt"
+  | "gte"
+  | "add"
+  | "sub"
+  | "mul"
+  | "div"
+  | "mod"
+  | "neg"
+  | "not"
+  | "and"
+  | "or";
+export type FilterExpr =
+  | { kind: "apply"; op: FilterOp; args: FilterExpr[] }
+  | { kind: "field"; path: string }
+  | { kind: "literal"; value?: ConvexValue };
+export interface PlanLimits {
+  rows?: number;
+  bytes?: number;
+  pinned?: boolean;
+}
+export interface StagedRow {
+  id: string;
+  creationTime: number;
+  fields: ConvexValue;
+  key: Scalar[];
+}
+export interface PlanSpec {
+  table: string;
+  index?: string;
+  bounds?: Bound[];
+  order: Order;
+  after?: Scalar[];
+  merge?: string[];
+  filters: FilterExpr[];
+  declared: string[];
+  staged: StagedRow[];
+  shadowed: string[];
+  take: number;
+  page?: PlanLimits;
+  end?: Scalar[];
+  budgetRows: number;
+  budgetBytes: number;
+  hosted: number;
+}
+export interface PlanPage {
+  page: Page;
+  order: number[];
+  staged: number;
+  read: number;
+  bytes: number;
+  scanned: number;
+  after?: Scalar[];
+  exhausted: boolean;
+  cut: boolean;
+  last?: Scalar[];
+  middle?: Scalar[];
+  disclosed: string[];
+}
 export interface SearchSpec {
   table: string;
   index: string;
@@ -590,6 +653,42 @@ function writeScalar(out: Writer, value: Scalar): void {
       return;
   }
 }
+function readScalar(input: Reader): Scalar {
+  switch (input.tag(7)) {
+    case 0: {
+      const result: Extract<Scalar, { kind: "null" }> = { kind: "null" };
+      return result;
+    }
+    case 1: {
+      const result: Extract<Scalar, { kind: "undefined" }> = { kind: "undefined" };
+      return result;
+    }
+    case 2: {
+      const $value = input.str();
+      const result: Extract<Scalar, { kind: "text" }> = { kind: "text", value: $value };
+      return result;
+    }
+    case 3: {
+      const $value = input.f64();
+      const result: Extract<Scalar, { kind: "real" }> = { kind: "real", value: $value };
+      return result;
+    }
+    case 4: {
+      const $value = input.bigint();
+      const result: Extract<Scalar, { kind: "int" }> = { kind: "int", value: $value };
+      return result;
+    }
+    case 5: {
+      const $value = input.bool();
+      const result: Extract<Scalar, { kind: "bool" }> = { kind: "bool", value: $value };
+      return result;
+    }
+    default: {
+      const result: Extract<Scalar, { kind: "commitTs" }> = { kind: "commitTs" };
+      return result;
+    }
+  }
+}
 function writeColumn(out: Writer, value: Column): void {
   out.str(value.name);
   writeScalar(out, value.value);
@@ -685,6 +784,196 @@ function writeCountSpec(out: Writer, value: CountSpec): void {
       writeBound(out, v0);
     }
   }
+}
+function writeFilterOp(out: Writer, value: FilterOp): void {
+  switch (value) {
+    case "eq":
+      out.u32(0);
+      return;
+    case "neq":
+      out.u32(1);
+      return;
+    case "lt":
+      out.u32(2);
+      return;
+    case "lte":
+      out.u32(3);
+      return;
+    case "gt":
+      out.u32(4);
+      return;
+    case "gte":
+      out.u32(5);
+      return;
+    case "add":
+      out.u32(6);
+      return;
+    case "sub":
+      out.u32(7);
+      return;
+    case "mul":
+      out.u32(8);
+      return;
+    case "div":
+      out.u32(9);
+      return;
+    case "mod":
+      out.u32(10);
+      return;
+    case "neg":
+      out.u32(11);
+      return;
+    case "not":
+      out.u32(12);
+      return;
+    case "and":
+      out.u32(13);
+      return;
+    case "or":
+      out.u32(14);
+      return;
+  }
+}
+function writeFilterExpr(out: Writer, value: FilterExpr): void {
+  switch (value.kind) {
+    case "apply":
+      out.u32(0);
+      writeFilterOp(out, value.op);
+      out.count(value.args.length);
+      for (const v0 of value.args) {
+        writeFilterExpr(out, v0);
+      }
+      return;
+    case "field":
+      out.u32(1);
+      out.str(value.path);
+      return;
+    case "literal":
+      out.u32(2);
+      if (value.value === undefined) out.byte(0);
+      else {
+        out.byte(1);
+        out.value(value.value);
+      }
+      return;
+  }
+}
+function writePlanLimits(out: Writer, value: PlanLimits): void {
+  if (value.rows === undefined || value.rows === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.u32(value.rows);
+  }
+  if (value.bytes === undefined || value.bytes === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.u32(value.bytes);
+  }
+  out.bool(value.pinned === true);
+}
+function writeStagedRow(out: Writer, value: StagedRow): void {
+  out.str(value.id);
+  out.f64(value.creationTime);
+  out.value(value.fields);
+  out.count(value.key.length);
+  for (const v0 of value.key) {
+    writeScalar(out, v0);
+  }
+}
+function writePlanSpec(out: Writer, value: PlanSpec): void {
+  out.str(value.table);
+  if (value.index === undefined || value.index === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.str(value.index);
+  }
+  if (value.bounds === undefined || value.bounds === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.count(value.bounds.length);
+    for (const v0 of value.bounds) {
+      writeBound(out, v0);
+    }
+  }
+  writeOrder(out, value.order);
+  if (value.after === undefined || value.after === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.count(value.after.length);
+    for (const v0 of value.after) {
+      writeScalar(out, v0);
+    }
+  }
+  if (value.merge === undefined || value.merge === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.count(value.merge.length);
+    for (const v0 of value.merge) {
+      out.str(v0);
+    }
+  }
+  out.count(value.filters.length);
+  for (const v0 of value.filters) {
+    writeFilterExpr(out, v0);
+  }
+  out.count(value.declared.length);
+  for (const v0 of value.declared) {
+    out.str(v0);
+  }
+  out.count(value.staged.length);
+  for (const v0 of value.staged) {
+    writeStagedRow(out, v0);
+  }
+  out.count(value.shadowed.length);
+  for (const v0 of value.shadowed) {
+    out.str(v0);
+  }
+  out.u32(value.take);
+  if (value.page === undefined || value.page === null) out.byte(0);
+  else {
+    out.byte(1);
+    writePlanLimits(out, value.page);
+  }
+  if (value.end === undefined || value.end === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.count(value.end.length);
+    for (const v0 of value.end) {
+      writeScalar(out, v0);
+    }
+  }
+  out.u32(value.budgetRows);
+  out.u32(value.budgetBytes);
+  out.u32(value.hosted);
+}
+function readPlanPage(input: Reader): PlanPage {
+  const $page = readPage(input);
+  const $order = input.list(() => input.u32());
+  const $staged = input.u32();
+  const $read = input.u32();
+  const $bytes = input.u32();
+  const $scanned = input.u32();
+  const $after = input.bool() ? input.list(() => readScalar(input)) : undefined;
+  const $exhausted = input.bool();
+  const $cut = input.bool();
+  const $last = input.bool() ? input.list(() => readScalar(input)) : undefined;
+  const $middle = input.bool() ? input.list(() => readScalar(input)) : undefined;
+  const $disclosed = input.list(() => input.str());
+  const result: PlanPage = {
+    page: $page,
+    order: $order,
+    staged: $staged,
+    read: $read,
+    bytes: $bytes,
+    scanned: $scanned,
+    exhausted: $exhausted,
+    cut: $cut,
+    disclosed: $disclosed,
+  };
+  if ($after !== undefined) result.after = $after;
+  if ($last !== undefined) result.last = $last;
+  if ($middle !== undefined) result.middle = $middle;
+  return result;
 }
 function writeSearchSpec(out: Writer, value: SearchSpec): void {
   out.str(value.table);
@@ -2237,8 +2526,12 @@ function requestDocPageRead(out: Writer, spec: ReadSpec): void {
   out.u32(27);
   writeReadSpec(out, spec);
 }
-function requestDocCountRead(out: Writer, spec: CountSpec): void {
+function requestDocPlanRead(out: Writer, spec: PlanSpec): void {
   out.u32(28);
+  writePlanSpec(out, spec);
+}
+function requestDocCountRead(out: Writer, spec: CountSpec): void {
+  out.u32(29);
   writeCountSpec(out, spec);
 }
 function requestDocSearchRead(
@@ -2247,7 +2540,7 @@ function requestDocSearchRead(
   rows: number,
   merge?: readonly string[],
 ): void {
-  out.u32(29);
+  out.u32(30);
   writeSearchSpec(out, spec);
   out.u32(rows);
   if (merge === undefined || merge === null) out.byte(0);
@@ -2267,7 +2560,7 @@ function requestDocSearchRowsRead(
   version: number,
   merge?: readonly string[],
 ): void {
-  out.u32(30);
+  out.u32(31);
   out.str(table);
   out.count(ids.length);
   for (const v0 of ids) {
@@ -2288,26 +2581,26 @@ function requestDocSearchRowsRead(
   }
 }
 function requestDocReadBatch(out: Writer, requests: readonly DocReadRequest[]): void {
-  out.u32(31);
+  out.u32(32);
   out.count(requests.length);
   for (const v0 of requests) {
     writeDocReadRequest(out, v0);
   }
 }
 function requestDocStep(out: Writer): void {
-  out.u32(32);
+  out.u32(33);
 }
 function requestDocBaseRead(out: Writer, table: string, id: string): void {
-  out.u32(33);
+  out.u32(34);
   out.str(table);
   out.str(id);
 }
 function requestMergeManifestRead(out: Writer, field: FieldRef): void {
-  out.u32(34);
+  out.u32(35);
   writeFieldRef(out, field);
 }
 function requestMergeFieldHas(out: Writer, field: FieldRef): void {
-  out.u32(35);
+  out.u32(36);
   writeFieldRef(out, field);
 }
 function requestMergeFieldReadBatch(
@@ -2315,7 +2608,7 @@ function requestMergeFieldReadBatch(
   field: FieldRef,
   requests: readonly MergeRead[],
 ): void {
-  out.u32(36);
+  out.u32(37);
   writeFieldRef(out, field);
   out.count(requests.length);
   for (const v0 of requests) {
@@ -2323,35 +2616,35 @@ function requestMergeFieldReadBatch(
   }
 }
 function requestMergeFieldWriter(out: Writer, request: AuthorRequest): void {
-  out.u32(37);
+  out.u32(38);
   writeAuthorRequest(out, request);
 }
 function requestWalFenceWrite(out: Writer): void {
-  out.u32(38);
-}
-function requestGateWrite(out: Writer): void {
   out.u32(39);
 }
-function requestGateDelete(out: Writer): void {
+function requestGateWrite(out: Writer): void {
   out.u32(40);
 }
-function requestMaintenanceWake(out: Writer, reason: MaintenanceWake): void {
+function requestGateDelete(out: Writer): void {
   out.u32(41);
+}
+function requestMaintenanceWake(out: Writer, reason: MaintenanceWake): void {
+  out.u32(42);
   writeMaintenanceWake(out, reason);
 }
 function requestMaintenanceStep(out: Writer, frames: number): void {
-  out.u32(42);
+  out.u32(43);
   out.u32(frames);
 }
 function requestMaintenanceDue(out: Writer): void {
-  out.u32(43);
+  out.u32(44);
 }
 function requestResultRead(out: Writer, key: string): void {
-  out.u32(44);
+  out.u32(45);
   out.str(key);
 }
 function requestResultSince(out: Writer, key: string, known?: Uint8Array): void {
-  out.u32(45);
+  out.u32(46);
   out.str(key);
   if (known === undefined || known === null) out.byte(0);
   else {
@@ -2360,43 +2653,43 @@ function requestResultSince(out: Writer, key: string, known?: Uint8Array): void 
   }
 }
 function requestResultDelete(out: Writer, key: string): void {
-  out.u32(46);
+  out.u32(47);
   out.str(key);
 }
 function requestIdWrite(out: Writer, mapping: IdMapping): void {
-  out.u32(47);
+  out.u32(48);
   writeIdMapping(out, mapping);
 }
 function requestIdRead(out: Writer, table: string, localId: string): void {
-  out.u32(48);
-  out.str(table);
-  out.str(localId);
-}
-function requestIdPending(out: Writer, table: string, localId: string): void {
   out.u32(49);
   out.str(table);
   out.str(localId);
 }
-function requestIdHostedRead(out: Writer, table: string, convexId: string): void {
+function requestIdPending(out: Writer, table: string, localId: string): void {
   out.u32(50);
   out.str(table);
-  out.str(convexId);
+  out.str(localId);
 }
-function requestIdHostedPeek(out: Writer, table: string, convexId: string): void {
+function requestIdHostedRead(out: Writer, table: string, convexId: string): void {
   out.u32(51);
   out.str(table);
   out.str(convexId);
 }
-function requestIdHostedAny(out: Writer, table: string): void {
+function requestIdHostedPeek(out: Writer, table: string, convexId: string): void {
   out.u32(52);
   out.str(table);
+  out.str(convexId);
 }
-function requestIdHostedLength(out: Writer, table: string): void {
+function requestIdHostedAny(out: Writer, table: string): void {
   out.u32(53);
   out.str(table);
 }
-function requestIdList(out: Writer, table: string, after: string | undefined, limit: number): void {
+function requestIdHostedLength(out: Writer, table: string): void {
   out.u32(54);
+  out.str(table);
+}
+function requestIdList(out: Writer, table: string, after: string | undefined, limit: number): void {
+  out.u32(55);
   out.str(table);
   if (after === undefined || after === null) out.byte(0);
   else {
@@ -2406,48 +2699,48 @@ function requestIdList(out: Writer, table: string, after: string | undefined, li
   out.u32(limit);
 }
 function requestFileStage(out: Writer): void {
-  out.u32(55);
+  out.u32(56);
 }
 function requestFileAppend(out: Writer, stage: number, piece: Uint8Array): void {
-  out.u32(56);
+  out.u32(57);
   out.i64(stage);
   out.bytes(piece);
 }
 function requestFileDiscard(out: Writer, stage: number): void {
-  out.u32(57);
+  out.u32(58);
   out.i64(stage);
 }
 function requestFileWrite(out: Writer, stage: number, input: FileStoreInput): void {
-  out.u32(58);
+  out.u32(59);
   out.i64(stage);
   writeFileStoreInput(out, input);
 }
 function requestFileBody(out: Writer, sha256: string): void {
-  out.u32(59);
+  out.u32(60);
   out.str(sha256);
 }
 function requestFileChunk(out: Writer, content: number, index: number): void {
-  out.u32(60);
+  out.u32(61);
   out.i64(content);
   out.u32(index);
 }
 function requestFileRead(out: Writer, storageId: string): void {
-  out.u32(61);
-  out.str(storageId);
-}
-function requestFileDelete(out: Writer, storageId: string): void {
   out.u32(62);
   out.str(storageId);
 }
-function requestFileList(out: Writer, walk: Walk): void {
+function requestFileDelete(out: Writer, storageId: string): void {
   out.u32(63);
+  out.str(storageId);
+}
+function requestFileList(out: Writer, walk: Walk): void {
+  out.u32(64);
   writeWalk(out, walk);
 }
 function requestFileWaiting(out: Writer): void {
-  out.u32(64);
+  out.u32(65);
 }
 function requestUploadList(out: Writer, after: string | undefined, limit: number): void {
-  out.u32(65);
+  out.u32(66);
   if (after === undefined || after === null) out.byte(0);
   else {
     out.byte(1);
@@ -2456,82 +2749,82 @@ function requestUploadList(out: Writer, after: string | undefined, limit: number
   out.u32(limit);
 }
 function requestScheduleWrite(out: Writer, job: ScheduledJob): void {
-  out.u32(66);
+  out.u32(67);
   writeScheduledJob(out, job);
 }
 function requestScheduleList(out: Writer, walk: Walk): void {
-  out.u32(67);
+  out.u32(68);
   writeWalk(out, walk);
 }
 function requestScheduleJobRead(out: Writer, jobId: string): void {
-  out.u32(68);
+  out.u32(69);
   out.str(jobId);
 }
 function requestScheduleWakeRead(out: Writer, local: boolean): void {
-  out.u32(69);
+  out.u32(70);
   out.bool(local);
 }
 function requestScheduleLeaseWrite(out: Writer, nowMs: number, local: boolean): void {
-  out.u32(70);
+  out.u32(71);
   out.i64(nowMs);
   out.bool(local);
 }
 function requestScheduleComplete(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(71);
+  out.u32(72);
   out.str(jobId);
   out.i64(nowMs);
 }
 function requestScheduleFail(out: Writer, jobId: string, nowMs: number, error: string): void {
-  out.u32(72);
+  out.u32(73);
   out.str(jobId);
   out.i64(nowMs);
   out.str(error);
 }
 function requestScheduleCancel(out: Writer, jobId: string, nowMs: number, local: boolean): void {
-  out.u32(73);
+  out.u32(74);
   out.str(jobId);
   out.i64(nowMs);
   out.bool(local);
 }
 function requestFenceWrite(out: Writer): void {
-  out.u32(74);
+  out.u32(75);
 }
 function requestRemoteStart(out: Writer, options: RemoteOptions): void {
-  out.u32(75);
+  out.u32(76);
   writeRemoteOptions(out, options);
 }
 function requestRemoteClose(out: Writer): void {
-  out.u32(76);
+  out.u32(77);
 }
 function requestRemotePull(out: Writer, localProgress: boolean): void {
-  out.u32(77);
+  out.u32(78);
   out.bool(localProgress);
 }
 function requestRemoteIdentity(out: Writer): void {
-  out.u32(78);
+  out.u32(79);
 }
 function requestRemoteScopeWrite(out: Writer, scope: Scope): void {
-  out.u32(79);
+  out.u32(80);
   writeScope(out, scope);
 }
 function requestRemoteNext(out: Writer): void {
-  out.u32(80);
+  out.u32(81);
 }
 function requestRemoteAnswer(out: Writer, id: number, reply: Uint8Array): void {
-  out.u32(81);
+  out.u32(82);
   out.u32(id);
   out.bytes(reply);
 }
 function requestRemoteFrame(out: Writer, message: string): void {
-  out.u32(82);
+  out.u32(83);
   out.str(message);
 }
 function requestRemoteClosed(out: Writer, reason: string): void {
-  out.u32(83);
+  out.u32(84);
   out.str(reason);
 }
 function requestRemoteWake(out: Writer): void {
-  out.u32(84);
+  out.u32(85);
 }
 
 export interface NativeClock {
@@ -2724,6 +3017,7 @@ export interface NativeDoc {
   held(table: string, id: string, fields: readonly string[]): string[];
   versionRead(table: string, id: string): Promise<number | null>;
   pageRead(spec: ReadSpec): Promise<Page>;
+  planRead(spec: PlanSpec): Promise<PlanPage>;
   countRead(spec: CountSpec): Promise<number | null>;
   searchRead(spec: SearchSpec, rows: number, merge?: readonly string[]): Promise<SearchRanked>;
   searchRowsRead(
@@ -2775,6 +3069,11 @@ class DocCalls implements NativeDoc {
     const out = new Writer();
     requestDocPageRead(out, spec);
     return Reader.reply(await this.transport.call(out.finish()), (input) => readPage(input));
+  }
+  async planRead(spec: PlanSpec): Promise<PlanPage> {
+    const out = new Writer();
+    requestDocPlanRead(out, spec);
+    return Reader.reply(await this.transport.call(out.finish()), (input) => readPlanPage(input));
   }
   async countRead(spec: CountSpec): Promise<number | null> {
     const out = new Writer();

@@ -177,6 +177,11 @@ export class Disclosure {
     return row;
   }
 
+  /** Records `fields` of `table` read where the store read them for the handler, a filter's. */
+  touch(table: string, fields: Iterable<string>): void {
+    for (const field of fields) this.#mark(table, field);
+  }
+
   /** A read the store moved under after the handler took some of it: the run goes again. */
   stale(): void {
     this.#stale = true;
