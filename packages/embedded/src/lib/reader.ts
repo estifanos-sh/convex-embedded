@@ -18,12 +18,16 @@ const SHORT_TEXT = 12;
  * canonical encoding the Rust reader does, and reads bytes as views of the message, not copies.
  */
 export class Reader {
-  private readonly view: DataView;
+  #view: DataView | undefined;
   private at = 0;
   #measured = 0;
 
-  constructor(private readonly message: Uint8Array) {
-    this.view = new DataView(message.buffer, message.byteOffset, message.byteLength);
+  constructor(private readonly message: Uint8Array) {}
+
+  /** A view over the message, made when a float is first read: most messages hold none. */
+  private get view(): DataView {
+    const { message } = this;
+    return (this.#view ??= new DataView(message.buffer, message.byteOffset, message.byteLength));
   }
 
   /** The answer a reply carries, read by `read`, or the failure it reports thrown. */

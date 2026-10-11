@@ -14,12 +14,16 @@ const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 /** The encoder of the call protocol (`crates/binding`): one growing buffer every value appends to. */
 export class Writer {
   private buffer: Uint8Array<ArrayBuffer>;
-  private view: DataView;
+  #view: DataView | undefined;
   private at = 0;
 
   constructor(capacity = 64) {
     this.buffer = new Uint8Array(capacity);
-    this.view = new DataView(this.buffer.buffer);
+  }
+
+  /** A view over the buffer, made when a float is first written: most messages hold none. */
+  private get view(): DataView {
+    return (this.#view ??= new DataView(this.buffer.buffer));
   }
 
   /** An answer: the ok status, then what `write` writes of `value`. */
@@ -53,7 +57,7 @@ export class Writer {
     const grown = new Uint8Array(Math.max(needed, this.buffer.length * 2));
     grown.set(this.buffer.subarray(0, this.at));
     this.buffer = grown;
-    this.view = new DataView(grown.buffer);
+    this.#view = undefined;
   }
 
   byte(value: number): void {
