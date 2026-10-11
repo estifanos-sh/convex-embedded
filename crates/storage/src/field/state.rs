@@ -796,38 +796,28 @@ impl MergeField {
         read(&engine)
     }
 
-    /// Judges and admits a group this field just authored, decoded once for both.
+    /// Judges and admits a group this field just authored, decoded once for both. It is judged
+    /// on the field itself, never a copy: every author discards the field it authored into when
+    /// the group is refused, so a refusal the engine records goes with it.
     fn admit_authored(&mut self, kind: MergeFieldKind, frame: &[u8]) -> Result<(), StorageError> {
         let group = Arc::new(decode_group(frame).map_err(|error| {
             StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
         })?);
-        self.validate_decoded(kind, &group, frame)?;
-        self.admit_frame(kind, group, frame, false, merge::engine::Later::default())
-    }
-
-    fn validate_decoded(
-        &self,
-        kind: MergeFieldKind,
-        group: &Group,
-        frame: &[u8],
-    ) -> Result<(), StorageError> {
         if group.lineage != self.lineage {
             return Err(StorageError::Inadmissible(Refusal::ForeignField));
         }
         if self.held_frame_matches(&group.id, frame)? {
             return Ok(());
         }
-        let judge = |mut candidate: Engine| {
-            authorable(&candidate, group)?;
-            candidate.deliver(group);
-            candidate
-                .refusal(&group.id)
-                .map_or(Ok(()), |refusal| Err(StorageError::Inadmissible(refusal)))
-        };
         if self.is_empty() {
-            return judge(Engine::new(root_kind(kind), engine_seed()).scoped(self.lineage));
+            authorable(
+                &Engine::new(root_kind(kind), engine_seed()).scoped(self.lineage),
+                &group,
+            )?;
+        } else {
+            self.with_materialized_engine(kind, |engine| authorable(engine, &group))?;
         }
-        self.with_materialized_engine(kind, |engine| judge(engine.clone()))
+        self.admit_frame(kind, group, frame, false, merge::engine::Later::default())
     }
 
     /// A count root's exact sum.

@@ -330,7 +330,7 @@ impl Txn<'_> {
                 match rendered {
                     Some(Ok(value)) => self.merge_rendered_value_write(manifest, value)?,
                     Some(Err(doc)) => {
-                        self.merge_projection_write(manifest, doc)?;
+                        self.merge_projection_write(manifest, doc, false)?;
                     }
                     None => {}
                 }

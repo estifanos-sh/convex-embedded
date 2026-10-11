@@ -185,12 +185,14 @@ impl Txn<'_> {
     }
 
     /// Write the projection of a root text `doc` at `manifest`'s version, answering what its
-    /// update changed ([`changes`]); `None` is a text built whole, whose every word a search
-    /// index must read again. A projection already at the version stands, and changed nothing.
+    /// update changed ([`changes`]) when a search index over the text, `searched`, reads it;
+    /// `None` is a text built whole, whose every word a search index must read again. A
+    /// projection already at the version stands, and changed nothing.
     pub(super) fn merge_projection_write(
         &self,
         manifest: &MergeFieldManifest,
         doc: &MergeField,
+        searched: bool,
     ) -> Result<Option<Vec<(String, String)>>, StorageError> {
         let changed = if self
             .merge_projection_root(manifest, Projected::Root)?
@@ -198,7 +200,7 @@ impl Txn<'_> {
         {
             Some(Vec::new())
         } else {
-            self.merge_projection_text(manifest, doc, Address::Root, Projected::Root)?
+            self.merge_projection_text(manifest, doc, Address::Root, Projected::Root, searched)?
         };
         doc.text_projected(manifest.kind, &[Address::Root], manifest.version)?;
         Ok(changed)
@@ -213,6 +215,7 @@ impl Txn<'_> {
         doc: &MergeField,
         container: Address,
         text: Projected,
+        searched: bool,
     ) -> Result<Option<Vec<(String, String)>>, StorageError> {
         let stored = self.merge_projection_stored(manifest, text)?;
         let superseded = stored
@@ -252,7 +255,11 @@ impl Txn<'_> {
                     )?;
                     full = located.whole;
                     if !full {
-                        changed = Some(changes(&located.windows, &store, &scalars)?);
+                        changed = Some(if searched {
+                            changes(&located.windows, &store, &scalars)?
+                        } else {
+                            Vec::new()
+                        });
                     }
                     Ok(root)
                 }

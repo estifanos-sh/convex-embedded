@@ -549,8 +549,9 @@ impl Txn<'_> {
         doc: &MergeField,
     ) -> Result<(), StorageError> {
         if manifest.kind == crate::types::MergeFieldKind::Text {
-            let changed = self.merge_projection_write(manifest, doc)?;
-            if self.searched(manifest)? {
+            let searched = self.searched(manifest)?;
+            let changed = self.merge_projection_write(manifest, doc, searched)?;
+            if searched {
                 self.search_text(manifest, doc, changed.as_deref())?;
             }
             return Ok(());

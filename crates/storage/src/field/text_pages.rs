@@ -1,9 +1,10 @@
 //! A text container's rendered scalars as content-addressed pages: the device's paged, persistent
 //! projection of one text field.
 //!
-//! The projection is derived. It is built from the engine that canonical history hydrates and is
-//! verified page by page against the digests its root names; a page that does not hash to the
-//! digest its parent names is refused, never served.
+//! The projection is derived. It is built from the engine that canonical history hydrates, and
+//! each page enters the store, which only the device's own build writes, named by its digest: a
+//! page is verified on entry, and the store's checksums hold it after, so a read finds pages by
+//! the digests its root names and never hashes them again.
 //!
 //! Leaves follow the text order's chunks: each chunk's visible scalars are one or more leaves
 //! under the chunk's page. Above the chunks the pages form a tree whose every level groups the
@@ -21,7 +22,7 @@ use merge::hash::{HashMap, HashSet};
 
 use crate::keyspace::search::TERM_BYTES;
 
-use merge::engine::{MaterializedTextMark, MaterializedTextScalar, TextProjectionChanges};
+use merge::engine::{MaterializedTextScalar, TextProjectionChanges};
 use merge::protocol::CanonicalValue;
 
 use sha2::{Digest, Sha256};
@@ -419,6 +420,16 @@ impl Out {
     fn bytes(&mut self, value: &[u8]) {
         self.count(value.len());
         self.0.extend_from_slice(value);
+    }
+
+    /// `bytes` as the hex text [`Self::text`] writes of `merge::bytes::hex(bytes)`.
+    fn hex(&mut self, bytes: &[u8]) {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        self.count(bytes.len() * 2);
+        for byte in bytes {
+            self.0.push(DIGITS[usize::from(byte >> 4)]);
+            self.0.push(DIGITS[usize::from(byte & 0x0f)]);
+        }
     }
 }
 
@@ -1357,7 +1368,7 @@ impl TextRoot {
                 let count = leaf.len();
                 leaves.push(Leaf {
                     count,
-                    digest: pages.put(encode(&runs(&std::mem::take(leaf)))),
+                    digest: pages.put(leaf_page(&std::mem::take(leaf))),
                 });
             }
             Ok(())
@@ -1418,21 +1429,17 @@ fn named(text: &str) -> Result<PageDigest, StorageError> {
     Ok(digest)
 }
 
-/// The page named `expected`, read into `out` once it hashes to it.
+/// The page named `expected`, read into `out`.
 fn page(
     store: &dyn PageStore,
     expected: &PageDigest,
     out: &mut Vec<u8>,
 ) -> Result<(), StorageError> {
-    if !store.read_into(expected, out)? {
-        return Err(corrupt("a named page is missing"));
+    if store.read_into(expected, out)? {
+        Ok(())
+    } else {
+        Err(corrupt("a named page is missing"))
     }
-    if digest(out) != *expected {
-        return Err(corrupt(
-            "a page does not hash to the digest its parent names",
-        ));
-    }
-    Ok(())
 }
 
 /// Hands the digest each item of a node, chunk or leaf list page names to `visit`, read in
@@ -1460,11 +1467,6 @@ fn fetch<T: Paged>(store: &dyn PageStore, named: &str) -> Result<Vec<T>, Storage
     let bytes = store
         .read(&expected)?
         .ok_or_else(|| corrupt("a named page is missing"))?;
-    if digest(&bytes) != expected {
-        return Err(corrupt(
-            "a page does not hash to the digest its parent names",
-        ));
-    }
     let mut input = In(&bytes);
     let items = (|| {
         let count = input.count()?;
@@ -1477,38 +1479,41 @@ fn fetch<T: Paged>(store: &dyn PageStore, named: &str) -> Result<Vec<T>, Storage
     items.ok_or_else(|| corrupt("a page does not decode"))
 }
 
-fn mark(mark: &MaterializedTextMark) -> Mark {
-    Mark {
-        key: mark.key.clone(),
-        operation: merge::bytes::hex(mark.operation_id.as_bytes()),
-        value: mark.value.clone(),
-    }
-}
-
-/// A leaf's scalars as the runs they form: an insertion's consecutive offsets, under the same
-/// marks, share one run.
-pub(super) fn runs(scalars: &[MaterializedTextScalar]) -> Vec<Run> {
-    let mut runs: Vec<Run> = Vec::new();
-    let mut last: Option<&MaterializedTextScalar> = None;
-    for scalar in scalars {
-        let id = scalar.scalar_id;
-        let continues = last.is_some_and(|previous| {
-            previous.marks == scalar.marks
-                && previous.scalar_id.operation_id == id.operation_id
-                && previous.scalar_id.scalar_offset.checked_add(1) == Some(id.scalar_offset)
-        });
-        match runs.last_mut() {
-            Some(run) if continues => run.text.push(scalar.value),
-            _ => {
-                runs.push(Run {
-                    insert: merge::bytes::hex(id.operation_id.as_bytes()),
-                    first: id.scalar_offset,
-                    text: scalar.value.to_string(),
-                    marks: scalar.marks.iter().map(mark).collect(),
-                });
-            }
+/// A leaf page of `scalars`, as [`encode`] writes their runs: an insertion's consecutive
+/// offsets, under the same marks, share one run. It is written straight from the scalars, so a
+/// leaf of one-scalar runs (a keystroke each) costs its page, not an allocation a run.
+pub(super) fn leaf_page(scalars: &[MaterializedTextScalar]) -> Vec<u8> {
+    let continues = |previous: &MaterializedTextScalar, scalar: &MaterializedTextScalar| {
+        previous.marks == scalar.marks
+            && previous.scalar_id.operation_id == scalar.scalar_id.operation_id
+            && previous.scalar_id.scalar_offset.checked_add(1)
+                == Some(scalar.scalar_id.scalar_offset)
+    };
+    let starts = |at: usize| at == 0 || !continues(&scalars[at - 1], &scalars[at]);
+    let mut out = Out(Vec::new());
+    out.count((0..scalars.len()).filter(|at| starts(*at)).count());
+    let mut at = 0;
+    while let Some(first) = scalars.get(at) {
+        let mut end = at + 1;
+        while end < scalars.len() && !starts(end) {
+            end += 1;
         }
-        last = Some(scalar);
+        let run = &scalars[at..end];
+        out.hex(first.scalar_id.operation_id.as_bytes());
+        out.count(usize::from(first.scalar_id.scalar_offset));
+        out.count(run.iter().map(|scalar| scalar.value.len_utf8()).sum());
+        for scalar in run {
+            let mut utf8 = [0; 4];
+            out.0
+                .extend_from_slice(scalar.value.encode_utf8(&mut utf8).as_bytes());
+        }
+        out.count(first.marks.len());
+        for mark in &first.marks {
+            out.text(&mark.key);
+            out.hex(mark.operation_id.as_bytes());
+            out.bytes(&super::canonical::Canonical::encode(&mark.value));
+        }
+        at = end;
     }
-    runs
+    out.0
 }
