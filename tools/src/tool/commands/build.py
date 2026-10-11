@@ -329,10 +329,14 @@ class Build(Command):
                 "CARGO_UNSTABLE_BUILD_STD_FEATURES": "optimize_for_size",
             },
         )
-        Flags(log, "lsm", "lsm").verify(
-            Flags.profile(self.workspace.root / "Cargo.toml", profile, self.shell.env),
-            std="optimize_for_size",
-        )
+        settings = Flags.profile(self.workspace.root / "Cargo.toml", profile, self.shell.env)
+        overrides = settings.pop("package", {})
+        # The root is one of the profile's overridden packages, which cargo builds by its override
+        # and strips of debuginfo alone, as it does every overridden package; no other one is in
+        # its graph.
+        own = overrides.get("lsm", {}) if isinstance(overrides, dict) else {}
+        settings = {key: value for key, value in settings.items() if key != "strip"} | own
+        Flags(log, "lsm", "lsm").verify(settings, std="optimize_for_size")
         output = self.workspace.package / "dist/lsm"
         output.mkdir(parents=True, exist_ok=True)
         artifact = output / "lsm.wasm"

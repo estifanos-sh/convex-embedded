@@ -71,10 +71,7 @@ export interface Subject {
   /** An assignee's issues by `updatedAt`: read only to verify what writes moved. */
   assigned(assignee: string, limit: number): Promise<unknown>;
   update(position: number, priority: number, updatedAt: number): Promise<void>;
-  /**
-   * Makes every write acknowledged so far durable; a subject whose only fence is its durable close
-   * closes here, and `close` then does nothing.
-   */
+  /** Makes every write acknowledged so far durable. */
   fence(): Promise<void>;
   /** Closes the store durably: every acknowledged write survives a power cut once it returns. */
   close(): Promise<void>;

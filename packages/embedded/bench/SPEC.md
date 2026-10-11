@@ -91,7 +91,7 @@ the load is timed through everything the subject needs to be durable and quiesce
 
 | Subject      | Strict fence                               | Grouped commit / final fence                                               |
 | ------------ | ------------------------------------------ | -------------------------------------------------------------------------- |
-| `embedded`   | none in the public client: refused         | a commit / `client.close()` (the only fence)                               |
+| `embedded`   | `client.flush()` after each write          | a commit / one `client.flush()`                                            |
 | `indexeddb`  | `durability: "strict"` on each transaction | `"relaxed"` / one strict transaction                                       |
 | `turso`      | `PRAGMA synchronous = FULL` (read back)    | `synchronous = NORMAL` (read back) / `FULL` and `wal_checkpoint(TRUNCATE)` |
 | `lsm-engine` | a log sync in each commit                  | an unsynced commit / one log sync                                          |

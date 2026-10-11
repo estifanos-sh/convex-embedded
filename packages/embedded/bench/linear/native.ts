@@ -19,7 +19,7 @@ import type { Batch, Dataset } from "./data";
 import { Footprint } from "./footprint";
 import * as files from "./local/files";
 import type { IoCount, Memory } from "./probe";
-import type { Fields, Subject } from "./subject";
+import type { Durability, Fields, Subject } from "./subject";
 
 /**
  * The embedded store in a Node process, through the addon an application loads: the client the
@@ -32,13 +32,13 @@ export class NativeSubject implements Subject, Fields {
   readonly certificate = {
     role: "product",
     thread: "worker",
-    strict:
-      "the client has no per-write persistence fence: a commit is synced only by a durable close",
-    fence: "durable close (client.close)",
+    strict: null,
+    fence: "client.flush() after each write; grouped: one client.flush()",
     rows: "Convex documents in the engine's binary codec, with the schema's indexes",
     build: "production",
   } as const;
   private client: EmbeddedClient | undefined;
+  private durability: Durability = "grouped";
   private readonly app = new LinearApp(() => {
     const client = this.opened();
     return {
@@ -75,7 +75,8 @@ export class NativeSubject implements Subject, Fields {
     this.app.minted = JSON.parse(await readFile(this.ids, "utf8")) as Ids;
   }
 
-  async open(): Promise<void> {
+  async open(durability: Durability = "grouped"): Promise<void> {
+    this.durability = durability;
     await mkdir(dirname(this.path), { recursive: true });
     const { artifact, path } = this;
     const client = new EmbeddedClient({
@@ -131,8 +132,9 @@ export class NativeSubject implements Subject, Fields {
     return this.app.assigned(assignee, limit);
   }
 
-  update(position: number, priority: number, updatedAt: number): Promise<void> {
-    return this.app.update(position, priority, updatedAt);
+  async update(position: number, priority: number, updatedAt: number): Promise<void> {
+    await this.app.update(position, priority, updatedAt);
+    if (this.durability === "strict") await this.opened().flush();
   }
 
   mutation(
@@ -154,9 +156,8 @@ export class NativeSubject implements Subject, Fields {
     return this.opened().action(files.fileUrl, { id });
   }
 
-  /** The client's only persistence fence is its durable close. */
   fence(): Promise<void> {
-    return this.close();
+    return this.opened().flush();
   }
 
   async close(): Promise<void> {

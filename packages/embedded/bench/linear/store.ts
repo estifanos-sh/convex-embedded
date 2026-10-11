@@ -7,7 +7,7 @@ import { LinearApp } from "./app";
 import type { Batch, Dataset } from "./data";
 import * as files from "./local/files";
 import type { IoCount, Memory } from "./probe";
-import { opfsBytes, type Certificate, type Fields, type Subject } from "./subject";
+import { opfsBytes, type Certificate, type Durability, type Fields, type Subject } from "./subject";
 
 /** The files the store keeps beside its storage path: its engine's pool. */
 const STORE_SUFFIXES = ["", ...Array.from({ length: 47 }, (_, at) => `-${at + 1}`)];
@@ -30,6 +30,7 @@ export class StoreSubject implements Subject, Fields {
   readonly certificate: Certificate;
   readonly fields: Fields = this;
   private client: ConvexEmbeddedClient | undefined;
+  private durability: Durability = "grouped";
   private readonly app = new LinearApp(() => {
     const client = this.opened();
     return {
@@ -52,10 +53,8 @@ export class StoreSubject implements Subject, Fields {
     this.certificate = {
       role: name === "embedded" ? "product" : "diagnostic",
       thread: "worker",
-      strict:
-        "the browser client has no per-write persistence fence: a commit is written through " +
-        "the OPFS handle but synced only by a durable close",
-      fence: "durable close (client.close)",
+      strict: null,
+      fence: "client.flush() after each write; grouped: one client.flush()",
       rows: "Convex documents in the engine's binary codec, with the schema's indexes",
       build: worker.swap === undefined ? "production" : "dev",
     };
@@ -75,7 +74,8 @@ export class StoreSubject implements Subject, Fields {
   }
 
   /** Opens the client; a store that is not ready and durable aborts the race. */
-  async open(): Promise<void> {
+  async open(durability: Durability = "grouped"): Promise<void> {
+    this.durability = durability;
     localStorage.setItem("convex-embedded.storageId", this.storageId);
     const client = this.create();
     await client.open();
@@ -115,8 +115,9 @@ export class StoreSubject implements Subject, Fields {
     return this.app.assigned(assignee, limit);
   }
 
-  update(position: number, priority: number, updatedAt: number): Promise<void> {
-    return this.app.update(position, priority, updatedAt);
+  async update(position: number, priority: number, updatedAt: number): Promise<void> {
+    await this.app.update(position, priority, updatedAt);
+    if (this.durability === "strict") await this.opened().flush();
   }
 
   mutation(
@@ -138,9 +139,8 @@ export class StoreSubject implements Subject, Fields {
     return this.opened().action(files.fileUrl, { id });
   }
 
-  /** The browser client's only persistence fence is its durable close. */
   fence(): Promise<void> {
-    return this.close();
+    return this.opened().flush();
   }
 
   async close(): Promise<void> {
