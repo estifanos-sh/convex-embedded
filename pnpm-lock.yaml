@@ -40,8 +40,8 @@ catalogs:
       specifier: ^0.15.0
       version: 0.15.0
     '@tursodatabase/database-wasm':
-      specifier: ^0.8.1
-      version: 0.8.1
+      specifier: ^0.8.2
+      version: 0.8.2
     '@types/node':
       specifier: ^26.6.3
       version: 26.6.3
@@ -356,7 +356,7 @@ importers:
         version: 2.2.8
       '@tursodatabase/database-wasm':
         specifier: 'catalog:'
-        version: 0.8.1
+        version: 0.8.2
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.3
@@ -2682,14 +2682,14 @@ packages:
       react: ^17.0.0 || ^18.0.0 || ^19.0.0
       react-dom: ^17.0.0 || ^18.0.0 || ^19.0.0
 
-  '@tursodatabase/database-common@0.8.1':
-    resolution: {integrity: sha512-l1XrojOmYVme5YHpEmDT2V4iavt5prNCimOS/bhg1FbmmQPM2HE59/6LcNRIaGwXoqHpBojoRflOTw+eZ3WxoA==}
+  '@tursodatabase/database-common@0.8.2':
+    resolution: {integrity: sha512-1G0n/ZDhQELm/lu/tOHUmJZsLBxSK2k8OVXqS/WPJD70wTaFjaWY8C4UBe/AjfOzkhE3qbiUUMRv4Fbt5cDnew==}
 
-  '@tursodatabase/database-wasm-common@0.8.1':
-    resolution: {integrity: sha512-0stwi4qLU8ZF1ki87wG+9kwS5Wng6lF6hC3zUEfmWhlvqjjfajie+xmjxNOfkIxlQFcCJodk/2ThjW9FdxYTDg==}
+  '@tursodatabase/database-wasm-common@0.8.2':
+    resolution: {integrity: sha512-yNOXch59SJGyeCDwUGCUroelLLp8IPyvPwBRqBVUrBYumf9pEsvxhm2fD9ck2trKgMUpMwTYdZEUBXs14XOOrw==}
 
-  '@tursodatabase/database-wasm@0.8.1':
-    resolution: {integrity: sha512-ioez95VLFScyCQqJhpcQcM4M32L/BWeWwvXACbAQkSfLRuk0IXjZcd80azZlhlAGw/JaYDrgfQmIZHdU0mGi9g==}
+  '@tursodatabase/database-wasm@0.8.2':
+    resolution: {integrity: sha512-wUZzINVEzzf2nbtq5/dnRZFZg9hfqj4zPjnWsO+5A/1QazeZotJp7AwklLNtjx72ovZCkdaoezfutcJc1dlB3w==}
 
   '@tybys/wasm-util@0.10.4':
     resolution: {integrity: sha512-W3c4gRigFS0T/Ma4qIYF3GDAc5AQdHb1yL5znJT1Zv1YaD9Kitx656wBjvr19qbiosmZT8lWDM5BEMynUqX65A==}
@@ -8483,18 +8483,18 @@ snapshots:
     transitivePeerDependencies:
       - '@floating-ui/dom'
 
-  '@tursodatabase/database-common@0.8.1': {}
+  '@tursodatabase/database-common@0.8.2': {}
 
-  '@tursodatabase/database-wasm-common@0.8.1':
+  '@tursodatabase/database-wasm-common@0.8.2':
     dependencies:
       '@emnapi/core': 1.8.1
       '@emnapi/runtime': 1.8.1
       '@napi-rs/wasm-runtime': 1.0.7
 
-  '@tursodatabase/database-wasm@0.8.1':
+  '@tursodatabase/database-wasm@0.8.2':
     dependencies:
-      '@tursodatabase/database-common': 0.8.1
-      '@tursodatabase/database-wasm-common': 0.8.1
+      '@tursodatabase/database-common': 0.8.2
+      '@tursodatabase/database-wasm-common': 0.8.2
 
   '@tybys/wasm-util@0.10.4':
     dependencies:

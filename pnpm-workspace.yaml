@@ -17,7 +17,7 @@ catalog:
   "@vitest/browser-playwright": ^5.0.1
   playwright: ^1.63.0
   # A subject of the Linear bench alone (bench/); shipped code never imports it.
-  "@tursodatabase/database-wasm": ^0.8.1
+  "@tursodatabase/database-wasm": ^0.8.2
   # The engines the merge trace race (bench/merge) runs ours beside; shipped code never imports them.
   yjs: ^13.6.33
   loro-crdt: ^1.16.4
