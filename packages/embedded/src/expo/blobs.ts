@@ -1,4 +1,5 @@
 import BlobManager from "react-native/Libraries/Blob/BlobManager";
+import { has } from "react-native/Libraries/Blob/BlobRegistry";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { number, record, text } from "../lib/record";
 import { getWallTime } from "../lib/time";
@@ -20,6 +21,14 @@ export class ExpoBlobs implements BlobSurface {
    * and nothing else need hold one while the module reads it.
    */
   private readonly reading = new Set<Blob>();
+  /**
+   * The bytes the blob module holds for each file a read handed out, by the file's local id, whose
+   * bytes never change. On Android the module holds them as one Java array, so a read while a Blob
+   * over them lives shares them as `slice` does, through the Blob's collector, instead of copying
+   * the file onto the heap again. They are gone once Hermes collects the collector or every Blob
+   * over them is closed.
+   */
+  private readonly held = new Map<string, Held>();
 
   constructor(private readonly native: NativeStoreObject) {
     this.url = new ExpoUrls(native);
@@ -42,14 +51,42 @@ export class ExpoBlobs implements BlobSurface {
   }
 
   async read(key: string, contentType: string | undefined): Promise<Blob | undefined> {
+    const type = contentType ?? "";
+    const held = this.held.get(key);
+    const collector = held?.collector.deref();
+    if (held !== undefined && collector !== undefined && has(held.blobId) !== false)
+      return BlobManager.createFromOptions({
+        blobId: held.blobId,
+        offset: 0,
+        size: held.size,
+        type,
+        lastModified: getWallTime(),
+        __collector: collector,
+      });
+    this.held.delete(key);
     const exported = await this.native.exportBlob(key);
     if (exported === null) return undefined;
-    return BlobManager.createFromOptions({
+    const blob = BlobManager.createFromOptions({
       blobId: exported.blobId,
       offset: 0,
       size: exported.size,
-      type: contentType ?? "",
+      type,
       lastModified: getWallTime(),
     });
+    const made = record(record(record(blob)?.data)?.__collector);
+    if (made !== undefined)
+      this.held.set(key, {
+        blobId: exported.blobId,
+        size: exported.size,
+        collector: new WeakRef(made),
+      });
+    return blob;
   }
+}
+
+/** A file's bytes in the blob module, and the collector that releases them. */
+interface Held {
+  readonly blobId: string;
+  readonly size: number;
+  readonly collector: WeakRef<object>;
 }
