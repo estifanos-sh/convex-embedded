@@ -3,6 +3,7 @@ import { Platform } from "react-native";
 import { Linear } from "../../../packages/embedded/bench/linear/data";
 import { Race } from "../../../packages/embedded/bench/linear/measure";
 import { linearSizes } from "../../../packages/embedded/bench/linear/sizes";
+import { Reconnect } from "./reconnect";
 import { DeviceSubject } from "./subject";
 
 /** The prefix of every line the run logs, which `tool demo diagnose` reads off the device's log. */
@@ -14,9 +15,22 @@ const WORKLOADS = ["text", "items", "files"] as const;
 
 /**
  * The bench's field and file workloads on this device, each row logged as one JSON line under
- * `MARK` as it lands, an `error` line for a workload that failed, then a `done` line.
+ * `MARK` as it lands, an `error` line for a workload that failed, then a `done` line. A build given
+ * a deployment (`EXPO_PUBLIC_EMBEDDED_BENCH_URL`) runs the reconnect check against it instead.
  */
 export async function run(): Promise<void> {
+  const url = process.env.EXPO_PUBLIC_EMBEDDED_BENCH_URL;
+  if (url !== undefined && url !== "") {
+    try {
+      await new Reconnect(url, MARK).check(`reconnect-${Date.now()}.sqlite3`);
+    } catch (error) {
+      const detail =
+        error instanceof Error ? `${error.message}\n${error.stack ?? ""}` : String(error);
+      console.log(`${MARK} error ${JSON.stringify({ workload: "reconnect", detail })}`);
+    }
+    console.log(`${MARK} done`);
+    return;
+  }
   const race = new Race(
     {
       name: Platform.OS,

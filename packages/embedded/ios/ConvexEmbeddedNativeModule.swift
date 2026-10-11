@@ -13,6 +13,7 @@ public final class ConvexEmbeddedNativeModule: Module {
     qos: .userInitiated,
     attributes: .concurrent
   )
+  private static let hold = Hold()
 
   public func definition() -> ModuleDefinition {
     Name("ConvexEmbeddedNative")
@@ -33,6 +34,16 @@ public final class ConvexEmbeddedNativeModule: Module {
     // footprint now and at its peak, which is what the system's memory limit acts on.
     Function("memory") {
       try Self.memory()
+    }
+
+    // Diagnostics for the reconnect check, outside the package's API: while held, no socket
+    // hands the replication client a frame, so its reader stops as it does behind a slow client.
+    Function("hold") {
+      Self.hold.close()
+    }
+
+    Function("release") {
+      Self.hold.open()
     }
 
     AsyncFunction("open") { (path: String, selectorKey: String, defaultIdentityKey: String) in
@@ -81,7 +92,10 @@ public final class ConvexEmbeddedNativeModule: Module {
       // JavaScript between: each is read only once the client took the one before it.
       AsyncFunction("socketOpen") {
         (store: ConvexEmbeddedNativeStore, id: Int, url: String, headers: [String: String], promise: Promise) in
-        store.sockets.open(id, url: url, headers: headers, frame: { try store.frame($0) }, promise: promise)
+        store.sockets.open(id, url: url, headers: headers, frame: { text in
+          Self.hold.pass()
+          return try store.frame(text)
+        }, promise: promise)
       }
       AsyncFunction("socketGone") { (store: ConvexEmbeddedNativeStore, id: Int, promise: Promise) in
         store.sockets.gone(id, promise: promise)
@@ -667,6 +681,31 @@ private final class Pump: NSObject, StreamDelegate {
     done = true
     output.close()
     output.remove(from: .current, forMode: .default)
+  }
+}
+
+/// A gate the diagnostics close to keep every socket's reader waiting before it hands a frame on.
+final class Hold {
+  private let condition = NSCondition()
+  private var closed = false
+
+  func close() {
+    condition.lock()
+    closed = true
+    condition.unlock()
+  }
+
+  func open() {
+    condition.lock()
+    closed = false
+    condition.broadcast()
+    condition.unlock()
+  }
+
+  func pass() {
+    condition.lock()
+    while closed { condition.wait() }
+    condition.unlock()
   }
 }
 

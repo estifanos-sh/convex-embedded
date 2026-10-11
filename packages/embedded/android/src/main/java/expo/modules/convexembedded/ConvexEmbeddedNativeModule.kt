@@ -17,6 +17,8 @@ import java.net.URI
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Request
@@ -27,6 +29,8 @@ import okhttp3.WebSocketListener
 import okio.BufferedSink
 
 class ConvexEmbeddedNativeModule : Module() {
+  private val hold = Hold()
+
   override fun definition() = ModuleDefinition {
     Name("ConvexEmbeddedNative")
 
@@ -46,6 +50,16 @@ class ConvexEmbeddedNativeModule : Module() {
     // now and at its peak, from /proc/self/status.
     Function("memory") {
       memory()
+    }
+
+    // Diagnostics for the reconnect check, outside the package's API: while held, no socket
+    // hands the replication client a frame, so its reader stops as it does behind a slow client.
+    Function("hold") {
+      hold.close()
+    }
+
+    Function("release") {
+      hold.open()
     }
 
     AsyncFunction("open") { path: String, selectorKey: String, defaultIdentityKey: String ->
@@ -99,7 +113,7 @@ class ConvexEmbeddedNativeModule : Module() {
       // The replication client's socket, owned here so its frames reach the client with no
       // JavaScript between: each is read only once the client took the one before it.
       AsyncFunction("socketOpen") { store: ConvexEmbeddedNativeStore, id: Int, url: String, headers: Map<String, String>, promise: Promise ->
-        store.sockets.open(id, url, headers, { store.frame(it) }, promise)
+        store.sockets.open(id, url, headers, { hold.pass(); store.frame(it) }, promise)
       }
       AsyncFunction("socketGone") { store: ConvexEmbeddedNativeStore, id: Int, promise: Promise ->
         store.sockets.gone(id, promise)
@@ -366,6 +380,24 @@ class Files private constructor(private val directory: File) {
 }
 
 /** The replication client's sockets, by the id the JavaScript host gave each. */
+/** A gate the diagnostics close to keep every socket's reader waiting before it hands a frame on. */
+private class Hold {
+  private val lock = ReentrantLock()
+  private val opened = lock.newCondition()
+  private var closed = false
+
+  fun close() = lock.withLock { closed = true }
+
+  fun open() = lock.withLock {
+    closed = false
+    opened.signalAll()
+  }
+
+  fun pass() = lock.withLock {
+    while (closed) opened.await()
+  }
+}
+
 class Sockets {
   private val open = ConcurrentHashMap<Int, Socket>()
 
