@@ -1,0 +1,24 @@
+[package]
+name = "proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Protocol v19's device for text fields, prototyped: author-assigned ids, records against a base, the visible digest, and a canonical branch in the store with a walker-rebased overlay"
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+lsm = { workspace = true }
+sha2 = { workspace = true }
+value = { workspace = true }
+walker = { workspace = true }
+
+[dev-dependencies]
+base64 = { workspace = true }
+heap = { workspace = true }
+serde_json = { workspace = true }

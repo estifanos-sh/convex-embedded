@@ -12,6 +12,7 @@ members = [
   "crates/heap",
   "crates/race",
   "crates/walker",
+  "crates/proto",
 ]
 
 [workspace.package]
