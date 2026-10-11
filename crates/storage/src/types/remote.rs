@@ -502,15 +502,17 @@ impl Rejection {
         if let Some(nested) = super::DocumentSize::nested(1 + data.nesting()) {
             return Some(nested);
         }
-        let code = Self::Rejected.code();
-        let receipt = 2
-            + ("error".len() + 1)
-            + (2 + code.len())
-            + ("data".len() + 1)
-            + data.size()
-            + super::DocumentSize::CREATION_BYTES
-            + super::DocumentSize::id(super::DocumentSize::SHORTEST_ID);
-        super::DocumentSize::refusal(receipt)
+        let receipt = value::Object::from([
+            (
+                "error",
+                value::Value::String(Self::Rejected.code().to_owned()),
+            ),
+            ("data", data.clone()),
+        ]);
+        super::DocumentSize::refusal(super::DocumentSize::fields(
+            &receipt,
+            value::Limits::SHORTEST_ID,
+        ))
     }
 
     /// What the settled mutation keeps as its error: the code, and an inadmissible append's

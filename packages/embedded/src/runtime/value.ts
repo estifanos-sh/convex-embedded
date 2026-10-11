@@ -11,16 +11,12 @@ import {
 } from "convex/values";
 import { pendingColumn } from "../storage/types";
 import { DocumentSize } from "../lib/size";
+import { LIMITS } from "../lib/limits";
 
 // convex-backend `crates/convex/sync_types/src/identifier.rs`, `crates/value/src/{array,object,size}.rs`
 // and `crates/common/src/document.rs`; convex-js `src/values/value.ts`.
-const MAX_FIELD_NAME_LENGTH = 1024;
 const MIN_INT64 = -(1n << 63n);
 const MAX_INT64 = (1n << 63n) - 1n;
-const MAX_ARRAY_LENGTH = 8192;
-const MAX_OBJECT_FIELDS = 1024;
-const MAX_NESTING = 64;
-const MAX_DOCUMENT_NESTING = 16;
 const MAX_VALUE_FOR_ERROR_LENGTH = 16384;
 const SYSTEM_FIELDS = 2;
 
@@ -169,7 +165,7 @@ export class Value {
     }
     // The fields arrive whole, then `_id` and `_creationTime` join one at a time, so the first
     // to cross the bound is refused as its 1,025th.
-    if (count > MAX_OBJECT_FIELDS) Walk.crowded(MAX_OBJECT_FIELDS + 1);
+    if (count > LIMITS.objectFields) Walk.crowded(LIMITS.objectFields + 1);
     const nested = Value.nested(walk.nesting);
     if (nested !== undefined) throw new EmbeddedInvalidArgumentError(nested);
     return { value, pending: walk.pending, bytes: size.document };
@@ -191,8 +187,8 @@ export class Value {
 
   /** Convex's refusal of a document nested `nesting` levels deep, or `undefined` when within. */
   static nested(nesting: number): string | undefined {
-    return nesting > MAX_DOCUMENT_NESTING
-      ? `Document is too nested (nested ${nesting} levels deep > maximum nesting ${MAX_DOCUMENT_NESTING})`
+    return nesting > LIMITS.documentNesting
+      ? `Document is too nested (nested ${nesting} levels deep > maximum nesting ${LIMITS.documentNesting})`
       : undefined;
   }
 
@@ -338,14 +334,14 @@ class Walk {
   /** Convex's refusal of an object holding `count` fields. */
   static crowded(count: number): never {
     throw new EmbeddedInvalidArgumentError(
-      `Object has too many fields (${count} > maximum number ${MAX_OBJECT_FIELDS})`,
+      `Object has too many fields (${count} > maximum number ${LIMITS.objectFields})`,
     );
   }
 
-  /** Convex's refusal of a value nested past {@link MAX_NESTING}, which it meets building the 65th level. */
+  /** Convex's refusal of a value nested past `valueNesting`, which it meets building the 65th level. */
   private static nested(path: string): never {
     throw new EmbeddedInvalidArgumentError(
-      `${path}: Value is too nested (nested ${MAX_NESTING + 1} levels deep > maximum nesting ${MAX_NESTING})`,
+      `${path}: Value is too nested (nested ${LIMITS.valueNesting + 1} levels deep > maximum nesting ${LIMITS.valueNesting})`,
     );
   }
 
@@ -427,14 +423,14 @@ class Walk {
       this.aliasable = false;
       return copy ? Value.clone(value) : value;
     }
-    if (depth >= MAX_NESTING) Walk.nested(path);
+    if (depth >= LIMITS.valueNesting) Walk.nested(path);
     this.nesting = Math.max(this.nesting, depth + 1);
     const view = Reflect.get(value, Value.view) === true;
     if (view) this.views = true;
     // An observed view reads through to the document it wraps, marker and all, but is not it.
     const stored: unknown = view ? undefined : Reflect.get(value, Value.stored);
     if (stored instanceof StoredMark && this.size === undefined) {
-      if (depth + 1 + stored.depth > MAX_NESTING) Walk.nested(path);
+      if (depth + 1 + stored.depth > LIMITS.valueNesting) Walk.nested(path);
       this.nesting = Math.max(this.nesting, depth + 1 + stored.depth);
       return value;
     }
@@ -442,9 +438,9 @@ class Walk {
     if (!frozen) this.aliasable = false;
     const shared = frozen && !view;
     if (Array.isArray(value)) {
-      if (value.length > MAX_ARRAY_LENGTH) {
+      if (value.length > LIMITS.arrayItems) {
         throw new EmbeddedInvalidArgumentError(
-          `${path}: Array length is too long (${value.length} > maximum length ${MAX_ARRAY_LENGTH})`,
+          `${path}: Array length is too long (${value.length} > maximum length ${LIMITS.arrayItems})`,
         );
       }
       let out: unknown[] | undefined =
@@ -462,9 +458,9 @@ class Walk {
     const fields = Value.plain(value);
     if (!fields) Walk.unsupported(value, path);
     const keys = Object.keys(fields);
-    if (keys.length > MAX_OBJECT_FIELDS) {
+    if (keys.length > LIMITS.objectFields) {
       const count = keys.filter((key) => fields[key] !== undefined).length;
-      if (count > MAX_OBJECT_FIELDS) Walk.crowded(count);
+      if (count > LIMITS.objectFields) Walk.crowded(count);
     }
     let out: Record<string, unknown> | undefined = copy && !shared ? {} : undefined;
     for (let index = 0; index < keys.length; index += 1) {
@@ -539,9 +535,9 @@ class Walk {
 
 /** convex-js `validateObjectField`: the rules every object key holds, a document's own included. */
 function fieldName(key: string, path: string): void {
-  if (key.length > MAX_FIELD_NAME_LENGTH) {
+  if (key.length > LIMITS.fieldNameLength) {
     throw new EmbeddedInvalidArgumentError(
-      `${path}: Field name ${key} exceeds maximum field name length ${MAX_FIELD_NAME_LENGTH}.`,
+      `${path}: Field name ${key} exceeds maximum field name length ${LIMITS.fieldNameLength}.`,
     );
   }
   if (key.startsWith("$")) {

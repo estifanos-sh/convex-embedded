@@ -3,7 +3,6 @@ import {
   type Clock,
   ClockTrie,
   type ContextLeaf,
-  MAX_CHANGES,
   MissingNode,
   type Paths,
   Witness,
@@ -12,6 +11,7 @@ import { binary, buffer, concat } from "../../merge/identity.js";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Unanswerable } from "./history.js";
 import { groupAt } from "../../merge/identity.js";
+import { LIMITS } from "../../lib/limits";
 
 type Field = Doc<"fields">;
 
@@ -99,12 +99,12 @@ export class Nodes<Ctx extends QueryCtx = QueryCtx> {
    * The witness a group `actor` authors on `clock`, the field's whole clock, carries: against
    * whichever base leaves the fewest changes — the actor's own previous group or the group placed
    * highest, each read back from the context its row names — as `Clock.witness` chooses on a
-   * device. `undefined` when neither leaves at most `MAX_CHANGES`.
+   * device. `undefined` when neither leaves at most `witnessChanges`.
    */
   async witness(clock: Clock, actor: Uint8Array): Promise<Witness | undefined> {
     const current = clock.context.trie();
     let best: Witness | undefined;
-    let limit = MAX_CHANGES;
+    let limit: number = LIMITS.witnessChanges;
     const leaves = [current.get(actor), await this.run(() => current.highest())];
     for (const leaf of leaves) {
       if (leaf === undefined) continue;

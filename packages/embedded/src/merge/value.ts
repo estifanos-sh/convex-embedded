@@ -3,6 +3,7 @@ import { compareBytes, concat, hex } from "./identity.js";
 import { record } from "../lib/record";
 import { refuse } from "./refusal.js";
 import { compareText } from "./priority.js";
+import { LIMITS } from "../lib/limits";
 
 /**
  * The `merge` production value body codec.
@@ -31,9 +32,6 @@ const ACTOR_BYTES = 16;
 /** A magnitude is at most 256 bits, so the descriptor's length nibble tops out at 32. */
 const MAX_BIGINT_MAGNITUDE_BYTES = 32;
 const SIGN_BIT = 0x80;
-/** Container nesting is bounded so a decoder cannot be driven into unbounded recursion. */
-const MAX_DEPTH = 16;
-const MAX_ARRAY_ITEMS = 8192;
 const MAX_OBJECT_ENTRIES = 1024;
 /** The one NaN this codec admits; every other NaN bit pattern is noncanonical. */
 const CANONICAL_NAN = 0x7ff8_0000_0000_0000n;
@@ -130,17 +128,17 @@ export function decodeValue(reader: ByteReader, depth = 0): MergeValue {
       return { kind: "container", operationId };
     }
     case TAG_ARRAY: {
-      if (depth >= MAX_DEPTH) refuse("limitExceeded", "valueNesting");
+      if (depth >= LIMITS.fieldDepth) refuse("limitExceeded", "valueNesting");
       const count = reader.vu32();
       // Counted before any item is read, so an over-large count is reported as the bound it
       // broke rather than as the truncation that reading it would have produced.
-      if (count > MAX_ARRAY_ITEMS) refuse("limitExceeded", "arrayItems");
+      if (count > LIMITS.arrayItems) refuse("limitExceeded", "arrayItems");
       const items: MergeValue[] = [];
       for (let index = 0; index < count; index += 1) items.push(decodeValue(reader, depth + 1));
       return { kind: "array", items };
     }
     case TAG_OBJECT: {
-      if (depth >= MAX_DEPTH) refuse("limitExceeded", "valueNesting");
+      if (depth >= LIMITS.fieldDepth) refuse("limitExceeded", "valueNesting");
       const count = reader.vu32();
       if (count > MAX_OBJECT_ENTRIES) refuse("limitExceeded", "objectEntries");
       const entries: { key: string; value: MergeValue }[] = [];

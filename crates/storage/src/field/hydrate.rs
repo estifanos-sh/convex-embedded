@@ -67,9 +67,6 @@ pub(crate) fn canonical(value: &value::Value) -> CanonicalValue {
     }
 }
 
-/// The scalars one insertion may hold: its last scalar's offset is a `u16` of at most 65,535.
-const MAX_INSERTED_SCALARS: usize = 65_536;
-
 /// A text seed as consecutive insertions of the seed group, each anchored after the last scalar of
 /// the one before, so a text longer than one insertion may hold is still one canonical seed.
 fn text_seed(text: &str) -> Vec<AuthoredOperation> {
@@ -81,7 +78,7 @@ fn text_seed(text: &str) -> Vec<AuthoredOperation> {
         // The text is cut where the next insertion's first scalar starts, never decoded whole.
         let end = rest
             .char_indices()
-            .nth(MAX_INSERTED_SCALARS)
+            .nth(value::Limits::INSERTION_SCALARS)
             .map_or(rest.len(), |(at, _)| at);
         let (run, tail) = rest.split_at(end);
         rest = tail;

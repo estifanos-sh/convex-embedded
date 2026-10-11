@@ -1221,6 +1221,7 @@ dependencies = [
  "base64",
  "imbl",
  "sha2",
+ "value",
 ]
 
 [[package]]
@@ -1614,6 +1615,7 @@ dependencies = [
  "merge",
  "serde_json",
  "thiserror 2.0.21",
+ "value",
  "yrs",
 ]
 

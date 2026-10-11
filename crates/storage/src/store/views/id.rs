@@ -2,9 +2,6 @@ use super::{scoped, subviews};
 
 use crate::store::{IdMapping, Ident, StorageError, TablePlacement};
 
-/// The shortest hosted id, a deployment table numbered below 128.
-const SHORTEST_HOSTED_ID: usize = 31;
-
 /// The meta key a table's hosted id length is kept under, with the snapshot that showed it.
 pub(crate) const HOSTED_TABLE_META: &str = "hosted_table:";
 
@@ -94,10 +91,10 @@ impl Hosted<'_> {
         self.store.snapshot(|txn| {
             Ident::decode(table)?;
             if txn.store().def(table)?.placement != TablePlacement::Replicated {
-                return Ok(SHORTEST_HOSTED_ID);
+                return Ok(value::Limits::SHORTEST_ID);
             }
             let Some(held) = txn.read_meta(&format!("{HOSTED_TABLE_META}{table}"))? else {
-                return Ok(SHORTEST_HOSTED_ID);
+                return Ok(value::Limits::SHORTEST_ID);
             };
             let length = held
                 .get(..4)
@@ -106,7 +103,7 @@ impl Hosted<'_> {
                 .ok_or_else(|| {
                     StorageError::Invariant(format!("hosted id length of {table} is not 12 bytes"))
                 })?;
-            Ok(usize::try_from(u32::from_le_bytes(length)).unwrap_or(SHORTEST_HOSTED_ID))
+            Ok(usize::try_from(u32::from_le_bytes(length)).unwrap_or(value::Limits::SHORTEST_ID))
         })
     }
 

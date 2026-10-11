@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{Object, Reader, Refusal, Writer};
+use crate::{Limits, Object, Reader, Refusal, Writer};
 
 const NULL: u8 = 0;
 const INT64: u8 = 1;
@@ -15,11 +15,6 @@ const COMMIT_TS: u8 = 9;
 
 /// The one NaN a value encodes: every NaN reads back as this one, so equal values have equal bytes.
 const NAN: u64 = 0x7ff8_0000_0000_0000;
-
-/// How deep a value may nest, which bounds the decoder's stack. It is no second depth law: a row
-/// is verified at Convex's 16 levels when the device writes it and arrives at 16 from Convex, and
-/// only an internal wrapper of a row (a revision's value, say) nests past that.
-pub const MAX_DEPTH: usize = 64;
 
 /// A Convex value, and the one encoding the product carries it in: a tag byte, then the payload.
 ///
@@ -158,7 +153,9 @@ impl Value {
             TRUE => Self::Boolean(true),
             STRING => Self::String(input.str()?),
             BYTES => Self::Bytes(input.bytes()?),
-            ARRAY | OBJECT if depth >= MAX_DEPTH => {
+            // The decoder's stack bound, no second depth law: a row is verified at Convex's 16 levels
+            // when the device writes it, and only an internal wrapper of a row nests past that.
+            ARRAY | OBJECT if depth >= Limits::VALUE_NESTING => {
                 return Err(input.refusal_at(at, "a value nested within the depth limit"));
             }
             ARRAY => Self::Array(input.list(&mut |input| Self::nested(input, depth + 1))?),
@@ -188,8 +185,12 @@ impl Value {
     /// terminator, and each object field its name and a separator. Walked without recursion.
     #[must_use]
     pub fn size(&self) -> usize {
+        Self::sum(vec![self])
+    }
+
+    /// The sizes of the values on `stack` and of everything they hold, summed.
+    pub(crate) fn sum(mut stack: Vec<&Self>) -> usize {
         let mut bytes = 0;
-        let mut stack = vec![self];
         while let Some(next) = stack.pop() {
             bytes += match next {
                 Self::Null | Self::Boolean(_) => 1,
@@ -202,7 +203,7 @@ impl Value {
                 }
                 Self::Object(fields) => {
                     stack.extend(fields.values());
-                    2 + fields.keys().map(|name| name.len() + 1).sum::<usize>()
+                    fields.node()
                 }
             };
         }

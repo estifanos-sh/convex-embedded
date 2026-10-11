@@ -15,9 +15,7 @@ import { CONTAINER_KINDS, type ContainerKind } from "./operation";
 import { scalarLength } from "./diff";
 import { encodeMagnitude } from "./value";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
-
-/** The commands one plan holds, as the device store's `AUTHOR_PLAN_MAX_COMMANDS` bounds it. */
-const PLAN_COMMANDS = 256;
+import { LIMITS } from "../lib/limits";
 
 declare const planBrand: unique symbol;
 declare const setRootBrand: unique symbol;
@@ -525,9 +523,9 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
   }
 
   #push(command: Command): number {
-    if (this.#commands.length >= PLAN_COMMANDS)
+    if (this.#commands.length >= LIMITS.groupCommands)
       throw new EmbeddedInvalidArgumentError(
-        `A mutation edits one field with at most ${PLAN_COMMANDS} commands`,
+        `A mutation edits one field with at most ${LIMITS.groupCommands} commands`,
       );
     this.#commands.push(command);
     return this.#commands.length - 1;

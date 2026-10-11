@@ -2,8 +2,7 @@ import { ConvexError, v, type Infer } from "convex/values";
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
 
 import type { Installation } from "./installation";
-
-const MAX_MERGE_WITNESSES = 8_192;
+import { LIMITS } from "../lib/limits";
 
 function refused(message: string): ConvexError<{ code: string; message: string }> {
   return new ConvexError({ code: "EMBEDDED_READ_WITNESS", message });
@@ -52,9 +51,9 @@ export function mergeWitnesses(
       });
     }
   }
-  if (merge.length > MAX_MERGE_WITNESSES) {
+  if (merge.length > LIMITS.mergeWitnesses) {
     throw refused(
-      `A mutation may carry at most ${MAX_MERGE_WITNESSES} merge read witnesses; this one carries ${merge.length}. Read fewer collaborative fields per mutation, or split it into several mutations.`,
+      `A mutation may carry at most ${LIMITS.mergeWitnesses} merge read witnesses; this one carries ${merge.length}. Read fewer collaborative fields per mutation, or split it into several mutations.`,
     );
   }
   return merge;

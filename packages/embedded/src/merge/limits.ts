@@ -1,60 +1,83 @@
+import { CommitTsPlaceholder } from "convex/values";
+
+import { LIMITS } from "../lib/limits";
+
 /**
- * What one merge field's row projection may hold: a Convex document's bounds, which the field's
- * projection must fit alone. Both engines refuse an update that would cross one as `limitExceeded`
- * (`crates/storage/src/field/limits.rs` is the device's).
+ * A value's Convex JSON as the wire carries it, `JSON.stringify(convexToJson(value))` in UTF-8,
+ * measured one node at a time: what a node adds beside its items and entries. An int64 is
+ * `{"$integer":…}`, bytes `{"$bytes":…}`, and a float JSON has no number for `{"$float":…}`. The
+ * device measures the same, byte for byte (`crates/storage/src/json.rs` `node_size`).
  */
-export const MAX_OBJECT_FIELDS = 1024;
-export const MAX_ARRAY_ITEMS = 8192;
-export const MAX_PROJECTION_BYTES = 1 << 20;
+export class JsonSize {
+  /** `{"$integer":"…"}`: braces, the quoted tag and its colon, and 8 bytes in quoted base64. */
+  static readonly #INTEGER = 2 + 10 + 1 + 14;
+  static readonly #FLOAT = 2 + 8 + 1 + 14;
+  /** `{"$bytes":""}` around the base64. */
+  static readonly #BYTES = 2 + 8 + 1 + 2;
+  /** `{"$commitTs":null}`. */
+  static readonly #COMMIT_TS = 2 + 11 + 1 + 4;
 
-const utf8 = new TextEncoder();
-
-/** A value's size as a projection measures it, added one node at a time. */
-export class Size {
-  bytes = 0;
-
-  /** Adds what `value` holds itself: an object's keys are added by {@link key}, its entries apart. */
-  node(value: unknown): void {
-    if (Array.isArray(value)) this.bytes += 2 + value.length;
-    else if (value instanceof ArrayBuffer || ArrayBuffer.isView(value))
-      this.bytes += Math.ceil(value.byteLength / 3) * 4 + 2;
-    else if (typeof value === "object" && value !== null) this.bytes += 2;
-    else if (typeof value === "string") this.bytes += utf8.encode(JSON.stringify(value)).length;
-    else this.bytes += String(value).length;
+  static node(value: unknown): number {
+    switch (typeof value) {
+      case "boolean":
+        return value ? 4 : 5;
+      case "string":
+        return JsonSize.text(value);
+      case "bigint":
+        return JsonSize.#INTEGER;
+      case "number":
+        return Number.isFinite(value) && !Object.is(value, -0)
+          ? String(value).length
+          : JsonSize.#FLOAT;
+    }
+    if (typeof value !== "object" || value === null) return 4;
+    if (value instanceof ArrayBuffer) return JsonSize.#BYTES + Math.ceil(value.byteLength / 3) * 4;
+    if (value instanceof CommitTsPlaceholder) return JsonSize.#COMMIT_TS;
+    if (Array.isArray(value)) return 2 + Math.max(0, value.length - 1);
+    let size = 1;
+    for (const [key, entry] of Object.entries(value))
+      if (entry !== undefined) size += JsonSize.text(key) + 2;
+    return Math.max(2, size);
   }
 
-  key(key: string): void {
-    this.bytes += utf8.encode(key).length + 4;
+  /** `text` as `JSON.stringify` writes it, in UTF-8. */
+  static text(text: string): number {
+    return JsonSize.#utf8.encode(JSON.stringify(text)).length;
   }
 
-  get fits(): boolean {
-    return this.bytes <= MAX_PROJECTION_BYTES;
-  }
+  static readonly #utf8 = new TextEncoder();
 }
 
-/** Whether a projected value fits every bound. */
+/**
+ * Whether a projected value fits a Convex document's bounds: its Convex JSON at most
+ * `documentBytes`, each object at most `objectFields` fields and each array at most `arrayItems`
+ * items. Walked without recursion and stopped at the first bound crossed, so an oversized value
+ * costs the bound, not its size. The device holds a projection to the same (`field/limits.rs`).
+ */
 export function fits(value: unknown): boolean {
-  const size = new Size();
+  let bytes = 0;
   const stack: unknown[] = [value];
   while (stack.length > 0) {
     const next = stack.pop();
-    size.node(next);
     if (Array.isArray(next)) {
-      if (next.length > MAX_ARRAY_ITEMS) return false;
+      if (next.length > LIMITS.arrayItems) return false;
       stack.push(...next);
     } else if (
       typeof next === "object" &&
       next !== null &&
-      !(next instanceof ArrayBuffer || ArrayBuffer.isView(next))
+      !(next instanceof ArrayBuffer) &&
+      !(next instanceof CommitTsPlaceholder)
     ) {
-      const entries = Object.entries(next);
-      if (entries.length > MAX_OBJECT_FIELDS) return false;
-      for (const [key, item] of entries) {
-        size.key(key);
-        stack.push(item);
+      let fields = 0;
+      for (const entry of Object.values(next)) {
+        if (entry === undefined) continue;
+        fields += 1;
+        stack.push(entry);
       }
+      if (fields > LIMITS.objectFields) return false;
     }
-    if (!size.fits) return false;
+    bytes += JsonSize.node(next);
+    if (bytes > LIMITS.documentBytes) return false;
   }
   return true;
 }

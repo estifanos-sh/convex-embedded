@@ -4,10 +4,6 @@ use merge::protocol::{CanonicalValue, ContainerKind, ObjectEntry};
 use crate::error::StorageError;
 use crate::keyspace::record::{Record, Values};
 
-/// Containers a decoded value may nest; deeper bytes are refused before they can exhaust the
-/// stack. The engine bounds its values well inside it.
-const DEPTH: usize = 64;
-
 #[cold]
 #[inline(never)]
 fn corrupt(what: &'static str) -> StorageError {
@@ -125,7 +121,9 @@ fn read_value(values: &mut Values<'_>, depth: usize) -> Result<CanonicalValue, S
                 .ok_or_else(|| corrupt("container reference"))?,
             kind: read_kind(values)?,
         },
-        7 | 8 if depth >= DEPTH => return Err(corrupt("canonical value depth")),
+        7 | 8 if depth >= value::Limits::VALUE_NESTING => {
+            return Err(corrupt("canonical value depth"))
+        }
         7 => CanonicalValue::Array {
             items: (0..count(values)?)
                 .map(|_| read_value(values, depth + 1))

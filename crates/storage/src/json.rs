@@ -2,7 +2,8 @@
 //! carry what JSON cannot (`$integer`, `$float`, `$bytes`, `$commitTs`), and the one JSON reader
 //! and writer: only the Convex sync protocol's frames speak JSON by contract. A value is read
 //! from its text and written to it directly, never through a JSON tree, and written exactly as
-//! `serde_json` writes the tree it would make, byte for byte.
+//! JavaScript's `JSON.stringify(convexToJson(value))` writes it, byte for byte, so the device and
+//! the deployment measure one value's JSON alike (`packages/embedded/src/merge/limits.ts`).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -11,7 +12,6 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 pub use serde_json::value::RawValue as Raw;
-use serde_json::Number;
 pub use serde_json::Value as Json;
 use value::Value;
 
@@ -62,7 +62,7 @@ pub fn value(text: &str) -> Result<Value, StorageError> {
     Ok(value)
 }
 
-/// Reads one value as the `depth`th container down: past [`value::MAX_DEPTH`] the store could
+/// Reads one value as the `depth`th container down: past [`value::Limits::VALUE_NESTING`] the store could
 /// write it but never read it back, so it is refused here.
 #[derive(Clone, Copy)]
 struct Seed {
@@ -71,7 +71,7 @@ struct Seed {
 
 impl Seed {
     fn nested<E: de::Error>(self) -> Result<Self, E> {
-        if self.depth >= value::MAX_DEPTH {
+        if self.depth >= value::Limits::VALUE_NESTING {
             return Err(E::custom("a value nests past the depth limit"));
         }
         Ok(Self {
@@ -181,6 +181,18 @@ impl<'de> Visitor<'de> for Seed {
 /// The length of `value`'s Convex JSON, as [`write`] writes it.
 #[must_use]
 pub fn size(value: &Value) -> usize {
+    node_size(value)
+        + match value {
+            Value::Array(items) => items.iter().map(size).sum(),
+            Value::Object(fields) => fields.values().map(size).sum(),
+            _ => 0,
+        }
+}
+
+/// What `value` adds to its Convex JSON beside what its items' and fields' values add: a scalar
+/// whole, an array its brackets and commas, an object its braces, commas and quoted keys.
+#[must_use]
+pub fn node_size(value: &Value) -> usize {
     match value {
         Value::Null | Value::Boolean(true) => 4,
         Value::Boolean(false) => 5,
@@ -188,15 +200,10 @@ pub fn size(value: &Value) -> usize {
         Value::Float64(value) => float_size(*value),
         Value::String(text) => quoted(text),
         Value::Bytes(bytes) => tagged_size("$bytes", bytes.len()),
-        Value::Array(items) => {
-            2 + items.len().saturating_sub(1) + items.iter().map(size).sum::<usize>()
-        }
+        Value::Array(items) => 2 + items.len().saturating_sub(1),
         Value::Object(fields) => {
             2 + fields.len().saturating_sub(1)
-                + fields
-                    .iter()
-                    .map(|(key, field)| quoted(key) + 1 + size(field))
-                    .sum::<usize>()
+                + fields.keys().map(|key| quoted(key) + 1).sum::<usize>()
         }
         Value::CommitTs => 2 + quoted("$commitTs") + 1 + 4,
     }
@@ -209,12 +216,11 @@ pub fn write(value: &Value, out: &mut String) {
         Value::Boolean(true) => out.push_str("true"),
         Value::Boolean(false) => out.push_str("false"),
         Value::Int64(value) => tagged(out, "$integer", &value.to_le_bytes()),
-        Value::Float64(value) => match number(*value) {
-            Some(number) => {
-                write!(out, "{number}").unwrap_or_default();
+        Value::Float64(value) => {
+            if number(*value, out).is_none() {
+                tagged(out, "$float", &value.to_le_bytes());
             }
-            None => tagged(out, "$float", &value.to_le_bytes()),
-        },
+        }
         Value::String(text) => string(out, text),
         Value::Bytes(bytes) => tagged(out, "$bytes", bytes),
         Value::Array(items) => {
@@ -305,20 +311,14 @@ fn string(out: &mut String, text: &str) {
     out.push('"');
 }
 
-/// The length of a double as [`text`] writes it: a JSON number, or `{"$float":…}` where JSON
+/// The length of a double as [`write`] writes it: a JSON number, or `{"$float":…}` where JSON
 /// has none.
-pub(crate) fn float_size(value: f64) -> usize {
-    number(value).map_or_else(
-        || tagged_size("$float", 8),
-        |number| {
-            let mut counter = Counter(0);
-            if write!(counter, "{number}").is_ok() {
-                counter.0
-            } else {
-                0
-            }
-        },
-    )
+fn float_size(value: f64) -> usize {
+    let mut counter = Counter(0);
+    match number(value, &mut counter) {
+        Some(()) => counter.0,
+        None => tagged_size("$float", 8),
+    }
 }
 
 struct Counter(usize);
@@ -326,6 +326,25 @@ struct Counter(usize);
 impl std::fmt::Write for Counter {
     fn write_str(&mut self, text: &str) -> std::fmt::Result {
         self.0 += text.len();
+        Ok(())
+    }
+}
+
+/// A double's text as `serde_json` writes it: its shortest round-tripping digits, the closest of
+/// them where several are as short, in whichever notation it picks.
+struct Digits {
+    text: [u8; 32],
+    len: usize,
+}
+
+impl std::fmt::Write for Digits {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        let end = self.len + text.len();
+        self.text
+            .get_mut(self.len..end)
+            .ok_or(std::fmt::Error)?
+            .copy_from_slice(text.as_bytes());
+        self.len = end;
         Ok(())
     }
 }
@@ -347,19 +366,65 @@ fn quoted(text: &str) -> usize {
         + 2
 }
 
-/// A float as JSON writes it, an integral one without a fraction as JavaScript does; `None` for
-/// what JSON has no number for.
-fn number(value: f64) -> Option<Number> {
-    const SAFE: f64 = 9_007_199_254_740_991.0;
-    if value == 0.0 && value.is_sign_negative() {
-        return None;
+/// Writes a double as JavaScript's `Number.prototype.toString` writes it (ECMA-262
+/// `Number::toString`), which `JSON.stringify` writes: its shortest round-tripping digits, the
+/// closest where several are as short, in plain decimal from 1e-7 up to 1e21 and with an exponent
+/// beyond. `None`, writing nothing, for what JSON has no number for: a non-finite double and
+/// negative zero.
+fn number(value: f64, out: &mut impl std::fmt::Write) -> Option<()> {
+    if value == 0.0 {
+        return (!value.is_sign_negative()).then(|| out.write_char('0').ok())?;
     }
-    if value.fract() == 0.0 && value.abs() <= SAFE {
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "an integral float within 2^53"
-        )]
-        return Some(Number::from(value as i64));
+    let mut digits = Digits {
+        text: [0; 32],
+        len: 0,
+    };
+    write!(digits, "{}", serde_json::Number::from_f64(value.abs())?).ok()?;
+    let written = std::str::from_utf8(digits.text.get(..digits.len)?).ok()?;
+    let (mantissa, exponent) =
+        written
+            .split_once(['e', 'E'])
+            .map_or((written, Some(0)), |(mantissa, exponent)| {
+                (
+                    mantissa,
+                    exponent.trim_start_matches('+').parse::<i32>().ok(),
+                )
+            });
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    // The digits from the first nonzero to the last, and where the decimal point stands among
+    // them: the value is 0.d1d2…dk × 10^n.
+    let joined = || whole.bytes().chain(fraction.bytes());
+    let leading = joined().take_while(|byte| *byte == b'0').count();
+    let significant =
+        joined().count() - leading - joined().rev().take_while(|byte| *byte == b'0').count();
+    let k = i32::try_from(significant).ok()?;
+    let n = i32::try_from(whole.len()).ok()? + exponent? - i32::try_from(leading).ok()?;
+    let mut digit = joined().skip(leading).take(significant).map(char::from);
+    if value < 0.0 {
+        out.write_char('-').ok()?;
     }
-    Number::from_f64(value)
+    let mut put = |out: &mut dyn std::fmt::Write, count: i32| -> Option<()> {
+        (0..count)
+            .try_for_each(|_| out.write_char(digit.next().unwrap_or('0')))
+            .ok()
+    };
+    if k <= n && n <= 21 {
+        put(out, n)
+    } else if 0 < n && n <= 21 {
+        put(out, n)?;
+        out.write_char('.').ok()?;
+        put(out, k - n)
+    } else if -6 < n && n <= 0 {
+        out.write_str("0.").ok()?;
+        (0..-n).try_for_each(|_| out.write_char('0')).ok()?;
+        put(out, k)
+    } else {
+        put(out, 1)?;
+        if k > 1 {
+            out.write_char('.').ok()?;
+            put(out, k - 1)?;
+        }
+        let sign = if n > 0 { '+' } else { '-' };
+        write!(out, "e{sign}{}", (n - 1).unsigned_abs()).ok()
+    }
 }

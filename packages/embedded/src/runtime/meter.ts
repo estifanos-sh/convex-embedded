@@ -1,27 +1,12 @@
-import { getConvexSize, type Value } from "convex/values";
+import type { Value } from "convex/values";
 
 import { EmbeddedInadmissibleError } from "../lib/error";
+import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import type { StoreBinding } from "../storage/binding";
 import type { TableDef } from "../storage/types";
 import { FIRST, type Interval, Intervals, LAST, type End } from "./intervals";
 import { Journal } from "./journal";
-
-/**
- * Convex's limits on one function execution (convex-backend `common/src/knobs.rs`
- * `TRANSACTION_MAX_READ_SIZE_ROWS`, `TRANSACTION_MAX_READ_SIZE_BYTES`,
- * `TRANSACTION_MAX_READ_SET_INTERVALS`, `TRANSACTION_MAX_NUM_USER_WRITES`,
- * `TRANSACTION_MAX_USER_WRITE_SIZE_BYTES`, `TRANSACTION_MAX_NUM_SCHEDULED`,
- * `TRANSACTION_MAX_SCHEDULED_TOTAL_ARGUMENT_SIZE_BYTES`;
- * https://docs.convex.dev/production/state/limits).
- */
-const DOCUMENTS_READ = 32_000;
-const BYTES_READ = 16 * 1024 * 1024;
-const INDEX_RANGES = 4_096;
-const DOCUMENTS_WRITTEN = 16_000;
-const BYTES_WRITTEN = 16 * 1024 * 1024;
-const FUNCTIONS_SCHEDULED = 1_000;
-const SCHEDULED_ARGUMENT_BYTES = 16 * 1024 * 1024;
 
 /** convex-backend `crates/database/src/reads.rs` `OVER_LIMIT_HELP`. */
 const OVER_LIMIT_HELP =
@@ -56,8 +41,8 @@ interface Span {
  */
 export class Meter {
   /** The documents one execution reads, which also bounds a page's `numItems`. */
-  static readonly ROWS = DOCUMENTS_READ;
-  static readonly BYTES = BYTES_READ;
+  static readonly ROWS = LIMITS.documentsRead;
+  static readonly BYTES = LIMITS.bytesRead;
   private documentsRead = 0;
   private bytesRead = 0;
   private documentsWritten = 0;
@@ -107,19 +92,22 @@ export class Meter {
     });
     this.documentsRead += rows;
     this.bytesRead += bytes;
-    if (this.documentsRead > DOCUMENTS_READ)
+    if (this.documentsRead > LIMITS.documentsRead)
       Meter.refuse(
-        `Too many documents read in a single function execution (limit: ${DOCUMENTS_READ}). ${OVER_LIMIT_HELP}`,
+        `Too many documents read in a single function execution (limit: ${LIMITS.documentsRead}). ${OVER_LIMIT_HELP}`,
       );
-    if (this.bytesRead > BYTES_READ)
+    if (this.bytesRead > LIMITS.bytesRead)
       Meter.refuse(
-        `Too many bytes read in a single function execution (limit: ${BYTES_READ} bytes). ${OVER_LIMIT_HELP}`,
+        `Too many bytes read in a single function execution (limit: ${LIMITS.bytesRead} bytes). ${OVER_LIMIT_HELP}`,
       );
   }
 
   /** What the transaction may still read before Convex refuses it. */
   get budget(): { rows: number; bytes: number } {
-    return { rows: DOCUMENTS_READ - this.documentsRead, bytes: BYTES_READ - this.bytesRead };
+    return {
+      rows: LIMITS.documentsRead - this.documentsRead,
+      bytes: LIMITS.bytesRead - this.bytesRead,
+    };
   }
 
   /** The length of the hosted ids `def`'s rows hold, which a document is measured with. */
@@ -185,20 +173,24 @@ export class Meter {
       this.documentsWritten = documents;
       this.bytesWritten = bytes;
     });
-    if (this.documentsWritten > DOCUMENTS_WRITTEN)
-      Meter.refuse(`Too many writes in a single function execution (limit: ${DOCUMENTS_WRITTEN})`);
-    if (this.bytesWritten > BYTES_WRITTEN)
+    if (this.documentsWritten > LIMITS.documentsWritten)
+      Meter.refuse(
+        `Too many writes in a single function execution (limit: ${LIMITS.documentsWritten})`,
+      );
+    if (this.bytesWritten > LIMITS.bytesWritten)
       Meter.refuse("Too many bytes written in a single function execution (limit: 16 MiB)");
   }
 
   /** One scheduled function, refused before it counts, as Convex checks before it schedules. */
   schedule(args: Value): void {
-    const size = getConvexSize([args]);
-    if (this.functionsScheduled >= FUNCTIONS_SCHEDULED)
-      Meter.refuse(`Too many functions scheduled by this mutation (limit: ${FUNCTIONS_SCHEDULED})`);
-    if (this.scheduledBytes + size > SCHEDULED_ARGUMENT_BYTES)
+    const size = DocumentSize.value([args]);
+    if (this.functionsScheduled >= LIMITS.functionsScheduled)
       Meter.refuse(
-        `Too large total size of the arguments of scheduled functions from this mutation (limit: ${SCHEDULED_ARGUMENT_BYTES} bytes)`,
+        `Too many functions scheduled by this mutation (limit: ${LIMITS.functionsScheduled})`,
+      );
+    if (this.scheduledBytes + size > LIMITS.scheduledArgumentBytes)
+      Meter.refuse(
+        `Too large total size of the arguments of scheduled functions from this mutation (limit: ${LIMITS.scheduledArgumentBytes} bytes)`,
       );
     const functions = this.functionsScheduled;
     const bytes = this.scheduledBytes;
@@ -212,20 +204,20 @@ export class Meter {
 
   private counted(added: number): void {
     this.ranges += added;
-    if (this.ranges > INDEX_RANGES)
+    if (this.ranges > LIMITS.indexRanges)
       Meter.refuse(
-        `Too many reads in a single function execution (limit: ${INDEX_RANGES}). ${OVER_LIMIT_HELP}`,
+        `Too many reads in a single function execution (limit: ${LIMITS.indexRanges}). ${OVER_LIMIT_HELP}`,
       );
   }
 
   /**
-   * A document's size as Convex measures it (convex-js `values/size.ts`), its `_id` the hosted id
+   * A document's size as Convex measures it (`DocumentSize`), its `_id` the hosted id
    * the deployment holds the row under, since that is the document it counts.
    */
   private document(def: TableDef, row: object): number {
     const value = Meter.convex(row);
     const id = value["_id"];
-    const size = getConvexSize(value) + DocumentSize.id(this.hosted(def));
+    const size = DocumentSize.value(value) + DocumentSize.id(this.hosted(def));
     return typeof id === "string" ? size - DocumentSize.id(id.length) : size;
   }
 

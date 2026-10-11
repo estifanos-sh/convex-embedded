@@ -17,6 +17,7 @@ import {
   decodeValue,
   encodeValue,
 } from "./value.js";
+import { LIMITS } from "../lib/limits";
 
 const OPERATION_ID_BYTES = 26;
 const ACTOR_BYTES = 16;
@@ -102,9 +103,6 @@ export type AuthoredOperation =
       | { readonly type: "treeRetract"; readonly nodeId: Uint8Array }
     ));
 
-/** The scalars one operation's runs may expand to: what one insert may write. */
-const MAX_REFERENCED_SCALARS_PER_OPERATION = 65_536;
-
 /**
  * Root or one dynamic container; a dynamic address carries the container's own identity.
  *
@@ -182,7 +180,7 @@ const readScalarIds = (reader: ByteReader): Uint8Array[] => {
       const order = compareBytes(previous, operation);
       if (order > 0 || (order === 0 && previousEnd >= offset)) refuse("nonCanonical");
     }
-    if (scalars.length + count > MAX_REFERENCED_SCALARS_PER_OPERATION) {
+    if (scalars.length + count > LIMITS.insertionScalars) {
       refuse("limitExceeded", "referencedScalarsPerOperation");
     }
     for (let at = offset; at < end; at += 1) {

@@ -1,6 +1,6 @@
 import type { Frame } from "../../merge/frame";
 import type { Operation } from "../../merge/model";
-import { MAX_ARRAY_ITEMS, MAX_OBJECT_FIELDS, MAX_PROJECTION_BYTES } from "../../merge/limits";
+import { LIMITS } from "../../lib/limits";
 import { buffer } from "../../merge/identity";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type { ArenaTallies } from "./arena";
@@ -59,12 +59,12 @@ export class Tallies<Ctx extends QueryCtx = QueryCtx> {
         added.set(adds.container, { keys: held.keys + adds.keys, items: held.items + adds.items });
         bytes += adds.bytes;
       }
-    if (ROOT_BYTES + (this.field.bytes ?? 0) + bytes > MAX_PROJECTION_BYTES) return false;
+    if (ROOT_BYTES + (this.field.bytes ?? 0) + bytes > LIMITS.documentBytes) return false;
     for (const [container, adds] of added) {
       if (adds.keys === 0 && adds.items === 0) continue;
       const row = (await this.#row(container)) ?? none;
-      if (adds.keys > 0 && row.keys + adds.keys > MAX_OBJECT_FIELDS) return false;
-      if (adds.items > 0 && row.items + adds.items > MAX_ARRAY_ITEMS) return false;
+      if (adds.keys > 0 && row.keys + adds.keys > LIMITS.objectFields) return false;
+      if (adds.items > 0 && row.items + adds.items > LIMITS.arrayItems) return false;
     }
     return true;
   }

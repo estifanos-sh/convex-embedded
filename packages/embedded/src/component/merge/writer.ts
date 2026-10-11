@@ -31,7 +31,7 @@ type At = { table: string; rowId: string; field: string; kind: MergeKind };
  */
 export class Writer {
   /**
-   * No base the writer can name leaves at most `MAX_CHANGES` actors past it, so the group cannot be
+   * No base the writer can name leaves at most `witnessChanges` actors past it, so the group cannot be
    * authored (AGENTS.md, "Admission laws", Witness).
    */
   static #unwitnessed(): never {

@@ -21,9 +21,6 @@ use merge::{decode_group, Author, AuthorHistory, Engine, GroupHeader};
 const ACTOR: [u8; 16] = [0xaa; 16];
 const LINEAGE: [u8; 32] = [0x3c; 32];
 const SEED: [u8; 16] = [0x5e; 16];
-/// The scalars one insertion or retraction names at most ("Bounds"); a patch past it is
-/// authored as several commands of its one group.
-const SCALARS: usize = 65_536;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -112,7 +109,7 @@ impl Ours {
             if scalars.len() != remove {
                 return Err(Error::Index(index + remove));
             }
-            for run in scalars.chunks(SCALARS) {
+            for run in scalars.chunks(value::Limits::INSERTION_SCALARS) {
                 author.text_retract(None, run)?;
             }
         }
@@ -131,7 +128,7 @@ impl Ours {
             while !rest.is_empty() {
                 let cut = rest
                     .char_indices()
-                    .nth(SCALARS)
+                    .nth(value::Limits::INSERTION_SCALARS)
                     .map_or(rest.len(), |(at, _)| at);
                 let (chunk, after) = rest.split_at(cut);
                 let inserted = author.text_insert_at(None, &position, chunk)?;

@@ -3,6 +3,7 @@ import type { Value as ConvexValue } from "convex/values";
 import { EmbeddedInvariantError, storageError } from "./error";
 import { commitTsPlaceholder } from "./commit";
 import { Tag } from "./tag";
+import { LIMITS } from "./limits";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const TWO_POW_32 = 2 ** 32;
@@ -277,7 +278,7 @@ export class Reader {
         return this.bytes().slice().buffer;
       case Tag.ARRAY:
       case Tag.OBJECT:
-        if (depth >= Tag.MAX_DEPTH) {
+        if (depth >= LIMITS.valueNesting) {
           this.at = start;
           this.refuse("a value nested within the depth limit");
         }

@@ -1,4 +1,4 @@
-/** The value encoding's tags and bounds, as `crates/value/src/value.rs` declares them. */
+/** The value encoding's tags, as `crates/value/src/value.rs` declares them. */
 export const Tag = {
   NULL: 0,
   INT64: 1,
@@ -12,5 +12,4 @@ export const Tag = {
   COMMIT_TS: 9,
   /** The high word of the one NaN a value encodes; its low word is zero. */
   NAN_HIGH: 0x7ff8_0000,
-  MAX_DEPTH: 64,
 } as const;

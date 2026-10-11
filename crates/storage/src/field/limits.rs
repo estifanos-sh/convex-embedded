@@ -1,56 +1,31 @@
 //! What one inline merge field's row projection may hold: a Convex document's bounds, which the
-//! field's projection must fit alone (AGENTS.md, "Bounds"). The deployment measures the same way
-//! (`packages/embedded/src/merge/limits.ts`).
+//! field's projection must fit alone (AGENTS.md, "Bounds"), its JSON measured as the wire carries
+//! it. The deployment measures the same, byte for byte (`packages/embedded/src/merge/limits.ts`).
 
-use value::Value;
+use value::{Limits, Value};
 
 use crate::StorageError;
-
-pub(crate) const MAX_OBJECT_FIELDS: usize = 1024;
-pub(crate) const MAX_ARRAY_ITEMS: usize = 8192;
-pub(crate) const MAX_PROJECTION_BYTES: usize = 1 << 20;
 
 /// The bounds a projected value is measured against.
 pub(crate) struct Bounds;
 
 impl Bounds {
-    /// Whether `value` fits every bound, measured as its Convex JSON text would be, walked without
-    /// recursion and stopping at the first bound it crosses, so an oversized value costs the
-    /// bound, not its size.
+    /// Whether `value` fits every bound, its Convex JSON measured as [`crate::json::size`]
+    /// measures it, walked without recursion and stopping at the first bound it crosses, so an
+    /// oversized value costs the bound, not its size.
     pub(crate) fn fits(value: &Value) -> bool {
-        // A tagged leaf (`{"$integer":"…"}` and the like): its braces, its key and colon, and
-        // its quoted base64.
-        let tagged = |tag: &str, bytes: usize| 2 + tag.len() + 4 + bytes.div_ceil(3) * 4 + 2;
         let mut bytes = 0;
         let mut stack = vec![value];
         while let Some(next) = stack.pop() {
             match next {
-                Value::Array(items) => {
-                    if items.len() > MAX_ARRAY_ITEMS {
-                        return false;
-                    }
-                    bytes += 2 + items.len();
-                    stack.extend(items);
-                }
-                Value::Object(entries) => {
-                    if entries.len() > MAX_OBJECT_FIELDS {
-                        return false;
-                    }
-                    bytes += 2;
-                    for (key, item) in entries {
-                        bytes += key.len() + 4;
-                        stack.push(item);
-                    }
-                }
-                Value::String(text) => bytes += Self::quoted(text),
-                Value::Int64(_) => bytes += tagged("$integer", 8),
-                Value::Float64(number) => bytes += crate::json::float_size(*number),
-                Value::Bytes(data) => bytes += tagged("$bytes", data.len()),
-                Value::Boolean(true) | Value::Null => bytes += 4,
-                Value::Boolean(false) => bytes += 5,
-                Value::CommitTs => bytes += tagged("$commitTs", 0),
+                Value::Array(items) if items.len() > Limits::ARRAY_ITEMS => return false,
+                Value::Object(fields) if fields.len() > Limits::OBJECT_FIELDS => return false,
+                Value::Array(items) => stack.extend(items),
+                Value::Object(fields) => stack.extend(fields.values()),
+                _ => {}
             }
-            if bytes > MAX_PROJECTION_BYTES {
+            bytes += crate::json::node_size(next);
+            if bytes > Limits::DOCUMENT_BYTES {
                 return false;
             }
         }
@@ -64,17 +39,5 @@ impl Bounds {
             return Ok(value);
         }
         Err(StorageError::Inadmissible(merge::Refusal::LimitExceeded))
-    }
-
-    /// A string's length as JSON: its UTF-8 bytes, its quotes, and each escape.
-    fn quoted(text: &str) -> usize {
-        text.bytes()
-            .map(|byte| match byte {
-                b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
-                0..0x20 => 6,
-                _ => 1,
-            })
-            .sum::<usize>()
-            + 2
     }
 }

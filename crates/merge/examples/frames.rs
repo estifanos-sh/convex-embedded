@@ -494,19 +494,17 @@ fn keys() -> Result<Field, Failure> {
 /// runs' lengths, cross each boundary up to the 65,536 scalars one operation covers. A run is one
 /// insertion's, so a retraction spans that many one-scalar inserts to name that many runs.
 fn runs() -> Result<Field, Failure> {
-    const SCALARS: usize = 1 << 16;
-    const COMMANDS: usize = 256;
     let mut field = Field::new(ContainerKind::Text);
     let held = field.author(0, |author| {
         let start = at(author, ROOT, None, 0, PositionAffinity::Left)?;
         Ok(author
-            .text_insert_at(ROOT, &start, "a".repeat(SCALARS))?
+            .text_insert_at(ROOT, &start, "a".repeat(value::Limits::INSERTION_SCALARS))?
             .scalars)
     })?;
     let marked = field.author(0, |author| {
         let start = at(author, ROOT, None, 0, PositionAffinity::Left)?;
         Ok(author
-            .text_insert_at(ROOT, &start, "b".repeat(SCALARS))?
+            .text_insert_at(ROOT, &start, "b".repeat(value::Limits::INSERTION_SCALARS))?
             .scalars)
     })?;
     for range in [0..127, 127..255, 256..16_640] {
@@ -525,8 +523,8 @@ fn runs() -> Result<Field, Failure> {
     let mut singles = Vec::new();
     while singles.len() < counts.iter().sum() {
         singles.extend(field.author(0, |author| {
-            let mut made = Vec::with_capacity(COMMANDS);
-            for _ in 0..COMMANDS {
+            let mut made = Vec::with_capacity(value::Limits::GROUP_COMMANDS);
+            for _ in 0..value::Limits::GROUP_COMMANDS {
                 let start = at(author, ROOT, None, 0, PositionAffinity::Left)?;
                 made.extend(author.text_insert_at(ROOT, &start, "c")?.scalars);
             }

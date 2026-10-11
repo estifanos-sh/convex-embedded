@@ -1,13 +1,11 @@
 import type { QueryMeta } from "convex/server";
-
-/** The most one Convex document can hold (https://docs.convex.dev/production/state/limits). */
-const DOCUMENT_BYTES = 1024 * 1024;
+import { LIMITS } from "../lib/limits";
 
 /**
  * What a check keeps back for the step it admits and the writes and schedules after it: a few
  * whole documents read and written, and the ranges and documents they cost.
  */
-const RESERVE = { ranges: 64, documents: 256, bytes: 4 * DOCUMENT_BYTES };
+const RESERVE = { ranges: 64, documents: 256, bytes: 4 * LIMITS.documentBytes };
 
 /**
  * What one transaction may still read and write, as Convex itself counts it
@@ -24,7 +22,8 @@ export class Allowance {
   /** How many documents the next range may take, up to `want`; 0 once the allowance is spent. */
   async room(want: number): Promise<number> {
     const metrics = await this.ctx.meta.getTransactionMetrics();
-    const bytes = (remaining: number) => Math.floor((remaining - RESERVE.bytes) / DOCUMENT_BYTES);
+    const bytes = (remaining: number) =>
+      Math.floor((remaining - RESERVE.bytes) / LIMITS.documentBytes);
     return Math.max(
       0,
       Math.min(

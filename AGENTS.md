@@ -542,7 +542,10 @@ checked at runtime as well as by brand; one from another field, container, or ki
   never erases the hosted id its row maps to: a settlement that maps the row while the deleting
   mutation runs is kept, so a later replay naming the row still binds to it.
 - Bounds: an inline field's projection holds at most 1024 fields per object, 8192 items per
-  array, and 1 MiB of JSON (`fits`, measured alike in both languages); an update that would cross
+  array, and 1 MiB of JSON (`fits`, measured alike in both languages as the text the wire carries,
+  `JSON.stringify(convexToJson(value))`: an int64 `{"$integer":…}`, bytes `{"$bytes":…}`, a
+  float JSON has no number for `{"$float":…}`; `JsonSize` in `merge/limits.ts`, `json::node_size`
+  in `crates/storage`); an update that would cross
   one is `limitExceeded` and lands nothing, on the deployment and in a device's local write alike.
   A projection that crosses one anyway (a device's pending groups merged with pulled ones) reads
   and stages as `limitExceeded`, never as an untyped error. The deployment holds each field under
@@ -1347,7 +1350,10 @@ declaration cannot fail to. There is no hand-kept version number to forget.
 The rustdoc projection drops docs, spans, source order and rustdoc's numeric ids and names every
 type by its canonical path. Declarations are emitted with comments removed, and a side's boundary is only what its roots export and those declarations name, transitively (`tools/src/tool/node/reach.mts`): tsc emits every module a root imports, a body's imports too, and a module the boundary never names moves no identity. A generated identity that appears
 in its own surface (a public constant, a literal type) is masked, so the derivation is a fixed
-point. The generated Rust dispatch and `MobileOperation` hold both sides of the mobile bridge to the declared
+point. Every bound both languages enforce (Convex's document and transaction limits, the merge
+protocol's) is declared once, in `LIMITS_DECLARATION` (`src/contract/limits.ts`), which the `wire`
+and `storage` identities digest, and generated as `LIMITS` (`src/lib/limits.ts`) and
+`value::Limits` (`crates/value/src/limits.rs`); neither language declares a copy. The generated Rust dispatch and `MobileOperation` hold both sides of the mobile bridge to the declared
 operations. A store's physical layout is not a contract: the store derives its layout identity at
 runtime from the DDL it creates and the bytes its record codecs write (`StoreContract`): a
 record of every kind, and of every enum variant, optional branch and bootstrap state a codec

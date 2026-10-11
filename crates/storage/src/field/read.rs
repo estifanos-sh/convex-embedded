@@ -1,6 +1,5 @@
 use super::{MergeField, MergeToken, ScopedCursor};
 use crate::{MergeFieldKind, StorageError};
-use base64::Engine as _;
 use merge::{
     checkpoint::CausalScope,
     engine::Engine,
@@ -151,8 +150,17 @@ impl MergeRead {
     }
 }
 
+/// What one item of a merge read's page costs as the encoder that ships it writes it. The binding
+/// measures with its generated codec, so a page's bytes are the bytes it answers.
+pub trait PageBytes {
+    fn map(&self, entry: &MergeReadMapEntry) -> usize;
+    fn sequence(&self, entry: &MergeReadSequenceEntry) -> usize;
+    fn tree(&self, entry: &MergeReadTreeEntry) -> usize;
+}
+
 pub(crate) struct MergeMaterializedReader<'a> {
     field: &'a MergeField,
+    bytes: &'a dyn PageBytes,
     root_kind: MergeFieldKind,
     scope: CausalScope,
     version: i64,
@@ -162,6 +170,7 @@ pub(crate) struct MergeMaterializedReader<'a> {
 impl<'a> MergeMaterializedReader<'a> {
     pub(crate) fn new(
         field: &'a MergeField,
+        bytes: &'a dyn PageBytes,
         root_kind: MergeFieldKind,
         scope: CausalScope,
         version: i64,
@@ -169,6 +178,7 @@ impl<'a> MergeMaterializedReader<'a> {
     ) -> Self {
         Self {
             field,
+            bytes,
             root_kind,
             scope,
             version,
@@ -463,7 +473,7 @@ impl<'a> MergeMaterializedReader<'a> {
 
     /// A page over `length` items where `fetch` yields only the `limit` items from `offset`, so a
     /// container is never cloned whole to return one page of it.
-    fn window<T: BindingResult>(
+    fn window<T: Paged>(
         &self,
         selector: &str,
         length: usize,
@@ -476,7 +486,7 @@ impl<'a> MergeMaterializedReader<'a> {
         self.page_from(selector, length, offset, num_items, items.into_iter())
     }
 
-    fn page_from<T: BindingResult>(
+    fn page_from<T: Paged>(
         &self,
         selector: &str,
         length: usize,
@@ -487,12 +497,9 @@ impl<'a> MergeMaterializedReader<'a> {
         let mut page = Vec::new();
         let mut encoded_bytes = 0_usize;
         let mut next = offset;
-        let mut scratch = Vec::new();
         for value in values.take(num_items) {
             let value = value?;
-            scratch.clear();
-            value.encode_binding(&mut scratch)?;
-            let item_bytes = scratch.len();
+            let item_bytes = value.bytes(self.bytes);
             // A page always holds its first item, however large: an item is bounded by the row
             // it lives in, never by a page.
             if !page.is_empty() && encoded_bytes.saturating_add(item_bytes) > MAX_PAGE_BYTES {
@@ -583,180 +590,26 @@ impl<'a> MergeMaterializedReader<'a> {
     }
 }
 
-trait BindingResult {
-    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError>;
+trait Paged {
+    fn bytes(&self, measure: &dyn PageBytes) -> usize;
 }
 
-impl BindingResult for MergeValue {
-    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
-        match self {
-            Self::Null => output.push(0),
-            Self::Boolean { value } => output.push(if *value { 2 } else { 1 }),
-            Self::String { value } => {
-                output.push(3);
-                push_string(output, value)?;
-            }
-            Self::Integer { value } => {
-                output.push(4);
-                push_integer(output, value)?;
-            }
-            Self::Float { bits } => {
-                output.push(5);
-                let value = u64::from_str_radix(bits, 16).map_err(read_error)?;
-                output.extend_from_slice(&value.to_be_bytes());
-            }
-            Self::Bytes { base64 } => {
-                output.push(6);
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(base64)
-                    .map_err(read_error)?;
-                push_framed(output, &bytes)?;
-            }
-            Self::Container { id, .. } => {
-                output.push(7);
-                push_identity(output, id, 26)?;
-            }
-            Self::Array { items } => {
-                output.push(8);
-                push_vu32(output, items.len())?;
-                for item in items {
-                    item.encode_binding(output)?;
-                }
-            }
-            Self::Object { entries } => {
-                output.push(9);
-                push_vu32(output, entries.len())?;
-                for entry in entries {
-                    push_string(output, &entry.key)?;
-                    entry.value.encode_binding(output)?;
-                }
-            }
-        }
-        Ok(())
+impl Paged for MergeReadMapEntry {
+    fn bytes(&self, measure: &dyn PageBytes) -> usize {
+        measure.map(self)
     }
 }
 
-impl BindingResult for MergeReadMapEntry {
-    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
-        push_string(output, &self.key)?;
-        push_identity(output, &self.operation_id, 26)?;
-        self.value.encode_binding(output)
+impl Paged for MergeReadSequenceEntry {
+    fn bytes(&self, measure: &dyn PageBytes) -> usize {
+        measure.sequence(self)
     }
 }
 
-impl BindingResult for MergeReadSequenceEntry {
-    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
-        push_identity(output, &self.id, 26)?;
-        push_identity(output, &self.position_id, 26)?;
-        self.value.encode_binding(output)
+impl Paged for MergeReadTreeEntry {
+    fn bytes(&self, measure: &dyn PageBytes) -> usize {
+        measure.tree(self)
     }
-}
-
-impl BindingResult for MergeReadTreeEntry {
-    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
-        push_identity(output, &self.id, 26)?;
-        match &self.parent_node_id {
-            None => output.push(0),
-            Some(parent) => {
-                output.push(1);
-                push_identity(output, parent, 26)?;
-            }
-        }
-        push_identity(output, &self.position_id, 26)?;
-        self.value.encode_binding(output)
-    }
-}
-
-impl BindingResult for MergeReadTextScalar {
-    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
-        push_scalar_identity(output, &self.id)?;
-        push_string(output, self.value.encode_utf8(&mut [0; 4]))
-    }
-}
-
-fn push_vu32(output: &mut Vec<u8>, value: usize) -> Result<(), StorageError> {
-    let mut value = u32::try_from(value).map_err(read_error)?;
-    loop {
-        let byte = (value & 0x7f) as u8;
-        value >>= 7;
-        output.push(byte | if value == 0 { 0 } else { 0x80 });
-        if value == 0 {
-            return Ok(());
-        }
-    }
-}
-
-fn push_framed(output: &mut Vec<u8>, bytes: &[u8]) -> Result<(), StorageError> {
-    push_vu32(output, bytes.len())?;
-    output.extend_from_slice(bytes);
-    Ok(())
-}
-
-fn push_string(output: &mut Vec<u8>, value: &str) -> Result<(), StorageError> {
-    push_framed(output, value.as_bytes())
-}
-
-fn push_identity(
-    output: &mut Vec<u8>,
-    value: &MergeToken,
-    width: usize,
-) -> Result<(), StorageError> {
-    let bytes = value
-        .bytes
-        .get(value.bytes.len().saturating_sub(width)..)
-        .filter(|bytes| bytes.len() == width)
-        .ok_or_else(|| read_error("identity has an invalid width"))?;
-    output.extend_from_slice(bytes);
-    Ok(())
-}
-
-fn push_scalar_identity(
-    output: &mut Vec<u8>,
-    scalar: &MergeReadScalarId,
-) -> Result<(), StorageError> {
-    if scalar.bytes.len() < 28 {
-        return Err(read_error("scalar identity has an invalid width"));
-    }
-    output.extend_from_slice(&scalar.bytes[scalar.bytes.len() - 28..]);
-    Ok(())
-}
-
-fn push_integer(output: &mut Vec<u8>, value: &str) -> Result<(), StorageError> {
-    let (negative, digits) = value
-        .strip_prefix('-')
-        .map_or((false, value), |digits| (true, digits));
-    if digits == "0" {
-        output.push(0);
-        return Ok(());
-    }
-    let magnitude = integer_magnitude(digits)?;
-    let width = u8::try_from(magnitude.len())
-        .ok()
-        .filter(|width| *width <= 0x7f)
-        .ok_or_else(|| read_error("integer exceeds the binding value bound"))?;
-    output.push((if negative { 0x80 } else { 0 }) | width);
-    output.extend_from_slice(&magnitude);
-    Ok(())
-}
-
-fn integer_magnitude(digits: &str) -> Result<Vec<u8>, StorageError> {
-    let mut magnitude = Vec::<u8>::new();
-    for digit in digits.bytes() {
-        let digit = digit
-            .checked_sub(b'0')
-            .filter(|digit| *digit <= 9)
-            .ok_or_else(|| read_error("integer is not canonical decimal"))?;
-        let mut carry = digit;
-        for byte in magnitude.iter_mut().rev() {
-            let [low, high] = (u16::from(*byte) * 10 + u16::from(carry)).to_le_bytes();
-            *byte = low;
-            carry = high;
-        }
-        if carry != 0 {
-            magnitude.insert(0, carry);
-        }
-    }
-    Ok(magnitude)
 }
 
 fn capture_index(value: &str) -> Result<u64, StorageError> {

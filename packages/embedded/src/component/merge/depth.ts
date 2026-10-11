@@ -1,5 +1,5 @@
 import { ROOT } from "../../merge/frame.js";
-import { FIELD_DEPTH } from "../../merge/materialize.js";
+import { LIMITS } from "../../lib/limits";
 import type { Group, MergeScalar, Operation } from "../../merge/model.js";
 import { groupOf, ordinalOf, type History } from "./history.js";
 
@@ -7,7 +7,7 @@ import { groupOf, ordinalOf, type History } from "./history.js";
 export interface Nesting {
   /** The render depth of each container the group creates and publishes. */
   readonly creates: ReadonlyMap<string, number>;
-  /** Whether something the group writes would nest past {@link FIELD_DEPTH}. */
+  /** Whether something the group writes would nest past `fieldDepth`. */
   readonly exceeds: boolean;
   /** Whether a container it writes has a depth this history cannot say. */
   readonly unknown: boolean;
@@ -102,11 +102,11 @@ export function nestingOf(group: Group, history: History): Nesting {
     }
     const check = (scalar: MergeScalar, level: number): void => {
       if (scalar.type === "container") {
-        if (nests(scalar) && level > FIELD_DEPTH) exceeds = true;
+        if (nests(scalar) && level > LIMITS.fieldDepth) exceeds = true;
         return;
       }
       if (scalar.type !== "array" && scalar.type !== "object") return;
-      if (level > FIELD_DEPTH) {
+      if (level > LIMITS.fieldDepth) {
         exceeds = true;
         return;
       }

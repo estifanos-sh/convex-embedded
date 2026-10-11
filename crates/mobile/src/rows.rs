@@ -4,7 +4,7 @@
 //! ascending name order with `_id` and `_creationTime` among them, as the TypeScript `Rows`
 //! decoder places them, and what holding the row costs, as `Rows` counts it.
 
-use binding::{Reader, Refusal, Value};
+use binding::{Limits, Reader, Refusal, Value};
 
 const NULL: u8 = 0;
 const INT64: u8 = 1;
@@ -18,8 +18,6 @@ const OBJECT: u8 = 8;
 const COMMIT_TS: u8 = 9;
 /// The canonical NaN, the one a stored float may hold (`crates/value`).
 const NAN: u64 = 0x7ff8_0000_0000_0000;
-/// Convex's nesting bound, which the stored value already met (`crates/value` `MAX_DEPTH`).
-const MAX_DEPTH: usize = 64;
 
 const CREATION_TIME: &str = "_creationTime";
 const ID: &str = "_id";
@@ -245,7 +243,7 @@ impl Held {
                 *binary = true;
                 24.0 + Self::count(data.len())
             }
-            ARRAY | OBJECT if level as usize >= MAX_DEPTH => {
+            ARRAY | OBJECT if level as usize >= Limits::VALUE_NESTING => {
                 return Err(input.refusal_at(at, "a value nested within the depth limit"));
             }
             ARRAY => {

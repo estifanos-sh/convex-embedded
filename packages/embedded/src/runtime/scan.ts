@@ -1,6 +1,6 @@
 import type { PaginationOptions, PaginationResult } from "convex/server";
-import { getDocumentSize, type Value } from "convex/values";
 
+import { DocumentSize } from "../lib/size";
 import { Meter } from "./meter";
 
 /** A page longer than this is recommended split: 3/4 of a Convex array's 8,192 items. */
@@ -75,7 +75,7 @@ export class Scan<Row extends object> {
   /** Counts `row`, read from the index before any filter. */
   read(row: Row): void {
     this.rows.push(row);
-    this.bytes += getDocumentSize(document(row));
+    this.bytes += DocumentSize.value(row);
   }
 
   /** The page's split metadata, the split cursor spelled by `cursor` from the row it stands after. */
@@ -115,11 +115,4 @@ export class Scan<Row extends object> {
       returned > SOFT_PAGE_ROWS;
     return cut ? "SplitRequired" : recommended ? "SplitRecommended" : null;
   }
-}
-
-// A row a page reads is a Convex document, as the store and the deployment hold it: the one place
-// a scanned row is typed as one.
-function document(row: object): Record<string, Value>;
-function document(row: object): unknown {
-  return row;
 }

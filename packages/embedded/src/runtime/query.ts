@@ -43,6 +43,7 @@ import { Filter } from "./filter";
 import { Meter } from "./meter";
 import { Scan } from "./scan";
 import type { Ordered } from "../lib/ordered";
+import { LIMITS } from "../lib/limits";
 
 /** A row a mutation read, and each collaborative field of it as the read saw it. */
 export interface BaseVersion {
@@ -286,9 +287,9 @@ class Search {
         `search field ${expression.field} is not the search field of ${table}.${index.name}`,
       );
     }
-    if (expression.filters.length > SEARCH_FILTERS) {
+    if (expression.filters.length > LIMITS.searchFilters) {
       throw new EmbeddedInvalidArgumentError(
-        `a search query takes at most ${SEARCH_FILTERS} filter expressions`,
+        `a search query takes at most ${LIMITS.searchFilters} filter expressions`,
       );
     }
     const unknown = expression.filters.find(({ field }) => !filterFields.includes(field));
@@ -315,10 +316,6 @@ class Search {
   }
 }
 
-/** Convex's filter-expression bound on a search query. */
-const SEARCH_FILTERS = 8;
-/** The results a search query ranks (Convex's `MAX_CANDIDATE_REVISIONS`). */
-const SEARCH_RESULTS = 1024;
 /** The order key a search walks: its score, then creation time, then id, all descending. */
 const SEARCH_ORDER = ["$score", "_creationTime", "_id"] as const;
 
@@ -1076,7 +1073,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
             },
           }),
     };
-    let rows = Math.min(limitHint ?? 1, limit ?? Infinity, SEARCH_RESULTS);
+    let rows = Math.min(limitHint ?? 1, limit ?? Infinity, LIMITS.searchResults);
     let ranked = await reader.read(spec, rows, merge);
     let bodies = new Map(ranked.page.docs.map((doc) => [doc._id, doc]));
     /** The rows taken so far, as the store held them, in rank order. */
@@ -1112,7 +1109,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       if (answered || read >= ranked.ids.length) {
         if (!answered && capped && ranked.capped) {
           throw new EmbeddedInvalidArgumentError(
-            `Search query scanned too many documents (fetched ${SEARCH_RESULTS}). Consider using a smaller limit, paginating the query, or using a filter field to limit the number of documents pulled from the search index.`,
+            `Search query scanned too many documents (fetched ${LIMITS.searchResults}). Consider using a smaller limit, paginating the query, or using a filter field to limit the number of documents pulled from the search index.`,
           );
         }
         if (out.length) yield out;
@@ -1123,7 +1120,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         yield out;
         out = [];
       }
-      rows = Math.min(rows * 2, SEARCH_RESULTS);
+      rows = Math.min(rows * 2, LIMITS.searchResults);
       const ids: string[] = [];
       const times: number[] = [];
       for (let at = read; at < Math.min(rows, ranked.ids.length); at++) {

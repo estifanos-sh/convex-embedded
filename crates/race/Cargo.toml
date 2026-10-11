@@ -17,6 +17,7 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 merge = { workspace = true }
 thiserror = { workspace = true }
+value = { workspace = true }
 
 # The engines the race runs ours beside, and the sequenced protocol's device value (a rope);
 # only the native race example links them.

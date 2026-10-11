@@ -38,7 +38,7 @@ fn unsatisfiable(what: &str, name: &str) -> StorageError {
 
 impl Txn<'_> {
     /// `spec`'s results: the rows its terms match and its filters admit, ranked by BM25 over the
-    /// index's rows with the mutation's staged rows laid over them, the first [`RESULTS`] of that
+    /// index's rows with the mutation's staged rows laid over them, the first [`value::Limits::SEARCH_RESULTS`] of that
     /// order past `spec.after`, with the stored rows of the first `rows` of them and the merge
     /// fields `merge` discloses rendered. Ranking and rows are one read, so a row answers as it
     /// stood when it was scored.
@@ -81,10 +81,10 @@ impl Txn<'_> {
             entries,
             deleted: &spec.deleted,
         };
-        // Only the first `RESULTS` are ever answered: the ranking keeps no more while it scores.
+        // Only the first `SEARCH_RESULTS` are ever answered: the ranking keeps no more while it scores.
         let (mut ranked, offered) =
             self.search_ranked(&runtime, &spec.index, &spec.query, &wanted, &staged)?;
-        let capped = offered >= search::RESULTS;
+        let capped = offered >= value::Limits::SEARCH_RESULTS;
         sort(&mut ranked, &mut rank);
         let start = spec.after.as_ref().map_or(0, |after| {
             #[expect(

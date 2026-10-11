@@ -32,7 +32,7 @@ pub(crate) use read::MergeMaterializedReader;
 pub use read::{
     MergeObjectEntry, MergeRead, MergeReadAnswer, MergeReadMapEntry, MergeReadMethod,
     MergeReadPage, MergeReadPagination, MergeReadScalarId, MergeReadSequenceEntry,
-    MergeReadTextScalar, MergeReadTreeEntry, MergeValue,
+    MergeReadTextScalar, MergeReadTreeEntry, MergeValue, PageBytes,
 };
 
 pub(crate) use row::{archive_rev_id, projection_to_state, refused_rev_id, rev_doc_read};

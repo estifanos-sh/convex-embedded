@@ -25,6 +25,7 @@ import {
 import { sha256Sync } from "./hash.js";
 import { refuse } from "./refusal.js";
 import { EmbeddedInvariantError } from "../lib/error";
+import { LIMITS } from "../lib/limits";
 
 const DEPTH = ACTOR_BYTES * 8;
 /** One actor's leaf of the clock a group was authored against. */
@@ -723,12 +724,6 @@ export class ClockTrie {
 /** One actor a witness holds past its base: the context holds that actor through `counter`. */
 export type Change = { readonly actor: Uint8Array; readonly counter: bigint };
 
-/**
- * At most this many changes in one witness, as `crates/merge/src/witness.rs` bounds it: admitting
- * one reads a group row per change and files about a branch per change, inside one Convex
- * transaction's 4,096 index ranges.
- */
-export const MAX_CHANGES = 1024;
 const GROUP_BYTES = 24;
 
 /** A group's id: its actor and counter's twenty-four bytes, as `frame.ts` holds it. */
@@ -775,7 +770,7 @@ export class Witness {
       refuse("unknownTag");
     }
     const count = reader.vu32();
-    if (count > MAX_CHANGES) refuse("limitExceeded");
+    if (count > LIMITS.witnessChanges) refuse("limitExceeded");
     const changes: Change[] = [];
     for (let index = 0; index < count; index += 1) {
       const actor = reader.take(ACTOR_BYTES);
@@ -791,7 +786,7 @@ export class Witness {
   }
 
   encode(): Uint8Array {
-    if (this.changes.length > MAX_CHANGES) refuse("limitExceeded");
+    if (this.changes.length > LIMITS.witnessChanges) refuse("limitExceeded");
     return concat(
       this.base === null ? Uint8Array.of(0x00) : concat(Uint8Array.of(0x01), this.base),
       vu32(this.changes.length),

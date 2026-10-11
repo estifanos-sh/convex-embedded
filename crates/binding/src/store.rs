@@ -3,7 +3,6 @@
 
 use storage::{EmbeddedStore, FieldAt, StorageError};
 
-use crate::Value;
 use crate::{
     AuthorRequest, Bound, Column, CommitOptions, CommitResult, ContainerKind, CountSpec,
     DispositionWrite, DocReadAnswer, DocReadRequest, Failure, FieldRef, FieldWriter, FileBody,
@@ -15,6 +14,7 @@ use crate::{
     Scalar, ScalarId, ScheduledJob, Schema, SearchRanked, SearchSpec, SequenceEntry, TextScalar,
     Token, TreeEntry, Walk, WriteBatch,
 };
+use crate::{Value, Writer};
 
 /// A count of frames as the call table carries it, saturating past what it holds.
 fn frames(count: u64) -> u32 {
@@ -55,8 +55,7 @@ fn document(data: Value) -> Result<Value, Failure> {
 /// (`"_id"`, its terminator, and the string's marker, text and terminator); the runtime measures
 /// the same (`packages/embedded/src/lib/size.ts`).
 fn sized(data: &Value, id: usize) -> Result<(), Failure> {
-    let size = data.size() + storage::DocumentSize::CREATION_BYTES + storage::DocumentSize::id(id);
-    match storage::DocumentSize::refusal(size) {
+    match storage::DocumentSize::refusal(storage::DocumentSize::measure(data, id)) {
         Some(refusal) => Err(StorageError::InvalidArgument(refusal).into()),
         None => Ok(()),
     }
@@ -1245,7 +1244,11 @@ impl Handler for EmbeddedStore {
         Ok(self
             .merge()
             .materialized()
-            .read_batch(&field.at(), requests.into_iter().map(merge_read).collect())?
+            .read_batch(
+                &field.at(),
+                requests.into_iter().map(merge_read).collect(),
+                &Shipped,
+            )?
             .into_iter()
             .map(|answer| match answer {
                 Ok(answer) => read_answer(answer),
@@ -1666,45 +1669,73 @@ fn merge_value(value: storage::MergeValue) -> MergeValue {
     }
 }
 
+fn map_entry(entry: storage::MergeReadMapEntry) -> MapEntry {
+    MapEntry {
+        key: entry.key,
+        operation_id: token_of(entry.operation_id),
+        value: merge_value(entry.value),
+    }
+}
+
+fn sequence_entry(entry: storage::MergeReadSequenceEntry) -> SequenceEntry {
+    SequenceEntry {
+        id: token_of(entry.id),
+        position_id: token_of(entry.position_id),
+        value: merge_value(entry.value),
+    }
+}
+
+fn tree_entry(entry: storage::MergeReadTreeEntry) -> TreeEntry {
+    TreeEntry {
+        id: token_of(entry.id),
+        parent_node_id: entry.parent_node_id.map(token_of),
+        position_id: token_of(entry.position_id),
+        value: merge_value(entry.value),
+    }
+}
+
+/// A merge read's page items measured as the generated codec writes them into the answer.
+struct Shipped;
+
+impl Shipped {
+    fn measured(encode: &dyn Fn(&mut Writer)) -> usize {
+        let mut size = Writer::measure();
+        encode(&mut size);
+        size.size()
+    }
+}
+
+impl storage::PageBytes for Shipped {
+    fn map(&self, entry: &storage::MergeReadMapEntry) -> usize {
+        let entry = map_entry(entry.clone());
+        Self::measured(&|out| entry.encode(out))
+    }
+
+    fn sequence(&self, entry: &storage::MergeReadSequenceEntry) -> usize {
+        let entry = sequence_entry(entry.clone());
+        Self::measured(&|out| entry.encode(out))
+    }
+
+    fn tree(&self, entry: &storage::MergeReadTreeEntry) -> usize {
+        let entry = tree_entry(entry.clone());
+        Self::measured(&|out| entry.encode(out))
+    }
+}
+
 fn read_answer(answer: storage::MergeReadAnswer) -> ReadAnswer {
     match answer {
         storage::MergeReadAnswer::Map(page) => ReadAnswer::Map {
-            page: page
-                .page
-                .into_iter()
-                .map(|entry| MapEntry {
-                    key: entry.key,
-                    operation_id: token_of(entry.operation_id),
-                    value: merge_value(entry.value),
-                })
-                .collect(),
+            page: page.page.into_iter().map(map_entry).collect(),
             is_done: page.is_done,
             continue_cursor: page.continue_cursor,
         },
         storage::MergeReadAnswer::Sequence(page) => ReadAnswer::Sequence {
-            page: page
-                .page
-                .into_iter()
-                .map(|entry| SequenceEntry {
-                    id: token_of(entry.id),
-                    position_id: token_of(entry.position_id),
-                    value: merge_value(entry.value),
-                })
-                .collect(),
+            page: page.page.into_iter().map(sequence_entry).collect(),
             is_done: page.is_done,
             continue_cursor: page.continue_cursor,
         },
         storage::MergeReadAnswer::Tree(page) => ReadAnswer::Tree {
-            page: page
-                .page
-                .into_iter()
-                .map(|entry| TreeEntry {
-                    id: token_of(entry.id),
-                    parent_node_id: entry.parent_node_id.map(token_of),
-                    position_id: token_of(entry.position_id),
-                    value: merge_value(entry.value),
-                })
-                .collect(),
+            page: page.page.into_iter().map(tree_entry).collect(),
             is_done: page.is_done,
             continue_cursor: page.continue_cursor,
         },

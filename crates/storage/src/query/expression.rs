@@ -13,11 +13,6 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use value::{Object, Value};
 
-/// The longest identifier a field path segment may be (convex-backend `sync_types/src/identifier.rs`).
-const MAX_IDENTIFIER_LEN: usize = 64;
-/// The longest field name (`identifier.rs` `MAX_FIELD_NAME_LENGTH`).
-const MAX_FIELD_NAME_LENGTH: usize = 1024;
-
 /// A refusal in Convex's words: a malformed field path, or an evaluation Convex refuses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused(pub String);
@@ -147,10 +142,11 @@ fn field_name(name: &str) -> Result<(), Refused> {
              non-control ASCII characters"
         )));
     }
-    if name.len() > MAX_FIELD_NAME_LENGTH {
+    if name.len() > value::Limits::FIELD_NAME_LENGTH {
         return Err(refused(format!(
-            "Field name is too long ({} > maximum {MAX_FIELD_NAME_LENGTH})",
-            name.len()
+            "Field name is too long ({} > maximum {})",
+            name.len(),
+            value::Limits::FIELD_NAME_LENGTH
         )));
     }
     Ok(())
@@ -174,10 +170,11 @@ fn identifier(name: &str) -> Result<(), Refused> {
              alphanumeric characters or underscores"
         )));
     }
-    if name.len() > MAX_IDENTIFIER_LEN {
+    if name.len() > value::Limits::IDENTIFIER_LENGTH {
         return Err(refused(format!(
-            "Identifier is too long ({} > maximum {MAX_IDENTIFIER_LEN})",
-            name.len()
+            "Identifier is too long ({} > maximum {})",
+            name.len(),
+            value::Limits::IDENTIFIER_LENGTH
         )));
     }
     if name.chars().all(|c| c == '_') {

@@ -1,3 +1,5 @@
+import { LIMITS } from "./limits";
+
 const BASE32 = "0123456789abcdefghjkmnpqrstvwxyz";
 
 /**
@@ -6,14 +8,9 @@ const BASE32 = "0123456789abcdefghjkmnpqrstvwxyz";
  * canonical spelling.
  */
 export class TableNumber {
-  /** The shortest hosted id, a table numbered below 128. */
-  static readonly SHORTEST_ID = 31;
-  /** The longest hosted id, a table numbered past 2^28. */
-  static readonly LONGEST_ID = 37;
-
   /** The table number `id` carries, or `undefined` when the text is no hosted id. */
   static decode(id: string): number | undefined {
-    if (id.length < 31 || id.length > 37) return undefined;
+    if (id.length < LIMITS.shortestId || id.length > LIMITS.longestId) return undefined;
     const bytes: number[] = [];
     let held = 0;
     let bits = 0;

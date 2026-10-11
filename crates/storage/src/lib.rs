@@ -26,6 +26,7 @@ pub use field::{
     MergeAuthorPlan, MergeFieldAuthorRequest, MergeObjectEntry, MergeRead, MergeReadAnswer,
     MergeReadMapEntry, MergeReadMethod, MergeReadPage, MergeReadPagination, MergeReadScalarId,
     MergeReadSequenceEntry, MergeReadTextScalar, MergeReadTreeEntry, MergeToken, MergeValue,
+    PageBytes,
 };
 pub use merge::protocol::ContainerKind;
 pub use merge::Refusal;

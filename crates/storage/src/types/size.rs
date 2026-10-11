@@ -1,20 +1,26 @@
+use value::{Limits, Object, Value};
+
 /// A stored document's size and nesting as Convex bounds them (convex-backend
 /// `crates/common/src/document.rs` `MAX_USER_SIZE` and `MAX_DOCUMENT_NESTING`), the bounds
 /// `packages/embedded/src/lib/size.ts` and `runtime/value.ts` measure in TypeScript.
 pub struct DocumentSize;
 
 impl DocumentSize {
-    /// The largest document Convex stores.
-    pub const MAX_BYTES: usize = 1 << 20;
-
-    /// The deepest a stored document may nest.
-    pub const MAX_NESTING: usize = 16;
-
-    /// The shortest hosted id a table's documents carry (`packages/embedded/src/lib/table.ts`).
-    pub const SHORTEST_ID: usize = 31;
-
     /// What `_creationTime` adds to a document (`"_creationTime"`, its terminator and a float).
     pub const CREATION_BYTES: usize = 14 + 9;
+
+    /// The size of a stored document whose fields are `data`'s, with `_creationTime` and an `_id`
+    /// of a hosted id `id` characters long.
+    #[must_use]
+    pub fn measure(data: &Value, id: usize) -> usize {
+        data.size() + Self::CREATION_BYTES + Self::id(id)
+    }
+
+    /// [`Self::measure`] of a document holding `fields`.
+    #[must_use]
+    pub fn fields(fields: &Object, id: usize) -> usize {
+        fields.size() + Self::CREATION_BYTES + Self::id(id)
+    }
 
     /// What an `_id` of a hosted id `length` characters long adds to a document (`"_id"`, its
     /// terminator, and the string's marker, text and terminator).
@@ -27,13 +33,13 @@ impl DocumentSize {
     /// or `None` when it fits.
     #[must_use]
     pub fn refusal(bytes: usize) -> Option<String> {
-        (bytes > Self::MAX_BYTES).then(|| Self::refused(bytes))
+        (bytes > Limits::DOCUMENT_BYTES).then(|| Self::refused(bytes))
     }
 
     /// Convex's refusal of a document nested `nesting` levels deep, or `None` when within.
     #[must_use]
     pub fn nested(nesting: usize) -> Option<String> {
-        (nesting > Self::MAX_NESTING).then(|| Self::overnested(nesting))
+        (nesting > Limits::DOCUMENT_NESTING).then(|| Self::overnested(nesting))
     }
 
     #[cold]
@@ -41,7 +47,7 @@ impl DocumentSize {
     fn overnested(nesting: usize) -> String {
         format!(
             "Document is too nested (nested {nesting} levels deep > maximum nesting {})",
-            Self::MAX_NESTING
+            Limits::DOCUMENT_NESTING
         )
     }
 
@@ -51,7 +57,7 @@ impl DocumentSize {
         format!(
             "Value is too large ({} > maximum size {})",
             Self::format(bytes),
-            Self::format(Self::MAX_BYTES)
+            Self::format(Limits::DOCUMENT_BYTES)
         )
     }
 

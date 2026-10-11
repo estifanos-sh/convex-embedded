@@ -1,6 +1,5 @@
+import { JsonSize } from "../../merge/limits";
 import type { MergeScalar } from "../../merge/model";
-
-const utf8 = new TextEncoder();
 
 /** An item's `"_id":"…"` entry: its key, separators, and 35 base64url characters quoted. */
 const IDENTITY = 3 + 4 + 37;
@@ -28,13 +27,14 @@ export class Measure {
       case "boolean":
         return 5;
       case "string":
-        return utf8.encode(JSON.stringify(value.value)).length;
+        return JsonSize.text(value.value);
       case "integer":
-        return value.value.length + 2;
+        return JsonSize.node(0n);
       case "float":
-        return 24;
+        // The longest number JSON writes (a sign, `0.00000` and 17 digits) is as long as `$float`.
+        return JsonSize.node(Number.NaN);
       case "bytes":
-        return value.base64.length + 2;
+        return JsonSize.node(new ArrayBuffer(0)) + value.base64.length;
       case "container":
         return 4;
       case "array":
@@ -43,11 +43,7 @@ export class Measure {
         return (
           2 +
           value.entries.reduce(
-            (total, entry) =>
-              total +
-              utf8.encode(JSON.stringify(entry.key)).length +
-              2 +
-              Measure.scalar(entry.value),
+            (total, entry) => total + JsonSize.text(entry.key) + 2 + Measure.scalar(entry.value),
             0,
           )
         );
@@ -56,7 +52,7 @@ export class Measure {
 
   /** A map entry's JSON bytes: its key, its separators and its value. */
   static entry(key: string, value: MergeScalar): number {
-    return utf8.encode(JSON.stringify(key)).length + 2 + Measure.scalar(value);
+    return JsonSize.text(key) + 2 + Measure.scalar(value);
   }
 
   /** An item's JSON bytes in its array: its value and its separator. */
@@ -77,6 +73,6 @@ export class Measure {
 
   /** The JSON bytes `text` adds inside its string's quotes. */
   static text(text: string): number {
-    return utf8.encode(JSON.stringify(text)).length - 2;
+    return JsonSize.text(text) - 2;
   }
 }

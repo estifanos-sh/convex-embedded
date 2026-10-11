@@ -47,6 +47,8 @@ class Contract:
             "storage.ts": "packages/embedded/src/storage/contract.ts",
             "component.ts": "packages/embedded/src/component/_generated/component.ts",
             "records.txt": "crates/storage/src/keyspace/records.txt",
+            "limits.ts": "packages/embedded/src/lib/limits.ts",
+            "limits.rs": "crates/value/src/limits.rs",
         },
     )
 
@@ -144,9 +146,11 @@ class Contract:
         data = self.declaration.data
         match name:
             case "wire":
-                declared: object = {key: data[key] for key in ("surface", "checkpoint", "plan")}
+                declared: object = {
+                    key: data[key] for key in ("surface", "checkpoint", "plan", "limits")
+                }
             case "mobile" | "storage":
-                declared = {"binding": data["binding"]} | {
+                declared = {"binding": data["binding"], "limits": data["limits"]} | {
                     name: data[name] for name in Declaration.RECORDS
                 }
             case _:
@@ -228,6 +232,7 @@ class Contract:
                 f"pub const WIRE_ENDPOINT_PULL: &str = {json.dumps(endpoints['pull'])};\n"
                 f"pub const WIRE_ENDPOINT_PUSH: &str = {json.dumps(endpoints['push'])};\n"
             ),
+            **cls.limits(root, data["limits"]),
             root / cls.FILES["browser.ts"]: (
                 f"{header}export const CURRENT_BROWSER_COORDINATION_CONTRACT_ID = "
                 f"{browser} as const;\n"
@@ -246,6 +251,25 @@ class Contract:
                 r'contractId: "sha256:[0-9a-f]{64}"',
                 f"contractId: {wire}",
                 component.read_text(),
+            ),
+        }
+
+    @classmethod
+    def limits(cls, root: Path, limits: Mapping[str, int]) -> dict[Path, str]:
+        """`LIMITS` and `value::Limits`: each declared bound, by its camel and its constant name."""
+        entries = "".join(f"  {name}: {bound},\n" for name, bound in limits.items())
+        constants = "".join(
+            f"    pub const {re.sub('([A-Z])', '_\\g<1>', name).upper()}: usize = {bound:_};\n"
+            for name, bound in limits.items()
+        )
+        return {
+            root / cls.FILES["limits.ts"]: (
+                f"{cls.HEADER}export const LIMITS = {{\n{entries}}} as const;\n"
+            ),
+            root / cls.FILES["limits.rs"]: (
+                f"{cls.HEADER}/// Every bound the device and the deployment both enforce,\n"
+                "/// declared once (`packages/embedded/src/contract/limits.ts`).\n"
+                f"pub struct Limits;\n\nimpl Limits {{\n{constants}}}\n"
             ),
         }
 

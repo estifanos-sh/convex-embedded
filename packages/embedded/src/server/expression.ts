@@ -3,6 +3,7 @@ import { CommitTsPlaceholder, jsonToConvex, type JSONValue, type Value } from "c
 import { base64 } from "../lib/base64";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { record } from "../lib/record";
+import { LIMITS } from "../lib/limits";
 
 type Maybe = Value | undefined;
 type Comparison = "$eq" | "$neq" | "$lt" | "$lte" | "$gt" | "$gte";
@@ -26,9 +27,7 @@ const ARITHMETIC: Readonly<Record<string, string>> = {
 };
 const MIN_INT64 = -(2n ** 63n);
 const MAX_INT64 = 2n ** 63n - 1n;
-const MAX_IDENTIFIER_LEN = 64;
 const IDENTIFIER = /^[A-Za-z0-9_]$/u;
-const MAX_FIELD_NAME_LENGTH = 1024;
 /** The characters Rust's `str` `Debug` writes as `\u{...}` (`char::escape_debug_ext`). */
 const ESCAPED =
   /[\p{Cc}\p{Co}\p{Cs}\p{Cf}\p{Cn}\p{White_Space}\p{Grapheme_Extend}\p{Default_Ignorable_Code_Point}]/u;
@@ -118,8 +117,8 @@ function fieldPath(path: string): string[] {
       refuse(
         `Field name ${name} has invalid character ${quote(bad, "'")}: Field names can only contain non-control ASCII characters`,
       );
-    if (name.length > MAX_FIELD_NAME_LENGTH)
-      refuse(`Field name is too long (${name.length} > maximum ${MAX_FIELD_NAME_LENGTH})`);
+    if (name.length > LIMITS.fieldNameLength)
+      refuse(`Field name is too long (${name.length} > maximum ${LIMITS.fieldNameLength})`);
     const [lead] = name;
     if (lead === undefined) refuse("Identifier cannot be empty");
     if (!/[A-Za-z_]/u.test(lead))
@@ -131,8 +130,8 @@ function fieldPath(path: string): string[] {
       refuse(
         `Identifier ${name} has invalid character ${quote(invalid, "'")}: Identifiers can only contain alphanumeric characters or underscores`,
       );
-    if (name.length > MAX_IDENTIFIER_LEN)
-      refuse(`Identifier is too long (${name.length} > maximum ${MAX_IDENTIFIER_LEN})`);
+    if (name.length > LIMITS.identifierLength)
+      refuse(`Identifier is too long (${name.length} > maximum ${LIMITS.identifierLength})`);
     if (/^_+$/u.test(name)) refuse(`Identifier ${name} cannot have exclusively underscores`);
     return name;
   });

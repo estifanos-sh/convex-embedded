@@ -208,7 +208,7 @@ impl Engine {
 
     /// How a group nests the field's value, read the way a row verifies it: the render depth of
     /// each container it creates and publishes, and whether anything it writes would nest past
-    /// `FIELD_DEPTH`. A container is published exactly once, in its creating group, so its depth is
+    /// `value::Limits::FIELD_DEPTH`. A container is published exactly once, in its creating group, so its depth is
     /// where that reference sits and a later group reads it from the create's record alone.
     /// `packages/embedded/src/component/merge/depth.ts` is the same law.
     pub(super) fn nesting(&self, operations: &[Operation]) -> Nesting {
@@ -589,17 +589,12 @@ fn needed_kind(operation: &Operation) -> Option<ContainerKind> {
     })
 }
 
-/// The deepest a field's value may nest: a row verifies as a Convex value of at most sixteen
-/// levels and the field sits one level inside its row. `crates/storage/src/field/project.rs`
-/// renders past it as inert.
-pub(super) const FIELD_DEPTH: usize = 16;
-
 /// How one group nests the field's value.
 #[derive(Default)]
 pub(super) struct Nesting {
     /// The render depth of each container the group creates and publishes.
     pub(super) creates: HashMap<OperationId, usize>,
-    /// Whether something the group writes would nest past [`FIELD_DEPTH`].
+    /// Whether something the group writes would nest past [`value::Limits::FIELD_DEPTH`].
     pub(super) exceeds: bool,
 }
 
@@ -638,11 +633,11 @@ fn reference_offsets(
 }
 
 /// Whether `value`, written at level `at`, puts an array, an object, or a nesting container past
-/// [`FIELD_DEPTH`].
+/// [`value::Limits::FIELD_DEPTH`].
 fn exceeds(value: &CanonicalValue, at: usize) -> bool {
     match value {
         CanonicalValue::Container { kind, .. } => {
-            at > FIELD_DEPTH
+            at > value::Limits::FIELD_DEPTH
                 && matches!(
                     kind,
                     ContainerKind::Map
@@ -652,10 +647,11 @@ fn exceeds(value: &CanonicalValue, at: usize) -> bool {
                 )
         }
         CanonicalValue::Array { items } => {
-            at > FIELD_DEPTH || items.iter().any(|item| exceeds(item, at + 1))
+            at > value::Limits::FIELD_DEPTH || items.iter().any(|item| exceeds(item, at + 1))
         }
         CanonicalValue::Object { entries } => {
-            at > FIELD_DEPTH || entries.iter().any(|entry| exceeds(&entry.value, at + 1))
+            at > value::Limits::FIELD_DEPTH
+                || entries.iter().any(|entry| exceeds(&entry.value, at + 1))
         }
         _ => false,
     }

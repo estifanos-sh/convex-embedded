@@ -424,7 +424,7 @@ pub fn encode_group(
     for operation in operations {
         encode_operation(operation, &mut frame)?;
     }
-    if header.witness.changes.len() > crate::witness::MAX_CHANGES {
+    if header.witness.changes.len() > value::Limits::WITNESS_CHANGES {
         return Err(EncodeError::TooManyChanges);
     }
     header.witness.encode(&mut frame);

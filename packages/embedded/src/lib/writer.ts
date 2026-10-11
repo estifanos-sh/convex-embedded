@@ -2,6 +2,7 @@ import { CommitTsPlaceholder } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "./error";
 import { Tag } from "./tag";
+import { LIMITS } from "./limits";
 
 const encoder = new TextEncoder();
 const TWO_POW_32 = 2 ** 32;
@@ -248,7 +249,7 @@ export class Writer {
           this.byte(Tag.COMMIT_TS);
           return;
         }
-        if (depth >= Tag.MAX_DEPTH) {
+        if (depth >= LIMITS.valueNesting) {
           throw new EmbeddedInvalidArgumentError(
             "binding message: a value nests past the depth limit",
           );

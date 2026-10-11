@@ -5,6 +5,7 @@ import { unbase64 } from "../lib/base64";
 import { EmbeddedInvariantError } from "../lib/error";
 import { record } from "../lib/record";
 import { CommitTsPlaceholder, compareValues, type Value as ConvexValue } from "convex/values";
+import { LIMITS } from "../lib/limits";
 
 /** Every active container's observation, keyed by container id. */
 export type ObservationTable = Readonly<Record<string, Observation>>;
@@ -95,19 +96,10 @@ const assignOwn = (
 };
 
 /**
- * The deepest a field's value may nest: a row verifies as a Convex value of at most sixteen
- * levels, and the field sits one level inside its row, so the field's own value counts from one.
- * Admission refuses a group that would nest a container or a value past it; a render past it (a
- * tree grown deep by later moves, or history admitted before the law) is inert rather than an
- * invalid value.
- */
-export const FIELD_DEPTH = 16;
-
-/**
  * Why a container reference renders as `null`: the groups that produced it are admitted, so a read
  * renders the rest of the field instead of refusing it. `crates/storage/src/field/project.rs`
  * gives the same reason for the same reference. `limitExceeded` names the container whose render
- * would have nested past {@link FIELD_DEPTH}.
+ * would have nested past `fieldDepth`.
  */
 export type InertReason = "unknownReference" | "ownershipCycle" | "limitExceeded";
 
@@ -271,7 +263,7 @@ export class Materialized {
         view.kind === "set" ||
         view.kind === "sequence" ||
         view.kind === "tree";
-      if (nests && depth > FIELD_DEPTH) return this.#inert(inert, id, "limitExceeded");
+      if (nests && depth > LIMITS.fieldDepth) return this.#inert(inert, id, "limitExceeded");
       inert.path.add(id);
       chain.push(id);
       if (view.kind === "cell" && view.assigned && view.value.type === "container") {
@@ -313,7 +305,7 @@ export class Materialized {
 
   /**
    * Tree nodes as `{ _id, ...value, children }` objects at `depth`. A node renders only while its own
-   * `children` array fits under {@link FIELD_DEPTH} too, empty or not; past that it is inert.
+   * `children` array fits under `fieldDepth` too, empty or not; past that it is inert.
    */
   #nodes(
     nodes: readonly TreeNode<MergeScalar>[],
@@ -322,7 +314,7 @@ export class Materialized {
     inert: Recorded,
   ): ConvexValue[] {
     return nodes.map((node) =>
-      depth + 1 > FIELD_DEPTH
+      depth + 1 > LIMITS.fieldDepth
         ? this.#inert(inert, tree, "limitExceeded")
         : {
             ...nodeFields(node.id, this.#scalar(node.value, tree, depth + 1, inert)),
@@ -342,10 +334,10 @@ export class Materialized {
       case "container":
         return this.#container(value.containerId, depth, inert);
       case "array":
-        if (depth > FIELD_DEPTH) return this.#inert(inert, owner, "limitExceeded");
+        if (depth > LIMITS.fieldDepth) return this.#inert(inert, owner, "limitExceeded");
         return value.items.map((item) => this.#scalar(item, owner, depth + 1, inert));
       case "object": {
-        if (depth > FIELD_DEPTH) return this.#inert(inert, owner, "limitExceeded");
+        if (depth > LIMITS.fieldDepth) return this.#inert(inert, owner, "limitExceeded");
         const object: Record<string, ConvexValue> = {};
         for (const entry of value.entries) {
           assignOwn(object, entry.key, this.#scalar(entry.value, owner, depth + 1, inert));

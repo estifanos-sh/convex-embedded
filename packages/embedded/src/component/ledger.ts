@@ -9,6 +9,7 @@ import { DocumentSize } from "../lib/size";
 import { TableNumber } from "../lib/table";
 import { Numbers } from "../server/numbers";
 import { Value } from "../runtime/value";
+import { LIMITS } from "../lib/limits";
 
 type Settlement = Infer<typeof settlementValidator>;
 type Mutation = Doc<"mutations">;
@@ -138,8 +139,8 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
     const { bytes, nesting } = Value.measure(row);
     const sized = (length: number) => DocumentSize.refusal(bytes + DocumentSize.id(length));
     let refusal = Value.nested(nesting);
-    if (refusal === undefined && sized(TableNumber.LONGEST_ID) !== undefined) {
-      refusal = sized(TableNumber.SHORTEST_ID);
+    if (refusal === undefined && sized(LIMITS.longestId) !== undefined) {
+      refusal = sized(LIMITS.shortestId);
       if (refusal === undefined) {
         const number = await Numbers.of(this.ctx.db, "mutations");
         if (number !== undefined) refusal = sized(TableNumber.length(number));

@@ -21,13 +21,6 @@ use value::Value;
 
 use crate::error::StorageError;
 
-/// The deepest a field's value may nest. A row verifies as a Convex value of at most sixteen levels
-/// and the field sits one level inside its row, so the field's own value counts from one. Admission
-/// refuses a group that would nest past it; a render past it (a tree grown deep by later moves, or
-/// history admitted before the law) is inert rather than an invalid value.
-/// `packages/embedded/src/merge/materialize.ts` holds the same bound.
-const FIELD_DEPTH: usize = 16;
-
 /// A container's value as its field's shape declares it: a text the shape marks rich renders as
 /// `{ text, marks }`, every other one as its string.
 pub(crate) fn project_shaped(
@@ -163,7 +156,7 @@ impl Projector<'_> {
                 &*observed,
                 Observed::Map(_) | Observed::Set(_) | Observed::Sequence(_) | Observed::Tree(_)
             );
-            if nests && depth > FIELD_DEPTH {
+            if nests && depth > value::Limits::FIELD_DEPTH {
                 return Ok(Value::Null);
             }
             return self.observe(id, &observed, depth);
@@ -229,7 +222,7 @@ impl Projector<'_> {
     ) -> Result<Vec<Value>, StorageError> {
         let mut projected = Vec::with_capacity(nodes.len());
         for index in nodes {
-            if depth + 1 > FIELD_DEPTH {
+            if depth + 1 > value::Limits::FIELD_DEPTH {
                 projected.push(Value::Null);
                 continue;
             }
@@ -302,7 +295,7 @@ pub(crate) fn canonical(
         value,
         CanonicalValue::Array { .. } | CanonicalValue::Object { .. }
     );
-    if nests && depth > FIELD_DEPTH {
+    if nests && depth > value::Limits::FIELD_DEPTH {
         return Ok(Value::Null);
     }
     Ok(match value {

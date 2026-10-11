@@ -303,10 +303,12 @@ impl Txn<'_> {
         at: &FieldAt<'_>,
         kind: crate::types::MergeFieldKind,
         requests: Vec<crate::MergeRead>,
+        bytes: &dyn crate::PageBytes,
     ) -> Result<Vec<Result<crate::MergeReadAnswer, StorageError>>, StorageError> {
         let (doc, scope) = self.merge_seeded(at, kind)?;
         let reader = crate::field::MergeMaterializedReader::new(
             &doc,
+            bytes,
             kind,
             scope,
             0,

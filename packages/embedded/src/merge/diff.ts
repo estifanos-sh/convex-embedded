@@ -3,9 +3,7 @@ import { record } from "../lib/record";
 import { mergeValue, valueKey } from "./value.js";
 import type { FieldKind } from "./editor";
 import { Myers } from "./myers";
-
-/** A text window whose minimal diff needs more hunks than this is one hunk. */
-export const DIFF_HUNKS = 64;
+import { LIMITS } from "../lib/limits";
 
 /** Comparisons a window's diff may spend per scalar it holds before it is one hunk. */
 const DIFF_WORK = 16;
@@ -140,7 +138,7 @@ export class Diff {
 
   /**
    * Myers' greedy diff of the window, or `undefined` once it spends its work budget or needs more
-   * than {@link DIFF_HUNKS} hunks: past either the window is one hunk, so no write is quadratic.
+   * than `diffHunks` hunks: past either the window is one hunk, so no write is quadratic.
    */
   #window(
     removed: Uint32Array,
@@ -162,7 +160,7 @@ export class Diff {
       if (edit.remove) hunk.remove += 1;
       else hunk.insert += String.fromCodePoint(edit.scalar);
     }
-    return hunks.length > DIFF_HUNKS ? undefined : hunks;
+    return hunks.length > LIMITS.diffHunks ? undefined : hunks;
   }
 }
 

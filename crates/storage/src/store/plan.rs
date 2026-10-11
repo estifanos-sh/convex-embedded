@@ -14,20 +14,6 @@ use crate::data::{Data, Fields};
 use crate::query::Filters;
 use crate::types::{Order, Page, Plan, PlanAnswer};
 
-/// What `_id` and `_creationTime` add to a document beside the id's own bytes: their names and
-/// terminators, the id's marker and terminator, and the time's float.
-const SYSTEM_BYTES: usize = 4 + 2 + 14 + 9;
-
-/// The size convex-js `getConvexSize` gives a document holding `fields` under an id `id` long.
-fn document_size(fields: &Fields, id: usize) -> usize {
-    2 + fields
-        .iter()
-        .map(|(name, value)| name.len() + 1 + value.size())
-        .sum::<usize>()
-        + SYSTEM_BYTES
-        + id
-}
-
 /// The collaborative fields a read renders, and those of them its rows leave out: the run's, and
 /// each a filter reads that the run has not built, which the filter reads as the row stands and
 /// the row handed on builds on first read.
@@ -132,7 +118,7 @@ impl<'p> Walk<'p> {
             self.stopped = true;
             return Ok(Next::Stop);
         }
-        let size = document_size(fields, 0);
+        let size = crate::DocumentSize::fields(fields, 0);
         self.answer.read += 1;
         self.answer.bytes += size + plan.hosted;
         self.scanned += size + id.len();

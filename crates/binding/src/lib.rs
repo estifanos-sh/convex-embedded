@@ -26,7 +26,7 @@ pub use outbox::Outbox;
 #[cfg(not(target_arch = "wasm32"))]
 pub use resident::Resident;
 pub use transport::{Downloader, Transport, Uploader};
-pub use value::{Reader, Refusal, Shape, Value, Writer};
+pub use value::{Limits, Reader, Refusal, Shape, Value, Writer};
 
 /// A call's failure, as the message the caller's error carries.
 #[derive(Clone, Debug, PartialEq, Eq)]

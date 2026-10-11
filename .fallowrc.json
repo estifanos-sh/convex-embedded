@@ -35,6 +35,7 @@
     "packages/embedded/src/contract/binding.ts",
     "packages/embedded/src/contract/plan.ts",
     "packages/embedded/src/contract/push.ts",
+    "packages/embedded/src/contract/limits.ts",
     "tools/src/tool/**/*.mts",
     "tools/src/tool/suite/expo-app/App.js",
     "demos/expo/diagnostics/index.tsx",

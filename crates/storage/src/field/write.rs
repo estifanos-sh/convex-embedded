@@ -20,10 +20,6 @@ use super::commands::{
 };
 use crate::error::StorageError;
 
-/// The commands one plan holds, as the device store's `AUTHOR_PLAN_MAX_COMMANDS` bounds it.
-const PLAN_COMMANDS: usize = 256;
-/// A text window whose minimal diff needs more hunks than this is one hunk.
-const DIFF_HUNKS: usize = 64;
 /// Comparisons a window's diff may spend per scalar it holds before it is one hunk.
 const DIFF_WORK: usize = 16;
 
@@ -253,9 +249,10 @@ impl<'a> Writer<'a> {
     }
 
     fn push(&mut self, command: Command) -> Result<u32, StorageError> {
-        if self.commands.len() >= PLAN_COMMANDS {
+        if self.commands.len() >= value::Limits::GROUP_COMMANDS {
             return Err(invalid(format!(
-                "A mutation edits one field with at most {PLAN_COMMANDS} commands"
+                "A mutation edits one field with at most {} commands",
+                value::Limits::GROUP_COMMANDS
             )));
         }
         self.commands.push(command);
@@ -1788,7 +1785,7 @@ fn split_pair(left: &str, right: &str) -> bool {
 }
 
 /// Myers' greedy diff of the window, or `None` once it spends its work budget or needs more
-/// than [`DIFF_HUNKS`] hunks.
+/// than [`value::Limits::DIFF_HUNKS`] hunks.
 fn window(removed: &[u32], inserted: &[u32]) -> Option<Vec<Splice>> {
     if removed.is_empty() || inserted.is_empty() {
         return None;
@@ -1818,7 +1815,7 @@ fn window(removed: &[u32], inserted: &[u32]) -> Option<Vec<Splice>> {
             hunk.insert.push(char::from_u32(edit.scalar)?);
         }
     }
-    (hunks.len() <= DIFF_HUNKS).then_some(hunks)
+    (hunks.len() <= value::Limits::DIFF_HUNKS).then_some(hunks)
 }
 
 /// One step of an edit script: the base scalar at `at` removed, or `scalar` inserted there.

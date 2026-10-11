@@ -32,8 +32,6 @@ pub(crate) const QUERY_TERMS: usize = 16;
 /// The distinct index terms a query scores: its exact and filter terms, then the terms its last
 /// token prefixes, in byte order, until this many.
 pub(crate) const UNIQUE_TERMS: usize = 64;
-/// The results a query ranks: past them nothing is returned.
-pub(crate) const RESULTS: usize = 1024;
 
 const K1: f32 = 1.2;
 const B: f32 = 0.75;
@@ -312,7 +310,7 @@ impl Weight {
     }
 }
 
-/// The best [`RESULTS`] rows a ranking has offered, in [`rank`] order once read, and how many it
+/// The best [`value::Limits::SEARCH_RESULTS`] rows a ranking has offered, in [`rank`] order once read, and how many it
 /// offered: a ranking holds its best rows, never every row it matches.
 #[derive(Debug, Default)]
 pub(crate) struct Ranking {
@@ -345,10 +343,10 @@ impl Ord for Kept {
 }
 
 impl Ranking {
-    /// Offers one scored row: kept while it is among the best [`RESULTS`].
+    /// Offers one scored row: kept while it is among the best [`value::Limits::SEARCH_RESULTS`].
     pub(crate) fn offer(&mut self, ranked: Ranked) {
         self.offered += 1;
-        if self.best.len() < RESULTS {
+        if self.best.len() < value::Limits::SEARCH_RESULTS {
             self.best.push(Kept(ranked));
             return;
         }

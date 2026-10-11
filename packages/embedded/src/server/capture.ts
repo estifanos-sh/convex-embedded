@@ -27,6 +27,7 @@ import { Lineages } from "./lineage";
 import { Reads } from "./reads";
 import type { Installation } from "./installation";
 import type { Boundary, Measured, QueryRow, Start } from "./query";
+import { LIMITS } from "../lib/limits";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
@@ -151,12 +152,12 @@ export class Capture implements HostedWriter {
    * every other answer is the same.
    */
   private async idLength(table: string, row: Record<string, unknown>): Promise<number> {
-    const shortest = DocumentSize.measure(row, TableNumber.SHORTEST_ID);
-    const longest = shortest - TableNumber.SHORTEST_ID + TableNumber.LONGEST_ID;
+    const shortest = DocumentSize.measure(row, LIMITS.shortestId);
+    const longest = shortest - LIMITS.shortestId + LIMITS.longestId;
     if (DocumentSize.refusal(shortest) !== undefined || DocumentSize.refusal(longest) === undefined)
-      return TableNumber.SHORTEST_ID;
+      return LIMITS.shortestId;
     const number = await Numbers.of(this.real, table);
-    return number === undefined ? TableNumber.SHORTEST_ID : TableNumber.length(number);
+    return number === undefined ? LIMITS.shortestId : TableNumber.length(number);
   }
 
   async insert<T extends string>(table: T, value: GenericDocument): Promise<GenericId<T>> {

@@ -1,7 +1,5 @@
 import { CommitTsPlaceholder } from "convex/values";
-
-/** convex-backend `crates/common/src/document.rs` `MAX_USER_SIZE`. */
-export const MAX_DOCUMENT_BYTES = 1 << 20;
+import { LIMITS } from "./limits";
 
 /** What `_creationTime` adds to a document: `"_creationTime"`, its terminator and a float. */
 const CREATION_BYTES = 14 + 9;
@@ -54,12 +52,22 @@ export class DocumentSize {
 
   /**
    * The size of `row` stored as a document: its own `_id` and `_creationTime` when it holds them,
-   * else an `_id` of a hosted id `id` characters long and a `_creationTime`. Walked without
-   * recursion.
+   * else an `_id` of a hosted id `id` characters long and a `_creationTime`.
    */
   static measure(row: Record<string, unknown>, id: number): number {
+    let bytes = DocumentSize.value(row);
+    if (row._id === undefined) bytes += DocumentSize.id(id);
+    if (row._creationTime === undefined) bytes += CREATION_BYTES;
+    return bytes;
+  }
+
+  /**
+   * `value`'s size as Convex measures it (convex-js `getConvexSize`), an object's `undefined`
+   * fields left out. Walked without recursion.
+   */
+  static value(value: unknown): number {
     const size = new DocumentSize();
-    const stack: unknown[] = [row];
+    const stack: unknown[] = [value];
     while (stack.length > 0) {
       const next = stack.pop();
       size.node(next);
@@ -77,15 +85,13 @@ export class DocumentSize {
         }
       }
     }
-    if (row._id === undefined) size.bytes += DocumentSize.id(id);
-    if (row._creationTime === undefined) size.bytes += CREATION_BYTES;
     return size.bytes;
   }
 
   /** Convex's refusal of a stored document `bytes` long, or `undefined` when it fits. */
   static refusal(bytes: number): string | undefined {
-    if (bytes <= MAX_DOCUMENT_BYTES) return undefined;
-    return `Value is too large (${DocumentSize.format(bytes)} > maximum size ${DocumentSize.format(MAX_DOCUMENT_BYTES)})`;
+    if (bytes <= LIMITS.documentBytes) return undefined;
+    return `Value is too large (${DocumentSize.format(bytes)} > maximum size ${DocumentSize.format(LIMITS.documentBytes)})`;
   }
 
   /** `humansize`'s `BINARY` format, which the deployment's refusal prints sizes in. */

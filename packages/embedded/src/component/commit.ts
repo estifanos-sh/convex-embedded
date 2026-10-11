@@ -43,6 +43,7 @@ import type {
 } from "./model";
 import type { Doc, Id, MutationCtx } from "./server";
 import { MAX_SOURCE_EFFECTS } from "./bounds";
+import { LIMITS } from "../lib/limits";
 
 type Field = Doc<"fields">;
 type Request = Infer<typeof commitRequestValidator>;
@@ -64,10 +65,6 @@ const actorOf = (frames: readonly Frame[] | Refusal): string | undefined =>
 
 /** An effect's id is a SHA-256 digest: of the device's commit, or of a hosted writer's group. */
 const EFFECT_ID_BYTES = 32;
-
-/** An effect is stored as one Convex document, which holds at most 1 MiB. */
-const MAX_MERGE_PAYLOAD_BYTES = 1_048_576;
-const MAX_MERGE_WITNESSES = 8192;
 
 /**
  * The frames an effect's payload carries, or the refusal of bytes that are no update: such an
@@ -392,10 +389,10 @@ export class Commit {
    * none. The replica's own groups past its read were in the field its handler read.
    */
   async #witness(owner: string, witnesses: Witnesses, targets: readonly Target[]): Promise<void> {
-    if (witnesses.length > MAX_MERGE_WITNESSES) {
+    if (witnesses.length > LIMITS.mergeWitnesses) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
-        `Embedded commit accepts at most ${MAX_MERGE_WITNESSES} merge witnesses; this mutation read ${witnesses.length} collaborative fields, so read fewer per mutation or split it.`,
+        `Embedded commit accepts at most ${LIMITS.mergeWitnesses} merge witnesses; this mutation read ${witnesses.length} collaborative fields, so read fewer per mutation or split it.`,
       );
     }
     const addresses = new Addresses();
@@ -439,10 +436,10 @@ export class Commit {
   ): Promise<Field> {
     // Empty bytes are an update with no frame: `truncated`, as every other ingest path answers.
     if (effect.payload.byteLength === 0) throw inadmissible("truncated");
-    if (effect.payload.byteLength > MAX_MERGE_PAYLOAD_BYTES) {
+    if (effect.payload.byteLength > LIMITS.documentBytes) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
-        `merge payload must contain 1-${MAX_MERGE_PAYLOAD_BYTES} bytes.`,
+        `merge payload must contain 1-${LIMITS.documentBytes} bytes.`,
       );
     }
     if (effect.effectId.byteLength !== EFFECT_ID_BYTES) {

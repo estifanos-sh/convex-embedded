@@ -83,7 +83,6 @@ pub struct MergeFieldAuthorRequest {
     pub kind: MergeFieldKind,
 }
 
-const AUTHOR_PLAN_MAX_COMMANDS: usize = 256;
 /// The scalars one insert may write, and so the furthest a run into it may reach.
 const MAX_RUN_SCALARS: usize = 65_536;
 
@@ -104,7 +103,7 @@ impl MergeAuthorPlan {
         let plan = Commands::decode(&mut input)
             .and_then(|plan| input.finish().map(|()| plan))
             .map_err(|refusal| author_error(format!("invalid author plan: {refusal}")))?;
-        if plan.commands.len() > AUTHOR_PLAN_MAX_COMMANDS {
+        if plan.commands.len() > value::Limits::GROUP_COMMANDS {
             return Err(author_error("plan exceeds its command limit"));
         }
         Ok(Self {

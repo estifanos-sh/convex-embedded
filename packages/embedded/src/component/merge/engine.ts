@@ -9,7 +9,7 @@ import { hostedError } from "../../lib/error";
  * different order still reads the same field.
  */
 
-import { Clock, type Context, MAX_CHANGES, type Paths, type Witness } from "../../merge/clock.js";
+import { Clock, type Context, type Paths, type Witness } from "../../merge/clock.js";
 import { inadmissible } from "../../merge/inadmissible.js";
 import { Frame, ROOT, UNSCOPED_LINEAGE, Update } from "../../merge/frame.js";
 import type { Materialized } from "../../merge/materialize.js";
@@ -28,6 +28,7 @@ import { type Held, type History, knownOf } from "./history.js";
 /** A group this field holds: the history entry, and the frame and group it renders from. */
 type Entry = Held & { readonly frame: Frame; readonly group: Group };
 import { mergeValue } from "../../merge/value.js";
+import { LIMITS } from "../../lib/limits";
 
 /** The transport's door into the merge toolkit: what a push or a fold hands the engine. */
 export { Update } from "../../merge/frame.js";
@@ -78,8 +79,6 @@ const emptyValue = (kind: MergeKind, shape?: unknown): unknown =>
  * `null` is a seed the kind cannot carry; an empty list is a value that seeds nothing, which is not
  * a group — a group with an identity and nothing to say would spend a counter to record that.
  */
-/** The scalars one insertion may hold: its last scalar's offset is a 16-bit value of at most 65,535. */
-const MAX_INSERTED_SCALARS = 65_536;
 
 /**
  * A text seed as consecutive insertions of the seed group, each anchored after the last scalar of
@@ -92,9 +91,9 @@ const textSeed = (text: string): AuthoredOperation[] => {
   for (
     let start = 0, ordinal = 0;
     start < scalars.length;
-    start += MAX_INSERTED_SCALARS, ordinal += 1
+    start += LIMITS.insertionScalars, ordinal += 1
   ) {
-    const run = scalars.slice(start, start + MAX_INSERTED_SCALARS);
+    const run = scalars.slice(start, start + LIMITS.insertionScalars);
     operations.push({
       type: "textInsert",
       address: null,
@@ -448,9 +447,9 @@ export class FieldEngine implements History {
     operations: readonly AuthoredOperation[],
     witness: Witness = clock.witness(binary(actor)),
   ): Frame {
-    // One witness names at most `MAX_CHANGES` actors past its base; a context with more heads
+    // One witness names at most `witnessChanges` actors past its base; a context with more heads
     // past every base the writer can name cannot be authored on (AGENTS.md, "Admission laws").
-    if (witness.changes.length > MAX_CHANGES) throw inadmissible("limitExceeded");
+    if (witness.changes.length > LIMITS.witnessChanges) throw inadmissible("limitExceeded");
     return new Frame(
       {
         groupId: groupId(actor, counter),

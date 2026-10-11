@@ -133,7 +133,7 @@ class Rust:
                     return listed
                 depth = f"depth + {level}" if level else "depth"
                 return (
-                    f"if {depth} >= value::MAX_DEPTH {{ "
+                    f"if {depth} >= value::Limits::VALUE_NESTING {{ "
                     'Err(input.refusal_at(input.at(), "a value nested within the depth limit")) '
                     f"}} else {{ {listed} }}"
                 )
@@ -200,9 +200,9 @@ class Rust:
         """Return the decoder reading `Self` as `body` spells it.
 
         A type that names itself recurses once a level its input nests, so its decoder carries
-        the depth and refuses a list or map opened at `value::MAX_DEPTH`, exactly as a value's
-        own decoder (`Value::nested`) refuses an array or object there: the stack
-        it may take is then bounded by that limit, never by the input.
+        the depth and refuses a list or map opened at `value::Limits::VALUE_NESTING`, exactly as a
+        value's own decoder (`Value::nested`) refuses an array or object there: the stack it may
+        take is then bounded by that limit, never by the input.
         """
         signature = "    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {\n"
         if shape.name not in self.binding.recursive:

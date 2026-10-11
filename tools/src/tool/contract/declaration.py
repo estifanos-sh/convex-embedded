@@ -2,6 +2,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
+import re
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
@@ -20,11 +21,12 @@ type Json = dict[str, Any]
 
 @dataclass(frozen=True, slots=True)
 class Declaration:
-    """`WIRE_DECLARATION`, `BINDING_DECLARATION` and `PLAN_DECLARATION` as one JSON value.
+    """`WIRE_DECLARATION`, `BINDING_DECLARATION`, `PLAN_DECLARATION` and `LIMITS_DECLARATION`.
 
-    That is the transport surface, its bounds, the storage binding's call table, and the codec of
-    an edit's plan. The surface's `validators` are not declared: each is the digest of what an
-    endpoint defined from the package's source exports as its argument or return validator.
+    That is the transport surface, its bounds, the storage binding's call table, the codec of an
+    edit's plan, and every bound both languages enforce, as one JSON value. The surface's
+    `validators` are not declared: each is the digest of what an endpoint defined from the
+    package's source exports as its argument or return validator.
     """
 
     PATH: ClassVar[str] = "packages/embedded/src/contract/declaration.ts"
@@ -67,6 +69,7 @@ class Declaration:
                 cls.surface(data["surface"])
                 and cls.bounds(data["checkpoint"])
                 and cls.requests(data["requests"])
+                and cls.limits(data["limits"])
                 and Binding.decode(data["binding"]) is not None
                 and all(cls.codec(data[name]) is not None for name in cls.RECORDS)
             )
@@ -141,6 +144,15 @@ class Declaration:
         if not all(type(bound) is int and 0 < bound <= cls.MAX_SAFE_INTEGER for bound in bounds):
             return False
         return requests["owner"] == "server"
+
+    @classmethod
+    def limits(cls, limits: Json) -> bool:
+        return bool(limits) and all(
+            re.fullmatch(r"[a-z][A-Za-z]*", name)
+            and type(bound) is int
+            and 0 < bound <= cls.MAX_SAFE_INTEGER
+            for name, bound in limits.items()
+        )
 
     @staticmethod
     def codec(record: Json) -> Binding | None:

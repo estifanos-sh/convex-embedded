@@ -1,6 +1,8 @@
 import { ConvexError } from "convex/values";
 import type { TransactionLimits, TransactionMetrics } from "convex/server";
 
+import { LIMITS } from "../lib/limits";
+
 type Metric = keyof TransactionLimits & keyof TransactionMetrics;
 
 /** Each limit Convex sets one transaction, as https://docs.convex.dev/production/state/limits names it. */
@@ -55,7 +57,7 @@ export class Budget {
    */
   static readonly RESERVE: Readonly<Record<Read, number>> = {
     documentsRead: 256,
-    bytesRead: 1_048_576,
+    bytesRead: LIMITS.documentBytes,
     databaseQueries: 128,
   };
 

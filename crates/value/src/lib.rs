@@ -4,6 +4,7 @@
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+mod limits;
 mod object;
 mod reader;
 mod shape;
@@ -12,10 +13,11 @@ mod writer;
 
 use std::fmt;
 
+pub use limits::Limits;
 pub use object::Object;
 pub use reader::Reader;
 pub use shape::Shape;
-pub use value::{Value, MAX_DEPTH};
+pub use value::Value;
 pub use writer::Writer;
 
 /// Bytes that are not the canonical encoding of what they were read as.

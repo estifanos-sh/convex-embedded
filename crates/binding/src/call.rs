@@ -277,7 +277,7 @@ impl FilterExpr {
         Ok(match input.tag(3)? {
             0 => Self::Apply {
                 op: FilterOp::decode(input)?,
-                args: if depth >= value::MAX_DEPTH {
+                args: if depth >= value::Limits::VALUE_NESTING {
                     Err(input.refusal_at(input.at(), "a value nested within the depth limit"))
                 } else {
                     input.list(&mut |input| FilterExpr::nested(input, depth + 1))

@@ -257,14 +257,14 @@ impl Item {
                 r#ref: Reference::decode(input)?,
             },
             7 => Self::Array {
-                items: if depth >= value::MAX_DEPTH {
+                items: if depth >= value::Limits::VALUE_NESTING {
                     Err(input.refusal_at(input.at(), "a value nested within the depth limit"))
                 } else {
                     input.list(&mut |input| Item::nested(input, depth + 1))
                 }?,
             },
             _ => Self::Object {
-                entries: if depth >= value::MAX_DEPTH {
+                entries: if depth >= value::Limits::VALUE_NESTING {
                     Err(input.refusal_at(input.at(), "a value nested within the depth limit"))
                 } else {
                     input.list(&mut |input| Entry::nested(input, depth + 1))

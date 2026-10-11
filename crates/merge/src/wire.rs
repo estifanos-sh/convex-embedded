@@ -24,10 +24,6 @@ const ACTOR_BYTES: usize = 16;
 const GROUP_ID_BYTES: usize = 24;
 const OPERATION_ID_BYTES: usize = crate::OPERATION_BYTES;
 const SCALAR_ID_BYTES: usize = crate::SCALAR_BYTES;
-/// The scalars one retract or mark may cover: the same bound as one insert may write.
-const MAX_REFERENCED_SCALARS: usize = 65_536;
-/// Arrays and objects nest at most this deep; a scalar may sit inside the deepest of them.
-const MAX_NESTING: usize = 16;
 const MAX_MAGNITUDE_BYTES: usize = 32;
 /// The one NaN a value may carry, so equal values have equal bytes.
 const CANONICAL_NAN: u64 = 0x7ff8_0000_0000_0000;
@@ -160,7 +156,7 @@ fn read_string(reader: &mut Reader<'_>) -> Result<String, WireError> {
 /// A nonempty list of scalar runs, each `operation || offset || count`, strictly ascending by
 /// operation then offset with no two runs of one operation touching. Strictness is what rejects
 /// a duplicate, and refusing a touching pair is what gives one set of scalars exactly one
-/// encoding. The list expands to at most [`MAX_REFERENCED_SCALARS`] scalars.
+/// encoding. The list expands to at most [`value::Limits::INSERTION_SCALARS`] scalars.
 fn read_scalar_ids(reader: &mut Reader<'_>) -> Result<Vec<ScalarRun>, WireError> {
     let runs = reader.vu32()?;
     if runs == 0 {
@@ -186,7 +182,7 @@ fn read_scalar_ids(reader: &mut Reader<'_>) -> Result<Vec<ScalarRun>, WireError>
                 _ => return Err(WireError::NonCanonical),
             }
         }
-        if named + count > MAX_REFERENCED_SCALARS {
+        if named + count > value::Limits::INSERTION_SCALARS {
             return Err(WireError::LimitExceeded);
         }
         named += count;
@@ -267,7 +263,7 @@ fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, W
             })
         }
         0x08 => {
-            if depth >= MAX_NESTING {
+            if depth >= value::Limits::FIELD_DEPTH {
                 return Err(WireError::LimitExceeded);
             }
             let count = reader.vu32()?;
@@ -281,7 +277,7 @@ fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, W
             Ok(CanonicalValue::Array { items })
         }
         0x09 => {
-            if depth >= MAX_NESTING {
+            if depth >= value::Limits::FIELD_DEPTH {
                 return Err(WireError::LimitExceeded);
             }
             let count = reader.vu32()?;
@@ -619,7 +615,7 @@ fn read_text_or_tree(
                 return Err(WireError::NonCanonical);
             }
             // Every scalar of an insertion must be addressable by a `u16` offset.
-            if text.chars().count() > MAX_REFERENCED_SCALARS {
+            if text.chars().count() > value::Limits::INSERTION_SCALARS {
                 return Err(WireError::LimitExceeded);
             }
             Operation::TextInsert {
