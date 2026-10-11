@@ -169,7 +169,9 @@ export class Rows {
     const service = this.core.store;
     const tables = [...this.core.replicated, "_storage"];
     const mark = cursor === null ? undefined : Rows.mark(cursor);
-    const start = mark === undefined ? 0 : Math.max(0, tables.indexOf(mark[0]));
+    const start = mark === undefined ? 0 : tables.indexOf(mark[0]);
+    if (cursor !== null && (mark === undefined || start < 0))
+      throw new EmbeddedInvalidArgumentError(`invalid pagination cursor: ${cursor}`);
     const rows: IdMapping[] = [];
     for (const table of tables.slice(start)) {
       const wanted = PAGE + 1 - rows.length;

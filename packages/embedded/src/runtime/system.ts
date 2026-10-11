@@ -218,7 +218,9 @@ export class System implements SystemReader {
       return 0;
     };
     const bounds = spec.bounds ?? [];
-    const after = decodeKey(spec.cursor) ?? spec.resumeAfterKey;
+    const after = spec.cursor === undefined ? spec.resumeAfterKey : decodeKey(spec.cursor, created);
+    if (spec.cursor !== undefined && after === undefined)
+      throw new EmbeddedInvalidArgumentError(`invalid pagination cursor: ${spec.cursor}`);
     const walk: Walk = {
       created,
       order: spec.order,
@@ -327,15 +329,22 @@ function start(
   return { time: inclusive ? Math.floor(value) + 1 : Math.ceil(value) };
 }
 
-/** The store key a page's cursor names, or `undefined` for no cursor or another read's. */
-function decodeKey(cursor: string | undefined): unknown[] | undefined {
-  if (cursor === undefined) return undefined;
+/**
+ * The store key a page's cursor names, `[time, id]` by creation time and `[id, time]` by id, or
+ * `undefined` for any other text.
+ */
+function decodeKey(cursor: string, created: boolean): unknown[] | undefined {
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(cursor);
-    return Array.isArray(parsed) ? parsed : undefined;
+    parsed = JSON.parse(cursor);
   } catch {
     return undefined;
   }
+  if (!Array.isArray(parsed) || parsed.length !== 2) return undefined;
+  const [time, id]: unknown[] = created ? parsed : [parsed[1], parsed[0]];
+  return typeof time === "number" && Number.isFinite(time) && typeof id === "string"
+    ? parsed
+    : undefined;
 }
 
 /** A file's `_storage` document (convex-backend `file_storage/virtual_table.rs`). */
