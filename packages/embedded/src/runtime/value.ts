@@ -331,9 +331,22 @@ class Walk {
   deepest = 0;
   /** The nesting of what {@link visit} walked, as Convex counts it: one for each array or object. */
   nesting = 0;
+  /**
+   * The keys and indexes from the walk's root to the value it visits, which name its path only
+   * when a check refuses it: building the path of every value it passes costs more than the check.
+   */
+  readonly #trail: (string | number)[] = [];
+  #root = "";
 
   /** Measures every node the walk visits, when given; a stored document is then walked too. */
   constructor(private readonly size?: DocumentSize) {}
+
+  /** The path of the value the walk visits, as Convex's refusals print it. */
+  #path(): string {
+    let path = this.#root;
+    for (const step of this.#trail) path += typeof step === "number" ? `[${step}]` : `.${step}`;
+    return path;
+  }
 
   /** Convex's refusal of an object holding `count` fields. */
   static crowded(count: number): never {
@@ -387,11 +400,21 @@ class Walk {
   }
 
   /**
+   * Checks the tree at `path` and, when `copy` is set, returns what a caller may hold; see
+   * {@link #visit}.
+   */
+  visit(value: unknown, path: string, depth: number, copy: boolean): unknown {
+    this.#root = path;
+    this.#trail.length = 0;
+    return this.#visit(value, depth, copy);
+  }
+
+  /**
    * Checks the tree and, when `copy` is set, returns what a caller may hold: every subtree frozen
    * throughout and free of binary and views as it is, since no one can change it, and a copy of
    * the rest. Sharing is what keeps a result of stored rows from costing a copy of every row.
    */
-  visit(value: unknown, path: string, depth: number, copy: boolean): unknown {
+  #visit(value: unknown, depth: number, copy: boolean): unknown {
     this.size?.node(value);
     if (value === null) return value;
     if (value === commitTsPlaceholder) {
@@ -402,7 +425,7 @@ class Walk {
       case "string":
         if (!Value.wellFormed(value)) {
           throw new EmbeddedInvalidArgumentError(
-            `${path}: string is not valid Unicode (contains an unpaired surrogate).`,
+            `${this.#path()}: string is not valid Unicode (contains an unpaired surrogate).`,
           );
         }
         return value;
@@ -412,7 +435,7 @@ class Walk {
       case "bigint":
         if (value < MIN_INT64 || value > MAX_INT64) {
           throw new EmbeddedInvalidArgumentError(
-            `${path}: BigInt ${value} does not fit into a 64-bit signed integer.`,
+            `${this.#path()}: BigInt ${value} does not fit into a 64-bit signed integer.`,
           );
         }
         return value;
@@ -420,21 +443,21 @@ class Walk {
         break;
       default:
         throw new EmbeddedInvalidArgumentError(
-          `${path} is not a valid Convex value: unexpected ${typeof value}`,
+          `${this.#path()} is not a valid Convex value: unexpected ${typeof value}`,
         );
     }
     if (value instanceof ArrayBuffer) {
       this.aliasable = false;
       return copy ? Value.clone(value) : value;
     }
-    if (depth >= LIMITS.valueNesting) Walk.nested(path);
+    if (depth >= LIMITS.valueNesting) Walk.nested(this.#path());
     this.nesting = Math.max(this.nesting, depth + 1);
     const view = Reflect.get(value, Value.view) === true;
     if (view) this.views = true;
     // An observed view reads through to the document it wraps, marker and all, but is not it.
     const stored: unknown = view ? undefined : Reflect.get(value, Value.stored);
     if (stored instanceof StoredMark && this.size === undefined) {
-      if (depth + 1 + stored.depth > LIMITS.valueNesting) Walk.nested(path);
+      if (depth + 1 + stored.depth > LIMITS.valueNesting) Walk.nested(this.#path());
       this.nesting = Math.max(this.nesting, depth + 1 + stored.depth);
       return value;
     }
@@ -444,7 +467,7 @@ class Walk {
     if (Array.isArray(value)) {
       if (value.length > LIMITS.arrayItems) {
         throw new EmbeddedInvalidArgumentError(
-          `${path}: Array length is too long (${value.length} > maximum length ${LIMITS.arrayItems})`,
+          `${this.#path()}: Array length is too long (${value.length} > maximum length ${LIMITS.arrayItems})`,
         );
       }
       let out: unknown[] | undefined =
@@ -452,15 +475,19 @@ class Walk {
       for (let index = 0; index < value.length; index += 1) {
         const entry: unknown = value[index];
         if (entry === undefined)
-          throw new EmbeddedInvalidArgumentError(`undefined array element at ${path}[${index}]`);
-        const next = this.visit(entry, `${path}[${index}]`, depth + 1, copy);
+          throw new EmbeddedInvalidArgumentError(
+            `undefined array element at ${this.#path()}[${index}]`,
+          );
+        this.#trail.push(index);
+        const next = this.#visit(entry, depth + 1, copy);
+        this.#trail.pop();
         if (out === undefined && next !== entry) out = value.slice(0, index);
         if (out !== undefined) out[index] = next;
       }
       return out ?? value;
     }
     const fields = Value.plain(value);
-    if (!fields) Walk.unsupported(value, path);
+    if (!fields) Walk.unsupported(value, this.#path());
     const keys = Object.keys(fields);
     if (keys.length > LIMITS.objectFields) {
       const count = keys.filter((key) => fields[key] !== undefined).length;
@@ -471,9 +498,13 @@ class Walk {
       const key = keys[index] as string;
       const entry = fields[key];
       if (entry === undefined) continue;
-      fieldName(key, path);
+      const refusal = fieldRefusal(key);
+      if (refusal !== undefined)
+        throw new EmbeddedInvalidArgumentError(`${this.#path()}: ${refusal}`);
       this.size?.key(key);
-      const next = this.visit(entry, `${path}.${key}`, depth + 1, copy);
+      this.#trail.push(key);
+      const next = this.#visit(entry, depth + 1, copy);
+      this.#trail.pop();
       if (out === undefined && next !== entry) out = this.prefix(fields, keys, index);
       if (out !== undefined) Value.put(out, key, next);
     }
@@ -537,24 +568,18 @@ class Walk {
   }
 }
 
-/** convex-js `validateObjectField`: the rules every object key holds, a document's own included. */
-function fieldName(key: string, path: string): void {
-  if (key.length > LIMITS.fieldNameLength) {
-    throw new EmbeddedInvalidArgumentError(
-      `${path}: Field name ${key} exceeds maximum field name length ${LIMITS.fieldNameLength}.`,
-    );
-  }
-  if (key.startsWith("$")) {
-    throw new EmbeddedInvalidArgumentError(
-      `${path}: Field name ${key} starts with a '$', which is reserved.`,
-    );
-  }
+/**
+ * convex-js `validateObjectField`: the rules every object key holds, a document's own included;
+ * what `key` breaks, or `undefined`.
+ */
+function fieldRefusal(key: string): string | undefined {
+  if (key.length > LIMITS.fieldNameLength)
+    return `Field name ${key} exceeds maximum field name length ${LIMITS.fieldNameLength}.`;
+  if (key.startsWith("$")) return `Field name ${key} starts with a '$', which is reserved.`;
   for (let i = 0; i < key.length; i += 1) {
     const charCode = key.charCodeAt(i);
-    if (charCode < 32 || charCode >= 127) {
-      throw new EmbeddedInvalidArgumentError(
-        `${path}: Field name ${key} has invalid character '${key[i]}': Field names can only contain non-control ASCII characters`,
-      );
-    }
+    if (charCode < 32 || charCode >= 127)
+      return `Field name ${key} has invalid character '${key[i]}': Field names can only contain non-control ASCII characters`;
   }
+  return undefined;
 }
