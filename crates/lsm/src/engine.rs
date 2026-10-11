@@ -268,12 +268,15 @@ impl Engine {
             })
             .transpose()?;
         let mut live = Mem::default();
-        let log = Log::open(
+        let mut log = Log::open(
             io.as_ref(),
             &Log::name(name, manifest.generation),
             manifest.first,
             &mut |op| Self::replay(&mut live, op, &mut stamp),
         )?;
+        if let Some(frozen) = &frozen {
+            log.inherit(&frozen.log);
+        }
         Self::collect(io.as_ref(), name, &manifest);
         let next = manifest
             .segments
@@ -922,7 +925,8 @@ impl Engine {
             }
             return Err(error);
         }
-        let log = Log::open(io, &name, next.first, &mut |_| {})?;
+        let mut log = Log::open(io, &name, next.first, &mut |_| {})?;
+        log.inherit(&state.log);
         let retired = std::mem::replace(&mut state.manifest, next);
         state.frozen = Some(Frozen {
             log: std::mem::replace(&mut state.log, log),

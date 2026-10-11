@@ -31,8 +31,9 @@ pub(crate) struct Log {
     end: u64,
     next: u64,
     /// The end the log was last synced to: a sync with nothing past it has nothing to make
-    /// durable, so every fence after one sync, until the next commit, is answered by it.
-    synced: u64,
+    /// durable, so every fence after one sync, until the next commit, is answered by it. Nothing
+    /// while an earlier log's writes are owed a sync ([`Self::inherit`]).
+    synced: Option<u64>,
 }
 
 /// The bytes of a log an open has read and not yet replayed: `bytes` starts at `start`.
@@ -121,7 +122,7 @@ impl Log {
         drop(window);
         // Bytes an earlier run wrote may still be in the page cache alone, so the first fence
         // syncs them; the cut only orders itself before the next frame written.
-        let synced = 0;
+        let synced = Some(0);
         if end < size {
             file.truncate(end)?;
             file.order().map_err(|_| Error::Indeterminate)?;
@@ -211,12 +212,22 @@ impl Log {
     }
 
     pub(crate) fn sync(&mut self) -> Result<(), Error> {
-        if self.synced == self.end {
+        if self.synced == Some(self.end) {
             return Ok(());
         }
         self.file.sync().map_err(|_| Error::Indeterminate)?;
-        self.synced = self.end;
+        self.synced = Some(self.end);
         Ok(())
+    }
+
+    /// Owes this log's next sync for `earlier`'s writes no sync covered. A freeze only orders the
+    /// log it retires: on Apple that is `F_BARRIERFSYNC`, which the next full sync of any file
+    /// makes durable, and a fold may delete that log before a fence, so the fence that follows
+    /// syncs this one even when nothing was appended to it.
+    pub(crate) fn inherit(&mut self, earlier: &Self) {
+        if earlier.synced != Some(earlier.end) {
+            self.synced = None;
+        }
     }
 
     pub(crate) fn next(&self) -> u64 {
