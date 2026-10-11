@@ -223,7 +223,7 @@ function malformed(): never {
 }
 
 /** A serialized filter expression as the store evaluates it, each operand list as written. */
-function encodeFilter(json: JSONValue): Call.FilterExpr {
+export function encodeFilter(json: JSONValue): Call.FilterExpr {
   const fields = typeof json === "object" && json !== null && !Array.isArray(json) ? json : {};
   const [entry, ...rest] = Object.entries(fields);
   if (entry === undefined || rest.length > 0) malformed();

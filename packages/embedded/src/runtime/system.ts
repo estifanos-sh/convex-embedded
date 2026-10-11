@@ -53,6 +53,9 @@ export class System implements SystemReader {
     read: async (table, id) => (await this.row(table, id)) ?? undefined,
     page: { read: (spec) => this.page(spec) },
     count: { read: () => Promise.resolve(null) },
+    filter: {
+      read: (filters, rows) => this.store.doc.filter.read(filters, rows),
+    },
     search: {
       read: () => Promise.reject(unsearched()),
       rows: { read: () => Promise.reject(unsearched()) },

@@ -439,6 +439,11 @@ export interface DocSurface {
   version: { read(table: string, id: string): Promise<number | undefined> };
   page: { read(spec: ReadSpec): Promise<DocPage> };
   plan: { read(spec: PlanSpec): Promise<PlanRead> };
+  /**
+   * Which of `rows` pass every filter, as the store's port of Convex's evaluator answers: the rows
+   * the executor does not walk, a search's and a virtual system table's.
+   */
+  filter: { read(filters: readonly JSONValue[], rows: readonly StoredDoc[]): readonly boolean[] };
   count: { read(spec: CountSpec): Promise<number | null> };
   search: {
     read(spec: SearchSpec, rows: number, merge?: readonly string[]): Promise<SearchRanked>;

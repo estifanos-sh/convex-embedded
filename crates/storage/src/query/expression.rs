@@ -3,7 +3,7 @@
 //! (`crates/common/src/query.rs` `Expression::eval`, at `35d505238218a365d24b381a12c4410cc0716943`):
 //! the same operations, the same value order, the same refusals in the same words. The
 //! deployment evaluates the same serialized expression in TypeScript
-//! (`packages/embedded/src/lib/expression.ts`), held equal to this one by parity.
+//! (`packages/embedded/src/server/expression.ts`), held equal to this one by parity.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;

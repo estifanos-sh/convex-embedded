@@ -1295,6 +1295,26 @@ impl Handler for EmbeddedStore {
         })
     }
 
+    fn filter_read(
+        &self,
+        filters: Vec<FilterExpr>,
+        rows: Vec<Value>,
+    ) -> Result<Vec<bool>, Failure> {
+        let expressions = filters
+            .into_iter()
+            .map(expression)
+            .collect::<Result<Vec<_>, _>>()?;
+        let filters = storage::query::Filters::new(&expressions, &[]);
+        rows.iter()
+            .map(|row| match row {
+                Value::Object(document) => filters
+                    .admits(document)
+                    .map_err(|refused| StorageError::Convex(refused.0).into()),
+                _ => Err(invalid("filtered row")),
+            })
+            .collect()
+    }
+
     fn doc_step(&self) -> Result<u32, Failure> {
         Ok(u32::try_from(self.doc().step()).unwrap_or(u32::MAX))
     }

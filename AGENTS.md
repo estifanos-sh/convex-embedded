@@ -1406,12 +1406,13 @@ as Search runs Convex's ranking. `.filter` is the expression convex-js serialize
 it (`crates/common/src/query.rs` at `35d505238218a365d24b381a12c4410cc0716943`): its operations,
 its index value order and its refusals, word for word. It has two hosts and no third:
 
-- The device store's query executor, in Rust (`crates/storage/src/query/expression.rs`).
-- TypeScript (`src/lib/expression.ts`), for the rows the deployment rebuilds a page from and the
-  rows the device walks in JavaScript (a search's and a virtual system table's).
+- On the device, the store, in Rust (`crates/storage/src/query/expression.rs`): its query
+  executor's index reads, and the rows of a search and of a virtual system table, which the
+  runtime hands it.
+- On the deployment, TypeScript (`src/server/expression.ts`), for the rows it rebuilds a page
+  from.
 
-A generative parity harness holds the two equal. The device never compiles a filter to a
-JavaScript closure.
+A generative parity harness holds the two equal. Neither side evaluates a filter anywhere else.
 
 ## Size
 

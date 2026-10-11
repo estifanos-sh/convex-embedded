@@ -30,6 +30,8 @@ import {
   encodeSchema,
   encodeScope,
   encodeSearchSpec,
+  encodeDocData,
+  encodeFilter,
   encodePlanSpec,
   encodeSpec,
 } from "./shape";
@@ -148,6 +150,7 @@ export class NativeStore implements StoreBinding {
     const origin = native.origin();
     const mutation = native.mutation();
     const doc = native.doc();
+    const filter = native.filter();
     const merge = native.merge();
     const wal = native.wal();
     const maintenance = native.maintenance();
@@ -215,6 +218,9 @@ export class NativeStore implements StoreBinding {
       version: { read: async (table, id) => maybe(await doc.versionRead(table, id)) },
       page: { read: async (spec) => decodePage(await doc.pageRead(encodeSpec(spec))) },
       plan: { read: async (spec) => decodePlan(await doc.planRead(encodePlanSpec(spec))) },
+      filter: {
+        read: (filters, rows) => filter.read(filters.map(encodeFilter), rows.map(encodeDocData)),
+      },
       count: { read: async (spec) => doc.countRead(encodeCountSpec(spec)) },
       search: {
         read: async (spec, rows, merge) => {

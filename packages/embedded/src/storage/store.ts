@@ -42,6 +42,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
         read: (spec) => this.batch.read({ kind: "page", spec }).then(Batch.page),
       },
       plan: binding.doc.plan,
+      filter: binding.doc.filter,
       count: binding.doc.count,
       search: binding.doc.search,
       base: binding.doc.base,

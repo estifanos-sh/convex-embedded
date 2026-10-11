@@ -8,7 +8,7 @@ import type {
   QueryInitializer,
 } from "convex/server";
 import { errorMessage, hostedError } from "../lib/error";
-import { Expression } from "../lib/expression";
+import { Expression } from "./expression";
 
 import { jsonToConvex, type JSONValue } from "convex/values";
 

@@ -4,47 +4,19 @@
 //! `start_next` counts), evaluates Convex's filter expression on it, and hands on only the rows
 //! every filter passes. A rejected row never leaves the store.
 
-use std::cell::Cell;
 use std::cmp::Ordering;
 
 use rustc_hash::FxHashSet;
-use value::{Object, Value};
 
 use super::documents::{doc_scan, doc_scan_run, page_merge_fields, TableRuntime};
 use super::{ColValue, StorageError, Txn, DEFAULT_READ_PAGE, READ_CAP};
 use crate::data::{Data, Fields};
-use crate::query::{Environ, FieldPath};
+use crate::query::Filters;
 use crate::types::{Order, Page, Plan, PlanAnswer};
 
 /// What `_id` and `_creationTime` add to a document beside the id's own bytes: their names and
 /// terminators, the id's marker and terminator, and the time's float.
 const SYSTEM_BYTES: usize = 4 + 2 + 14 + 9;
-
-/// A row as a filter reads it: its fields, `_id` and `_creationTime`, noting each collaborative
-/// field the filter reaches.
-struct Row<'a> {
-    id: Value,
-    creation_time: Value,
-    fields: &'a Object,
-    declared: &'a [String],
-    touched: &'a [Cell<bool>],
-}
-
-impl Environ for Row<'_> {
-    fn field(&self, path: &FieldPath) -> Option<&Value> {
-        let root = path.root();
-        for (at, field) in self.declared.iter().enumerate() {
-            if field.split('.').next() == Some(root) {
-                self.touched[at].set(true);
-            }
-        }
-        match (root, path.segments().len()) {
-            ("_id", 1) => Some(&self.id),
-            ("_creationTime", 1) => Some(&self.creation_time),
-            _ => path.within(self.fields),
-        }
-    }
-}
 
 /// The size convex-js `getConvexSize` gives a document holding `fields` under an id `id` long.
 fn document_size(fields: &Fields, id: usize) -> usize {
@@ -102,7 +74,7 @@ enum Next {
 /// The walk's running tally.
 struct Walk<'p> {
     plan: &'p Plan,
-    touched: Vec<Cell<bool>>,
+    filters: Filters<'p>,
     answer: PlanAnswer,
     rows: value::Writer,
     emitted: usize,
@@ -116,7 +88,7 @@ impl<'p> Walk<'p> {
     fn new(plan: &'p Plan) -> Self {
         Self {
             plan,
-            touched: plan.declared.iter().map(|_| Cell::new(false)).collect(),
+            filters: Filters::new(&plan.filters, &plan.declared),
             answer: PlanAnswer::default(),
             rows: value::Writer::with_capacity(0),
             emitted: 0,
@@ -172,20 +144,12 @@ impl<'p> Walk<'p> {
             self.stopped = true;
             return Ok(Next::Stop);
         }
-        let row = Row {
-            id: Value::String(id.to_owned()),
-            creation_time: Value::Float64(creation_time),
-            fields,
-            declared: &plan.declared,
-            touched: &self.touched,
-        };
-        for filter in &plan.filters {
-            if !filter
-                .passes(&row)
-                .map_err(|refused| StorageError::Convex(refused.0))?
-            {
-                return Ok(Next::Go);
-            }
+        if !self
+            .filters
+            .passes(id, creation_time, fields)
+            .map_err(|refused| StorageError::Convex(refused.0))?
+        {
+            return Ok(Next::Go);
         }
         hand(self);
         self.emitted += 1;
@@ -336,7 +300,7 @@ impl Txn<'_> {
     ) -> Result<PlanAnswer, StorageError> {
         let Walk {
             plan,
-            touched,
+            filters,
             mut answer,
             rows,
             scanned,
@@ -360,13 +324,7 @@ impl Txn<'_> {
             }
         }
         answer.after = after;
-        answer.disclosed = plan
-            .declared
-            .iter()
-            .zip(&touched)
-            .filter(|(_, touched)| touched.get())
-            .map(|(field, _)| field.clone())
-            .collect();
+        answer.disclosed = filters.disclosed();
         let held: Vec<&str> = ids.iter().map(String::as_str).collect();
         answer.page = Page {
             shape: runtime

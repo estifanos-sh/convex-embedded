@@ -32,7 +32,6 @@ import {
   type TableDef,
 } from "../storage/types";
 import { base64url, unbase64url } from "../lib/base64";
-import { Expression } from "../lib/expression";
 import { sha256Text } from "../lib/sha";
 import { fieldValue } from "../schema/field";
 import type { Disclosure, Handed } from "../schema/disclosure";
@@ -119,7 +118,7 @@ interface PageWalk {
 
 /** What a query reads its rows through: the store, or a system table's own rows. */
 export interface QueryStore {
-  readonly doc: Pick<DocSurface, "page" | "count" | "search"> &
+  readonly doc: Pick<DocSurface, "page" | "count" | "search" | "filter"> &
     Partial<Pick<DocSurface, "plan">> & {
       /** A row, as the store reads it on the calling thread or a system table answers it. */
       read(table: string, id: string): StoredDoc | undefined | Promise<StoredDoc | undefined>;
@@ -344,8 +343,8 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   private ordered = false;
   /** Each `.filter`'s expression, as convex-js serializes it. */
   private readonly filters: JSONValue[] = [];
-  /** The filters as JavaScript evaluates them, for rows the store's executor does not walk. */
-  private tests: Expression[] | undefined;
+  /** The top-level keys holding a collaborative field a filter reads. */
+  private named: string[] | undefined;
   private searching: (SearchExpression & { index: string }) | undefined;
   /** Each result's score, as the search read it, by id. */
   private readonly scores = new Map<string, number>();
@@ -951,10 +950,40 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     }));
   }
 
-  /** Whether `doc` passes every filter, as JavaScript evaluates them. */
-  private passes(doc: StoredDoc): boolean {
-    this.tests ??= this.filters.map((json) => Expression.decode(json));
-    return this.tests.every((test) => test.passes(doc));
+  /**
+   * Whether `row`, one the executor does not walk (a search's or a virtual system table's), passes
+   * every filter, as the store evaluates them. Each collaborative field a filter names is read off
+   * `handed`, the row as the handler receives it, which builds it on first read.
+   */
+  private passes(row: StoredDoc, handed: StoredDoc = row): boolean {
+    if (this.filters.length === 0) return true;
+    this.named ??= this.collaborative();
+    let evaluated = row;
+    if (handed !== row && this.named.length > 0) {
+      evaluated = { ...row };
+      for (const key of this.named) evaluated[key] = handed[key];
+    }
+    return this.store.doc.filter.read(this.filters, [evaluated])[0] === true;
+  }
+
+  /** The top-level keys holding a collaborative field that a filter's field path starts at. */
+  private collaborative(): string[] {
+    const roots = new Set<string>();
+    const walk = (json: JSONValue): void => {
+      if (typeof json !== "object" || json === null) return;
+      if (Array.isArray(json)) {
+        for (const item of json) walk(item);
+        return;
+      }
+      for (const [key, operand] of Object.entries(json)) {
+        if (key === "$field" && typeof operand === "string")
+          roots.add(operand.replace(/^\.+/u, "").split(".")[0] ?? "");
+        else if (key !== "$literal") walk(operand);
+      }
+    };
+    for (const filter of this.filters) walk(filter);
+    const keys = (this.def.mergeFields ?? []).map(({ field }) => field.split(".")[0] ?? field);
+    return [...new Set(keys)].filter((key) => roots.has(key));
   }
 
   /**
@@ -1075,7 +1104,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         this.tracker?.doc?.(this.def.name, stored._id);
         const doc = watch ? watch(stored, together) : stored;
         this.scores.set(doc._id, ranked.scores[at] ?? 0);
-        if (!this.passes(doc)) continue;
+        if (!this.passes(stored, doc)) continue;
         kept.push(doc);
         out.push(doc);
         answered = (limit !== undefined && kept.length >= limit) || enough?.(kept) === true;

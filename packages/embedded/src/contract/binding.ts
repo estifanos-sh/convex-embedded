@@ -615,6 +615,11 @@ export const BINDING_DECLARATION = {
     "doc.versionRead": { args: { table: "str", id: "str" }, returns: "i64?" },
     "doc.pageRead": { args: { spec: "ReadSpec" }, returns: "Page" },
     "doc.planRead": { args: { spec: "PlanSpec" }, returns: "PlanPage" },
+    "filter.read": {
+      mode: "sync",
+      args: { filters: "FilterExpr[]", rows: "value[]" },
+      returns: "bool[]",
+    },
     "doc.countRead": { args: { spec: "CountSpec" }, returns: "i64?" },
     "doc.searchRead": {
       args: { spec: "SearchSpec", rows: "u32", merge: "str[]?" },

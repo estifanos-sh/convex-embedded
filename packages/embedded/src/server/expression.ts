@@ -1,8 +1,8 @@
 import { CommitTsPlaceholder, jsonToConvex, type JSONValue, type Value } from "convex/values";
 
-import { base64 } from "./base64";
-import { EmbeddedInvalidArgumentError } from "./error";
-import { record } from "./record";
+import { base64 } from "../lib/base64";
+import { EmbeddedInvalidArgumentError } from "../lib/error";
+import { record } from "../lib/record";
 
 type Maybe = Value | undefined;
 type Comparison = "$eq" | "$neq" | "$lt" | "$lte" | "$gt" | "$gte";
@@ -36,10 +36,9 @@ const ESCAPED =
 /**
  * Convex's filter expression as `.filter` serializes it (convex-js `filter_builder_impl.ts`),
  * evaluated as convex-backend evaluates it (`crates/common/src/query.rs` `Expression::eval`): the
- * operations, the value order and the refusals, word for word. The device store evaluates the
- * same expression in Rust (`crates/storage/src/query/expression.rs`), held equal to this one by
- * parity; this one serves the deployment's rebuilt pages and the rows the device reads in
- * JavaScript, a search's and a virtual system table's.
+ * operations, the value order and the refusals, word for word. The device evaluates the same
+ * expression in its store (`crates/storage/src/query/expression.rs`), held equal to this one by
+ * parity; this one serves the rows the deployment rebuilds a page from.
  */
 export class Expression {
   private constructor(private readonly node: Node) {}
