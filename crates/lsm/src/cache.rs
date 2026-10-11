@@ -1,11 +1,12 @@
 use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::segment::Block;
 
-/// Decoded segment blocks shared by every segment of one engine, bounded by the bytes they hold,
-/// evicted by CLOCK: the ring's front is next to go, a block hit since it was last passed goes to
-/// the back instead, and a block a long scan read goes in at the front. With room, a scan's blocks
+/// Segment blocks as they lie in their files, shared by every segment of one engine, bounded by
+/// the bytes they hold, evicted by CLOCK: the ring's front is next to go, a block hit since it was
+/// last passed goes to the back instead, and a block a long scan read goes in at the front. With room, a scan's blocks
 /// stay for a scan that repeats; when full, a scan evicts only what it read itself, never the
 /// blocks that point reads keep hitting. A read of bytes read once and in sequence passes the cache by
 /// ([`crate::Admit::Pass`]).
@@ -19,10 +20,37 @@ struct Entry {
     referenced: bool,
 }
 
+/// Hashes the cache's keys, segment ids and block numbers the engine itself assigns, by one
+/// multiply: no caller chooses them, so nothing needs `SipHash`'s resistance to chosen keys.
+#[derive(Default)]
+struct Numbers(u64);
+
+impl Hasher for Numbers {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u64(u64::from(byte));
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+}
+
+type Numbered<K, V> = HashMap<K, V, BuildHasherDefault<Numbers>>;
+
 #[derive(Default)]
 struct Held {
     /// By segment, then block, so a segment's blocks leave together.
-    blocks: HashMap<u64, HashMap<usize, Entry>>,
+    blocks: Numbered<u64, Numbered<usize, Entry>>,
     /// Holds the key of every cached block once, and the keys of deleted segments' blocks until
     /// the ring passes them or they outnumber the live ones; segment ids are never reused, so
     /// such a key never names a block again.
@@ -76,7 +104,7 @@ impl Cache {
         self.insert((segment, block), decoded, false, true);
     }
 
-    /// Caches a decoded block: `cold` when a long scan read it, so it is the first to go.
+    /// Caches a block: `cold` when a long scan read it, so it is the first to go.
     pub(crate) fn write(&self, segment: u64, block: usize, decoded: &Arc<Block>, cold: bool) {
         self.insert((segment, block), decoded, cold, false);
     }

@@ -670,6 +670,9 @@ impl Block {
 pub(crate) struct Keyed {
     block: Arc<Block>,
     keys: Vec<u8>,
+    /// Where the first slot's key starts in `keys`: past the keys of the entries before the
+    /// lower bound that rebuilt it.
+    base: usize,
     slots: Vec<Slot>,
 }
 
@@ -681,11 +684,29 @@ struct Slot {
 }
 
 impl Keyed {
-    fn new(block: Arc<Block>) -> Result<Self, Error> {
+    /// The entries of `block` within the bounds, their keys rebuilt from the restart the lower
+    /// bound falls in up to the first key past the upper: a short scan rebuilds about the keys it
+    /// returns, never the whole block's.
+    fn new(block: Arc<Block>, lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> Result<Self, Error> {
         let entries = block.end - block.start;
-        let mut keys: Vec<u8> = Vec::with_capacity(entries);
+        let mut at = match lower {
+            Bound::Included(key) | Bound::Excluded(key) => {
+                let (mut low, mut high) = (0, block.restarts);
+                while low < high {
+                    let middle = low + (high - low) / 2;
+                    if block.restart_key(middle)? <= key {
+                        low = middle + 1;
+                    } else {
+                        high = middle;
+                    }
+                }
+                low.checked_sub(1).map_or(0, |run| block.restart(run))
+            }
+            Bound::Unbounded => 0,
+        };
+        let mut keys: Vec<u8> = Vec::with_capacity(entries - at);
         let mut slots = Vec::with_capacity(block.restarts * RESTART);
-        let (mut at, mut before) = (0, 0);
+        let (mut base, mut before) = (0, 0);
         while at < entries {
             let (entry, next) = block.entry(at)?;
             let start = keys.len();
@@ -695,16 +716,39 @@ impl Keyed {
             keys.extend_from_within(before..before + entry.shared);
             keys.extend_from_slice(entry.suffix);
             before = start;
-            let value = entry
-                .value
-                .map(|value| (length(value.start), length(value.len())));
-            slots.push(Slot {
-                key: length(keys.len()),
-                value,
-            });
+            let key = &keys[start..];
+            let past = match upper {
+                Bound::Included(bound) => key > bound,
+                Bound::Excluded(bound) => key >= bound,
+                Bound::Unbounded => false,
+            };
+            if past {
+                break;
+            }
+            let short = match lower {
+                Bound::Included(bound) => key < bound,
+                Bound::Excluded(bound) => key <= bound,
+                Bound::Unbounded => false,
+            };
+            if short {
+                base = keys.len();
+            } else {
+                let value = entry
+                    .value
+                    .map(|value| (length(value.start), length(value.len())));
+                slots.push(Slot {
+                    key: length(keys.len()),
+                    value,
+                });
+            }
             at = next;
         }
-        Ok(Self { block, keys, slots })
+        Ok(Self {
+            block,
+            keys,
+            base,
+            slots,
+        })
     }
 
     fn len(&self) -> usize {
@@ -714,7 +758,7 @@ impl Keyed {
     pub(crate) fn key(&self, at: usize) -> &[u8] {
         let start = at
             .checked_sub(1)
-            .map_or(0, |before| self.slots[before].key as usize);
+            .map_or(self.base, |before| self.slots[before].key as usize);
         &self.keys[start..self.slots[at].key as usize]
     }
 
@@ -722,20 +766,6 @@ impl Keyed {
         let (start, size) = self.slots[at].value?;
         let start = start as usize;
         Some(&self.block.entries()[start..start + size as usize])
-    }
-
-    /// The first slot whose key `before` rejects; `before` holds for a prefix of the slots.
-    fn partition(&self, before: &dyn Fn(&[u8]) -> bool) -> usize {
-        let (mut low, mut high) = (0, self.slots.len());
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if before(self.key(middle)) {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        low
     }
 }
 
@@ -991,20 +1021,10 @@ impl Segment {
             admit,
         };
         Box::new(blocks.flat_map(move |block| -> Source<'a> {
-            match block.and_then(|block| Keyed::new(block).map(Arc::new)) {
+            match block.and_then(|block| Keyed::new(block, lower, upper).map(Arc::new)) {
                 Err(error) => Box::new(std::iter::once(Err(error))),
                 Ok(block) => {
-                    let start = match lower {
-                        Bound::Included(key) => block.partition(&|held| held < key),
-                        Bound::Excluded(key) => block.partition(&|held| held <= key),
-                        Bound::Unbounded => 0,
-                    };
-                    let end = match upper {
-                        Bound::Included(key) => block.partition(&|held| held <= key),
-                        Bound::Excluded(key) => block.partition(&|held| held < key),
-                        Bound::Unbounded => block.len(),
-                    };
-                    let slots = start..end.max(start);
+                    let slots = 0..block.len();
                     let item = move |at| Ok(Item::Block(Arc::clone(&block), at));
                     if descending {
                         Box::new(slots.rev().map(item))
