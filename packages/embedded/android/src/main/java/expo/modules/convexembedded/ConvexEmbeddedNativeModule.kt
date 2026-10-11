@@ -79,6 +79,11 @@ class ConvexEmbeddedNativeModule : Module() {
     }
 
     Class("Store", ConvexEmbeddedNativeStore::class) {
+      // Expo's Android registry refuses a shared object class with no constructor; a store is
+      // made only by `open`, so constructing one from JavaScript is refused.
+      Constructor { ->
+        throw NativeStoreException("A store is opened with open(), not constructed.")
+      }
       // A request arrives as a buffer over the bytes JavaScript encoded, which the library copies
       // once into the call it runs.
       AsyncFunction("call") { store: ConvexEmbeddedNativeStore, request: NativeArrayBuffer ->
