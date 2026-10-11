@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use crate::segment::Block;
+use crate::segment::Keyed;
 use crate::Error;
 
 pub(crate) const HEADER: usize = 16;
@@ -70,11 +70,11 @@ fn field(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
 }
 
 /// One entry a scan reads: borrowed from a transaction, copied out of a memtable, or a slot of
-/// a decoded segment block.
+/// a segment block whose keys the scan rebuilt.
 pub(crate) enum Item<'a> {
     Borrowed(&'a [u8], Option<&'a [u8]>),
     Owned(Vec<u8>, Option<Vec<u8>>),
-    Block(Arc<Block>, usize),
+    Block(Arc<Keyed>, usize),
 }
 
 impl Item<'_> {

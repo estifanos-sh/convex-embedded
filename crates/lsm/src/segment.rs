@@ -1,11 +1,15 @@
 //! An immutable sorted run. Blocks of entries, each `[length u32][checksum u32]` then the entries
-//! as they are, which the checksum covers: nothing is compressed, since a fold and every merge
-//! level would search each block again, and the bytes a store keeps most of (file chunks, images)
-//! do not compress. An entry is
+//! as they are and the block's restarts, all of which the checksum covers: nothing is compressed,
+//! since a fold and every merge level would search each block again, and the bytes a store keeps
+//! most of (file chunks, images) do not compress. An entry is
 //! `[shared varint][suffix length varint][suffix][value varint]` and, when present, the
 //! value: the key is the first `shared` bytes of the key before it in the block then the suffix,
-//! so keys that share a table, partition and index prefix store it once per block; the value
-//! varint is 0 for a deletion and the value's length plus one otherwise. Then
+//! so keys that share a table, partition and index prefix store it once per run of entries; the
+//! value varint is 0 for a deletion and the value's length plus one otherwise. Every
+//! `RESTART`th entry, from the first, shares nothing and so holds its whole key: a restart. The
+//! entries are followed by each restart's offset `[u32]` and their count `[u32]`, so a read finds
+//! a key in a block as it lies in the file, by a search of its restarts and a walk of one run,
+//! and the cache keeps blocks as they lie. Then
 //! an index of every block's size (as a varint: blocks lie end to end from the file's start),
 //! first key and last key, so a scan decodes only blocks holding
 //! a key in its range, each key as the length it shares with the key before it (the block before's
@@ -15,6 +19,7 @@
 //! ([`Segment::work`]); then a footer
 //! `[index offset u64][index length u32][index checksum u32][magic u32]`.
 
+use std::cmp::Ordering;
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -40,7 +45,9 @@ const FOOTER: usize = 20;
 /// Blocks of one input a merge's hot check looks at for one block it writes: an output block
 /// holds about one input block's entries, and a few more cover the edges of its range.
 const HOT: usize = 8;
-const MAGIC: u32 = 0x4c53_4d35;
+const MAGIC: u32 = 0x4c53_4d36;
+/// Entries from one restart to the next: a read of a key walks at most this many.
+const RESTART: usize = 16;
 
 pub(crate) struct Segment {
     pub(crate) id: u64,
@@ -76,6 +83,10 @@ pub(crate) struct Builder {
     first: Vec<u8>,
     /// The key pushed last into the open block, which the next one shares its prefix with.
     last: Vec<u8>,
+    /// The open block's restarts: where each lies in it.
+    restarts: Vec<u32>,
+    /// Entries in the open block.
+    entries: usize,
     /// Every key's bits, set as it is pushed into a filter sized for the most keys the builder
     /// was opened for, and folded to the keys pushed once they are all in.
     filter: Filter,
@@ -148,6 +159,8 @@ impl Builder {
             block: Vec::with_capacity(BLOCK + 1024),
             first: Vec::new(),
             last: Vec::new(),
+            restarts: Vec::new(),
+            entries: 0,
             filter: Filter::sized(keys),
             count: 0,
             work: 0,
@@ -178,7 +191,7 @@ impl Builder {
         let Some(number) = self.index.len().checked_sub(1) else {
             return Ok(());
         };
-        let block = Arc::new(Block::parse(&self.last_block)?);
+        let block = Arc::new(Block::open(self.last_block.clone(), 0)?);
         cache.warm(self.id, number, &block);
         Ok(())
     }
@@ -193,7 +206,8 @@ impl Builder {
             self.first.clear();
             self.first.extend_from_slice(key);
         }
-        let shared = if before == 0 {
+        let shared = if self.entries.is_multiple_of(RESTART) {
+            self.restarts.push(length(before));
             0
         } else {
             self.last
@@ -202,6 +216,7 @@ impl Builder {
                 .take_while(|(held, new)| held == new)
                 .count()
         };
+        self.entries += 1;
         varint(&mut self.block, shared);
         varint(&mut self.block, key.len() - shared);
         self.block.extend_from_slice(&key[shared..]);
@@ -224,6 +239,13 @@ impl Builder {
         if self.block.is_empty() {
             return Ok(());
         }
+        for restart in &self.restarts {
+            self.block.extend_from_slice(&restart.to_le_bytes());
+        }
+        self.block
+            .extend_from_slice(&length(self.restarts.len()).to_le_bytes());
+        self.restarts.clear();
+        self.entries = 0;
         let entries = &self.block;
         self.index.push(
             &self.first,
@@ -422,71 +444,22 @@ impl Builder {
     }
 }
 
-/// One block's entries: its keys rebuilt from their shared prefixes, its values, and where each
-/// entry's key and value sit, each held at exactly its size.
+/// One block as the segment stores it: its entries and restarts, read in place.
 pub(crate) struct Block {
-    keys: Vec<u8>,
-    values: Vec<u8>,
-    slots: Vec<Slot>,
+    bytes: Vec<u8>,
+    /// Where its entries start in `bytes`, past the header they were read with.
+    start: usize,
+    /// Where its entries end in `bytes`: its restarts follow.
+    end: usize,
+    restarts: usize,
 }
 
-struct Slot {
-    /// The key's place in `keys`.
-    key: (u32, u32),
-    /// The value's place in `values`; `None` for a deletion.
-    value: Option<(u32, u32)>,
-}
-
-/// One entry as it lies in a block's bytes: the length its key shares with the key before it,
-/// the rest of the key, and its value, `None` for a deletion.
+/// One entry as it lies in a block's entries: the length its key shares with the key before it,
+/// the rest of the key, and where its value lies, `None` for a deletion.
 struct Entry<'a> {
     shared: usize,
     suffix: &'a [u8],
-    value: Option<&'a [u8]>,
-}
-
-/// A block's entries as they lie in its bytes.
-struct Entries<'a> {
-    body: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Iterator for Entries<'a> {
-    type Item = Result<Entry<'a>, Error>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.at >= self.body.len() {
-            return None;
-        }
-        let entry = self.entry();
-        if entry.is_none() {
-            self.at = self.body.len();
-        }
-        Some(entry.ok_or_else(|| Error::corrupt("segment block", "entry overruns the block")))
-    }
-}
-
-impl<'a> Entries<'a> {
-    fn entry(&mut self) -> Option<Entry<'a>> {
-        let body = self.body;
-        let shared = read_varint(body, &mut self.at)?;
-        let suffix = read_varint(body, &mut self.at)?;
-        let key = body.get(self.at..self.at.checked_add(suffix)?)?;
-        self.at += suffix;
-        let value = match read_varint(body, &mut self.at)? {
-            0 => None,
-            present => {
-                let value = body.get(self.at..self.at.checked_add(present - 1)?)?;
-                self.at += present - 1;
-                Some(value)
-            }
-        };
-        Some(Entry {
-            shared,
-            suffix: key,
-            value,
-        })
-    }
+    value: Option<std::ops::Range<usize>>,
 }
 
 fn read_varint(bytes: &[u8], at: &mut usize) -> Option<usize> {
@@ -526,96 +499,236 @@ fn read_key(bytes: &[u8], at: &mut usize, base: &[u8], key: &mut Vec<u8>) -> Opt
     Some(())
 }
 
+#[cold]
+#[inline(never)]
+fn malformed(detail: &str) -> Error {
+    Error::corrupt("segment block", detail.to_owned())
+}
+
+/// How many leading bytes `a` and `b` share.
+fn common(a: &[u8], b: &[u8]) -> usize {
+    a.iter().zip(b).take_while(|(a, b)| a == b).count()
+}
+
 impl Block {
-    /// The block a segment stores in `bytes`: its header and entries.
-    fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let corrupt = |detail: &str| Error::corrupt("segment block", detail.to_owned());
+    /// The block a segment stores in `bytes`: its header, entries and restarts.
+    fn decode(bytes: Vec<u8>) -> Result<Self, Error> {
         let word = |at: usize| -> Result<u32, Error> {
-            let field = bytes.get(at..at + 4).ok_or_else(|| corrupt("truncated"))?;
-            Ok(u32::from_le_bytes(
-                field.try_into().map_err(|_| corrupt("truncated"))?,
-            ))
+            let field = bytes
+                .get(at..at + 4)
+                .and_then(|field| field.try_into().ok())
+                .ok_or_else(|| malformed("truncated"))?;
+            Ok(u32::from_le_bytes(field))
         };
         let size = word(0)? as usize;
         let checksum = word(4)?;
-        let end = 8usize.checked_add(size).ok_or_else(|| corrupt("size"))?;
-        let body = bytes.get(8..end).ok_or_else(|| corrupt("truncated"))?;
+        let end = 8usize.checked_add(size).ok_or_else(|| malformed("size"))?;
+        let body = bytes.get(8..end).ok_or_else(|| malformed("truncated"))?;
         if crate::checksum::of(body) != checksum {
-            return Err(corrupt("checksum"));
+            return Err(malformed("checksum"));
         }
-        Self::parse(body)
+        let mut bytes = bytes;
+        bytes.truncate(end);
+        Self::open(bytes, 8)
     }
 
-    /// The block whose entries are `body`. A first pass measures its keys and values, so the
-    /// second holds each at exactly its size.
-    fn parse(body: &[u8]) -> Result<Self, Error> {
-        let (mut count, mut keys, mut values, mut previous) = (0, 0, 0, 0);
-        for entry in (Entries { body, at: 0 }) {
-            let Entry {
-                shared,
-                suffix,
-                value,
-            } = entry?;
-            if shared > previous {
-                return Err(Error::corrupt(
-                    "segment block",
-                    "a prefix longer than the key before it",
-                ));
-            }
-            previous = shared + suffix.len();
-            count += 1;
-            keys += previous;
-            values += value.map_or(0, <[u8]>::len);
-        }
-        let mut block = Self {
-            keys: Vec::with_capacity(keys),
-            values: Vec::with_capacity(values),
-            slots: Vec::with_capacity(count),
+    /// The block whose body starts at `start` of `bytes` and runs to their end: its entries,
+    /// then its restarts, which must each lie within the entries, in order, the first at their
+    /// start.
+    fn open(bytes: Vec<u8>, start: usize) -> Result<Self, Error> {
+        let body = bytes.get(start..).ok_or_else(|| malformed("truncated"))?;
+        let count = body
+            .len()
+            .checked_sub(4)
+            .and_then(|at| body.get(at..))
+            .and_then(|field| field.try_into().ok())
+            .map(u32::from_le_bytes)
+            .ok_or_else(|| malformed("no restart count"))? as usize;
+        let end = count
+            .checked_mul(4)
+            .and_then(|table| body.len().checked_sub(table + 4))
+            .ok_or_else(|| malformed("restarts overrun the block"))?;
+        let block = Self {
+            start,
+            end: start + end,
+            restarts: count,
+            bytes,
         };
-        let mut before = 0;
-        for entry in (Entries { body, at: 0 }) {
-            let Entry {
-                shared,
-                suffix,
-                value,
-            } = entry?;
-            let start = block.keys.len();
-            block.keys.extend_from_within(before..before + shared);
-            block.keys.extend_from_slice(suffix);
-            before = start;
-            let value = value.map(|value| {
-                let at = block.values.len();
-                block.values.extend_from_slice(value);
-                (length(at), length(value.len()))
-            });
-            block.slots.push(Slot {
-                key: (length(start), length(shared + suffix.len())),
-                value,
-            });
+        let mut before = None;
+        for number in 0..count {
+            let at = block.restart(number);
+            let ordered = before.map_or(at == 0, |before| at > before);
+            if !ordered || at >= end {
+                return Err(malformed("restarts out of order"));
+            }
+            before = Some(at);
+        }
+        if count == 0 && end > 0 {
+            return Err(malformed("entries without a restart"));
         }
         Ok(block)
+    }
+
+    /// The entries' bytes.
+    fn entries(&self) -> &[u8] {
+        &self.bytes[self.start..self.end]
+    }
+
+    /// Where restart `number` lies among the entries; `open` checked each.
+    fn restart(&self, number: usize) -> usize {
+        let at = self.end + number * 4;
+        let mut word = [0; 4];
+        word.copy_from_slice(&self.bytes[at..at + 4]);
+        u32::from_le_bytes(word) as usize
+    }
+
+    /// The entry at `at` among the entries, and where the next starts.
+    fn entry(&self, at: usize) -> Result<(Entry<'_>, usize), Error> {
+        let entries = self.entries();
+        let mut at = at;
+        let parsed = (|| {
+            let shared = read_varint(entries, &mut at)?;
+            let suffix = read_varint(entries, &mut at)?;
+            let key = entries.get(at..at.checked_add(suffix)?)?;
+            at += suffix;
+            let value = match read_varint(entries, &mut at)? {
+                0 => None,
+                present => {
+                    let value = at..at.checked_add(present - 1)?;
+                    entries.get(value.clone())?;
+                    at = value.end;
+                    Some(value)
+                }
+            };
+            Some(Entry {
+                shared,
+                suffix: key,
+                value,
+            })
+        })();
+        let entry = parsed.ok_or_else(|| malformed("entry overruns the block"))?;
+        Ok((entry, at))
+    }
+
+    /// The whole key restart `number` holds.
+    fn restart_key(&self, number: usize) -> Result<&[u8], Error> {
+        let (entry, _) = self.entry(self.restart(number))?;
+        if entry.shared != 0 {
+            return Err(malformed("a restart shares a prefix"));
+        }
+        Ok(entry.suffix)
+    }
+
+    /// The bytes it holds, as the cache counts them: what it allocated.
+    pub(crate) fn size(&self) -> usize {
+        std::mem::size_of::<Self>() + self.bytes.capacity()
+    }
+
+    /// Hands what the block holds for `key` to `visit`: its value, or `None` for its deletion;
+    /// answers whether it holds the key. A search of the restarts, then a walk of one run that
+    /// compares each key as it lies, never rebuilding one.
+    fn find(&self, key: &[u8], visit: &mut dyn FnMut(Option<&[u8]>)) -> Result<bool, Error> {
+        let (mut low, mut high) = (0, self.restarts);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.restart_key(middle)? <= key {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        let Some(run) = low.checked_sub(1) else {
+            return Ok(false);
+        };
+        let mut at = self.restart(run);
+        let stop = if low < self.restarts {
+            self.restart(low)
+        } else {
+            self.end - self.start
+        };
+        // The bytes the key before shares with `key`, and that key's length: a key sharing more
+        // with the key before than that key shares with `key` orders as that key did, below.
+        let (mut matched, mut previous) = (0, 0);
+        while at < stop {
+            let (entry, next) = self.entry(at)?;
+            if entry.shared > previous {
+                return Err(malformed("a prefix longer than the key before it"));
+            }
+            previous = entry.shared + entry.suffix.len();
+            if entry.shared <= matched {
+                let rest = key.get(entry.shared..).unwrap_or_default();
+                match entry.suffix.cmp(rest) {
+                    Ordering::Equal => {
+                        visit(entry.value.map(|value| &self.entries()[value]));
+                        return Ok(true);
+                    }
+                    Ordering::Greater => return Ok(false),
+                    Ordering::Less => matched = entry.shared + common(entry.suffix, rest),
+                }
+            }
+            at = next;
+        }
+        Ok(false)
+    }
+}
+
+/// A block's entries with their keys rebuilt, which a scan hands out by slot. The values stay
+/// where they lie in the block.
+pub(crate) struct Keyed {
+    block: Arc<Block>,
+    keys: Vec<u8>,
+    slots: Vec<Slot>,
+}
+
+struct Slot {
+    /// Where the key ends in `keys`: it starts where the slot before's ends.
+    key: u32,
+    /// The value's place among the block's entries; `None` for a deletion.
+    value: Option<(u32, u32)>,
+}
+
+impl Keyed {
+    fn new(block: Arc<Block>) -> Result<Self, Error> {
+        let entries = block.end - block.start;
+        let mut keys: Vec<u8> = Vec::with_capacity(entries);
+        let mut slots = Vec::with_capacity(block.restarts * RESTART);
+        let (mut at, mut before) = (0, 0);
+        while at < entries {
+            let (entry, next) = block.entry(at)?;
+            let start = keys.len();
+            if entry.shared > start - before {
+                return Err(malformed("a prefix longer than the key before it"));
+            }
+            keys.extend_from_within(before..before + entry.shared);
+            keys.extend_from_slice(entry.suffix);
+            before = start;
+            let value = entry
+                .value
+                .map(|value| (length(value.start), length(value.len())));
+            slots.push(Slot {
+                key: length(keys.len()),
+                value,
+            });
+            at = next;
+        }
+        Ok(Self { block, keys, slots })
     }
 
     fn len(&self) -> usize {
         self.slots.len()
     }
 
-    /// The bytes a decoded block holds, as the cache counts them: what it allocated.
-    pub(crate) fn size(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + self.keys.capacity()
-            + self.values.capacity()
-            + self.slots.capacity() * std::mem::size_of::<Slot>()
-    }
-
     pub(crate) fn key(&self, at: usize) -> &[u8] {
-        let (start, size) = self.slots[at].key;
-        &self.keys[start as usize..(start + size) as usize]
+        let start = at
+            .checked_sub(1)
+            .map_or(0, |before| self.slots[before].key as usize);
+        &self.keys[start..self.slots[at].key as usize]
     }
 
     pub(crate) fn value(&self, at: usize) -> Option<&[u8]> {
         let (start, size) = self.slots[at].value?;
-        Some(&self.values[start as usize..(start + size) as usize])
+        let start = start as usize;
+        Some(&self.block.entries()[start..start + size as usize])
     }
 
     /// The first slot whose key `before` rejects; `before` holds for a prefix of the slots.
@@ -630,20 +743,6 @@ impl Block {
             }
         }
         low
-    }
-
-    fn find(&self, key: &[u8]) -> Option<usize> {
-        let mut low = 0;
-        let mut high = self.slots.len();
-        while low < high {
-            let middle = low + (high - low) / 2;
-            match self.key(middle).cmp(key) {
-                std::cmp::Ordering::Less => low = middle + 1,
-                std::cmp::Ordering::Greater => high = middle,
-                std::cmp::Ordering::Equal => return Some(middle),
-            }
-        }
-        None
     }
 }
 
@@ -855,10 +954,7 @@ impl Segment {
             return Ok(false);
         };
         let block = self.block(table, block, admit)?;
-        Ok(block.find(key).is_some_and(|at| {
-            visit(block.value(at));
-            true
-        }))
+        block.find(key, visit)
     }
 
     /// [`Self::read`] for one key of an ascending batch: a key within `held`, the blocks the
@@ -890,10 +986,7 @@ impl Segment {
         let Some(block) = held.as_mut().and_then(|run| run.reach(table, key)) else {
             return Ok(false);
         };
-        Ok(block.find(key).is_some_and(|at| {
-            visit(block.value(at));
-            true
-        }))
+        block.find(key, visit)
     }
 
     /// Block `number`, read with the uncached blocks after it that the batch will reach when it
@@ -936,7 +1029,7 @@ impl Segment {
             let bytes = buffer
                 .get(from..from + index.size(at) as usize)
                 .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?;
-            let block = Block::decode(bytes).map(Arc::new)?;
+            let block = Block::decode(bytes.to_vec()).map(Arc::new)?;
             self.cache.write(self.id, at, &block, false);
             blocks.push(block);
         }
@@ -949,7 +1042,7 @@ impl Segment {
         }
         let mut bytes = vec![0; table.index.size(number) as usize];
         self.file.read(table.index.at(number), &mut bytes)?;
-        let block = Block::decode(&bytes).map(Arc::new)?;
+        let block = Block::decode(bytes).map(Arc::new)?;
         if admit == Admit::Cache {
             self.cache.write(self.id, number, &block, false);
         }
@@ -990,7 +1083,7 @@ impl Segment {
             admit,
         };
         Box::new(blocks.flat_map(move |block| -> Source<'a> {
-            match block {
+            match block.and_then(|block| Keyed::new(block).map(Arc::new)) {
                 Err(error) => Box::new(std::iter::once(Err(error))),
                 Ok(block) => {
                     let start = match lower {
@@ -1058,7 +1151,7 @@ impl Blocks<'_> {
             .buffer
             .get(from..from + self.index.size(number) as usize)
             .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?;
-        let block = Block::decode(bytes).map(Arc::new)?;
+        let block = Block::decode(bytes.to_vec()).map(Arc::new)?;
         if self.admit == Admit::Cache {
             segment
                 .cache

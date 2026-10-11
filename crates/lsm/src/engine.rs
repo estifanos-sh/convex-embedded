@@ -23,7 +23,7 @@ pub struct Options {
     /// Log bytes past which a commit folds the log into a segment, bounding replay and the
     /// memtable.
     pub backlog: u64,
-    /// Bytes of decoded segment blocks the engine keeps.
+    /// Bytes of segment blocks the engine keeps cached, as they lie in their files.
     pub cache: usize,
     /// Segments and merge outputs past which a fold waits on the merges under way, at least: the
     /// engine raises the bound to three per level of the store, so a fold never waits on a merge

@@ -12,7 +12,7 @@ fn not_run() -> StorageError {
     StorageError::Unsatisfiable("keyspace work did not run".to_owned())
 }
 
-// The engine's resident memory is its block cache, `CACHE` bytes of decoded blocks, and its
+// The engine's resident memory is its block cache, `CACHE` bytes of blocks as they lie, and its
 // memtables: the keys and values of the current log and of one frozen while it folds, with some
 // 45 bytes an entry beside them, at most about twice `BACKLOG` of them.
 // Maintenance scales with the backlog and holds its laws at any size: a step is a sixteenth of

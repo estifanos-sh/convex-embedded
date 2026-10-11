@@ -173,7 +173,7 @@ pub(crate) extern "C" fn lsm_result_length() -> usize {
 }
 
 /// Opens the engine over the pool's `slots` handles, numbered from 0, with `backlog` bytes of
-/// log before a fold and `cache` bytes of decoded blocks: the caller provisions it as the store it
+/// log before a fold and `cache` bytes of cached blocks: the caller provisions it as the store it
 /// is compared against.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn lsm_open(slots: u32, backlog: f64, cache: f64) -> i32 {
