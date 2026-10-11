@@ -71,6 +71,48 @@ fn value() -> value::Value {
     ]))
 }
 
+/// A projection page as its store files it: its digest and its bytes.
+type SamplePage = ([u8; 32], Vec<u8>);
+
+/// A text's projection as the product's own build writes it: its root and its pages, the
+/// second scalar marked, so a change to how a page or root is encoded moves the layout.
+fn projection() -> Result<(String, Vec<SamplePage>), StorageError> {
+    let operation = merge::OperationId::of(
+        merge::GroupId::of([7; 16], 1)
+            .ok_or_else(|| StorageError::Invariant("a sample group id is refused".to_owned()))?,
+        0,
+    );
+    let scalars = |start: usize, count: usize| {
+        (start..start + count)
+            .map(|at| merge::engine::MaterializedTextScalar {
+                scalar_id: merge::ScalarId {
+                    operation_id: operation,
+                    scalar_offset: u16::try_from(at).unwrap_or(u16::MAX),
+                },
+                value: 'a',
+                marks: (at == 1)
+                    .then(|| merge::engine::MaterializedTextMark {
+                        key: "bold".to_owned(),
+                        operation_id: operation,
+                        value: merge::protocol::CanonicalValue::Boolean { value: true },
+                    })
+                    .into_iter()
+                    .collect(),
+            })
+            .collect()
+    };
+    let mut pages = merge::hash::HashMap::default();
+    let root = crate::field::TextRoot::build(
+        &[(1, 3)],
+        scalars,
+        &mut pages,
+        &mut crate::field::Located::default(),
+    )?;
+    let mut pages: Vec<_> = pages.into_iter().collect();
+    pages.sort_unstable();
+    Ok((root.encode(), pages))
+}
+
 fn text(full: bool, text: &str) -> Option<String> {
     full.then(|| text.to_owned())
 }
@@ -854,10 +896,13 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         Table::MergeLearned => keys.learned_write(place(FIELD), Some(&[1, 2, 3])),
         Table::MergeRendered => keys.rendered_write(place(FIELD), 3, &value()),
         Table::ProjectionRoots => {
-            keys.projection_root_write(place(FIELD), "text", (3, "layout", "root"));
+            let (root, _) = projection()?;
+            keys.projection_root_write(place(FIELD), "text", (3, "layout", &root));
         }
         Table::ProjectionPages => {
-            keys.projection_page_write(place(FIELD), &[6; 32], vec![1, 2, 3]);
+            for (digest, page) in projection()?.1 {
+                keys.projection_page_write(place(FIELD), &digest, page);
+            }
         }
         Table::Projections => {
             for full in BRANCHES {

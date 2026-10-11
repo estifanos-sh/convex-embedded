@@ -39,6 +39,28 @@ const ROOT_MOST: usize = 32;
 
 pub(crate) type PageDigest = [u8; 32];
 
+/// A text order chunk's label, which orders the chunks.
+type Label = u128;
+
+/// A scalar's identity as a page names it: its insertion's operation and its offset there.
+type First = [u8; merge::SCALAR_BYTES];
+
+/// The identity a scalar `id` is named by.
+fn first_of(id: &merge::ScalarId) -> First {
+    let mut first = [0; merge::SCALAR_BYTES];
+    first[..merge::OPERATION_BYTES].copy_from_slice(id.operation_id.as_bytes());
+    first[merge::OPERATION_BYTES..].copy_from_slice(&id.scalar_offset.to_be_bytes());
+    first
+}
+
+/// What a window of chunks holds at one place: a chunk, or the kept text between two stretches
+/// joined as one, which starts at the rank it names.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Slot {
+    Chunk(Label),
+    Between(usize),
+}
+
 /// Where a projection's pages live. A durable store answers by digest; a missing page is `None`.
 pub(crate) trait PageStore {
     fn read(&self, digest: &PageDigest) -> Result<Option<Rc<[u8]>>, StorageError>;
@@ -72,8 +94,8 @@ pub(crate) struct Located {
 /// stretch now starts at.
 #[derive(Clone)]
 pub(crate) struct Window {
-    previous: Vec<(String, usize, String)>,
-    current: Vec<(String, usize, bool)>,
+    previous: Vec<(Slot, usize, Option<PageDigest>)>,
+    current: Vec<(Slot, usize, bool)>,
     start: usize,
 }
 
@@ -85,37 +107,32 @@ impl PageStore for HashMap<PageDigest, Vec<u8>> {
 
 struct Mark {
     key: String,
-    operation: String,
     value: CanonicalValue,
 }
 
 /// What a walk of a text's runs hands each one: its text and its marks.
 type RunVisit<'v> = dyn FnMut(&str, &[Mark]) -> Result<(), StorageError> + 'v;
 
-/// Scalars one insertion wrote at consecutive offsets under the same marks, stored once.
-pub(super) struct Run {
-    insert: String,
-    first: u16,
-    text: String,
-    marks: Vec<Mark>,
-}
+/// Scalars one insertion wrote at consecutive offsets under the same marks, stored once: its
+/// insertion, its first offset there, its text and its marks. A leaf page lists them.
+struct Run;
 
 /// One leaf of a chunk page: the scalars it holds and its digest.
 #[derive(Clone)]
 struct Leaf {
     count: usize,
-    digest: String,
+    digest: PageDigest,
 }
 
 /// One order chunk's scalars: its label, its visible count, and the chunk page listing the
 /// leaves that hold them.
 #[derive(Clone)]
 struct Entry {
-    label: String,
+    label: Label,
     /// The chunk's first scalar, which draws where the node above it ends.
-    first: String,
+    first: First,
     count: usize,
-    digest: String,
+    digest: PageDigest,
 }
 
 /// A node above the chunks: its page lists the entries of the chunks under it (a node of level
@@ -126,25 +143,25 @@ struct Entry {
 struct Node {
     count: usize,
     items: usize,
-    label: String,
-    first: String,
-    digest: String,
+    label: Label,
+    first: First,
+    digest: PageDigest,
 }
 
 /// An item a node's page lists: a chunk entry, or a node of the level below.
 trait Item: Paged + Clone {
-    fn label(&self) -> &str;
-    fn first(&self) -> &str;
+    fn label(&self) -> Label;
+    fn first(&self) -> &First;
     fn count(&self) -> usize;
-    fn digest(&self) -> &str;
+    fn digest(&self) -> &PageDigest;
 }
 
 impl Item for Entry {
-    fn label(&self) -> &str {
-        &self.label
+    fn label(&self) -> Label {
+        self.label
     }
 
-    fn first(&self) -> &str {
+    fn first(&self) -> &First {
         &self.first
     }
 
@@ -152,17 +169,17 @@ impl Item for Entry {
         self.count
     }
 
-    fn digest(&self) -> &str {
+    fn digest(&self) -> &PageDigest {
         &self.digest
     }
 }
 
 impl Item for Node {
-    fn label(&self) -> &str {
-        &self.label
+    fn label(&self) -> Label {
+        self.label
     }
 
-    fn first(&self) -> &str {
+    fn first(&self) -> &First {
         &self.first
     }
 
@@ -170,7 +187,7 @@ impl Item for Node {
         self.count
     }
 
-    fn digest(&self) -> &str {
+    fn digest(&self) -> &PageDigest {
         &self.digest
     }
 }
@@ -192,13 +209,17 @@ fn digest(bytes: &[u8]) -> PageDigest {
         .into()
 }
 
-/// The text a chunk page's leaves hold.
-fn chunk_text(store: &dyn PageStore, digest: &str) -> Result<String, StorageError> {
+/// The text a chunk page's leaves hold; a window's kept text between stretches names none.
+fn chunk_text(store: &dyn PageStore, digest: Option<&PageDigest>) -> Result<String, StorageError> {
+    let digest = digest.ok_or_else(|| corrupt("a window rereads text no chunk holds"))?;
     let mut text = String::new();
     for leaf in fetch::<Leaf>(store, digest)? {
-        for run in fetch::<Run>(store, &leaf.digest)? {
-            text.push_str(&run.text);
-        }
+        let mut bytes = Vec::new();
+        page(store, &leaf.digest, &mut bytes)?;
+        Run::visit_in(&bytes, &mut |run, _| {
+            text.push_str(run);
+            Ok(())
+        })?;
     }
     Ok(text)
 }
@@ -239,11 +260,11 @@ impl Window {
     /// chunk both sides keep.
     fn join(&mut self, next: &Self) {
         let gap = next.start.saturating_sub(self.end());
-        let label = format!("between:{}", self.end());
-        self.previous.push((label.clone(), gap, String::new()));
-        self.current.push((label, gap, false));
-        self.previous.extend(next.previous.iter().cloned());
-        self.current.extend(next.current.iter().cloned());
+        let slot = Slot::Between(self.end());
+        self.previous.push((slot, gap, None));
+        self.current.push((slot, gap, false));
+        self.previous.extend(next.previous.iter().copied());
+        self.current.extend(next.current.iter().copied());
     }
 
     fn changes(
@@ -253,21 +274,21 @@ impl Window {
     ) -> Result<Vec<(String, String)>, StorageError> {
         let previous = &self.previous;
         let chunks = &self.current;
-        let held: HashMap<&str, (usize, usize)> = previous
+        let held: HashMap<Slot, (usize, usize)> = previous
             .iter()
             .enumerate()
-            .map(|(at, (label, count, _))| (label.as_str(), (at, *count)))
+            .map(|(at, (slot, count, _))| (*slot, (at, *count)))
             .collect();
         let mut starts = Vec::with_capacity(chunks.len() + 1);
         let mut start = self.start;
         // Each new chunk's index among the old ones when the update kept it.
         let mut kept: Vec<Option<usize>> = Vec::with_capacity(chunks.len());
         let mut last = None;
-        for (label, count, written) in chunks {
+        for (slot, count, written) in chunks {
             starts.push(start);
             start += count;
             let old = held
-                .get(label.as_str())
+                .get(slot)
                 .filter(|(_, held)| !written && held == count)
                 .map(|(at, _)| *at);
             if let Some(at) = old {
@@ -346,7 +367,7 @@ impl Window {
             for (old, (_, _, digest)) in previous.iter().enumerate().take(old_hi).skip(old_lo) {
                 match held.next_if(|(kept, _)| *kept == old) {
                     Some((_, at)) => before.push_str(&text(at)),
-                    None => before.push_str(&chunk_text(store, digest)?),
+                    None => before.push_str(&chunk_text(store, digest.as_ref())?),
                 }
             }
             before.push_str(&right);
@@ -422,14 +443,9 @@ impl Out {
         self.0.extend_from_slice(value);
     }
 
-    /// `bytes` as the hex text [`Self::text`] writes of `merge::bytes::hex(bytes)`.
-    fn hex(&mut self, bytes: &[u8]) {
-        const DIGITS: &[u8; 16] = b"0123456789abcdef";
-        self.count(bytes.len() * 2);
-        for byte in bytes {
-            self.0.push(DIGITS[usize::from(byte >> 4)]);
-            self.0.push(DIGITS[usize::from(byte & 0x0f)]);
-        }
+    /// A field every page of its kind writes at one width, so it needs no length.
+    fn fixed(&mut self, value: &[u8]) {
+        self.0.extend_from_slice(value);
     }
 }
 
@@ -457,49 +473,18 @@ impl<'b> In<'b> {
     fn str(&mut self) -> Option<&'b str> {
         std::str::from_utf8(self.bytes()?).ok()
     }
+
+    fn fixed<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (field, rest) = self.0.split_first_chunk::<N>()?;
+        self.0 = rest;
+        Some(*field)
+    }
 }
 
 /// One item of a page.
 pub(super) trait Paged: Sized {
     fn put(&self, out: &mut Out);
     fn get(input: &mut In<'_>) -> Option<Self>;
-}
-
-impl Paged for Run {
-    fn put(&self, out: &mut Out) {
-        out.text(&self.insert);
-        out.count(usize::from(self.first));
-        out.text(&self.text);
-        out.count(self.marks.len());
-        for mark in &self.marks {
-            out.text(&mark.key);
-            out.text(&mark.operation);
-            out.bytes(&super::canonical::Canonical::encode(&mark.value));
-        }
-    }
-
-    fn get(input: &mut In<'_>) -> Option<Self> {
-        let insert = input.text()?;
-        let first = u16::try_from(input.count()?).ok()?;
-        let text = input.text()?;
-        let count = input.count()?;
-        let mut marks = Vec::with_capacity(count.min(input.0.len()));
-        for _ in 0..count {
-            let key = input.text()?;
-            let operation = input.text()?;
-            marks.push(Mark {
-                key,
-                operation,
-                value: super::canonical::Canonical::decode(input.bytes()?).ok()?,
-            });
-        }
-        Some(Self {
-            insert,
-            first,
-            text,
-            marks,
-        })
-    }
 }
 
 impl Run {
@@ -511,16 +496,15 @@ impl Run {
         let mut marks = Vec::new();
         for _ in 0..count {
             let text = (|| {
-                input.bytes()?;
+                input.fixed::<{ merge::OPERATION_BYTES }>()?;
                 u16::try_from(input.count()?).ok()?;
                 let text = input.str()?;
                 marks.clear();
                 for _ in 0..input.count()? {
                     let key = input.text()?;
-                    let operation = input.text()?;
+                    input.fixed::<{ merge::OPERATION_BYTES }>()?;
                     marks.push(Mark {
                         key,
-                        operation,
                         value: super::canonical::Canonical::decode(input.bytes()?).ok()?,
                     });
                 }
@@ -538,41 +522,41 @@ impl Run {
 }
 
 impl Leaf {
-    fn digest_in<'b>(input: &mut In<'b>) -> Option<&'b str> {
+    fn digest_in(input: &mut In<'_>) -> Option<PageDigest> {
         input.count()?;
-        input.str()
+        input.fixed()
     }
 }
 
 impl Node {
-    fn digest_in<'b>(input: &mut In<'b>) -> Option<&'b str> {
+    fn digest_in(input: &mut In<'_>) -> Option<PageDigest> {
         input.count()?;
         input.count()?;
-        input.bytes()?;
-        input.bytes()?;
-        input.str()
+        input.fixed::<16>()?;
+        input.fixed::<{ merge::SCALAR_BYTES }>()?;
+        input.fixed()
     }
 }
 
 impl Entry {
-    fn digest_in<'b>(input: &mut In<'b>) -> Option<&'b str> {
-        input.bytes()?;
-        input.bytes()?;
+    fn digest_in(input: &mut In<'_>) -> Option<PageDigest> {
+        input.fixed::<16>()?;
+        input.fixed::<{ merge::SCALAR_BYTES }>()?;
         input.count()?;
-        input.str()
+        input.fixed()
     }
 }
 
 impl Paged for Leaf {
     fn put(&self, out: &mut Out) {
         out.count(self.count);
-        out.text(&self.digest);
+        out.fixed(&self.digest);
     }
 
     fn get(input: &mut In<'_>) -> Option<Self> {
         Some(Self {
             count: input.count()?,
-            digest: input.text()?,
+            digest: input.fixed()?,
         })
     }
 }
@@ -581,36 +565,36 @@ impl Paged for Node {
     fn put(&self, out: &mut Out) {
         out.count(self.count);
         out.count(self.items);
-        out.text(&self.label);
-        out.text(&self.first);
-        out.text(&self.digest);
+        out.fixed(&self.label.to_be_bytes());
+        out.fixed(&self.first);
+        out.fixed(&self.digest);
     }
 
     fn get(input: &mut In<'_>) -> Option<Self> {
         Some(Self {
             count: input.count()?,
             items: input.count()?,
-            label: input.text()?,
-            first: input.text()?,
-            digest: input.text()?,
+            label: Label::from_be_bytes(input.fixed()?),
+            first: input.fixed()?,
+            digest: input.fixed()?,
         })
     }
 }
 
 impl Paged for Entry {
     fn put(&self, out: &mut Out) {
-        out.text(&self.label);
-        out.text(&self.first);
+        out.fixed(&self.label.to_be_bytes());
+        out.fixed(&self.first);
         out.count(self.count);
-        out.text(&self.digest);
+        out.fixed(&self.digest);
     }
 
     fn get(input: &mut In<'_>) -> Option<Self> {
         Some(Self {
-            label: input.text()?,
-            first: input.text()?,
+            label: Label::from_be_bytes(input.fixed()?),
+            first: input.fixed()?,
             count: input.count()?,
-            digest: input.text()?,
+            digest: input.fixed()?,
         })
     }
 }
@@ -624,11 +608,11 @@ fn corrupt(reason: &str) -> StorageError {
 /// Whether a node of `level` ends after the item whose first scalar is `first`: drawn from that
 /// scalar's identity, not its position or order label, so neither an edit elsewhere nor a relabel
 /// moves any other group, and each level draws apart from the one below.
-fn boundary(level: usize, first: &str) -> bool {
+fn boundary(level: usize, first: &First) -> bool {
     let hash = Sha256::new()
         .chain_update(b"text-projection/node")
         .chain_update(u64::try_from(level).unwrap_or(u64::MAX).to_le_bytes())
-        .chain_update(first.as_bytes())
+        .chain_update(first)
         .finalize();
     u128::from(hash[0]) < 256 / FANOUT
 }
@@ -636,17 +620,7 @@ fn boundary(level: usize, first: &str) -> bool {
 /// Whether a leaf ends after the scalar `id`: drawn from the identity alone, so an insertion
 /// inside a chunk rewrites the leaf it lands in and the leaves after it keep their digests.
 fn leaf_boundary(id: &merge::ScalarId) -> bool {
-    // The scalar's name as its hex spelling, written on the stack rather than allocated per
-    // scalar: the same 56 digits its `Display` writes.
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut name = [0_u8; 56];
-    let offset = id.scalar_offset.to_be_bytes();
-    let bytes = id.operation_id.as_bytes().iter().chain(&offset);
-    for (at, byte) in bytes.enumerate() {
-        name[2 * at] = DIGITS[usize::from(byte >> 4)];
-        name[2 * at + 1] = DIGITS[usize::from(byte & 0x0f)];
-    }
-    let hash = Sha256::digest(name);
+    let hash = Sha256::digest(first_of(id));
     u64::from_be_bytes(hash[..8].try_into().unwrap_or_default()) % LEAF == 0
 }
 
@@ -656,17 +630,15 @@ pub(crate) struct Pages<'a> {
 }
 
 impl Pages<'_> {
-    fn put(&mut self, bytes: Vec<u8>) -> String {
+    fn put(&mut self, bytes: Vec<u8>) -> PageDigest {
         let key = digest(&bytes);
         self.written.insert(key, bytes);
-        merge::bytes::hex(&key)
+        key
     }
 
     /// A page the store already holds is not written again.
-    fn held(&mut self, digest: &str) {
-        if let Ok(page) = named(digest) {
-            self.written.remove(&page);
-        }
+    fn held(&mut self, digest: &PageDigest) {
+        self.written.remove(digest);
     }
 }
 
@@ -738,10 +710,10 @@ impl Path {
 
 /// What one level's edit leaves the level above: the labels of the nodes replaced and the nodes
 /// written in their place, beside the superseded items it took out.
-type Edited<T> = (BTreeSet<String>, BTreeMap<String, Node>, Vec<T>);
+type Edited<T> = (BTreeSet<Label>, BTreeMap<Label, Node>, Vec<T>);
 
 /// The written chunks of an update: the labels taken out, the entries put in, and their leaves.
-type Rebuilt = (BTreeSet<String>, BTreeMap<String, Entry>, HashSet<String>);
+type Rebuilt = (BTreeSet<Label>, BTreeMap<Label, Entry>, HashSet<PageDigest>);
 
 /// One stretch an edit regrouped: the rank it started at, the nodes written and the superseded
 /// ones consumed, the superseded items taken out, the chunks before and after when a search reads
@@ -751,9 +723,10 @@ struct Cluster<T> {
     built: Vec<Node>,
     consumed: Vec<Node>,
     removed: Vec<T>,
-    previous: Vec<(String, usize, String)>,
-    current: Vec<(String, usize, bool)>,
-    reached: String,
+    previous: Vec<(Slot, usize, Option<PageDigest>)>,
+    current: Vec<(Slot, usize, bool)>,
+    /// The label of the first node past it, `None` past the level's end.
+    reached: Option<Label>,
 }
 
 impl TextRoot {
@@ -853,10 +826,12 @@ impl TextRoot {
         // level 1 the page of a chunk. Each level of the walk reads its pages into one buffer
         // and parses them in place, so a read allocates for the tree's depth, never per page
         // or per run, unless a run carries marks.
-        let mut pending = Vec::with_capacity(self.nodes.len());
-        for node in self.nodes.iter().rev() {
-            pending.push((self.height, named(&node.digest)?));
-        }
+        let mut pending: Vec<(usize, PageDigest)> = self
+            .nodes
+            .iter()
+            .rev()
+            .map(|node| (self.height, node.digest))
+            .collect();
         let mut below = Vec::new();
         let (mut list, mut chunk, mut leaf) = (Vec::new(), Vec::new(), Vec::new());
         while let Some((level, digest)) = pending.pop() {
@@ -864,16 +839,16 @@ impl TextRoot {
             if level > 1 {
                 below.clear();
                 listed(&list, Node::digest_in, &mut |digest| {
-                    below.push(named(digest)?);
+                    below.push(*digest);
                     Ok(())
                 })?;
                 pending.extend(below.iter().rev().map(|digest| (level - 1, *digest)));
                 continue;
             }
             listed(&list, Entry::digest_in, &mut |entry| {
-                page(store, &named(entry)?, &mut chunk)?;
+                page(store, entry, &mut chunk)?;
                 listed(&chunk, Leaf::digest_in, &mut |digest| {
-                    page(store, &named(digest)?, &mut leaf)?;
+                    page(store, digest, &mut leaf)?;
                     Run::visit_in(&leaf, visit)
                 })
             })?;
@@ -896,7 +871,7 @@ impl TextRoot {
         let mut start = 0;
         for (label, count) in chunks {
             let (entry, _) = Self::rebuild(
-                format!("{label:032x}"),
+                *label,
                 *count,
                 scalars(start, *count),
                 None,
@@ -975,14 +950,11 @@ impl TextRoot {
             .cloned()
             .chain(written.into_values())
             .collect::<Vec<_>>();
-        nodes.sort_by(|left, right| left.label.cmp(&right.label));
+        nodes.sort_by_key(|node| node.label);
         let (height, nodes) = Self::shrunk(previous.height, nodes, &store, &pages, &mut released)?;
         let root = Self::grown(height, nodes, &mut pages);
         located.windows = windows;
-        located.released = released
-            .iter()
-            .map(|digest| named(digest))
-            .collect::<Result<_, _>>()?;
+        located.released = released;
         Ok(root)
     }
 
@@ -995,26 +967,21 @@ impl TextRoot {
         scalars: &impl Fn(usize, usize) -> Vec<MaterializedTextScalar>,
         pages: &mut Pages<'_>,
     ) -> Result<Rebuilt, StorageError> {
-        let mut remove = changes
-            .dropped
-            .iter()
-            .map(|label| format!("{label:032x}"))
-            .collect::<BTreeSet<_>>();
+        let mut remove = changes.dropped.iter().copied().collect::<BTreeSet<_>>();
         let mut insert = BTreeMap::new();
         let mut leaves = HashSet::default();
-        for (label, rank, count) in &changes.written {
-            let name = format!("{label:032x}");
-            let held = self.entry(store, &name)?;
+        for &(name, rank, count) in &changes.written {
+            let held = self.entry(store, name)?;
             let (entry, built) = Self::rebuild(
-                name.clone(),
-                *count,
-                scalars(*rank, *count),
+                name,
+                count,
+                scalars(rank, count),
                 held.as_ref(),
                 store,
                 pages,
             )?;
             leaves.extend(built.into_iter().map(|leaf| leaf.digest));
-            remove.insert(name.clone());
+            remove.insert(name);
             insert.insert(name, entry);
         }
         Ok((remove, insert, leaves))
@@ -1025,16 +992,16 @@ impl TextRoot {
     fn release(
         store: &dyn PageStore,
         removed: Vec<Entry>,
-        insert: &BTreeMap<String, Entry>,
-        leaves: &HashSet<String>,
-        released: &mut Vec<String>,
+        insert: &BTreeMap<Label, Entry>,
+        leaves: &HashSet<PageDigest>,
+        released: &mut Vec<PageDigest>,
     ) -> Result<(), StorageError> {
         let kept = insert
             .values()
-            .map(|entry| entry.digest.as_str())
+            .map(|entry| &entry.digest)
             .collect::<HashSet<_>>();
         for entry in removed {
-            if kept.contains(entry.digest.as_str()) {
+            if kept.contains(&entry.digest) {
                 continue;
             }
             for leaf in fetch::<Leaf>(store, &entry.digest)? {
@@ -1054,13 +1021,13 @@ impl TextRoot {
         mut nodes: Vec<Node>,
         store: &dyn PageStore,
         pages: &Pages<'_>,
-        released: &mut Vec<String>,
+        released: &mut Vec<PageDigest>,
     ) -> Result<(usize, Vec<Node>), StorageError> {
         while height > 1 && nodes.iter().map(|node| node.items).sum::<usize>() <= ROOT_MOST {
             let mut below = Vec::new();
             for node in &nodes {
                 below.extend(Self::read::<Node>(store, pages, &node.digest)?);
-                released.push(node.digest.clone());
+                released.push(node.digest);
             }
             nodes = below;
             height -= 1;
@@ -1101,8 +1068,8 @@ impl TextRoot {
 
     fn node<T: Item>(items: &[T], pages: &mut Pages<'_>) -> Node {
         let count = items.iter().map(Item::count).sum();
-        let (label, first) = items.first().map_or_else(Default::default, |item| {
-            (item.label().to_owned(), item.first().to_owned())
+        let (label, first) = items.first().map_or((0, [0; merge::SCALAR_BYTES]), |item| {
+            (item.label(), *item.first())
         });
         Node {
             count,
@@ -1117,12 +1084,11 @@ impl TextRoot {
     fn read<T: Paged>(
         store: &dyn PageStore,
         pages: &Pages<'_>,
-        digest: &str,
+        digest: &PageDigest,
     ) -> Result<Vec<T>, StorageError> {
-        let fresh = named(digest)?;
-        match pages.written.get(&fresh) {
+        match pages.written.get(digest) {
             Some(bytes) => {
-                let page = HashMap::from_iter([(fresh, bytes.clone())]);
+                let page = HashMap::from_iter([(*digest, bytes.clone())]);
                 fetch(&page, digest)
             }
             None => fetch(store, digest),
@@ -1131,20 +1097,25 @@ impl TextRoot {
 
     /// The place on level `level` of the node holding label `label`: the one with the greatest
     /// first label not after it, or the level's first node.
-    fn path(&self, store: &dyn PageStore, level: usize, label: &str) -> Result<Path, StorageError> {
+    fn path(
+        &self,
+        store: &dyn PageStore,
+        level: usize,
+        label: Label,
+    ) -> Result<Path, StorageError> {
         let mut lists = Vec::with_capacity(self.height + 1 - level);
         let mut list = self.nodes.clone();
         let mut base = 0;
         let mut at_level = self.height;
         loop {
             let at = list
-                .partition_point(|node| node.label.as_str() <= label)
+                .partition_point(|node| node.label <= label)
                 .saturating_sub(1);
             let Some(node) = list.get(at) else {
                 return Err(corrupt("an edit reaches a level holding no node"));
             };
             let rank = base + list[..at].iter().map(|node| node.count).sum::<usize>();
-            let digest = node.digest.clone();
+            let digest = node.digest;
             lists.push((list, at, base));
             if at_level == level {
                 return Ok(Path { lists });
@@ -1156,7 +1127,7 @@ impl TextRoot {
     }
 
     /// The superseded entry of chunk `label`, if the tree holds one.
-    fn entry(&self, store: &dyn PageStore, label: &str) -> Result<Option<Entry>, StorageError> {
+    fn entry(&self, store: &dyn PageStore, label: Label) -> Result<Option<Entry>, StorageError> {
         let path = self.path(store, 1, label)?;
         Ok(fetch::<Entry>(store, &path.current().digest)?
             .into_iter()
@@ -1176,10 +1147,10 @@ impl TextRoot {
         &self,
         store: &dyn PageStore,
         level: usize,
-        remove: &BTreeSet<String>,
-        insert: &BTreeMap<String, T>,
+        remove: &BTreeSet<Label>,
+        insert: &BTreeMap<Label, T>,
         pages: &mut Pages<'_>,
-        released: &mut Vec<String>,
+        released: &mut Vec<PageDigest>,
         mut windows: Option<&mut Vec<Window>>,
     ) -> Result<Edited<T>, StorageError> {
         let mut replaced = BTreeSet::new();
@@ -1188,14 +1159,15 @@ impl TextRoot {
         let changed = remove
             .iter()
             .chain(insert.keys())
-            .map(String::as_str)
+            .copied()
             .collect::<BTreeSet<_>>();
-        let mut reached: Option<String> = None;
+        // The label the last stretch reached: `Some(None)` past the level's end.
+        let mut reached: Option<Option<Label>> = None;
         let mut delta = 0_isize;
         for label in changed {
-            match reached.as_deref() {
-                Some("") => break,
-                Some(reached) if label < reached => continue,
+            match reached {
+                Some(None) => break,
+                Some(Some(reached)) if label < reached => continue,
                 _ => {}
             }
             let path = self.path(store, level + 1, label)?;
@@ -1232,24 +1204,24 @@ impl TextRoot {
             let fresh = cluster
                 .built
                 .iter()
-                .map(|node| node.digest.as_str())
+                .map(|node| node.digest)
                 .collect::<HashSet<_>>();
             let stale = cluster
                 .consumed
                 .iter()
-                .map(|node| node.digest.as_str())
+                .map(|node| node.digest)
                 .collect::<HashSet<_>>();
             for node in &cluster.consumed {
-                if !fresh.contains(node.digest.as_str()) {
-                    replaced.insert(node.label.clone());
-                    released.push(node.digest.clone());
+                if !fresh.contains(&node.digest) {
+                    replaced.insert(node.label);
+                    released.push(node.digest);
                 }
             }
             for node in cluster.built {
-                if stale.contains(node.digest.as_str()) {
+                if stale.contains(&node.digest) {
                     pages.held(&node.digest);
                 } else {
-                    written.insert(node.label.clone(), node);
+                    written.insert(node.label, node);
                 }
             }
         }
@@ -1262,12 +1234,12 @@ impl TextRoot {
         store: &dyn PageStore,
         above: usize,
         mut path: Path,
-        remove: &BTreeSet<String>,
-        insert: &BTreeMap<String, T>,
+        remove: &BTreeSet<Label>,
+        insert: &BTreeMap<Label, T>,
         pages: &mut Pages<'_>,
         windowed: bool,
     ) -> Result<Cluster<T>, StorageError> {
-        let mut lower = (!path.first()).then(|| path.current().label.clone());
+        let mut lower = (!path.first()).then(|| path.current().label);
         let mut cluster = Cluster {
             start: path.rank(),
             built: Vec::new(),
@@ -1275,26 +1247,23 @@ impl TextRoot {
             removed: Vec::new(),
             previous: Vec::new(),
             current: Vec::new(),
-            reached: String::new(),
+            reached: None,
         };
         let mut group: Vec<T> = Vec::new();
         loop {
             let parent = path.current().clone();
             let mut ahead = path.clone();
-            let next = ahead.advance(store)?.then(|| ahead.current().label.clone());
+            let next = ahead.advance(store)?.then(|| ahead.current().label);
             let mut items = fetch::<T>(store, &parent.digest)?.into_iter().peekable();
             let mut added = insert
-                .range::<str, _>((
-                    lower
-                        .as_deref()
-                        .map_or(std::ops::Bound::Unbounded, std::ops::Bound::Included),
-                    next.as_deref()
-                        .map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded),
+                .range((
+                    lower.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Included),
+                    next.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded),
                 ))
                 .peekable();
             loop {
                 let item = match (items.peek(), added.peek()) {
-                    (Some(old), Some((name, _))) if old.label() < name.as_str() => {
+                    (Some(old), Some((name, _))) if old.label() < **name => {
                         items.next().map(|item| (item, false))
                     }
                     (_, Some(_)) => added.next().map(|(_, item)| (item.clone(), true)),
@@ -1305,12 +1274,12 @@ impl TextRoot {
                 if !fresh {
                     if windowed {
                         cluster.previous.push((
-                            item.label().to_owned(),
+                            Slot::Chunk(item.label()),
                             item.count(),
-                            item.digest().to_owned(),
+                            Some(*item.digest()),
                         ));
                     }
-                    if remove.contains(item.label()) {
+                    if remove.contains(&item.label()) {
                         cluster.removed.push(item);
                         continue;
                     }
@@ -1318,7 +1287,7 @@ impl TextRoot {
                 if windowed {
                     cluster
                         .current
-                        .push((item.label().to_owned(), item.count(), fresh));
+                        .push((Slot::Chunk(item.label()), item.count(), fresh));
                 }
                 let ends = boundary(above, item.first());
                 group.push(item);
@@ -1337,7 +1306,7 @@ impl TextRoot {
                     return Ok(cluster);
                 }
                 Some(next) if group.is_empty() => {
-                    cluster.reached = next;
+                    cluster.reached = Some(next);
                     return Ok(cluster);
                 }
                 Some(next) => {
@@ -1350,7 +1319,7 @@ impl TextRoot {
 
     /// Writes one chunk's leaves and chunk page; answers its entry and its leaves.
     fn rebuild(
-        name: String,
+        name: Label,
         count: usize,
         scalars: Vec<MaterializedTextScalar>,
         previous: Option<&Entry>,
@@ -1358,7 +1327,7 @@ impl TextRoot {
         pages: &mut Pages<'_>,
     ) -> Result<(Entry, Vec<Leaf>), StorageError> {
         let mut leaves = Vec::new();
-        let mut first = String::new();
+        let mut first: Option<First> = None;
         let mut leaf: Vec<MaterializedTextScalar> = Vec::new();
         let flush = |leaf: &mut Vec<MaterializedTextScalar>,
                      leaves: &mut Vec<Leaf>,
@@ -1374,9 +1343,7 @@ impl TextRoot {
             Ok(())
         };
         for scalar in scalars {
-            if first.is_empty() {
-                first = scalar.scalar_id.to_string();
-            }
+            first.get_or_insert_with(|| first_of(&scalar.scalar_id));
             let ends = leaf_boundary(&scalar.scalar_id);
             leaf.push(scalar);
             if ends || leaf.len() == LEAF_MOST {
@@ -1387,16 +1354,16 @@ impl TextRoot {
         let digest = pages.put(encode(&leaves));
         if let Some(previous) = previous {
             let held: Vec<Leaf> = fetch(store, &previous.digest).unwrap_or_default();
-            let written: HashSet<&str> = leaves
+            let written: HashSet<PageDigest> = leaves
                 .iter()
-                .map(|leaf| leaf.digest.as_str())
-                .chain([digest.as_str()])
+                .map(|leaf| leaf.digest)
+                .chain([digest])
                 .collect();
             for page in held
                 .iter()
                 .map(|leaf| &leaf.digest)
                 .chain([&previous.digest])
-                .filter(|held| written.contains(held.as_str()))
+                .filter(|held| written.contains(*held))
             {
                 pages.held(page);
             }
@@ -1405,28 +1372,12 @@ impl TextRoot {
             Entry {
                 digest,
                 label: name,
-                first,
+                first: first.unwrap_or([0; merge::SCALAR_BYTES]),
                 count,
             },
             leaves,
         ))
     }
-}
-
-fn named(text: &str) -> Result<PageDigest, StorageError> {
-    let malformed = || corrupt("a page names a malformed identity");
-    let hex = text.as_bytes();
-    if hex.len() != 64 {
-        return Err(corrupt("a digest is not 32 bytes"));
-    }
-    let nibble = |byte: u8| char::from(byte).to_digit(16).ok_or_else(malformed);
-    let mut digest = [0; 32];
-    for (at, byte) in digest.iter_mut().enumerate() {
-        let high = nibble(hex[2 * at])?;
-        let low = nibble(hex[2 * at + 1])?;
-        *byte = u8::try_from(high << 4 | low).map_err(|_| malformed())?;
-    }
-    Ok(digest)
 }
 
 /// The page named `expected`, read into `out`.
@@ -1446,14 +1397,14 @@ fn page(
 /// place by `digest_in`.
 fn listed(
     bytes: &[u8],
-    digest_in: for<'b> fn(&mut In<'b>) -> Option<&'b str>,
-    visit: &mut dyn FnMut(&str) -> Result<(), StorageError>,
+    digest_in: fn(&mut In<'_>) -> Option<PageDigest>,
+    visit: &mut dyn FnMut(&PageDigest) -> Result<(), StorageError>,
 ) -> Result<(), StorageError> {
     let undecoded = || corrupt("a page does not decode");
     let mut input = In(bytes);
     let count = input.count().ok_or_else(undecoded)?;
     for _ in 0..count {
-        visit(digest_in(&mut input).ok_or_else(undecoded)?)?;
+        visit(&digest_in(&mut input).ok_or_else(undecoded)?)?;
     }
     if input.0.is_empty() {
         Ok(())
@@ -1462,10 +1413,9 @@ fn listed(
     }
 }
 
-fn fetch<T: Paged>(store: &dyn PageStore, named: &str) -> Result<Vec<T>, StorageError> {
-    let expected = self::named(named)?;
+fn fetch<T: Paged>(store: &dyn PageStore, expected: &PageDigest) -> Result<Vec<T>, StorageError> {
     let bytes = store
-        .read(&expected)?
+        .read(expected)?
         .ok_or_else(|| corrupt("a named page is missing"))?;
     let mut input = In(&bytes);
     let items = (|| {
@@ -1499,7 +1449,7 @@ pub(super) fn leaf_page(scalars: &[MaterializedTextScalar]) -> Vec<u8> {
             end += 1;
         }
         let run = &scalars[at..end];
-        out.hex(first.scalar_id.operation_id.as_bytes());
+        out.fixed(first.scalar_id.operation_id.as_bytes());
         out.count(usize::from(first.scalar_id.scalar_offset));
         out.count(run.iter().map(|scalar| scalar.value.len_utf8()).sum());
         for scalar in run {
@@ -1510,7 +1460,7 @@ pub(super) fn leaf_page(scalars: &[MaterializedTextScalar]) -> Vec<u8> {
         out.count(first.marks.len());
         for mark in &first.marks {
             out.text(&mark.key);
-            out.hex(mark.operation_id.as_bytes());
+            out.fixed(mark.operation_id.as_bytes());
             out.bytes(&super::canonical::Canonical::encode(&mark.value));
         }
         at = end;
