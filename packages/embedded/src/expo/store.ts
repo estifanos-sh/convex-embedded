@@ -1,4 +1,4 @@
-import { EmbeddedClosedError, EmbeddedInvariantError, storageError } from "../lib/error";
+import { EmbeddedClosedError, EmbeddedInvariantError } from "../lib/error";
 import {
   CallBinding,
   HostCalls,
@@ -60,7 +60,7 @@ export class ExpoBinding extends CallBinding {
     const transport = new ExpoTransport(native);
     super(transport);
     this.bridge = transport;
-    this.remoteReceiver = new ExpoRemote(super.remote(), new HostCalls(host), native);
+    this.remoteReceiver = new ExpoRemote(super.remote(), new HostCalls(host));
   }
 
   override async close(): Promise<void> {
@@ -101,7 +101,6 @@ class ExpoRemote implements NativeRemote {
   constructor(
     private readonly inner: NativeRemote,
     private readonly calls: HostCalls,
-    private readonly native: NativeStoreObject,
   ) {}
 
   async start(options: RemoteOptions): Promise<void> {
@@ -149,12 +148,11 @@ class ExpoRemote implements NativeRemote {
     return this.inner.answer(id, reply);
   }
 
-  async frame(message: string): Promise<boolean> {
-    try {
-      return this.native.frame(message);
-    } catch (error) {
-      throw storageError(error);
-    }
+  /** The module's own socket hands each frame to the client natively, never through here. */
+  frame(): Promise<boolean> {
+    return Promise.reject(
+      new EmbeddedInvariantError("a frame reached the Expo bridge, whose socket is native"),
+    );
   }
 
   closed(reason: string) {

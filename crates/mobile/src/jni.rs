@@ -124,7 +124,8 @@ fn direct_bytes(
     Ok(unsafe { std::slice::from_raw_parts(address, len) }.to_vec())
 }
 
-/// Hands the replication client one frame its socket received; whether the actor still reads.
+/// Hands the replication client one frame its socket received, waiting until the actor has taken
+/// it; whether the actor still reads. Only the socket's reader thread calls it.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_mobile_Native_frame<'local>(
     mut env: EnvUnowned<'local>,

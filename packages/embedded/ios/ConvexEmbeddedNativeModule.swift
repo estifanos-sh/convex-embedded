@@ -77,9 +77,20 @@ public final class ConvexEmbeddedNativeModule: Module {
       Function("callSync") { (store: ConvexEmbeddedNativeStore, request: NativeArrayBuffer) in
         try store.call(request)
       }
-      // A frame the socket received, handed to the replication client with no call around it.
-      Function("frame") { (store: ConvexEmbeddedNativeStore, message: String) in
-        try store.frame(message)
+      // The replication client's socket, owned here so its frames reach the client with no
+      // JavaScript between: each is read only once the client took the one before it.
+      AsyncFunction("socketOpen") {
+        (store: ConvexEmbeddedNativeStore, id: Int, url: String, headers: [String: String], promise: Promise) in
+        store.sockets.open(id, url: url, headers: headers, frame: { try store.frame($0) }, promise: promise)
+      }
+      AsyncFunction("socketGone") { (store: ConvexEmbeddedNativeStore, id: Int, promise: Promise) in
+        store.sockets.gone(id, promise: promise)
+      }
+      Function("socketSend") { (store: ConvexEmbeddedNativeStore, id: Int, message: String) in
+        try store.sockets.send(id, message: message)
+      }
+      Function("socketClose") { (store: ConvexEmbeddedNativeStore, id: Int, code: Int, reason: String) in
+        store.sockets.close(id, code: code, reason: reason)
       }
       Function("clockRead") { (store: ConvexEmbeddedNativeStore) in
         try store.clockRead()
@@ -182,6 +193,7 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
   private var handle: UInt64?
   let files: Files
   let transfers = Transfers()
+  let sockets = Sockets()
 
   init(handle: UInt64, files: Files) {
     self.handle = handle
@@ -349,7 +361,8 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     )
   }
 
-  /// Hands the replication client one frame its socket received; whether the actor still reads.
+  /// Hands the replication client one frame its socket received, waiting until the actor has
+  /// taken it; whether the actor still reads. Only a socket's own receive thread calls it.
   func frame(_ message: String) throws -> Bool {
     let handle = try openHandle()
     var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
@@ -387,6 +400,7 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     lock.unlock()
     guard let current else { return }
     transfers.abort()
+    sockets.closeAll()
     files.clear()
     var error = cem_close(current)
     guard error.len == 0 else {
@@ -653,6 +667,182 @@ private final class Pump: NSObject, StreamDelegate {
     done = true
     output.close()
     output.remove(from: .current, forMode: .default)
+  }
+}
+
+/// The replication client's sockets, by the id the JavaScript host gave each.
+final class Sockets {
+  private let lock = NSLock()
+  private var sockets: [Int: Socket] = [:]
+
+  func open(
+    _ id: Int,
+    url: String,
+    headers: [String: String],
+    frame: @escaping (String) throws -> Bool,
+    promise: Promise
+  ) {
+    guard let target = URL(string: url) else {
+      return promise.reject(NativeStoreException("The websocket URL is invalid."))
+    }
+    var request = URLRequest(url: target)
+    for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+    let socket = Socket(request: request, frame: frame)
+    lock.lock()
+    sockets[id] = socket
+    lock.unlock()
+    socket.start(promise)
+  }
+
+  func gone(_ id: Int, promise: Promise) {
+    guard let socket = find(id) else { return promise.resolve("websocket closed") }
+    socket.whenGone(promise)
+  }
+
+  func send(_ id: Int, message: String) throws {
+    guard let socket = find(id) else { throw NativeStoreException("websocket is not connected") }
+    socket.send(message)
+  }
+
+  func close(_ id: Int, code: Int, reason: String) {
+    lock.lock()
+    let socket = sockets.removeValue(forKey: id)
+    lock.unlock()
+    socket?.close(code: code, reason: reason)
+  }
+
+  func closeAll() {
+    lock.lock()
+    let open = Array(sockets.values)
+    sockets.removeAll()
+    lock.unlock()
+    for socket in open { socket.close(code: 1001, reason: "the store closed") }
+  }
+
+  private func find(_ id: Int) -> Socket? {
+    lock.lock()
+    defer { lock.unlock() }
+    return sockets[id]
+  }
+}
+
+/// One `URLSessionWebSocketTask`, read one message at a time: the next `receive` is made only once
+/// the replication client took the frame before it, so a slow client leaves frames in the TCP
+/// connection and the server's send blocks, rather than frames queueing here. Measured
+/// (2026-10-10, 100 MB offered): with no `receive` outstanding the task reads nothing past the
+/// kernel's buffer, as `NWConnection` does, so the simpler API is used.
+private final class Socket: NSObject, URLSessionWebSocketDelegate {
+  private static let actorEnded = "the replication actor ended"
+  private let lock = NSLock()
+  private let frame: (String) throws -> Bool
+  private var session: URLSession!
+  private var task: URLSessionWebSocketTask!
+  private var opened: Promise?
+  private var reason: String?
+  private var waiting: Promise?
+
+  init(request: URLRequest, frame: @escaping (String) throws -> Bool) {
+    self.frame = frame
+    super.init()
+    // A queue of its own: its receive handler blocks until the client takes each frame.
+    let queue = OperationQueue()
+    queue.maxConcurrentOperationCount = 1
+    session = URLSession(configuration: .default, delegate: self, delegateQueue: queue)
+    task = session.webSocketTask(with: request)
+    // A frame is as large as the deployment makes it (a transition chunk is at most 5 MB of
+    // JSON, and an unsplit transition is bounded by its own size); only one is held at a time.
+    task.maximumMessageSize = Int.max
+  }
+
+  func start(_ promise: Promise) {
+    lock.lock()
+    opened = promise
+    lock.unlock()
+    task.resume()
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    webSocketTask: URLSessionWebSocketTask,
+    didOpenWithProtocol protocol: String?
+  ) {
+    lock.lock()
+    let promise = opened
+    opened = nil
+    lock.unlock()
+    promise?.resolve()
+    receive()
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    webSocketTask: URLSessionWebSocketTask,
+    didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
+    reason: Data?
+  ) {
+    let text = reason.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    finish(text.isEmpty ? "websocket closed with code \(closeCode.rawValue)" : text)
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    finish(error.map { "websocket error: \($0.localizedDescription)" } ?? "websocket closed")
+  }
+
+  private func receive() {
+    task.receive { [weak self] result in
+      guard let self else { return }
+      switch result {
+      case .success(.string(let text)):
+        let taken = (try? self.frame(text)) ?? false
+        if taken {
+          self.receive()
+        } else {
+          self.close(code: 1000, reason: Socket.actorEnded)
+        }
+      case .success:
+        self.receive()
+      case .failure(let error):
+        self.finish("websocket error: \(error.localizedDescription)")
+      }
+    }
+  }
+
+  func send(_ message: String) {
+    task.send(.string(message)) { [weak self] error in
+      if let error { self?.finish("websocket error: \(error.localizedDescription)") }
+    }
+  }
+
+  func close(code: Int, reason: String) {
+    let closeCode = URLSessionWebSocketTask.CloseCode(rawValue: code) ?? .normalClosure
+    task.cancel(with: closeCode, reason: reason.data(using: .utf8))
+    finish(reason.isEmpty ? "websocket closed with code \(code)" : reason)
+  }
+
+  func whenGone(_ promise: Promise) {
+    lock.lock()
+    if let reason {
+      lock.unlock()
+      return promise.resolve(reason)
+    }
+    waiting = promise
+    lock.unlock()
+  }
+
+  /// Ends the socket once, with `text`: a connect still pending fails with it, and the host
+  /// waiting on the socket's end hears it.
+  private func finish(_ text: String) {
+    lock.lock()
+    guard reason == nil else { return lock.unlock() }
+    reason = text
+    let pending = opened
+    let gone = waiting
+    opened = nil
+    waiting = nil
+    lock.unlock()
+    pending?.reject(NativeStoreException(text))
+    gone?.resolve(text)
+    session.finishTasksAndInvalidate()
   }
 }
 

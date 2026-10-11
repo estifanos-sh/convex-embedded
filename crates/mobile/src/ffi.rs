@@ -116,8 +116,9 @@ pub unsafe extern "C" fn cem_request(handle: u64, bytes: *const u8, len: usize) 
     }
 }
 
-/// Hand the replication client one UTF-8 frame its socket received, answering whether the actor
-/// still reads frames.
+/// Hand the replication client one UTF-8 frame its socket received, waiting until the actor has
+/// taken it, and answer whether the actor still reads frames. Only the socket's own receive
+/// thread calls it, never one that runs store jobs.
 ///
 /// On failure this returns `false` and writes a UTF-8 error into `error` when it is non-null.
 ///

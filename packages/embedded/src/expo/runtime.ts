@@ -7,7 +7,7 @@ import { Store } from "../storage/store";
 import { ExpoBlobs } from "./blobs";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
 import { ExpoBinding } from "./store";
-import { WhatwgDialer } from "../storage/whatwg";
+import { NativeDialer } from "./dialer";
 import { ExpoTransfer } from "./transfer";
 
 /** A reply as the module hands it over: an `ArrayBuffer` over the library's buffer. */
@@ -19,10 +19,14 @@ export interface NativeStoreObject {
   callSync(request: Uint8Array): NativeReply;
   clockRead(): number;
   /**
-   * Hands the replication client one frame its socket received, with no call encoded around it;
-   * whether the actor still reads frames.
+   * Opens the replication client's socket `id`, resolving once it is open; the module hands each
+   * frame it reads to the client itself, reading the next only once the client took it.
    */
-  frame(message: string): boolean;
+  socketOpen(id: number, url: string, headers: Record<string, string>): Promise<void>;
+  /** Resolves with why the socket `id` ended, once it has. */
+  socketGone(id: number): Promise<string>;
+  socketSend(id: number, message: string): void;
+  socketClose(id: number, code: number, reason: string): void;
   /**
    * Writes the bytes of the file `key` names to a file of the store's own cache directory,
    * answering its `file://` URL, or `null` when the store holds no bytes for it.
@@ -125,7 +129,7 @@ export class ExpoRuntime {
           new ExpoBinding(native, host),
           host,
           new ExpoTransfer(native),
-          new WhatwgDialer(),
+          new NativeDialer(native),
           new ExpoBlobs(native),
         ),
       );
