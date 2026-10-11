@@ -830,7 +830,7 @@ impl Engine {
             let sources = members
                 .iter()
                 .map(|segment| {
-                    segment.range(lower, Bound::Unbounded, false, readahead, Admit::Cache)
+                    segment.range(lower, Bound::Unbounded, false, readahead, Admit::Pass)
                 })
                 .collect();
             let shadows = members.iter().map(|segment| segment.ranges()).collect();

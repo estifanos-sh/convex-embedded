@@ -860,8 +860,12 @@ impl Segment {
     }
 
     /// Whether reads keep hitting a cached block of this segment holding keys from `first` to
-    /// `last`. Looks at no more than `HOT` blocks, so a check costs a search of the block index.
+    /// `last`. Looks at no more than `HOT` blocks, so a check costs a search of the block index,
+    /// and nothing for a segment the cache holds no block of.
     pub(crate) fn hot(&self, first: &[u8], last: &[u8]) -> bool {
+        if !self.cache.holds(self.id) {
+            return false;
+        }
         self.table.spanning(first, last).is_some_and(|(low, high)| {
             (low..=high.min(low + HOT)).any(|number| self.cache.hot(self.id, number))
         })

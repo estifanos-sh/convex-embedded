@@ -89,6 +89,12 @@ impl Cache {
         Some(Arc::clone(&entry.block))
     }
 
+    /// Whether any block of `segment` is cached.
+    pub(crate) fn holds(&self, segment: u64) -> bool {
+        let held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        held.blocks.contains_key(&segment)
+    }
+
     /// Whether block `block` of `segment` is cached and was hit since the ring last passed it.
     pub(crate) fn hot(&self, segment: u64, block: usize) -> bool {
         let held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
