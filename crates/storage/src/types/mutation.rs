@@ -129,7 +129,8 @@ impl MergeFieldManifest {
 /// One canonical write request for the immutable merge repository.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MergeRepositoryIntent {
-    pub effect_id: EffectId,
+    /// Its place among the effects its commit authors, which names the effect with the group.
+    pub ordinal: usize,
     pub table: String,
     pub row_id: String,
     pub field: String,

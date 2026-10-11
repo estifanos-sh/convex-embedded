@@ -233,7 +233,7 @@ pub(super) mod lineage;
 mod migration;
 
 use codec::{
-    json_decode, merge_effect_id_for_intent, merge_hydrated_field_key, merge_repository_intent,
+    json_decode, merge_effect_id, merge_hydrated_field_key, merge_repository_intent,
     merge_update_intent, merge_wire_op, origin_disposition_decode, origin_hash, origin_key,
     origin_record_check, push_decode, push_encode, resolve_pending_commit_ts,
 };

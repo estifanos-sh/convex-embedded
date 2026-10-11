@@ -154,11 +154,12 @@ pub(super) fn origin_key(parts: &[&[u8]]) -> Vec<u8> {
     key
 }
 
-fn merge_effect_id(
+/// An effect's id: its commit, its place there, its field and the digest of the group it carries.
+pub(super) fn merge_effect_id(
     commit_seq: i64,
     ordinal: usize,
     at: &FieldAt<'_>,
-    intent_hash: &crate::types::Digest,
+    group_hash: &crate::types::Digest,
 ) -> crate::types::EffectId {
     let mut digest = Sha256::new();
     digest.update(b"convex-embedded-merge-effect\0");
@@ -168,7 +169,7 @@ fn merge_effect_id(
         at.table.as_bytes(),
         at.row_id.as_bytes(),
         at.field.as_bytes(),
-        intent_hash,
+        group_hash,
     ] {
         digest.update((value.len() as u64).to_be_bytes());
         digest.update(value);
@@ -192,20 +193,6 @@ pub(super) fn merge_wire_op(
         hash: effect.hash,
         intent,
     })
-}
-
-pub(crate) fn merge_effect_id_for_intent(
-    commit_seq: i64,
-    ordinal: usize,
-    at: &FieldAt<'_>,
-    intent: &crate::types::MergeRepositoryIntentKind,
-) -> crate::types::EffectId {
-    merge_effect_id(
-        commit_seq,
-        ordinal,
-        at,
-        &Sha256::digest(merge_repository_intent(intent).encode()).into(),
-    )
 }
 
 pub(super) fn merge_hydrated_field_key(

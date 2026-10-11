@@ -1,8 +1,7 @@
 use super::{
-    merge_effect_id_for_intent, merge_hydrated_field_key, merge_repository_intent,
-    merge_update_intent, merge_wire_op, EmbeddedStore, FieldAt, FxHashMap, FxHashSet,
-    InitialMergeValue, MergeAuthorField, MergeField, MergeWriterReservation, StorageError, Txn,
-    WriteBatch,
+    merge_effect_id, merge_hydrated_field_key, merge_repository_intent, merge_update_intent,
+    merge_wire_op, EmbeddedStore, FieldAt, FxHashMap, FxHashSet, InitialMergeValue,
+    MergeAuthorField, MergeField, MergeWriterReservation, StorageError, Txn, WriteBatch,
 };
 
 impl EmbeddedStore {
@@ -137,15 +136,9 @@ impl Txn<'_> {
                 value: value.value,
                 plan: value.plan,
             };
-            let effect_id = merge_effect_id_for_intent(
-                commit_seq,
-                ordinal,
-                &FieldAt::new(&value.table, &value.row_id, &value.field),
-                &intent,
-            );
             let (effect, manifest, doc, _) = self.merge_repository_intent_apply(
-                &crate::types::MergeRepositoryIntent {
-                    effect_id,
+                crate::types::MergeRepositoryIntent {
+                    ordinal,
                     table: value.table,
                     row_id: value.row_id,
                     field: value.field,
@@ -218,15 +211,15 @@ impl Txn<'_> {
     #[inline(never)]
     pub(super) fn capture_merge_wire_ops(
         &self,
-        batch: &WriteBatch,
+        ops: Vec<crate::types::MergeOp>,
         commit_seq: i64,
         seeds: &FxHashMap<(String, String, String), value::Value>,
         ordinal_offset: usize,
         assigned: &mut Vec<crate::types::AssignedId>,
     ) -> Result<Vec<crate::types::MergeWireOp>, StorageError> {
-        let mut out = Vec::with_capacity(batch.merge_ops.len());
+        let mut out = Vec::with_capacity(ops.len());
         let mut consumed_seeds = FxHashSet::default();
-        for (ordinal, op) in batch.merge_ops.iter().enumerate() {
+        for (ordinal, op) in ops.into_iter().enumerate() {
             let table = &op.row.table;
             let id = &op.row.document_id;
             let Some(kind) = self.merge_kind(table, &op.field)? else {
@@ -246,24 +239,26 @@ impl Txn<'_> {
             } else {
                 seeds.get(&key).filter(|_| consumed_seeds.insert(key))
             };
-            let intent = seed.map_or_else(
-                || crate::types::MergeRepositoryIntentKind::Operation(op.operation.clone()),
-                |seed| crate::types::MergeRepositoryIntentKind::SeededOperation {
-                    operation: op.operation.clone(),
-                    seed: seed.clone(),
-                },
-            );
+            let seed = seed.cloned();
+            let crate::types::MergeOp {
+                row,
+                field,
+                operation,
+                ..
+            } = op;
+            let intent = match seed {
+                None => crate::types::MergeRepositoryIntentKind::Operation(operation),
+                Some(seed) => {
+                    crate::types::MergeRepositoryIntentKind::SeededOperation { operation, seed }
+                }
+            };
+            let (table, id) = (&row.table, &row.document_id);
             let (effect, manifest, doc, ids) = self.merge_repository_intent_apply(
-                &crate::types::MergeRepositoryIntent {
-                    effect_id: merge_effect_id_for_intent(
-                        commit_seq,
-                        ordinal_offset + ordinal,
-                        &at,
-                        &intent,
-                    ),
+                crate::types::MergeRepositoryIntent {
+                    ordinal: ordinal_offset + ordinal,
                     table: table.clone(),
                     row_id: id.clone(),
-                    field: op.field.clone(),
+                    field: field.clone(),
                     kind,
                     intent,
                     created_time: commit_seq,
@@ -278,7 +273,7 @@ impl Txn<'_> {
                     .map(|(path, item)| crate::types::AssignedId {
                         table: table.clone(),
                         row_id: id.clone(),
-                        field: op.field.clone(),
+                        field: field.clone(),
                         path,
                         id: item,
                     }),
@@ -311,10 +306,10 @@ impl Txn<'_> {
 
     pub(super) fn merge_repository_intent_apply(
         &self,
-        request: &crate::types::MergeRepositoryIntent,
+        request: crate::types::MergeRepositoryIntent,
         reservation: Option<&MergeWriterReservation>,
     ) -> Result<Applied, StorageError> {
-        let manifest = self.merge_intent_manifest(request)?;
+        let manifest = self.merge_intent_manifest(&request)?;
         let cache_key = merge_hydrated_field_key(&manifest);
         let doc = self
             .store()
@@ -331,13 +326,30 @@ impl Txn<'_> {
             .iter()
             .find(|candidate| candidate.field == request.field)
             .and_then(|field| field.shape.as_ref());
+        // Once authored, a write's group travels as the bytes it is: the deployment admits it as
+        // it stands and never authors it again.
+        let written = written(&request);
+        let intent = if written {
+            merge_update_intent()
+        } else {
+            merge_repository_intent(&request.intent)
+        };
+        let crate::types::MergeRepositoryIntent {
+            ordinal,
+            table,
+            row_id,
+            field,
+            kind,
+            intent: requested,
+            created_time,
+        } = request;
         let authored = crate::field::apply_repository_intent(
             &mut doc,
-            request.kind,
+            kind,
             shape,
             actor,
             reservation.map(|value| value.counter),
-            &request.intent,
+            requested,
         )?;
         self.store().resident_fields.lock().write(&cache_key);
         let Some(authored) = authored else {
@@ -353,26 +365,25 @@ impl Txn<'_> {
             ));
         }
         let hash = crate::types::payload_digest(&payload);
-        let intent = if written(request) {
-            // Once authored, a write's group travels as the bytes it is: the deployment admits it
-            // as it stands and never authors it again.
-            self.merge_member_check(&request.at(), &payload)?;
-            merge_update_intent()
-        } else {
-            merge_repository_intent(&request.intent)
-        };
+        let at = FieldAt::new(&table, &row_id, &field);
+        if written {
+            self.merge_member_check(&at, &payload)?;
+        }
+        // The group names its writer and counter, so its digest tells this effect from every
+        // other replica's at the same commit and place.
+        let effect_id = merge_effect_id(created_time, ordinal, &at, &hash);
         let effect = crate::types::MergeEffectRecord {
-            effect_id: request.effect_id,
-            table: request.table.clone(),
-            row_id: request.row_id.clone(),
-            field: request.field.clone(),
-            kind: request.kind,
+            effect_id,
+            table,
+            row_id,
+            field,
+            kind,
             hash,
             payload,
             intent: Some(intent),
             status: crate::types::MergeEffectStatus::Pending,
             append_cursor: None,
-            created_time: request.created_time,
+            created_time,
         };
         let next_manifest = self.merge_intent_publish(manifest, &effect, reservation)?;
         Ok((Some(effect), next_manifest, doc, assigned))

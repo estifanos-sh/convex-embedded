@@ -550,7 +550,7 @@ impl Txn<'_> {
     pub(super) fn commit_batch(
         &self,
         batch: WriteBatch,
-        options: &CommitOptions,
+        mut options: CommitOptions,
     ) -> Result<CommitResult, StorageError> {
         let requires_commit_ts = options.commit_ts
             || options.mutation_result_commit_ts
@@ -559,15 +559,19 @@ impl Txn<'_> {
                 .as_ref()
                 .is_some_and(|push| push.after_images_commit_ts)
             || !batch.commit_ts_doc_writes.is_empty();
-        if !requires_commit_ts {
-            return self.commit(&batch, options);
-        }
         let mut batch = batch;
-        let mut options = options.clone();
-        let timestamp = self.commit_ts_allocate()?;
-        resolve_pending_commit_ts(&mut batch, &mut options, timestamp)?;
-        let mut result = self.commit(&batch, &options)?;
-        result.commit_ts = Some(timestamp);
+        let timestamp = if requires_commit_ts {
+            let timestamp = self.commit_ts_allocate()?;
+            resolve_pending_commit_ts(&mut batch, &mut options, timestamp)?;
+            Some(timestamp)
+        } else {
+            None
+        };
+        let mut result = self.commit(batch, &options)?;
+        if let Some(push) = options.push.take() {
+            self.write_push_envelope(push, &result)?;
+        }
+        result.commit_ts = timestamp;
         Ok(result)
     }
 
@@ -653,9 +657,10 @@ impl Txn<'_> {
 
     pub(super) fn commit(
         &self,
-        batch: &WriteBatch,
+        mut batch: WriteBatch,
         options: &CommitOptions,
     ) -> Result<CommitResult, StorageError> {
+        let batch = &mut batch;
         self.store().validate_batch_placement(batch, options)?;
         self.merge_capture_insert_provenance(batch, options)?;
         let changed_tables = batch.tables();
@@ -729,7 +734,7 @@ impl Txn<'_> {
                     self.capture_initial_merge_wire_ops(initial_merge, result.commit_seq)?;
                 let mut assigned = Vec::new();
                 result.merge_ops.extend(self.capture_merge_wire_ops(
-                    batch,
+                    std::mem::take(&mut batch.merge_ops),
                     result.commit_seq,
                     &merge_seeds,
                     offset,
@@ -744,7 +749,6 @@ impl Txn<'_> {
         if options.is_local() {
             self.origin_merge_effects_write(&result)?;
         }
-        self.write_push_envelope(options, &result)?;
         Ok(result)
     }
 

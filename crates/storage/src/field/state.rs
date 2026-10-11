@@ -884,11 +884,11 @@ impl MergeField {
         shape: Option<&value::Value>,
         actor: [u8; 16],
         counter: Option<u64>,
-        written: &value::Value,
+        written: value::Value,
     ) -> Result<Option<Authored>, StorageError> {
-        let compiled = self.compile(kind, shape, written)?;
+        let compiled = self.compile(kind, shape, &written)?;
         if compiled.commands.is_empty() {
-            self.written = Some((kind, written.clone()));
+            self.written = Some((kind, written));
             return Ok(None);
         }
         let counter = counter.unwrap_or_else(|| self.next_counter(&actor));
@@ -914,7 +914,7 @@ impl MergeField {
                 ))
             })
             .collect::<Result<Vec<_>, StorageError>>()?;
-        let mut next = written.clone();
+        let mut next = written;
         for (path, id) in &assigned {
             super::write::assign(&mut next, path, id);
         }

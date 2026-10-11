@@ -290,7 +290,7 @@ impl Txn<'_> {
             None,
             crate::field::SEED_ACTOR,
             None,
-            &crate::types::MergeRepositoryIntentKind::Initializer {
+            crate::types::MergeRepositoryIntentKind::Initializer {
                 value: seed,
                 plan: None,
             },

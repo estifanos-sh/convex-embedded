@@ -685,14 +685,15 @@ impl Txn<'_> {
     #[inline(never)]
     pub(super) fn write_push_envelope(
         &self,
-        options: &CommitOptions,
+        push: crate::types::CommitPush,
         result: &CommitResult,
     ) -> Result<(), StorageError> {
-        let Some(push) = options.push() else {
-            return Ok(());
-        };
-        let mutation_id = push.mutation_id.as_str();
-        let mut record = push.record.clone();
+        let crate::types::CommitPush {
+            mutation_id,
+            mut record,
+            now_ms,
+            ..
+        } = push;
         if record.mutation_id != mutation_id {
             return Err(StorageError::Unsatisfiable(
                 "push envelope mutation id does not match commit".to_owned(),
@@ -702,17 +703,21 @@ impl Txn<'_> {
         record.merge = self.merge_effect_references(&result.merge_ops)?;
         // The first replay of a mutation is its own, and the logical fingerprint is the hash of the
         // record as queued, before it names any replay: a later replay rotates the one and keeps
-        // the other.
+        // the other. The after-images are what the write left, not what it asked, so the hash
+        // leaves them out and costs the request rather than the rows it wrote.
         record.replay_id.clear();
         record.logical_fingerprint.clear();
+        let after_images = std::mem::take(&mut record.after_images);
         record.logical_fingerprint = hex(&Sha256::digest(push_encode(&record)));
-        mutation_id.clone_into(&mut record.replay_id);
+        record.after_images = after_images;
+        record.replay_id.clone_from(&mutation_id);
+        let mutation_id = mutation_id.as_str();
         let encoded = push_encode(&record);
         self.watermark_write(
             &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"),
             result.commit_seq,
             Some(&encoded),
-            push.now_ms,
+            now_ms,
         )?;
         self.origin_record_put(
             mutation_id.as_bytes(),
@@ -1142,7 +1147,7 @@ impl Txn<'_> {
             },
         };
         let restored = self.commit(
-            &batch,
+            batch,
             &CommitOptions {
                 source: CommitSource::Remote,
                 ..CommitOptions::default()
@@ -1383,7 +1388,7 @@ impl Txn<'_> {
                         crate::types::Origin::projection_payload(&head, record.row.as_ref());
                     let row = record.to_mut().row.take();
                     committed.push(self.commit(
-                        &adopt_batch(&table, &record, row, &local_id, &stale_document_ids)?,
+                        adopt_batch(&table, &record, row, &local_id, &stale_document_ids)?,
                         &CommitOptions {
                             source: CommitSource::Remote,
                             ..CommitOptions::default()
@@ -1647,7 +1652,7 @@ impl Txn<'_> {
             self.clear_pending_row(&member.table, &local_id)?;
         }
         let commit = self.commit(
-            &WriteBatch {
+            WriteBatch {
                 deletes: vec![DeleteIn {
                     table: member.table.clone(),
                     id: local_id.clone(),

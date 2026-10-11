@@ -32,7 +32,7 @@ impl Doc<'_> {
     pub fn commit(
         &self,
         batch: WriteBatch,
-        options: &CommitOptions,
+        options: CommitOptions,
     ) -> Result<CommitResult, StorageError> {
         self.store.read(|txn| {
             let mut result = txn.atomic(|| txn.commit_batch(batch, options))?;

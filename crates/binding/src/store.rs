@@ -889,7 +889,7 @@ impl Handler for EmbeddedStore {
         }
         let batch = batch.try_into()?;
         let options = options.try_into()?;
-        let result = self.doc().commit(batch, &options)?;
+        let result = self.doc().commit(batch, options)?;
         // The committing mutation's hold ends in its commit's job, so its caller never waits a
         // second store job, behind the maintenance step the commit paid for, to release it.
         if gate {

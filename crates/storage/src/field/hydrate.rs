@@ -154,7 +154,7 @@ fn authored_operation(
     shape: Option<&value::Value>,
     actor: [u8; 16],
     counter: Option<u64>,
-    operation: &MergeOperation,
+    operation: MergeOperation,
 ) -> Result<Option<Authored>, StorageError> {
     match operation {
         MergeOperation::Value { value, .. } => {
@@ -180,7 +180,7 @@ pub(crate) fn apply_repository_intent(
     shape: Option<&value::Value>,
     actor: [u8; 16],
     reserved_counter: Option<u64>,
-    intent: &MergeRepositoryIntentKind,
+    intent: MergeRepositoryIntentKind,
 ) -> Result<Option<Authored>, StorageError> {
     let seeding = |frame: Vec<u8>| Authored {
         frame,
@@ -196,10 +196,10 @@ pub(crate) fn apply_repository_intent(
             }
             if let Some(plan) = plan {
                 return field
-                    .author_plan(kind, SEED_ACTOR, None, MergeAuthorPlan::decode(plan)?)
+                    .author_plan(kind, SEED_ACTOR, None, MergeAuthorPlan::decode(&plan)?)
                     .map(|frame| Some(seeding(frame)));
             }
-            let operations = seed_operations(kind, value)?;
+            let operations = seed_operations(kind, &value)?;
             if operations.is_empty() {
                 return Ok(None);
             }
@@ -228,7 +228,7 @@ pub(crate) fn apply_repository_intent(
             }
             // The seed is its own group under the reserved actor, so every device that seeds the
             // same plain value writes the same bytes and the merge keeps one of them.
-            let seeded = seed_operations(kind, seed)?;
+            let seeded = seed_operations(kind, &seed)?;
             let seed_frame = if seeded.is_empty() {
                 None
             } else {

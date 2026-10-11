@@ -43,7 +43,7 @@ impl Txn<'_> {
             doc_writes.push(DocWrite::listed(&def, &id, row, now_ms)?);
         }
         self.commit(
-            &WriteBatch {
+            WriteBatch {
                 doc_writes,
                 ..WriteBatch::default()
             },
@@ -206,7 +206,7 @@ impl Txn<'_> {
             let table = self.store().def(REVISIONS)?;
             let taken = record.row.take();
             committed.push(self.commit(
-                &super::remote::adopt_batch(
+                super::remote::adopt_batch(
                     &table,
                     &record,
                     taken,
@@ -430,7 +430,7 @@ impl Txn<'_> {
         }
         deletes.sort_by(|a, b| a.id.cmp(&b.id));
         let commit = self.commit(
-            &WriteBatch {
+            WriteBatch {
                 deletes,
                 ..WriteBatch::default()
             },
