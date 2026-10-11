@@ -134,7 +134,7 @@ fn log<C: Element>(loaded: &Json) -> Option<(Log<C>, Vec<Vec<Lv>>)> {
                     .copied()
                     .collect();
                 if named.len() > 1 {
-                    log.graph().dominators(&union)
+                    log.history().dominators(&union)
                 } else {
                     union
                 }
@@ -196,10 +196,7 @@ fn renders<C: Element, S: Content<C>>(
         else {
             return (0, 0, true);
         };
-        let mut fresh: Branch<S> = Branch {
-            content: S::empty(),
-            version: Vec::new(),
-        };
+        let mut fresh: Branch<S> = Branch::new(S::empty(), Vec::new());
         fresh.merge(log, version);
         matches &= rendered == fresh.content.elements();
         for element in &rendered {
@@ -275,10 +272,7 @@ fn generate(seed: u64, events: u32, writers: usize, out: &str) -> Result<(), Str
     let mut log: Log<char> = Log::new();
     let mut team: Vec<Writer> = (0..writers)
         .map(|_| Writer {
-            branch: Branch {
-                content: jumprope::JumpRope::new(),
-                version: Vec::new(),
-            },
+            branch: Branch::new(jumprope::JumpRope::new(), Vec::new()),
             cursor: 0,
         })
         .collect();
@@ -370,10 +364,7 @@ fn generate(seed: u64, events: u32, writers: usize, out: &str) -> Result<(), Str
             "patches": [[pos, remove, text, removed]],
         }));
     }
-    let mut whole: Branch<jumprope::JumpRope> = Branch {
-        content: jumprope::JumpRope::new(),
-        version: Vec::new(),
-    };
+    let mut whole: Branch<jumprope::JumpRope> = Branch::new(jumprope::JumpRope::new(), Vec::new());
     for writer in &team {
         whole.merge(&log, &writer.branch.version);
     }

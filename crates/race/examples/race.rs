@@ -91,6 +91,64 @@ trait Subject: Sized {
     fn save(&self) -> Vec<u8>;
     fn load(saved: &[u8]) -> Self;
     fn text(&self) -> String;
+    /// What the subject keeps resident apart from a log a device holds in its store, for an
+    /// engine that reads its log through a source.
+    fn resident(&self) -> Option<Resident> {
+        None
+    }
+}
+
+/// A walker field's heap, its event source counted apart: `live` and `peak` are the branch and
+/// its replay, what a device keeps resident; `source` is the log, which a device keeps in its
+/// store.
+#[derive(Clone, Copy, Debug, Default)]
+struct Resident {
+    live: i64,
+    peak: u64,
+    source: i64,
+}
+
+/// A walker's field: its log, the branch merges keep, and the heap each holds.
+struct Field {
+    log: walker::Log<char>,
+    branch: walker::Branch<jumprope::JumpRope>,
+    resident: Resident,
+}
+
+impl Field {
+    fn new(content: jumprope::JumpRope) -> Self {
+        Self {
+            log: walker::Log::new(),
+            branch: walker::Branch::new(content, Vec::new()),
+            resident: Resident::default(),
+        }
+    }
+
+    /// Append the edit `edit` builds on `parents`; answers its last event.
+    fn push(
+        &mut self,
+        parents: &[walker::Lv],
+        edit: impl FnOnce() -> walker::Edit<char>,
+    ) -> walker::Lv {
+        let (usage, last) = HEAP.measure(|| {
+            let edit = edit();
+            let len = edit.len();
+            self.log.push(parents, edit) + len - 1
+        });
+        self.resident.source += usage.live;
+        last
+    }
+
+    fn merge(&mut self, version: &[walker::Lv]) {
+        let (usage, ()) = HEAP.measure(|| {
+            self.branch.merge(&self.log, version);
+        });
+        let resident = &mut self.resident;
+        resident.peak = resident
+            .peak
+            .max(u64::try_from(resident.live).unwrap_or(0) + usage.peak);
+        resident.live += usage.live;
+    }
 }
 
 struct Ours(race::Ours);
@@ -724,38 +782,32 @@ impl Subject for Sequenced {
 /// before, merged into the field's branch by Eg-walker's partial replay, as the deployment
 /// sequences a record against the head. Its update is the feed entry (`Sequenced::entry`).
 struct Walking {
-    log: walker::Log<char>,
-    branch: walker::Branch<jumprope::JumpRope>,
+    field: Field,
     out: Vec<u8>,
 }
 
 impl Walking {
     fn edit(&mut self, patch: &Patch) {
         let at = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
-        let mut parents = self.branch.version.clone();
+        let field = &mut self.field;
+        let mut parents = field.branch.version.clone();
         if patch.remove > 0 {
-            let deleted = walker::Edit::Delete {
+            let deleted = || walker::Edit::Delete {
                 pos: at(patch.index),
                 len: at(patch.remove),
                 forward: true,
                 content: Vec::new(),
             };
-            let start = self.log.push(&parents, deleted);
-            parents = vec![start + at(patch.remove) - 1];
+            parents = vec![field.push(&parents, deleted)];
         }
         if !patch.insert.is_empty() {
-            let content: Vec<char> = patch.insert.chars().collect();
-            let len = at(content.len());
-            let start = self.log.push(
-                &parents,
-                walker::Edit::Insert {
-                    pos: at(patch.index),
-                    content,
-                },
-            );
-            parents = vec![start + len - 1];
+            let inserted = || walker::Edit::Insert {
+                pos: at(patch.index),
+                content: patch.insert.chars().collect(),
+            };
+            parents = vec![field.push(&parents, inserted)];
         }
-        self.branch.merge(&self.log, &parents);
+        field.merge(&parents);
     }
 }
 
@@ -764,11 +816,7 @@ impl Subject for Walking {
 
     fn new() -> Self {
         Self {
-            log: walker::Log::new(),
-            branch: walker::Branch {
-                content: jumprope::JumpRope::new(),
-                version: Vec::new(),
-            },
+            field: Field::new(jumprope::JumpRope::new()),
             out: Vec::with_capacity(64),
         }
     }
@@ -785,7 +833,7 @@ impl Subject for Walking {
     }
 
     fn save(&self) -> Vec<u8> {
-        self.branch.content.to_string().into_bytes()
+        self.field.branch.content.to_string().into_bytes()
     }
 
     fn load(saved: &[u8]) -> Self {
@@ -793,17 +841,17 @@ impl Subject for Walking {
             panic!("walker's save is not UTF-8");
         };
         Self {
-            log: walker::Log::new(),
-            branch: walker::Branch {
-                content: jumprope::JumpRope::from(text),
-                version: Vec::new(),
-            },
+            field: Field::new(jumprope::JumpRope::from(text)),
             out: Vec::new(),
         }
     }
 
     fn text(&self) -> String {
-        self.branch.content.to_string()
+        self.field.branch.content.to_string()
+    }
+
+    fn resident(&self) -> Option<Resident> {
+        Some(self.field.resident)
     }
 }
 
@@ -855,12 +903,8 @@ impl Concurrent {
     /// inserted into one gap concurrently).
     fn race(&self) -> Json {
         let started = Instant::now();
-        let (usage, (log, branch, apply, events)) = HEAP.measure(|| {
-            let mut log: walker::Log<char> = walker::Log::new();
-            let mut branch = walker::Branch {
-                content: jumprope::JumpRope::new(),
-                version: Vec::new(),
-            };
+        let (usage, (field, apply, events)) = HEAP.measure(|| {
+            let mut field = Field::new(jumprope::JumpRope::new());
             let mut lasts: Vec<Vec<walker::Lv>> = Vec::new();
             let at = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
             let started = Instant::now();
@@ -872,43 +916,39 @@ impl Concurrent {
                     .copied()
                     .collect();
                 let mut parents = if named.len() > 1 {
-                    log.graph().dominators(&union)
+                    field.log.history().dominators(&union)
                 } else {
                     union
                 };
                 for patch in patches {
                     if patch.remove > 0 {
-                        let deleted = walker::Edit::Delete {
+                        let deleted = || walker::Edit::Delete {
                             pos: at(patch.index),
                             len: at(patch.remove),
                             forward: true,
                             content: Vec::new(),
                         };
-                        let start = log.push(&parents, deleted);
-                        parents = vec![start + at(patch.remove) - 1];
+                        parents = vec![field.push(&parents, deleted)];
                     }
                     if !patch.insert.is_empty() {
-                        let content: Vec<char> = patch.insert.chars().collect();
-                        let len = at(content.len());
-                        let inserted = walker::Edit::Insert {
+                        let inserted = || walker::Edit::Insert {
                             pos: at(patch.index),
-                            content,
+                            content: patch.insert.chars().collect(),
                         };
-                        let start = log.push(&parents, inserted);
-                        parents = vec![start + len - 1];
+                        parents = vec![field.push(&parents, inserted)];
                     }
                 }
-                branch.merge(&log, &parents);
+                field.merge(&parents);
                 lasts.push(parents);
             }
-            let events = log.graph().next();
-            (log, branch, milliseconds(started), events)
+            let events = field.log.graph().next();
+            (field, milliseconds(started), events)
         });
         let loading = Instant::now();
         let mut outs = Vec::new();
-        let loaded = walker::Branch::checkout(&log, jumprope::JumpRope::new(), &mut outs);
+        let loaded = walker::Branch::checkout(&field.log, jumprope::JumpRope::new(), &mut outs);
         let load = milliseconds(loading);
-        let text = branch.content.to_string();
+        let text = field.branch.content.to_string();
         let row = json!({
             "engine": Walking::NAME,
             "trace": self.name,
@@ -918,8 +958,9 @@ impl Concurrent {
             "applyMs": apply,
             "updateMs": apply,
             "updateBytes": 0,
-            "residentBytes": usage.live,
-            "peakBytes": usage.peak,
+            "residentBytes": field.resident.live,
+            "peakBytes": field.resident.peak,
+            "sourceBytes": field.resident.source,
             "allocations": usage.blocks,
             "saveMs": 0.0,
             "saveBytes": text.len(),
@@ -971,6 +1012,7 @@ fn race<S: Subject>(trace: &Trace) -> Result<Json, Failure> {
         (subject, milliseconds(started), encoded)
     });
     checked(S::NAME, trace, "its replay", &subject.text())?;
+    let resident = subject.resident();
     let saving = Instant::now();
     let saved = subject.save();
     let save = milliseconds(saving);
@@ -994,7 +1036,7 @@ fn race<S: Subject>(trace: &Trace) -> Result<Json, Failure> {
         checked(S::NAME, trace, "its update replay", &subject.text())?;
         (update, encoded)
     };
-    let row = json!({
+    let mut row = json!({
         "engine": S::NAME,
         "trace": trace.name,
         "host": "native",
@@ -1003,13 +1045,16 @@ fn race<S: Subject>(trace: &Trace) -> Result<Json, Failure> {
         "applyMs": apply,
         "updateMs": update,
         "updateBytes": encoded,
-        "residentBytes": usage.live,
-        "peakBytes": usage.peak,
+        "residentBytes": resident.map_or(usage.live, |resident| resident.live),
+        "peakBytes": resident.map_or(usage.peak, |resident| resident.peak),
         "allocations": usage.blocks,
         "saveMs": save,
         "saveBytes": saved.len(),
         "loadMs": load,
     });
+    if let (Json::Object(row), Some(resident)) = (&mut row, resident) {
+        row.insert("sourceBytes".to_owned(), json!(resident.source));
+    }
     eprintln!(
         "{} {}: {:.3} µs/op, {:.1} s in all",
         trace.name,

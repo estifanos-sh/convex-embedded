@@ -2,9 +2,13 @@
 //! name, beside the causal graph. Consecutive events of one edit are one run: an insertion's
 //! characters at consecutive positions, or deletions at one position (forward) or at falling
 //! ones (backspace). A deletion keeps the content it removed, so a version's text can be rendered
-//! from a later one.
+//! from a later one. `Log` holds them in memory, the `Source` the race and the deployment read.
+
+use std::borrow::Cow;
 
 use crate::graph::{Graph, Lv};
+use crate::history::{Entries, History};
+use crate::source::Source;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Edit<C> {
@@ -35,17 +39,18 @@ impl<C> Edit<C> {
     }
 }
 
+/// An edit's events: `start` and the ones after it, one an element.
 #[derive(Clone, Debug)]
-pub(crate) struct Run<C> {
-    pub(crate) start: Lv,
-    pub(crate) edit: Edit<C>,
+pub struct Run<C> {
+    pub start: Lv,
+    pub edit: Edit<C>,
 }
 
 /// Every event's operation and the causal graph over them.
 #[derive(Clone, Debug)]
 pub struct Log<C> {
-    pub(crate) graph: Graph,
-    pub(crate) runs: Vec<Run<C>>,
+    graph: Graph,
+    runs: Vec<Run<C>>,
     /// Each run's author, for a log ranked by author before sequence (`Log::by_author`).
     authors: Option<Vec<u32>>,
 }
@@ -71,6 +76,11 @@ impl<C: Clone> Log<C> {
         &self.graph
     }
 
+    #[must_use]
+    pub fn history(&self) -> History<'_> {
+        History::new(&self.graph)
+    }
+
     /// Append `edit` as events standing on `parents`; answers the first event's version.
     pub fn push(&mut self, parents: &[Lv], edit: Edit<C>) -> Lv {
         let start = self.graph.add(edit.len(), parents);
@@ -88,10 +98,14 @@ impl<C: Clone> Log<C> {
             .push(author);
         self.push(parents, edit)
     }
+}
 
-    /// The rank two concurrent insertions with one left origin and right parent are ordered by:
-    /// the event's sequence, after its author's when the log is ranked by author.
-    pub(crate) fn rank(&self, version: Lv) -> (u32, Lv) {
+impl<C: Clone> Source<C> for Log<C> {
+    fn entries(&self) -> &dyn Entries {
+        &self.graph
+    }
+
+    fn rank(&self, version: Lv) -> (u32, Lv) {
         let author = self.authors.as_ref().map_or(0, |authors| {
             let at = self
                 .runs
@@ -102,41 +116,11 @@ impl<C: Clone> Log<C> {
         (author, version)
     }
 
-    /// The run holding event `version`.
-    pub(crate) fn run(&self, version: Lv) -> &Run<C> {
+    fn run(&self, version: Lv) -> Cow<'_, Run<C>> {
         let at = self
             .runs
             .partition_point(|run| run.start + run.edit.len() <= version)
             .min(self.runs.len() - 1);
-        &self.runs[at]
-    }
-
-    /// Each run's piece inside `start..end`: the run, and the offsets it covers.
-    pub(crate) fn pieces(&self, start: Lv, end: Lv, mut visit: impl FnMut(&Run<C>, u32, u32)) {
-        let mut at = start;
-        while at < end {
-            let run = self.run(at);
-            let stop = (run.start + run.edit.len()).min(end);
-            visit(run, at - run.start, stop - run.start);
-            at = stop;
-        }
-    }
-
-    /// The element event `version` inserted, when it is an insertion.
-    pub(crate) fn inserted(&self, version: Lv) -> Option<&C> {
-        let run = self.run(version);
-        match &run.edit {
-            Edit::Insert { content, .. } => content.get((version - run.start) as usize),
-            Edit::Delete { .. } => None,
-        }
-    }
-
-    /// The element event `version` deleted, when it is a deletion that kept it.
-    pub(crate) fn deleted(&self, version: Lv) -> Option<&C> {
-        let run = self.run(version);
-        match &run.edit {
-            Edit::Delete { content, .. } => content.get((version - run.start) as usize),
-            Edit::Insert { .. } => None,
-        }
+        Cow::Borrowed(&self.runs[at])
     }
 }

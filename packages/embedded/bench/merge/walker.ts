@@ -70,7 +70,7 @@ export class WalkerSubject implements Subject {
     const lasts: number[][] = [];
     for (const txn of txns) {
       const union = txn.parents.flatMap((parent) => lasts[parent] ?? []);
-      const parents = txn.parents.length > 1 ? this.#log.graph.dominators(union) : union;
+      const parents = txn.parents.length > 1 ? this.#log.history.dominators(union) : union;
       const version = this.#push(parents, txn.patches);
       this.#branch.merge(this.#log, version);
       lasts.push(version);

@@ -8,9 +8,10 @@
  * `crates/walker/src/walker.rs` is the same walker: the device runs that one, the deployment
  * this, and `tool bench --race merge` holds them to one output.
  */
-import { Side } from "./graph";
-import type { Log } from "./log";
+import { Side } from "./history";
+import type { Run } from "./log";
 import { Siblings } from "./siblings";
+import { Events, type Source } from "./source";
 import { INSERTED, leftAt, NONE, NOT_YET, PLACEHOLDER, Tree } from "./tree";
 
 /** One operation of the end version's content: what a replay emits. */
@@ -98,7 +99,7 @@ export class Walker {
     return out;
   }
 
-  #shift<C>(log: Log<C>, start: number, end: number, delta: number): void {
+  #shift<C>(log: Events<C>, start: number, end: number, delta: number): void {
     const pieces: [number, number, boolean][] = [];
     log.pieces(start, end, (run, from, to) =>
       pieces.push([run.start + from, run.start + to, run.edit.kind === "insert"]),
@@ -112,7 +113,7 @@ export class Walker {
     }
   }
 
-  #apply<C>(log: Log<C>, start: number, end: number, out: Out<C>[] | undefined): void {
+  #apply<C>(log: Events<C>, start: number, end: number, out: Out<C>[] | undefined): void {
     const pieces: [number, number, number][] = [];
     log.pieces(start, end, (run, from, to) => pieces.push([run.start, from, to]));
     for (const [runStart, from, to] of pieces) {
@@ -128,7 +129,7 @@ export class Walker {
   }
 
   /** Place `len` items from `id` at `pos` of the current version; answers their end place. */
-  #insert<C>(log: Log<C>, id: number, pos: number, len: number): number {
+  #insert<C>(log: Events<C>, id: number, pos: number, len: number): number {
     const tree = this.tree;
     let cursor = tree.start();
     let left = NONE;
@@ -201,7 +202,7 @@ export class Walker {
    * The last sibling under `left` and `right` ranking before `id`: a listed insertion, or the item
    * after `left` in its run, which has `left` as its left origin without being listed.
    */
-  #sibling<C>(log: Log<C>, id: number, left: number, right: number): number | undefined {
+  #sibling<C>(log: Events<C>, id: number, left: number, right: number): number | undefined {
     const listed = this.#siblings.get(left)?.get(right)?.floor(log, id);
     if (left === NONE) return listed;
     const next = left + 1;
@@ -251,12 +252,30 @@ export class Walker {
     }
   }
 
-  /** Walk events `start..end` in log order: move to each piece's parents, then apply it. */
-  traverse<C>(log: Log<C>, start: number, end: number, out: Out<C>[] | undefined): void {
+  /** Whether the replay placed or applied event `version`: what it can retreat. */
+  #holds<C>(run: Run<C>, version: number): boolean {
+    return run.edit.kind === "insert"
+      ? this.tree.find(version) !== undefined
+      : this.#deleted(version, version + 1).length > 0;
+  }
+
+  /**
+   * Walk events `start..end` in log order: move to each piece's parents, then apply it. Answers
+   * false, stopping before the piece, when a piece stands behind the version the replay began
+   * at: an event it would retreat is one it never placed. Within a piece of the log, each event
+   * stands on the one before, so the lowest tells.
+   */
+  traverse<C>(log: Events<C>, start: number, end: number, out: Out<C>[] | undefined): boolean {
     const pieces: [number, number, readonly number[]][] = [];
-    log.graph.pieces(start, end, (from, to, parents) => pieces.push([from, to, parents]));
+    log.history.pieces(start, end, (from, to, parents) => pieces.push([from, to, parents]));
     for (const [from, to, parents] of pieces) {
-      const { onlyA, onlyB } = log.graph.diff(this.version, parents);
+      const { onlyA, onlyB } = log.history.diff(this.version, parents);
+      let held = true;
+      for (const [lo, hi] of onlyA)
+        log.pieces(lo, hi, (run, low) => {
+          held &&= this.#holds(run, run.start + low);
+        });
+      if (!held) return false;
       for (let at = onlyA.length - 1; at >= 0; at--) {
         const [lo, hi] = onlyA[at] as [number, number];
         this.#shift(log, lo, hi, -1);
@@ -265,6 +284,7 @@ export class Walker {
       this.#apply(log, from, to, out);
       this.version = [to - 1];
     }
+    return true;
   }
 
   /**
@@ -274,11 +294,11 @@ export class Walker {
    * (Eg-walker §3.2); this one retreats and advances a writer's work once per switch, where log
    * order would at every interleaved record.
    */
-  #replay<C>(log: Log<C>, ranges: readonly [number, number][]): void {
+  #replay<C>(log: Events<C>, ranges: readonly [number, number][]): void {
     const pieces: [number, number][] = [];
     const children = new Map<number, number[]>();
     for (const [start, end] of ranges)
-      log.graph.pieces(start, end, (from, to, parents) => {
+      log.history.pieces(start, end, (from, to, parents) => {
         if (parents.length === 1) {
           const parent = parents[0] as number;
           const list = children.get(parent);
@@ -317,7 +337,7 @@ export class Walker {
    * and FugueMax then orders it otherwise than at the true end.
    */
   static #stand<C>(
-    log: Log<C>,
+    log: Events<C>,
     common: readonly number[],
     ranges: readonly [number, number][],
     branch: readonly number[],
@@ -341,28 +361,60 @@ export class Walker {
 
   /**
    * Merge the events of `merge` a branch at `branch` lacks into it, its placeholder's length
-   * learned from `length`:
-   * replay from their common version, with a placeholder for the content there, the events only the branch holds (and
-   * those both hold) without emitting, then the new ones, emitting each transformed to the
-   * branch's content. Answers the merged version.
+   * learned from `length`, as `build` does. Answers the merged version.
    */
   static merge<C>(
-    log: Log<C>,
+    source: Source<C>,
     branch: readonly number[],
     length: Length,
     merge: readonly number[],
     out: Out<C>[],
   ): number[] {
+    const log = new Events(source);
+    Walker.build(log, branch, length, merge, out);
+    return log.history.dominators([...branch, ...merge]);
+  }
+
+  /**
+   * Continue this replay, which holds every event a branch at `branch` holds past its base, with
+   * the events of `merge` the branch lacks, emitting each transformed to the branch's content: the
+   * cost of the events it brings and of what they retreat and advance, never of the history behind
+   * them. Answers false when one stands behind the replay's base; the replay is then spent, and
+   * `out` holds part of the merge.
+   */
+  advance<C>(
+    log: Events<C>,
+    branch: readonly number[],
+    merge: readonly number[],
+    out: Out<C>[],
+  ): boolean {
+    const { onlyB } = log.history.diff(branch, merge);
+    return onlyB.every(([start, end]) => this.traverse(log, start, end, out));
+  }
+
+  /**
+   * The replay of a merge of `merge` into a branch at `branch`, its placeholder's length learned
+   * from `length`: replay from their common version, with a placeholder for the content there, the
+   * events only the branch holds (and those both hold) without emitting, then the new ones,
+   * emitting each transformed to the branch's content.
+   */
+  static build<C>(
+    log: Events<C>,
+    branch: readonly number[],
+    length: Length,
+    merge: readonly number[],
+    out: Out<C>[],
+  ): Walker {
     const fresh: [number, number][] = [];
     const conflicts: [number, number][] = [];
-    const common = log.graph.conflicting(branch, merge, (start, end, side) =>
+    const common = log.history.conflicting(branch, merge, (start, end, side) =>
       pushReversed(side === Side.B ? fresh : conflicts, start, end),
     );
     fresh.reverse();
     conflicts.reverse();
     const walker = Walker.#stand(log, common, conflicts, branch, length);
     for (const [start, end] of fresh) walker.traverse(log, start, end, out);
-    return log.graph.dominators([...branch, ...merge]);
+    return walker;
   }
 
   /**
@@ -373,19 +425,20 @@ export class Walker {
    * otherwise. `undefined` when such a deletion kept no content.
    */
   static render<C>(
-    log: Log<C>,
+    source: Source<C>,
     head: readonly number[],
     content: readonly C[],
     length: Length,
     version: readonly number[],
   ): C[] | undefined {
+    const log = new Events(source);
     const spans: [number, number][] = [];
-    const common = log.graph.conflicting(head, version, (start, end) =>
+    const common = log.history.conflicting(head, version, (start, end) =>
       pushReversed(spans, start, end),
     );
     spans.reverse();
     const walker = Walker.#stand(log, common, spans, head, length);
-    const { onlyA, onlyB } = log.graph.diff(walker.version, version);
+    const { onlyA, onlyB } = log.history.diff(walker.version, version);
     for (let at = onlyA.length - 1; at >= 0; at--) {
       const [lo, hi] = onlyA[at] as [number, number];
       walker.#shift(log, lo, hi, -1);

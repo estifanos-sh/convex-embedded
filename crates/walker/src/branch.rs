@@ -1,7 +1,8 @@
 //! A document at a version: what a replica holds, and what a replay's output is applied to.
 
 use crate::graph::Lv;
-use crate::log::{Edit, Log};
+use crate::log::Edit;
+use crate::source::Source;
 use crate::walker::{Length, Out, Walker};
 
 /// What a branch's content is: text as a rope, or a list's items.
@@ -44,13 +45,26 @@ impl<C: Clone> Sequence<C> for Vec<C> {
     }
 }
 
-/// A document's content at `version`.
+/// A document's content at `version`, and the replay its merges continue: every event the branch
+/// holds past the replay's base, placed, so a merge replays only the events it brings. The replay
+/// is dropped where the branch's version is one event, a critical version among the events it
+/// holds; an event standing behind the replay's base rebuilds it from the common version.
 pub struct Branch<S> {
     pub content: S,
     pub version: Vec<Lv>,
+    walker: Option<Walker>,
 }
 
 impl<S> Branch<S> {
+    #[must_use]
+    pub const fn new(content: S, version: Vec<Lv>) -> Self {
+        Self {
+            content,
+            version,
+            walker: None,
+        }
+    }
+
     pub fn apply<C>(&mut self, outs: &[Out<C>])
     where
         S: Sequence<C>,
@@ -64,19 +78,33 @@ impl<S> Branch<S> {
     }
 
     /// Merge every event of `version` this branch lacks; answers what changed, in order.
-    pub fn merge<C: Clone>(&mut self, log: &Log<C>, version: &[Lv]) -> Vec<Out<C>>
+    pub fn merge<C: Clone>(&mut self, log: &dyn Source<C>, version: &[Lv]) -> Vec<Out<C>>
     where
         S: Sequence<C>,
     {
         let mut outs = Vec::new();
-        self.version = Walker::merge(
-            log,
-            &self.version,
-            Length::Branch(self.content.len()),
-            version,
-            &mut outs,
-        );
+        let length = u32::try_from(self.content.len()).unwrap_or(u32::MAX);
+        let mut walker = self
+            .walker
+            .take()
+            .unwrap_or_else(|| Walker::new(self.version.clone(), length));
+        if !walker.advance(log, &self.version, version, &mut outs) {
+            outs.clear();
+            walker = Walker::build(
+                log,
+                &self.version,
+                Length::Branch(self.content.len()),
+                version,
+                &mut outs,
+            );
+        }
+        let mut both = self.version.clone();
+        both.extend_from_slice(version);
+        self.version = log.history().dominators(&both);
         self.apply(&outs);
+        if self.version.len() > 1 {
+            self.walker = Some(walker);
+        }
         outs
     }
 
@@ -84,14 +112,14 @@ impl<S> Branch<S> {
     /// is behind one and every later event stands on it (a critical version, Eg-walker §3.5), the
     /// replay's state is dropped, and a run of events each standing on the one before applies
     /// directly to the content: only events concurrent with others build items.
-    pub fn checkout<C: Clone>(log: &Log<C>, content: S, outs: &mut Vec<Out<C>>) -> Self
+    pub fn checkout<C: Clone>(log: &dyn Source<C>, content: S, outs: &mut Vec<Out<C>>) -> Self
     where
         S: Sequence<C>,
     {
         let entries: Vec<(Lv, Lv, Vec<Lv>)> = log
-            .graph
-            .entries()
-            .map(|(start, end, parents)| (start, end, parents.to_vec()))
+            .history()
+            .all()
+            .map(|entry| (entry.start, entry.end, entry.parents.clone()))
             .collect();
         // The least parent of any entry after each one: none below an event means every later
         // event stands on it.
@@ -106,10 +134,7 @@ impl<S> Branch<S> {
                 .unwrap_or(-1);
             running = running.min(floor);
         }
-        let mut branch = Self {
-            content,
-            version: Vec::new(),
-        };
+        let mut branch = Self::new(content, Vec::new());
         let mut walker: Option<Walker> = None;
         for (at, (start, end, parents)) in entries.iter().enumerate() {
             let newest = end - 1;

@@ -6,12 +6,16 @@
 
 mod branch;
 mod graph;
+mod history;
 mod log;
+mod source;
 mod tree;
 mod walker;
 
 pub use branch::{Branch, Sequence};
-pub use graph::{Graph, Lv, Ranges, Side};
-pub use log::{Edit, Log};
+pub use graph::{Entry, Graph, Lv};
+pub use history::{Entries, History, Ranges, Side};
+pub use log::{Edit, Log, Run};
+pub use source::Source;
 pub use tree::{Tree, NONE, PLACEHOLDER};
 pub use walker::{Length, Out, Walker};

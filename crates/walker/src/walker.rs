@@ -14,8 +14,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::graph::{Lv, Side};
-use crate::log::{Edit, Log};
+use crate::graph::Lv;
+use crate::history::Side;
+use crate::log::{Edit, Run};
+use crate::source::Source;
 use crate::tree::{Count, Span, Tree, INSERTED, NONE, NOT_YET, PLACEHOLDER};
 
 /// One operation of the end version's text: what a replay emits.
@@ -108,7 +110,7 @@ impl Walker {
         out
     }
 
-    fn shift<C: Clone>(&mut self, log: &Log<C>, start: Lv, end: Lv, delta: i32) {
+    fn shift<C: Clone>(&mut self, log: &dyn Source<C>, start: Lv, end: Lv, delta: i32) {
         let mut pieces = Vec::new();
         log.pieces(start, end, |run, from, to| {
             pieces.push((
@@ -136,7 +138,7 @@ impl Walker {
     /// given.
     fn apply<C: Clone>(
         &mut self,
-        log: &Log<C>,
+        log: &dyn Source<C>,
         start: Lv,
         end: Lv,
         mut out: Option<&mut Vec<Out<C>>>,
@@ -177,7 +179,7 @@ impl Walker {
 
     /// Place `len` items from `id` at `pos` of the current version; answers their place at the
     /// end version.
-    fn insert<C: Clone>(&mut self, log: &Log<C>, id: Lv, pos: u32, len: u32) -> u32 {
+    fn insert<C: Clone>(&mut self, log: &dyn Source<C>, id: Lv, pos: u32, len: u32) -> u32 {
         let (cursor, left) = if pos == 0 {
             (self.tree.start(), NONE)
         } else {
@@ -278,7 +280,13 @@ impl Walker {
 
     /// The last sibling under `left` and `right` ranking before `rank`: a listed insertion, or
     /// the item after `left` in its run, which has `left` as its left origin without being listed.
-    fn sibling<C: Clone>(&self, log: &Log<C>, left: Lv, right: Lv, rank: (u32, Lv)) -> Option<Lv> {
+    fn sibling<C: Clone>(
+        &self,
+        log: &dyn Source<C>,
+        left: Lv,
+        right: Lv,
+        rank: (u32, Lv),
+    ) -> Option<Lv> {
         let listed = self
             .siblings
             .range((left, right, (0, 0))..(left, right, rank))
@@ -359,20 +367,40 @@ impl Walker {
         }
     }
 
+    /// Whether the replay placed or applied event `version`: what it can retreat.
+    fn holds<C: Clone>(&self, run: &Run<C>, version: Lv) -> bool {
+        match run.edit {
+            Edit::Insert { .. } => self.tree.find(version).is_some(),
+            Edit::Delete { .. } => !self.deleted(version, version + 1).is_empty(),
+        }
+    }
+
     /// Walk events `start..end` in log order: move to each piece's parents, then apply it.
+    /// Answers false, stopping before the piece, when a piece stands behind the version the
+    /// replay began at: an event it would retreat is one it never placed. Within a piece of the
+    /// log, each event stands on the one before, so the lowest tells.
     pub fn traverse<C: Clone>(
         &mut self,
-        log: &Log<C>,
+        log: &dyn Source<C>,
         start: Lv,
         end: Lv,
         mut out: Option<&mut Vec<Out<C>>>,
-    ) {
+    ) -> bool {
         let mut pieces = Vec::new();
-        log.graph.pieces(start, end, |from, to, parents| {
+        log.history().pieces(start, end, |from, to, parents| {
             pieces.push((from, to, parents.to_vec()));
         });
         for (from, to, parents) in pieces {
-            let (retreat, advance) = log.graph.diff(&self.version, &parents);
+            let (retreat, advance) = log.history().diff(&self.version, &parents);
+            let mut held = true;
+            for (lo, hi) in &retreat {
+                log.pieces(*lo, *hi, |run, from, _| {
+                    held = held && self.holds(run, run.start + from);
+                });
+            }
+            if !held {
+                return false;
+            }
             for (lo, hi) in retreat.iter().rev() {
                 self.shift(log, *lo, *hi, -1);
             }
@@ -382,6 +410,7 @@ impl Walker {
             self.apply(log, from, to, out.as_deref_mut());
             self.version = vec![to - 1];
         }
+        true
     }
 
     /// Walk the events of `ranges` without emitting, in a topological order that follows each
@@ -389,11 +418,11 @@ impl Walker {
     /// event alone goes next, else the lowest piece left. Any topological order reaches the same
     /// state (Eg-walker §3.2); this one retreats and advances a writer's work once per switch,
     /// where log order would at every interleaved record.
-    fn replay<C: Clone>(&mut self, log: &Log<C>, ranges: &[(Lv, Lv)]) {
+    fn replay<C: Clone>(&mut self, log: &dyn Source<C>, ranges: &[(Lv, Lv)]) {
         let mut pieces: Vec<(Lv, Lv)> = Vec::new();
         let mut children: BTreeMap<Lv, Vec<usize>> = BTreeMap::new();
         for (start, end) in ranges {
-            log.graph.pieces(*start, *end, |from, to, parents| {
+            log.history().pieces(*start, *end, |from, to, parents| {
                 if let [parent] = parents {
                     children.entry(*parent).or_default().push(pieces.len());
                 }
@@ -427,7 +456,7 @@ impl Walker {
     /// the exact one. A placeholder past the content is not inert: an insertion at the end takes
     /// it as right parent, and `FugueMax` then orders it otherwise than at the true end.
     fn stand<C: Clone>(
-        log: &Log<C>,
+        log: &dyn Source<C>,
         common: Vec<Lv>,
         ranges: &[(Lv, Lv)],
         branch: &[Lv],
@@ -459,35 +488,67 @@ impl Walker {
     }
 
     /// Merge the events of `merge` a branch at `branch` lacks into it, its placeholder's length
-    /// learned from `length`:
-    /// replay from their common version, with a placeholder for the text there, the events only
-    /// the branch holds (and those both hold) without emitting, then the new ones, emitting each
-    /// transformed to the branch's text. Answers the merged version.
+    /// learned from `length`, as `build` does. Answers the merged version.
     pub fn merge<C: Clone>(
-        log: &Log<C>,
+        log: &dyn Source<C>,
         branch: &[Lv],
         length: Length,
         merge: &[Lv],
         out: &mut Vec<Out<C>>,
     ) -> Vec<Lv> {
+        Self::build(log, branch, length, merge, out);
+        let mut both = branch.to_vec();
+        both.extend_from_slice(merge);
+        log.history().dominators(&both)
+    }
+
+    /// Continue this replay, which holds every event a branch at `branch` holds past its base,
+    /// with the events of `merge` the branch lacks, emitting each transformed to the branch's
+    /// text: the cost of the events it brings and of what they retreat and advance, never of the
+    /// history behind them. Answers false when one stands behind the replay's base; the replay is
+    /// then spent, and `out` holds part of the merge.
+    pub fn advance<C: Clone>(
+        &mut self,
+        log: &dyn Source<C>,
+        branch: &[Lv],
+        merge: &[Lv],
+        out: &mut Vec<Out<C>>,
+    ) -> bool {
+        let (_, fresh) = log.history().diff(branch, merge);
+        fresh
+            .iter()
+            .all(|(start, end)| self.traverse(log, *start, *end, Some(out)))
+    }
+
+    /// The replay of a merge of `merge` into a branch at `branch`, its placeholder's length
+    /// learned from `length`: replay from their common version, with a placeholder for the text
+    /// there, the events only the branch holds (and those both hold) without emitting, then the
+    /// new ones, emitting each transformed to the branch's text.
+    pub fn build<C: Clone>(
+        log: &dyn Source<C>,
+        branch: &[Lv],
+        length: Length,
+        merge: &[Lv],
+        out: &mut Vec<Out<C>>,
+    ) -> Self {
         let mut fresh = Vec::new();
         let mut conflicts = Vec::new();
-        let common = log.graph.conflicting(branch, merge, |start, end, side| {
-            if side == Side::B {
-                push_reversed(&mut fresh, start, end);
-            } else {
-                push_reversed(&mut conflicts, start, end);
-            }
-        });
+        let common = log
+            .history()
+            .conflicting(branch, merge, |start, end, side| {
+                if side == Side::B {
+                    push_reversed(&mut fresh, start, end);
+                } else {
+                    push_reversed(&mut conflicts, start, end);
+                }
+            });
         fresh.reverse();
         conflicts.reverse();
         let mut walker = Self::stand(log, common, &conflicts, branch, length);
         for (start, end) in fresh {
             walker.traverse(log, start, end, Some(out));
         }
-        let mut both = branch.to_vec();
-        both.extend_from_slice(merge);
-        log.graph.dominators(&both)
+        walker
     }
 
     /// Render the content at `version`, an earlier version than `head` (whose content is
@@ -497,19 +558,19 @@ impl Walker {
     /// it otherwise. `None` when such a deletion kept no content.
     #[must_use]
     pub fn render<C: Clone>(
-        log: &Log<C>,
+        log: &dyn Source<C>,
         head: &[Lv],
         content: &[C],
         length: Length,
         version: &[Lv],
     ) -> Option<Vec<C>> {
         let mut spans = Vec::new();
-        let common = log.graph.conflicting(head, version, |start, end, _| {
+        let common = log.history().conflicting(head, version, |start, end, _| {
             push_reversed(&mut spans, start, end);
         });
         spans.reverse();
         let mut walker = Self::stand(log, common, &spans, head, length);
-        let (retreat, advance) = log.graph.diff(&walker.version, version);
+        let (retreat, advance) = log.history().diff(&walker.version, version);
         for (lo, hi) in retreat.iter().rev() {
             walker.shift(log, *lo, *hi, -1);
         }
@@ -536,9 +597,9 @@ impl Walker {
                 let id = span.id + step;
                 if span.cur == INSERTED {
                     let element = if id < PLACEHOLDER {
-                        log.inserted(id)?.clone()
+                        log.inserted(id)?
                     } else if span.end {
-                        log.deleted(*removed.get(&id)?)?.clone()
+                        log.deleted(*removed.get(&id)?)?
                     } else {
                         content.get(end)?.clone()
                     };

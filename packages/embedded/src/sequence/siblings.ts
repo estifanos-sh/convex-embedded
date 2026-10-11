@@ -3,7 +3,7 @@
  * `BUCKET` ids, as `Starts` keeps span starts, so an insertion moves one bucket's ids and a lookup
  * is a search over the buckets' first ids and then one bucket's.
  */
-import type { Log } from "./log";
+import type { Events } from "./source";
 
 const BUCKET = 128;
 
@@ -11,7 +11,7 @@ export class Siblings {
   readonly #buckets: number[][] = [];
 
   /** How many of `sorted` rank before `id`. */
-  static #below<C>(log: Log<C>, sorted: readonly number[], id: number): number {
+  static #below<C>(log: Events<C>, sorted: readonly number[], id: number): number {
     let low = 0;
     let high = sorted.length;
     while (low < high) {
@@ -23,7 +23,7 @@ export class Siblings {
   }
 
   /** The bucket that holds, or would hold, `id`. */
-  #bucket<C>(log: Log<C>, id: number): number {
+  #bucket<C>(log: Events<C>, id: number): number {
     const buckets = this.#buckets;
     let low = 0;
     let high = buckets.length;
@@ -35,7 +35,7 @@ export class Siblings {
     return Math.max(0, low - 1);
   }
 
-  add<C>(log: Log<C>, id: number): void {
+  add<C>(log: Events<C>, id: number): void {
     const buckets = this.#buckets;
     const at = this.#bucket(log, id);
     const bucket = buckets[at];
@@ -48,7 +48,7 @@ export class Siblings {
   }
 
   /** The last id ranking before `id`. */
-  floor<C>(log: Log<C>, id: number): number | undefined {
+  floor<C>(log: Events<C>, id: number): number | undefined {
     const bucket = this.#buckets[this.#bucket(log, id)];
     if (bucket === undefined) return undefined;
     const slot = Siblings.#below(log, bucket, id);

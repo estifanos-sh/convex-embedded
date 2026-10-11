@@ -3,9 +3,12 @@
  * name, beside the causal graph. Consecutive events of one edit are one run: an insertion's
  * elements at consecutive positions, or deletions at one position (forward) or at falling ones
  * (backspace). A deletion keeps what it removed, so a version's content can be rendered from a
- * later one. `crates/walker/src/log.rs` is the same log.
+ * later one. `Log` holds them in memory, the `Source` the race and the deployment read.
+ * `crates/walker/src/log.rs` is the same log.
  */
 import { Graph } from "./graph";
+import { History } from "./history";
+import type { Source } from "./source";
 
 export type Edit<C> =
   | { readonly kind: "insert"; readonly pos: number; readonly content: readonly C[] }
@@ -20,21 +23,23 @@ export type Edit<C> =
 export const editLength = <C>(edit: Edit<C>): number =>
   edit.kind === "insert" ? edit.content.length : edit.len;
 
+/** An edit's events: `start` and the ones after it, one an element. */
 export interface Run<C> {
   readonly start: number;
   readonly edit: Edit<C>;
 }
 
-export class Log<C> {
+export class Log<C> implements Source<C> {
   readonly graph = new Graph();
-  readonly runs: Run<C>[] = [];
+  readonly history = new History(this.graph);
+  readonly #runs: Run<C>[] = [];
   /** Each run's author, for a log ranked by author before sequence. */
   #authors: number[] | undefined;
 
   /** Append `edit` as events standing on `parents`; answers the first event's version. */
   push(parents: readonly number[], edit: Edit<C>): number {
     const start = this.graph.add(editLength(edit), parents);
-    this.runs.push({ start, edit });
+    this.#runs.push({ start, edit });
     return start;
   }
 
@@ -44,13 +49,13 @@ export class Log<C> {
    * them by sequence alone.
    */
   pushBy(author: number, parents: readonly number[], edit: Edit<C>): number {
-    this.#authors ??= this.runs.map(() => 0);
+    this.#authors ??= this.#runs.map(() => 0);
     this.#authors.push(author);
     return this.push(parents, edit);
   }
 
   #at(version: number): number {
-    const runs = this.runs;
+    const runs = this.#runs;
     let low = 0;
     let high = runs.length;
     while (low < high) {
@@ -62,7 +67,10 @@ export class Log<C> {
     return Math.min(low, runs.length - 1);
   }
 
-  /** Whether event `a` ranks before event `b` among concurrent insertions in one gap. */
+  get entries(): Graph {
+    return this.graph;
+  }
+
   ranksBefore(a: number, b: number): boolean {
     const authors = this.#authors;
     if (authors !== undefined) {
@@ -73,31 +81,7 @@ export class Log<C> {
     return a < b;
   }
 
-  /** The run holding event `version`. */
   run(version: number): Run<C> {
-    return this.runs[this.#at(version)] as Run<C>;
-  }
-
-  /** The element event `version` inserted, when it is an insertion. */
-  inserted(version: number): C | undefined {
-    const run = this.run(version);
-    return run.edit.kind === "insert" ? run.edit.content[version - run.start] : undefined;
-  }
-
-  /** The element event `version` deleted, when it is a deletion that kept it. */
-  deleted(version: number): C | undefined {
-    const run = this.run(version);
-    return run.edit.kind === "delete" ? run.edit.content[version - run.start] : undefined;
-  }
-
-  /** Each run's piece inside `start..end`: the run, and the offsets it covers. */
-  pieces(start: number, end: number, visit: (run: Run<C>, from: number, to: number) => void): void {
-    let at = start;
-    while (at < end) {
-      const run = this.run(at);
-      const stop = Math.min(run.start + editLength(run.edit), end);
-      visit(run, at - run.start, stop - run.start);
-      at = stop;
-    }
+    return this.#runs[this.#at(version)] as Run<C>;
   }
 }

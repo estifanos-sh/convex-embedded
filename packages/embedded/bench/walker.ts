@@ -92,7 +92,7 @@ function traceLog<C>(
     if (txn.parents === undefined) parents = at === 0 ? [] : [...(lasts[at - 1] ?? [])];
     else {
       const union = txn.parents.flatMap((parent) => lasts[parent] ?? []);
-      parents = txn.parents.length > 1 ? log.graph.dominators(union) : union;
+      parents = txn.parents.length > 1 ? log.history.dominators(union) : union;
     }
     for (const [pos, remove, insert, removed] of txn.patches) {
       if (remove > 0) {

@@ -3,10 +3,19 @@
  * `crates/walker/src/branch.rs` is the same branch.
  */
 import { Chunks } from "./chunks";
-import type { Edit, Log } from "./log";
+import type { Edit } from "./log";
+import { Events, type Source } from "./source";
 import { type Out, Walker } from "./walker";
 
+/**
+ * A document's content at `version`, and the replay its merges continue: every event the branch
+ * holds past the replay's base, placed, so a merge replays only the events it brings. The replay
+ * is dropped where the branch's version is one event, a critical version among the events it
+ * holds; an event standing behind the replay's base rebuilds it from the common version.
+ */
 export class Branch<C> {
+  #walker: Walker | undefined;
+
   constructor(
     readonly content: Chunks<C> = new Chunks(),
     public version: number[] = [],
@@ -19,10 +28,18 @@ export class Branch<C> {
   }
 
   /** Merge every event of `version` this branch lacks; answers what changed, in order. */
-  merge(log: Log<C>, version: readonly number[]): Out<C>[] {
-    const outs: Out<C>[] = [];
-    this.version = Walker.merge(log, this.version, { branch: this.content.length }, version, outs);
+  merge(source: Source<C>, version: readonly number[]): Out<C>[] {
+    const log = new Events(source);
+    let outs: Out<C>[] = [];
+    let walker = this.#walker ?? new Walker(this.version, this.content.length);
+    this.#walker = undefined;
+    if (!walker.advance(log, this.version, version, outs)) {
+      outs = [];
+      walker = Walker.build(log, this.version, { branch: this.content.length }, version, outs);
+    }
+    this.version = log.history.dominators([...this.version, ...version]);
     this.apply(outs);
+    if (this.version.length > 1) this.#walker = walker;
     return outs;
   }
 
@@ -32,8 +49,9 @@ export class Branch<C> {
    * replay's state is dropped, and events each standing on the one before apply directly: only
    * events concurrent with others build items.
    */
-  static checkout<C>(log: Log<C>, outs: Out<C>[]): Branch<C> {
-    const entries = log.graph.entries;
+  static checkout<C>(source: Source<C>, outs: Out<C>[]): Branch<C> {
+    const log = new Events(source);
+    const entries = [...log.history.all()];
     const least: number[] = Array.from({ length: entries.length }, () => Infinity);
     let running = Infinity;
     for (let at = entries.length - 1; at >= 0; at--) {
