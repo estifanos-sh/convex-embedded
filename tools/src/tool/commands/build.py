@@ -391,6 +391,20 @@ class Build(Command):
         )
         return self.workspace.target_dir / "release/examples/race"
 
+    def walker(self) -> Path:
+        """Build the walker's Rust parity harness (`crates/walker/examples/parity.rs`)."""
+        self.shell.run(
+            "cargo",
+            "build",
+            "-p",
+            "walker",
+            "--release",
+            "--example",
+            "parity",
+            env={"CARGO_TARGET_DIR": str(self.workspace.target_dir)},
+        )
+        return self.workspace.target_dir / "release/examples/parity"
+
     def optimize(self, artifact: Path, *, names: bool = False) -> None:
         wasm_opt = shutil.which(self.workspace.bin("wasm-opt"))
         if self.workspace.value("CONVEX_EMBEDDED_SKIP_WASM_OPT") == "1":

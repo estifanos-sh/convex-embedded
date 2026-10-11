@@ -5,10 +5,18 @@
  */
 export type Patch = readonly [index: number, remove: number, insert: string];
 
+/** One transaction of a concurrent trace: the transactions it stands on, and its patches. */
+export interface Txn {
+  readonly parents: readonly number[];
+  readonly patches: readonly Patch[];
+}
+
 export interface Trace {
   readonly name: string;
   readonly patches: readonly Patch[];
   readonly end: string;
+  /** A concurrent trace's transactions, which only the walker replays. */
+  readonly txns?: readonly Txn[];
 }
 
 /** One engine's measurements on one trace; the native race writes the same row. */
@@ -37,15 +45,25 @@ export function decodeTrace(name: string, text: string): Trace | undefined {
   const { txns, endContent } = loaded as { txns?: unknown; endContent?: unknown };
   if (!Array.isArray(txns) || typeof endContent !== "string") return undefined;
   const patches: Patch[] = [];
-  for (const txn of txns as { patches?: unknown }[]) {
+  const concurrent: Txn[] = [];
+  for (const txn of txns as { patches?: unknown; parents?: unknown }[]) {
     if (!Array.isArray(txn.patches)) return undefined;
+    const own: Patch[] = [];
     for (const patch of txn.patches as unknown[]) {
       if (!Array.isArray(patch)) return undefined;
       const [index, remove, insert] = patch as unknown[];
       if (typeof index !== "number" || typeof remove !== "number" || typeof insert !== "string")
         return undefined;
-      patches.push([index, remove, insert]);
+      own.push([index, remove, insert]);
     }
+    patches.push(...own);
+    const parents = Array.isArray(txn.parents)
+      ? (txn.parents as unknown[]).filter((parent) => typeof parent === "number")
+      : [];
+    concurrent.push({ parents, patches: own });
   }
-  return { name, patches, end: endContent };
+  const kind = (loaded as { kind?: unknown }).kind;
+  return kind === "concurrent"
+    ? { name, patches, end: endContent, txns: concurrent }
+    : { name, patches, end: endContent };
 }

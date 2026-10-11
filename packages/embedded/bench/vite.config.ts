@@ -234,7 +234,7 @@ const merges = (["chromium", "webkit", "firefox"] as const).map(
           browser,
           traces: process.env.EMBEDDED_MERGE_TRACES?.split(",") ?? [],
           engines: (
-            process.env.EMBEDDED_MERGE_ENGINES ?? "diamond-types,loro,yjs,automerge,ours"
+            process.env.EMBEDDED_MERGE_ENGINES ?? "diamond-types,loro,yjs,automerge,ours,walker"
           ).split(","),
           out: process.env.EMBEDDED_MERGE_OUT ?? null,
         }),

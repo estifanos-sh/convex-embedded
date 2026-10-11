@@ -9,6 +9,10 @@
 //! and `loadMs`, decoding that save into a fresh document and reading its text. Ours authors a
 //! group's frame as it applies, so its one replay is both. Every replay and load is checked
 //! against the trace's final text.
+//!
+//! A concurrent trace (Eg-walker's `kind: "concurrent"` format) is replayed by the walker alone:
+//! each transaction sequenced against the head as the deployment sequences a record, then the
+//! field loaded from its log, the two checked to converge.
 
 use std::fs;
 use std::process::ExitCode;
@@ -716,6 +720,224 @@ impl Subject for Sequenced {
     }
 }
 
+/// The sequenced protocol's merge (`crates/walker`): each patch an event standing on the one
+/// before, merged into the field's branch by Eg-walker's partial replay, as the deployment
+/// sequences a record against the head. Its update is the feed entry (`Sequenced::entry`).
+struct Walking {
+    log: walker::Log<char>,
+    branch: walker::Branch<jumprope::JumpRope>,
+    out: Vec<u8>,
+}
+
+impl Walking {
+    fn edit(&mut self, patch: &Patch) {
+        let at = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+        let mut parents = self.branch.version.clone();
+        if patch.remove > 0 {
+            let deleted = walker::Edit::Delete {
+                pos: at(patch.index),
+                len: at(patch.remove),
+                forward: true,
+                content: Vec::new(),
+            };
+            let start = self.log.push(&parents, deleted);
+            parents = vec![start + at(patch.remove) - 1];
+        }
+        if !patch.insert.is_empty() {
+            let content: Vec<char> = patch.insert.chars().collect();
+            let len = at(content.len());
+            let start = self.log.push(
+                &parents,
+                walker::Edit::Insert {
+                    pos: at(patch.index),
+                    content,
+                },
+            );
+            parents = vec![start + len - 1];
+        }
+        self.branch.merge(&self.log, &parents);
+    }
+}
+
+impl Subject for Walking {
+    const NAME: &'static str = "walker";
+
+    fn new() -> Self {
+        Self {
+            log: walker::Log::new(),
+            branch: walker::Branch {
+                content: jumprope::JumpRope::new(),
+                version: Vec::new(),
+            },
+            out: Vec::with_capacity(64),
+        }
+    }
+
+    fn apply(&mut self, patch: &Patch) {
+        self.edit(patch);
+    }
+
+    fn update(&mut self, patch: &Patch) -> usize {
+        self.edit(patch);
+        self.out.clear();
+        Sequenced::entry(patch, &mut self.out);
+        self.out.len()
+    }
+
+    fn save(&self) -> Vec<u8> {
+        self.branch.content.to_string().into_bytes()
+    }
+
+    fn load(saved: &[u8]) -> Self {
+        let Ok(text) = std::str::from_utf8(saved) else {
+            panic!("walker's save is not UTF-8");
+        };
+        Self {
+            log: walker::Log::new(),
+            branch: walker::Branch {
+                content: jumprope::JumpRope::from(text),
+                version: Vec::new(),
+            },
+            out: Vec::new(),
+        }
+    }
+
+    fn text(&self) -> String {
+        self.branch.content.to_string()
+    }
+}
+
+/// A concurrent trace's transactions, each with its parents' frontier, as the walker's log takes
+/// them.
+struct Concurrent {
+    name: String,
+    txns: Vec<(Vec<usize>, Vec<Patch>)>,
+    end: String,
+}
+
+impl Concurrent {
+    fn open(path: &str, loaded: &Json) -> Option<Self> {
+        let mut txns = Vec::new();
+        for txn in loaded["txns"].as_array()? {
+            let parents = txn["parents"]
+                .as_array()?
+                .iter()
+                .filter_map(|parent| usize::try_from(parent.as_u64()?).ok())
+                .collect();
+            let mut patches = Vec::new();
+            for patch in txn["patches"].as_array()? {
+                patches.push(Patch {
+                    index: usize::try_from(patch[0].as_u64()?).ok()?,
+                    remove: usize::try_from(patch[1].as_u64()?).ok()?,
+                    insert: patch[2].as_str()?.to_owned(),
+                });
+            }
+            txns.push((parents, patches));
+        }
+        let name = std::path::Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map_or_else(
+                || path.to_owned(),
+                |name| name.trim_end_matches(".json").to_owned(),
+            );
+        Some(Self {
+            name,
+            txns,
+            end: loaded["endContent"].as_str()?.to_owned(),
+        })
+    }
+
+    /// Sequence every transaction as the deployment does a record: append its events, standing
+    /// on its parents, and merge them into the head by partial replay. Then load the field from
+    /// its log alone, as a replica without its state would. The trace's end text is checked when
+    /// the walker's tie-break agrees with the one the trace was recorded under (no two writers
+    /// inserted into one gap concurrently).
+    fn race(&self) -> Json {
+        let started = Instant::now();
+        let (usage, (log, branch, apply, events)) = HEAP.measure(|| {
+            let mut log: walker::Log<char> = walker::Log::new();
+            let mut branch = walker::Branch {
+                content: jumprope::JumpRope::new(),
+                version: Vec::new(),
+            };
+            let mut lasts: Vec<Vec<walker::Lv>> = Vec::new();
+            let at = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+            let started = Instant::now();
+            for (named, patches) in &self.txns {
+                let union: Vec<walker::Lv> = named
+                    .iter()
+                    .filter_map(|parent| lasts.get(*parent))
+                    .flatten()
+                    .copied()
+                    .collect();
+                let mut parents = if named.len() > 1 {
+                    log.graph().dominators(&union)
+                } else {
+                    union
+                };
+                for patch in patches {
+                    if patch.remove > 0 {
+                        let deleted = walker::Edit::Delete {
+                            pos: at(patch.index),
+                            len: at(patch.remove),
+                            forward: true,
+                            content: Vec::new(),
+                        };
+                        let start = log.push(&parents, deleted);
+                        parents = vec![start + at(patch.remove) - 1];
+                    }
+                    if !patch.insert.is_empty() {
+                        let content: Vec<char> = patch.insert.chars().collect();
+                        let len = at(content.len());
+                        let inserted = walker::Edit::Insert {
+                            pos: at(patch.index),
+                            content,
+                        };
+                        let start = log.push(&parents, inserted);
+                        parents = vec![start + len - 1];
+                    }
+                }
+                branch.merge(&log, &parents);
+                lasts.push(parents);
+            }
+            let events = log.graph().next();
+            (log, branch, milliseconds(started), events)
+        });
+        let loading = Instant::now();
+        let mut outs = Vec::new();
+        let loaded = walker::Branch::checkout(&log, jumprope::JumpRope::new(), &mut outs);
+        let load = milliseconds(loading);
+        let text = branch.content.to_string();
+        let row = json!({
+            "engine": Walking::NAME,
+            "trace": self.name,
+            "host": "native",
+            "patches": events,
+            "chars": text.chars().count(),
+            "applyMs": apply,
+            "updateMs": apply,
+            "updateBytes": 0,
+            "residentBytes": usage.live,
+            "peakBytes": usage.peak,
+            "allocations": usage.blocks,
+            "saveMs": 0.0,
+            "saveBytes": text.len(),
+            "loadMs": load,
+            "converged": loaded.content.to_string() == text,
+            "end": text == self.end,
+        });
+        eprintln!(
+            "{} {}: {:.3} µs/event, {:.1} s in all",
+            self.name,
+            Walking::NAME,
+            apply * 1_000.0 / f64::from(events.max(1)),
+            started.elapsed().as_secs_f64()
+        );
+        row
+    }
+}
+
 fn milliseconds(started: Instant) -> f64 {
     started.elapsed().as_secs_f64() * 1_000.0
 }
@@ -804,6 +1026,15 @@ fn run(arguments: &[String]) -> Result<(), Failure> {
     };
     let mut rows = Vec::new();
     for path in traces {
+        let text = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+        let loaded: Json =
+            serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
+        if loaded["kind"].as_str() == Some("concurrent") {
+            let trace = Concurrent::open(path, &loaded)
+                .ok_or_else(|| format!("{path}: not a concurrent trace"))?;
+            rows.push(trace.race());
+            continue;
+        }
         let trace = Trace::open(path)?;
         rows.push(race::<Diamond>(&trace)?);
         rows.push(race::<Loro>(&trace)?);
@@ -817,6 +1048,7 @@ fn run(arguments: &[String]) -> Result<(), Failure> {
             row.extend(detail);
         }
         rows.push(sequenced);
+        rows.push(race::<Walking>(&trace)?);
     }
     let report = json!({ "host": "native", "rows": rows });
     fs::write(out, report.to_string()).map_err(|error| format!("{out}: {error}"))

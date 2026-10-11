@@ -42,6 +42,8 @@
     "demos/expo/diagnostics/index.tsx",
     "packages/embedded/bench/race.ts",
     "packages/embedded/bench/merge.ts",
+    "packages/embedded/bench/walker.ts",
+    "packages/embedded/bench/walker.config.ts",
     "packages/embedded/bench/merge/worker.ts",
     "packages/embedded/bench/vite.config.ts",
     "packages/embedded/bench/node.ts",
