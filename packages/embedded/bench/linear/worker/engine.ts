@@ -85,7 +85,7 @@ class Payload {
     this.reserve(1 + 8 + 3 * (key.length + value.length));
     this.bytes[this.pointer + this.used] = 1;
     this.used += 1;
-    this.field(key);
+    this.key(key);
     this.field(value);
   }
 
@@ -93,7 +93,20 @@ class Payload {
     this.reserve(1 + 4 + 3 * key.length);
     this.bytes[this.pointer + this.used] = 2;
     this.used += 1;
-    this.field(key);
+    this.key(key);
+  }
+
+  /** A key, which the layout builds from ASCII alone, copied a unit a byte: shorter than a call. */
+  private key(text: string): void {
+    const at = this.pointer + this.used;
+    const bytes = this.bytes;
+    for (let index = 0; index < text.length; index += 1) {
+      const unit = text.charCodeAt(index);
+      if (unit > 0x7f) return this.field(text);
+      bytes[at + 4 + index] = unit;
+    }
+    this.view.setUint32(at, text.length, true);
+    this.used += 4 + text.length;
   }
 
   /** `text` as UTF-8 past the staged operations, staging nothing: its pointer and length. */
