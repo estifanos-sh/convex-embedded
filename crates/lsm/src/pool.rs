@@ -1,14 +1,17 @@
 //! Named files over a fixed pool of raw files. A browser worker can open OPFS sync access handles
 //! only asynchronously, so the worker opens the whole pool before the engine runs and the engine
 //! names, creates, and deletes files inside it synchronously. A slot's header names the file it
-//! holds: `[magic u32][name length u32][name]`, made durable by the file's own first sync, and a
-//! delete truncates the slot to nothing and syncs that, so a free slot is durably empty. A slot
-//! whose header is zeros or torn, even inside its magic, is free; one that starts with another
-//! format's magic was written by something else, and the pool refuses to open over it.
+//! holds: `[magic u32][name length u32][name]`, made durable by the file's own first sync. A
+//! delete truncates the slot to nothing and syncs that; a retire truncates it alone. A slot whose
+//! header is zeros or torn, even inside its magic, is free; one that starts with another format's
+//! magic was written by something else, and the pool refuses to open over it.
 //!
-//! A new file's header needs no sync of its own: the engine syncs every file before a manifest
-//! names it, which makes the header durable with it, and a crash before that leaves a slot that is
-//! free or names a file no manifest names, which the next open deletes.
+//! Neither a new file's header nor a retired file's truncation needs a sync of its own. The engine
+//! syncs every file before a manifest names it, which makes its header and the truncation of
+//! whatever the slot held before durable with it, and it retires only files no manifest names any
+//! more. A crash before that sync leaves a slot that is free or names a file no manifest names, an
+//! old one or the new one, and the next open deletes every such file, durably, before it creates
+//! one. The engine deletes durably a name it may create again, so no two slots name one file.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -68,6 +71,22 @@ impl PoolIo {
     }
 }
 
+impl PoolIo {
+    /// Truncates `name`'s slot to nothing and frees it, syncing the truncation when `durable`.
+    fn free(&self, name: &str, durable: bool) -> Result<(), Error> {
+        let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(slot) = names.iter().position(|held| held.as_deref() == Some(name)) {
+            let file = &self.slots[slot];
+            file.truncate(0)?;
+            if durable {
+                file.order().map_err(|_| Error::Indeterminate)?;
+            }
+            names[slot] = None;
+        }
+        Ok(())
+    }
+}
+
 impl Io for PoolIo {
     fn open(&self, name: &str) -> Result<Arc<dyn File>, Error> {
         let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
@@ -96,14 +115,11 @@ impl Io for PoolIo {
     }
 
     fn delete(&self, name: &str) -> Result<(), Error> {
-        let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(slot) = names.iter().position(|held| held.as_deref() == Some(name)) {
-            let file = &self.slots[slot];
-            file.truncate(0)?;
-            file.order().map_err(|_| Error::Indeterminate)?;
-            names[slot] = None;
-        }
-        Ok(())
+        self.free(name, true)
+    }
+
+    fn retire(&self, name: &str) -> Result<(), Error> {
+        self.free(name, false)
     }
 
     fn has(&self, name: &str) -> Result<bool, Error> {

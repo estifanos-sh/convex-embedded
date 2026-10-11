@@ -8,6 +8,11 @@ pub trait Io: Send + Sync {
     fn open(&self, name: &str) -> Result<Arc<dyn File>, Error>;
     /// Deletes `name`; a name not there is already deleted.
     fn delete(&self, name: &str) -> Result<(), Error>;
+    /// Deletes `name`, which no manifest names any more, without making the delete durable: a
+    /// crash may leave the file, which the next open's collection deletes.
+    fn retire(&self, name: &str) -> Result<(), Error> {
+        self.delete(name)
+    }
     /// Whether `name` exists.
     fn has(&self, name: &str) -> Result<bool, Error>;
     /// The name of every file there is.

@@ -353,7 +353,7 @@ impl Engine {
             if Arc::strong_count(segment) > 1 {
                 return true;
             }
-            io.delete(&Segment::name(name, segment.id)).ok();
+            io.retire(&Segment::name(name, segment.id)).ok();
             cache.delete(segment.id);
             false
         });
@@ -691,7 +691,7 @@ impl Engine {
         state.merges.clear();
         for job in work.jobs.drain(..) {
             self.io
-                .delete(&Segment::name(&self.name, job.builder.id()))
+                .retire(&Segment::name(&self.name, job.builder.id()))
                 .ok();
             self.cache.delete(job.builder.id());
         }
@@ -728,7 +728,7 @@ impl Engine {
         let builder = match Builder::open(self.io.as_ref(), &self.name, id, keys) {
             Ok(builder) => builder,
             Err(error) => {
-                self.io.delete(&Segment::name(&self.name, id)).ok();
+                self.io.retire(&Segment::name(&self.name, id)).ok();
                 return Err(error);
             }
         };
@@ -787,7 +787,7 @@ impl Engine {
             if let Ok(mut state) = self.state() {
                 state.merges.remove(0);
             }
-            self.io.delete(&Segment::name(&self.name, id)).ok();
+            self.io.retire(&Segment::name(&self.name, id)).ok();
             self.cache.delete(id);
         })
     }
@@ -919,7 +919,8 @@ impl Engine {
         };
         if let Err(error) = Self::fresh(io, &name).and_then(|()| state.slots.publish(&next)) {
             // A published manifest would name an empty log a reopen recreates, so the file is
-            // freed unless the publish left the store unknown.
+            // freed unless the publish left the store unknown. The next freeze names this log
+            // again, so its delete is durable: a crash never leaves two files of one name.
             if error != Error::Indeterminate {
                 io.delete(&name).ok();
             }
@@ -995,13 +996,13 @@ impl Engine {
                         self.publish(&mut state);
                         drop(state);
                         if let Some(frozen) = frozen {
-                            self.io.delete(&Log::name(&self.name, frozen.generation))?;
+                            self.io.retire(&Log::name(&self.name, frozen.generation))?;
                         }
                         return Ok((done, Progress::Done));
                     }
                     Err(error) => {
                         if error != Error::Indeterminate {
-                            self.io.delete(&Segment::name(&self.name, segment.id)).ok();
+                            self.io.retire(&Segment::name(&self.name, segment.id)).ok();
                         }
                         error
                     }
@@ -1011,7 +1012,7 @@ impl Engine {
                 if let Some(fold) = work.fold.take() {
                     if error != Error::Indeterminate {
                         self.io
-                            .delete(&Segment::name(&self.name, fold.builder.id()))
+                            .retire(&Segment::name(&self.name, fold.builder.id()))
                             .ok();
                     }
                 }
@@ -1038,7 +1039,7 @@ impl Engine {
             {
                 Ok(builder) => builder,
                 Err(error) => {
-                    self.io.delete(&Segment::name(&self.name, id)).ok();
+                    self.io.retire(&Segment::name(&self.name, id)).ok();
                     return Err(error);
                 }
             };
