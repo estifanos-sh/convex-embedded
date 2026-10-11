@@ -71,11 +71,10 @@ function tableDef(schema: Schema, table: string, view: StoreView): Table {
 }
 
 /**
- * Whether `id` names a row of `table`: a component table's rows are minted under its name or, by
- * the store, under the prefixed name it holds them as.
+ * Whether an id minted under `minted` (its `owner`) names a row of `table`: a component table's
+ * rows are minted under its name or, by the store, under the prefixed name it holds them as.
  */
-function belongs(schema: Schema, table: string, id: string): boolean {
-  const minted = owner(id);
+function belongs(schema: Schema, table: string, minted: string | undefined): boolean {
   return minted !== undefined && (minted === table || minted === schema.get(table)?.name);
 }
 
@@ -264,7 +263,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
         return null;
       }
       localId = found;
-    } else if (!belongs(this.schema, table, id)) {
+    } else if (!belongs(this.schema, table, minted)) {
       throw new EmbeddedInvalidArgumentError(`get: id does not belong to table ${table}`);
     }
     tracker?.doc?.(def.name, localId);
@@ -450,7 +449,7 @@ export class Writer<DM extends GenericDataModel>
     const id = await this.target(table, named);
     if (id === undefined)
       throw new EmbeddedInvalidArgumentError(`Update on nonexistent document ID ${named}`);
-    if (!belongs(this.schema, table, id))
+    if (!belongs(this.schema, table, owner(id)))
       throw new EmbeddedInvalidArgumentError(`patch: id does not belong to table ${table}`);
     const current = await this.read(table, id, "none", false, true);
     if (!current) throw new EmbeddedInvalidArgumentError(`Update on nonexistent document ID ${id}`);
@@ -506,7 +505,7 @@ export class Writer<DM extends GenericDataModel>
     const id = await this.target(table, named);
     if (id === undefined)
       throw new EmbeddedInvalidArgumentError(`Replace on nonexistent document ID ${named}`);
-    if (!belongs(this.schema, table, id))
+    if (!belongs(this.schema, table, owner(id)))
       throw new EmbeddedInvalidArgumentError(`replace: id does not belong to table ${table}`);
     const current = await this.read(table, id, "observed", false, true);
     if (!current)
@@ -542,7 +541,7 @@ export class Writer<DM extends GenericDataModel>
         `Local functions cannot delete replicated table ${table}.`,
       );
     }
-    if (!belongs(this.schema, table, id))
+    if (!belongs(this.schema, table, owner(id)))
       throw new EmbeddedInvalidArgumentError(`delete: id does not belong to table ${table}`);
     const current = await this.read(table, id, "observed", false, true);
     if (!current) throw new EmbeddedInvalidArgumentError(`Delete on nonexistent document ID ${id}`);
@@ -607,7 +606,7 @@ export class Writer<DM extends GenericDataModel>
     if (this.view === "device") {
       throw new EmbeddedUnsupportedError("Local functions cannot write replicated merge fields.");
     }
-    if (!belongs(this.schema, table, id))
+    if (!belongs(this.schema, table, owner(id)))
       throw new EmbeddedInvalidArgumentError(`${operation}: id is not in ${table}`);
     return tableDef(this.schema, table, this.view);
   }
