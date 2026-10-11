@@ -136,9 +136,9 @@ export class Value {
    * A frozen binary-free tree can be shared unless it contains an observed view: its proxy must
    * stay inside the handler, while the returned snapshot must still pass through its read traps.
    */
-  static check(value: unknown, settled?: string, level = 0): ConvexValue {
+  static check(value: unknown, settled?: string, level = 0, freeze = false): ConvexValue {
     if (value === undefined) return null;
-    const walk: Walk = new Walk();
+    const walk: Walk = new Walk(undefined, freeze);
     const copied = walk.visit(value, "value", level, true);
     walk.visited(copied);
     if (settled !== undefined && walk.pending) Value.unsettled(settled);
@@ -198,10 +198,15 @@ export class Value {
 
   /**
    * `value` checked as a Convex object; `level` is the nesting it stands at, 1 for a function's
-   * arguments, which travel inside one array.
+   * arguments, which travel inside one array. With `freeze`, every array and object of what it
+   * answers is frozen, as the walk that checks it copies them.
    */
-  static object(value: unknown, level = 0): Record<string, ConvexValue | undefined> {
-    const checked = Value.check(value, undefined, level);
+  static object(
+    value: unknown,
+    level = 0,
+    freeze = false,
+  ): Record<string, ConvexValue | undefined> {
+    const checked = Value.check(value, undefined, level, freeze);
     if (
       typeof checked !== "object" ||
       checked === null ||
@@ -338,8 +343,14 @@ class Walk {
   readonly #trail: (string | number)[] = [];
   #root = "";
 
-  /** Measures every node the walk visits, when given; a stored document is then walked too. */
-  constructor(private readonly size?: DocumentSize) {}
+  /**
+   * Measures every node the walk visits with `size`, when given; a stored document is then walked
+   * too. With `freezing`, each array and object a copying visit builds is frozen as it is built.
+   */
+  constructor(
+    private readonly size?: DocumentSize,
+    private readonly freezing = false,
+  ) {}
 
   /** The path of the value the walk visits, as Convex's refusals print it. */
   #path(): string {
@@ -484,6 +495,7 @@ class Walk {
         if (out === undefined && next !== entry) out = value.slice(0, index);
         if (out !== undefined) out[index] = next;
       }
+      if (out !== undefined && this.freezing) Object.freeze(out);
       return out ?? value;
     }
     const fields = Value.plain(value);
@@ -508,6 +520,7 @@ class Walk {
       if (out === undefined && next !== entry) out = this.prefix(fields, keys, index);
       if (out !== undefined) Value.put(out, key, next);
     }
+    if (out !== undefined && this.freezing) Object.freeze(out);
     return out ?? value;
   }
 

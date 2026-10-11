@@ -1472,9 +1472,7 @@ class QueryWatch implements Watch<unknown> {
 }
 
 function frozen(args: Record<string, Value> | undefined): Record<string, Value | undefined> {
-  const checked = RuntimeValue.object(args ?? {}, 1);
-  RuntimeValue.freeze(checked);
-  return checked;
+  return RuntimeValue.object(args ?? {}, 1, true);
 }
 
 function reference(
