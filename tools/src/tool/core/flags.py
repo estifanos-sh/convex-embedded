@@ -76,11 +76,13 @@ class Flags:
             if self.fresh(self.package):
                 return
             raise FailureError(what=f"the {self.crate} build", detail=f"no rustc in {self.log}")
-        missing = self.mismatched(root, settings)
+        overrides = settings.get("package")
+        own = overrides.get(self.package, {}) if isinstance(overrides, dict) else {}
+        missing = self.mismatched(root, {**settings, **own})
         lto = settings.get("lto", False)
         if lto not in {False, "off", "false"} and "lto" not in dict(self.OPTION.findall(root)):
             missing.append(f"lto={lto}")
-        missing += self.overridden(settings.get("package"), invocations)
+        missing += self.overridden(overrides, invocations)
         core = invocations.get("core")
         if std is not None and (
             (core is None and not self.fresh("core"))
@@ -101,13 +103,15 @@ class Flags:
             )
 
     def overridden(self, overrides: object, invocations: Mapping[str, str]) -> list[str]:
-        """Return each package override setting its package's invocation did not receive."""
+        """Return each package override setting its package's invocation did not receive.
+
+        The root's own override is checked with the root; a package the build neither compiled nor
+        kept fresh is outside its graph.
+        """
         missing = []
         for package, override in overrides.items() if isinstance(overrides, dict) else ():
             invocation = invocations.get(package.replace("-", "_"))
-            if invocation is None and not self.fresh(package):
-                missing.append(f"a rustc of {package}")
-            elif invocation is not None:
+            if invocation is not None and package != self.package:
                 missing += [f"{package} {flag}" for flag in self.mismatched(invocation, override)]
         return missing
 

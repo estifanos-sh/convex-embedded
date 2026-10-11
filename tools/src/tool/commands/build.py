@@ -322,6 +322,11 @@ class Build(Command):
             "--target",
             "wasm32-unknown-unknown",
             "--locked",
+            # The engine's own opt-level override leaves its root unit with cargo's default
+            # strip, so the profile's is passed to the root rustc again.
+            "--",
+            "-C",
+            "strip=symbols",
             env={
                 "CARGO_TARGET_DIR": str(target_dir),
                 "RUSTC": self.shell.read("rustup", "which", "rustc").strip(),
