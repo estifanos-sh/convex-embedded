@@ -1,20 +1,22 @@
 import { v } from "convex/values";
 
 import { hostedError } from "../lib/error";
-import { api, internal } from "./_generated/api";
+import { internal } from "./_generated/api";
 import { Allowance } from "./allowance";
-import { Collection, collectionValidator } from "./collection";
+import { COLLECT_SLICE, Retention } from "./retention";
+import { Collection } from "./collection";
 import { Fan, fanCursorValidator } from "./fan";
 import { changedRowValidator } from "./model";
 import { Flags } from "./flags";
 import { Grants } from "./grants";
 import { Holders } from "./holders";
 import { Pages, pageInputValidator, pageValidator, scopeValidator } from "./pages";
-import { internalMutation, mutation, query } from "./server";
+import { Pass, type Work } from "./pass";
+import { internalMutation, mutation, query, type Id, type MutationCtx } from "./server";
 
-/** Pending holders one `rows.place` step reads; each scans the roots it bridges. */
+/** Pending holders one place step reads; each scans the roots it bridges. */
 const PENDING_HOLDERS = 256;
-/** Stale holders one `rows.prune` step reads, as its allowance admits. */
+/** Stale holders one prune step reads, as its allowance admits. */
 const PRUNED_HOLDERS = 256;
 
 /** A re-run mutation reads and writes at most this many pages. */
@@ -112,83 +114,91 @@ export const fan = internalMutation({
   },
 });
 
+/** One step of the pass `key` names (`Pass`). */
+export const pass = internalMutation({
+  args: { key: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { key }) => {
+    await new Pass(ctx).run(key, async (work) => {
+      switch (work.pass) {
+        case "collect":
+          return (await new Retention(ctx).pass(work.fieldId, work.limit)) ? work : null;
+        case "orphans": {
+          const swept = await new Retention(ctx).orphans(work.cursor, COLLECT_SLICE);
+          return swept.isDone ? null : { ...work, cursor: swept.cursor };
+        }
+        case "clusters":
+          return (await new Holders(ctx).sweep()) ? work : null;
+        case "place":
+          return await place(ctx, work);
+        case "prune":
+          return (await prune(ctx, work.pageId)) ? work : null;
+        case "release":
+          return (await new Collection(ctx).run(work.selection)) ? work : null;
+        case "touch":
+          return (await new Fan(ctx).touch(work.table)) ? work : null;
+      }
+    });
+    return null;
+  },
+});
+
 /**
  * Files a page's `pending` holders as the clusters they bridge merge, in bounded steps, then
  * dirties the page: a write fanned while one was pending could not reach it.
  */
-export const place = internalMutation({
-  args: { pageId: v.id("pages"), settled: v.boolean() },
-  returns: v.null(),
-  handler: async (ctx, { pageId, settled }) => {
-    const allowance = new Allowance(ctx);
-    const holders = new Holders(ctx, allowance);
-    const flags = new Flags(ctx);
-    const flag = await flags.read(pageId);
-    const room = await allowance.room(PENDING_HOLDERS);
-    const waiting = await ctx.db
-      .query("holders")
-      .withIndex("by_pageid_and_pending", (q) => q.eq("pageId", pageId).eq("pending", true))
-      .take(room);
-    let filed = false;
-    let done = 0;
-    for (const holder of waiting) {
-      if (await allowance.spent()) break;
-      if (flag === null || holder.generation < flag.generation) await holders.remove(holder);
-      else if (await holders.settle(holder)) filed = true;
-      else break;
-      done += 1;
-    }
-    if (done < waiting.length || waiting.length === room) {
-      await ctx.scheduler.runAfter(0, internal.rows.place, { pageId, settled: settled || filed });
-      return null;
-    }
-    if (flag !== null && (settled || filed)) await flags.mark(pageId, flag.generation);
-    return null;
-  },
-});
-
-/** Deletes the clusters their last holder left, one slice at a time. */
-export const sweep = internalMutation({
-  args: {},
-  returns: v.null(),
-  handler: async (ctx) => {
-    if (await new Holders(ctx).sweep()) {
-      await ctx.scheduler.runAfter(0, internal.rows.sweep, {});
-    }
-    return null;
-  },
-});
+async function place(
+  ctx: MutationCtx,
+  work: Extract<Work, { pass: "place" }>,
+): Promise<Work | null> {
+  const { pageId, settled } = work;
+  const allowance = new Allowance(ctx);
+  const holders = new Holders(ctx, allowance);
+  const flags = new Flags(ctx);
+  const flag = await flags.read(pageId);
+  const room = await allowance.room(PENDING_HOLDERS);
+  const waiting = await ctx.db
+    .query("holders")
+    .withIndex("by_pageid_and_pending", (q) => q.eq("pageId", pageId).eq("pending", true))
+    .take(room);
+  let filed = false;
+  let done = 0;
+  for (const holder of waiting) {
+    if (await allowance.spent()) break;
+    if (flag === null || holder.generation < flag.generation) await holders.remove(holder);
+    else if (await holders.settle(holder)) filed = true;
+    else break;
+    done += 1;
+  }
+  if (done < waiting.length || waiting.length === room)
+    return { ...work, settled: settled || filed };
+  if (flag !== null && (settled || filed)) await flags.mark(pageId, flag.generation);
+  return null;
+}
 
 /**
  * Deletes a page's holders of generations before its flag's, or all of them once the page is
- * gone, one slice at a time.
+ * gone, one slice at a time; whether any are left.
  */
-export const prune = internalMutation({
-  args: { pageId: v.id("pages") },
-  returns: v.null(),
-  handler: async (ctx, { pageId }) => {
-    const allowance = new Allowance(ctx);
-    const holders = new Holders(ctx, allowance);
-    const flag = await new Flags(ctx).read(pageId);
-    const room = await allowance.room(PRUNED_HOLDERS);
-    const stale = await ctx.db
-      .query("holders")
-      .withIndex("by_pageid_and_generation", (q) =>
-        flag === null
-          ? q.eq("pageId", pageId)
-          : q.eq("pageId", pageId).lt("generation", flag.generation),
-      )
-      .take(room);
-    for (const holder of stale) {
-      if (await allowance.spent()) break;
-      await holders.remove(holder);
-    }
-    if (room === 0 || stale.length > 0) {
-      await ctx.scheduler.runAfter(0, internal.rows.prune, { pageId });
-    }
-    return null;
-  },
-});
+async function prune(ctx: MutationCtx, pageId: Id<"pages">): Promise<boolean> {
+  const allowance = new Allowance(ctx);
+  const holders = new Holders(ctx, allowance);
+  const flag = await new Flags(ctx).read(pageId);
+  const room = await allowance.room(PRUNED_HOLDERS);
+  const stale = await ctx.db
+    .query("holders")
+    .withIndex("by_pageid_and_generation", (q) =>
+      flag === null
+        ? q.eq("pageId", pageId)
+        : q.eq("pageId", pageId).lt("generation", flag.generation),
+    )
+    .take(room);
+  for (const holder of stale) {
+    if (await allowance.spent()) break;
+    await holders.remove(holder);
+  }
+  return room === 0 || stale.length > 0;
+}
 
 export const epoch = query({
   args: {},
@@ -205,7 +215,7 @@ export const rotate = mutation({
   returns: v.number(),
   handler: async (ctx) => {
     const { from, to } = await new Pages(ctx).rotate();
-    await ctx.scheduler.runAfter(0, internal.rows.collect, { selection: { epoch: from } });
+    await new Pass(ctx).start({ pass: "release", selection: { epoch: from } });
     return to;
   },
 });
@@ -215,18 +225,7 @@ export const remove = mutation({
   args: { identity: v.optional(v.string()), replicaId: v.string() },
   returns: v.null(),
   handler: async (ctx, selection) => {
-    await ctx.scheduler.runAfter(0, internal.rows.collect, { selection });
-    return null;
-  },
-});
-
-export const collect = internalMutation({
-  args: { selection: collectionValidator },
-  returns: v.null(),
-  handler: async (ctx, { selection }) => {
-    if (await new Collection(ctx).run(selection)) {
-      await ctx.scheduler.runAfter(0, internal.rows.collect, { selection });
-    }
+    await new Pass(ctx).start({ pass: "release", selection });
     return null;
   },
 });
@@ -239,9 +238,7 @@ export const touch = mutation({
   args: { table: v.string() },
   returns: v.null(),
   handler: async (ctx, { table }) => {
-    if (await new Fan(ctx).touch(table)) {
-      await ctx.scheduler.runAfter(0, api.rows.touch, { table });
-    }
+    await new Pass(ctx).start({ pass: "touch", table });
     return null;
   },
 });

@@ -2,8 +2,8 @@ import type { WithoutSystemFields } from "convex/server";
 
 import { sha256Text } from "../lib/sha";
 import { IndexKey } from "../server/key";
-import { internal } from "./_generated/api";
 import { Allowance } from "./allowance";
+import { Pass } from "./pass";
 import type { Doc, Id, MutationCtx } from "./server";
 
 type Holder = Doc<"holders">;
@@ -36,14 +36,12 @@ const ROOTS = 64;
  * always reads it.
  *
  * A placement that bridges more roots than its transaction may merge or read merges the
- * contiguous run it read and is filed `pending`, out of every cluster; `rows.place` merges the
+ * contiguous run it read and is filed `pending`, out of every cluster; the place pass merges the
  * rest in bounded steps, files it, and then dirties its page, since a write fanned meanwhile
  * could not find it.
  */
 export class Holders {
   #merges = TRANSACTION_MERGES;
-  readonly #waiting = new Set<Id<"pages">>();
-  #sweeping = false;
 
   constructor(
     private readonly ctx: MutationCtx,
@@ -73,9 +71,7 @@ export class Holders {
     }
     if (await this.allowance.spent()) return false;
     await this.#insert({ ...document, pending: true });
-    if (this.#waiting.has(pageId)) return true;
-    this.#waiting.add(pageId);
-    await this.ctx.scheduler.runAfter(0, internal.rows.place, { pageId, settled: false });
+    await new Pass(this.ctx).start({ pass: "place", pageId, settled: false });
     return true;
   }
 
@@ -169,7 +165,7 @@ export class Holders {
 
   /**
    * Deletes `holder` and releases its place in its cluster. A cluster left empty is deleted by
-   * `rows.sweep`, which releases it from its parent in turn, so a removal reads one cluster
+   * the clusters pass, which releases it from its parent in turn, so a removal reads one cluster
    * whatever the tree's height.
    */
   async remove(holder: Holder): Promise<void> {
@@ -178,9 +174,8 @@ export class Holders {
     const cluster = await this.ctx.db.get("clusters", holder.cluster);
     if (cluster === null) return;
     await this.ctx.db.patch("clusters", cluster._id, { count: cluster.count - 1 });
-    if (cluster.count > 1 || this.#sweeping) return;
-    this.#sweeping = true;
-    await this.ctx.scheduler.runAfter(0, internal.rows.sweep, {});
+    if (cluster.count > 1) return;
+    await new Pass(this.ctx).start({ pass: "clusters" });
   }
 
   /** Deletes the empty clusters its allowance admits, releasing each from its parent; whether any were. */

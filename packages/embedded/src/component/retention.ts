@@ -1,19 +1,13 @@
 import type { Infer } from "convex/values";
 
 import { hostedError } from "../lib/error";
-import type { internal } from "./_generated/api";
-import { Reference } from "../lib/reference";
 import { Allowance } from "./allowance";
 import { CHUNK_SLICE } from "./blob";
 import { Fields } from "./merge/field";
 import type { collectedValidator, retentionReasonValidator, sweptValidator } from "./model";
+import { Pass } from "./pass";
 import type { Doc, Id, MutationCtx } from "./server";
 import { read as readTime } from "./time";
-
-// By name rather than through `internal`, whose value import is `convex/server`'s API proxy:
-// a replica runs this module in the browser.
-const COLLECT_PASS = Reference.make<typeof internal.protocol.collectPass>("protocol:collectPass");
-const SWEEP_PASS = Reference.make<typeof internal.protocol.sweepPass>("protocol:sweepPass");
 
 type Reason = Infer<typeof retentionReasonValidator>;
 type Collected = Infer<typeof collectedValidator>;
@@ -54,65 +48,20 @@ export class Retention {
     await this.schedule(hold.fieldId);
   }
 
-  /**
-   * Schedule one field's collection pass unless one is already in flight. The marker is read and
-   * written in this transaction, so two schedules racing on one field serialize and one of them
-   * finds the other's marker.
-   */
+  /** Starts one field's collection pass unless one is under way. */
   async schedule(fieldId: Id<"fields">, limit = COLLECT_SLICE): Promise<void> {
-    const running = await this.ctx.db
-      .query("passes")
-      .withIndex("by_fieldid", (q) => q.eq("fieldId", fieldId))
-      .first();
-    if (running !== null) return;
-    await this.ctx.db.insert("passes", { fieldId, limit });
-    await this.ctx.scheduler.runAfter(0, COLLECT_PASS, { fieldId });
-  }
-
-  /** One bounded step of a field's scheduled pass: reschedule until nothing is left to collect. */
-  async pass(fieldId: Id<"fields">): Promise<void> {
-    const marker = await this.ctx.db
-      .query("passes")
-      .withIndex("by_fieldid", (q) => q.eq("fieldId", fieldId))
-      .first();
-    if (marker === null) return;
-    const collected = await this.collect(fieldId, marker.limit);
-    if (!collected.isDone && collected.deleted > 0) {
-      await this.ctx.scheduler.runAfter(0, COLLECT_PASS, { fieldId });
-      return;
-    }
-    await this.ctx.db.delete("passes", marker._id);
-    await this.sweep();
+    await new Pass(this.ctx).start({ pass: "collect", fieldId, limit });
   }
 
   /**
-   * Schedule the orphan sweep unless one is in flight. A field's finished collection pass is what
-   * can leave a blob nothing names, so it schedules one; the marker serializes racing schedules.
+   * One bounded step of a field's collection pass, answering whether it goes on. A finished pass
+   * is what can leave a blob nothing names, so it starts the orphan sweep.
    */
-  async sweep(): Promise<void> {
-    if ((await this.#sweep()) !== null) return;
-    await this.ctx.db.insert("sweeps", { name: "orphans", cursor: null });
-    await this.ctx.scheduler.runAfter(0, SWEEP_PASS, {});
-  }
-
-  /** One bounded step of the orphan sweep: reschedule from its cursor until nothing is left. */
-  async sweepPass(): Promise<void> {
-    const marker = await this.#sweep();
-    if (marker === null) return;
-    const swept = await this.orphans(marker.cursor ?? null, COLLECT_SLICE);
-    if (!swept.isDone) {
-      await this.ctx.db.patch("sweeps", marker._id, { cursor: swept.cursor });
-      await this.ctx.scheduler.runAfter(0, SWEEP_PASS, {});
-      return;
-    }
-    await this.ctx.db.delete("sweeps", marker._id);
-  }
-
-  async #sweep(): Promise<Doc<"sweeps"> | null> {
-    return await this.ctx.db
-      .query("sweeps")
-      .withIndex("by_name", (q) => q.eq("name", "orphans"))
-      .first();
+  async pass(fieldId: Id<"fields">, limit: number): Promise<boolean> {
+    const collected = await this.collect(fieldId, limit);
+    if (!collected.isDone && collected.deleted > 0) return true;
+    await new Pass(this.ctx).start({ pass: "orphans", cursor: null });
+    return false;
   }
 
   /**
@@ -179,9 +128,9 @@ export class Retention {
 
   static #cursor(cursor: string | null): ["blobs" | "chunks", number] {
     if (cursor === null) return ["blobs", 0];
-    const [phase, at] = cursor.split(":");
-    const after = Number(at);
-    if ((phase !== "blobs" && phase !== "chunks") || !Number.isFinite(after)) {
+    const [phase, at, ...rest] = cursor.split(":");
+    const after = at === undefined || at === "" ? Number.NaN : Number(at);
+    if ((phase !== "blobs" && phase !== "chunks") || rest.length > 0 || !Number.isFinite(after)) {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An orphan sweep cursor is invalid.");
     }
     return [phase, after];

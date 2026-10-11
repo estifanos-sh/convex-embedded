@@ -54,6 +54,7 @@ import type * as merge_walk from "../merge/walk.js";
 import type * as merge_writer from "../merge/writer.js";
 import type * as model from "../model.js";
 import type * as pages from "../pages.js";
+import type * as pass from "../pass.js";
 import type * as protocol from "../protocol.js";
 import type * as pull from "../pull.js";
 import type * as replay from "../replay.js";
@@ -119,6 +120,7 @@ const fullApi: ApiFromModules<{
   "merge/writer": typeof merge_writer;
   model: typeof model;
   pages: typeof pages;
+  pass: typeof pass;
   protocol: typeof protocol;
   pull: typeof pull;
   replay: typeof replay;

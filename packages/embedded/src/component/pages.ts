@@ -2,10 +2,10 @@ import { v, type Infer } from "convex/values";
 
 import { hostedError } from "../lib/error";
 import { sha256Text } from "../lib/sha";
-import { internal } from "./_generated/api";
 import { Allowance } from "./allowance";
 import { Flags, type Building } from "./flags";
 import { Holders } from "./holders";
+import { Pass } from "./pass";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { WIRE_INBOX_PAGES } from "../contract/generated";
 
@@ -218,7 +218,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
   /**
    * Writes `pages`, the first over `replaces` when given, and answers their ids in order. A page
    * files its reads under its flag's building generation, keeping each holder it still reads,
-   * found by its digest, and publishes that generation once every read is filed; `rows.prune` then
+   * found by its digest, and publishes that generation once every read is filed; the prune pass then
    * deletes the earlier ones, which a write fanned meanwhile reaches without marking the page.
    * Until then the published read set stands, so the page stays found while it is registered.
    */
@@ -294,7 +294,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       if (through === undefined) {
         await flags.publish(flag, building.generation);
         if (flag.generation >= 0 || flag.building !== undefined)
-          await this.ctx.scheduler.runAfter(0, internal.rows.prune, { pageId: id });
+          await new Pass(this.ctx).start({ pass: "prune", pageId: id });
       } else {
         await flags.progress(flag, { ...building, through });
         registering = false;
@@ -356,13 +356,13 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     return true;
   }
 
-  /** Deletes a page; `rows.prune` deletes its holders. A page the replica does not hold is already closed. */
+  /** Deletes a page; its prune pass deletes its holders. A page the replica does not hold is already closed. */
   async delete(this: Pages<MutationCtx>, scope: Scope, id: Id<"pages">): Promise<boolean> {
     const page = await this.#owned(scope, id);
     if (page === null) return false;
     await new Flags(this.ctx).delete(id);
     await this.ctx.db.delete("pages", id);
-    await this.ctx.scheduler.runAfter(0, internal.rows.prune, { pageId: id });
+    await new Pass(this.ctx).start({ pass: "prune", pageId: id });
     return true;
   }
 

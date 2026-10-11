@@ -1,17 +1,12 @@
-import { v, type Infer } from "convex/values";
+import type { Infer } from "convex/values";
 
 import { Allowance } from "./allowance";
 import { Holders } from "./holders";
+import type { collectionValidator } from "./pass";
 import type { Doc, MutationCtx } from "./server";
 
 /** Holders one range of a collection slice reads. */
 const COLLECT_HOLDERS = 256;
-
-/** What a collection pass removes: every page of a retired epoch, or of a removed replica. */
-export const collectionValidator = v.union(
-  v.object({ epoch: v.number() }),
-  v.object({ identity: v.optional(v.string()), replicaId: v.string() }),
-);
 
 type Selection = Infer<typeof collectionValidator>;
 

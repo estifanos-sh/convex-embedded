@@ -137,28 +137,10 @@ export const schedule = internalMutation({
   },
 });
 
-export const collectPass = internalMutation({
-  args: { fieldId: v.id("fields") },
-  returns: v.null(),
-  handler: async (ctx, args) => {
-    await new Retention(ctx).pass(args.fieldId);
-    return null;
-  },
-});
-
 export const orphans = internalMutation({
   args: { cursor: v.union(v.string(), v.null()), limit: v.number() },
   returns: sweptValidator,
   handler: (ctx, args) => new Retention(ctx).orphans(args.cursor, args.limit),
-});
-
-export const sweepPass = internalMutation({
-  args: {},
-  returns: v.null(),
-  handler: async (ctx) => {
-    await new Retention(ctx).sweepPass();
-    return null;
-  },
 });
 
 /**

@@ -16,7 +16,7 @@ export interface Building {
  * the page's published generation, whose holders are its read set, and the registration in
  * progress (`building`) toward the next: a run files its holders under the building generation,
  * a retry of the same read set resumes past `through`, and the building generation is published
- * only once every holder is filed, after which `rows.prune` deletes the earlier ones.
+ * only once every holder is filed, after which its prune pass deletes the earlier ones.
  */
 export class Flags<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}

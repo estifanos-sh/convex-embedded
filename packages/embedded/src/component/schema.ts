@@ -1,6 +1,7 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
+import { workValidator } from "./pass";
 import { shapeValidator, storedPageValidator } from "./pages";
 import { revisionOriginValidator, revisionStatusValidator } from "../contract/revision";
 import {
@@ -173,15 +174,6 @@ export default defineSchema({
   })
     .index("by_tokenhash", ["tokenHash"])
     .index("by_replicaid_and_mutationid", ["replicaId", "mutationId"]),
-
-  /**
-   * Each sweep in flight, so nothing starts a second chain of passes beside it: the orphan sweep
-   * a finished collection pass starts, at the cursor its next slice resumes from.
-   */
-  sweeps: defineTable({
-    name: v.literal("orphans"),
-    cursor: v.optional(v.union(v.string(), v.null())),
-  }).index("by_name", ["name"]),
 
   /**
    * The provenance of a row a replica inserted: who inserted it, under which mutation and
@@ -437,10 +429,8 @@ export default defineSchema({
     .index("by_fieldid_and_checkpointid_and_expiresat", ["fieldId", "checkpointId", "expiresAt"])
     .index("by_fieldid_and_expiresat", ["fieldId", "expiresAt"]),
 
-  /** One field's collection pass in flight, so a second schedule starts no second pass. */
-  passes: defineTable({ fieldId: v.id("fields"), limit: v.number() }).index("by_fieldid", [
-    "fieldId",
-  ]),
+  /** Each pass in flight, by the one key its work names, with where its next step resumes. */
+  passes: defineTable({ key: v.string(), work: workValidator }).index("by_key", ["key"]),
   /**
    * The C2 arena's pages, per field: each tree's leaves keyed by position, and under `root` its
    * directories and causal page.
