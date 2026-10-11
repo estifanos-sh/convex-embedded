@@ -42,6 +42,7 @@ import {
   EmbeddedHostedDependencyError,
   EmbeddedHostedWriteIndeterminateError,
   EmbeddedOfflineError,
+  StoreEndedError,
   reportListenerError,
 } from "../lib/error";
 import { randomId } from "../lib/random";
@@ -559,6 +560,23 @@ export class EmbeddedClient {
    */
   close(): Promise<void> {
     return this.closing.run(() => this.shutdown());
+  }
+
+  /**
+   * Makes every write the client committed before the call durable: the store's log is synced,
+   * in the browser by the tab that leads the store, so a power cut after it resolves drops none
+   * of them. A store with nothing appended since its last sync syncs nothing, and one running in
+   * memory (`durable: false`) resolves at once.
+   *
+   * @returns Resolves once those writes are synced.
+   * @throws {@link EmbeddedError} `EMBEDDED_COMMIT_INDETERMINATE` when the sync fails, which ends
+   * the store instance, and `EMBEDDED_STORE_ENDED` once the client or its store has ended.
+   */
+  async flush(): Promise<void> {
+    if (this.closed) throw new StoreEndedError();
+    if (!this.opened) return;
+    const { runner } = await this.current();
+    await runner.merge.wal.fence.write();
   }
 
   private async shutdown(): Promise<void> {

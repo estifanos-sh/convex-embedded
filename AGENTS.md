@@ -924,7 +924,9 @@ A refused write is never lost, and it is recovered through revisions alone:
 Every collaborative group a refused write authored also stays held on its device as `Rejected`,
 bytes and all.
 
-`flush` fences local durability only. `close` is idempotent and terminal; a store's close
+`flush` fences local durability only: `client.flush()` resolves once every write the client
+committed before it is synced, in the browser by the store's leader for every tab, and at once on a
+store in memory (`durable: false`), with nothing to sync. `close` is idempotent and terminal; a store's close
 captures its target, the log's end when close is called, and refuses every later commit
 `EMBEDDED_STORE_ENDED`. It fences every commit up to the target and runs its shutdown checkpoint
 to the target, never past it, in bounded steps, and rejects rather than drops a failure. A failed
