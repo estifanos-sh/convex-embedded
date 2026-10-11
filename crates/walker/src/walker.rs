@@ -8,9 +8,11 @@
 //!
 //! The port follows `josephg/eg-walker-reference` (`src/index.ts`, BSD-2-Clause) item for item,
 //! on runs: a run of items shares a state, and an insertion's later items have the item before
-//! them as left origin, so a scan past concurrent items takes a run at a time.
+//! them as left origin, so a scan past concurrent items takes a run at a time. Siblings under one
+//! left origin and right parent are indexed by rank, so an insertion into a gap many concurrent
+//! insertions share starts its scan past the last that ranks before it, never at the first.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::graph::{Lv, Side};
 use crate::log::{Edit, Log};
@@ -41,10 +43,14 @@ pub enum Length {
     Common(u32),
 }
 
-/// A replay's state: its transient order, what each deletion it applied deleted, and the version
-/// it stands at.
+/// A replay's state: its transient order, the insertions it placed under each left origin and
+/// right parent, what each deletion it applied deleted, and the version it stands at.
 pub struct Walker {
     tree: Tree,
+    /// Each placed insertion that does not continue the event before it, as its left origin,
+    /// right parent and rank: siblings under one pair stand in the order in rank order, since
+    /// each was placed among the others by rank and every one was concurrent with the next.
+    siblings: BTreeSet<(Lv, Lv, (u32, Lv))>,
     targets: BTreeMap<Lv, Target>,
     version: Vec<Lv>,
 }
@@ -66,6 +72,7 @@ impl Walker {
     pub fn new(version: Vec<Lv>, len: u32) -> Self {
         Self {
             tree: Tree::placeholder(len),
+            siblings: BTreeSet::new(),
             targets: BTreeMap::new(),
             version,
         }
@@ -195,11 +202,24 @@ impl Walker {
             .tree
             .item(cursor)
             .is_some_and(|at| self.tree.span(at).cur == NOT_YET);
+        let rank = log.rank(id);
         if concurrent {
             let left_rank = self.tree.rank(left);
             let right_rank = self.tree.rank_right(right);
             let mut scan = cursor;
             let mut scan_end = end;
+            // Every item from the cursor to the last sibling ranking before the new item is in the
+            // left origin's subtree and concurrent with it, so the scan passes them without
+            // stopping, and nothing it carries survives passing a sibling: it resumes past it.
+            if let Some(at) = self
+                .sibling(log, left, right, rank)
+                .and_then(|sibling| self.tree.find(sibling))
+            {
+                scan = self.tree.past(at);
+                scan_end = self.tree.before(Count::End, scan);
+                dest = scan;
+                end = scan_end;
+            }
             let mut scanning = false;
             while let Some(other) = self.tree.item(scan) {
                 let held = *self.tree.span(other);
@@ -224,7 +244,7 @@ impl Walker {
                     } else {
                         self.tree.rank_right(held.right)
                     };
-                    if other_right == right_rank && log.rank(id) < log.rank(held.id + other.item) {
+                    if other_right == right_rank && rank < log.rank(held.id + other.item) {
                         break;
                     }
                     scanning = other_right < right_rank;
@@ -239,6 +259,9 @@ impl Walker {
                 }
             }
         }
+        if left.checked_add(1) != Some(id) {
+            self.siblings.insert((left, right, rank));
+        }
         self.tree.insert(
             dest,
             Span {
@@ -251,6 +274,30 @@ impl Walker {
             },
         );
         u32::try_from(end).unwrap_or(u32::MAX)
+    }
+
+    /// The last sibling under `left` and `right` ranking before `rank`: a listed insertion, or
+    /// the item after `left` in its run, which has `left` as its left origin without being listed.
+    fn sibling<C: Clone>(&self, log: &Log<C>, left: Lv, right: Lv, rank: (u32, Lv)) -> Option<Lv> {
+        let listed = self
+            .siblings
+            .range((left, right, (0, 0))..(left, right, rank))
+            .next_back()
+            .map(|(_, _, (_, id))| *id);
+        let next = left.checked_add(1).filter(|next| {
+            self.tree.find(*next).is_some_and(|at| {
+                let span = self.tree.span(at);
+                span.left_at(at.item) == left && span.right == right
+            }) && log.rank(*next) < rank
+        });
+        match (listed, next) {
+            (Some(listed), Some(next)) => Some(if log.rank(listed) < log.rank(next) {
+                next
+            } else {
+                listed
+            }),
+            (listed, next) => listed.or(next),
+        }
     }
 
     /// Delete `len` items at current positions `low..low + len`: events `from..` of the run at

@@ -2,12 +2,15 @@
  * Eg-walker's replay (Gentle & Kleppmann, *Collaborative Text Editing with Eg-walker*, EuroSys
  * 2025, §3.2–3.6) with FugueMax placement (Weidner, Gentle & Kleppmann, *The Art of the Fugue*,
  * Def. 4 and §IV) and the log sequence as the tie-break, on runs of items. It follows
- * `josephg/eg-walker-reference` (`src/index.ts`, BSD-2-Clause) item for item.
+ * `josephg/eg-walker-reference` (`src/index.ts`, BSD-2-Clause) item for item. Siblings under one
+ * left origin and right parent are indexed by rank, so an insertion into a gap many concurrent
+ * insertions share starts its scan past the last that ranks before it, never at the first.
  * `crates/walker/src/walker.rs` is the same walker: the device runs that one, the deployment
  * this, and `tool bench --race merge` holds them to one output.
  */
 import { Side } from "./graph";
 import type { Log } from "./log";
+import { Siblings } from "./siblings";
 import { INSERTED, leftAt, NONE, NOT_YET, PLACEHOLDER, Tree } from "./tree";
 
 /** One operation of the end version's content: what a replay emits. */
@@ -39,6 +42,12 @@ function pushReversed(list: [number, number][], start: number, end: number): voi
 
 export class Walker {
   readonly tree: Tree;
+  /**
+   * Each placed insertion that does not continue the event before it, by left origin and right
+   * parent: siblings under one pair stand in the order in rank order, since each was placed among
+   * the others by rank and every one was concurrent with the next.
+   */
+  readonly #siblings = new Map<number, Map<number, Siblings>>();
   /** Each deletion run applied, by its first event, ascending. */
   readonly #targets: Target[] = [];
 
@@ -142,6 +151,17 @@ export class Walker {
       const rightRank = tree.rankRight(right);
       let scan = cursor;
       let scanEnd = end;
+      // Every item from the cursor to the last sibling ranking before the new item is in the left
+      // origin's subtree and concurrent with it, so the scan passes them without stopping, and
+      // nothing it carries survives passing a sibling: it resumes past it.
+      const sibling = this.#sibling(log, id, left, right);
+      const at = sibling === undefined ? undefined : tree.find(sibling);
+      if (at !== undefined) {
+        scan = tree.past(at);
+        scanEnd = tree.before("end", scan);
+        dest = scan;
+        end = scanEnd;
+      }
       let scanning = false;
       for (;;) {
         const other = tree.item(scan);
@@ -166,8 +186,31 @@ export class Walker {
         }
       }
     }
+    if (left === NONE || left + 1 !== id) {
+      let byRight = this.#siblings.get(left);
+      if (byRight === undefined) this.#siblings.set(left, (byRight = new Map()));
+      let siblings = byRight.get(right);
+      if (siblings === undefined) byRight.set(right, (siblings = new Siblings()));
+      siblings.add(log, id);
+    }
     tree.insert(dest, { id, len, left, right, cur: INSERTED, end: false });
     return end;
+  }
+
+  /**
+   * The last sibling under `left` and `right` ranking before `id`: a listed insertion, or the item
+   * after `left` in its run, which has `left` as its left origin without being listed.
+   */
+  #sibling<C>(log: Log<C>, id: number, left: number, right: number): number | undefined {
+    const listed = this.#siblings.get(left)?.get(right)?.floor(log, id);
+    if (left === NONE) return listed;
+    const next = left + 1;
+    const at = this.tree.find(next);
+    if (at === undefined) return listed;
+    const span = this.tree.span(at);
+    if (leftAt(span, at.at) !== left || span.right !== right || !log.ranksBefore(next, id))
+      return listed;
+    return listed === undefined || log.ranksBefore(listed, next) ? next : listed;
   }
 
   /** Delete `len` items at current positions `low..low + len`, events `from..` of a run. */
