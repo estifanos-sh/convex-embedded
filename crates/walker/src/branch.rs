@@ -52,15 +52,23 @@ impl<C: Clone> Sequence<C> for Vec<C> {
 pub struct Branch<S> {
     pub content: S,
     pub version: Vec<Lv>,
+    /// The items the log's empty version holds: a snapshot's, where the replica installed one.
+    root: u32,
     walker: Option<Walker>,
 }
 
 impl<S> Branch<S> {
     #[must_use]
     pub const fn new(content: S, version: Vec<Lv>) -> Self {
+        Self::rooted(content, version, 0)
+    }
+
+    #[must_use]
+    pub const fn rooted(content: S, version: Vec<Lv>, root: u32) -> Self {
         Self {
             content,
             version,
+            root,
             walker: None,
         }
     }
@@ -93,7 +101,10 @@ impl<S> Branch<S> {
             walker = Walker::build(
                 log,
                 &self.version,
-                Length::Branch(self.content.len()),
+                Length::Rooted {
+                    shown: self.content.len(),
+                    root: self.root,
+                },
                 version,
                 &mut outs,
             );

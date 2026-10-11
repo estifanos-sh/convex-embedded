@@ -41,9 +41,12 @@ struct Target {
 /// itself, as the sequenced log stores each prefix's length. `Root` names a log whose every event
 /// stands past one placeholder of that length: the replay starts from it and replays every event,
 /// with no walk back to find a common version (one writer's branch, as protocol v19 §4.4 reads it).
+/// `Rooted` is `Branch` for a log whose empty version holds `root` items, as a replica that
+/// installed a snapshot and authored on it holds its events.
 #[derive(Clone, Copy, Debug)]
 pub enum Length {
     Branch(usize),
+    Rooted { shown: usize, root: u32 },
     Common(u32),
     Root(u32),
 }
@@ -465,19 +468,21 @@ impl Walker {
         branch: &[Lv],
         length: Length,
     ) -> Self {
-        let shown = match length {
+        let (shown, root) = match length {
             Length::Common(exact) | Length::Root(exact) => {
                 let mut walker = Self::new(common, exact);
                 walker.replay(log, ranges);
                 return walker;
             }
-            Length::Branch(shown) => shown,
+            Length::Branch(shown) => (shown, 0),
+            Length::Rooted { shown, root } => (shown, root),
         };
-        let bound = if common.is_empty() {
-            0
-        } else {
-            branch.iter().max().map_or(0, |max| max + 1)
-        };
+        let bound = root
+            + if common.is_empty() {
+                0
+            } else {
+                branch.iter().max().map_or(0, |max| max + 1)
+            };
         let mut walker = Self::new(common.clone(), bound);
         walker.replay(log, ranges);
         let extra = walker.tree.count(Count::End).saturating_sub(shown as u64);
