@@ -253,7 +253,7 @@ impl Builder {
         self.unsynced += self.buffered as u64;
         self.buffered = 0;
         if self.unsynced >= SYNC_EVERY {
-            self.file.sync()?;
+            self.file.order()?;
             self.unsynced = 0;
         }
         Ok(())
@@ -373,7 +373,7 @@ impl Builder {
                     chunk.extend_from_slice(&MAGIC.to_le_bytes());
                     self.file.write(self.at + tail.written, chunk)?;
                     chunk.clear();
-                    self.file.sync().map_err(|_| Error::Indeterminate)?;
+                    self.file.order().map_err(|_| Error::Indeterminate)?;
                     tail.stage = Stage::Whole;
                     FOOTER
                 }

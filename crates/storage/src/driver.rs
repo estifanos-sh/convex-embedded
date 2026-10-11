@@ -13,8 +13,8 @@ fn not_run() -> StorageError {
 }
 
 // The engine's resident memory is its block cache, `CACHE` bytes of decoded blocks, and its
-// memtables: the keys of the current log and of one frozen while it folds, with some 40 bytes an
-// entry beside them; every value stays in the log, at most about twice `BACKLOG` of it.
+// memtables: the keys and values of the current log and of one frozen while it folds, with some
+// 45 bytes an entry beside them, at most about twice `BACKLOG` of them.
 // Maintenance scales with the backlog and holds its laws at any size: a step is a sixteenth of
 // it, a store of `S` bytes keeps `log3(S / BACKLOG) + 1` levels and rewrites each byte once a
 // level, and a commit pays twice the levels in work a byte, so each threefold shrink of the
@@ -44,6 +44,11 @@ const BACKLOG: u64 = 8 * 1024 * 1024;
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 const CACHE: usize = 32 * 1024 * 1024;
 
+/// Files a store's pool holds, on every host: the browser worker opens as many OPFS sync access
+/// handles, enough for a store of ten levels, where `WebKit` refuses one past about 250.
+#[cfg(not(target_arch = "wasm32"))]
+const SLOTS: usize = 48;
+
 /// Bytes of engine work one frame of a host's step budget stands for.
 const FRAME: u64 = 2048;
 
@@ -69,13 +74,12 @@ struct Open {
 impl Driver {
     pub(crate) fn open(path: &str) -> Result<Self, StorageError> {
         let io = Self::io(path)?;
-        #[cfg(target_arch = "wasm32")]
-        if !path.starts_with(":memory:") {
-            // The pool is the store's alone, so its files are named for no path: a store's pool
-            // copied to another path, as a crash image is, opens as the same store.
-            return Self::named(io, "store");
+        if path.starts_with(":memory:") {
+            return Self::open_on(path, io);
         }
-        Self::open_on(path, io)
+        // The pool is the store's alone, so its files are named for no path: a store's pool
+        // copied to another path, as a crash image is, opens as the same store.
+        Self::named(io, "store")
     }
 
     fn io(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
@@ -88,34 +92,57 @@ impl Driver {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let path = std::path::Path::new(path);
-            if std::fs::metadata(path).is_ok_and(|held| held.len() > 0) {
-                return Err(StorageError::Layout(
-                    "the path holds a SQL database, not a store on the log-structured engine; the store was preserved"
-                        .to_owned(),
-                ));
-            }
-            let dir = path
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-                .unwrap_or_else(|| std::path::Path::new("."));
-            Ok(Arc::new(lsm::FsIo::open(dir).map_err(engine)?))
+            Self::pool(path)
         }
+    }
+
+    /// The file pool at `path`, as the browser's: the path itself and `SLOTS - 1` files beside
+    /// it, each named `{path}-{n}`, made once and reused, so a fold or merge creates and unlinks
+    /// no file. A slot another format wrote, a SQL database among them, refuses the open.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pool(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
+        let at = std::path::Path::new(path);
+        let dir = at
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let files = lsm::FsIo::open(dir).map_err(engine)?;
+        let slots = Self::slots(path)
+            .map(|slot| lsm::Io::open(&files, Self::name(&slot)))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(engine)?;
+        let pool = lsm::PoolIo::open(slots).map_err(|error| match error {
+            lsm::Error::Corrupt { .. } => {
+                StorageError::Layout(format!("{error}; the store was preserved"))
+            }
+            other => engine(other),
+        })?;
+        Ok(Arc::new(pool))
+    }
+
+    /// The paths of the pool's files: the browser worker registers the same names.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn slots(path: &str) -> impl Iterator<Item = String> + '_ {
+        (0..SLOTS).map(move |slot| {
+            if slot == 0 {
+                path.to_owned()
+            } else {
+                format!("{path}-{slot}")
+            }
+        })
     }
 
     /// Deletes the store at `path`: the engine's files, and a SQL database an earlier layout left
     /// at the path itself with its log and shared memory.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn delete(path: &str) -> Result<(), StorageError> {
-        let at = std::path::Path::new(path);
-        let dir = at
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| std::path::Path::new("."));
-        let io = lsm::FsIo::open(dir).map_err(engine)?;
-        lsm::Engine::delete(&io, Self::name(path)).map_err(engine)?;
-        for suffix in ["", "-wal", "-shm"] {
-            let file = format!("{path}{suffix}");
+        // The manifest goes first, so a delete cut short leaves a pool that opens empty.
+        if let Ok(io) = Self::pool(path) {
+            lsm::Engine::delete(io.as_ref(), "store").map_err(engine)?;
+        }
+        let files =
+            Self::slots(path).chain(["-wal", "-shm"].map(|suffix| format!("{path}{suffix}")));
+        for file in files {
             match std::fs::remove_file(&file) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                     return Err(engine(lsm::Error::Io {

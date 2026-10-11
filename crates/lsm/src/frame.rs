@@ -21,34 +21,10 @@ pub(crate) enum Op {
     Range(Box<[u8]>, Box<[u8]>),
 }
 
-/// Where one value sits in the log: its offset and length.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Place {
-    pub(crate) at: u64,
-    pub(crate) len: u32,
-}
-
-/// Advances `at` past `op` as the frame encodes it, answering where its second field (a
-/// write's value) starts, relative to the frame's start.
-pub(crate) fn place(at: &mut usize, op: &Op) -> usize {
-    let (key, second) = match op {
-        Op::Write(key, second) | Op::Range(key, second) => (key, Some(second)),
-        Op::Delete(key) => (key, None),
-    };
-    *at += 1 + width(key.len()) + key.len();
-    if let Some(second) = second {
-        *at += width(second.len());
-        let start = *at;
-        *at += second.len();
-        return start;
-    }
-    *at
-}
-
-/// One operation as its frame holds it, borrowed from the frame's bytes; a write carries
-/// where its value starts in the frame.
+/// One operation as its frame holds it, borrowed from the frame's bytes.
+#[derive(Clone, Copy)]
 pub(crate) enum Framed<'a> {
-    Write(&'a [u8], &'a [u8], usize),
+    Write(&'a [u8], &'a [u8]),
     Delete(&'a [u8]),
     Range(&'a [u8], &'a [u8]),
 }
@@ -93,18 +69,19 @@ fn field(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
     Ok((field, &bytes[end..]))
 }
 
-/// One entry a scan reads where the engine keeps it, without copying it: borrowed from a
-/// memtable, its value read from the log, or a slot of a decoded segment block.
+/// One entry a scan reads: borrowed from a transaction, copied out of a memtable, or a slot of
+/// a decoded segment block.
 pub(crate) enum Item<'a> {
     Borrowed(&'a [u8], Option<&'a [u8]>),
-    Logged(&'a [u8], Option<Vec<u8>>),
+    Owned(Vec<u8>, Option<Vec<u8>>),
     Block(Arc<Block>, usize),
 }
 
 impl Item<'_> {
     pub(crate) fn key(&self) -> &[u8] {
         match self {
-            Self::Borrowed(key, _) | Self::Logged(key, _) => key,
+            Self::Borrowed(key, _) => key,
+            Self::Owned(key, _) => key,
             Self::Block(block, at) => block.key(*at),
         }
     }
@@ -113,7 +90,7 @@ impl Item<'_> {
     pub(crate) fn value(&self) -> Option<&[u8]> {
         match self {
             Self::Borrowed(_, value) => *value,
-            Self::Logged(_, value) => value.as_deref(),
+            Self::Owned(_, value) => value.as_deref(),
             Self::Block(block, at) => block.value(*at),
         }
     }
@@ -183,8 +160,7 @@ fn ops(frame: &[u8]) -> Result<Vec<Framed<'_>>, Error> {
         let (op, rest) = match kind {
             WRITE => {
                 let (value, rest) = field(rest)?;
-                let at = frame.len() - rest.len() - value.len();
-                (Framed::Write(key, value, at), rest)
+                (Framed::Write(key, value), rest)
             }
             RANGE => {
                 let (upper, rest) = field(rest)?;

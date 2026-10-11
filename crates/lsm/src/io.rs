@@ -24,6 +24,12 @@ pub trait File: Send + Sync {
     fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, Error>;
     fn write(&self, at: u64, bytes: &[u8]) -> Result<(), Error>;
     fn sync(&self) -> Result<(), Error>;
+    /// Orders every write made so far before every later one, on any file, without making them
+    /// durable: a power cut keeps a prefix of the writes in the order they were ordered, and the
+    /// next [`Self::sync`] makes them durable. A host with no cheaper barrier syncs.
+    fn order(&self) -> Result<(), Error> {
+        self.sync()
+    }
     fn size(&self) -> Result<u64, Error>;
     fn truncate(&self, size: u64) -> Result<(), Error>;
 }

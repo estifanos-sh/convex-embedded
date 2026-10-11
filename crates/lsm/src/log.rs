@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use crate::checksum::Running;
-use crate::frame::{self, Framed, Op, Place, HEADER};
-use crate::memtable::Memtable;
+use crate::frame::{self, Framed, Op, HEADER};
 use crate::{Error, File, Io};
 
 /// Bytes an open reads, and a commit encodes, at a time: a log is replayed through one window,
@@ -94,15 +93,19 @@ impl Log {
         format!("{base}.log.{generation}")
     }
 
-    /// The log, and a memtable of every frame it holds applied in commit order.
-    pub(crate) fn open(io: &dyn Io, name: &str, first: u64) -> Result<(Self, Memtable), Error> {
+    /// The log, handing each operation of every frame it holds to `apply`, in commit order.
+    pub(crate) fn open(
+        io: &dyn Io,
+        name: &str,
+        first: u64,
+        apply: &mut dyn FnMut(Framed<'_>),
+    ) -> Result<Self, Error> {
         let file = io.open(name)?;
         let size = file.size()?;
         let mut window = Window {
             bytes: Vec::new(),
             start: 0,
         };
-        let mut memtable = Memtable::default();
         let mut end = 0;
         let mut next = first;
         while let Some(bytes) = window.frame(file.as_ref(), end, size)? {
@@ -110,68 +113,30 @@ impl Log {
                 break;
             };
             for op in ops {
-                match op {
-                    Framed::Write(key, value, place) => {
-                        memtable.write(key, Some(Self::place(end, place, value.len())));
-                    }
-                    Framed::Delete(key) => memtable.write(key, None),
-                    Framed::Range(lower, upper) => memtable.delete_range(lower, upper),
-                }
+                apply(op);
             }
             end += length as u64;
             next += 1;
         }
         drop(window);
         // Bytes an earlier run wrote may still be in the page cache alone, so the first fence
-        // syncs them, unless the cut synced them here.
-        let mut synced = 0;
+        // syncs them; the cut only orders itself before the next frame written.
+        let synced = 0;
         if end < size {
             file.truncate(end)?;
-            file.sync().map_err(|_| Error::Indeterminate)?;
-            synced = end;
+            file.order().map_err(|_| Error::Indeterminate)?;
         }
-        Ok((
-            Self {
-                file,
-                end,
-                next,
-                synced,
-            },
-            memtable,
-        ))
+        Ok(Self {
+            file,
+            end,
+            next,
+            synced,
+        })
     }
 
-    /// Where a value of `len` bytes at `at` in the frame written at `base` sits in the log.
-    fn place(base: u64, at: usize, len: usize) -> Place {
-        Place {
-            at: base + at as u64,
-            len: frame::length(len),
-        }
-    }
-
-    /// Applies one frame, written at `base`, to `memtable`.
-    fn apply(memtable: &mut Memtable, base: u64, ops: &[Op]) {
-        let mut at = HEADER;
-        for op in ops {
-            let place = frame::place(&mut at, op);
-            match op {
-                Op::Write(key, value) => {
-                    memtable.write(key, Some(Self::place(base, place, value.len())));
-                }
-                Op::Delete(key) => memtable.write(key, None),
-                Op::Range(lower, upper) => memtable.delete_range(lower, upper),
-            }
-        }
-    }
-
-    /// Appends `ops` as one frame and applies them to `memtable`. A failed write answers
-    /// `Withdrawn` once its frame is cut, and a failed sync or cut `Indeterminate`.
-    pub(crate) fn append(
-        &mut self,
-        ops: &[Op],
-        memtable: &mut Memtable,
-        durable: bool,
-    ) -> Result<(), Error> {
+    /// Appends `ops` as one frame. A failed write answers `Withdrawn` once its frame is cut, and
+    /// a failed sync or cut `Indeterminate`.
+    pub(crate) fn append(&mut self, ops: &[Op], durable: bool) -> Result<(), Error> {
         let size = frame::size(ops);
         if self.write(ops, size).is_err() {
             // A write that reports failure may have landed in part or whole, and a later sync
@@ -182,13 +147,11 @@ impl Log {
                 Err(_) => Error::Indeterminate,
             });
         }
-        let base = self.end;
         self.end += (HEADER + size) as u64;
         self.next += 1;
         if durable {
             self.sync()?;
         }
-        Self::apply(memtable, base, ops);
         Ok(())
     }
 
@@ -241,21 +204,10 @@ impl Log {
         Ok(())
     }
 
-    /// The value at `place`.
-    pub(crate) fn read(&self, place: Place) -> Result<Vec<u8>, Error> {
-        let mut value = Vec::new();
-        self.read_into(place, &mut value)?;
-        Ok(value)
-    }
-
-    /// The value at `place`, into `value`, whose allocation a caller reading many reuses.
-    pub(crate) fn read_into(&self, place: Place, value: &mut Vec<u8>) -> Result<(), Error> {
-        value.clear();
-        value.resize(place.len as usize, 0);
-        if self.file.read(place.at, value)? != value.len() {
-            return Err(Error::corrupt("log", "a value past the log's end"));
-        }
-        Ok(())
+    /// Orders the log's writes before every later write, as a freeze needs before a manifest
+    /// names the next log; only a fence's [`Self::sync`] makes them durable.
+    pub(crate) fn order(&self) -> Result<(), Error> {
+        self.file.order().map_err(|_| Error::Indeterminate)
     }
 
     pub(crate) fn sync(&mut self) -> Result<(), Error> {

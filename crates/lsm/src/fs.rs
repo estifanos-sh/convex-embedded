@@ -45,7 +45,7 @@ impl Io for FsIo {
         #[cfg(unix)]
         if created {
             fs::File::open(&self.dir)
-                .and_then(|dir| dir.sync_all())
+                .and_then(|dir| barrier(&dir))
                 .map_err(|_| Error::Indeterminate)?;
         }
         #[cfg(not(unix))]
@@ -79,6 +79,25 @@ impl Io for FsIo {
             .try_exists()
             .map_err(|error| failed(name, &error))
     }
+}
+
+/// Orders `file`'s writes before every later one. On Apple, where a sync is `F_FULLFSYNC`, a whole
+/// device cache flush, it is `F_BARRIERFSYNC`: the file's writes go to the device ordered before
+/// every later one, and the next full sync of any file makes them durable. Elsewhere a sync.
+#[cfg(target_vendor = "apple")]
+fn barrier(file: &fs::File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: `fcntl` with `F_BARRIERFSYNC` reads only the descriptor, which `file` holds open
+    // for the call.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn barrier(file: &fs::File) -> std::io::Result<()> {
+    file.sync_all()
 }
 
 impl File for FsFile {
@@ -128,6 +147,10 @@ impl File for FsFile {
         self.file
             .sync_data()
             .map_err(|error| failed(&self.name, &error))
+    }
+
+    fn order(&self) -> Result<(), Error> {
+        barrier(&self.file).map_err(|error| failed(&self.name, &error))
     }
 
     fn size(&self) -> Result<u64, Error> {

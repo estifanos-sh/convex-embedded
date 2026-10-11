@@ -137,6 +137,6 @@ impl<'e> Maintenance<'e> {
     /// commits answer `Closing`, and steps drain the fold to the target. Answers the target.
     pub fn close(&self) -> Result<(u64, u64), Error> {
         let mut state = self.engine.state()?;
-        Engine::close_capture(&mut state)
+        self.engine.close_capture(&mut state)
     }
 }

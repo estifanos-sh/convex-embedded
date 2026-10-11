@@ -1,17 +1,16 @@
-use std::collections::BTreeMap;
 use std::ops::Bound;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::cache::Cache;
-use crate::filter;
-use crate::frame::{Item, Op, Place, Source};
+use crate::frame::{Framed, Op};
 use crate::log::Log;
 use crate::maintenance::{Maintenance, Phase};
 use crate::manifest::{Manifest, Slots};
-use crate::memtable::{Memtable, Spot};
 use crate::merge::Merge;
 use crate::range::{Layer, Ranges};
-use crate::segment::{Builder, Reach, Run, Segment};
+use crate::segment::{Builder, Segment};
+use crate::version::{Mem, Version};
 use crate::{Error, Io};
 
 /// Bytes of fold and merge work a commit pays for each byte it appends, at least: tiering
@@ -120,6 +119,11 @@ pub struct Engine {
     options: Options,
     cache: Arc<Cache>,
     state: Mutex<State>,
+    /// The version readers pin: the lock is held only to clone or swap the `Arc`, never across
+    /// a read, a commit or a maintenance step.
+    current: Mutex<Arc<Version>>,
+    /// Whether durability became unknown and the engine answers nothing more.
+    ended: AtomicBool,
 }
 
 /// A merge under way: its run's segments, the segment it writes, and the last key written, where
@@ -145,7 +149,7 @@ struct Job {
 /// written into a segment in slices, and reads see it between the two.
 struct Frozen {
     log: Log,
-    memtable: Memtable,
+    mem: Mem,
     generation: u64,
     fold: Option<Fold>,
 }
@@ -161,11 +165,16 @@ struct Fold {
 }
 
 pub(crate) struct State {
-    /// Where in the current log each key's newest value sits.
-    memtable: Memtable,
+    /// The current log's writes and deletions, every value resident.
+    live: Mem,
     frozen: Option<Frozen>,
     /// Newest first.
-    segments: Vec<Segment>,
+    segments: Vec<Arc<Segment>>,
+    /// Segments a merge replaced that a pinned version may still read: each file goes once
+    /// nothing but this list holds it.
+    retired: Vec<Arc<Segment>>,
+    /// The stamp of the last operation applied: each operation of a commit takes the next.
+    stamp: u64,
     pub(crate) log: Log,
     slots: Slots,
     pub(crate) manifest: Manifest,
@@ -214,25 +223,35 @@ impl Engine {
         let segments = manifest
             .segments
             .iter()
-            .map(|id| Segment::open(io.as_ref(), name, *id, &cache))
+            .map(|id| Segment::open(io.as_ref(), name, *id, &cache).map(Arc::new))
             .collect::<Result<Vec<_>, _>>()?;
+        let mut stamp = 0;
         let frozen = manifest
             .frozen
             .map(|(generation, first)| {
-                Log::open(io.as_ref(), &Log::name(name, generation), first).map(
-                    |(log, memtable)| Frozen {
-                        log,
-                        memtable,
-                        generation,
-                        fold: None,
+                let mut mem = Mem::default();
+                Log::open(
+                    io.as_ref(),
+                    &Log::name(name, generation),
+                    first,
+                    &mut |op| {
+                        Self::replay(&mut mem, op, &mut stamp);
                     },
                 )
+                .map(|log| Frozen {
+                    log,
+                    mem,
+                    generation,
+                    fold: None,
+                })
             })
             .transpose()?;
-        let (log, memtable) = Log::open(
+        let mut live = Mem::default();
+        let log = Log::open(
             io.as_ref(),
             &Log::name(name, manifest.generation),
             manifest.first,
+            &mut |op| Self::replay(&mut live, op, &mut stamp),
         )?;
         Self::collect(io.as_ref(), name, &manifest);
         let next = manifest
@@ -240,28 +259,92 @@ impl Engine {
             .iter()
             .max()
             .map_or(1, |newest| newest + 1);
+        let state = State {
+            live,
+            frozen,
+            segments,
+            retired: Vec::new(),
+            stamp,
+            log,
+            slots,
+            manifest,
+            ended: false,
+            retry: 0,
+            debt: 0,
+            phase: Phase::Open,
+            stepping: false,
+            jobs: Vec::new(),
+            next,
+            commits: 0,
+        };
+        let current = Mutex::new(Arc::new(Self::snapshot(&state)));
         Ok(Self {
             name: name.to_owned(),
             options,
             cache,
-            state: Mutex::new(State {
-                memtable,
-                frozen,
-                segments,
-                log,
-                slots,
-                manifest,
-                ended: false,
-                retry: 0,
-                debt: 0,
-                phase: Phase::Open,
-                stepping: false,
-                jobs: Vec::new(),
-                next,
-                commits: 0,
-            }),
+            state: Mutex::new(state),
+            current,
+            ended: AtomicBool::new(false),
             io,
         })
+    }
+
+    /// Applies one replayed operation to `mem`, stamped next.
+    fn replay(mem: &mut Mem, op: Framed<'_>, stamp: &mut u64) {
+        *stamp += 1;
+        match op {
+            Framed::Write(key, value) => mem.write(key, Some(value), *stamp),
+            Framed::Delete(key) => mem.write(key, None, *stamp),
+            Framed::Range(lower, upper) => mem.delete_range(lower, upper, *stamp),
+        }
+    }
+
+    /// What `state` holds, as a version readers pin.
+    fn snapshot(state: &State) -> Version {
+        Version {
+            live: state.live.clone(),
+            frozen: state.frozen.as_ref().map(|frozen| frozen.mem.clone()),
+            segments: state.segments.iter().cloned().collect(),
+            stamp: state.stamp,
+            commits: state.commits,
+            closed: state.phase == Phase::Closed,
+        }
+    }
+
+    /// Publishes what `state` holds to readers, and lets go of each replaced segment no pinned
+    /// version still reads.
+    fn publish(&self, state: &mut State) {
+        let version = Arc::new(Self::snapshot(state));
+        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = version;
+        let io = self.io.as_ref();
+        let cache = &self.cache;
+        let name = &self.name;
+        state.retired.retain(|segment| {
+            if Arc::strong_count(segment) > 1 {
+                return true;
+            }
+            io.delete(&Segment::name(name, segment.id)).ok();
+            cache.delete(segment.id);
+            false
+        });
+    }
+
+    /// Ends the engine: durability became unknown, and nothing answers after.
+    fn end(&self, state: &mut State) {
+        state.ended = true;
+        self.ended.store(true, Ordering::Release);
+    }
+
+    /// The version a reader reads, pinned: it stands whatever commits or steps follow.
+    pub(crate) fn pin(&self) -> Result<Arc<Version>, Error> {
+        if self.ended.load(Ordering::Acquire) {
+            return Err(Error::Ended);
+        }
+        let version = Arc::clone(&self.current.lock().unwrap_or_else(PoisonError::into_inner));
+        if version.closed {
+            return Err(Error::Closing);
+        }
+        Ok(version)
     }
 
     /// Deletes every segment and log of the store that `manifest` does not name: what a crash
@@ -301,19 +384,10 @@ impl Engine {
         Ok(state)
     }
 
-    /// The state, for a read: a closed engine has let go of what it held and answers none.
-    fn readable(&self) -> Result<MutexGuard<'_, State>, Error> {
-        let state = self.state()?;
-        if state.phase == Phase::Closed {
-            return Err(Error::Closing);
-        }
-        Ok(state)
-    }
-
     /// The engine's version: it moves with every commit and nothing else, so two reads under one
     /// version read one state. Folds and merges move no value and leave it.
     pub fn version(&self) -> Result<u64, Error> {
-        Ok(self.readable()?.commits)
+        Ok(self.pin()?.commits)
     }
 
     pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
@@ -322,110 +396,25 @@ impl Engine {
         Ok(out)
     }
 
-    /// Hands the live value of `key` to `visit`, borrowed from where the engine keeps it;
-    /// answers whether there was one.
+    /// Hands the live value of `key` to `visit`; answers whether there was one.
     pub(crate) fn read_with(
         &self,
         key: &[u8],
         admit: Admit,
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, Error> {
-        let state = self.readable()?;
-        let frozen = state
-            .frozen
-            .as_ref()
-            .map(|frozen| (&frozen.memtable, &frozen.log));
-        for (layer, log) in std::iter::once((&state.memtable, &state.log)).chain(frozen) {
-            match layer.get(key) {
-                Some(None) => return Ok(false),
-                Some(Some(place)) => {
-                    visit(&log.read(place)?);
-                    return Ok(true);
-                }
-                None => {}
-            }
-        }
-        let mut live = false;
-        let hash = filter::hash(key);
-        for segment in &state.segments {
-            let held = segment.read(key, hash, admit, &mut |value| {
-                if let Some(value) = value {
-                    visit(value);
-                    live = true;
-                }
-            })?;
-            if held {
-                return Ok(live);
-            }
-            if segment.ranges().covers(key) {
-                return Ok(false);
-            }
-        }
-        Ok(false)
+        self.pin()?.read_with(key, admit, visit)
     }
 
-    /// Hands the live value of each of `keys` to `visit` with its position among them, borrowed
-    /// from where the engine keeps it, under one lock. Keys in ascending order share their
-    /// lookups: a key the memtable walk reaches within `STEPS` entries of the last, or one within
-    /// the block a segment last decoded, is found without a seek, so a batch of neighbouring keys
-    /// costs about one seek per block it spans. Answers the seeks it made.
+    /// Hands the live value of each of `keys` to `visit` with its position among them, from one
+    /// pinned version. Answers the seeks it made.
     pub(crate) fn read_many(
         &self,
         overlay: &Layer,
         keys: &[&[u8]],
         visit: &mut dyn FnMut(usize, &[u8]),
     ) -> Result<usize, Error> {
-        let state = self.readable()?;
-        let mut walks = vec![Walk::new(&state.memtable, &state.log)];
-        if let Some(frozen) = &state.frozen {
-            walks.push(Walk::new(&frozen.memtable, &frozen.log));
-        }
-        let mut held: Vec<Option<Run>> = state.segments.iter().map(|_| None).collect();
-        let last = keys.last().copied().unwrap_or_default();
-        let mut seeks = 0;
-        let mut logged = Vec::new();
-        let mut previous: Option<&[u8]> = None;
-        'keys: for (at, &key) in keys.iter().enumerate() {
-            let ascending = previous.is_some_and(|previous| previous < key);
-            previous = Some(key);
-            match overlay.points.get(key) {
-                Some(Some(value)) => {
-                    visit(at, value);
-                    continue;
-                }
-                Some(None) => continue,
-                None if overlay.ranges.covers(key) => continue,
-                None => {}
-            }
-            for walk in &mut walks {
-                match walk.find(key, ascending, &mut seeks) {
-                    Some(None) => continue 'keys,
-                    Some(Some(place)) => {
-                        walk.log.read_into(place, &mut logged)?;
-                        visit(at, &logged);
-                        continue 'keys;
-                    }
-                    None => {}
-                }
-            }
-            let reach = Reach {
-                last,
-                remaining: keys.len() - at,
-            };
-            let hash = filter::hash(key);
-            for (segment, block) in state.segments.iter().zip(&mut held) {
-                let found =
-                    segment.read_near(key, hash, block, reach, &mut seeks, &mut |value| {
-                        if let Some(value) = value {
-                            visit(at, value);
-                        }
-                    })?;
-                if found || segment.ranges().covers(key) {
-                    break;
-                }
-            }
-        }
-        Ok(seeks)
+        self.pin()?.read_many(overlay, keys, visit)
     }
 
     /// A scan with `overlay`'s writes and deletions over what the engine holds.
@@ -451,100 +440,19 @@ impl Engine {
         Ok(out)
     }
 
-    /// Whether no key lies within the bounds, which `BTreeMap::range` refuses by panicking.
-    fn crossed(lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> bool {
-        match (lower, upper) {
-            (Bound::Included(low), Bound::Included(high)) => low > high,
-            (
-                Bound::Included(low) | Bound::Excluded(low),
-                Bound::Included(high) | Bound::Excluded(high),
-            ) => low >= high,
-            _ => false,
-        }
-    }
-
-    /// Hands up to `limit` live entries within the bounds to `visit`, in `order`, each borrowed
-    /// from where the engine keeps it, so a caller copies only what it keeps.
+    /// Hands up to `limit` live entries within the bounds to `visit`, in `order`, from one
+    /// pinned version.
     pub(crate) fn visit_over(
         &self,
         overlay: &Layer,
-        (lower, upper): (Bound<&[u8]>, Bound<&[u8]>),
+        bounds: (Bound<&[u8]>, Bound<&[u8]>),
         order: Order,
         limit: usize,
         admit: Admit,
         visit: &mut dyn FnMut(&[u8], &[u8]),
     ) -> Result<(), Error> {
-        let state = self.readable()?;
-        if Self::crossed(lower, upper) {
-            return Ok(());
-        }
-        let descending = order == Order::Desc;
-        let mut sources = vec![
-            Self::ordered(&overlay.points, lower, upper, descending),
-            Self::logged(&state.memtable, &state.log, lower, upper, descending),
-        ];
-        let mut ranges = vec![&overlay.ranges, &state.memtable.ranges];
-        if let Some(frozen) = &state.frozen {
-            sources.push(Self::logged(
-                &frozen.memtable,
-                &frozen.log,
-                lower,
-                upper,
-                descending,
-            ));
-            ranges.push(&frozen.memtable.ranges);
-        }
-        let readahead = Segment::readahead(state.segments.len());
-        for segment in &state.segments {
-            sources.push(segment.range(lower, upper, descending, readahead, admit));
-            ranges.push(segment.ranges());
-        }
-        let mut visited = 0;
-        for item in Merge::new(sources, ranges, descending) {
-            if visited >= limit {
-                break;
-            }
-            let item = item?;
-            if let Some(value) = item.value() {
-                visit(item.key(), value);
-                visited += 1;
-            }
-        }
-        Ok(())
-    }
-
-    /// The memtable's entries within the bounds, each value read from the log.
-    fn logged<'a>(
-        memtable: &'a Memtable,
-        log: &'a Log,
-        lower: Bound<&'a [u8]>,
-        upper: Bound<&'a [u8]>,
-        descending: bool,
-    ) -> Source<'a> {
-        Box::new(
-            memtable
-                .range(lower, upper, descending)
-                .map(move |(key, held)| match held {
-                    None => Ok(Item::Borrowed(key, None)),
-                    Some(place) => Ok(Item::Logged(key, Some(log.read(place)?))),
-                }),
-        )
-    }
-
-    fn ordered<'a>(
-        entries: &'a BTreeMap<Box<[u8]>, Option<Box<[u8]>>>,
-        lower: Bound<&'a [u8]>,
-        upper: Bound<&'a [u8]>,
-        descending: bool,
-    ) -> Source<'a> {
-        let range = entries
-            .range::<[u8], _>((lower, upper))
-            .map(|(key, value)| Ok(Item::Borrowed(key, value.as_deref())));
-        if descending {
-            Box::new(range.rev())
-        } else {
-            Box::new(range)
-        }
+        self.pin()?
+            .visit_over(overlay, bounds, order, limit, admit, visit)
     }
 
     /// A transaction over the engine: its reads see its own writes, and its commit is one frame.
@@ -562,19 +470,27 @@ impl Engine {
         if state.phase != Phase::Open {
             return Err(Error::Closing);
         }
-        // Counted before the append: a failed one may have moved the memtable.
+        // Counted before the append: a failed one may have moved the log.
         state.commits += 1;
-        let State { log, memtable, .. } = &mut *state;
-        let before = log.size();
-        let appended = log.append(&batch.ops, memtable, durable);
-        // The memtable holds its own copy, so the batch goes before maintenance runs.
-        drop(batch);
-        if let Err(error) = appended {
+        let before = state.log.size();
+        if let Err(error) = state.log.append(&batch.ops, durable) {
             if error == Error::Indeterminate {
-                state.ended = true;
+                self.end(&mut state);
             }
+            self.publish(&mut state);
             return Err(error);
         }
+        for op in &batch.ops {
+            state.stamp += 1;
+            let stamp = state.stamp;
+            match op {
+                Op::Write(key, value) => state.live.write(key, Some(value), stamp),
+                Op::Delete(key) => state.live.write(key, None, stamp),
+                Op::Range(lower, upper) => state.live.delete_range(lower, upper, stamp),
+            }
+        }
+        // The memtable holds its own copy, so the batch goes before maintenance runs.
+        drop(batch);
         let appended = state.log.size().saturating_sub(before);
         let pace = self.pace(&state);
         state.debt = state.debt.saturating_add(appended.saturating_mul(pace));
@@ -584,13 +500,14 @@ impl Engine {
         if state.log.size() >= state.retry {
             match self.pay(&mut state, appended, pace) {
                 Ok(()) => state.retry = 0,
-                Err(Error::Indeterminate) => state.ended = true,
+                Err(Error::Indeterminate) => self.end(&mut state),
                 Err(_) => {
                     self.abandon(&mut state);
                     state.retry = state.log.size() + self.options.backlog / 8;
                 }
             }
         }
+        self.publish(&mut state);
         Ok(())
     }
 
@@ -616,9 +533,15 @@ impl Engine {
 
     pub(crate) fn step_locked(&self, state: &mut State, budget: usize) -> Result<Step, Error> {
         state.stepping = false;
+        let stepped = self.step_published(state, budget);
+        self.publish(state);
+        stepped
+    }
+
+    fn step_published(&self, state: &mut State, budget: usize) -> Result<Step, Error> {
         match self.stepped(state, budget) {
             Err(Error::Indeterminate) => {
-                state.ended = true;
+                self.end(state);
                 Err(Error::Indeterminate)
             }
             Err(error) => {
@@ -627,8 +550,7 @@ impl Engine {
             }
             Ok(work) => {
                 state.debt = state.debt.saturating_sub(work as u64);
-                if state.phase != Phase::Open && state.frozen.is_none() && state.memtable.is_empty()
-                {
+                if state.phase != Phase::Open && state.frozen.is_none() && state.live.is_empty() {
                     self.abandon(state);
                     state.phase = Phase::Closed;
                     state.segments = Vec::new();
@@ -648,7 +570,7 @@ impl Engine {
         match state.phase {
             Phase::Closed => Ok(0),
             Phase::Closing { .. } => {
-                if state.frozen.is_none() && !state.memtable.is_empty() {
+                if state.frozen.is_none() && !state.live.is_empty() {
                     self.freeze(state)?;
                 }
                 let (work, progress) = self.fold_step(state, budget)?;
@@ -694,7 +616,8 @@ impl Engine {
     /// pace while it does, and the newest merges run first, so the hold ends soon: the bound
     /// grows with the store's depth.
     fn held(&self, state: &State) -> bool {
-        state.segments.len() + state.jobs.len() >= self.bound(state) && Self::merging(state)
+        state.segments.len() + state.jobs.len() + state.retired.len() >= self.bound(state)
+            && Self::merging(state)
     }
 
     /// The segments and merge outputs a fold may add to: the option's bound, raised to three per
@@ -745,7 +668,7 @@ impl Engine {
     }
 
     /// The newest segments, those newer than every merge under way.
-    fn free(state: &State) -> &[Segment] {
+    fn free(state: &State) -> &[Arc<Segment>] {
         let end = state
             .jobs
             .first()
@@ -785,7 +708,7 @@ impl Engine {
         }
         let inputs = members.iter().map(|segment| segment.id).collect();
         let total = members.iter().map(|segment| segment.work).sum();
-        let keys = members.iter().map(Segment::keys).sum();
+        let keys = members.iter().map(|segment| segment.keys()).sum();
         let id = state.next;
         state.next += 1;
         let builder = match Builder::open(self.io.as_ref(), &self.name, id, keys) {
@@ -842,6 +765,7 @@ impl Engine {
             .inputs
             .iter()
             .filter_map(|id| state.segments.iter().find(|segment| segment.id == *id))
+            .map(|segment| &**segment)
             .collect();
         let mut written: usize = 0;
         let finished = job.exhausted || {
@@ -913,10 +837,10 @@ impl Engine {
         };
         state.slots.publish(&next)?;
         state.manifest = next;
-        for replaced in state.segments.splice(run, std::iter::once(segment)) {
-            self.io.delete(&Segment::name(&self.name, replaced.id))?;
-            self.cache.delete(replaced.id);
-        }
+        let replaced = state
+            .segments
+            .splice(run, std::iter::once(Arc::new(segment)));
+        state.retired.extend(replaced);
         Ok((written, true))
     }
 
@@ -937,7 +861,7 @@ impl Engine {
         let mut state = self.state()?;
         let synced = state.log.sync();
         if synced.is_err() {
-            state.ended = true;
+            self.end(&mut state);
         }
         synced
     }
@@ -947,14 +871,14 @@ impl Engine {
     fn fresh(io: &dyn Io, name: &str) -> Result<(), Error> {
         let file = io.open(name)?;
         file.truncate(0)?;
-        file.sync().map_err(|_| Error::Indeterminate)
+        file.order().map_err(|_| Error::Indeterminate)
     }
 
     /// Freezes the log for a sliced fold: syncs it, starts the next log, and publishes a manifest
     /// naming both, so later commits land in the next log while the frozen one is folded.
     fn freeze(&self, state: &mut State) -> Result<(), Error> {
         let io = self.io.as_ref();
-        state.log.sync()?;
+        state.log.order()?;
         let generation = state.manifest.generation + 1;
         let name = Log::name(&self.name, generation);
         let next = Manifest {
@@ -972,11 +896,11 @@ impl Engine {
             }
             return Err(error);
         }
-        let (log, _) = Log::open(io, &name, next.first)?;
+        let log = Log::open(io, &name, next.first, &mut |_| {})?;
         let retired = std::mem::replace(&mut state.manifest, next);
         state.frozen = Some(Frozen {
             log: std::mem::replace(&mut state.log, log),
-            memtable: std::mem::take(&mut state.memtable),
+            mem: std::mem::take(&mut state.live),
             generation: retired.generation,
             fold: None,
         });
@@ -1017,7 +941,7 @@ impl Engine {
         }
         match sliced {
             Ok((work, Some(segment))) => {
-                state.segments.insert(0, segment);
+                state.segments.insert(0, Arc::new(segment));
                 self.io.delete(&Log::name(&self.name, frozen.generation))?;
                 Ok((work, Progress::Done))
             }
@@ -1049,7 +973,7 @@ impl Engine {
             let id = state.next;
             state.next += 1;
             let builder =
-                match Builder::open(self.io.as_ref(), &self.name, id, frozen.memtable.len()) {
+                match Builder::open(self.io.as_ref(), &self.name, id, frozen.mem.memtable.len()) {
                     Ok(builder) => builder,
                     Err(error) => {
                         self.io.delete(&Segment::name(&self.name, id)).ok();
@@ -1064,10 +988,7 @@ impl Engine {
             });
         }
         let Frozen {
-            log,
-            memtable,
-            fold: slot,
-            ..
+            mem, fold: slot, ..
         } = frozen;
         let Some(fold) = slot.as_mut() else {
             return Ok((0, None));
@@ -1080,27 +1001,21 @@ impl Engine {
                 .map_or(Bound::Unbounded, Bound::Excluded);
             let mut last = None;
             let mut exhausted = true;
-            let mut logged = Vec::new();
-            for (key, held) in memtable.range(lower, Bound::Unbounded, false) {
-                let size = held.map_or(0, |place| place.len as usize);
-                let cost = key.len() + size + 9;
+            for item in mem.source(lower, Bound::Unbounded, false, u64::MAX) {
+                let item = item?;
+                let (key, value) = (item.key(), item.value());
+                let cost = key.len() + value.map_or(0, <[u8]>::len) + 9;
                 if work > 0 && work.saturating_add(cost) > budget {
                     exhausted = false;
                     break;
                 }
-                match held {
-                    None => fold.builder.push(key, None)?,
-                    Some(place) => {
-                        log.read_into(place, &mut logged)?;
-                        fold.builder.push(key, Some(&logged))?;
-                    }
-                }
+                fold.builder.push(key, value)?;
                 work += cost;
                 fold.read += cost as u64;
-                last = Some(key);
+                last = Some(key.to_vec());
             }
-            if let Some(last) = last {
-                fold.after = Some(last.to_vec());
+            if last.is_some() {
+                fold.after = last;
             }
             fold.exhausted = exhausted;
             if !exhausted {
@@ -1109,7 +1024,7 @@ impl Engine {
         }
         let (sealed, whole) = fold
             .builder
-            .seal(&memtable.ranges, budget.saturating_sub(work))?;
+            .seal(&mem.ranges.merged, budget.saturating_sub(work))?;
         work += sealed;
         if !whole {
             return Ok((work, None));
@@ -1126,7 +1041,7 @@ impl Engine {
     /// whatever the sizes of its folds, and rewrites each byte about as often. A run must only
     /// reach half: one that had to reach the whole would never merge a fold slightly smaller than
     /// the one before, and a store of shrinking folds would keep one segment per fold.
-    fn tier(segments: &[Segment]) -> Option<std::ops::Range<usize>> {
+    fn tier(segments: &[Arc<Segment>]) -> Option<std::ops::Range<usize>> {
         let mut total = segments.first()?.work;
         let mut end = 1;
         while let Some(older) = segments.get(end) {
@@ -1160,23 +1075,25 @@ impl Engine {
         let mut state = self.state()?;
         self.abandon(&mut state);
         state.phase = Phase::Closed;
-        state.memtable = Memtable::default();
+        state.live = Mem::default();
         state.frozen = None;
         state.segments = Vec::new();
+        state.retired = Vec::new();
+        self.publish(&mut state);
         self.cache.clear();
         Self::delete(self.io.as_ref(), &self.name)
     }
 
     /// Captures the close target and syncs the log to it: answers the target, or the one an
     /// earlier close captured.
-    pub(crate) fn close_capture(state: &mut State) -> Result<(u64, u64), Error> {
+    pub(crate) fn close_capture(&self, state: &mut State) -> Result<(u64, u64), Error> {
         if let Phase::Closing { target } = state.phase {
             return Ok(target);
         }
         let target = (state.manifest.generation, state.log.next());
         let synced = state.log.sync();
         if synced.is_err() {
-            state.ended = true;
+            self.end(state);
         }
         synced?;
         if state.phase == Phase::Open {
@@ -1206,67 +1123,6 @@ enum Progress {
     Pending,
     /// The file bound holds the fold back until the merges under way finish.
     Held,
-}
-
-/// Entries a batched read steps a memtable walk forward before it seeks instead.
-const STEPS: usize = 8;
-
-/// A batched read's place in one memtable: the entry at or after the last key it looked up.
-struct Walk<'a> {
-    memtable: &'a Memtable,
-    log: &'a Log,
-    cursor: Option<Spot>,
-    /// Whether the walk has sought yet: before it has, `cursor` is no place.
-    placed: bool,
-}
-
-impl<'a> Walk<'a> {
-    fn new(memtable: &'a Memtable, log: &'a Log) -> Self {
-        Self {
-            memtable,
-            log,
-            cursor: None,
-            placed: false,
-        }
-    }
-
-    /// What the memtable holds for `key`: `Some(None)` when it deletes it, `None` when it says
-    /// nothing. A key `ascending` past the last one walks on from it, within `STEPS` entries.
-    #[expect(
-        clippy::option_option,
-        reason = "a layer that deletes a key and one that says nothing of it differ"
-    )]
-    fn find(&mut self, key: &[u8], ascending: bool, seeks: &mut usize) -> Option<Option<Place>> {
-        let memtable = self.memtable;
-        if !memtable.is_empty() {
-            let seek = |seeks: &mut usize| {
-                *seeks += 1;
-                memtable.seek(key)
-            };
-            let mut cursor = if ascending && self.placed {
-                self.cursor
-            } else {
-                seek(seeks)
-            };
-            let mut steps = 0;
-            while let Some(spot) = cursor.filter(|spot| memtable.entry(*spot).0 < key) {
-                if steps == STEPS {
-                    cursor = seek(seeks);
-                    break;
-                }
-                cursor = memtable.after(spot);
-                steps += 1;
-            }
-            self.cursor = cursor;
-            self.placed = true;
-            if let Some((held, value)) = cursor.map(|spot| memtable.entry(spot)) {
-                if held == key {
-                    return Some(value);
-                }
-            }
-        }
-        memtable.ranges.covers(key).then_some(None)
-    }
 }
 
 /// Writes staged over an engine. Dropping it abandons them.

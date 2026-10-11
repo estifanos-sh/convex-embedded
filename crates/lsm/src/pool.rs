@@ -83,7 +83,7 @@ impl Io for PoolIo {
             let file = &self.slots[free];
             file.truncate(0)?;
             file.write(0, &header)?;
-            file.sync().map_err(|_| Error::Indeterminate)?;
+            file.order().map_err(|_| Error::Indeterminate)?;
             names[free] = Some(name.to_owned());
             free
         };
@@ -97,7 +97,7 @@ impl Io for PoolIo {
         if let Some(slot) = names.iter().position(|held| held.as_deref() == Some(name)) {
             let file = &self.slots[slot];
             file.truncate(0)?;
-            file.sync().map_err(|_| Error::Indeterminate)?;
+            file.order().map_err(|_| Error::Indeterminate)?;
             names[slot] = None;
         }
         Ok(())
@@ -129,6 +129,10 @@ impl File for PoolFile {
 
     fn sync(&self) -> Result<(), Error> {
         self.slot.sync()
+    }
+
+    fn order(&self) -> Result<(), Error> {
+        self.slot.order()
     }
 
     fn size(&self) -> Result<u64, Error> {

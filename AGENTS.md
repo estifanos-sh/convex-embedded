@@ -917,13 +917,19 @@ mobile library's) runs those idle steps itself between jobs, checking its queue 
 paces maintenance by a timer: the browser's `Recovery` issues each step the machine asks for as one
 store job behind those already queued, and one idle wake when a run of steps ends. Only a log past
 its backlog, or a close, calls for a fold: an idle wake runs work already under way or called for
-and never creates any. The log is synced only by a fence (`flush`, close, a FULL commit) or to order
-a fold (the log is synced before a manifest names the next), and a fence with nothing appended
-since the last sync syncs nothing, so one sync answers every fence of a drained queue. A fold at the
+and never creates any. The log is synced only by a fence (`flush`, close, a FULL commit), and a
+fence with nothing appended since the last sync syncs nothing, so one sync answers every fence of a
+drained queue. Maintenance only orders its writes (the log before the manifest naming the next, a
+segment before the manifest naming it, a manifest before the files it retires). A fold at the
 file bound waits on the merges under way. The engine sizes that bound to the store's depth, four
-segments and merge outputs per level, within what its files hold: the browser's OPFS pool keeps 48
-sync access handles, enough for a store of ten levels, and WebKit refuses one past about 250. So at any depth the files stay within the
-bound and the logs an open replays within three backlogs. Each appended byte is written about once
+segments and merge outputs per level, within what its files hold: every host's store is a pool of 48 files
+(in the browser, OPFS sync access handles), reused rather than created and unlinked by each fold
+and merge, enough for a store of ten levels, and WebKit refuses one past about 250. So at any depth the files stay within the
+bound and the logs an open replays within three backlogs. A read pins the engine's version (the
+live memtable up to its last commit, the frozen one and the segments), swapped whole by each
+commit, fold and merge, and takes no engine lock: the memtable has one writer and readers on any
+thread (LevelDB's contract), and holds its values, about twice the backlog at most, so no read
+touches the log; a segment a merge replaces is deleted once no pinned version reads it. Each appended byte is written about once
 per level of the store; a merge orders its sources by a heap, a logarithm of them in comparisons per
 entry; and it caches each block it writes over blocks reads were hitting, so a merge keeps the hot
 set cached.
@@ -931,12 +937,12 @@ set cached.
 A power cut keeps each file's synced bytes plus any subset of its later writes. These hold for
 every such cut after every file operation, reopened:
 
-| Law       | Guarantee                                                                                                                                         |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Fence     | A write is durable once `flush` or `close` returns, or once a migration's FULL cutover commit returns. A leader fence is not a durability point.  |
-| Atomicity | Every image holds a prefix of committed transactions, each whole, and accepts, fences, and checkpoints later work.                                |
-| Order     | A checkpoint syncs the WAL before its first database write, and the database before it restarts, truncates, or publishes the log as backfilled.   |
-| Ownership | The statement that starts a checkpoint owns it: its reset, drop, interrupt, or failure drains the IO, then releases the guards; nothing else can. |
+| Law       | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fence     | A write is durable once `flush` or `close` returns, or once a migration's FULL cutover commit returns: a fence syncs the log (`F_FULLFSYNC` on Apple, which flushes the device cache, so everything written before it is durable). Maintenance syncs only to order its writes (`F_BARRIERFSYNC` on Apple): a power cut may lose its latest fold or merge, which the log or the segments before it still hold, never a commit a fence returned. A leader fence is not a durability point. |
+| Atomicity | Every image holds a prefix of committed transactions, each whole, and accepts, fences, and checkpoints later work.                                                                                                                                                                                                                                                                                                                                                                       |
+| Order     | A checkpoint syncs the WAL before its first database write, and the database before it restarts, truncates, or publishes the log as backfilled.                                                                                                                                                                                                                                                                                                                                          |
+| Ownership | The statement that starts a checkpoint owns it: its reset, drop, interrupt, or failure drains the IO, then releases the guards; nothing else can.                                                                                                                                                                                                                                                                                                                                        |
 
 A browser leader's fence is visible to the origin's peers once written and need not survive a
 power cut: only in-browser peers read it and a power cut ends every one of them, so its write

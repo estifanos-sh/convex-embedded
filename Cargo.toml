@@ -62,6 +62,7 @@ futures-util = "0.3"
 getrandom04 = { version = "0.4", package = "getrandom" }
 heap = { path = "crates/heap" }
 imbl = "7"
+libc = "0.2"
 jni = { version = "0.22", default-features = false }
 loro = "1"
 lsm = { path = "crates/lsm" }

@@ -55,7 +55,7 @@ impl Slots {
             ));
         }
         self.file.write((manifest.version % 2) * SLOT, &bytes)?;
-        self.file.sync().map_err(|_| Error::Indeterminate)
+        self.file.order().map_err(|_| Error::Indeterminate)
     }
 }
 
