@@ -137,12 +137,6 @@ impl Memtable {
             .map_or(0, |word| word.load(Ordering::Relaxed))
     }
 
-    fn store(&self, address: u64, at: usize, value: u64) {
-        if let Some(word) = self.word(address, at) {
-            word.store(value, Ordering::Relaxed);
-        }
-    }
-
     /// Takes `words` fresh words of the arena; answers their address.
     fn take(&self, cursor: &mut Cursor, words: usize) -> u64 {
         if cursor.room - cursor.used < words || cursor.chunks == 0 {
@@ -166,13 +160,22 @@ impl Memtable {
         address
     }
 
-    /// Writes `bytes` into the words from `at` of the record at `address`, eight a word.
-    fn fill(&self, address: u64, at: usize, bytes: &[u8]) {
-        for (index, piece) in bytes.chunks(8).enumerate() {
-            let mut word = [0u8; 8];
-            word[..piece.len()].copy_from_slice(piece);
-            self.store(address, at + index, u64::from_le_bytes(word));
+    /// Writes each of `words` into the words of `record` from `at`, in order.
+    fn fill(record: &[AtomicU64], at: usize, words: impl Iterator<Item = u64>) {
+        for (word, value) in record.get(at..).unwrap_or_default().iter().zip(words) {
+            word.store(value, Ordering::Relaxed);
         }
+    }
+
+    /// `bytes` as words of eight, the last padded with zeros, each read by `word`.
+    fn words(bytes: &[u8], word: fn([u8; 8]) -> u64) -> impl Iterator<Item = u64> + '_ {
+        let (whole, rest) = bytes.as_chunks::<8>();
+        let last = (!rest.is_empty()).then(|| {
+            let mut padded = [0u8; 8];
+            padded[..rest.len()].copy_from_slice(rest);
+            word(padded)
+        });
+        whole.iter().map(move |chunk| word(*chunk)).chain(last)
     }
 
     /// Appends the `len` bytes held from word `at` of the record at `address` to `out`.
@@ -194,18 +197,15 @@ impl Memtable {
     /// A node of `height` levels for `key` whose chain starts at `chain`, linked nowhere yet.
     fn node(&self, cursor: &mut Cursor, key: &[u8], height: usize, chain: u64) -> u64 {
         let address = self.take(cursor, NODE_LINKS + height + key.len().div_ceil(8));
-        self.store(
-            address,
-            NODE_SHAPE,
-            ((key.len() as u64) << 8) | height as u64,
+        let record = self.record(address);
+        let head = [((key.len() as u64) << 8) | height as u64, chain];
+        Self::fill(record, NODE_SHAPE, head.into_iter());
+        Self::fill(record, NODE_LINKS, std::iter::repeat_n(NIL, height));
+        Self::fill(
+            record,
+            NODE_LINKS + height,
+            Self::words(key, u64::from_be_bytes),
         );
-        self.store(address, NODE_CHAIN, chain);
-        for level in 0..height {
-            self.store(address, NODE_LINKS + level, NIL);
-        }
-        for (index, piece) in key.chunks(8).enumerate() {
-            self.store(address, NODE_LINKS + height + index, Self::piece(piece));
-        }
         address
     }
 
@@ -213,14 +213,14 @@ impl Memtable {
     fn version(&self, cursor: &mut Cursor, value: Option<&[u8]>, stamp: u64, older: u64) -> u64 {
         let bytes = value.unwrap_or_default();
         let address = self.take(cursor, VERSION_VALUE + bytes.len().div_ceil(8));
-        self.store(address, VERSION_STAMP, stamp);
-        self.store(
-            address,
-            VERSION_SHAPE,
-            bytes.len() as u64 | if value.is_some() { WRITE } else { 0 },
+        let record = self.record(address);
+        let shape = bytes.len() as u64 | if value.is_some() { WRITE } else { 0 };
+        Self::fill(record, VERSION_STAMP, [stamp, shape, older].into_iter());
+        Self::fill(
+            record,
+            VERSION_VALUE,
+            Self::words(bytes, u64::from_le_bytes),
         );
-        self.store(address, VERSION_OLDER, older);
-        self.fill(address, VERSION_VALUE, bytes);
         address
     }
 

@@ -101,11 +101,7 @@ impl Mem {
     /// Every entry past `lower` (all with `None`), ascending, its value `None` for a deletion,
     /// until `visit` answers false, as a fold writes them: the newest version of each key, read
     /// into buffers the walk reuses.
-    pub(crate) fn walk(
-        &self,
-        lower: Option<&[u8]>,
-        visit: &mut Fold<'_>,
-    ) -> Result<(), Error> {
+    pub(crate) fn walk(&self, lower: Option<&[u8]>, visit: &mut Fold<'_>) -> Result<(), Error> {
         let memtable = &*self.memtable;
         let ranges = &*self.ranges;
         let mut value = Vec::new();
