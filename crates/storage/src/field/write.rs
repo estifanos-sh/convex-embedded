@@ -13,6 +13,7 @@ use merge::engine::Engine;
 use merge::protocol::{Address, CanonicalValue, ContainerKind};
 use merge::token::IdentityKind;
 use merge::{NodeId, OperationId};
+use rustc_hash::{FxHashMap, FxHashSet};
 use value::{Object, Value};
 
 use super::commands::{
@@ -212,8 +213,8 @@ impl<'a> Writer<'a> {
         self.map(
             root,
             keys,
-            &object(Some(before))?,
-            &object(Some(after))?,
+            object(Some(before))?,
+            object(Some(after))?,
             false,
         )
     }
@@ -623,7 +624,7 @@ impl<'a> Writer<'a> {
                 }
                 Ok(())
             }
-            Shape::Map(keys) => self.map(held, keys, &object(before)?, &object(after)?, fresh),
+            Shape::Map(keys) => self.map(held, keys, object(before)?, object(after)?, fresh),
             Shape::List(item) => match item.as_ref() {
                 Shape::Map(keys) => self.list(held, keys, before, after, fresh),
                 _ => self.values(held, before, after, fresh),
@@ -965,7 +966,7 @@ impl<'a> Writer<'a> {
                 Some(element) => {
                     let ranked = rank;
                     rank += 1;
-                    if stays.contains(&ranked) {
+                    if stays.contains(ranked) {
                         at = At::After(element.position);
                     } else {
                         at =
@@ -1002,24 +1003,26 @@ impl<'a> Writer<'a> {
         } else {
             self.elements(target)?
         };
-        let index: HashMap<&str, usize> = elements
+        let index: FxHashMap<&str, usize> = elements
             .iter()
             .enumerate()
             .map(|(at, (id, _))| (id.as_str(), at))
             .collect();
-        let previous: HashMap<String, Object> = items(before)?
+        // An item keeps its `_id` among its keys: a map's diff never writes a nested `_id`.
+        let previous: FxHashMap<&str, &Object> = listed(before)?
             .into_iter()
             .map(|(id, value)| (id.unwrap_or_default(), value))
             .collect();
-        let written = items(after)?;
-        let kept: HashSet<&str> = written.iter().filter_map(|(id, _)| id.as_deref()).collect();
+        let written = listed(after)?;
+        let mut kept: FxHashSet<&str> = FxHashSet::default();
         for (id, _) in &written {
             if let Some(id) = id {
-                if !index.contains_key(id.as_str()) {
+                if !index.contains_key(id) {
                     return Err(invalid(format!(
                         "A list item names _id {id}, which it never held"
                     )));
                 }
+                kept.insert(id);
             }
         }
         for (id, element) in &elements {
@@ -1033,17 +1036,18 @@ impl<'a> Writer<'a> {
         let stays = stable(
             &written
                 .iter()
-                .filter_map(|(id, _)| index.get(id.as_deref()?).copied())
+                .filter_map(|(id, _)| index.get((*id)?).copied())
                 .collect::<Vec<_>>(),
         );
         let mut at = At::Start;
         let mut rank = 0;
-        let empty = Object::new();
         for (position, (id, value)) in written.iter().enumerate() {
             self.path.push(Step::Index(index_step(position)?));
             let Some(id) = id else {
-                let created =
-                    self.create(&Shape::Map(clone_keys(item)), &Value::Object(value.clone()))?;
+                let created = self.create(
+                    &Shape::Map(clone_keys(item)),
+                    &Value::Object((*value).clone()),
+                )?;
                 let anchor = self.anchor(at, IdentityKind::Position)?;
                 let value = self.container_item(created)?;
                 let target = self.target(target)?;
@@ -1057,13 +1061,13 @@ impl<'a> Writer<'a> {
                 at = At::After(Id::Slot(slot));
                 continue;
             };
-            let Some(&held) = index.get(id.as_str()).map(|&at| &elements[at].1) else {
+            let Some(&held) = index.get(id).map(|&at| &elements[at].1) else {
                 self.path.pop();
                 continue;
             };
             let ranked = rank;
             rank += 1;
-            if stays.contains(&ranked) {
+            if stays.contains(ranked) {
                 at = At::After(held.position);
             } else {
                 at = At::After(Id::Slot(self.sequence_move(target, held.element, at)?));
@@ -1072,7 +1076,7 @@ impl<'a> Writer<'a> {
                 .item
                 .ok_or_else(|| invalid(format!("A list item {id} holds no object to edit")))?;
             // An item written as it was read authors nothing, and is not read again.
-            let was = previous.get(id).unwrap_or(&empty);
+            let was = previous.get(id).copied().unwrap_or(&EMPTY);
             if !same_fields(was, value) {
                 self.map(item_ref, item, was, value, false)?;
             }
@@ -1159,7 +1163,7 @@ impl<'a> Writer<'a> {
                         rank += 1;
                         rank - 1
                     });
-                    if ranked.is_some_and(|ranked| stays.contains(&ranked)) {
+                    if ranked.is_some_and(|ranked| stays.contains(ranked)) {
                         at = At::After(held.position);
                     } else {
                         let command_target = self.target(target)?;
@@ -1455,10 +1459,33 @@ fn items(value: Option<&Value>) -> Result<Vec<(Option<String>, Object)>, Storage
     entries
         .iter()
         .map(|entry| {
-            let mut fields = object(Some(entry))?;
+            let mut fields = object(Some(entry))?.clone();
             let id = match fields.remove("_id") {
                 None => None,
                 Some(Value::String(id)) => Some(id),
+                Some(_) => {
+                    return Err(invalid("A list item's _id is the string it was read with."));
+                }
+            };
+            Ok((id, fields))
+        })
+        .collect()
+}
+
+/// A list's items as written: each object's `_id`, when it names one, and the object itself.
+fn listed(value: Option<&Value>) -> Result<Vec<(Option<&str>, &Object)>, StorageError> {
+    let entries = match value {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(entries)) => entries,
+        Some(_) => return Err(invalid("A list or tree field is written as an array.")),
+    };
+    entries
+        .iter()
+        .map(|entry| {
+            let fields = object(Some(entry))?;
+            let id = match fields.get("_id") {
+                None => None,
+                Some(Value::String(id)) => Some(id.as_str()),
                 Some(_) => {
                     return Err(invalid("A list item's _id is the string it was read with."));
                 }
@@ -1476,10 +1503,12 @@ fn array(value: Option<&Value>) -> Result<&[Value], StorageError> {
     }
 }
 
-fn object(value: Option<&Value>) -> Result<Object, StorageError> {
+static EMPTY: Object = Object::new();
+
+fn object(value: Option<&Value>) -> Result<&Object, StorageError> {
     match value {
-        None | Some(Value::Null) => Ok(Object::new()),
-        Some(Value::Object(fields)) => Ok(fields.clone()),
+        None | Some(Value::Null) => Ok(&EMPTY),
+        Some(Value::Object(fields)) => Ok(fields),
         Some(_) => Err(invalid("A document or item is written as an object.")),
     }
 }
@@ -1643,7 +1672,7 @@ fn occurrences(values: &[Value]) -> Vec<(Vec<u8>, usize)> {
 
 /// The ranks, among the kept items in written order, that stay where the base put them: the
 /// longest run increasing in base position, patience sorted in O(n log n).
-fn stable(positions: &[usize]) -> HashSet<usize> {
+fn stable(positions: &[usize]) -> Stable {
     let mut tails: Vec<usize> = Vec::new();
     let mut links: Vec<Option<usize>> = vec![None; positions.len()];
     for (rank, &position) in positions.iter().enumerate() {
@@ -1657,13 +1686,22 @@ fn stable(positions: &[usize]) -> HashSet<usize> {
             tails[low] = rank;
         }
     }
-    let mut run = HashSet::new();
+    let mut run = vec![false; positions.len()];
     let mut rank = tails.last().copied();
     while let Some(at) = rank {
-        run.insert(at);
+        run[at] = true;
         rank = links[at];
     }
-    run
+    Stable(run)
+}
+
+/// The ranks [`stable`] keeps in place, one flag a rank.
+struct Stable(Vec<bool>);
+
+impl Stable {
+    fn contains(&self, rank: usize) -> bool {
+        self.0.get(rank).copied().unwrap_or(false)
+    }
 }
 
 /// One text splice: `remove` base scalars from `index` on, then `insert` there.
