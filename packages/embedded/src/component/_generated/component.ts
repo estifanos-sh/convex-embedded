@@ -23,6 +23,48 @@ import type { FunctionReference } from "convex/server";
  */
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
+    proto: {
+      commit: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          field: string;
+          record: ArrayBuffer;
+          writer: ArrayBuffer;
+          written: string;
+        },
+        { outcome: string; readyThrough: number; seq: number },
+        Name
+      >;
+      create: FunctionReference<
+        "mutation",
+        "internal",
+        { field: string },
+        null,
+        Name
+      >;
+      feed: FunctionReference<
+        "query",
+        "internal",
+        { after: number; field: string; limit: number },
+        { entries: Array<ArrayBuffer>; seq: number },
+        Name
+      >;
+      prepare: FunctionReference<
+        "query",
+        "internal",
+        { base: number; field: string; writer: ArrayBuffer },
+        string,
+        Name
+      >;
+      snapshot: FunctionReference<
+        "query",
+        "internal",
+        { field: string },
+        { root: ArrayBuffer; runs: ArrayBuffer; seq: number },
+        Name
+      >;
+    };
     protocol: {
       bind: FunctionReference<
         "mutation",

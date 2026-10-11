@@ -14,6 +14,39 @@ import {
 
 export default defineSchema({
   /**
+   * Protocol v19's prototype (`sequence/proto`), text fields only: a field's head (its seq and
+   * visible runs inline), its log of entries, each replica's admission cursor, and its receipts.
+   * Paging, checkpoints and collection are out of the prototype's slice.
+   */
+  protoFields: defineTable({
+    field: v.string(),
+    seq: v.number(),
+    runs: v.bytes(),
+  }).index("by_field", ["field"]),
+  protoLog: defineTable({
+    field: v.string(),
+    seq: v.number(),
+    base: v.number(),
+    writer: v.bytes(),
+    counter: v.number(),
+    changes: v.bytes(),
+    removed: v.string(),
+    entry: v.bytes(),
+    erased: v.string(),
+    length: v.number(),
+  }).index("by_field_and_seq", ["field", "seq"]),
+  protoWriters: defineTable({
+    field: v.string(),
+    writer: v.string(),
+    readyThrough: v.number(),
+  }).index("by_field_and_writer", ["field", "writer"]),
+  protoLedger: defineTable({
+    writer: v.string(),
+    counter: v.number(),
+    outcome: v.string(),
+    seq: v.number(),
+  }).index("by_writer_and_counter", ["writer", "counter"]),
+  /**
    * One run of a replicated query a replica holds: a `paginate` window pinned by `cursor` and
    * `endCursor` (open-ended once `null`), or a whole unpaginated query. `lo`, `hi` and `edge` are
    * its paginated read's coverage and the boundary its successor starts from.

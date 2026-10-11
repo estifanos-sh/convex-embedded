@@ -27,6 +27,7 @@ const entry = {
   "component/convex.config": "src/component/convex.config.ts",
   "component/_generated/component": "src/component/_generated/component.ts",
   "component/protocol": "src/component/protocol.ts",
+  "component/proto": "src/component/proto.ts",
   "component/replay": "src/component/replay.ts",
   "component/rev": "src/component/rev.ts",
   "component/rows": "src/component/rows.ts",
