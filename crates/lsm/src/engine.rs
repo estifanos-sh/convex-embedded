@@ -904,8 +904,10 @@ impl Engine {
     }
 
     /// Freezes the log for a sliced fold: syncs it, starts the next log, and publishes a manifest
-    /// naming both, so later commits land in the next log while the frozen one is folded.
-    fn freeze(&self, state: &mut State) -> Result<(), Error> {
+    /// naming both and `segments`, so later commits land in the next log while the frozen one is
+    /// folded. Answers the frozen log it displaced: a fold that just finished freezes the next in
+    /// the same publish that names its segment.
+    fn freeze(&self, state: &mut State, segments: Vec<u64>) -> Result<Option<Frozen>, Error> {
         let io = self.io.as_ref();
         state.log.order()?;
         let generation = state.manifest.generation + 1;
@@ -915,7 +917,7 @@ impl Engine {
             generation,
             first: state.log.next(),
             frozen: Some((state.manifest.generation, state.manifest.first)),
-            segments: state.manifest.segments.clone(),
+            segments,
         };
         if let Err(error) = Self::fresh(io, &name).and_then(|()| state.slots.publish(&next)) {
             // A published manifest would name an empty log a reopen recreates, so the file is
@@ -929,13 +931,12 @@ impl Engine {
         let mut log = Log::open(io, &name, next.first, &mut |_| {})?;
         log.inherit(&state.log);
         let retired = std::mem::replace(&mut state.manifest, next);
-        state.frozen = Some(Frozen {
+        Ok(state.frozen.replace(Frozen {
             log: std::mem::replace(&mut state.log, log),
             mem: std::mem::take(&mut state.live),
             generation: retired.generation,
             read: 0,
-        });
-        Ok(())
+        }))
     }
 
     /// Whether the live log calls for a fold: it is past its backlog, or the engine is closing
@@ -957,7 +958,8 @@ impl Engine {
             let mut state = self.state()?;
             if state.frozen.is_none() && self.called(&state) {
                 // A freeze's syncs are a step's worth of work: the fold starts at the next.
-                self.freeze(&mut state)?;
+                let segments = state.manifest.segments.clone();
+                self.freeze(&mut state, segments)?;
                 self.publish(&mut state);
                 return Ok((0, Progress::Pending));
             }
@@ -979,23 +981,33 @@ impl Engine {
                 return Ok((done, Progress::Pending));
             }
             Ok((done, Some(segment))) => {
-                let next = Manifest {
-                    version: state.manifest.version + 1,
-                    generation: state.manifest.generation,
-                    first: state.manifest.first,
-                    frozen: None,
-                    segments: std::iter::once(segment.id)
-                        .chain(state.manifest.segments.iter().copied())
-                        .collect(),
-                };
-                match state.slots.publish(&next) {
-                    Ok(()) => {
+                let segments = std::iter::once(segment.id)
+                    .chain(state.manifest.segments.iter().copied())
+                    .collect();
+                // A live log that already calls for a fold is frozen in the publish that names
+                // this one's segment, saving that publish's sync.
+                let again = self.called(&state);
+                let published = if again {
+                    self.freeze(&mut state, segments)
+                } else {
+                    let next = Manifest {
+                        version: state.manifest.version + 1,
+                        generation: state.manifest.generation,
+                        first: state.manifest.first,
+                        frozen: None,
+                        segments,
+                    };
+                    state.slots.publish(&next).map(|()| {
                         state.manifest = next;
+                        state.frozen.take()
+                    })
+                };
+                match published {
+                    Ok(retired) => {
                         state.segments.insert(0, Arc::new(segment));
-                        let frozen = state.frozen.take();
                         self.publish(&mut state);
                         drop(state);
-                        if let Some(frozen) = frozen {
+                        if let Some(frozen) = retired {
                             self.io.retire(&Log::name(&self.name, frozen.generation))?;
                         }
                         return Ok((done, Progress::Done));
@@ -1176,7 +1188,8 @@ impl Engine {
 /// Where a frozen log's fold stands after a slice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Progress {
-    /// No frozen log remains.
+    /// No fold is under way: no frozen log remains, or the one the step froze is folded from the
+    /// next step on.
     Done,
     /// The fold is under way.
     Pending,
