@@ -9,7 +9,7 @@ import {
   EmbeddedUnsupportedError,
 } from "../lib/error";
 import { Local, stampLocal } from "../local/internal";
-import { validatorIdReferences } from "../schema/id";
+import { Walk } from "../schema/id";
 import type { IdMapping, StoreSchema } from "../storage/types";
 import { Value } from "./value";
 import { Ids, owner } from "./doc";
@@ -96,7 +96,11 @@ export class Registry {
       schema: new Map(
         EmbeddedSchema.component.tables.map((table) => [
           table.name,
-          { ...table, name: `${EMBEDDED_TABLE_PREFIX}${table.name}` },
+          {
+            ...table,
+            name: `${EMBEDDED_TABLE_PREFIX}${table.name}`,
+            walk: Walk.compile(table.document),
+          },
         ]),
       ),
     };
@@ -292,6 +296,9 @@ export function embeddedComponentReference(path: string): FunctionReference {
 
 /** One registered function as the runtime runs it: its metadata, and the checks on a call. */
 export class Runnable {
+  /** Where the declared arguments and return value carry ids, compiled once. */
+  readonly walks: { readonly args: Walk; readonly returns: Walk };
+
   constructor(
     readonly kind: "query" | "mutation" | "action",
     readonly placement: FunctionPlacement,
@@ -299,7 +306,9 @@ export class Runnable {
     readonly handler: (ctx: unknown, args: Record<string, unknown>) => unknown,
     readonly argsJson?: ValidatorJSON,
     readonly returnsJson?: ValidatorJSON | null,
-  ) {}
+  ) {
+    this.walks = { args: Walk.compile(argsJson), returns: Walk.compile(returnsJson) };
+  }
 
   static decode(value: unknown, builtInPlacement?: FunctionPlacement): Runnable | undefined {
     if (typeof value === "object" && value !== null && "kind" in value) {
@@ -382,7 +391,7 @@ export class Runnable {
 
   /** The JSON pointers at which the arguments carry ids, per the declared validator. */
   idPaths(args: Record<string, unknown>): string[] {
-    const references = validatorIdReferences(this.argsJson, args);
+    const references = this.walks.args.references(args);
     return [...new Set(references.map((reference) => reference.path))].sort();
   }
 
@@ -400,19 +409,19 @@ export class Runnable {
     const hosted =
       store.remote === undefined
         ? []
-        : validatorIdReferences(this.argsJson, args).filter((ref) => owner(ref.id) === undefined);
+        : this.walks.args.references(args).filter((ref) => owner(ref.id) === undefined);
     const resolved = hosted.length === 0 ? args : Value.clone(args);
     const validated = options.query && hosted.length ? Value.clone(args) : resolved;
     for (const ref of hosted) {
-      const localId = await mapped(store, ref.table, ref.id);
+      const localId = await mapped(store, ref.tables, ref.id);
       if (localId !== undefined) {
         Pointer.write(resolved, ref.path, localId);
         Pointer.write(validated, ref.path, localId);
       } else if (options.query) {
-        Pointer.write(validated, ref.path, `${ref.table}|${"0".repeat(32)}`);
+        Pointer.write(validated, ref.path, `${ref.tables[0]}|${"0".repeat(32)}`);
       } else {
         throw new EmbeddedUnsupportedError(
-          `mutation argument at ${ref.path} references a hosted ${ref.table} id that is not disclosed locally`,
+          `mutation argument at ${ref.path} references a hosted ${ref.tables.join(" or ")} id that is not disclosed locally`,
         );
       }
     }

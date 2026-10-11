@@ -1777,11 +1777,10 @@ impl Txn<'_> {
             // live, is an answer read before that delete.
             if held.live
                 && self
-                    .local_id_for_server(&record.table, &record.server_document_id)?
-                    .is_none()
-                && self
-                    .deleted_local_id_for_server(&record.table, &record.server_document_id)?
-                    .is_some()
+                    .id_hosted(&record.table, &record.server_document_id)?
+                    .is_some_and(|mapping| {
+                        matches!(mapping.mapping, IdMappingContent::Deleted { .. })
+                    })
             {
                 return Ok(RemotePageWriteResult {
                     projection: AuthoritativeApplyResult {
@@ -2283,12 +2282,12 @@ impl Txn<'_> {
             self.hosted_length_note(table, server_document_id.len(), at)?;
         }
         let (mapped_local_id, mapped_is_deleted) =
-            match self.local_id_for_server(table, server_document_id)? {
-                Some(local_id) => (Some(local_id), false),
-                None => (
-                    self.deleted_local_id_for_server(table, server_document_id)?,
-                    true,
-                ),
+            match self.id_hosted(table, server_document_id)? {
+                Some(mapping) => {
+                    let deleted = matches!(mapping.mapping, IdMappingContent::Deleted { .. });
+                    (Some(mapping.local_id), deleted)
+                }
+                None => (None, false),
             };
         let proposed_local_id = proposed_local_document_id
             .filter(|id| crate::types::LocalDocumentId::decode(table, id).is_some())
@@ -2352,25 +2351,6 @@ impl Txn<'_> {
             local_id,
             stale_document_ids,
         })
-    }
-
-    pub(super) fn deleted_local_id_for_server(
-        &self,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Option<String>, StorageError> {
-        let identity = self.identity_key.read();
-        Ok(self
-            .driver
-            .keys(&mut |keys| {
-                keys.id_mappings_deleted_by_convex(&identity, table, server_document_id)
-            })?
-            .into_iter()
-            .find(|mapping| {
-                crate::types::LocalDocumentId::decode(table, &mapping.local_id).is_some()
-                    && mapping.local_id != server_document_id
-            })
-            .map(|mapping| mapping.local_id))
     }
 }
 

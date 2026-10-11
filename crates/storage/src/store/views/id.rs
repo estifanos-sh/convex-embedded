@@ -131,13 +131,13 @@ impl Hosted<'_> {
         })
     }
 
+    /// The mapping hosted id `convex_id` of `table` resolves to: its live mapping, else the
+    /// deleted one created last.
     pub fn read(&self, table: &str, convex_id: &str) -> Result<Option<IdMapping>, StorageError> {
         self.store.read(|txn| {
             Ident::decode(table)?;
             txn.store().validate_id_mapping_table(table)?;
-            let identity = txn.identity_key.read();
-            txn.driver
-                .keys(&mut |keys| keys.id_mapping_hosted(&identity, table, convex_id))
+            txn.id_hosted(table, convex_id)
         })
     }
 }

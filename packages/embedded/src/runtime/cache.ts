@@ -3,7 +3,7 @@ import type { StoreBinding } from "../storage/binding";
 import { record } from "../lib/record";
 import { Pointer } from "../lib/pointer";
 import type { ResultEntry, ResultRow } from "../storage/types";
-import { pointerPart, validatorIdReferences } from "../schema/id";
+import { pointerPart, type Walk } from "../schema/id";
 import { Value } from "./value";
 import { owner } from "./doc";
 import { EmbeddedInvariantError } from "../lib/error";
@@ -41,7 +41,7 @@ export class Retained {
    * The hosted result with every referenced row and id translated to its local counterpart,
    * written into a copy of the skeleton, which the entry keeps as the store answered it.
    */
-  async reconstruct(scope: { tables: readonly string[]; returns?: unknown }): Promise<unknown> {
+  async reconstruct(scope: { tables: readonly string[]; returns: Walk }): Promise<unknown> {
     // Every mapping is asked for at once, and every row read in one batch from one snapshot.
     const locals = await Promise.all(this.rows.map((row) => this.local(row.table, row.rowId)));
     const reads = this.rows.map((row, index) => {
@@ -131,13 +131,14 @@ export class Retained {
    */
   private async localizeIds(
     root: unknown,
-    scope: { tables: readonly string[]; returns?: unknown },
+    scope: { tables: readonly string[]; returns: Walk },
   ): Promise<unknown> {
     const replicated = new Set(scope.tables);
     const positions = new Map<string, string | undefined>();
     for (const path of idPositions(root)) positions.set(path, undefined);
-    for (const reference of validatorIdReferences(scope.returns, root)) {
-      if (replicated.has(reference.table)) positions.set(reference.path, reference.table);
+    for (const reference of scope.returns.references(root)) {
+      const typed = reference.tables.filter((table) => replicated.has(table));
+      if (typed.length === 1) positions.set(reference.path, typed[0]);
     }
     const named = [...positions].flatMap(([path, typed]) => {
       const id = Pointer.read(root, path);

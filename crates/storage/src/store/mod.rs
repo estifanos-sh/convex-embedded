@@ -46,7 +46,6 @@ mod origin;
 mod plan;
 pub(crate) mod projection;
 mod records;
-mod references;
 mod reject;
 mod remote;
 mod repository;
@@ -57,6 +56,7 @@ mod search;
 mod txn;
 mod upload;
 pub(crate) mod views;
+pub mod walk;
 pub(super) mod writer;
 pub(crate) mod writer_state;
 

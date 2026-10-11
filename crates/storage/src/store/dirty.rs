@@ -263,96 +263,13 @@ impl Txn<'_> {
         field: &str,
         value: &mut value::Value,
     ) -> Result<(), StorageError> {
-        let Some(validator) = table
-            .document
-            .as_ref()
-            .and_then(|document| field_validator(document, field))
-        else {
+        let runtime = self.store().runtime(&table.name)?;
+        let Some(walk) = runtime.walk.as_ref().and_then(|walk| walk.field(field)) else {
             return Ok(());
         };
-        let mut ids = Vec::new();
-        collect_ids(validator, value, &mut ids);
-        for (owner, id) in ids {
-            if crate::types::LocalDocumentId::decode(owner, id).is_some() {
-                continue;
-            }
-            let local = self
-                .local_id_for_server(owner, id)?
-                .unwrap_or_else(|| super::remote::remote_doc_id_encode(owner, id));
-            *id = local;
-        }
+        walk.rewrite(value, &mut |tables, id| {
+            self.local_for(tables, id, super::id::Alias::Derive)
+        })?;
         Ok(())
-    }
-}
-
-/// The validator of `field`, a dotted path, inside a table's document validator.
-fn field_validator<'a>(document: &'a value::Value, field: &str) -> Option<&'a value::Value> {
-    let mut validator = document;
-    for segment in field.split('.') {
-        validator = validator.get("value")?.get(segment)?.get("fieldType")?;
-    }
-    Some(validator)
-}
-
-/// Each string `value` holds where `validator` declares a `v.id`, with the table it names.
-fn collect_ids<'v>(
-    validator: &'v value::Value,
-    value: &'v mut value::Value,
-    ids: &mut Vec<(&'v str, &'v mut String)>,
-) {
-    let kind = validator.get("type").and_then(value::Value::as_str);
-    match (kind, value) {
-        (Some("id"), value::Value::String(id)) => {
-            if let Some(owner) = validator.get("tableName").and_then(value::Value::as_str) {
-                ids.push((owner, id));
-            }
-        }
-        (Some("object"), value::Value::Object(object)) => {
-            let Some(fields) = validator.get("value").and_then(value::Value::as_object) else {
-                return;
-            };
-            for (name, child) in object.iter_mut() {
-                if let Some(inner) = fields.get(name).and_then(|field| field.get("fieldType")) {
-                    collect_ids(inner, child, ids);
-                } else if name == "children" {
-                    // A tree renders each node with the `children` its validator never declares
-                    // (a validated object cannot hold an undeclared key), each a node alike.
-                    if let value::Value::Array(nodes) = child {
-                        for node in nodes {
-                            collect_ids(validator, node, ids);
-                        }
-                    }
-                }
-            }
-        }
-        (Some("array"), value::Value::Array(items)) => {
-            if let Some(inner) = validator.get("value") {
-                for item in items {
-                    collect_ids(inner, item, ids);
-                }
-            }
-        }
-        (Some("record"), value::Value::Object(object)) => {
-            if let Some(inner) = validator
-                .get("values")
-                .and_then(|values| values.get("fieldType"))
-            {
-                for child in object.values_mut() {
-                    collect_ids(inner, child, ids);
-                }
-            }
-        }
-        (Some("union"), value) => {
-            // A union names an id when one member does; the first such member decides.
-            let members = validator.get("value").and_then(value::Value::as_array);
-            if let Some(member) = members
-                .into_iter()
-                .flatten()
-                .find(|member| member.get("type").and_then(value::Value::as_str) == Some("id"))
-            {
-                collect_ids(member, value, ids);
-            }
-        }
-        _ => {}
     }
 }

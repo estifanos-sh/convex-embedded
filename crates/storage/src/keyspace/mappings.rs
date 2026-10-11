@@ -263,20 +263,4 @@ impl Keys<'_> {
             None => Ok(None),
         }
     }
-
-    /// The deleted mappings that name hosted id `convex_id`, by creation time and local id.
-    pub(crate) fn id_mappings_deleted_by_convex(
-        &mut self,
-        identity: &str,
-        table: &str,
-        convex_id: &str,
-    ) -> Result<Vec<IdMapping>, StorageError> {
-        self.id_mappings_by_convex(
-            identity,
-            Table::IdMappingsDeletedByConvex,
-            table,
-            convex_id,
-            usize::MAX,
-        )
-    }
 }

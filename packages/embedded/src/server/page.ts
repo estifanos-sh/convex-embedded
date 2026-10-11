@@ -16,7 +16,6 @@ import { hashDocument, hashValue } from "../lib/hash";
 import { record } from "../lib/record";
 import { unbase64 } from "../lib/base64";
 import { hex } from "../merge/identity";
-import { validatorIdReferences } from "../schema/id";
 import { memberKey } from "./capture";
 import type { Installation } from "./installation";
 import {
@@ -957,9 +956,9 @@ export class Page {
   private async files(ctx: Reader, rows: readonly QueryRow[]) {
     const ids = new Set<string>();
     for (const row of rows) {
-      const document = this.installation.documents.get(row.table);
-      for (const reference of validatorIdReferences(document, row.fields))
-        if (reference.table === "_storage") ids.add(reference.id);
+      const walk = this.installation.walks.get(row.table);
+      for (const reference of walk?.references(row.fields) ?? [])
+        if (reference.tables.includes("_storage")) ids.add(reference.id);
     }
     const files = [];
     for (const id of [...ids].sort()) {

@@ -36,7 +36,7 @@ import {
 } from "./doc";
 import { Staged } from "./transaction";
 import { Pointer } from "../lib/pointer";
-import { validatorIdReferences } from "../schema/id";
+import { Walk } from "../schema/id";
 import { documentShape } from "../schema/shape";
 import { Seed } from "../merge/seed";
 import type { FieldKind } from "../merge/editor";
@@ -45,17 +45,20 @@ import { Value, type RowData } from "./value";
 import type { Effects } from "./effects";
 import { System } from "./system";
 
-export type Schema = Map<string, TableDef>;
+/** A table as the runtime holds it: its definition and the id walk its document compiles to. */
+export type Table = TableDef & { readonly walk: Walk };
+
+export type Schema = Map<string, Table>;
 
 export function tables(schema: StoreSchema): Schema {
-  return new Map(schema.tables.map((t) => [t.name, t]));
+  return new Map(schema.tables.map((t) => [t.name, { ...t, walk: Walk.compile(t.document) }]));
 }
 
 type StoreView = "replicated" | "device";
 type MergeKind = "count" | "doc" | "set" | "text";
 type Patch<D> = { [P in keyof D]?: undefined extends D[P] ? D[P] | undefined : D[P] };
 
-function tableDef(schema: Schema, table: string, view: StoreView): TableDef {
+function tableDef(schema: Schema, table: string, view: StoreView): Table {
   const def = schema.get(table);
   if (!def) throw new EmbeddedInvalidArgumentError(`unknown table: ${table}`);
   if (view === "replicated" && def.placement !== "replicated") {
@@ -249,7 +252,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     if (staged !== undefined && (tracker === undefined || witnessed === undefined)) return staged;
     let localId = id;
     if (minted === undefined) {
-      const found = store.remote === undefined ? undefined : await mapped(store, def.name, id);
+      const found = store.remote === undefined ? undefined : await mapped(store, [def.name], id);
       if (found === undefined) {
         // An unmapped hosted id can only be resolved by a later disclosure of the table.
         tracker?.table(def.name);
@@ -381,7 +384,7 @@ export class Writer<DM extends GenericDataModel>
     userTable(table);
     if (owner(id) !== undefined || hosted(id) === undefined) return id;
     const def = tableDef(this.schema, table, this.view);
-    return await mapped(this.store, def.name, id);
+    return await mapped(this.store, [def.name], id);
   }
 
   protected override staged(table: string, id: string): StoredDoc | null | undefined {
@@ -680,12 +683,12 @@ export class Writer<DM extends GenericDataModel>
    * declares as the row's lineage id: a row pulled from the deployment under the id a pull gives
    * it is named by its hosted id; any other by the id this replica holds it under.
    */
-  async #lineage<T>(def: TableDef, field: string, value: T): Promise<T> {
-    if (def.document === undefined) return value;
+  async #lineage<T>(def: Table, field: string, value: T): Promise<T> {
     const root: Record<string, T> = { [field]: value };
     const hosted: { path: string; id: string }[] = [];
-    for (const { path, table, id } of validatorIdReferences(def.document, root)) {
-      if (owner(id) !== table) continue;
+    for (const { path, tables, id } of def.walk.references(root)) {
+      const table = owner(id);
+      if (table === undefined || !tables.includes(table)) continue;
       const mapping = await this.store.id.read(table, id);
       const convexId = mapping?.mapping === "mapped" ? mapping.convexId : undefined;
       if (convexId !== undefined && id === alias(table, convexId))
@@ -880,12 +883,17 @@ function userTable(table: string): void {
 }
 
 /** The local id a hosted id is mapped to, or `undefined` when no mapping knows it. */
+/** The local id hosted `hostedId` resolves to in the first of `tables` that maps it. */
 export async function mapped(
   store: StoreBinding,
-  table: string,
+  tables: readonly string[],
   hostedId: string,
 ): Promise<string | undefined> {
-  return (await store.id.hosted.read(table, hostedId))?.localId;
+  for (const table of tables) {
+    const local = (await store.id.hosted.read(table, hostedId))?.localId;
+    if (local !== undefined) return local;
+  }
+  return undefined;
 }
 
 function invalidId(id: string): Error {

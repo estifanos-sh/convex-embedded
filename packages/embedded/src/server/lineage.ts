@@ -1,7 +1,8 @@
 import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
 import { Pointer } from "../lib/pointer";
-import { validatorIdReferences } from "../schema/id";
+import { owner } from "../runtime/doc";
+import type { IdReference } from "../schema/id";
 import type { Installation } from "./installation";
 
 type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">;
@@ -52,9 +53,9 @@ export class Lineages {
     id: string,
     value: Record<string, unknown> | undefined,
   ): Promise<{ id: string; value: Record<string, unknown> | undefined }> {
-    const document = this.installation.documents.get(table);
+    const walk = this.installation.walks.get(table);
     const references =
-      document === undefined || value === undefined ? [] : validatorIdReferences(document, value);
+      walk === undefined || value === undefined ? [] : this.#typed(walk.references(value));
     const named = await this.#named([...references, { table, id }]);
     if (value === undefined || references.length === 0) return { id: named({ table, id }), value };
     const copy = structuredClone(value);
@@ -129,9 +130,30 @@ export class Lineages {
   }
 
   #references(table: string, field: string, value: unknown) {
-    const document = this.installation.documents.get(table);
-    if (document === undefined || value === undefined) return [];
-    return validatorIdReferences(document, { [field]: value });
+    const walk = this.installation.walks.get(table);
+    if (walk === undefined || value === undefined) return [];
+    return this.#typed(walk.references({ [field]: value }));
+  }
+
+  /**
+   * Each reference with the one table its id names: the table a replica minted it for, else the
+   * one table its position allows, else the table whose hosted ids it decodes as.
+   */
+  #typed(references: readonly IdReference[]): { path: string; table: string; id: string }[] {
+    return references.flatMap(({ path, tables, id }) => {
+      const minted = owner(id);
+      const table =
+        minted !== undefined && tables.includes(minted)
+          ? minted
+          : tables.length === 1
+            ? tables[0]
+            : tables.find((held) =>
+                held === "_storage" || held === "_scheduled_functions"
+                  ? this.ctx.db.system.normalizeId(held, id) !== null
+                  : this.ctx.db.normalizeId(held, id) !== null,
+              );
+      return table === undefined ? [] : [{ path, table, id }];
+    });
   }
 
   static #rewrite<T>(

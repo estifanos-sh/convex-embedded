@@ -17,7 +17,6 @@ import { mapped, type Writer } from "./database";
 import { lineage, owner } from "./doc";
 import { revisionAddress } from "../lib/hash";
 import { Pointer } from "../lib/pointer";
-import { validatorIdReferences } from "../schema/id";
 import type { Core } from "./core";
 import type { Queries } from "./execute";
 import { Change } from "./change";
@@ -551,11 +550,14 @@ function revisionRestore(fields: Record<string, unknown>): RevisionRestore {
 
 /** The revision's content address, its row and each id in its values named by lineage id. */
 async function revisionAddressed(core: Core, row: RevisionRestore): Promise<string> {
-  const document = core.scope.schema.get(row.table)?.document;
+  const walk = core.scope.schema.get(row.table)?.walk;
   let value: unknown = row.value === undefined ? undefined : structuredClone(row.value);
-  if (value !== undefined && document !== undefined)
-    for (const { path, table, id } of validatorIdReferences(document, value))
-      value = Pointer.write(value, path, await lineage(core.store, table, id));
+  if (value !== undefined && walk !== undefined)
+    for (const { path, tables, id } of walk.references(value)) {
+      const table = owner(id);
+      if (table !== undefined && tables.includes(table))
+        value = Pointer.write(value, path, await lineage(core.store, table, id));
+    }
   return await revisionAddress({
     table: row.table,
     lineage: await lineage(core.store, row.table, row.rowId),
@@ -574,21 +576,22 @@ async function localRevision(
   revision: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   const value = record(revision.value);
-  const document = core.scope.schema.get(String(revision.table))?.document;
-  if (value === undefined || document === undefined) return revision;
+  const walk = core.scope.schema.get(String(revision.table))?.walk;
+  if (value === undefined || walk === undefined) return revision;
   let local: unknown = value;
-  for (const { path, table, id } of validatorIdReferences(document, value)) {
+  for (const { path, tables, id } of walk.references(value)) {
     if (owner(id) !== undefined) continue;
-    const found = await mapped(core.store, table, id);
+    const found = await mapped(core.store, tables, id);
     if (found !== undefined) local = Pointer.write(local, path, found);
   }
   return { ...revision, value: local };
 }
 
 function localIdPaths(scope: RuntimeScope, revision: Record<string, unknown>): string[] {
-  const document = scope.schema.get(String(revision.table))?.document;
-  if (document === undefined) return [];
-  return validatorIdReferences(document, revision.value)
+  const walk = scope.schema.get(String(revision.table))?.walk;
+  if (walk === undefined) return [];
+  return walk
+    .references(revision.value)
     .filter(({ id }) => owner(id) !== undefined)
     .map(({ path }) => `/value${path}`);
 }

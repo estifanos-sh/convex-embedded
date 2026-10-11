@@ -1,6 +1,7 @@
 import type { EmbeddedSchema, EmbeddedSchemaPlacements } from "../schema/define";
 import type { DefineEmbeddedOptions, EmbeddedComponent, MergeFields } from "./define";
 import type { FunctionManifest } from "./query";
+import { Walk } from "../schema/id";
 
 /**
  * What one embedded application's server functions read about it: its component, the bundler's
@@ -16,8 +17,8 @@ export class Installation {
   readonly placements: EmbeddedSchemaPlacements;
   /** Each replicated table's indexes, by name, with the fields each orders by. */
   readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
-  /** Each replicated table's document validator, which says where its values hold ids. */
-  readonly documents: ReadonlyMap<string, unknown>;
+  /** Where each replicated table's values hold ids, compiled once from its document validator. */
+  readonly walks: ReadonlyMap<string, Walk>;
   /**
    * The collaborative texts a search index names, by table: the only collaborative fields whose
    * rendered value the app row keeps, as the string Convex's index reads.
@@ -43,7 +44,9 @@ export class Installation {
           : [[table.name, new Map(table.mergeFields.map((field) => [field.field, field]))]],
       ),
     );
-    this.documents = new Map(storeSchema.tables.map((table) => [table.name, table.document]));
+    this.walks = new Map(
+      storeSchema.tables.map((table) => [table.name, Walk.compile(table.document)]),
+    );
     this.searched = new Map(
       storeSchema.tables.map((table) => {
         const merge = new Set(table.mergeFields?.map(({ field }) => field));

@@ -75,12 +75,14 @@ impl Txn<'_> {
             return Ok(());
         }
         let runtime = self.store().runtime(&record.table)?;
-        let Some(references) = runtime.references.as_ref() else {
+        let Some(walk) = runtime.walk.as_ref() else {
             return Ok(());
         };
         let now = record.received_time;
         let rewrite = |value: &mut value::Value| {
-            references.rewrite(value, &mut |tables, id| self.local_for(tables, id, now))
+            walk.rewrite(value, &mut |tables, id| {
+                self.local_for(tables, id, Alias::Record(now))
+            })
         };
         match record {
             // An owned record is rewritten in place; a lent one is copied only when an id in it
@@ -110,10 +112,10 @@ impl Txn<'_> {
         value: &mut value::Value,
     ) -> Result<bool, StorageError> {
         let runtime = self.store().runtime(table)?;
-        let Some(references) = runtime.references.as_ref() else {
+        let Some(walk) = runtime.walk.as_ref() else {
             return Ok(false);
         };
-        references.rewrite(value, &mut |tables, id| {
+        walk.rewrite(value, &mut |tables, id| {
             for table in tables {
                 if LocalDocumentId::decode(table, id).is_none() {
                     continue;
@@ -126,14 +128,15 @@ impl Txn<'_> {
         })
     }
 
-    /// The local id a hosted `id` in one of `tables` names: the row or file it is mapped to, else
-    /// a stable alias recorded as its mapping, which the row adopts when it arrives. An id two
+    /// The local id a hosted `id` in one of `tables` names: the row or file it resolves to
+    /// (`id_hosted`), else its stable alias, which the row adopts when it arrives; `alias`
+    /// decides whether that alias is recorded as its mapping, never which id is chosen. An id two
     /// tables could hold and neither maps is left as it came: a hosted id does not name its table.
     pub(super) fn local_for(
         &self,
         tables: &[String],
         id: &str,
-        now: i64,
+        alias: Alias,
     ) -> Result<Option<String>, StorageError> {
         if !hosted(id) {
             return Ok(None);
@@ -144,11 +147,8 @@ impl Txn<'_> {
             if table != "_storage" && self.store().replicated_def(table).is_err() {
                 continue;
             }
-            if let Some(local) = self.local_id_for_server(table, id)? {
-                return Ok(Some(local));
-            }
-            if let Some(local) = self.deleted_local_id_for_server(table, id)? {
-                return Ok(Some(local));
+            if let Some(mapping) = self.id_hosted(table, id)? {
+                return Ok(Some(mapping.local_id));
             }
             candidates += 1;
             named = Some(table);
@@ -156,20 +156,47 @@ impl Txn<'_> {
         let Some(table) = named.filter(|_| candidates == 1) else {
             return Ok(None);
         };
-        let alias = super::remote::remote_doc_id_encode(table, id);
-        let mapping = IdMapping {
-            table: table.clone(),
-            local_id: alias.clone(),
-            mapping: IdMappingContent::Mapped {
-                convex_id: id.to_owned(),
-            },
-            created_time: now,
-            updated_time: now,
-        };
-        self.id_write(&mapping)?;
-        self.origin_id_mapping_write(&mapping)?;
-        Ok(Some(alias))
+        let local = super::remote::remote_doc_id_encode(table, id);
+        if let Alias::Record(now) = alias {
+            let mapping = IdMapping {
+                table: table.clone(),
+                local_id: local.clone(),
+                mapping: IdMappingContent::Mapped {
+                    convex_id: id.to_owned(),
+                },
+                created_time: now,
+                updated_time: now,
+            };
+            self.id_write(&mapping)?;
+            self.origin_id_mapping_write(&mapping)?;
+        }
+        Ok(Some(local))
     }
+
+    /// The mapping hosted id `convex_id` of `table` resolves to, the one rule every hosted-to-local
+    /// read follows: its live mapping, else the deleted one created last.
+    pub(super) fn id_hosted(
+        &self,
+        table: &str,
+        convex_id: &str,
+    ) -> Result<Option<IdMapping>, StorageError> {
+        let identity = self.identity_key.read();
+        Ok(self
+            .driver
+            .keys(&mut |keys| keys.id_mapping_hosted(&identity, table, convex_id))?
+            .filter(|mapping| {
+                LocalDocumentId::decode(table, &mapping.local_id).is_some()
+                    && mapping.local_id != convex_id
+            }))
+    }
+}
+
+/// Whether `local_for` records the alias it answers for an unmapped hosted id: a pull records
+/// it, so the row adopts it when it arrives; a read derives it and writes nothing.
+#[derive(Clone, Copy)]
+pub(super) enum Alias {
+    Record(i64),
+    Derive,
 }
 
 /// Whether `id` has the shape of a hosted Convex id: base32 text of a table number, sixteen

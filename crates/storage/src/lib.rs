@@ -29,6 +29,7 @@ pub use field::{
 };
 pub use merge::protocol::ContainerKind;
 pub use merge::Refusal;
+pub use store::walk;
 pub use store::{
     EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, MergeWriter, Samples, StoreJob,
 };

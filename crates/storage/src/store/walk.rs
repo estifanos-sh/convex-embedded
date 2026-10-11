@@ -1,37 +1,43 @@
 //! Where a table's document validator types `v.id`, compiled once per table: the subtrees a row's
 //! references sit in, so localizing a row walks only them. A union's members fold into one shape,
-//! as the TypeScript id seam (`schema/id.ts`) reads every member's ids at the same value.
+//! and a tree node's undeclared `children` hold nodes of its own shape. The TypeScript walk
+//! (`schema/id.ts` `Walk`) is the same compile, held to it by the id-walk parity harness.
 
 use value::Value;
 
 use crate::error::StorageError;
 
 /// Answers the id a position holding `id`, of one of the tables given, is rewritten to.
-pub(crate) type Bind<'a> = dyn FnMut(&[String], &str) -> Result<Option<String>, StorageError> + 'a;
+pub type Bind<'a> = dyn FnMut(&[String], &str) -> Result<Option<String>, StorageError> + 'a;
 
 #[derive(Debug, Default)]
-pub(crate) struct References {
+pub struct Walk {
     /// The tables an id at this position may name; empty where no id sits here.
     tables: Vec<String>,
-    fields: Vec<(String, References)>,
-    items: Option<Box<References>>,
-    values: Option<Box<References>>,
+    fields: Vec<(String, Walk)>,
+    items: Option<Box<Walk>>,
+    values: Option<Box<Walk>>,
+    /// An object validator that declares no `children`: a tree renders each node with the
+    /// `children` its validator never declares, each a node of the same shape.
+    children: bool,
 }
 
-impl References {
+impl Walk {
     /// The references `validator` declares, or `None` when it types no id anywhere.
-    pub(crate) fn compile(validator: &Value) -> Option<Self> {
+    pub fn compile(validator: &Value) -> Option<Self> {
         let mut shape = Self::default();
         match validator.get("type").and_then(Value::as_str)? {
             "id" => shape
                 .tables
                 .push(validator.get("tableName")?.as_str()?.to_owned()),
             "object" => {
-                for (name, field) in validator.get("value")?.as_object()? {
+                let fields = validator.get("value")?.as_object()?;
+                for (name, field) in fields {
                     if let Some(child) = field.get("fieldType").and_then(Self::compile) {
                         shape.fields.push((name.to_owned(), child));
                     }
                 }
+                shape.children = !fields.contains_key("children");
             }
             "array" => shape.items = Self::compile(validator.get("value")?).map(Box::new),
             "record" => {
@@ -53,6 +59,18 @@ impl References {
         (!shape.empty()).then_some(shape)
     }
 
+    /// The references of `field`, a dotted path of object fields inside this shape.
+    pub(crate) fn field(&self, field: &str) -> Option<&Self> {
+        let mut shape = self;
+        for segment in field.split('.') {
+            shape = shape
+                .fields
+                .iter()
+                .find_map(|(name, child)| (name == segment).then_some(child))?;
+        }
+        Some(shape)
+    }
+
     fn empty(&self) -> bool {
         self.tables.is_empty()
             && self.fields.is_empty()
@@ -61,6 +79,7 @@ impl References {
     }
 
     fn merge(&mut self, other: Self) {
+        self.children |= other.children;
         for table in other.tables {
             if !self.tables.contains(&table) {
                 self.tables.push(table);
@@ -86,7 +105,7 @@ impl References {
 
     /// Rewrites every id in `value` that `bind` answers, given the tables its position may name;
     /// whether any changed.
-    pub(crate) fn rewrite(
+    pub fn rewrite(
         &self,
         value: &mut value::Value,
         bind: &mut Bind<'_>,
@@ -108,6 +127,14 @@ impl References {
                 if let Some(values) = &self.values {
                     for field in object.values_mut() {
                         changed |= values.rewrite(field, bind)?;
+                    }
+                }
+                let declared = self.fields.iter().any(|(name, _)| name == "children");
+                if let (true, false, Some(value::Value::Array(nodes))) =
+                    (self.children, declared, object.get_mut("children"))
+                {
+                    for node in nodes {
+                        changed |= self.rewrite(node, bind)?;
                     }
                 }
             }

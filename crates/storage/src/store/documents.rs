@@ -1,7 +1,7 @@
 use std::collections::hash_map::Entry;
 
 use super::batch::BatchRows;
-use super::references::References;
+use super::walk::Walk;
 use super::{
     millis, resolve_pending_commit_ts, wall_ns, Arc, ColValue, CommitOptions, CommitResult,
     DeleteIn, DocWrite, EmbeddedStore, FieldAt, FxHashMap, Ident, Page, ReadSpec, StorageError,
@@ -17,7 +17,7 @@ pub(super) struct TableRuntime {
     pub(super) merge_paths: crate::paths::Paths,
     pub(super) def: Arc<TableDef>,
     pub(super) layout: Layout,
-    pub(super) references: Option<References>,
+    pub(super) walk: Option<Walk>,
 }
 
 impl TableRuntime {
@@ -29,7 +29,7 @@ impl TableRuntime {
             .map(|(index, column)| (column.name.clone(), index))
             .collect();
         let layout = Layout::new(&def);
-        let references = def.document.as_ref().and_then(References::compile);
+        let walk = def.document.as_ref().and_then(Walk::compile);
         let merge_paths =
             crate::paths::Paths::new(def.merge_fields.iter().map(|field| field.field.as_str()));
         Self {
@@ -37,7 +37,7 @@ impl TableRuntime {
             merge_paths,
             def: Arc::new(def),
             layout,
-            references,
+            walk,
         }
     }
 

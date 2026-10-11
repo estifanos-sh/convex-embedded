@@ -814,7 +814,7 @@ export class Watch {
       const watched = await core.registry.resolve(resolved.scope, resolved.name);
       const reconstructed = await retained.reconstruct({
         tables: core.replicated,
-        returns: watched.returnsJson,
+        returns: watched.walks.returns,
       });
       watcher.unresolved = undefined;
       const ended = await this.end(reads, reconstructed);
