@@ -516,6 +516,14 @@ export class Page {
     let last: Run | undefined;
     const asked = record(span.args.paginationOpts)?.numItems;
     const size = typeof asked === "number" ? Math.min(asked, PAGE_ROWS) : PAGE_ROWS;
+    if (span.end !== undefined) {
+      // A pinned span that still fits one piece is the pinned run the probes below would end in,
+      // so it runs alone; one that grew past a piece, or crossed a limit, is probed as before.
+      const run = await this.run(ctx, span, undefined);
+      if (run.refused === undefined && run.count <= Math.min(2 * PAGE_ROWS, budget * size)) {
+        return [{ span, run, endCursor: span.end.endCursor }];
+      }
+    }
     for (;;) {
       const numItems = left === undefined ? size : Math.min(left, size);
       const run = await this.run(ctx, at, numItems);
