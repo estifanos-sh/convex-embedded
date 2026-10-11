@@ -21,14 +21,19 @@ const NAN: u64 = 0x7ff8_0000_0000_0000;
 
 const CREATION_TIME: &str = "_creationTime";
 const ID: &str = "_id";
+/// What a row adds to its Convex size beside its fields: the object, the `_id` key and its
+/// string's marker, and `_creationTime` and its float.
+const SYSTEM_SIZE: usize = 2 + (ID.len() + 1 + 2) + (CREATION_TIME.len() + 1 + 9);
 
 /// What holding a row costs, as `Value.freeze` estimates it (`runtime/value.ts`), and how deep
-/// its objects nest; a row holding bytes cannot be shared and carries none.
+/// its objects nest; a row holding bytes cannot be shared and carries none. `size` is the row's
+/// size as Convex measures it (`DocumentSize.value` in `lib/size.ts`), its own `_id` included.
 #[derive(Clone, Copy)]
 pub(crate) struct Mark {
     pub(crate) depth: u32,
     pub(crate) bytes: f64,
     pub(crate) binary: bool,
+    pub(crate) size: f64,
 }
 
 /// What a walk of rows hands its host, in document order. A row's own field names are handed by
@@ -125,6 +130,7 @@ impl Rows {
             sink.row();
             let mut held = Held {
                 bytes: 48.0,
+                size: SYSTEM_SIZE + id.len(),
                 ..Held::default()
             };
             for &(name, slot) in &slots {
@@ -153,18 +159,20 @@ impl Rows {
                 depth: held.depth,
                 bytes: held.bytes,
                 binary: held.binary,
+                size: Held::count(held.size),
             });
         }
         Ok(())
     }
 }
 
-/// A row's cost as it is walked.
+/// A row's cost as it is walked, and its Convex size.
 #[derive(Default)]
 struct Held {
     bytes: f64,
     depth: u32,
     binary: bool,
+    size: usize,
 }
 
 impl Held {
@@ -191,29 +199,32 @@ impl Held {
         input: &mut Reader<'_>,
     ) -> Result<(), Refusal> {
         let mut deepest = 0u32;
-        let bytes = Self::value(sink, input, 0, &mut deepest, &mut self.binary)?;
+        self.size += name.len() + 1;
+        let bytes = Self::value(sink, input, 0, &mut deepest, self)?;
         self.bytes += 24.0 + Self::text(name) + bytes;
         self.depth = self.depth.max(deepest);
         Ok(())
     }
 
-    /// Hands one value to `sink`, answering what holding it costs; `level` is how many arrays and
-    /// objects hold it within its field.
+    /// Hands one value to `sink`, answering what holding it costs and adding its Convex size to
+    /// the row's; `level` is how many arrays and objects hold it within its field.
     fn value(
         sink: &mut dyn Sink,
         input: &mut Reader<'_>,
         level: u32,
         deepest: &mut u32,
-        binary: &mut bool,
+        row: &mut Self,
     ) -> Result<f64, Refusal> {
         let at = input.at();
         Ok(match input.byte()? {
             NULL => {
                 sink.null();
+                row.size += 1;
                 16.0
             }
             INT64 => {
                 sink.bigint(input.i64()?);
+                row.size += 9;
                 16.0
             }
             FLOAT64 => {
@@ -222,25 +233,30 @@ impl Held {
                     return Err(input.refusal_at(at, "a canonical NaN"));
                 }
                 sink.number(value);
+                row.size += 9;
                 8.0
             }
             FALSE => {
                 sink.boolean(false);
+                row.size += 1;
                 8.0
             }
             TRUE => {
                 sink.boolean(true);
+                row.size += 1;
                 8.0
             }
             STRING => {
                 let text = input.text()?;
                 sink.string(text);
+                row.size += 2 + text.len();
                 24.0 + Self::text(text)
             }
             BYTES => {
                 let data = input.slice()?;
                 sink.bytes(data);
-                *binary = true;
+                row.binary = true;
+                row.size += 2 + data.len();
                 24.0 + Self::count(data.len())
             }
             ARRAY | OBJECT if level as usize >= Limits::VALUE_NESTING => {
@@ -250,9 +266,10 @@ impl Held {
                 *deepest = (*deepest).max(level + 1);
                 let count = input.count()?;
                 sink.array(count);
+                row.size += 2;
                 let mut bytes = 32.0 + 8.0 * Self::count(count);
                 for _ in 0..count {
-                    bytes += Self::value(sink, input, level + 1, deepest, binary)?;
+                    bytes += Self::value(sink, input, level + 1, deepest, row)?;
                 }
                 sink.close();
                 bytes
@@ -261,6 +278,7 @@ impl Held {
                 *deepest = (*deepest).max(level + 1);
                 let count = input.count()?;
                 sink.object(count);
+                row.size += 2;
                 let mut bytes = 48.0;
                 let mut last: Option<&str> = None;
                 for _ in 0..count {
@@ -271,15 +289,17 @@ impl Held {
                     }
                     last = Some(name);
                     sink.key(name);
+                    row.size += name.len() + 1;
                     bytes += 24.0
                         + Self::text(name)
-                        + Self::value(sink, input, level + 1, deepest, binary)?;
+                        + Self::value(sink, input, level + 1, deepest, row)?;
                 }
                 sink.close();
                 bytes
             }
             COMMIT_TS => {
                 sink.commit_ts();
+                row.size += 9;
                 16.0
             }
             _ => return Err(input.refusal_at(at, "a value tag")),

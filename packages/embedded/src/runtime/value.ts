@@ -36,11 +36,15 @@ export interface Frozen {
   shareable: boolean;
 }
 
-/** What a stored document's marker records: its deepest object's level below it, and its size. */
+/**
+ * What a stored document's marker records: its deepest object's level below it, what holding it
+ * costs, and its size as Convex measures it (`DocumentSize.value`) with the `_id` it holds.
+ */
 export class StoredMark {
   constructor(
     readonly depth: number,
     readonly bytes: number,
+    readonly size: number,
   ) {}
 }
 

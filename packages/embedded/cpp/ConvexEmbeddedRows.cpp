@@ -92,7 +92,7 @@ class Builder {
         .object = [](void *self, uintptr_t) { at(self).object(); },
         .close = [](void *self) { at(self).close(); },
         .end =
-            [](void *self, uint32_t depth, double bytes, bool binary) {
+            [](void *self, uint32_t depth, double bytes, bool binary, double size) {
               Builder &builder = at(self);
               Frame frame = std::move(builder.frames_.back());
               builder.frames_.pop_back();
@@ -100,11 +100,12 @@ class Builder {
               builder.marks_.push_back(depth);
               builder.marks_.push_back(bytes);
               builder.marks_.push_back(binary ? 1 : 0);
+              builder.marks_.push_back(size);
             },
     };
   }
 
-  /// `[docs, marks]`: the documents, and each one's mark as three numbers (`Rows.built`).
+  /// `[docs, marks]`: the documents, and each one's mark as four numbers (`Rows.built`).
   jsi::Value finish() {
     jsi::Array docs(runtime_, docs_.size());
     for (size_t index = 0; index < docs_.size(); index++) {

@@ -55,7 +55,7 @@ typedef struct CemRowSink {
   void (*array)(void *context, uintptr_t items);
   void (*object)(void *context, uintptr_t fields);
   void (*close)(void *context);
-  void (*end)(void *context, uint32_t depth, double bytes, bool binary);
+  void (*end)(void *context, uint32_t depth, double bytes, bool binary, double size);
 } CemRowSink;
 
 bool cem_rows_walk(const uint8_t *names, uintptr_t names_len, const uint8_t *rows,

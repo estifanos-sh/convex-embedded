@@ -373,7 +373,7 @@ pub struct CemRowSink {
     pub array: extern "C" fn(*mut c_void, usize),
     pub object: extern "C" fn(*mut c_void, usize),
     pub close: extern "C" fn(*mut c_void),
-    pub end: extern "C" fn(*mut c_void, u32, f64, bool),
+    pub end: extern "C" fn(*mut c_void, u32, f64, bool, f64),
 }
 
 impl Sink for &CemRowSink {
@@ -417,7 +417,7 @@ impl Sink for &CemRowSink {
         (self.close)(self.context);
     }
     fn end(&mut self, mark: Mark) {
-        (self.end)(self.context, mark.depth, mark.bytes, mark.binary);
+        (self.end)(self.context, mark.depth, mark.bytes, mark.binary, mark.size);
     }
 }
 

@@ -106,7 +106,7 @@ export class DocumentSize {
   }
 
   /** The UTF-8 length of well-formed text, counted from its code units. */
-  private static utf8(text: string): number {
+  static utf8(text: string): number {
     let bytes = 0;
     for (let at = 0; at < text.length; at += 1) {
       const unit = text.charCodeAt(at);

@@ -1,4 +1,4 @@
-import type { Value } from "convex/values";
+import type { Value as ConvexValue } from "convex/values";
 
 import { EmbeddedInadmissibleError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
@@ -7,6 +7,7 @@ import type { StoreBinding } from "../storage/binding";
 import type { TableDef } from "../storage/types";
 import { FIRST, type Interval, Intervals, LAST, type End } from "./intervals";
 import { Journal } from "./journal";
+import { StoredMark, Value } from "./value";
 
 /** convex-backend `crates/database/src/reads.rs` `OVER_LIMIT_HELP`. */
 const OVER_LIMIT_HELP =
@@ -114,6 +115,8 @@ export class Meter {
 
   /** The length of the hosted ids `def`'s rows hold, which a document is measured with. */
   hosted(def: TableDef): number {
+    // A device table's rows are measured with the shortest id, as the store answers for it.
+    if (def.placement !== "replicated") return LIMITS.shortestId;
     let length = this.ids.get(def.name);
     if (length === undefined)
       this.ids.set(def.name, (length = this.store.id.hosted.length(def.name)));
@@ -187,7 +190,7 @@ export class Meter {
   }
 
   /** One scheduled function, refused before it counts, as Convex checks before it schedules. */
-  schedule(args: Value): void {
+  schedule(args: ConvexValue): void {
     const size = DocumentSize.value([args]);
     if (this.functionsScheduled >= LIMITS.functionsScheduled)
       Meter.refuse(
@@ -220,6 +223,15 @@ export class Meter {
    * the deployment holds the row under, since that is the document it counts.
    */
   private document(def: TableDef, row: object): number {
+    const stored: unknown = Reflect.get(row, Value.stored);
+    if (stored instanceof StoredMark) {
+      const id: unknown = Reflect.get(row, "_id");
+      return (
+        stored.size +
+        DocumentSize.id(this.hosted(def)) -
+        (typeof id === "string" ? DocumentSize.id(id.length) : 0)
+      );
+    }
     const frozen = Object.isFrozen(row);
     const known = frozen ? this.sizes.get(row) : undefined;
     if (known !== undefined) return known;
@@ -240,7 +252,7 @@ export class Meter {
   }
 
   // Every row the meter sees is a checked Convex document: the store's, or one a write staged.
-  private static convex(row: object): Record<string, Value>;
+  private static convex(row: object): Record<string, ConvexValue>;
   private static convex(row: object): unknown {
     return row;
   }

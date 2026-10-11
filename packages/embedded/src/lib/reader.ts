@@ -20,6 +20,7 @@ const SHORT_TEXT = 12;
 export class Reader {
   private readonly view: DataView;
   private at = 0;
+  #measured = 0;
 
   constructor(private readonly message: Uint8Array) {
     this.view = new DataView(message.buffer, message.byteOffset, message.byteLength);
@@ -161,9 +162,15 @@ export class Reader {
     return slice;
   }
 
+  /** The UTF-8 length of the text {@link str} read last. */
+  get measured(): number {
+    return this.#measured;
+  }
+
   str(): string {
     const start = this.at;
     const length = this.count();
+    this.#measured = length;
     const from = this.at;
     const end = from + length;
     this.at = end;
@@ -250,32 +257,75 @@ export class Reader {
   /**
    * A value one level inside a document, as {@link field} reads it, each array and object frozen
    * as it is built, with what `Value.freeze` counts of it: what holding it costs, how deep its
-   * arrays and objects nest, and whether it holds bytes, which no shared value may.
+   * arrays and objects nest, and whether it holds bytes, which no shared value may; and its size
+   * as Convex measures it (`DocumentSize`), read off the encoding.
    */
   held(): Held {
-    const held: Held = { value: null, bytes: 0, depth: 0, binary: false };
-    const tag = this.message[this.at];
+    const held: Held = { value: null, bytes: 0, depth: 0, binary: false, size: 0 };
+    const start = this.at;
+    const tag = this.message[start];
     if (tag === Tag.ARRAY || tag === Tag.OBJECT) {
       held.value = this.frozen(1, 0, held);
       return held;
     }
     const value = this.field();
     held.value = value;
-    switch (typeof value) {
-      case "string":
-        held.bytes = 24 + value.length * 2;
-        break;
-      case "number":
-      case "boolean":
-        held.bytes = 8;
-        break;
-      default:
-        if (value instanceof ArrayBuffer) {
-          held.binary = true;
-          held.bytes = 24 + value.byteLength;
-        } else held.bytes = 16;
-    }
+    // A string's Convex size is its UTF-8 length, the bytes past its tag and length's varint.
+    if (typeof value === "string" && this.message[start + 1] < 0x80) {
+      held.bytes = 24 + value.length * 2;
+      held.size = this.at - start;
+    } else if (typeof value === "number") {
+      held.bytes = 8;
+      held.size = 9;
+    } else Reader.scalar(held, value, tag, this.message, start, this.at);
     return held;
+  }
+
+  /**
+   * Counts a scalar `value` of `tag`, read from `start` to `end`, into `held`: what holding it
+   * costs, and its Convex size, a string's from its UTF-8 length, the bytes past its tag and the
+   * varint that counts them.
+   */
+  private static scalar(
+    held: Held,
+    value: ConvexValue,
+    tag: number,
+    message: Uint8Array,
+    start: number,
+    end: number,
+  ): void {
+    switch (tag) {
+      case Tag.STRING: {
+        let width = 1;
+        while (message[start + width] >= 0x80) width += 1;
+        held.bytes += 24 + (typeof value === "string" ? value.length * 2 : 0);
+        held.size += 1 + end - start - width;
+        return;
+      }
+      case Tag.FLOAT64:
+        held.bytes += 8;
+        held.size += 9;
+        return;
+      case Tag.FALSE:
+      case Tag.TRUE:
+        held.bytes += 8;
+        held.size += 1;
+        return;
+      case Tag.BYTES: {
+        const length = value instanceof ArrayBuffer ? value.byteLength : 0;
+        held.binary = true;
+        held.bytes += 24 + length;
+        held.size += 2 + length;
+        return;
+      }
+      case Tag.NULL:
+        held.bytes += 16;
+        held.size += 1;
+        return;
+      default:
+        held.bytes += 16;
+        held.size += 9;
+    }
   }
 
   /** {@link nested}, freezing each array and object it builds and counting them into `held`. */
@@ -284,25 +334,13 @@ export class Reader {
     const tag = this.message[start];
     if (tag !== Tag.ARRAY && tag !== Tag.OBJECT) {
       const value = this.nested(depth);
-      switch (typeof value) {
-        case "string":
-          held.bytes += 24 + value.length * 2;
-          break;
-        case "number":
-        case "boolean":
-          held.bytes += 8;
-          break;
-        default:
-          if (value instanceof ArrayBuffer) {
-            held.binary = true;
-            held.bytes += 24 + value.byteLength;
-          } else held.bytes += 16;
-      }
+      Reader.scalar(held, value, tag, this.message, start, this.at);
       return value;
     }
     if (depth >= LIMITS.valueNesting) this.refuse("a value nested within the depth limit");
     this.at = start + 1;
     if (level + 1 > held.depth) held.depth = level + 1;
+    held.size += 2;
     if (tag === Tag.ARRAY) {
       const count = this.count();
       held.bytes += 32 + count * 8;
@@ -324,6 +362,7 @@ export class Reader {
         this.refuse("map keys in ascending order");
       }
       last = key;
+      held.size += key.length + 1;
       this.at = at;
       const name = this.str();
       held.bytes += 24 + name.length * 2;
@@ -390,6 +429,8 @@ export interface Held {
   bytes: number;
   depth: number;
   binary: boolean;
+  /** Its size as Convex measures it (`DocumentSize.value`). */
+  size: number;
 }
 
 /** Stores a decoded key as an own data property, never through the `__proto__` accessor. */

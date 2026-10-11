@@ -1,6 +1,7 @@
 import { commitTsPlaceholder } from "../lib/commit";
 import { StoredMark, Value } from "../runtime/value";
 import { Reader } from "../lib/reader";
+import { DocumentSize } from "../lib/size";
 import type { StoredDoc } from "./types";
 
 const ID = "_id";
@@ -10,6 +11,11 @@ const PLACE_ID = -1;
 const PLACE_CREATION_TIME = -2;
 /** A native walk's row flag (`crates/mobile/src/rows.rs`): the row holds bytes. */
 const BINARY = 1;
+/**
+ * What a document adds to its Convex size beside its fields (`DocumentSize`): the object, the
+ * `_id` key and its string's marker, and `_creationTime` and its float.
+ */
+const SYSTEM_SIZE = 2 + (ID.length + 1 + 2) + (CREATION_TIME.length + 1 + 9);
 
 /**
  * A page's documents as the artifact hands them over: each one the row its table stores
@@ -27,6 +33,7 @@ export class Rows {
 
   static decode(shape: readonly string[], bytes: Uint8Array): Rows {
     const plan = Rows.plan(shape);
+    const names = shape.map((name) => DocumentSize.utf8(name) + 1);
     const width = (shape.length + 7) >> 3;
     const bitmap = new Uint8Array(width);
     const input = new Reader(bytes);
@@ -35,6 +42,7 @@ export class Rows {
     let binary = false;
     while (!input.done) {
       const id = input.str();
+      let measured = SYSTEM_SIZE + input.measured;
       const creationTime = input.f64();
       const end = input.part();
       for (let at = 0; at < width; at++) bitmap[at] = input.byte();
@@ -60,6 +68,7 @@ export class Rows {
           if (held.binary) shareable = false;
           else nested = Math.max(nested, held.depth);
           size += 24 + name.length * 2 + (held.binary ? 0 : held.bytes);
+          measured += names[step] + held.size;
         }
       }
       const extra = input.count();
@@ -67,6 +76,7 @@ export class Rows {
         let last: string | undefined;
         for (let index = 0; index < extra; index++) {
           const name = input.str();
+          measured += input.measured + 1;
           if (last !== undefined && last >= name) input.refuse("extra fields in ascending order");
           if (shape.includes(name)) input.refuse("an extra field the shape does not hold");
           last = name;
@@ -75,15 +85,15 @@ export class Rows {
           if (held.binary) shareable = false;
           else nested = Math.max(nested, held.depth);
           size += 24 + name.length * 2 + (held.binary ? 0 : held.bytes);
+          measured += held.size;
         }
       }
       input.reach(end);
-      const stored: StoredDoc = Object.assign(extra > 0 ? Rows.ordered(doc) : doc, {
-        [ID]: id,
-        [CREATION_TIME]: creationTime,
-      });
+      const stored = Rows.stored(extra > 0 ? Rows.ordered(doc) : doc);
       if (shareable) {
-        Object.defineProperty(stored, Value.stored, { value: new StoredMark(nested, size) });
+        Object.defineProperty(stored, Value.stored, {
+          value: new StoredMark(nested, size, measured),
+        });
       } else binary = true;
       docs.push(Object.freeze(stored));
       cost += 8 + size;
@@ -94,26 +104,35 @@ export class Rows {
 
   /**
    * The documents a native walk of the rows built (`crates/mobile/src/rows.rs`), with each row's
-   * mark as three numbers: how deep its objects nest, what holding it costs, and its flags. The
-   * walk counts the cost as `decode` does, so only freezing and marking are left to do here.
+   * mark as four numbers: how deep its objects nest, what holding it costs, its flags, and its
+   * Convex size. The walk counts them as `decode` does, so only freezing and marking are left.
    */
   static built(docs: Record<string, unknown>[], marks: readonly number[]): Rows {
     let cost = 0;
     let binary = false;
     for (let index = 0; index < docs.length; index++) {
       const doc = docs[index];
-      const depth = marks[3 * index];
-      const size = marks[3 * index + 1];
-      const flags = marks[3 * index + 2];
+      const depth = marks[4 * index];
+      const size = marks[4 * index + 1];
+      const flags = marks[4 * index + 2];
+      const measured = marks[4 * index + 3];
       if (depth > 0) for (const name in doc) Rows.frozen(doc[name]);
       if ((flags & BINARY) === 0) {
-        Object.defineProperty(doc, Value.stored, { value: new StoredMark(depth, size) });
+        Object.defineProperty(doc, Value.stored, {
+          value: new StoredMark(depth, size, measured),
+        });
       } else binary = true;
       Object.freeze(doc);
       cost += 8 + size;
     }
     Object.freeze(docs);
     return new Rows(docs as StoredDoc[], binary ? undefined : cost);
+  }
+
+  // The plan places `_id` and `_creationTime` among a row's fields, so every row it builds is one.
+  private static stored(doc: Record<string, unknown>): StoredDoc;
+  private static stored(doc: Record<string, unknown>): unknown {
+    return doc;
   }
 
   private static frozen(value: unknown): void {
