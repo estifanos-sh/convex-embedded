@@ -10,11 +10,12 @@ mod host;
 #[cfg(target_os = "android")]
 mod jni;
 mod remote;
+mod rows;
 
 pub use ffi::{
     cem_bridge_contract_id, cem_buffer_free, cem_clock_read_value, cem_close, cem_delete_path,
     cem_export_file, cem_file_append, cem_file_chunk, cem_frame, cem_open_path, cem_request,
-    cem_storage_binding_contract_id, cem_wire_contract_id, CemBuffer,
+    cem_rows_walk, cem_storage_binding_contract_id, cem_wire_contract_id, CemBuffer, CemRowSink,
 };
 
 use thiserror::Error;

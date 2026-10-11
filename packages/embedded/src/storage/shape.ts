@@ -32,7 +32,7 @@ import type {
   StoredDoc,
   WriteBatch,
 } from "./types";
-import { Rows } from "./rows";
+import type { RowDecoder } from "./decoder";
 import { PENDING_COMMIT_TS, pendingColumn } from "./types";
 
 /*
@@ -126,8 +126,11 @@ export function decodeDoc(value: ConvexValue | undefined): StoredDoc | undefined
 }
 
 /** A point read's document, decoded from the row its table stores; `undefined` for none. */
-export function decodeRow(row: Call.Row | null | undefined): StoredDoc | undefined {
-  return row === undefined || row === null ? undefined : Rows.decode(row.shape, row.row).docs[0];
+export function decodeRow(
+  rows: RowDecoder,
+  row: Call.Row | null | undefined,
+): StoredDoc | undefined {
+  return row === undefined || row === null ? undefined : rows.decode(row.shape, row.row).docs[0];
 }
 
 // The writer stages only data `data()` checked as a Convex object, marking a pending commit
@@ -149,8 +152,8 @@ export function encodeDocData(data: unknown): ConvexValue {
  * A page as its rows decode: every document frozen, and the page with them, costed so the read
  * cache holds it without walking it again.
  */
-export function decodePage(page: Call.Page): DocPage {
-  const rows = Rows.decode(page.shape, page.rows);
+export function decodePage(decoder: RowDecoder, page: Call.Page): DocPage {
+  const rows = decoder.decode(page.shape, page.rows);
   const sidecars = { cursor: page.cursor ?? null, versions: page.versions };
   const held = RuntimeValue.freeze({ ...sidecars, docs: [] }).bytes;
   return Object.freeze({
@@ -299,10 +302,10 @@ function column(value: Call.Scalar): ColValue {
   }
 }
 
-export function decodePlan(read: Call.PlanPage): PlanRead {
+export function decodePlan(decoder: RowDecoder, read: Call.PlanPage): PlanRead {
   const key = (values: Call.Scalar[] | undefined) => values?.map(column);
   return {
-    docs: decodePage(read.page).docs,
+    docs: decodePage(decoder, read.page).docs,
     order: read.order,
     staged: read.staged,
     read: read.read,
@@ -601,13 +604,16 @@ export function encodeDocRead(read: DocRead): Call.DocReadRequest {
   }
 }
 
-export function decodeDocAnswers(answers: readonly Call.DocReadAnswer[]): DocAnswer[] {
+export function decodeDocAnswers(
+  rows: RowDecoder,
+  answers: readonly Call.DocReadAnswer[],
+): DocAnswer[] {
   return answers.map((answer): DocAnswer => {
     switch (answer.kind) {
       case "doc":
-        return { kind: "doc", doc: decodeRow(answer.doc) };
+        return { kind: "doc", doc: decodeRow(rows, answer.doc) };
       case "page":
-        return { kind: "page", page: decodePage(answer.page) };
+        return { kind: "page", page: decodePage(rows, answer.page) };
       case "version":
         return { kind: "version", version: answer.version };
       case "error":

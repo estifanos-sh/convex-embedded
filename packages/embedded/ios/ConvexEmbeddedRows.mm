@@ -1,0 +1,240 @@
+#import "ConvexEmbeddedRows.h"
+
+#include <jsi/jsi.h>
+
+#include <cstring>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "convex_embedded_mobile.h"
+
+using namespace facebook;
+
+namespace {
+
+constexpr size_t OWNED = SIZE_MAX;
+constexpr char PROTO[] = "__proto__";
+
+class Bytes final : public jsi::MutableBuffer {
+ public:
+  Bytes(const uint8_t *data, size_t size) : bytes_(data, data + size) {}
+  size_t size() const override { return bytes_.size(); }
+  uint8_t *data() override { return bytes_.data(); }
+
+ private:
+  std::vector<uint8_t> bytes_;
+};
+
+/// The documents a walk of rows (`crates/mobile/src/rows.rs`) builds, a value at a time,
+/// straight into the runtime: each row's names made once a page, every string made once from
+/// the row's own UTF-8.
+class Builder {
+ public:
+  Builder(jsi::Runtime &runtime, const std::string &names, const jsi::Value &commitTs)
+      : runtime_(runtime), commitTs_(commitTs) {
+    size_t start = 0;
+    while (!names.empty()) {
+      size_t end = names.find('\0', start);
+      size_t stop = end == std::string::npos ? names.size() : end;
+      name(names.data() + start, stop - start);
+      if (end == std::string::npos) break;
+      start = end + 1;
+    }
+    name("_creationTime", std::strlen("_creationTime"));
+    name("_id", std::strlen("_id"));
+  }
+
+  CemRowSink sink() {
+    return CemRowSink{
+        .context = this,
+        .row = [](void *self) { at(self).object(); },
+        .field =
+            [](void *self, uintptr_t index) {
+              Builder &builder = at(self);
+              Frame &top = builder.frames_.back();
+              top.key = index;
+              top.proto = builder.protos_[index];
+            },
+        .key =
+            [](void *self, const uint8_t *name, uintptr_t len) {
+              Builder &builder = at(self);
+              Frame &top = builder.frames_.back();
+              top.owned.emplace(jsi::PropNameID::forUtf8(builder.runtime_, name, len));
+              top.key = OWNED;
+              top.proto = len == std::strlen(PROTO) && std::memcmp(name, PROTO, len) == 0;
+            },
+        .null = [](void *self) { at(self).place(jsi::Value::null()); },
+        .boolean = [](void *self, bool value) { at(self).place(jsi::Value(value)); },
+        .number = [](void *self, double value) { at(self).place(jsi::Value(value)); },
+        .bigint =
+            [](void *self, int64_t value) {
+              Builder &builder = at(self);
+              builder.place(
+                  jsi::Value(builder.runtime_, jsi::BigInt::fromInt64(builder.runtime_, value)));
+            },
+        .string =
+            [](void *self, const uint8_t *text, uintptr_t len) {
+              Builder &builder = at(self);
+              builder.place(jsi::String::createFromUtf8(builder.runtime_, text, len));
+            },
+        .bytes =
+            [](void *self, const uint8_t *data, uintptr_t len) {
+              Builder &builder = at(self);
+              builder.place(jsi::ArrayBuffer(builder.runtime_, std::make_shared<Bytes>(data, len)));
+            },
+        .commit_ts =
+            [](void *self) {
+              Builder &builder = at(self);
+              builder.place(jsi::Value(builder.runtime_, builder.commitTs_));
+            },
+        .array = [](void *self, uintptr_t items) { at(self).array(items); },
+        .object = [](void *self, uintptr_t) { at(self).object(); },
+        .close = [](void *self) { at(self).close(); },
+        .end =
+            [](void *self, uint32_t depth, double bytes, bool binary) {
+              Builder &builder = at(self);
+              Frame frame = std::move(builder.frames_.back());
+              builder.frames_.pop_back();
+              builder.docs_.push_back(jsi::Value(builder.runtime_, std::move(*frame.object)));
+              builder.marks_.push_back(depth);
+              builder.marks_.push_back(bytes);
+              builder.marks_.push_back(binary ? 1 : 0);
+            },
+    };
+  }
+
+  /// `[docs, marks]`: the documents, and each one's mark as three numbers (`Rows.built`).
+  jsi::Value finish() {
+    jsi::Array docs(runtime_, docs_.size());
+    for (size_t index = 0; index < docs_.size(); index++) {
+      docs.setValueAtIndex(runtime_, index, std::move(docs_[index]));
+    }
+    jsi::Array marks(runtime_, marks_.size());
+    for (size_t index = 0; index < marks_.size(); index++) {
+      marks.setValueAtIndex(runtime_, index, jsi::Value(marks_[index]));
+    }
+    jsi::Array out(runtime_, 2);
+    out.setValueAtIndex(runtime_, 0, std::move(docs));
+    out.setValueAtIndex(runtime_, 1, std::move(marks));
+    return jsi::Value(runtime_, std::move(out));
+  }
+
+ private:
+  /// An open array or object; an object's next value takes one of the page's names by index,
+  /// or `owned`. Frames move as the stack grows, so a frame never points into another.
+  struct Frame {
+    std::optional<jsi::Object> object;
+    std::optional<jsi::Array> array;
+    size_t index = 0;
+    size_t key = OWNED;
+    bool proto = false;
+    std::optional<jsi::PropNameID> owned;
+  };
+
+  static Builder &at(void *self) { return *static_cast<Builder *>(self); }
+
+  void name(const char *text, size_t len) {
+    names_.push_back(
+        jsi::PropNameID::forUtf8(runtime_, reinterpret_cast<const uint8_t *>(text), len));
+    protos_.push_back(len == std::strlen(PROTO) && std::memcmp(text, PROTO, len) == 0);
+  }
+
+  void object() {
+    Frame frame;
+    frame.object.emplace(runtime_);
+    frames_.push_back(std::move(frame));
+  }
+
+  void array(size_t items) {
+    Frame frame;
+    frame.array.emplace(runtime_, items);
+    frames_.push_back(std::move(frame));
+  }
+
+  void close() {
+    Frame frame = std::move(frames_.back());
+    frames_.pop_back();
+    if (frame.array) {
+      place(jsi::Value(runtime_, std::move(*frame.array)));
+    } else {
+      place(jsi::Value(runtime_, std::move(*frame.object)));
+    }
+  }
+
+  void place(jsi::Value value) {
+    Frame &top = frames_.back();
+    if (top.array) {
+      top.array->setValueAtIndex(runtime_, top.index++, std::move(value));
+    } else if (top.proto) {
+      define(*top.object, std::move(value));
+    } else {
+      top.object->setProperty(runtime_, top.key == OWNED ? *top.owned : names_[top.key],
+                              std::move(value));
+    }
+  }
+
+  /// An own `__proto__` field, as `Value.put` writes one: an assignment would set the prototype.
+  void define(const jsi::Object &object, jsi::Value value) {
+    jsi::Object descriptor(runtime_);
+    descriptor.setProperty(runtime_, "value", std::move(value));
+    descriptor.setProperty(runtime_, "writable", true);
+    descriptor.setProperty(runtime_, "enumerable", true);
+    descriptor.setProperty(runtime_, "configurable", true);
+    runtime_.global()
+        .getPropertyAsObject(runtime_, "Object")
+        .getPropertyAsFunction(runtime_, "defineProperty")
+        .call(runtime_, jsi::Value(runtime_, object), jsi::String::createFromAscii(runtime_, PROTO),
+              std::move(descriptor));
+  }
+
+  jsi::Runtime &runtime_;
+  const jsi::Value &commitTs_;
+  std::vector<jsi::PropNameID> names_;
+  std::vector<bool> protos_;
+  std::vector<Frame> frames_;
+  std::vector<jsi::Value> docs_;
+  std::vector<double> marks_;
+};
+
+/// The bytes a `Uint8Array` views.
+std::pair<const uint8_t *, size_t> viewed(jsi::Runtime &runtime, const jsi::Value &value) {
+  jsi::Object view = value.asObject(runtime);
+  jsi::ArrayBuffer buffer =
+      view.getProperty(runtime, "buffer").asObject(runtime).getArrayBuffer(runtime);
+  size_t offset = static_cast<size_t>(view.getProperty(runtime, "byteOffset").asNumber());
+  size_t length = static_cast<size_t>(view.getProperty(runtime, "byteLength").asNumber());
+  return {buffer.data(runtime) + offset, length};
+}
+
+/// The walk's refusal, as the text JavaScript raises its typed error with.
+jsi::Value refused(jsi::Runtime &runtime, CemBuffer error) {
+  jsi::String message = jsi::String::createFromUtf8(runtime, error.ptr, error.len);
+  cem_buffer_free(error);
+  return jsi::Value(runtime, std::move(message));
+}
+
+}  // namespace
+
+void ConvexEmbeddedRowsInstall(void *runtimePointer, const void *targetPointer) {
+  jsi::Runtime &runtime = *static_cast<jsi::Runtime *>(runtimePointer);
+  const jsi::Object &target = *static_cast<const jsi::Object *>(targetPointer);
+  target.setProperty(
+      runtime, "docs",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "docs"), 3,
+          [](jsi::Runtime &runtime, const jsi::Value &, const jsi::Value *args,
+             size_t) -> jsi::Value {
+            std::string names = args[0].asString(runtime).utf8(runtime);
+            auto [rows, length] = viewed(runtime, args[1]);
+            Builder builder(runtime, names, args[2]);
+            CemRowSink sink = builder.sink();
+            CemBuffer error{nullptr, 0, 0};
+            if (!cem_rows_walk(reinterpret_cast<const uint8_t *>(names.data()), names.size(), rows,
+                               length, &sink, &error)) {
+              return refused(runtime, error);
+            }
+            cem_buffer_free(error);
+            return builder.finish();
+          }));
+}

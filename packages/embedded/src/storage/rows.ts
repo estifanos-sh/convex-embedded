@@ -10,6 +10,8 @@ const CREATION_TIME = "_creationTime";
 /** A plan step that places the id or the creation time instead of a shape's field. */
 const PLACE_ID = -1;
 const PLACE_CREATION_TIME = -2;
+/** A native walk's row flag (`crates/mobile/src/rows.rs`): the row holds bytes. */
+const BINARY = 1;
 
 /**
  * A page's documents as the artifact hands them over: each one the row its table stores
@@ -92,6 +94,37 @@ export class Rows {
     }
     Object.freeze(docs);
     return new Rows(docs, binary ? undefined : cost);
+  }
+
+  /**
+   * The documents a native walk of the rows built (`crates/mobile/src/rows.rs`), with each row's
+   * mark as three numbers: how deep its objects nest, what holding it costs, and its flags. The
+   * walk counts the cost as `decode` does, so only freezing and marking are left to do here.
+   */
+  static built(docs: Record<string, unknown>[], marks: readonly number[]): Rows {
+    let cost = 0;
+    let binary = false;
+    for (let index = 0; index < docs.length; index++) {
+      const doc = docs[index];
+      const depth = marks[3 * index];
+      const size = marks[3 * index + 1];
+      const flags = marks[3 * index + 2];
+      if (depth > 0) for (const name in doc) Rows.frozen(doc[name]);
+      if ((flags & BINARY) === 0) {
+        Object.defineProperty(doc, Value.stored, { value: new StoredMark(depth, size) });
+      } else binary = true;
+      Object.freeze(doc);
+      cost += 8 + size;
+    }
+    Object.freeze(docs);
+    return new Rows(docs as StoredDoc[], binary ? undefined : cost);
+  }
+
+  private static frozen(value: unknown): void {
+    if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return;
+    if (value === commitTsPlaceholder) return;
+    for (const entry of Object.values(value)) Rows.frozen(entry);
+    Object.freeze(value);
   }
 
   /** The order a row's fields are placed in: the shape's, with the id and creation time among them. */

@@ -60,6 +60,7 @@ class Artifacts:
         "cem_file_chunk",
         "cem_file_append",
         "cem_close",
+        "cem_rows_walk",
         "cem_buffer_free",
     )
     JNI_SYMBOLS: ClassVar[tuple[str, ...]] = tuple(

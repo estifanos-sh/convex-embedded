@@ -4,6 +4,7 @@ import { AddonTransport, type NativeArtifactStore, NativeStore } from "../storag
 import type { Dialer } from "../storage/socket";
 import type { Transfer } from "../storage/transfer";
 import type { RemoteTransportIngress } from "../storage/types";
+import { ScriptDecoder } from "../storage/decoder";
 import { WasmAddon } from "./addon";
 
 /** The port over the WASM artifact, plus the transport the browser drives its remote actor with. */
@@ -12,7 +13,7 @@ export class WasmStore extends NativeStore {
   readonly remoteRun: (() => Promise<void>) | undefined;
 
   private constructor(addon: WasmAddon, host: Host, transfer: Transfer, dialer: Dialer) {
-    super(AddonTransport.open(addon, host), host, transfer, dialer);
+    super(AddonTransport.open(addon, host), host, transfer, dialer, new ScriptDecoder());
     this.remoteRun = () => addon.remoteRun();
     this.remoteIngress = {
       closed: (reason) => addon.transportClosed(reason),

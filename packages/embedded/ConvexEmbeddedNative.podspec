@@ -1,5 +1,12 @@
 require "json"
 
+unless defined?(install_modules_dependencies)
+  # `install_modules_dependencies` is defined in react_native_pods.rb, which `pod ipc spec` does
+  # not load.
+  react_native = File.dirname(`node --print "require.resolve('react-native/package.json')"`)
+  require File.join(react_native, "scripts/react_native_pods")
+end
+
 package = JSON.parse(File.read(File.join(__dir__, "package.json")))
 
 Pod::Spec.new do |s|
@@ -25,6 +32,7 @@ Pod::Spec.new do |s|
   pod_settings = {
     "DEFINES_MODULE" => "YES",
     "SWIFT_COMPILATION_MODE" => "wholemodule",
+    "CLANG_CXX_LANGUAGE_STANDARD" => "c++20",
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]" => "x86_64"
   }
   # `tool demo diagnose` installs the pods with CONVEX_EMBEDDED_DIAGNOSTICS=1, compiling in the
@@ -36,4 +44,6 @@ Pod::Spec.new do |s|
   s.user_target_xcconfig = {
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]" => "x86_64"
   }
+  # The JSI headers the row builder (`ios/ConvexEmbeddedRows.mm`) compiles against.
+  install_modules_dependencies(s)
 end

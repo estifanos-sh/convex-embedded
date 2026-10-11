@@ -1,5 +1,5 @@
 use std::{
-    ffi::{c_char, CStr, CString},
+    ffi::{c_char, c_void, CStr, CString},
     panic::{catch_unwind, AssertUnwindSafe},
     ptr,
     sync::OnceLock,
@@ -7,7 +7,9 @@ use std::{
 
 use crate::{
     clock_read, close_handle, delete_path, export_file, file_append, file_chunk, frame, open_path,
-    request_bytes, BridgeError,
+    request_bytes,
+    rows::{Mark, Rows, Sink},
+    BridgeError,
 };
 
 /// Owned byte buffer returned across the C ABI.
@@ -351,4 +353,127 @@ unsafe fn owned_bytes(bytes: *const u8, len: usize) -> Result<Vec<u8>, BridgeErr
     // SAFETY: the foreign caller guarantees `bytes` points to `len` initialized bytes and keeps
     // them alive for the duration of this synchronous call.
     Ok(unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec())
+}
+
+/// The host's builder of the documents a walk of rows hands it (`rows::Sink`): each callback
+/// takes `context`, and a name or text is UTF-8 borrowed for the call alone.
+#[repr(C)]
+pub struct CemRowSink {
+    pub context: *mut c_void,
+    pub row: extern "C" fn(*mut c_void),
+    pub field: extern "C" fn(*mut c_void, usize),
+    pub key: extern "C" fn(*mut c_void, *const u8, usize),
+    pub null: extern "C" fn(*mut c_void),
+    pub boolean: extern "C" fn(*mut c_void, bool),
+    pub number: extern "C" fn(*mut c_void, f64),
+    pub bigint: extern "C" fn(*mut c_void, i64),
+    pub string: extern "C" fn(*mut c_void, *const u8, usize),
+    pub bytes: extern "C" fn(*mut c_void, *const u8, usize),
+    pub commit_ts: extern "C" fn(*mut c_void),
+    pub array: extern "C" fn(*mut c_void, usize),
+    pub object: extern "C" fn(*mut c_void, usize),
+    pub close: extern "C" fn(*mut c_void),
+    pub end: extern "C" fn(*mut c_void, u32, f64, bool),
+}
+
+impl Sink for &CemRowSink {
+    fn row(&mut self) {
+        (self.row)(self.context);
+    }
+    fn field(&mut self, index: usize) {
+        (self.field)(self.context, index);
+    }
+    fn key(&mut self, name: &str) {
+        (self.key)(self.context, name.as_ptr(), name.len());
+    }
+    fn null(&mut self) {
+        (self.null)(self.context);
+    }
+    fn boolean(&mut self, value: bool) {
+        (self.boolean)(self.context, value);
+    }
+    fn number(&mut self, value: f64) {
+        (self.number)(self.context, value);
+    }
+    fn bigint(&mut self, value: i64) {
+        (self.bigint)(self.context, value);
+    }
+    fn string(&mut self, value: &str) {
+        (self.string)(self.context, value.as_ptr(), value.len());
+    }
+    fn bytes(&mut self, value: &[u8]) {
+        (self.bytes)(self.context, value.as_ptr(), value.len());
+    }
+    fn commit_ts(&mut self) {
+        (self.commit_ts)(self.context);
+    }
+    fn array(&mut self, items: usize) {
+        (self.array)(self.context, items);
+    }
+    fn object(&mut self, fields: usize) {
+        (self.object)(self.context, fields);
+    }
+    fn close(&mut self) {
+        (self.close)(self.context);
+    }
+    fn end(&mut self, mark: Mark) {
+        (self.end)(self.context, mark.depth, mark.bytes, mark.binary);
+    }
+}
+
+/// Walk a page's rows into `sink`, answering whether every row was walked.
+///
+/// On failure this returns `false` and writes a UTF-8 error into `error` when it is non-null.
+///
+/// # Safety
+///
+/// `names` must point to `names_len` bytes of UTF-8 and `rows` to `rows_len` bytes, both for this
+/// synchronous call; `sink` must point to a `CemRowSink` whose callbacks accept its `context`. A
+/// non-null `error` must point to writable `CemBuffer` storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_rows_walk(
+    names: *const u8,
+    names_len: usize,
+    rows: *const u8,
+    rows_len: usize,
+    sink: *const CemRowSink,
+    error: *mut CemBuffer,
+) -> bool {
+    ffi_result(error, || {
+        // SAFETY: the caller's contract above.
+        let (names, rows) =
+            unsafe { (borrowed_text(names, names_len)?, borrowed(rows, rows_len)?) };
+        // SAFETY: the caller's contract above.
+        let Some(sink) = (unsafe { sink.as_ref() }) else {
+            return Err(BridgeError::Protocol("the row sink is null".to_owned()));
+        };
+        Rows::walk(names, rows, &mut { sink })
+            .map_err(|refusal| BridgeError::Protocol(refusal.to_string()))
+    })
+    .is_some()
+}
+
+/// # Safety
+///
+/// A non-zero `len` needs `bytes` to point to `len` bytes that live for `'a`.
+unsafe fn borrowed<'a>(bytes: *const u8, len: usize) -> Result<&'a [u8], BridgeError> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if bytes.is_null() {
+        return Err(BridgeError::Protocol(
+            "bytes are null with non-zero length".to_owned(),
+        ));
+    }
+    // SAFETY: the caller's contract above.
+    Ok(unsafe { std::slice::from_raw_parts(bytes, len) })
+}
+
+/// # Safety
+///
+/// As `borrowed`.
+unsafe fn borrowed_text<'a>(bytes: *const u8, len: usize) -> Result<&'a str, BridgeError> {
+    // SAFETY: the caller's contract above.
+    std::str::from_utf8(unsafe { borrowed(bytes, len)? })
+        .map_err(|_| BridgeError::Protocol("names are not UTF-8".to_owned()))
 }

@@ -9,7 +9,8 @@ import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./c
 import { ExpoBinding } from "./store";
 import { NativeDialer } from "./dialer";
 import { ExpoTransfer } from "./transfer";
-
+import { JsiDecoder, type NativeRows } from "./decoder";
+import { type RowDecoder, ScriptDecoder } from "../storage/decoder";
 /** A reply as the module hands it over: an `ArrayBuffer` over the library's buffer. */
 export type NativeReply = Uint8Array | ArrayBuffer;
 
@@ -79,6 +80,11 @@ export interface NativeModule {
   wireContractId(): string;
   open(path: string, selectorKey: string, defaultIdentityKey: string): Promise<NativeStoreObject>;
   delete(path: string): Promise<void>;
+  /**
+   * The row decoder of a module whose host builds documents faster over JSI than in JavaScript:
+   * iOS's (`JsiDecoder`). Android's module has none, and its rows decode in JavaScript.
+   */
+  rows?(): NativeRows;
 }
 
 const CONTRACTS = [
@@ -89,7 +95,11 @@ const CONTRACTS = [
 
 /** The linked native module, admitted only once it has proved it was built from this package. */
 export class ExpoRuntime {
-  private constructor(private readonly native: NativeModule) {}
+  private readonly rows: RowDecoder;
+
+  private constructor(private readonly native: NativeModule) {
+    this.rows = native.rows === undefined ? new ScriptDecoder() : new JsiDecoder(native.rows());
+  }
 
   static open(native: NativeModule | null): ExpoRuntime {
     if (!native) {
@@ -132,6 +142,7 @@ export class ExpoRuntime {
           host,
           new ExpoTransfer(native),
           new NativeDialer(native),
+          this.rows,
           new ExpoBlobs(native),
         ),
       );

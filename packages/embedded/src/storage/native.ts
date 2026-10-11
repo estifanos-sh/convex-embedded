@@ -8,6 +8,7 @@ import {
   type NativeBinding,
   type NativeMerge,
 } from "./call";
+import { type RowDecoder, ScriptDecoder } from "./decoder";
 import { Host } from "./host";
 import { type Dialer, SocketTransport } from "./socket";
 import type { Transfer } from "./transfer";
@@ -135,6 +136,7 @@ export class NativeStore implements StoreBinding {
   /**
    * @param transfer How the host moves a file's bytes between the store and the deployment.
    * @param dialer How the host opens the socket replication runs over.
+   * @param decoder How the host's engine turns a page's rows into documents.
    * @param blob How the host's `Blob` reads and writes the store's files, and where a file's
    * local URL comes from: the File API's and object URLs, unless the host has its own.
    */
@@ -143,6 +145,7 @@ export class NativeStore implements StoreBinding {
     readonly host: Host,
     private readonly transfer: Transfer,
     private readonly dialer: Dialer,
+    decoder: RowDecoder,
     blob?: BlobSurface,
   ) {
     const identity = native.identity();
@@ -205,19 +208,22 @@ export class NativeStore implements StoreBinding {
     this.doc = {
       // A point read is answered on the calling thread under the store's lock: a sequential run
       // of gets never waits on the store thread's queue.
-      read: (table, id, merge) => decodeRow(doc.read(table, id, merge)),
+      read: (table, id, merge) => decodeRow(decoder, doc.read(table, id, merge)),
       held: (table, id, fields) => doc.held(table, id, fields),
       rows: {
         read: (table, ids, times, fields) =>
-          decodePage(doc.rowsRead(table, ids, times, fields)).docs,
+          decodePage(decoder, doc.rowsRead(table, ids, times, fields)).docs,
       },
       step: () => doc.step(),
       batch: {
-        read: (requests) => doc.readBatch(requests.map(encodeDocRead)).then(decodeDocAnswers),
+        read: (requests) =>
+          doc
+            .readBatch(requests.map(encodeDocRead))
+            .then((answers) => decodeDocAnswers(decoder, answers)),
       },
       version: { read: async (table, id) => maybe(await doc.versionRead(table, id)) },
-      page: { read: async (spec) => decodePage(await doc.pageRead(encodeSpec(spec))) },
-      plan: { read: async (spec) => decodePlan(await doc.planRead(encodePlanSpec(spec))) },
+      page: { read: async (spec) => decodePage(decoder, await doc.pageRead(encodeSpec(spec))) },
+      plan: { read: async (spec) => decodePlan(decoder, await doc.planRead(encodePlanSpec(spec))) },
       filter: {
         read: (filters, rows) => filter.read(filters.map(encodeFilter), rows.map(encodeDocData)),
       },
@@ -225,12 +231,12 @@ export class NativeStore implements StoreBinding {
       search: {
         read: async (spec, rows, merge) => {
           const ranked = await doc.searchRead(encodeSearchSpec(spec), rows, merge);
-          return { ...ranked, page: decodePage(ranked.page) };
+          return { ...ranked, page: decodePage(decoder, ranked.page) };
         },
         rows: {
           read: async (table, ids, times, version, merge) => {
             const page = await doc.searchRowsRead(table, ids, times, version, merge);
-            return page === null ? undefined : decodePage(page);
+            return page === null ? undefined : decodePage(decoder, page);
           },
         },
       },
@@ -379,7 +385,13 @@ export class NativeStore implements StoreBinding {
     try {
       const host = new Host();
       const addon = await Store.open(name, selectorKey, defaultIdentityKey);
-      return new NativeStore(AddonTransport.open(addon, host), host, transfer, dialer);
+      return new NativeStore(
+        AddonTransport.open(addon, host),
+        host,
+        transfer,
+        dialer,
+        new ScriptDecoder(),
+      );
     } catch (error) {
       throw storageError(error);
     }

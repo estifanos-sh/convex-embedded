@@ -5,6 +5,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct CemBuffer {
   uint8_t *ptr;
   uintptr_t len;
@@ -36,6 +40,31 @@ CemBuffer cem_file_append(uint64_t handle, int64_t stage, const uint8_t *bytes, 
 
 CemBuffer cem_close(uint64_t handle);
 
+typedef struct CemRowSink {
+  void *context;
+  void (*row)(void *context);
+  void (*field)(void *context, uintptr_t index);
+  void (*key)(void *context, const uint8_t *name, uintptr_t len);
+  void (*null)(void *context);
+  void (*boolean)(void *context, bool value);
+  void (*number)(void *context, double value);
+  void (*bigint)(void *context, int64_t value);
+  void (*string)(void *context, const uint8_t *text, uintptr_t len);
+  void (*bytes)(void *context, const uint8_t *data, uintptr_t len);
+  void (*commit_ts)(void *context);
+  void (*array)(void *context, uintptr_t items);
+  void (*object)(void *context, uintptr_t fields);
+  void (*close)(void *context);
+  void (*end)(void *context, uint32_t depth, double bytes, bool binary);
+} CemRowSink;
+
+bool cem_rows_walk(const uint8_t *names, uintptr_t names_len, const uint8_t *rows,
+                   uintptr_t rows_len, const CemRowSink *sink, CemBuffer *error);
+
 void cem_buffer_free(CemBuffer buffer);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
