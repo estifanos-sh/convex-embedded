@@ -52,6 +52,9 @@ export const linearCommands = {
         return null;
       }
     }),
+  /** The version of the browser Playwright launched. */
+  linearBrowser: async (commandContext: unknown): Promise<string> =>
+    playwright(commandContext).context.browser()?.version() ?? "unknown",
   linearTraceStop: async (commandContext: unknown): Promise<void> => {
     await playwright(commandContext).context.browser()?.stopTracing();
   },

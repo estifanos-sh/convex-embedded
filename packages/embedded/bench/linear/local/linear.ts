@@ -114,3 +114,13 @@ export const update = local.mutation({
     return null;
   },
 });
+
+/** An assignee's issues by `updatedAt`: the race reads it only to verify what writes moved. */
+export const assigned = local.query({
+  args: { assignee: v.string(), limit: v.number() },
+  handler: (ctx, { assignee, limit }) =>
+    ctx.db
+      .query("issues")
+      .withIndex("by_assignee", (q) => q.eq("assignee", assignee))
+      .take(limit),
+});

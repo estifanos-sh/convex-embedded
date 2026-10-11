@@ -1,15 +1,12 @@
 import { test } from "vitest";
 import { commands } from "vitest/browser";
 
-import { Linear, type Dataset, type Plan } from "./linear/data";
-import { EngineSubject } from "./linear/engine";
-import { FloorSubject } from "./linear/floor";
-import { IdbSubject } from "./linear/idb";
-import { Race, sequence, type Sizes } from "./linear/measure";
+import { Linear } from "./linear/data";
+import { Race, type Sizes } from "./linear/measure";
+import { PageMemories } from "./linear/memories";
 import type { Memory } from "./linear/probe";
-import { StoreSubject } from "./linear/store";
-import { TursoSubject } from "./linear/turso";
 import type { Subject } from "./linear/subject";
+import { MainThread } from "./linear/thread";
 
 declare module "vitest/browser" {
   interface BrowserCommands {
@@ -17,6 +14,7 @@ declare module "vitest/browser" {
     linearTraceStop(): Promise<void>;
     linearReportWrite(path: string, text: string): Promise<void>;
     linearMemory(): Promise<number | null>;
+    linearBrowser(): Promise<string>;
   }
 }
 
@@ -26,17 +24,35 @@ declare const __LINEAR_BENCH__: {
   readonly operations: number;
   readonly batch: number;
   readonly subjects: readonly string[];
+  /** The report this run writes, `PATH.json`; none when null. */
   readonly out: string | null;
   /** A directory to write one Chromium trace per measured workload into; timings then skew. */
   readonly trace: string | null;
-  /** The workloads to measure beside `load`, which runs untraced unless named; all when null. */
   readonly workloads: readonly string[] | null;
   readonly sizes: Sizes;
+  /**
+   * `run` opens each subject cold in this fresh profile, loads it and runs the workloads;
+   * `restart` opens, in a new browser process, the store a `run` of the same `id` left.
+   */
+  readonly mode: "run" | "restart";
+  readonly id: string;
+};
+
+/** Each subject's module: the race's production build of it, or the dev server's for the dev row. */
+const ENTRIES: Record<string, string> = {
+  embedded: "/linear-shipped/embedded.js",
+  "embedded-heap": "/linear-shipped-heap/embedded.js",
+  turso: "/linear-shipped/turso.js",
+  indexeddb: "/linear-shipped/indexeddb.js",
+  "lsm-engine": "/linear-shipped/lsm-engine.js",
+  "hand-oracle": "/linear-shipped/hand-oracle.js",
 };
 
 const SEED = 20260924;
 const config = __LINEAR_BENCH__;
-const run = crypto.randomUUID().slice(0, 8);
+// Kept before any subject's module loads, so a main-thread engine's memory is seen.
+const pages = new PageMemories();
+let baseline: number | undefined;
 const race = new Race(
   {
     name: config.browser,
@@ -46,96 +62,83 @@ const race = new Race(
     traceStop: () => commands.linearTraceStop(),
     memory: measured,
     usage,
+    thread: () => MainThread.open(),
   },
   config.batch,
   config.sizes,
 );
 
 test(
-  "Linear-shaped workloads on the embedded store, IndexedDB, Turso, and the raw OPFS floor",
+  "Linear-shaped workloads, each subject in a browser process and profile of its own",
   async () => {
+    baseline = (await commands.linearMemory()) ?? undefined;
     for (const scale of config.scales) {
       const dataset = Linear.dataset(scale, SEED);
       const plan = Linear.plan(dataset, config.operations);
       for (const name of config.subjects) {
-        const subject = subjectNamed(name, scale);
-        try {
-          await race.measure(subject, dataset, plan, scale);
-          if (subject instanceof IdbSubject && race.wanted("write")) {
-            await durabilities(dataset, plan, scale);
-          }
-        } finally {
+        const start = () => subjectNamed(name, `linear-${scale}-${config.id}`);
+        if (config.mode === "restart") {
+          const subject = await race.startup("storage-cold", scale, dataset, plan, start);
           await subject.destroy();
+          continue;
+        }
+        const subject = await race.startup("cold", scale, dataset, plan, start);
+        await race.load(subject, dataset, scale, true);
+        for (const workload of Race.WORKLOADS) {
+          if (race.wanted(workload)) await race.run(subject, dataset, plan, scale, workload);
         }
       }
     }
     const report = JSON.stringify(
-      { browser: config.browser, seed: SEED, rows: race.rows },
+      {
+        browser: config.browser,
+        seed: SEED,
+        mode: config.mode,
+        page: {
+          browserVersion: await commands.linearBrowser(),
+          userAgent: navigator.userAgent,
+          crossOriginIsolated: globalThis.crossOriginIsolated,
+          hardwareConcurrency: navigator.hardwareConcurrency,
+          jsBaseline: baseline ?? null,
+        },
+        certificates: race.certificates,
+        rows: race.rows,
+        checks: race.checks,
+      },
       null,
       2,
     );
-    if (config.out !== null) {
-      await commands.linearReportWrite(`${config.out}.${config.browser}.json`, report);
-    }
-    console.info(`linear bench ${config.browser}\n${race.table()}`);
+    if (config.out !== null) await commands.linearReportWrite(`${config.out}.json`, report);
+    console.info(`linear bench ${config.browser} ${config.mode}\n${race.table()}`);
   },
   6 * 60 * 60 * 1000,
 );
 
-function subjectNamed(name: string, scale: number): Subject {
-  const id = `linear-${scale}-${run}`;
-  switch (name) {
-    case "embedded":
-      return new StoreSubject(id, "shipped");
-    case "embedded-dev":
-      return new StoreSubject(id, "dev");
-    case "embedded-heap":
-      return new StoreSubject(id, "heap");
-    case "indexeddb":
-      return new IdbSubject(id, "default");
-    case "opfs-floor":
-      return new FloorSubject(id);
-    case "lsm-engine":
-      return new EngineSubject(id);
-    case "turso":
-      return new TursoSubject(id);
-    default:
-      throw new Error(`unknown bench subject ${name}`);
-  }
-}
-
-/** IndexedDB's writes again under each durability it offers. */
-async function durabilities(dataset: Dataset, plan: Plan, scale: number): Promise<void> {
-  for (const durability of ["strict", "relaxed"] as const) {
-    const variant = new IdbSubject(`linear-${scale}-${run}`, durability);
-    variant.keys(dataset);
-    await variant.open();
-    const started = performance.now();
-    await sequence(plan.writes, (p, index) => variant.update(p, index % 5, Date.now()));
-    race.rows.push({
-      browser: config.browser,
-      scale,
-      subject: variant.name,
-      workload: "write",
-      phase: "once",
-      ops: plan.writes.length,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: undefined,
-    });
-    await variant.close();
-  }
+/** Imports the subject's module and builds it: what a startup times from its first instant. */
+async function subjectNamed(name: string, id: string): Promise<Subject> {
+  const make = (module: unknown): Subject =>
+    (Reflect.get(Object(module), "default") as (id: string, name: string) => Subject)(id, name);
+  if (name === "embedded-dev") return make(await import("./linear/entries/embedded-dev"));
+  const entry = ENTRIES[name];
+  if (entry === undefined) throw new Error(`unknown bench subject ${name}`);
+  return make(await import(/* @vite-ignore */ entry));
 }
 
 /**
  * The subject's memory after a workload, with the page's where Chromium measures it (the test
  * page's top frame, cross-origin isolated, which the bench launches Chromium to measure at once
- * rather than at its next collection); elsewhere `jsBytes` is absent.
+ * rather than at its next collection) beside the harness's own share before any subject loaded,
+ * and the page's WASM memory where a subject's engine runs on the main thread.
  */
 async function measured(subject: Subject): Promise<Memory | undefined> {
   const memory = await subject.memory();
   const bytes = await commands.linearMemory();
-  return bytes === null ? memory : { ...memory, jsBytes: bytes };
+  const page = pages.bytes();
+  return {
+    ...memory,
+    ...(bytes === null ? {} : { jsBytes: bytes, jsBaseline: baseline }),
+    ...(page === undefined ? {} : { pageWasmBytes: page }),
+  };
 }
 
 async function usage(): Promise<number> {

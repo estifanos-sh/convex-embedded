@@ -24,35 +24,50 @@ const TYPES: Record<string, string> = {
   ".wasm": "application/wasm",
 };
 
-/** One production build of the bench's client: where it is served and built, and its module. */
+/** One production build of the bench's subjects: where it is served and built, and its module. */
 interface Shipped {
   readonly path: string;
   readonly dir: string;
+  /** The subjects' entries it builds, by the name each is served as. */
+  readonly entries: readonly string[];
   /** The directory of a store module and sidecar built apart from `dist/wasm`, in their place. */
   readonly wasm?: string;
 }
 
+/** Every subject the race ranks or shows, each a production entry of `linear/entries`. */
+const ENTRIES = ["embedded", "turso", "indexeddb", "lsm-engine", "hand-oracle"];
+
 /**
- * The embedded subject as an application ships it: a production build of the bench's client
- * entry, its worker bundled with the IO probe in front of the package's worker entry, served
- * as built files under the bench page's origin rather than through the dev server's transforms.
- * When `EMBEDDED_LINEAR_HEAP` names the heap-counting module's directory (`tool build wasm
- * --heap`), a second build on that module is served under its own path for `embedded-heap`.
+ * Every subject as an application ships it: one production build of each subject's entry (the
+ * embedded store's worker bundled with the IO probe in front of the package's worker entry,
+ * Turso's module with its WASM and worker), served as built files under the bench page's origin
+ * rather than through the dev server's transforms. When `EMBEDDED_LINEAR_HEAP` names the
+ * heap-counting module's directory (`tool build wasm --heap`), a second build of the embedded entry
+ * on that module is served under its own path for `embedded-heap`. With
+ * `EMBEDDED_LINEAR_PREBUILT`, the builds an earlier run of the same race made are served as they
+ * are, so every subject's run in a race serves the same bytes.
  */
 function shipped(): Plugin {
   const heap = process.env.EMBEDDED_LINEAR_HEAP;
   const builds: Shipped[] = [
-    { path: "/linear-shipped/", dir: join(cacheDir, "linear-shipped") },
+    { path: "/linear-shipped/", dir: join(cacheDir, "linear-shipped"), entries: ENTRIES },
     ...(heap === undefined
       ? []
       : [
-          { path: "/linear-shipped-heap/", dir: join(cacheDir, "linear-shipped-heap"), wasm: heap },
+          {
+            path: "/linear-shipped-heap/",
+            dir: join(cacheDir, "linear-shipped-heap"),
+            entries: ["embedded"],
+            wasm: heap,
+          },
         ]),
   ];
   return {
     name: "linear-bench:shipped",
     async configureServer(server) {
-      for (const shipped of builds) await shippedBuild(shipped);
+      if (process.env.EMBEDDED_LINEAR_PREBUILT !== "1") {
+        for (const shipped of builds) await shippedBuild(shipped);
+      }
       server.middlewares.use((request, response, next) => {
         const url = request.url?.split("?")[0] ?? "";
         const served = builds.find((shipped) => url.startsWith(shipped.path));
@@ -74,7 +89,7 @@ function shipped(): Plugin {
   };
 }
 
-async function shippedBuild({ path, dir, wasm }: Shipped): Promise<void> {
+async function shippedBuild({ path, dir, entries, wasm }: Shipped): Promise<void> {
   const probe = fileURLToPath(new URL("./linear/worker/store.ts", import.meta.url));
   const packageDist = fileURLToPath(new URL("./dist/", packageUrl));
   await build({
@@ -118,10 +133,17 @@ async function shippedBuild({ path, dir, wasm }: Shipped): Promise<void> {
       minify: process.env.EMBEDDED_LINEAR_TRACE === undefined,
       outDir: dir,
       emptyOutDir: true,
+      // Turso's module awaits its WASM at the top level.
+      target: "esnext",
       rollupOptions: {
-        input: fileURLToPath(new URL("./linear/shipped.ts", import.meta.url)),
+        input: Object.fromEntries(
+          entries.map((name) => [
+            name,
+            fileURLToPath(new URL(`./linear/entries/${name}.ts`, import.meta.url)),
+          ]),
+        ),
         preserveEntrySignatures: "exports-only",
-        output: { entryFileNames: "shipped.js" },
+        output: { entryFileNames: "[name].js" },
       },
     },
   });
@@ -141,10 +163,11 @@ const projects = (["chromium", "webkit", "firefox"] as const).map(
           operations: Number(process.env.EMBEDDED_LINEAR_OPERATIONS ?? 200),
           batch: Number(process.env.EMBEDDED_LINEAR_BATCH ?? 500),
           subjects: (
-            process.env.EMBEDDED_LINEAR_SUBJECTS ??
-            "embedded,embedded-dev,indexeddb,opfs-floor,lsm-engine,turso"
+            process.env.EMBEDDED_LINEAR_SUBJECTS ?? "embedded,indexeddb,lsm-engine,turso"
           ).split(","),
           out: process.env.EMBEDDED_LINEAR_OUT ?? null,
+          mode: process.env.EMBEDDED_LINEAR_MODE ?? "run",
+          id: process.env.EMBEDDED_LINEAR_ID ?? "local",
           trace: process.env.EMBEDDED_LINEAR_TRACE ?? null,
           workloads: process.env.EMBEDDED_LINEAR_WORKLOADS?.split(",") ?? null,
           sizes: linearSizes(process.env),
@@ -159,9 +182,7 @@ const projects = (["chromium", "webkit", "firefox"] as const).map(
         },
       },
       resolve: { alias: aliases },
-      // Turso's module fetches its WASM beside itself and starts its own worker, so the optimizer must
-      // leave it where it is.
-      optimizeDeps: { include: ["convex/browser"], exclude: ["@tursodatabase/database-wasm"] },
+      optimizeDeps: { include: ["convex/browser"] },
       test: {
         browser: {
           commands: linearCommands,
@@ -169,9 +190,12 @@ const projects = (["chromium", "webkit", "firefox"] as const).map(
           headless: true,
           instances: [{ browser }],
           // A persistent profile, as a user's browser has: an incognito context keeps OPFS and
-          // IndexedDB in memory, which is not the storage being compared.
+          // IndexedDB in memory, which is not the storage being compared. `tool bench` gives each
+          // subject's run a fresh one, which its restart reopens.
           provider: playwright({
-            persistentContext: `node_modules/.cache/linear-${browser}-userdata`,
+            persistentContext:
+              process.env.EMBEDDED_LINEAR_PROFILE ??
+              `node_modules/.cache/linear-${browser}-userdata`,
             // `measureUserAgentSpecificMemory` otherwise answers at the next collection, up to
             // 20 s later.
             launchOptions:
@@ -187,6 +211,11 @@ const projects = (["chromium", "webkit", "firefox"] as const).map(
         },
         fileParallelism: false,
         include: ["bench/race.ts"],
+        // A run and its restart serve the page on one port, so the restart's page is the same
+        // origin and reads the storage the run left.
+        ...(process.env.EMBEDDED_LINEAR_PORT === undefined
+          ? {}
+          : { api: { port: Number(process.env.EMBEDDED_LINEAR_PORT), strictPort: true } }),
         name: `linear-${browser}`,
         testTimeout: 6 * 60 * 60 * 1000,
       },

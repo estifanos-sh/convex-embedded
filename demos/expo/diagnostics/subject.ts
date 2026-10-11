@@ -3,9 +3,9 @@ import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 import { requireNativeModule } from "expo";
 
-import type { Dataset } from "../../../packages/embedded/bench/linear/data";
+import { LinearApp } from "../../../packages/embedded/bench/linear/app";
+import type { Batch, Dataset } from "../../../packages/embedded/bench/linear/data";
 import * as files from "../../../packages/embedded/bench/linear/local/files";
-import * as functions from "../../../packages/embedded/bench/linear/local/linear";
 import type { DeviceMemory, IoCount, Memory } from "../../../packages/embedded/bench/linear/probe";
 import type { Fields, Subject } from "../../../packages/embedded/bench/linear/subject";
 
@@ -23,9 +23,24 @@ export class DeviceSubject implements Subject, Fields {
   readonly name = "embedded";
   readonly fields: Fields = this;
   private readonly diagnostics = requireNativeModule<Diagnostics>("ConvexEmbeddedNative");
+  readonly certificate = {
+    role: "product",
+    thread: "worker",
+    strict:
+      "the client has no per-write persistence fence: a commit is synced only by a durable close",
+    fence: "durable close (client.close)",
+    rows: "Convex documents in the engine's binary codec, with the schema's indexes",
+    build: "production",
+  } as const;
   private client: ConvexEmbeddedClient | undefined;
-  private issueIds: GenericId<"issues">[] = [];
-  private labelIds: GenericId<"labels">[] = [];
+  private readonly app = new LinearApp(() => {
+    const client = this.opened();
+    return {
+      query: (reference, args) => client.query(reference as never, args as never),
+      mutation: (reference, args) => client.mutation(reference as never, args as never),
+    };
+  });
+  readonly decoder = this.app.decoder;
 
   constructor(private readonly path: string) {}
 
@@ -35,55 +50,36 @@ export class DeviceSubject implements Subject, Fields {
     this.client = client;
   }
 
-  async load(dataset: Dataset, batch: number): Promise<void> {
-    const client = this.opened();
-    this.issueIds = [];
-    for (let at = 0; at < dataset.issues.length; at += batch) {
-      const ids = (await client.mutation(functions.insertIssues, {
-        rows: dataset.issues.slice(at, at + batch),
-      })) as GenericId<"issues">[];
-      this.issueIds.push(...ids);
-    }
-    this.labelIds = (await client.mutation(functions.insertLabels, {
-      rows: [...dataset.labels],
-    })) as GenericId<"labels">[];
+  load(dataset: Dataset, batches: readonly Batch[]): Promise<void> {
+    return this.app.load(dataset, batches);
   }
 
-  async hydrate(): Promise<number> {
-    const page = (await this.opened().query(functions.issuesPage, {
-      cursor: null,
-      numItems: 1000,
-    })) as { page: unknown[] };
-    return page.page.length;
+  hydrate(): Promise<unknown> {
+    return this.app.hydrate();
   }
 
-  async list(team: string, state: string, limit: number): Promise<number> {
-    return ((await this.opened().query(functions.list, { team, state, limit })) as unknown[])
-      .length;
+  list(team: string, state: string, limit: number): Promise<unknown> {
+    return this.app.list(team, state, limit);
   }
 
-  async byLabel(label: number, limit: number): Promise<number> {
-    const rows = await this.opened().query(functions.byLabel, {
-      label: this.labelIds[label]!,
-      limit,
-    });
-    return (rows as unknown[]).length;
+  byLabel(label: number, limit: number): Promise<unknown> {
+    return this.app.byLabel(label, limit);
   }
 
-  async get(position: number): Promise<void> {
-    await this.opened().query(functions.get, { id: this.issueIds[position]! });
+  get(position: number): Promise<unknown> {
+    return this.app.get(position);
   }
 
-  async detail(position: number): Promise<void> {
-    await this.opened().query(functions.detail, { id: this.issueIds[position]! });
+  detail(position: number): Promise<unknown> {
+    return this.app.detail(position);
   }
 
-  async update(position: number, priority: number, updatedAt: number): Promise<void> {
-    await this.opened().mutation(functions.update, {
-      id: this.issueIds[position]!,
-      priority,
-      updatedAt,
-    });
+  assigned(assignee: string, limit: number): Promise<unknown> {
+    return this.app.assigned(assignee, limit);
+  }
+
+  update(position: number, priority: number, updatedAt: number): Promise<void> {
+    return this.app.update(position, priority, updatedAt);
   }
 
   mutation(
@@ -103,6 +99,11 @@ export class DeviceSubject implements Subject, Fields {
 
   fileUrl(id: GenericId<"_storage">): Promise<unknown> {
     return this.opened().action(files.fileUrl, { id });
+  }
+
+  /** The client's only persistence fence is its durable close. */
+  fence(): Promise<void> {
+    return this.close();
   }
 
   async close(): Promise<void> {

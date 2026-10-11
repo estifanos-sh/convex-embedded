@@ -1,9 +1,9 @@
 /**
- * The raw OPFS floor: a hand-rolled store with its whole index in memory. Each table is one file
- * of length-prefixed JSON rows written sequentially; the index (row offsets and the postings the
- * workloads follow) is one JSON file read whole at open. Reads are one positioned read per row,
- * writes rewrite the row at the file's end and flush. Nothing here is durable or general; it
- * bounds what the bytes cost to move.
+ * The hand-coded workload oracle: a store written for exactly these workloads, with its whole index
+ * in memory. Each table is one file of length-prefixed JSON rows written sequentially; the index
+ * (row offsets and the postings the workloads follow) is one JSON file read whole at open and
+ * written at a fence or close. Reads are one positioned read per row; a write appends the row at
+ * the file's end. Nothing here is general; it bounds what moving the bytes costs.
  */
 import type { Dataset } from "../data";
 import type { IoCount } from "../probe";
@@ -20,6 +20,9 @@ interface SyncHandle {
 interface Index {
   offsets: Record<Table, number[]>;
   lists: Record<string, number[]>;
+  /** Each assignee's issues by `updatedAt`, then position. */
+  assigned: Record<string, number[]>;
+  updatedAt: number[];
   byLabel: number[][];
   labelsOf: number[][];
   commentsOf: number[][];
@@ -70,10 +73,21 @@ class Floor {
       const bytes = new Uint8Array(size);
       this.read(index, bytes, 0);
       this.index = JSON.parse(this.decoder.decode(bytes)) as Index;
+    } else {
+      this.index = {
+        offsets: { issues: [], labels: [], comments: [] },
+        lists: {},
+        assigned: {},
+        updatedAt: [],
+        byLabel: [],
+        labelsOf: [],
+        commentsOf: [],
+      };
     }
   }
 
   close(): void {
+    if (this.index !== undefined) this.fence();
     for (const handle of this.handles.values()) handle.close();
     this.handles.clear();
     this.index = undefined;
@@ -124,11 +138,23 @@ class Floor {
       labelsOf[link.issue]!.push(link.label);
     }
     dataset.comments.forEach((comment, position) => commentsOf[comment.issue]!.push(position));
-    this.index = { offsets, lists, byLabel, labelsOf, commentsOf };
+    const assigned: Record<string, number[]> = {};
+    dataset.issues.forEach((issue, position) => (assigned[issue.assignee] ??= []).push(position));
+    const updatedAt = dataset.issues.map((issue) => issue.updatedAt);
+    for (const positions of Object.values(assigned)) {
+      positions.sort((a, b) => updatedAt[a]! - updatedAt[b]! || a - b);
+    }
+    this.index = { offsets, lists, assigned, updatedAt, byLabel, labelsOf, commentsOf };
+    this.fence();
+  }
+
+  /** Writes the index and syncs every file. */
+  fence(): void {
     const index = this.file("index");
+    const bytes = this.encoder.encode(JSON.stringify(this.indexed()));
     index.truncate(0);
-    this.write(index, this.encoder.encode(JSON.stringify(this.index)), 0);
-    this.flush(index);
+    this.write(index, bytes, 0);
+    for (const handle of this.handles.values()) this.flush(handle);
   }
 
   /** The issues file whole, moved to the page, which decodes every row. */
@@ -164,8 +190,15 @@ class Floor {
     };
   }
 
+  assigned(assignee: string, limit: number): unknown[] {
+    return (this.indexed().assigned[assignee] ?? [])
+      .slice(0, limit)
+      .map((position) => this.row("issues", position));
+  }
+
   update(position: number, priority: number, updatedAt: number): void {
-    const row = { ...(this.row("issues", position) as object), priority, updatedAt };
+    const issue = this.row("issues", position) as { assignee: string };
+    const row = { ...issue, priority, updatedAt };
     const bytes = this.encoder.encode(JSON.stringify(row));
     const framed = new Uint8Array(4 + bytes.length);
     new DataView(framed.buffer).setUint32(0, bytes.length, true);
@@ -173,8 +206,14 @@ class Floor {
     const handle = this.file("issues");
     const at = handle.getSize();
     this.write(handle, framed, at);
-    this.flush(handle);
-    this.indexed().offsets.issues[position] = at;
+    const index = this.indexed();
+    index.offsets.issues[position] = at;
+    index.updatedAt[position] = updatedAt;
+    const list = index.assigned[issue.assignee]!;
+    list.splice(list.indexOf(position), 1);
+    let place = list.length;
+    while (place > 0 && index.updatedAt[list[place - 1]!]! > updatedAt) place -= 1;
+    list.splice(place, 0, position);
   }
 
   io(): IoCount {
@@ -194,7 +233,7 @@ class Floor {
   }
 
   private indexed(): Index {
-    if (this.index === undefined) throw new Error("floor store holds no index");
+    if (this.index === undefined) throw new Error("hand-coded oracle holds no index");
     return this.index;
   }
 

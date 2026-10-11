@@ -70,6 +70,19 @@ if (out !== undefined) {
   const path =
     phase === undefined ? `${out}.node.json` : `${out}.node.${scales.join("-")}.${phase}.json`;
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, JSON.stringify({ browser: "node", seed: SEED, rows: race.rows }, null, 2));
+  await writeFile(
+    path,
+    JSON.stringify(
+      {
+        browser: "node",
+        seed: SEED,
+        certificates: race.certificates,
+        rows: race.rows,
+        checks: race.checks,
+      },
+      null,
+      2,
+    ),
+  );
 }
 console.info(`linear bench node\n${race.table()}`);

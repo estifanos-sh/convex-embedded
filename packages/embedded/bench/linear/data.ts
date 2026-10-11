@@ -47,6 +47,26 @@ export interface Dataset {
   readonly users: readonly string[];
 }
 
+/** The tables a load writes, in the order every subject writes them. */
+export type Table = "issues" | "labels" | "issueLabels" | "comments";
+
+/**
+ * One load transaction: the rows `[from, to)` of one table. Every subject commits exactly these
+ * transactions, in this order, so their load boundaries are equal.
+ */
+export interface Batch {
+  readonly table: Table;
+  readonly from: number;
+  readonly to: number;
+}
+
+/** One update a write pass makes: the issue at `position` given `priority` and `updatedAt`. */
+export interface Write {
+  readonly position: number;
+  readonly priority: number;
+  readonly updatedAt: number;
+}
+
 /** The reads and writes each workload issues, drawn from the same seed as the dataset. */
 export interface Plan {
   /** `(team, state)` pairs the list workload pages. */
@@ -92,6 +112,9 @@ const WORDS = [
   "scroll",
 ];
 const EPOCH_MS = 1_700_000_000_000;
+/** Later than every `updatedAt` the dataset draws, so a written issue moves to its assignee's end. */
+const WRITTEN_MS = 1_800_000_000_000;
+const TABLES: readonly Table[] = ["issues", "labels", "issueLabels", "comments"];
 
 /** mulberry32: a small, fast, deterministic generator; statistical quality is irrelevant here. */
 export class Random {
@@ -187,5 +210,29 @@ export class Linear {
       details: draw(issues),
       writes: draw(issues),
     };
+  }
+
+  /** The load's transactions: each table in order, `batch` rows a transaction. */
+  static batches(dataset: Dataset, batch: number): Batch[] {
+    const out: Batch[] = [];
+    for (const table of TABLES) {
+      const rows = dataset[table].length;
+      for (let from = 0; from < rows; from += batch) {
+        out.push({ table, from, to: Math.min(rows, from + batch) });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The updates write pass `pass` makes, one a transaction: deterministic values, so the oracle
+   * knows what every row holds after any sequence of passes.
+   */
+  static writes(plan: Plan, pass: number): Write[] {
+    return plan.writes.map((position, index) => ({
+      position,
+      priority: (index + pass) % 5,
+      updatedAt: WRITTEN_MS + pass * 1_000_000 + index,
+    }));
   }
 }

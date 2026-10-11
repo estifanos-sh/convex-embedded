@@ -1,136 +1,163 @@
-import type { Dataset } from "./data";
+import type { Batch, Dataset } from "./data";
+import { RowDecoder } from "./oracle";
 import type { IoCount, Memory } from "./probe";
-import type { Subject } from "./subject";
-
-type Durability = "default" | "strict" | "relaxed";
+import type { Durability, Subject } from "./subject";
 
 /**
  * Raw IndexedDB as an application would lay the dataset out: one object store per table keyed by
- * the row's key, the list and relation indexes the workloads read, batched `getAll` reads, and one
- * transaction per write. It runs on the page, where an application would call it.
+ * the row's position (as Turso keys a row by its integer id), the list and relation indexes the
+ * workloads read with the position last so ties keep creation order, batched `getAll` reads, and
+ * one transaction per write. It runs on the page, where an application calls it. Strict writes
+ * commit with `durability: "strict"`, which the browser completes only once the write is flushed;
+ * grouped ones `relaxed`, and the run ends with one strict transaction, which flushes them too.
  */
 export class IdbSubject implements Subject {
-  readonly name: string;
+  readonly name = "indexeddb";
+  readonly certificate = {
+    role: "product",
+    thread: "main",
+    strict: null,
+    fence: 'readwrite transaction with durability "strict"; grouped: one strict transaction',
+    rows: "structured-clone records in the browser's IndexedDB backend",
+    build: "production",
+  } as const;
+  /** A comment names its issue by the issue's position. */
+  readonly decoder = new RowDecoder((issue) => this.keys[Number(issue)] ?? String(issue));
   private db: IDBDatabase | undefined;
-  private issueKeys: string[] = [];
-  private labelKeys: string[] = [];
+  private durability: IDBTransactionDurability = "relaxed";
+  private keys: readonly string[] = [];
 
-  constructor(
-    private readonly database: string,
-    private readonly durability: Durability,
-  ) {
-    this.name = durability === "default" ? "indexeddb" : `indexeddb-${durability}`;
-  }
+  constructor(private readonly database: string) {}
 
-  async open(): Promise<void> {
+  async open(durability: Durability = "grouped"): Promise<void> {
+    this.durability = durability === "strict" ? "strict" : "relaxed";
     this.db = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open(this.database, 1);
       request.onupgradeneeded = () => {
         const db = request.result;
-        const issues = db.createObjectStore("issues", { keyPath: "key" });
-        issues.createIndex("by_team_state", ["team", "state", "sortOrder"]);
-        issues.createIndex("by_assignee", ["assignee", "updatedAt"]);
-        db.createObjectStore("labels", { keyPath: "key" });
-        const links = db.createObjectStore("issueLabels", { keyPath: ["issue", "label"] });
-        links.createIndex("by_label", "label");
-        links.createIndex("by_issue", "issue");
-        const comments = db.createObjectStore("comments", { autoIncrement: true });
-        comments.createIndex("by_issue", ["issue", "createdAt"]);
+        const issues = db.createObjectStore("issues", { keyPath: "at" });
+        issues.createIndex("by_team_state", ["team", "state", "sortOrder", "at"]);
+        issues.createIndex("by_assignee", ["assignee", "updatedAt", "at"]);
+        db.createObjectStore("labels", { keyPath: "at" });
+        const links = db.createObjectStore("issueLabels", { keyPath: "at" });
+        links.createIndex("by_label", ["label", "at"]);
+        links.createIndex("by_issue", ["issue", "at"]);
+        const comments = db.createObjectStore("comments", { keyPath: "at" });
+        comments.createIndex("by_issue", ["issue", "createdAt", "at"]);
+        db.createObjectStore("fence");
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
   }
 
-  async load(dataset: Dataset, batch: number): Promise<void> {
-    this.keys(dataset);
-    const issues = this.issueKeys;
-    const labels = this.labelKeys;
-    await this.batches("issues", dataset.issues, batch, (row) => row);
-    await this.batches("labels", dataset.labels, batch, (row) => row);
-    await this.batches("issueLabels", dataset.issueLabels, batch, (row) => ({
-      issue: issues[row.issue],
-      label: labels[row.label],
-    }));
-    await this.batches("comments", dataset.comments, batch, (row) => ({
-      ...row,
-      issue: issues[row.issue],
-    }));
-  }
-
-  /** The keys the dataset gives its rows, so a reopened subject can address them. */
-  keys(dataset: Dataset): void {
-    this.issueKeys = dataset.issues.map((issue) => issue.key);
-    this.labelKeys = dataset.labels.map((label) => label.key);
-  }
-
-  async hydrate(): Promise<number> {
-    let rows = 0;
-    let after: IDBValidKey | undefined;
-    for (;;) {
-      const range = after === undefined ? undefined : IDBKeyRange.lowerBound(after, true);
-      const page = await this.request<{ key: string }[]>(
-        this.store("issues", "readonly").getAll(range, 1000),
-      );
-      rows += page.length;
-      if (page.length < 1000) return rows;
-      after = page[page.length - 1]!.key;
+  async load(dataset: Dataset, batches: readonly Batch[]): Promise<void> {
+    this.keyed(dataset);
+    for (const { table, from, to } of batches) {
+      const transaction = this.transaction([table], "readwrite");
+      const store = transaction.objectStore(table);
+      for (let at = from; at < to; at += 1) store.add({ ...dataset[table][at]!, at });
+      await this.done(transaction);
     }
   }
 
-  async list(team: string, state: string, limit: number): Promise<number> {
-    const range = IDBKeyRange.bound([team, state, -Infinity], [team, state, Infinity]);
-    const rows = await this.request<unknown[]>(
+  /** The keys the dataset gives its rows, so a reopened subject names a comment's issue. */
+  keyed(dataset: Dataset): void {
+    this.keys = dataset.issues.map((issue) => issue.key);
+  }
+
+  async hydrate(): Promise<unknown> {
+    const rows: { at: number }[] = [];
+    for (;;) {
+      const after = rows.at(-1)?.at;
+      const range = after === undefined ? undefined : IDBKeyRange.lowerBound(after, true);
+      const page = await this.request<{ at: number }[]>(
+        this.store("issues", "readonly").getAll(range, 1000),
+      );
+      rows.push(...page);
+      if (page.length < 1000) return rows;
+    }
+  }
+
+  list(team: string, state: string, limit: number): Promise<unknown> {
+    const range = IDBKeyRange.bound(
+      [team, state, -Infinity, -Infinity],
+      [team, state, Infinity, Infinity],
+    );
+    return this.request(
       this.store("issues", "readonly").index("by_team_state").getAll(range, limit),
     );
-    return rows.length;
   }
 
-  async byLabel(label: number, limit: number): Promise<number> {
+  async byLabel(label: number, limit: number): Promise<unknown> {
     const transaction = this.transaction(["issueLabels", "issues"], "readonly");
-    const links = await this.request<{ issue: string }[]>(
-      transaction.objectStore("issueLabels").index("by_label").getAll(this.labelKeys[label], limit),
+    const links = await this.request<{ issue: number }[]>(
+      transaction
+        .objectStore("issueLabels")
+        .index("by_label")
+        .getAll(IDBKeyRange.bound([label, -Infinity], [label, Infinity]), limit),
     );
     const issues = transaction.objectStore("issues");
-    const rows = await Promise.all(links.map((link) => this.request(issues.get(link.issue))));
-    return rows.length;
+    return Promise.all(links.map((link) => this.request(issues.get(link.issue))));
   }
 
-  async get(position: number): Promise<void> {
-    await this.request(this.store("issues", "readonly").get(this.issueKeys[position]!));
+  get(position: number): Promise<unknown> {
+    return this.request(this.store("issues", "readonly").get(position));
   }
 
-  async detail(position: number): Promise<void> {
-    const key = this.issueKeys[position]!;
+  async detail(position: number): Promise<unknown> {
     const transaction = this.transaction(
       ["issues", "issueLabels", "labels", "comments"],
       "readonly",
     );
-    const [, links] = await Promise.all([
-      this.request(transaction.objectStore("issues").get(key)),
-      this.request<{ label: string }[]>(
-        transaction.objectStore("issueLabels").index("by_issue").getAll(key),
+    const [issue, links, comments] = await Promise.all([
+      this.request(transaction.objectStore("issues").get(position)),
+      this.request<{ label: number }[]>(
+        transaction
+          .objectStore("issueLabels")
+          .index("by_issue")
+          .getAll(IDBKeyRange.bound([position, -Infinity], [position, Infinity])),
       ),
-      this.request(
+      this.request<unknown[]>(
         transaction
           .objectStore("comments")
           .index("by_issue")
-          .getAll(IDBKeyRange.bound([key, -Infinity], [key, Infinity])),
+          .getAll(
+            IDBKeyRange.bound([position, -Infinity, -Infinity], [position, Infinity, Infinity]),
+          ),
       ),
     ]);
-    const labels = transaction.objectStore("labels");
-    await Promise.all(links.map((link) => this.request(labels.get(link.label))));
+    const store = transaction.objectStore("labels");
+    const labels = await Promise.all(links.map((link) => this.request(store.get(link.label))));
+    return { issue, labels, comments };
+  }
+
+  assigned(assignee: string, limit: number): Promise<unknown> {
+    const range = IDBKeyRange.bound(
+      [assignee, -Infinity, -Infinity],
+      [assignee, Infinity, Infinity],
+    );
+    return this.request(this.store("issues", "readonly").index("by_assignee").getAll(range, limit));
   }
 
   async update(position: number, priority: number, updatedAt: number): Promise<void> {
     const transaction = this.transaction(["issues"], "readwrite");
     const issues = transaction.objectStore("issues");
-    const row = await this.request<Record<string, unknown>>(issues.get(this.issueKeys[position]!));
+    const row = await this.request<Record<string, unknown>>(issues.get(position));
     issues.put({ ...row, priority, updatedAt });
     await this.done(transaction);
   }
 
+  /** One strict transaction, which the browser completes only once everything before it is flushed. */
+  async fence(): Promise<void> {
+    if (this.db === undefined) throw new Error("IndexedDB subject is not open");
+    const transaction = this.db.transaction(["fence"], "readwrite", { durability: "strict" });
+    transaction.objectStore("fence").put(Date.now(), "fence");
+    await this.done(transaction);
+  }
+
   async close(): Promise<void> {
+    if (this.db !== undefined) await this.fence();
     this.db?.close();
     this.db = undefined;
   }
@@ -156,25 +183,9 @@ export class IdbSubject implements Subject {
     });
   }
 
-  private async batches<Row>(
-    name: string,
-    rows: readonly Row[],
-    batch: number,
-    shape: (row: Row) => unknown,
-  ): Promise<void> {
-    for (let at = 0; at < rows.length; at += batch) {
-      const transaction = this.transaction([name], "readwrite");
-      const store = transaction.objectStore(name);
-      for (const row of rows.slice(at, at + batch)) store.add(shape(row));
-      await this.done(transaction);
-    }
-  }
-
   private transaction(names: string[], mode: IDBTransactionMode): IDBTransaction {
     if (this.db === undefined) throw new Error("IndexedDB subject is not open");
-    return this.durability === "default"
-      ? this.db.transaction(names, mode)
-      : this.db.transaction(names, mode, { durability: this.durability });
+    return this.db.transaction(names, mode, { durability: this.durability });
   }
 
   private store(name: string, mode: IDBTransactionMode): IDBObjectStore {

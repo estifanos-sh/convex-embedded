@@ -40,6 +40,10 @@ export interface Memory {
   wasmBytes?: number;
   /** The page's agent cluster as `performance.measureUserAgentSpecificMemory` measures it. */
   jsBytes?: number;
+  /** The same, measured before the subject's module loaded: the harness's own share. */
+  jsBaseline?: number;
+  /** WASM memories on the page's main thread (a subject whose engine runs there). */
+  pageWasmBytes?: number;
   heap?: HeapCount;
   /** The Node process running the addon, as `process.memoryUsage` and `resourceUsage` read it. */
   process?: ProcessMemory;

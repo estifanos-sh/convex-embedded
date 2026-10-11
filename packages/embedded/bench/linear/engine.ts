@@ -1,17 +1,31 @@
-import type { Dataset } from "./data";
+import type { Batch, Dataset } from "./data";
+import { RowDecoder } from "./oracle";
 import type { IoCount, Memory } from "./probe";
-import { opfsBytes, type Subject } from "./subject";
+import { opfsBytes, type Durability, type Subject } from "./subject";
 import engineUrl from "./worker/engine.ts?worker&url";
 
-const SLOTS = 12;
+const SLOTS = 48;
 
-/** The log-structured engine with a store-native layout, driven from the page over its worker. */
+/**
+ * The log-structured engine the store is built on, alone: a hand-written layout of JSON rows over
+ * the engine's WASM module in a worker, provisioned as the browser store provisions it. It is an
+ * engine-level row, not a product: no schema, no Convex values, no query planner.
+ */
 export class EngineSubject implements Subject {
   readonly name = "lsm-engine";
+  readonly certificate = {
+    role: "engine",
+    thread: "worker",
+    strict: null,
+    fence: "log sync in each commit; grouped: one log sync (lsm_flush)",
+    rows: "hand-keyed JSON rows and index keys in the engine (no codec, no schema)",
+    build: "production",
+  } as const;
+  /** A comment names its issue by the issue's position. */
+  readonly decoder = new RowDecoder((issue) => this.keys[Number(issue)] ?? String(issue));
   private worker: Worker | undefined;
   private next = 0;
-  private issueKeys: string[] = [];
-  private labelKeys: string[] = [];
+  private keys: readonly string[] = [];
   private readonly pending = new Map<
     number,
     { resolve: (value: unknown) => void; reject: (error: Error) => void }
@@ -19,7 +33,7 @@ export class EngineSubject implements Subject {
 
   constructor(private readonly file: string) {}
 
-  async open(): Promise<void> {
+  async open(durability: Durability = "grouped"): Promise<void> {
     const worker = new Worker(new URL(engineUrl, import.meta.url), { type: "module" });
     worker.addEventListener("message", (event: MessageEvent) => {
       const { id, result, error } = event.data as { id: number; result: unknown; error?: string };
@@ -29,16 +43,20 @@ export class EngineSubject implements Subject {
       else waiter?.reject(new Error(error));
     });
     this.worker = worker;
-    await this.call("open", this.file);
+    await this.call("open", this.file, durability === "strict");
   }
 
-  async load(dataset: Dataset): Promise<void> {
-    this.issueKeys = dataset.issues.map((issue) => issue.key);
-    this.labelKeys = dataset.labels.map((label) => label.key);
-    await this.call("load", dataset);
+  async load(dataset: Dataset, batches: readonly Batch[]): Promise<void> {
+    this.keyed(dataset);
+    await this.call("load", dataset, batches);
   }
 
-  async hydrate(): Promise<number> {
+  /** The keys the dataset gives its rows, so a reopened subject names a comment's issue. */
+  keyed(dataset: Dataset): void {
+    this.keys = dataset.issues.map((issue) => issue.key);
+  }
+
+  async hydrate(): Promise<unknown> {
     const bytes = (await this.call("hydrate")) as Uint8Array;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const decoder = new TextDecoder();
@@ -48,29 +66,38 @@ export class EngineSubject implements Subject {
       rows.push(JSON.parse(decoder.decode(bytes.subarray(at + 4, at + 4 + length))));
       at += 4 + length;
     }
-    return rows.length;
+    return rows;
   }
 
-  async list(team: string, state: string, limit: number): Promise<number> {
-    return ((await this.call("list", team, state, limit)) as unknown[]).length;
+  list(team: string, state: string, limit: number): Promise<unknown> {
+    return this.call("list", team, state, limit);
   }
 
-  async byLabel(label: number, limit: number): Promise<number> {
-    return ((await this.call("byLabel", this.labelKeys[label], limit)) as unknown[]).length;
+  byLabel(label: number, limit: number): Promise<unknown> {
+    return this.call("byLabel", label, limit);
   }
 
-  async get(position: number): Promise<void> {
-    await this.call("get", this.issueKeys[position]);
+  get(position: number): Promise<unknown> {
+    return this.call("get", position);
   }
 
-  async detail(position: number): Promise<void> {
-    await this.call("detail", this.issueKeys[position]);
+  detail(position: number): Promise<unknown> {
+    return this.call("detail", position);
+  }
+
+  assigned(assignee: string, limit: number): Promise<unknown> {
+    return this.call("assigned", assignee, limit);
   }
 
   async update(position: number, priority: number, updatedAt: number): Promise<void> {
-    await this.call("update", this.issueKeys[position], priority, updatedAt);
+    await this.call("update", position, priority, updatedAt);
   }
 
+  async fence(): Promise<void> {
+    await this.call("fence");
+  }
+
+  /** Closes the engine, which runs its maintenance to its end and syncs. */
   async close(): Promise<void> {
     if (this.worker === undefined) return;
     await this.call("close");

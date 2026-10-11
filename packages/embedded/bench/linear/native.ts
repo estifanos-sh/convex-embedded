@@ -14,10 +14,10 @@ import { EmbeddedClient } from "../../src/runtime/client";
 import { NativeStore } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
 import type { HeapCounter } from "./counter";
-import type { Dataset } from "./data";
+import { LinearApp, type Ids } from "./app";
+import type { Batch, Dataset } from "./data";
 import { Footprint } from "./footprint";
 import * as files from "./local/files";
-import * as functions from "./local/linear";
 import type { IoCount, Memory } from "./probe";
 import type { Fields, Subject } from "./subject";
 
@@ -29,9 +29,24 @@ import type { Fields, Subject } from "./subject";
 export class NativeSubject implements Subject, Fields {
   readonly name: string;
   private readonly artifact = NativeHost.artifact();
+  readonly certificate = {
+    role: "product",
+    thread: "worker",
+    strict:
+      "the client has no per-write persistence fence: a commit is synced only by a durable close",
+    fence: "durable close (client.close)",
+    rows: "Convex documents in the engine's binary codec, with the schema's indexes",
+    build: "production",
+  } as const;
   private client: EmbeddedClient | undefined;
-  private issueIds: GenericId<"issues">[] = [];
-  private labelIds: GenericId<"labels">[] = [];
+  private readonly app = new LinearApp(() => {
+    const client = this.opened();
+    return {
+      query: (reference, args) => client.query(reference as never, args as never),
+      mutation: (reference, args) => client.mutation(reference as never, args as never),
+    };
+  });
+  readonly decoder = this.app.decoder;
   readonly fields: Fields = this;
 
   /**
@@ -52,17 +67,12 @@ export class NativeSubject implements Subject, Fields {
 
   /** Keeps the ids the load minted, so a workload in another process finds its rows. */
   async save(): Promise<void> {
-    await writeFile(this.ids, JSON.stringify({ issues: this.issueIds, labels: this.labelIds }));
+    await writeFile(this.ids, JSON.stringify(this.app.minted));
   }
 
   /** The ids an earlier process's load kept. */
   async restore(): Promise<void> {
-    const kept = JSON.parse(await readFile(this.ids, "utf8")) as {
-      issues: GenericId<"issues">[];
-      labels: GenericId<"labels">[];
-    };
-    this.issueIds = kept.issues;
-    this.labelIds = kept.labels;
+    this.app.minted = JSON.parse(await readFile(this.ids, "utf8")) as Ids;
   }
 
   async open(): Promise<void> {
@@ -93,77 +103,36 @@ export class NativeSubject implements Subject, Fields {
     this.client = client;
   }
 
-  async load(dataset: Dataset, batch: number): Promise<void> {
-    const client = this.opened();
-    this.issueIds = [];
-    for (let at = 0; at < dataset.issues.length; at += batch) {
-      const ids = (await client.mutation(functions.insertIssues, {
-        rows: dataset.issues.slice(at, at + batch),
-      })) as GenericId<"issues">[];
-      this.issueIds.push(...ids);
-    }
-    this.labelIds = (await client.mutation(functions.insertLabels, {
-      rows: [...dataset.labels],
-    })) as GenericId<"labels">[];
-    const issues = this.issueIds;
-    const labels = this.labelIds;
-    for (let at = 0; at < dataset.issueLabels.length; at += batch) {
-      const rows = dataset.issueLabels
-        .slice(at, at + batch)
-        .map((row) => ({ issue: issues[row.issue]!, label: labels[row.label]! }));
-      await client.mutation(functions.insertIssueLabels, { rows });
-    }
-    for (let at = 0; at < dataset.comments.length; at += batch) {
-      const rows = dataset.comments
-        .slice(at, at + batch)
-        .map((row) => ({ ...row, issue: issues[row.issue]! }));
-      await client.mutation(functions.insertComments, { rows });
-    }
+  load(dataset: Dataset, batches: readonly Batch[]): Promise<void> {
+    return this.app.load(dataset, batches);
   }
 
-  async hydrate(): Promise<number> {
-    const client = this.opened();
-    let rows = 0;
-    let cursor: string | null = null;
-    for (;;) {
-      const page = (await client.query(functions.issuesPage, { cursor, numItems: 1000 })) as {
-        page: unknown[];
-        isDone: boolean;
-        continueCursor: string;
-      };
-      rows += page.page.length;
-      if (page.isDone) return rows;
-      cursor = page.continueCursor;
-    }
+  hydrate(): Promise<unknown> {
+    return this.app.hydrate();
   }
 
-  async list(team: string, state: string, limit: number): Promise<number> {
-    return ((await this.opened().query(functions.list, { team, state, limit })) as unknown[])
-      .length;
+  list(team: string, state: string, limit: number): Promise<unknown> {
+    return this.app.list(team, state, limit);
   }
 
-  async byLabel(label: number, limit: number): Promise<number> {
-    const rows = await this.opened().query(functions.byLabel, {
-      label: this.labelIds[label]!,
-      limit,
-    });
-    return (rows as unknown[]).length;
+  byLabel(label: number, limit: number): Promise<unknown> {
+    return this.app.byLabel(label, limit);
   }
 
-  async get(position: number): Promise<void> {
-    await this.opened().query(functions.get, { id: this.issueIds[position]! });
+  get(position: number): Promise<unknown> {
+    return this.app.get(position);
   }
 
-  async detail(position: number): Promise<void> {
-    await this.opened().query(functions.detail, { id: this.issueIds[position]! });
+  detail(position: number): Promise<unknown> {
+    return this.app.detail(position);
   }
 
-  async update(position: number, priority: number, updatedAt: number): Promise<void> {
-    await this.opened().mutation(functions.update, {
-      id: this.issueIds[position]!,
-      priority,
-      updatedAt,
-    });
+  assigned(assignee: string, limit: number): Promise<unknown> {
+    return this.app.assigned(assignee, limit);
+  }
+
+  update(position: number, priority: number, updatedAt: number): Promise<void> {
+    return this.app.update(position, priority, updatedAt);
   }
 
   mutation(
@@ -183,6 +152,11 @@ export class NativeSubject implements Subject, Fields {
 
   fileUrl(id: GenericId<"_storage">): Promise<unknown> {
     return this.opened().action(files.fileUrl, { id });
+  }
+
+  /** The client's only persistence fence is its durable close. */
+  fence(): Promise<void> {
+    return this.close();
   }
 
   async close(): Promise<void> {

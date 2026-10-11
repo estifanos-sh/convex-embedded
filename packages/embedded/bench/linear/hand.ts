@@ -1,11 +1,27 @@
-import type { Dataset } from "./data";
+import type { Batch, Dataset } from "./data";
+import { RowDecoder } from "./oracle";
 import type { IoCount, Memory } from "./probe";
 import { opfsBytes, type Subject } from "./subject";
-import floorUrl from "./worker/floor.ts?worker&url";
+import handUrl from "./worker/hand.ts?worker&url";
 
-/** The raw OPFS floor, driven from the page over its worker. */
-export class FloorSubject implements Subject {
-  readonly name = "opfs-floor";
+/**
+ * The hand-coded workload oracle (`worker/hand.ts`), driven from the page over its worker: what
+ * moving the bytes costs with nothing general in the way. It is shown beside the stores, never
+ * ranked, and takes no part in the write, durability, footprint or winner tables.
+ */
+export class HandSubject implements Subject {
+  readonly name = "hand-oracle";
+  readonly certificate = {
+    role: "oracle",
+    thread: "worker",
+    strict: "its index is written only at a fence or close",
+    fence: "index write and a sync of every file",
+    rows: "length-prefixed JSON rows and an in-memory index",
+    build: "production",
+  } as const;
+  /** A comment names its issue by the issue's position. */
+  readonly decoder = new RowDecoder((issue) => this.keys[Number(issue)] ?? String(issue));
+  private keys: readonly string[] = [];
   private worker: Worker | undefined;
   private next = 0;
   private readonly pending = new Map<
@@ -16,7 +32,7 @@ export class FloorSubject implements Subject {
   constructor(private readonly file: string) {}
 
   async open(): Promise<void> {
-    const worker = new Worker(new URL(floorUrl, import.meta.url), { type: "module" });
+    const worker = new Worker(new URL(handUrl, import.meta.url), { type: "module" });
     worker.addEventListener("message", (event: MessageEvent) => {
       const { id, result, error } = event.data as { id: number; result: unknown; error?: string };
       const waiter = this.pending.get(id);
@@ -28,11 +44,17 @@ export class FloorSubject implements Subject {
     await this.call("open", this.file);
   }
 
-  async load(dataset: Dataset): Promise<void> {
+  /** Writes each table whole: the oracle keeps no transactions, so `batches` bound nothing. */
+  async load(dataset: Dataset, _batches: readonly Batch[]): Promise<void> {
+    this.keyed(dataset);
     await this.call("load", dataset);
   }
 
-  async hydrate(): Promise<number> {
+  keyed(dataset: Dataset): void {
+    this.keys = dataset.issues.map((issue) => issue.key);
+  }
+
+  async hydrate(): Promise<unknown> {
     const bytes = (await this.call("hydrate")) as Uint8Array;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const decoder = new TextDecoder();
@@ -42,23 +64,31 @@ export class FloorSubject implements Subject {
       rows.push(JSON.parse(decoder.decode(bytes.subarray(at + 4, at + 4 + length))));
       at += 4 + length;
     }
-    return rows.length;
+    return rows;
   }
 
-  async list(team: string, state: string, limit: number): Promise<number> {
-    return ((await this.call("list", team, state, limit)) as unknown[]).length;
+  list(team: string, state: string, limit: number): Promise<unknown> {
+    return this.call("list", team, state, limit);
   }
 
-  async byLabel(label: number, limit: number): Promise<number> {
-    return ((await this.call("byLabel", label, limit)) as unknown[]).length;
+  byLabel(label: number, limit: number): Promise<unknown> {
+    return this.call("byLabel", label, limit);
   }
 
-  async get(position: number): Promise<void> {
-    await this.call("get", position);
+  get(position: number): Promise<unknown> {
+    return this.call("get", position);
   }
 
-  async detail(position: number): Promise<void> {
-    await this.call("detail", position);
+  detail(position: number): Promise<unknown> {
+    return this.call("detail", position);
+  }
+
+  assigned(assignee: string, limit: number): Promise<unknown> {
+    return this.call("assigned", assignee, limit);
+  }
+
+  async fence(): Promise<void> {
+    await this.call("fence");
   }
 
   async update(position: number, priority: number, updatedAt: number): Promise<void> {
@@ -97,7 +127,7 @@ export class FloorSubject implements Subject {
 
   private call(op: string, ...args: unknown[]): Promise<unknown> {
     const worker = this.worker;
-    if (worker === undefined) return Promise.reject(new Error("floor subject is not open"));
+    if (worker === undefined) return Promise.reject(new Error("hand-coded oracle is not open"));
     const id = (this.next += 1);
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });

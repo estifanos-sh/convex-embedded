@@ -1,62 +1,69 @@
+import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import type { Dataset } from "./data";
+import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
+
+import { LinearApp } from "./app";
+import type { Batch, Dataset } from "./data";
+import * as files from "./local/files";
 import type { IoCount, Memory } from "./probe";
-import { makeFunctionReference } from "convex/server";
-
-import { opfsBytes, type Fields, type Subject } from "./subject";
-import storeWorkerUrl from "./worker/store.ts?worker&url";
-
-/**
- * Where each production build of the bench is served, the shipped module's and the one whose
- * module counts its heap (`tool build wasm --heap`); variables, so the dev server leaves them
- * alone.
- */
-const SHIPPED_PATHS: Record<"shipped" | "heap", string> = {
-  shipped: "/linear-shipped/",
-  heap: "/linear-shipped-heap/",
-};
+import { opfsBytes, type Certificate, type Fields, type Subject } from "./subject";
 
 /** The files the store keeps beside its storage path: its engine's pool. */
 const STORE_SUFFIXES = ["", ...Array.from({ length: 47 }, (_, at) => `-${at + 1}`)];
 
-/** The client and the bench's functions, from one build of the application. */
-type Kit = typeof import("./shipped");
-type Client = InstanceType<Kit["ConvexEmbeddedClient"]>;
+/** Where the store's worker is, and what the subject puts in its place, if anything. */
+export interface StoreWorker {
+  /** A part of the URL only the store's worker has. */
+  readonly marks: string;
+  /** The worker to start instead, with the IO probe in front of the package's worker entry. */
+  readonly swap?: URL;
+}
 
 /**
- * The embedded store through its public client, on the page as an application uses it: its
- * production build (`shipped`, or `heap` with the heap-counting module), whose worker carries the
- * IO probe in front of the package's worker entry, or the dev server's module graph (`dev`), whose
- * worker is swapped for one that loads the probe.
+ * The embedded store through its public client, on the page as an application uses it: the race's
+ * production build (`embedded`, or `embedded-heap` on the heap-counting module), whose worker
+ * carries the IO probe in front of the package's worker entry, or the dev server's module graph
+ * (`embedded-dev`), whose worker is swapped for one that loads the probe.
  */
 export class StoreSubject implements Subject, Fields {
-  readonly name: string;
-  private kit: Kit | undefined;
-  private client: Client | undefined;
-  private issueIds: GenericId<"issues">[] = [];
-  private labelIds: GenericId<"labels">[] = [];
-  private readonly NativeWorker = globalThis.Worker;
+  readonly certificate: Certificate;
   readonly fields: Fields = this;
+  private client: ConvexEmbeddedClient | undefined;
+  private readonly app = new LinearApp(() => {
+    const client = this.opened();
+    return {
+      query: (reference, args) => client.query(reference as never, args as never),
+      mutation: (reference, args) => client.mutation(reference as never, args as never),
+    };
+  });
+  readonly decoder = this.app.decoder;
+  private readonly NativeWorker = globalThis.Worker;
   private readonly workers = new Set<Worker>();
+  /** The store's state as it opened: `ready` and whether durable. */
+  storage = "unopened";
 
   constructor(
+    readonly name: string,
     private readonly storageId: string,
-    private readonly build: "shipped" | "dev" | "heap",
+    private readonly create: () => ConvexEmbeddedClient,
+    worker: StoreWorker,
   ) {
-    this.name = { shipped: "embedded", dev: "embedded-dev", heap: "embedded-heap" }[build];
+    this.certificate = {
+      role: name === "embedded" ? "product" : "diagnostic",
+      thread: "worker",
+      strict:
+        "the browser client has no per-write persistence fence: a commit is written through " +
+        "the OPFS handle but synced only by a durable close",
+      fence: "durable close (client.close)",
+      rows: "Convex documents in the engine's binary codec, with the schema's indexes",
+      build: worker.swap === undefined ? "production" : "dev",
+    };
     const workers = this.workers;
     globalThis.Worker = class extends this.NativeWorker {
       constructor(url: string | URL, options?: WorkerOptions) {
-        const at = String(url);
-        const instrument =
-          build === "dev"
-            ? at.includes("browser-embedded")
-            : at.includes(`${SHIPPED_PATHS[build]}assets/store-`);
-        super(
-          instrument && build === "dev" ? new URL(storeWorkerUrl, import.meta.url) : url,
-          options,
-        );
+        const instrument = String(url).includes(worker.marks);
+        super(instrument && worker.swap !== undefined ? worker.swap : url, options);
         if (instrument) workers.add(this);
       }
 
@@ -67,87 +74,49 @@ export class StoreSubject implements Subject, Fields {
     };
   }
 
+  /** Opens the client; a store that is not ready and durable aborts the race. */
   async open(): Promise<void> {
     localStorage.setItem("convex-embedded.storageId", this.storageId);
-    const { ConvexEmbeddedClient } = (this.kit ??=
-      this.build === "dev"
-        ? await import("./shipped")
-        : ((await import(/* @vite-ignore */ `${SHIPPED_PATHS[this.build]}shipped.js`)) as Kit));
-    const client = new ConvexEmbeddedClient();
+    const client = this.create();
     await client.open();
     this.client = client;
-  }
-
-  async load(dataset: Dataset, batch: number): Promise<void> {
-    const client = this.opened();
-    this.issueIds = [];
-    for (let at = 0; at < dataset.issues.length; at += batch) {
-      const ids = await client.mutation(this.functions().insertIssues, {
-        rows: dataset.issues.slice(at, at + batch),
-      });
-      this.issueIds.push(...ids);
-    }
-    this.labelIds = await client.mutation(this.functions().insertLabels, {
-      rows: [...dataset.labels],
-    });
-    const issues = this.issueIds;
-    const labels = this.labelIds;
-    for (let at = 0; at < dataset.issueLabels.length; at += batch) {
-      const rows = dataset.issueLabels
-        .slice(at, at + batch)
-        .map((row) => ({ issue: issues[row.issue]!, label: labels[row.label]! }));
-      await client.mutation(this.functions().insertIssueLabels, { rows });
-    }
-    for (let at = 0; at < dataset.comments.length; at += batch) {
-      const rows = dataset.comments
-        .slice(at, at + batch)
-        .map((row) => ({ ...row, issue: issues[row.issue]! }));
-      await client.mutation(this.functions().insertComments, { rows });
+    const local = client.connection.get().local;
+    this.storage = JSON.stringify(local);
+    if (local.status !== "ready" || !local.durable) {
+      throw new Error(`the embedded store opened ${this.storage}, not ready and durable`);
     }
   }
 
-  async hydrate(): Promise<number> {
-    const client = this.opened();
-    let rows = 0;
-    let cursor: string | null = null;
-    for (;;) {
-      const page: { page: unknown[]; isDone: boolean; continueCursor: string } = await client.query(
-        this.functions().issuesPage,
-        { cursor, numItems: 1000 },
-      );
-      rows += page.page.length;
-      if (page.isDone) return rows;
-      cursor = page.continueCursor;
-    }
+  load(dataset: Dataset, batches: readonly Batch[]): Promise<void> {
+    return this.app.load(dataset, batches);
   }
 
-  async list(team: string, state: string, limit: number): Promise<number> {
-    return ((await this.opened().query(this.functions().list, { team, state, limit })) as unknown[])
-      .length;
+  hydrate(): Promise<unknown> {
+    return this.app.hydrate();
   }
 
-  async byLabel(label: number, limit: number): Promise<number> {
-    const rows = await this.opened().query(this.functions().byLabel, {
-      label: this.labelIds[label]!,
-      limit,
-    });
-    return (rows as unknown[]).length;
+  list(team: string, state: string, limit: number): Promise<unknown> {
+    return this.app.list(team, state, limit);
   }
 
-  async get(position: number): Promise<void> {
-    await this.opened().query(this.functions().get, { id: this.issueIds[position]! });
+  byLabel(label: number, limit: number): Promise<unknown> {
+    return this.app.byLabel(label, limit);
   }
 
-  async detail(position: number): Promise<void> {
-    await this.opened().query(this.functions().detail, { id: this.issueIds[position]! });
+  get(position: number): Promise<unknown> {
+    return this.app.get(position);
   }
 
-  async update(position: number, priority: number, updatedAt: number): Promise<void> {
-    await this.opened().mutation(this.functions().update, {
-      id: this.issueIds[position]!,
-      priority,
-      updatedAt,
-    });
+  detail(position: number): Promise<unknown> {
+    return this.app.detail(position);
+  }
+
+  assigned(assignee: string, limit: number): Promise<unknown> {
+    return this.app.assigned(assignee, limit);
+  }
+
+  update(position: number, priority: number, updatedAt: number): Promise<void> {
+    return this.app.update(position, priority, updatedAt);
   }
 
   mutation(
@@ -158,15 +127,20 @@ export class StoreSubject implements Subject, Fields {
   }
 
   async fileStore(bytes: number): Promise<GenericId<"_storage">> {
-    return await this.opened().action(this.functions().fileStore, { bytes });
+    return await this.opened().action(files.fileStore, { bytes });
   }
 
   fileGet(id: GenericId<"_storage">, reads: number): Promise<unknown> {
-    return this.opened().action(this.functions().fileGet, { id, reads });
+    return this.opened().action(files.fileGet, { id, reads });
   }
 
   fileUrl(id: GenericId<"_storage">): Promise<unknown> {
-    return this.opened().action(this.functions().fileUrl, { id });
+    return this.opened().action(files.fileUrl, { id });
+  }
+
+  /** The browser client's only persistence fence is its durable close. */
+  fence(): Promise<void> {
+    return this.close();
   }
 
   async close(): Promise<void> {
@@ -245,12 +219,7 @@ export class StoreSubject implements Subject, Fields {
     }
   }
 
-  private functions(): Kit {
-    if (this.kit === undefined) throw new Error("embedded subject is not open");
-    return this.kit;
-  }
-
-  private opened(): Client {
+  private opened(): ConvexEmbeddedClient {
     if (this.client === undefined) throw new Error("embedded subject is not open");
     return this.client;
   }

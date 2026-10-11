@@ -1,10 +1,13 @@
 /**
  * The Linear dataset on the log-structured engine (`crates/lsm`) over a pool of OPFS sync access
- * handles: a store-native layout with no SQL. Rows are keyed by table and creation order, so a
- * hydration is one ordered scan; an id resolves through one key to its row; each index is a set of
- * keys the workloads scan by prefix. Every write commits durably.
+ * handles, provisioned as the browser store provisions it (48 files, a 4 MiB backlog, an 8 MiB
+ * cache): a hand-written layout of JSON rows and no SQL. Rows are keyed by table and creation
+ * order, so a hydration is one ordered scan and a row's position is its id; each index is a set of
+ * keys the workloads scan by prefix, its sort fields encoded exactly. A strict store syncs the log
+ * in every commit; maintenance runs as the store's hosts run it, one step after each commit and
+ * idle steps while no request waits.
  */
-import type { Dataset, Issue } from "../data";
+import type { Batch, Dataset, Issue } from "../data";
 import type { IoCount, Memory } from "../probe";
 
 interface SyncHandle {
@@ -22,7 +25,7 @@ interface Exports {
   lsm_free(pointer: number, length: number): void;
   lsm_result(): number;
   lsm_result_length(): number;
-  lsm_open(slots: number): number;
+  lsm_open(slots: number, backlog: number, cache: number): number;
   lsm_commit(pointer: number, length: number, durable: number): number;
   lsm_read(pointer: number, length: number): number;
   lsm_scan(
@@ -34,12 +37,14 @@ interface Exports {
     limit: number,
   ): number;
   lsm_flush(): number;
-  lsm_idle(): number;
+  lsm_step(idle: number): number;
   lsm_close(): number;
 }
 
-const SLOTS = 12;
-const BATCH_ROWS = 500;
+/** The browser store's pool, backlog and block cache (`crates/storage/src/driver.rs`). */
+const SLOTS = 48;
+const BACKLOG = 4 * 1024 * 1024;
+const CACHE = 8 * 1024 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -48,16 +53,20 @@ function sequence(position: number): string {
   return position.toString(36).padStart(8, "0");
 }
 
+/** A non-negative double as text that sorts as the number does: its IEEE bits, big-endian. */
 function ordered(value: number): string {
-  return Math.round(value * 1_000)
-    .toString(36)
-    .padStart(12, "0");
+  if (!(value >= 0)) throw new Error(`cannot order ${value}`);
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, value);
+  return view.getBigUint64(0).toString(16).padStart(16, "0");
 }
 
 class Store {
   private exports: Exports | undefined;
   private handles: SyncHandle[] = [];
   private count: IoCount = Store.zero();
+  private durable = false;
+  private idle: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly name: string) {}
 
@@ -76,7 +85,8 @@ class Store {
     };
   }
 
-  async open(): Promise<void> {
+  async open(durable: boolean): Promise<void> {
+    this.durable = durable;
     const root = await navigator.storage.getDirectory();
     this.handles = await Promise.all(
       Array.from({ length: SLOTS }, async (_, slot) => {
@@ -131,52 +141,51 @@ class Store {
     );
     this.exports = instance.exports as unknown as Exports;
     this.count.wasmMs += performance.now() - started;
-    this.check(this.wasm().lsm_open(SLOTS));
+    this.check(this.wasm().lsm_open(SLOTS, BACKLOG, CACHE));
   }
 
   close(): void {
-    if (this.exports !== undefined) this.check(this.exports.lsm_close());
+    clearTimeout(this.idle);
+    if (this.exports !== undefined) {
+      this.check(this.exports.lsm_flush());
+      this.check(this.exports.lsm_close());
+    }
     for (const handle of this.handles) handle.close();
     this.handles = [];
     this.exports = undefined;
   }
 
-  load(dataset: Dataset): void {
-    const issues = dataset.issues.map((_, position) => sequence(position));
-    const writes: [string, string][] = [];
-    const flush = (durable: boolean) => {
-      this.commit(writes, durable);
-      writes.length = 0;
-    };
-    dataset.labels.forEach((label) =>
-      writes.push([`r/labels/${label.key}`, JSON.stringify(label)]),
-    );
-    dataset.issues.forEach((issue, position) => {
-      for (const [key, value] of this.issueKeys(issue, issues[position]!))
-        writes.push([key, value]);
-      if (writes.length >= BATCH_ROWS * 4) flush(false);
-    });
-    dataset.issueLabels.forEach((link) => {
-      const label = dataset.labels[link.label]!.key;
-      writes.push([`x/label/${label}/${issues[link.issue]}`, ""]);
-      writes.push([`x/labels/${issues[link.issue]}/${label}`, ""]);
-      if (writes.length >= BATCH_ROWS * 4) flush(false);
-    });
-    dataset.comments.forEach((comment, position) => {
-      writes.push([
-        `r/comments/${issues[comment.issue]}/${sequence(position)}`,
-        JSON.stringify({ ...comment, issue: dataset.issues[comment.issue]!.key }),
-      ]);
-      if (writes.length >= BATCH_ROWS * 4) flush(false);
-    });
-    flush(true);
-    this.check(this.wasm().lsm_idle());
+  /** Commits each batch as one transaction, never synced: the race's fence or close syncs. */
+  load(dataset: Dataset, batches: readonly Batch[]): void {
+    for (const { table, from, to } of batches) {
+      const writes: [string, string][] = [];
+      for (let at = from; at < to; at += 1) {
+        if (table === "issues") {
+          writes.push(...this.issueKeys(dataset.issues[at]!, sequence(at)));
+        } else if (table === "labels") {
+          writes.push([`r/labels/${sequence(at)}`, JSON.stringify(dataset.labels[at])]);
+        } else if (table === "issueLabels") {
+          const link = dataset.issueLabels[at]!;
+          writes.push([`x/label/${sequence(link.label)}/${sequence(at)}`, sequence(link.issue)]);
+          writes.push([`x/labels/${sequence(link.issue)}/${sequence(at)}`, sequence(link.label)]);
+        } else {
+          const comment = dataset.comments[at]!;
+          writes.push([
+            `r/comments/${sequence(comment.issue)}/${ordered(comment.createdAt)}/${sequence(at)}`,
+            JSON.stringify(comment),
+          ]);
+        }
+      }
+      this.commit(writes, false);
+      // A load is one request, so the step each commit's wake asks for runs behind that commit,
+      // as the store's queue runs it behind the mutation that committed.
+      this.check(this.wasm().lsm_step(0));
+    }
   }
 
   private issueKeys(issue: Issue, at: string): [string, string][] {
     return [
       [`r/issues/${at}`, JSON.stringify(issue)],
-      [`i/issues/${issue.key}`, at],
       [`x/team_state/${issue.team}/${issue.state}/${ordered(issue.sortOrder)}/${at}`, ""],
       [`x/assignee/${issue.assignee}/${ordered(issue.updatedAt)}/${at}`, ""],
     ];
@@ -193,29 +202,33 @@ class Store {
     );
   }
 
-  byLabel(label: string, limit: number): unknown[] {
-    return this.scan(`x/label/${label}/`, limit).map(([key]) =>
-      this.row(`r/issues/${key.slice(key.lastIndexOf("/") + 1)}`),
+  byLabel(label: number, limit: number): unknown[] {
+    return this.scan(`x/label/${sequence(label)}/`, limit).map(([, issue]) =>
+      this.row(`r/issues/${issue}`),
     );
   }
 
-  get(key: string): unknown {
-    return this.row(`r/issues/${this.text(`i/issues/${key}`)}`);
+  get(position: number): unknown {
+    return this.row(`r/issues/${sequence(position)}`);
   }
 
-  detail(key: string): unknown {
-    const at = this.text(`i/issues/${key}`);
+  detail(position: number): unknown {
+    const at = sequence(position);
     return {
       issue: this.row(`r/issues/${at}`),
-      labels: this.scan(`x/labels/${at}/`, 64).map(([link]) =>
-        this.row(`r/labels/${link.slice(link.lastIndexOf("/") + 1)}`),
-      ),
+      labels: this.scan(`x/labels/${at}/`, 1_000).map(([, label]) => this.row(`r/labels/${label}`)),
       comments: this.scan(`r/comments/${at}/`, 1_000).map(([, value]) => JSON.parse(value)),
     };
   }
 
-  update(key: string, priority: number, updatedAt: number): void {
-    const at = this.text(`i/issues/${key}`);
+  assigned(assignee: string, limit: number): unknown[] {
+    return this.scan(`x/assignee/${assignee}/`, limit).map(([key]) =>
+      this.row(`r/issues/${key.slice(key.lastIndexOf("/") + 1)}`),
+    );
+  }
+
+  update(position: number, priority: number, updatedAt: number): void {
+    const at = sequence(position);
     const issue = this.row(`r/issues/${at}`) as Issue;
     const next = { ...issue, priority, updatedAt };
     this.commit(
@@ -223,9 +236,27 @@ class Store {
         [`r/issues/${at}`, JSON.stringify(next)],
         [`x/assignee/${issue.assignee}/${ordered(updatedAt)}/${at}`, ""],
       ],
-      true,
+      this.durable,
       [`x/assignee/${issue.assignee}/${ordered(issue.updatedAt)}/${at}`],
     );
+  }
+
+  /** Syncs the log: every commit before it is durable. */
+  fence(): void {
+    this.check(this.wasm().lsm_flush());
+  }
+
+  /** The step a commit's wake asks for, then idle steps, each its own task, while no request waits. */
+  maintain(): void {
+    clearTimeout(this.idle);
+    this.check(this.wasm().lsm_step(0));
+    const idle = () => {
+      if (this.exports === undefined) return;
+      const stepped = this.wasm().lsm_step(1);
+      this.check(stepped);
+      if (stepped === 1) this.idle = setTimeout(idle, 0);
+    };
+    this.idle = setTimeout(idle, 0);
   }
 
   io(): IoCount {
@@ -377,7 +408,7 @@ self.addEventListener("message", async (event: MessageEvent) => {
     let result: unknown = null;
     if (op === "open") {
       store = new Store(args[0] as string);
-      await store.open();
+      await store.open(args[1] === true);
     } else {
       const target = store;
       if (target === undefined) throw new Error("engine store is not open");
@@ -389,6 +420,7 @@ self.addEventListener("message", async (event: MessageEvent) => {
       { id, result },
       { transfer: result instanceof Uint8Array ? [result.buffer] : [] },
     );
+    if (op === "update" || op === "load") store?.maintain();
   } catch (error) {
     self.postMessage({ id, error: String(error) });
   }
