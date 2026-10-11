@@ -73,14 +73,26 @@ impl<P: HostPort + Send + Sync> RemoteTransport for Transport<P> {
     }
 
     /// The bounded foreground read: the same ingress channel, given up on once the host reports
-    /// that `timeout` has elapsed.
+    /// that `timeout` has elapsed. Like every read of it, it waits for the outbox to be quiet
+    /// first ([`Outbox::quiet`]); a frame left waiting meanwhile keeps the deadline from reading
+    /// as silence ([`Self::pending`]).
     fn receive(&mut self, timeout: Duration) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
         async move {
-            if let Some(event) = self.signals.try_next_event() {
-                return event;
+            let Self {
+                host,
+                signals,
+                outbox,
+            } = self;
+            if outbox.quiet().now_or_never().is_some() {
+                if let Some(event) = signals.try_next_event() {
+                    return event;
+                }
             }
-            let waited = std::pin::pin!(self.signals.next_event());
-            let slept = std::pin::pin!(self.host.sleep(millis(timeout)));
+            let waited = std::pin::pin!(async {
+                outbox.quiet().await;
+                signals.next_event().await
+            });
+            let slept = std::pin::pin!(host.sleep(millis(timeout)));
             match select(waited, slept).await {
                 Either::Left((event, _)) => event,
                 Either::Right((slept, _)) => {
@@ -92,7 +104,11 @@ impl<P: HostPort + Send + Sync> RemoteTransport for Transport<P> {
     }
 
     fn receive_wait(&mut self) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
-        async move { self.signals.next_event().await }.boxed()
+        async move {
+            self.outbox.quiet().await;
+            self.signals.next_event().await
+        }
+        .boxed()
     }
 
     fn arm_wake(&mut self, delay: Duration) {

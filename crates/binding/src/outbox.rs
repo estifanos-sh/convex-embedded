@@ -1,9 +1,15 @@
 //! What the actor tells its host without waiting for it: what its turns did and the wake it arms.
 //! Each has one slot, delivered as one host call at a time, so a host slower than the actor is
 //! handed what accumulated since its last answer: one tick holding every turn's events in order,
-//! their counters added and the state they carry the latest ([`RemoteTick::then`]), so it holds
-//! no more than the events the actor produced; and a wake replacing the one before it, which
-//! `Session::wake_at` only ever arms earlier.
+//! their counters added and the state they carry the latest ([`RemoteTick::then`]); and a wake
+//! replacing the one before it, which `Session::wake_at` only ever arms earlier.
+//!
+//! The tick slot is bounded by backpressure, an event and never a count: the actor takes its next
+//! ingress frame only once the host has answered every tick delivered and the slot is empty
+//! ([`Outbox::quiet`]), so while a delivery is pending the slot holds the events of the one frame
+//! being processed and of the wakes and local commits beside it, never of the frames behind it,
+//! which wait in the host's socket. The host answers a notify without waiting on a frame (each
+//! host's `notify` hands the tick to its runtime and returns), so the wait always ends.
 
 use std::future::poll_fn;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -18,8 +24,12 @@ struct State {
     tick: Option<RemoteTick>,
     wake: Option<u32>,
     closed: bool,
+    /// Whether a tick was handed to the host and its answer has not come.
+    delivering: bool,
     /// The delivery waiting for something to deliver.
     waiting: Option<Waker>,
+    /// The actor's reads waiting for the outbox to be quiet.
+    quiet: Vec<Waker>,
 }
 
 #[derive(Default)]
@@ -66,7 +76,35 @@ impl Outbox {
     pub fn close(&self) {
         let mut state = self.lock();
         state.closed = true;
+        let quiet = std::mem::take(&mut state.quiet);
         Self::changed(state);
+        for waker in quiet {
+            waker.wake();
+        }
+    }
+
+    /// Answers once no tick waits to be delivered or answered, or the actor has ended.
+    pub async fn quiet(&self) {
+        poll_fn(|cx| {
+            let mut state = self.lock();
+            if state.closed || (state.tick.is_none() && !state.delivering) {
+                return Poll::Ready(());
+            }
+            state.quiet.push(cx.waker().clone());
+            Poll::Pending
+        })
+        .await;
+    }
+
+    /// The host answered the tick delivered last.
+    fn answered(&self) {
+        let mut state = self.lock();
+        state.delivering = false;
+        let quiet = std::mem::take(&mut state.quiet);
+        drop(state);
+        for waker in quiet {
+            waker.wake();
+        }
     }
 
     async fn next(&self) -> Option<(Option<Tick>, Option<u32>)> {
@@ -74,6 +112,7 @@ impl Outbox {
             let mut state = self.lock();
             if state.tick.is_some() || state.wake.is_some() {
                 let tick = state.tick.take().map(Tick::from);
+                state.delivering = tick.is_some();
                 return Poll::Ready(Some((tick, state.wake.take())));
             }
             if state.closed {
@@ -94,6 +133,7 @@ impl Outbox {
             while let Some((tick, wake)) = outbox.next().await {
                 if let Some(tick) = tick {
                     host.notify(&tick).await.ok();
+                    outbox.answered();
                 }
                 if let Some(delay) = wake {
                     host.arm_wake(delay).await.ok();
