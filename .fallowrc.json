@@ -12,6 +12,7 @@
     "packages/embedded/src/component/_generated/component.ts",
     "packages/embedded/src/component/file.ts",
     "packages/embedded/src/component/protocol.ts",
+    "packages/embedded/src/component/replay.ts",
     "packages/embedded/src/component/rev.ts",
     "packages/embedded/src/component/rows.ts",
     "packages/embedded/src/component/schema.ts",
@@ -85,7 +86,10 @@
     "zones": [
       {
         "name": "component-transport",
-        "patterns": ["packages/embedded/src/component/protocol.ts"]
+        "patterns": [
+          "packages/embedded/src/component/protocol.ts",
+          "packages/embedded/src/component/replay.ts"
+        ]
       },
       {
         "name": "component-public",

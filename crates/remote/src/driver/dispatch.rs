@@ -13,7 +13,9 @@ use super::{
     PROGRESS_IDLE_MS, REPLAY_INFLIGHT_LIMIT,
 };
 use crate::{
-    codec, protocol,
+    codec,
+    config::RemoteFunction,
+    protocol,
     push::{PushEnvelope, PushOutcome, PushResponse, RejectionCode},
     sync::{FunctionResult, SessionRequestSeqNumber, SyncClient, Value},
     RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
@@ -115,6 +117,9 @@ pub(crate) struct InflightPush {
     pub sent_at: u64,
     /// The consumed sequence the request carried; a settled push has reported it.
     pub consumed_seq: i64,
+    /// Sent straight to its function, which applies it or leaves nothing; else to the settle
+    /// path, `embedded:push`, which settles it whatever its outcome.
+    pub direct: bool,
 }
 
 /// A consumed-progress report on the wire, settled by a later receive like a push is.
@@ -148,6 +153,9 @@ pub(crate) struct PushLane {
     /// The latest consumed sequence acknowledged by this driver session. A new driver reports
     /// its persisted sequence again, while failed reports remain retryable.
     pub last_reported_consumed_seq: Option<i64>,
+    /// The replay whose direct call the deployment did not apply: once the window it was sent in
+    /// drains, it goes again through the settle path, and the replays behind it directly again.
+    settle: Option<String>,
     /// Monotonic milliseconds when the push lane last settled a push. A standalone progress
     /// report shares the session's sequential mutation lane with the next push, so it waits for
     /// the lane to have been idle for [`PROGRESS_IDLE_MS`] instead of following every push.
@@ -192,6 +200,22 @@ impl PushLane {
         inflight: &InflightPush,
         answer: &mut Answer,
     ) -> RemoteResult<()> {
+        if inflight.direct
+            && matches!(
+                answer,
+                Answer::Result(FunctionResult::ErrorMessage(_) | FunctionResult::ConvexError(_))
+            )
+        {
+            // The deployment left a direct call that did not apply with nothing written, and every
+            // direct call sent behind it leaves nothing too: the window drains, and this replay
+            // settles through the settle path before the ones behind it go again.
+            self.settle = Some(inflight.envelope.mutation_id.clone());
+            self.replay = self.replay.discard_window();
+            return Ok(());
+        }
+        if self.settle.as_deref() == Some(inflight.envelope.mutation_id.as_str()) {
+            self.settle = None;
+        }
         let settled_at = session.clock.monotonic_ms();
         let hosted_ms = settled_at.saturating_sub(inflight.sent_at);
         tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
@@ -394,7 +418,20 @@ impl PushLane {
                 .read(move |store| prepare_envelope(store, envelope))?
             {
                 Prepared::Ready(envelope) => {
-                    let sent = send(session, Arc::new(envelope), consumed_seq)?;
+                    let direct = self.settle.as_deref() != Some(envelope.mutation_id.as_str());
+                    // A direct call names the replay it is sent behind while that one is
+                    // unanswered: the deployment applies it only once that one has landed.
+                    let after = self
+                        .inflight
+                        .back()
+                        .map(|behind| behind.envelope.mutation_id.clone());
+                    let sent = send(
+                        session,
+                        Arc::new(envelope),
+                        consumed_seq,
+                        direct.then_some(after).flatten().as_deref(),
+                        direct,
+                    )?;
                     self.inflight.push_back(sent);
                     tick.push_attempted += 1;
                     continue;
@@ -832,11 +869,22 @@ fn send(
     session: &mut Session,
     envelope: Arc<PushEnvelope>,
     consumed_seq: i64,
+    after: Option<&str>,
+    direct: bool,
 ) -> RemoteResult<InflightPush> {
     let replica = session.replica()?;
     let root = session.replica_root()?;
-    let path = protocol::push_function()?.into_udf_path();
-    let args = envelope.args(&replica, &root, consumed_seq)?;
+    let (path, args) = if direct {
+        (
+            RemoteFunction::parse(&envelope.function)?.into_udf_path(),
+            envelope.direct_args(&replica, &root, consumed_seq, after)?,
+        )
+    } else {
+        (
+            protocol::push_function()?.into_udf_path(),
+            envelope.args(&replica, &root, consumed_seq)?,
+        )
+    };
     let (request_id, result) = session.base.mutation_with_request_id(path, args);
     Ok(InflightPush {
         envelope,
@@ -845,5 +893,6 @@ fn send(
         answered: None,
         sent_at: session.clock.monotonic_ms(),
         consumed_seq,
+        direct,
     })
 }

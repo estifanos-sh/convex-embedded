@@ -132,6 +132,203 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         >,
         Name
       >;
+      cut: FunctionReference<
+        "query",
+        "internal",
+        {
+          field: string;
+          kind: "text" | "count" | "doc" | "set";
+          rowId: string;
+          shape?: any;
+          table: string;
+          update?: ArrayBuffer;
+        },
+        {
+          stale?: boolean;
+          structure?: {
+            carried: any;
+            lineage: ArrayBuffer;
+            placements: any;
+            table: any;
+          };
+          value: any;
+        },
+        Name
+      >;
+      detach: FunctionReference<
+        "mutation",
+        "internal",
+        { rows: Array<{ rowId: string; table: string }> },
+        null,
+        Name
+      >;
+      edit: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          field: string;
+          group: ArrayBuffer;
+          kind: "text" | "count" | "doc" | "set";
+          plan: ArrayBuffer;
+          rowId: string;
+          table: string;
+        },
+        { update: ArrayBuffer },
+        Name
+      >;
+      forget: FunctionReference<
+        "mutation",
+        "internal",
+        { storageId: string },
+        null,
+        Name
+      >;
+      hosted: FunctionReference<
+        "query",
+        "internal",
+        { rows: Array<{ lineage: string; table: string }> },
+        Array<string | null>,
+        Name
+      >;
+      lineages: FunctionReference<
+        "query",
+        "internal",
+        { rows: Array<{ id: string; table: string }> },
+        Array<string>,
+        Name
+      >;
+      locate: FunctionReference<
+        "query",
+        "internal",
+        {
+          container: null | { bytes: ArrayBuffer; key: string };
+          field: string;
+          index: number;
+          kind: "text" | "count" | "doc" | "set";
+          rowId: string;
+          table: string;
+        },
+        { scalar: ArrayBuffer; value: string } | null,
+        Name
+      >;
+      materialize: FunctionReference<
+        "query",
+        "internal",
+        {
+          rows: Array<{
+            fields: Array<string>;
+            rowId: string;
+            shapes?: any;
+            table: string;
+          }>;
+        },
+        Array<{ rowId: string; table: string; values: any }>,
+        Name
+      >;
+      mirror: FunctionReference<
+        "query",
+        "internal",
+        {
+          rows: Array<{
+            fields: Array<string>;
+            render: Array<string>;
+            rowId: string;
+            shapes?: any;
+            table: string;
+          }>;
+        },
+        Array<{
+          fields: Array<{
+            field: string;
+            lineage: ArrayBuffer;
+            moved: boolean;
+          }>;
+          rowId: string;
+          table: string;
+          values: any;
+        }>,
+        Name
+      >;
+      preview: FunctionReference<
+        "query",
+        "internal",
+        {
+          field: string;
+          kind: "text" | "count" | "doc" | "set";
+          rowId: string;
+          source:
+            | { group: ArrayBuffer; plan: ArrayBuffer }
+            | { operations: number; update: ArrayBuffer };
+          table: string;
+        },
+        any,
+        Name
+      >;
+      progress: FunctionReference<
+        "mutation",
+        "internal",
+        { consumedSeq: bigint; identity?: string; replicaId: string },
+        null,
+        Name
+      >;
+      reserve: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          request: {
+            identity?: string;
+            localStorageId: string;
+            replicaId: string;
+            sha256: string;
+            size: number;
+          };
+        },
+        string | null,
+        Name
+      >;
+      scalars: FunctionReference<
+        "query",
+        "internal",
+        {
+          field: string;
+          indexes: Array<number>;
+          kind: "text" | "count" | "doc" | "set";
+          rowId: string;
+          table: string;
+          update: ArrayBuffer;
+        },
+        Array<ArrayBuffer | null>,
+        Name
+      >;
+      write: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          document?: any;
+          field: string;
+          kind: "text" | "count" | "doc" | "set";
+          rowId: string;
+          shape?: any;
+          table: string;
+          value: any;
+        },
+        { update?: ArrayBuffer; value?: any },
+        Name
+      >;
+      writer: FunctionReference<
+        "query",
+        "internal",
+        {
+          field: string;
+          kind: "text" | "count" | "doc" | "set";
+          rowId: string;
+          table: string;
+        },
+        { group: ArrayBuffer; lineage: ArrayBuffer },
+        Name
+      >;
+    };
+    replay: {
       commit: FunctionReference<
         "mutation",
         "internal",
@@ -190,7 +387,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replicaId: string;
                 replicaRoot: string;
                 runtime: {
-                  contractId: "sha256:6b49225aa4db3e78d67ae880d371b9ac7d11225e87ea9991d7a31aa50013c5c8";
+                  contractId: "sha256:7d0e6d41181538c6c4aba7f2553dc845e5debd1e6083c12e4071946e382f90bc";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -242,7 +439,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:6b49225aa4db3e78d67ae880d371b9ac7d11225e87ea9991d7a31aa50013c5c8";
+                  contractId: "sha256:7d0e6d41181538c6c4aba7f2553dc845e5debd1e6083c12e4071946e382f90bc";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -470,199 +667,42 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Name
       >;
-      cut: FunctionReference<
+      prepare: FunctionReference<
         "query",
         "internal",
         {
-          field: string;
-          kind: "text" | "count" | "doc" | "set";
-          rowId: string;
-          shape?: any;
-          table: string;
-          update?: ArrayBuffer;
-        },
-        {
-          stale?: boolean;
-          structure?: {
-            carried: any;
-            lineage: ArrayBuffer;
-            placements: any;
-            table: any;
-          };
-          value: any;
-        },
-        Name
-      >;
-      detach: FunctionReference<
-        "mutation",
-        "internal",
-        { rows: Array<{ rowId: string; table: string }> },
-        null,
-        Name
-      >;
-      edit: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          field: string;
-          group: ArrayBuffer;
-          kind: "text" | "count" | "doc" | "set";
-          plan: ArrayBuffer;
-          rowId: string;
-          table: string;
-        },
-        { update: ArrayBuffer },
-        Name
-      >;
-      forget: FunctionReference<
-        "mutation",
-        "internal",
-        { storageId: string },
-        null,
-        Name
-      >;
-      hosted: FunctionReference<
-        "query",
-        "internal",
-        { rows: Array<{ lineage: string; table: string }> },
-        Array<string | null>,
-        Name
-      >;
-      lineages: FunctionReference<
-        "query",
-        "internal",
-        { rows: Array<{ id: string; table: string }> },
-        Array<string>,
-        Name
-      >;
-      locate: FunctionReference<
-        "query",
-        "internal",
-        {
-          container: null | { bytes: ArrayBuffer; key: string };
-          field: string;
-          index: number;
-          kind: "text" | "count" | "doc" | "set";
-          rowId: string;
-          table: string;
-        },
-        { scalar: ArrayBuffer; value: string } | null,
-        Name
-      >;
-      materialize: FunctionReference<
-        "query",
-        "internal",
-        {
-          rows: Array<{
-            fields: Array<string>;
-            rowId: string;
-            shapes?: any;
-            table: string;
-          }>;
-        },
-        Array<{ rowId: string; table: string; values: any }>,
-        Name
-      >;
-      mirror: FunctionReference<
-        "query",
-        "internal",
-        {
-          rows: Array<{
-            fields: Array<string>;
-            render: Array<string>;
-            rowId: string;
-            shapes?: any;
-            table: string;
-          }>;
-        },
-        Array<{
-          fields: Array<{
+          after?: string;
+          cuts: Array<{
             field: string;
-            lineage: ArrayBuffer;
-            moved: boolean;
+            kind: "text" | "count" | "doc" | "set";
+            rowId: string;
+            shape?: any;
+            table: string;
+            update?: ArrayBuffer;
           }>;
-          rowId: string;
-          table: string;
-          values: any;
-        }>,
-        Name
-      >;
-      preview: FunctionReference<
-        "query",
-        "internal",
-        {
-          field: string;
-          kind: "text" | "count" | "doc" | "set";
-          rowId: string;
-          source:
-            | { group: ArrayBuffer; plan: ArrayBuffer }
-            | { operations: number; update: ArrayBuffer };
-          table: string;
+          identity?: string;
+          mutationId: string;
+          replayId: string;
         },
-        any,
-        Name
-      >;
-      progress: FunctionReference<
-        "mutation",
-        "internal",
-        { consumedSeq: bigint; identity?: string; replicaId: string },
-        null,
-        Name
-      >;
-      reserve: FunctionReference<
-        "mutation",
-        "internal",
         {
-          request: {
-            identity?: string;
-            localStorageId: string;
-            replicaId: string;
-            sha256: string;
-            size: number;
-          };
+          behind: boolean;
+          cuts: Array<
+            | {
+                cut: {
+                  stale?: boolean;
+                  structure?: {
+                    carried: any;
+                    lineage: ArrayBuffer;
+                    placements: any;
+                    table: any;
+                  };
+                  value: any;
+                };
+              }
+            | { refusal: string }
+          >;
+          settled: boolean;
         },
-        string | null,
-        Name
-      >;
-      scalars: FunctionReference<
-        "query",
-        "internal",
-        {
-          field: string;
-          indexes: Array<number>;
-          kind: "text" | "count" | "doc" | "set";
-          rowId: string;
-          table: string;
-          update: ArrayBuffer;
-        },
-        Array<ArrayBuffer | null>,
-        Name
-      >;
-      write: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          document?: any;
-          field: string;
-          kind: "text" | "count" | "doc" | "set";
-          rowId: string;
-          shape?: any;
-          table: string;
-          value: any;
-        },
-        { update?: ArrayBuffer; value?: any },
-        Name
-      >;
-      writer: FunctionReference<
-        "query",
-        "internal",
-        {
-          field: string;
-          kind: "text" | "count" | "doc" | "set";
-          rowId: string;
-          table: string;
-        },
-        { group: ArrayBuffer; lineage: ArrayBuffer },
         Name
       >;
     };

@@ -181,12 +181,61 @@ impl PushEnvelope {
 
     /// The replay as the push endpoint takes it, under the replica's id and the root it keeps
     /// across a reclaim.
+    /// The settle path's arguments: `embedded:push`'s `{ request }`, naming the function.
     pub fn args<'a>(
         &'a self,
         replica: &'a ReplicaId,
         root: &'a ReplicaId,
         consumed_seq: i64,
     ) -> RemoteResult<SerializedArgs> {
+        let mut fields = self.replay(replica, root, consumed_seq, None)?;
+        fields.push(("kind", Json::Text("mutation")));
+        fields.push(("functionName", Json::Text(&self.function)));
+        fields.push(("args", Json::Value(&self.args)));
+        // The wire carries a function's arguments `{ request }` as a one-element array.
+        let json = Json::Object(vec![("request", Json::Object(fields))]);
+        let mut out = String::with_capacity(json.size() + 2);
+        out.push('[');
+        json.write(&mut out);
+        out.push(']');
+        Ok(SerializedArgs::new(out))
+    }
+
+    /// The direct path's arguments: the mutation's own, with the replay under its reserved
+    /// argument, naming the replay it is sent behind when that one is unanswered.
+    pub fn direct_args<'a>(
+        &'a self,
+        replica: &'a ReplicaId,
+        root: &'a ReplicaId,
+        consumed_seq: i64,
+        after: Option<&'a str>,
+    ) -> RemoteResult<SerializedArgs> {
+        let replay = Json::Object(self.replay(replica, root, consumed_seq, after)?);
+        let mut args = String::new();
+        storage::json::write(&self.args, &mut args);
+        // `replay` checked the arguments are an object: they are written as one, `{…}`.
+        args.pop();
+        let mut out = String::with_capacity(args.len() + replay.size() + 24);
+        out.push('[');
+        out.push_str(&args);
+        if args.len() > 1 {
+            out.push(',');
+        }
+        storage::json::write_text(REPLAY_FIELD, &mut out);
+        out.push(':');
+        replay.write(&mut out);
+        out.push_str("}]");
+        Ok(SerializedArgs::new(out))
+    }
+
+    /// The replay a push carries beside the mutation's name and arguments.
+    fn replay<'a>(
+        &'a self,
+        replica: &'a ReplicaId,
+        root: &'a ReplicaId,
+        consumed_seq: i64,
+        after: Option<&'a str>,
+    ) -> RemoteResult<Vec<(&'static str, Json<'a>)>> {
         if self.commit_seq <= 0 || consumed_seq < 0 || consumed_seq >= self.commit_seq {
             return Err(RemoteError::protocol(
                 "replica progress does not precede the mutation commit sequence",
@@ -198,14 +247,11 @@ impl PushEnvelope {
             ));
         }
         let list = |items: Vec<Json<'a>>| Json::List(items);
-        let request = Json::Object(vec![
-            ("kind", Json::Text("mutation")),
+        let mut fields = vec![
             ("replicaId", Json::Text(&replica.0)),
             ("replicaRoot", Json::Text(&root.0)),
             ("commitSeq", Json::Owned(Value::Int64(self.commit_seq))),
             ("consumedSeq", Json::Owned(Value::Int64(consumed_seq))),
-            ("functionName", Json::Text(&self.function)),
-            ("args", Json::Value(&self.args)),
             ("mutationId", Json::Text(&self.mutation_id)),
             ("replayId", Json::Text(&self.replay_id)),
             ("logicalFingerprint", Json::Text(&self.logical_fingerprint)),
@@ -275,16 +321,16 @@ impl PushEnvelope {
                         .collect(),
                 ),
             ),
-        ]);
-        // The wire carries a function's arguments `{ request }` as a one-element array.
-        let json = Json::Object(vec![("request", request)]);
-        let mut out = String::with_capacity(json.size() + 2);
-        out.push('[');
-        json.write(&mut out);
-        out.push(']');
-        Ok(SerializedArgs::new(out))
+        ];
+        if let Some(after) = after {
+            fields.push(("after", Json::Text(after)));
+        }
+        Ok(fields)
     }
 }
+
+/// The argument a replicated mutation's replay travels under on the direct path.
+const REPLAY_FIELD: &str = "embeddedReplay";
 
 /// An ordinal as the double JavaScript reads it.
 fn ordinal(ordinal: usize) -> Value {

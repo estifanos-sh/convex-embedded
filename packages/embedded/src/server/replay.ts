@@ -60,6 +60,13 @@ export const runtimeRequestValidator = v.object({
 });
 
 const replayValidator = v.object({
+  /**
+   * The mutation this replay was sent behind while that one was unanswered: a replay sent
+   * straight to its function lands only once that one has.
+   */
+  after: v.optional(v.string()),
+  /** Set by `embedded:push`, which settles the replay whatever its outcome. */
+  settle: v.optional(v.literal(true)),
   replicaId: v.string(),
   /** The root the replica was first minted as, which a reclaim keeps: what owns its actors. */
   replicaRoot: v.string(),

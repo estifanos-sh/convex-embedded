@@ -1,5 +1,5 @@
-import { asObjectValidator, v } from "convex/values";
-import { EmbeddedDefinitionError, redacted } from "../lib/error";
+import { ConvexError, asObjectValidator, v } from "convex/values";
+import { EmbeddedDefinitionError, hostedError, redacted } from "../lib/error";
 import type { GenericId, GenericValidator, PropertyValidators } from "convex/values";
 import type {
   FunctionVisibility,
@@ -9,6 +9,7 @@ import type {
   RegisteredMutation,
 } from "convex/server";
 
+import { ReplicaId } from "../component/ledger";
 import { settlementValidator } from "../component/model";
 import { currentRuntime } from "../contract/wire";
 import { withEntropy } from "../lib/entropy";
@@ -119,6 +120,14 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         });
       }
       assertReplicated(manifest, functionName, "mutation");
+      if (
+        ReplicaId.decode(replay.replicaId) === undefined ||
+        ReplicaId.decode(replay.replicaRoot) === undefined
+      )
+        throw new ConvexError({
+          code: "EMBEDDED_INVALID_REPLICA_ID",
+          message: "Replica ID must be a nonzero lowercase 32-hex value.",
+        });
       assertWireAfterImages(replay.afterImages, placements);
       const runtime = currentRuntime(replay.runtime);
       const { fingerprint, logicalFingerprint, tokenHash } = await replayHashes(
@@ -131,6 +140,22 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       const mutationId = replay.mutationId;
       const effects = new EffectCursor(ctx, installation, capture, replay.merge);
       await effects.prepare();
+      // A replay sent straight to its function runs here in the caller's context and lands
+      // only when it applies; one this function cannot settle applied leaves nothing, as a
+      // throwing mutation does, and the device settles it through `embedded:push`, which runs it
+      // nested so its refusal settles. A replay the ledger holds already, or one sent behind a
+      // replay that did not land, is the settle path's too, so the deployment applies replays
+      // in the order the device committed them.
+      const direct = replay.settle !== true;
+      const prepared = await ctx.runQuery(component.replay.prepare, {
+        ...(identity === null ? {} : { identity }),
+        mutationId,
+        replayId: replay.replayId,
+        ...(replay.after === undefined ? {} : { after: replay.after }),
+        cuts: effects.requests(),
+      });
+      if (direct && (prepared.settled || prepared.behind)) throw settled();
+      effects.held(prepared.cuts);
       const schedules = new Allocations(
         mutationId,
         replay.schedules,
@@ -180,6 +205,9 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         const disclosed = redacted(error, requestId);
         throw replayFailure("EMBEDDED_REJECTED", [], disclosed.message, undefined, disclosed);
       }
+      // Past what the push could still settle refused, the run is the settle path's, where the
+      // limits it runs under make its refusal typed.
+      if (direct && Budget.spent(await ctx.meta.getTransactionMetrics())) throw settled();
       const initial = capture.initializers();
       const inserts = matchInserts(
         replay.mutationId,
@@ -232,7 +260,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         ({ table, rowId }) => !seeded.has(`${table}\u0000${rowId}`),
       );
       const { settlement: committed, mirror: answers } = await ctx
-        .runMutation(component.protocol.commit, {
+        .runMutation(component.replay.commit, {
           request: {
             kind: "apply",
             identityKey,
@@ -354,4 +382,12 @@ function hostedIntentCtx(
     ),
     runMutation: new RevisionCapture(capture, ctx, installation, null).runMutation,
   };
+}
+
+/** A replay this call does not settle: its device settles it through `embedded:push`. */
+function settled() {
+  return hostedError(
+    "EMBEDDED_REPLICATION",
+    "This replay settles through embedded:push, which runs it nested so a refusal settles.",
+  );
 }

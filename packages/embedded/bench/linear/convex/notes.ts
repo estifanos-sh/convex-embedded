@@ -73,3 +73,12 @@ export const typeAll = replicated.mutation({
     return null;
   },
 });
+
+/** The note `id` deleted, as a second client removes what a device is still typing into. */
+export const remove = replicated.mutation({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    await ctx.db.delete(id);
+    return null;
+  },
+});

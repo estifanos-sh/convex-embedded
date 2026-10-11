@@ -27,6 +27,7 @@ const entry = {
   "component/convex.config": "src/component/convex.config.ts",
   "component/_generated/component": "src/component/_generated/component.ts",
   "component/protocol": "src/component/protocol.ts",
+  "component/replay": "src/component/replay.ts",
   "component/rev": "src/component/rev.ts",
   "component/rows": "src/component/rows.ts",
   "component/schema": "src/component/schema.ts",
@@ -118,6 +119,7 @@ const main = defineConfig({
         "merge/field",
         "file",
         "protocol",
+        "replay",
         "rev",
         "rows",
       ];
@@ -149,6 +151,7 @@ const main = defineConfig({
           "merge/field",
           "file",
           "protocol",
+          "replay",
           "rev",
         ].reduce(
           (contents, file) =>

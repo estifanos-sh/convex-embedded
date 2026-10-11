@@ -69,6 +69,11 @@ export class Budget {
     );
   }
 
+  /** Whether the transaction has read past what it could still settle a refusal within. */
+  static spent(metrics: TransactionMetrics): boolean {
+    return READS.some((metric) => metrics[metric].remaining < Budget.RESERVE[metric]);
+  }
+
   /** The error a hosted call's caller sees for `error`: typed when it is past a Convex limit. */
   static async refusedHosted(
     meta: { getTransactionMetrics(): Promise<TransactionMetrics> },

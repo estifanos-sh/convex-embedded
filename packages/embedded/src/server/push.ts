@@ -198,7 +198,7 @@ export class Push {
       const settlement = replayedSettlement(
         await ctx.runMutation(
           target,
-          { ...authoredArgs, [REPLAY_FIELD]: replay },
+          { ...authoredArgs, [REPLAY_FIELD]: { ...replay, settle: true } },
           { transactionLimits: Budget.nested(await ctx.meta.getTransactionMetrics()) },
         ),
       );
@@ -250,7 +250,7 @@ export class Push {
               refusal: "limitExceeded",
             });
       try {
-        const { settlement: committed } = await ctx.runMutation(component.protocol.commit, {
+        const { settlement: committed } = await ctx.runMutation(component.replay.commit, {
           request: {
             kind: "failure",
             replicaId: args.replicaId,

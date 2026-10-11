@@ -170,6 +170,19 @@ export const cutRequestValidator = v.object({
   shape: v.optional(v.any()),
 });
 
+/**
+ * What a replay asks before its handler runs: whether the ledger already holds it, whether the
+ * replay it was sent behind landed, and the cut of each group it carries.
+ */
+export const prepareRequestValidator = v.object({
+  identity: v.string().optional(),
+  mutationId: v.string(),
+  replayId: v.string(),
+  /** The mutation this replay was sent behind while that one was unanswered. */
+  after: v.optional(v.string()),
+  cuts: v.array(cutRequestValidator),
+});
+
 /** The scalar a carried group's cut renders at each index asked. */
 export const scalarsRequestValidator = v.object({
   ...writerRequestValidator.fields,
@@ -184,6 +197,18 @@ export const cutValidator = v.object({
   ),
   /** The group's context predates the checkpoint: `value` is the field as it stands. */
   stale: v.optional(v.boolean()),
+});
+
+/**
+ * The ledger's answer for a replay, and each carried group's cut or the admission law that
+ * refuses it.
+ */
+export const preparedValidator = v.object({
+  /** The ledger holds this mutation already: its settlement is the settle path's to answer. */
+  settled: v.boolean(),
+  /** The replay it was sent behind has no record: it did not land, so this one must not. */
+  behind: v.boolean(),
+  cuts: v.array(v.union(v.object({ cut: cutValidator }), v.object({ refusal: v.string() }))),
 });
 
 /** The scalar a text renders at an index, and its value. */

@@ -110,6 +110,20 @@ export class Replica {
     });
   }
 
+  /** Resolves once replication is online with nothing queued: every write has settled. */
+  idle(): Promise<void> {
+    const client = this.opened();
+    return new Promise<void>((resolve) => {
+      const check = (state: ReturnType<EmbeddedClient["connection"]["get"]>) => {
+        if (state.replication.status !== "online" || state.replication.sync !== "idle") return;
+        stop();
+        resolve();
+      };
+      const stop = client.connection.subscribe(check);
+      check(client.connection.get());
+    });
+  }
+
   async close(): Promise<void> {
     await this.client?.close();
     this.client = undefined;

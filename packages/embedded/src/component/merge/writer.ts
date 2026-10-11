@@ -4,7 +4,9 @@ import { ROOT, decodeScalarText, operationText } from "../../merge/frame";
 import { buffer, compareBytes, hostedWriter, unbinary } from "../../merge/identity";
 import { inadmissible } from "../../merge/inadmissible";
 import { Token } from "../../merge/token";
-import type { Infer } from "convex/values";
+import { ConvexError, type Infer } from "convex/values";
+import { record } from "../../lib/record";
+import { ADMISSION_CODES } from "../../merge/refusal";
 import type { QueryCtx } from "../server";
 import type { cutValidator } from "../model";
 import { FieldEngine, groupId, rootKind, type MergeKind } from "./engine";
@@ -214,6 +216,25 @@ export class Writer {
           }
         : {}),
     };
+  }
+
+  /**
+   * {@link cut}, or the admission law a carried group's cut refuses it by: the replay settles
+   * that refusal, and only a cut its handler reads answers it.
+   */
+  async prepared(
+    at: At,
+    update: ArrayBuffer | undefined,
+    shape?: unknown,
+  ): Promise<{ cut: Infer<typeof cutValidator> } | { refusal: string }> {
+    try {
+      return { cut: await this.cut(at, update, shape) };
+    } catch (error) {
+      const data = error instanceof ConvexError ? record(error.data) : undefined;
+      const refusal = ADMISSION_CODES.find((code) => code === data?.refusal);
+      if (data?.code === "EMBEDDED_INADMISSIBLE" && refusal !== undefined) return { refusal };
+      throw error;
+    }
   }
 
   /**

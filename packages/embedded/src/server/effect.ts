@@ -4,6 +4,7 @@ import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
 import type { cutValidator, mergeEffectValidator } from "../component/model";
 import { bytesHash } from "../lib/hash";
+import { hostedError } from "../lib/error";
 import { Addresses } from "../lib/address";
 import { Value as RuntimeValue } from "../runtime/value";
 import { SEED_ACTOR, sameBytes } from "../merge/identity";
@@ -44,12 +45,17 @@ function seeded(payload: ArrayBuffer): boolean {
 
 type MergeEffect = Infer<typeof mergeEffectValidator>;
 
+type Cut = Infer<typeof cutValidator>;
+
 type Carried = {
   readonly effect: MergeEffect;
   readonly frame: Frame;
   readonly kind: MergeField["kind"];
-  cut?: Promise<Infer<typeof cutValidator>>;
+  cut?: Promise<Cut>;
 };
+
+/** A carried group's cut as the component read it before the handler ran, or why it refused. */
+export type Prepared = { cut: Cut } | { refusal: string };
 
 export class EffectCursor {
   private initialized = 0;
@@ -366,21 +372,56 @@ export class EffectCursor {
 
   /** The cut the carried group's context names. */
   #cut(carried: Carried) {
-    const { effect, kind } = carried;
-    const shape = this.mergeFields.get(effect.table)?.get(effect.field);
     return this.#admitted(
-      this.ctx.runQuery(this.installation.component.protocol.cut, {
-        table: effect.table,
-        rowId: effect.rowId,
-        field: effect.field,
-        kind,
-        update: effect.payload,
-        ...(shape?.kind === "doc" && shape.shape !== undefined ? { shape: shape.shape } : {}),
-        ...(shape?.kind === "text" && shape.marks === true
-          ? { shape: { kind: "text", marks: true } }
-          : {}),
-      }),
+      this.ctx.runQuery(this.installation.component.protocol.cut, this.#request(carried)),
     );
+  }
+
+  /** What reads the carried group's cut: its field, and the bytes whose context names it. */
+  #request({ effect, kind }: Carried) {
+    const shape = this.mergeFields.get(effect.table)?.get(effect.field);
+    return {
+      table: effect.table,
+      rowId: effect.rowId,
+      field: effect.field,
+      kind,
+      update: effect.payload,
+      ...(shape?.kind === "doc" && shape.shape !== undefined ? { shape: shape.shape } : {}),
+      ...(shape?.kind === "text" && shape.marks === true
+        ? { shape: { kind: "text", marks: true } }
+        : {}),
+    };
+  }
+
+  /** What reads each carried group's cut, in the order {@link held} takes their answers. */
+  requests() {
+    return [...this.#carried.values()].map((carried) => this.#request(carried));
+  }
+
+  /**
+   * Takes the cuts the component read before the handler ran, one per {@link requests}: a group
+   * its cut refused is refused when the handler first reads its field, as a cut read then would be.
+   */
+  held(prepared: readonly Prepared[]): void {
+    if (prepared.length !== this.#carried.size)
+      throw hostedError("EMBEDDED_INVARIANT", "A replay's prepared cuts do not match its groups.");
+    for (const [index, carried] of [...this.#carried.values()].entries()) {
+      const answer = prepared[index];
+      if (answer === undefined) continue;
+      carried.cut =
+        "cut" in answer
+          ? Promise.resolve(answer.cut)
+          : Promise.reject(
+              replayFailure(
+                "EMBEDDED_INADMISSIBLE",
+                [],
+                undefined,
+                ADMISSION_CODES.find((code) => code === answer.refusal),
+              ),
+            );
+      // A refused cut is answered when the handler reads its field, if it does.
+      carried.cut.catch(() => undefined);
+    }
   }
 
   /**

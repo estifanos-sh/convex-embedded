@@ -21,14 +21,12 @@ import {
   writerRequestValidator,
   writerValidator,
   collectedValidator,
-  commitRequestValidator,
   effectWireValidator,
   imageCursorValidator,
   mergeCheckpointManifestValidator,
   mirrorRequestValidator,
   mirroredValidator,
   retentionReasonValidator,
-  settlementValidator,
   sweptValidator,
 } from "./model";
 import { Pull } from "./pull";
@@ -46,11 +44,6 @@ const effectPage = {
   continueCursor: v.union(v.int64(), v.null()),
   isDone: v.boolean(),
 };
-export const commit = mutation({
-  args: { request: commitRequestValidator },
-  returns: v.object({ settlement: settlementValidator, mirror: v.array(mirroredValidator) }),
-  handler: (ctx, args) => new Commit(ctx).apply(args.request),
-});
 
 export const writer = query({
   args: writerRequestValidator.fields,

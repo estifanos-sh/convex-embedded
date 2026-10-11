@@ -23,6 +23,8 @@ import { Replica } from "./linear/replica";
  *   keystrokes into every note, and the device comes back; timed until its list shows them all.
  * - `push`: the device goes offline and types `operations` keystrokes round the notes; timed from
  *   coming back online until the deployment holds them all.
+ * - `push-refused`: as `push`, with every other note deleted meanwhile, so half the replays are
+ *   refused; timed until every replay has settled.
  *
  * It writes `PREFIX.backend.NOTES.WORKLOAD.json`, rows as the Linear race writes them with the
  * timed part's bounds in epoch seconds (`timed`), which the backend's logs are read by, and logs
@@ -45,6 +47,7 @@ if (url === undefined || workload === undefined) {
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const type = makeFunctionReference<"mutation">("notes:type");
 const typeAll = makeFunctionReference<"mutation">("notes:typeAll");
+const remove = makeFunctionReference<"mutation">("notes:remove");
 const list = makeFunctionReference<"query">("notes:list");
 
 interface Listed {
@@ -114,8 +117,27 @@ if (workload === "remote-edits") {
   await replica.open(true);
   await landed;
   await watcher.close();
+} else if (workload === "push-refused") {
+  // As `push`, but the second client deletes every other note while the device is offline, so
+  // half the replays are refused: each settles through `embedded:push` after its direct call.
+  const ids = held.page.map((note) => note._id);
+  await replica.close();
+  await replica.open(false);
+  for (let at = 0; at < operations; at += 1) {
+    await replica.mutation(type, { id: ids[at % ids.length]!, text: "d" });
+  }
+  await replica.close();
+  // The list orders the device's notes as the seed inserted them.
+  for (const [index, id] of hostedIds.entries())
+    if (index % 2 === 1) await hosted.mutation(remove, { id });
+  expected = operations;
+  begin();
+  await replica.open(true);
+  await replica.idle();
 } else {
-  throw new Error(`unknown replication workload ${workload}; one of remote-edits, catch-up, push`);
+  throw new Error(
+    `unknown replication workload ${workload}; one of remote-edits, catch-up, push, push-refused`,
+  );
 }
 const ended = performance.now();
 const ms = ended - started;

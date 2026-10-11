@@ -581,8 +581,9 @@ checked at runtime as well as by brand; one from another field, container, or ki
   read, documents written, data written; https://docs.convex.dev/production/state/limits) is
   refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, naming the limit, before Convex fails it
   untyped, whether the handler crosses it or the authoring and mirroring after it do (a hosted
-  mutation's limit is its whole transaction's). A pushed replay runs under what its push has left
-  less what settling it spends (`Budget`), so it settles refused in that push, its device
+  mutation's limit is its whole transaction's). A replay's direct call that reads past what a
+  refusal could still settle within lands nothing, and its settle path runs it under what the push
+  has left less what settling it spends (`Budget`), so it settles refused there, its device
   archives it as a `rejected` revision, and it is never retried. A device's own run of any query
   or mutation, its nested `runQuery` and `runMutation` included, is held to the same limits and
   to the scheduling ones (functions scheduled, their arguments' total bytes), counted as Convex
@@ -830,6 +831,23 @@ it, and the receipt's the shortest) settles `EMBEDDED_INADMISSIBLE` `limitExceed
 no data instead, so no commit fails untyped, and its device keeps the write as a `rejected`
 revision as it does for any refusal.
 `docs/content/features/guarantees/+page.md` is the normative matrix.
+
+A device replays each write by calling its replicated mutation directly, the replay under the
+reserved argument `embeddedReplay`: the handler runs in that one context, beside two calls into
+the component, `replay.prepare` (the ledger's record of the replay and every carried group's cut,
+read before the handler) and `replay.commit` (admission, the arena, the ledger, the fan and what
+the row's copy reads). A direct call lands only when it applies. Anything else (the handler
+throws, the commit refuses a group or answers a rebase, the run reads past what a refusal could
+still settle within, the ledger already holds the replay, or Convex fails the transaction) throws,
+and Convex rolls the whole call back, so it writes nothing. The device then settles that replay
+through `embedded:push`, which runs the same handler nested in a subtransaction under what the
+push has left less what settling it spends, and records the verdict whatever it is: the
+deployment's verdict at that moment, applied if the run applies there, since the run is the
+truth. `embedded:push` answers a replay the ledger holds with its settlement, so a replay settles
+once by either path. A direct call sent behind a replay still unanswered names it (`after`), and
+lands only once the ledger holds that one: a replay whose direct call did not land is settled
+before any replay behind it applies, so the deployment applies a device's writes in the order it
+committed them. A refusal costs the replays already sent behind it one more direct call each.
 
 Plain fields are plain Convex. A device runs a mutation optimistically on what it holds, and its
 replay re-runs the same handler on what the deployment holds; that run is the truth, so for plain

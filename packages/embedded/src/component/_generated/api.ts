@@ -56,6 +56,7 @@ import type * as model from "../model.js";
 import type * as pages from "../pages.js";
 import type * as protocol from "../protocol.js";
 import type * as pull from "../pull.js";
+import type * as replay from "../replay.js";
 import type * as retention from "../retention.js";
 import type * as rev from "../rev.js";
 import type * as revision from "../revision.js";
@@ -120,6 +121,7 @@ const fullApi: ApiFromModules<{
   pages: typeof pages;
   protocol: typeof protocol;
   pull: typeof pull;
+  replay: typeof replay;
   retention: typeof retention;
   rev: typeof rev;
   revision: typeof revision;

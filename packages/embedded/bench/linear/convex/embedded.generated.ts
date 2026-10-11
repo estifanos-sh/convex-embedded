@@ -21,6 +21,11 @@ export const embeddedManifest = {
       placement: "replicated",
       visibility: "public",
     },
+    remove: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
     seed: {
       kind: "mutation",
       placement: "replicated",
