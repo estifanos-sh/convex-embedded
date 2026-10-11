@@ -270,7 +270,7 @@ class Demo(Command):
         )
         self.expo("prebuild", "--platform", platform, "--no-install")
         project = self.workspace.root / self.EXPO / platform
-        self.shell.run("pod", "install", cwd=project)
+        self.shell.run("pod", "install", cwd=project, env={"CONVEX_EMBEDDED_DIAGNOSTICS": "1"})
         workspace = next(project.glob("*.xcworkspace"))
         derived = self.workspace.target_dir / "tool/demo/ios-diagnostics"
         self.shell.run(

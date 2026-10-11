@@ -1,6 +1,6 @@
 import BlobManager from "react-native/Libraries/Blob/BlobManager";
 import { has } from "react-native/Libraries/Blob/BlobRegistry";
-import { EmbeddedInvalidArgumentError } from "../lib/error";
+import { EmbeddedInadmissibleError, EmbeddedInvalidArgumentError } from "../lib/error";
 import { number, record, text } from "../lib/record";
 import { getWallTime } from "../lib/time";
 import type { BlobSurface, FileStage } from "../storage/types";
@@ -29,6 +29,14 @@ export class ExpoBlobs implements BlobSurface {
    * over them is closed.
    */
   private readonly held = new Map<string, Held>();
+  /**
+   * The export under way for each file, which every read of it awaits: the first to resume builds
+   * the Blob and its collector, and the rest share them, so concurrent reads copy the file once.
+   */
+  private readonly exporting = new Map<
+    string,
+    Promise<{ blobId: string; size: number } | { refused: string } | null>
+  >();
 
   constructor(private readonly native: NativeStoreObject) {
     this.url = new ExpoUrls(native);
@@ -43,29 +51,34 @@ export class ExpoBlobs implements BlobSurface {
         "ctx.storage.store takes a React Native Blob on iOS and Android.",
       );
     this.reading.add(blob);
+    let refused: string | undefined;
     try {
-      await this.native.importBlob(blobId, offset, blob.size, stage, chunk);
+      refused = text(await this.native.importBlob(blobId, offset, blob.size, stage, chunk));
     } finally {
       this.reading.delete(blob);
     }
+    if (refused !== undefined)
+      throw new EmbeddedInadmissibleError("limitExceeded", { message: refused });
   }
 
   async read(key: string, contentType: string | undefined): Promise<Blob | undefined> {
     const type = contentType ?? "";
-    const held = this.held.get(key);
-    const collector = held?.collector.deref();
-    if (held !== undefined && collector !== undefined && has(held.blobId) !== false)
-      return BlobManager.createFromOptions({
-        blobId: held.blobId,
-        offset: 0,
-        size: held.size,
-        type,
-        lastModified: getWallTime(),
-        __collector: collector,
-      });
-    this.held.delete(key);
-    const exported = await this.native.exportBlob(key);
-    if (exported === null) return undefined;
+    const shared = this.share(key, type);
+    if (shared !== undefined) return shared;
+    let exporting = this.exporting.get(key);
+    if (exporting === undefined) {
+      exporting = this.native.exportBlob(key).finally(() => this.exporting.delete(key));
+      this.exporting.set(key, exporting);
+    }
+    const exported = await exporting;
+    if (exported === null) {
+      this.held.delete(key);
+      return undefined;
+    }
+    if ("refused" in exported)
+      throw new EmbeddedInadmissibleError("limitExceeded", { message: exported.refused });
+    const again = this.share(key, type, exported.blobId);
+    if (again !== undefined) return again;
     const blob = BlobManager.createFromOptions({
       blobId: exported.blobId,
       offset: 0,
@@ -81,6 +94,27 @@ export class ExpoBlobs implements BlobSurface {
         collector: new WeakRef(made),
       });
     return blob;
+  }
+
+  /** A Blob over the bytes `key`'s live Blobs hold (those of `blobId`, when named), else none. */
+  private share(key: string, type: string, blobId?: string): Blob | undefined {
+    const held = this.held.get(key);
+    const collector = held?.collector.deref();
+    if (
+      held === undefined ||
+      collector === undefined ||
+      has(held.blobId) === false ||
+      (blobId !== undefined && held.blobId !== blobId)
+    )
+      return undefined;
+    return BlobManager.createFromOptions({
+      blobId: held.blobId,
+      offset: 0,
+      size: held.size,
+      type,
+      lastModified: getWallTime(),
+      __collector: collector,
+    });
   }
 }
 

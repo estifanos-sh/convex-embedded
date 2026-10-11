@@ -97,8 +97,8 @@ export class DeviceSubject implements Subject, Fields {
     return (await this.opened().action(files.fileStore, { bytes })) as GenericId<"_storage">;
   }
 
-  fileGet(id: GenericId<"_storage">): Promise<unknown> {
-    return this.opened().action(files.fileGet, { id });
+  fileGet(id: GenericId<"_storage">, reads: number): Promise<unknown> {
+    return this.opened().action(files.fileGet, { id, reads });
   }
 
   fileUrl(id: GenericId<"_storage">): Promise<unknown> {

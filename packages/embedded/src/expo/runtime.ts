@@ -36,7 +36,8 @@ export interface NativeStoreObject {
   releaseFile(url: string): void;
   /**
    * Appends the `size` bytes at `offset` of React Native's blob `blobId` to the store's `stage`,
-   * resolved from its blob module in pieces of `chunk` bytes, the last one shorter.
+   * resolved from its blob module in pieces of `chunk` bytes, the last one shorter. Android
+   * answers the text of the refusal when the Java heap cannot hold a piece's copy.
    */
   importBlob(
     blobId: string,
@@ -44,12 +45,13 @@ export interface NativeStoreObject {
     size: number,
     stage: number,
     chunk: number,
-  ): Promise<void>;
+  ): Promise<string | null | undefined>;
   /**
    * Hands React Native's blob module the bytes of the file `key` names, answering the blob's id
-   * and size, or `null` when the store holds no bytes for it.
+   * and size, or `null` when the store holds no bytes for it. Android answers `refused` with the
+   * refusal's text instead when the Java heap cannot hold the file's bytes.
    */
-  exportBlob(key: string): Promise<{ blobId: string; size: number } | null>;
+  exportBlob(key: string): Promise<{ blobId: string; size: number } | { refused: string } | null>;
   /**
    * POSTs the `size` bytes the store's `content` holds to `uploadUrl`, read a chunk at a time,
    * answering the response's status and body.

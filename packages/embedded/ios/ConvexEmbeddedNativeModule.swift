@@ -13,7 +13,9 @@ public final class ConvexEmbeddedNativeModule: Module {
     qos: .userInitiated,
     attributes: .concurrent
   )
+  #if CONVEX_EMBEDDED_DIAGNOSTICS
   private static let hold = Hold()
+  #endif
 
   public func definition() -> ModuleDefinition {
     Name("ConvexEmbeddedNative")
@@ -36,8 +38,9 @@ public final class ConvexEmbeddedNativeModule: Module {
       try Self.memory()
     }
 
-    // Diagnostics for the reconnect check, outside the package's API: while held, no socket
+    // Diagnostics for the reconnect check, in the diagnostics build alone: while held, no socket
     // hands the replication client a frame, so its reader stops as it does behind a slow client.
+    #if CONVEX_EMBEDDED_DIAGNOSTICS
     Function("hold") {
       Self.hold.close()
     }
@@ -45,6 +48,7 @@ public final class ConvexEmbeddedNativeModule: Module {
     Function("release") {
       Self.hold.open()
     }
+    #endif
 
     AsyncFunction("open") { (path: String, selectorKey: String, defaultIdentityKey: String) in
       let resolved = try Self.resolve(path)
@@ -93,7 +97,9 @@ public final class ConvexEmbeddedNativeModule: Module {
       AsyncFunction("socketOpen") {
         (store: ConvexEmbeddedNativeStore, id: Int, url: String, headers: [String: String], promise: Promise) in
         store.sockets.open(id, url: url, headers: headers, frame: { text in
+          #if CONVEX_EMBEDDED_DIAGNOSTICS
           Self.hold.pass()
+          #endif
           return try store.frame(text)
         }, promise: promise)
       }
@@ -684,6 +690,7 @@ private final class Pump: NSObject, StreamDelegate {
   }
 }
 
+#if CONVEX_EMBEDDED_DIAGNOSTICS
 /// A gate the diagnostics close to keep every socket's reader waiting before it hands a frame on.
 final class Hold {
   private let condition = NSCondition()
@@ -708,6 +715,7 @@ final class Hold {
     condition.unlock()
   }
 }
+#endif
 
 /// The replication client's sockets, by the id the JavaScript host gave each.
 final class Sockets {

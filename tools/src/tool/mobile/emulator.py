@@ -23,6 +23,8 @@ class Emulator:
     MARK: ClassVar[str] = "convex-embedded-diagnostics"
     # React Native writes a release build's `console.log` under this logcat tag.
     TAG: ClassVar[str] = "ReactNativeJS"
+    # The runtime logs a process's uncaught exception under this one, before the process dies.
+    CRASH: ClassVar[str] = "AndroidRuntime"
 
     shell: Shell
     adb: Path
@@ -100,6 +102,7 @@ class Emulator:
             "-v",
             "raw",
             f"{self.TAG}:I",
+            f"{self.CRASH}:E",
             "*:S",
             log=log,
             piped=True,
@@ -123,11 +126,19 @@ class Emulator:
             shell.run(adb, "-s", serial, "shell", "am", "force-stop", package, check=False)
 
     def rows(self, stream: Process) -> tuple[list[object], list[str]]:
-        """Return the rows and the workload errors the app logged, once it logs `done`."""
+        """Return the rows and the workload errors the app logged, once it logs `done`.
+
+        The app's death ends the run too: its uncaught exception is the last thing it logs.
+        """
         rows: list[object] = []
         errors: list[str] = []
-        for message in self.messages(stream):
-            text = message.split(self.MARK, 1)[1].strip()
+        for line in self.lines(stream):
+            if "FATAL EXCEPTION" in line:
+                crash = [line, *(next(self.lines(stream), "") for _ in range(2))]
+                raise FailureError(what="the diagnostics app", detail="\n".join(crash))
+            if self.MARK not in line:
+                continue
+            text = line.split(self.MARK, 1)[1].strip()
             if text == "done":
                 return rows, errors
             if text.startswith("error"):
@@ -136,14 +147,12 @@ class Emulator:
                 rows.append(json.loads(text))
         raise FailureError(what="the diagnostics run", detail="the device's log ended first")
 
-    def messages(self, stream: Process) -> Iterator[str]:
-        """Yield each logged line that carries `MARK`."""
+    def lines(self, stream: Process) -> Iterator[str]:
+        """Yield each line the log streams."""
         if stream.stdout is None:
             return
         for raw in stream.stdout:
-            line = raw.decode(errors="replace")
-            if self.MARK in line:
-                yield line
+            yield raw.decode(errors="replace").strip()
 
     def close(self) -> None:
         """Stop the emulator by the pid this run recorded, when this run started it."""

@@ -22,11 +22,17 @@ Pod::Spec.new do |s|
   s.vendored_frameworks = "native/apple/ConvexEmbedded.xcframework"
   # The xcframework's only simulator slice is arm64, so a simulator build that also builds
   # x86_64 (a Release build builds every architecture) has no module to compile against.
-  s.pod_target_xcconfig = {
+  pod_settings = {
     "DEFINES_MODULE" => "YES",
     "SWIFT_COMPILATION_MODE" => "wholemodule",
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]" => "x86_64"
   }
+  # `tool demo diagnose` installs the pods with CONVEX_EMBEDDED_DIAGNOSTICS=1, compiling in the
+  # reconnect check's socket hold; every other build leaves it out.
+  if ENV["CONVEX_EMBEDDED_DIAGNOSTICS"] == "1"
+    pod_settings["SWIFT_ACTIVE_COMPILATION_CONDITIONS"] = "$(inherited) CONVEX_EMBEDDED_DIAGNOSTICS"
+  end
+  s.pod_target_xcconfig = pod_settings
   s.user_target_xcconfig = {
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]" => "x86_64"
   }

@@ -161,8 +161,8 @@ export class StoreSubject implements Subject, Fields {
     return await this.opened().action(this.functions().fileStore, { bytes });
   }
 
-  fileGet(id: GenericId<"_storage">): Promise<unknown> {
-    return this.opened().action(this.functions().fileGet, { id });
+  fileGet(id: GenericId<"_storage">, reads: number): Promise<unknown> {
+    return this.opened().action(this.functions().fileGet, { id, reads });
   }
 
   fileUrl(id: GenericId<"_storage">): Promise<unknown> {

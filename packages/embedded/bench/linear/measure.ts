@@ -187,8 +187,12 @@ export class Race {
         stored.push(await fields.fileStore(fileBytes));
       });
       const reads = Array.from({ length: fileReads }, () => stored[0]!);
+      // Every read at once in one action while no Blob of the file lives, then one at a time.
+      await this.record(subject, scale, "file-get-all", "once", fileReads, () =>
+        fields.fileGet(stored[0]!, fileReads),
+      );
       await this.record(subject, scale, "file-get", "once", fileReads, () =>
-        sequence(reads, (id) => fields.fileGet(id)),
+        sequence(reads, (id) => fields.fileGet(id, 1)),
       );
       await this.record(subject, scale, "file-url", "once", fileReads, () =>
         sequence(reads, (id) => fields.fileUrl(id)),

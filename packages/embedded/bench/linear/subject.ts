@@ -13,7 +13,8 @@ export interface Fields {
     args: Record<string, string | number>,
   ): Promise<unknown>;
   fileStore(bytes: number): Promise<GenericId<"_storage">>;
-  fileGet(id: GenericId<"_storage">): Promise<unknown>;
+  /** Reads the file `reads` times at once, inside one action. */
+  fileGet(id: GenericId<"_storage">, reads: number): Promise<unknown>;
   fileUrl(id: GenericId<"_storage">): Promise<unknown>;
 }
 

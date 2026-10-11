@@ -52,14 +52,16 @@ class ConvexEmbeddedNativeModule : Module() {
       memory()
     }
 
-    // Diagnostics for the reconnect check, outside the package's API: while held, no socket
+    // Diagnostics for the reconnect check, in the diagnostics build alone: while held, no socket
     // hands the replication client a frame, so its reader stops as it does behind a slow client.
-    Function("hold") {
-      hold.close()
-    }
+    if (BuildConfig.DIAGNOSTICS) {
+      Function("hold") {
+        hold.close()
+      }
 
-    Function("release") {
-      hold.open()
+      Function("release") {
+        hold.open()
+      }
     }
 
     AsyncFunction("open") { path: String, selectorKey: String, defaultIdentityKey: String ->
@@ -113,7 +115,10 @@ class ConvexEmbeddedNativeModule : Module() {
       // The replication client's socket, owned here so its frames reach the client with no
       // JavaScript between: each is read only once the client took the one before it.
       AsyncFunction("socketOpen") { store: ConvexEmbeddedNativeStore, id: Int, url: String, headers: Map<String, String>, promise: Promise ->
-        store.sockets.open(id, url, headers, { hold.pass(); store.frame(it) }, promise)
+        store.sockets.open(id, url, headers, {
+          if (BuildConfig.DIAGNOSTICS) hold.pass()
+          store.frame(it)
+        }, promise)
       }
       AsyncFunction("socketGone") { store: ConvexEmbeddedNativeStore, id: Int, promise: Promise ->
         store.sockets.gone(id, promise)
@@ -215,14 +220,19 @@ class ConvexEmbeddedNativeStore(
   /**
    * Appends the `size` bytes at `offset` of React Native's blob `blobId` to the store's stage
    * `stage`, each piece of `chunk` bytes (the last one shorter) resolved from `blobs` alone.
+   * Answers the heap refusal's text when the blob module's copy of a piece does not fit, else null.
    */
-  fun importBlob(blobs: BlobModule, blobId: String, offset: Long, size: Long, stage: Long, chunk: Int) {
+  fun importBlob(blobs: BlobModule, blobId: String, offset: Long, size: Long, stage: Long, chunk: Int): String? {
     val handle = openHandle()
     val piece = ByteBuffer.allocateDirect(chunk)
     var at = 0L
     while (at < size) {
       val length = minOf(chunk.toLong(), size - at).toInt()
-      val bytes = blobs.resolve(blobId, (offset + at).toInt(), length)
+      val bytes = try {
+        blobs.resolve(blobId, (offset + at).toInt(), length)
+      } catch (_: OutOfMemoryError) {
+        return heapRefusal(size)
+      }
       if (bytes == null || bytes.size != length) {
         throw NativeStoreException("The Blob's bytes are no longer held.")
       }
@@ -231,23 +241,37 @@ class ConvexEmbeddedNativeStore(
       Native.fileAppend(handle, stage, piece, length)
       at += length
     }
+    return null
   }
 
   /**
    * Hands React Native's blob module the bytes of the file `key` names, answering the blob's id
    * and size, or null when the store holds no bytes for it. The module keeps a Blob's bytes as one
-   * array on the heap, so they are read whole, once, from a file written for it and removed.
+   * array on the heap, so they are read whole, once, from a file written for it and removed; a
+   * file whose array the heap cannot hold answers the refusal's text as `refused`.
    */
   fun exportBlob(blobs: BlobModule, key: String): Map<String, Any>? {
     val file = files.next(null)
     if (!Native.exportFile(openHandle(), key, file.absolutePath)) return null
     try {
-      val data = file.readBytes()
+      val data = try {
+        file.readBytes()
+      } catch (_: OutOfMemoryError) {
+        return mapOf("refused" to heapRefusal(file.length()))
+      }
       return mapOf("blobId" to blobs.store(data), "size" to data.size)
     } finally {
       file.delete()
     }
   }
+
+  /**
+   * The text of `limitExceeded` for a file whose bytes the Java heap cannot hold: an allocation
+   * that fails leaves the heap as it was, so the refusal writes nothing and the app runs on.
+   */
+  private fun heapRefusal(size: Long): String =
+    "A $size-byte file does not fit the Android Java heap's growth limit of " +
+      "${Runtime.getRuntime().maxMemory()} bytes, where React Native holds a Blob's bytes."
 
   /**
    * POSTs the `size` bytes of the store's content `content` to `uploadUrl`, read a chunk at a time
