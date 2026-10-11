@@ -3,7 +3,7 @@ use crate::store::{
     millis, CommitOptions, CommitResult, CountSpec, Ident, Page, ReadSpec, StorageError, Txn,
     WriteBatch,
 };
-use crate::{DocAnswer, DocRead, FieldAt, Row};
+use crate::{DocAnswer, DocRead, FieldAt};
 
 scoped! {
     Doc,
@@ -41,15 +41,18 @@ impl Doc<'_> {
         })
     }
 
-    /// Reads one document, materialising only the merge `fields` the caller discloses (`None` keeps
-    /// every declared field). Undisclosed fields are still hidden from results by the read guard.
-    pub fn read_fields(
+    /// Reads the documents of `table` that `ids` names, in that order, from one snapshot,
+    /// materialising only the merge `fields` the caller discloses (`None` keeps every declared
+    /// field); an id no row holds is left out. Undisclosed fields are still hidden from results
+    /// by the read guard.
+    pub fn read(
         &self,
         table: &str,
-        id: &str,
+        ids: &[String],
         fields: Option<&[String]>,
-    ) -> Result<Option<Row>, StorageError> {
-        self.store.snapshot(|txn| txn.doc_row(table, id, fields))
+    ) -> Result<Page, StorageError> {
+        self.store
+            .snapshot(|txn| txn.doc_rows_by_id(table, ids, fields))
     }
 
     /// The rows of `table` that `rows` names by id and creation time, in that order, with the merge

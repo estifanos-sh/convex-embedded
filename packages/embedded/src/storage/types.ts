@@ -417,8 +417,16 @@ export type DocAnswer =
   | { kind: "error"; error: Error };
 
 export interface DocSurface {
-  /** One row, read on the calling thread: a handler's first read of a field builds it here. */
-  read(table: string, id: string, merge?: readonly string[]): StoredDoc | undefined;
+  /**
+   * The rows of `table` that `ids` names, one answer for each id in its order (`undefined` where
+   * no row holds it), read from one snapshot on the calling thread: a handler's first read of a
+   * field builds it here.
+   */
+  read(
+    table: string,
+    ids: readonly string[],
+    merge?: readonly string[],
+  ): readonly (StoredDoc | undefined)[];
   /** Those of `fields`, collaborative fields of the row, that it holds, on the calling thread. */
   held(table: string, id: string, fields: readonly string[]): string[];
   rows: {

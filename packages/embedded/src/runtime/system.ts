@@ -50,7 +50,8 @@ const PAGE = 256;
  */
 export class System implements SystemReader {
   readonly doc: QueryStore["doc"] = {
-    read: async (table, id) => (await this.row(table, id)) ?? undefined,
+    read: (table, ids) =>
+      Promise.all(ids.map(async (id) => (await this.row(table, id)) ?? undefined)),
     page: { read: (spec) => this.page(spec) },
     count: { read: () => Promise.resolve(null) },
     filter: {

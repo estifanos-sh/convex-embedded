@@ -133,6 +133,25 @@ export function decodeRow(
   return row === undefined || row === null ? undefined : rows.decode(row.shape, row.row).docs[0];
 }
 
+/**
+ * The documents a read of `ids` answered, one for each id in its order: the page holds the rows
+ * found in that order, so a row stands at its id and an id it skips holds none.
+ */
+export function decodeRows(
+  rows: RowDecoder,
+  page: Call.Page,
+  ids: readonly string[],
+): (StoredDoc | undefined)[] {
+  const { docs } = rows.decode(page.shape, page.rows);
+  let at = 0;
+  return ids.map((id) => {
+    const doc = docs[at];
+    if (doc?._id !== id) return undefined;
+    at += 1;
+    return doc;
+  });
+}
+
 // The writer stages only data `data()` checked as a Convex object, marking a pending commit
 // timestamp in it, so a staged write's data is one and is not walked again to commit it.
 function staged(data: Record<string, unknown>): ConvexValue;

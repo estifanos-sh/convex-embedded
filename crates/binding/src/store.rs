@@ -1059,13 +1059,10 @@ impl Handler for EmbeddedStore {
     fn doc_read(
         &self,
         table: String,
-        id: String,
+        ids: Vec<String>,
         merge: Option<Vec<String>>,
-    ) -> Result<Option<Row>, Failure> {
-        Ok(self
-            .doc()
-            .read_fields(&table, &id, merge.as_deref())?
-            .map(Row::from))
+    ) -> Result<Page, Failure> {
+        self.doc().read(&table, &ids, merge.as_deref())?.try_into()
     }
 
     fn doc_version_read(&self, table: String, id: String) -> Result<Option<i64>, Failure> {

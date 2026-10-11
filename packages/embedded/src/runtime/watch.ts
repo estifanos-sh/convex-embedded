@@ -877,7 +877,7 @@ export class Watch {
     const last =
       table === undefined || typeof id !== "string"
         ? undefined
-        : this.core.store.doc.read(table, id);
+        : this.core.store.doc.read(table, [id])[0];
     const cursor = last === undefined ? undefined : PageCursor.after(last, read);
     if (cursor === undefined) return undefined;
     if (!read.pinned) return { ...fields, continueCursor: cursor };

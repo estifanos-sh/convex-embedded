@@ -17,7 +17,7 @@ import {
   decodeCommit,
   decodeDoc,
   decodeDocAnswers,
-  decodeRow,
+  decodeRows,
   decodeIdentity,
   decodeMapping,
   decodePage,
@@ -208,7 +208,7 @@ export class NativeStore implements StoreBinding {
     this.doc = {
       // A point read is answered on the calling thread under the store's lock: a sequential run
       // of gets never waits on the store thread's queue.
-      read: (table, id, merge) => decodeRow(decoder, doc.read(table, id, merge)),
+      read: (table, ids, merge) => decodeRows(decoder, doc.read(table, ids, merge), ids),
       held: (table, id, fields) => doc.held(table, id, fields),
       rows: {
         read: (table, ids, times, fields) =>

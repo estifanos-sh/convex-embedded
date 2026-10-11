@@ -501,35 +501,58 @@ impl Txn<'_> {
         id: &str,
         fields: Option<&[String]>,
     ) -> Result<Option<crate::Row>, StorageError> {
+        let page = self.doc_rows_by_id(table, &[id.to_owned()], fields)?;
+        Ok((!page.rows.is_empty()).then_some(crate::Row {
+            shape: page.shape,
+            row: page.rows,
+        }))
+    }
+
+    /// The documents of `table` that `ids` names, in that order, as the rows its table stores,
+    /// materialising only the merge `fields` the caller discloses (`None` keeps every declared
+    /// one); an id no row holds is left out.
+    pub(super) fn doc_rows_by_id(
+        &self,
+        table: &str,
+        ids: &[String],
+        fields: Option<&[String]>,
+    ) -> Result<Page, StorageError> {
         let table = self.store().runtime(table)?;
         debug_assert!(Ident::decode(&table.def.name).is_ok());
-        let Some(doc) = self.documents(&table, |documents| documents.read(id))? else {
-            return Ok(None);
-        };
+        let docs = self.documents(&table, |documents| {
+            ids.iter()
+                .map(|id| documents.read(id))
+                .collect::<Result<Vec<_>, _>>()
+        })?;
         let data = &table.layout.data;
         let selected = page_merge_fields(&table.def, fields);
-        let mut row = value::Writer::new();
-        if selected.is_empty() {
-            Data::row(&mut row, id, doc.creation_time, &doc.data);
-        } else {
-            let mut fields = data.decode(&doc.data)?;
-            self.materialize_merge_row_fields(
-                &table.def,
-                &selected,
-                id,
-                &mut fields,
-                super::dirty::Reader::Caller,
-            )?;
-            Data::row(&mut row, id, doc.creation_time, &data.encode(&fields));
+        let mut rows = value::Writer::new();
+        for (id, doc) in ids.iter().zip(docs) {
+            let Some(doc) = doc else { continue };
+            if selected.is_empty() {
+                Data::row(&mut rows, id, doc.creation_time, &doc.data);
+            } else {
+                let mut fields = data.decode(&doc.data)?;
+                self.materialize_merge_row_fields(
+                    &table.def,
+                    &selected,
+                    id,
+                    &mut fields,
+                    super::dirty::Reader::Caller,
+                )?;
+                Data::row(&mut rows, id, doc.creation_time, &data.encode(&fields));
+            }
         }
-        Ok(Some(crate::Row {
+        Ok(Page {
             shape: data
                 .names()
                 .iter()
                 .map(|name| (**name).to_owned())
                 .collect(),
-            row: row.finish(),
-        }))
+            rows: rows.finish(),
+            cursor: None,
+            versions: std::collections::BTreeMap::new(),
+        })
     }
 
     pub(super) fn commit_ts_allocate(&self) -> Result<i64, StorageError> {

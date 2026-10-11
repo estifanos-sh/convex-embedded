@@ -2626,9 +2626,9 @@ pub trait Handler {
     fn doc_read(
         &self,
         table: String,
-        id: String,
+        ids: Vec<String>,
         merge: Option<Vec<String>>,
-    ) -> Result<Option<Row>, Failure>;
+    ) -> Result<Page, Failure>;
     fn doc_rows_read(
         &self,
         table: String,
@@ -3223,15 +3223,13 @@ fn answer_mutation_owners_read<H: Handler>(
 #[inline(never)]
 fn answer_doc_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
     let table = input.str()?;
-    let id = input.str()?;
+    let ids = input.list(&mut |input| input.str())?;
     let merge = input.option(&mut |input| input.list(&mut |input| input.str()))?;
     input.finish()?;
-    Ok(match handler.doc_read(table, id, merge) {
+    Ok(match handler.doc_read(table, ids, merge) {
         Ok(value) => {
             let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    v1.encode(out);
-                });
+                value.encode(out);
             };
             let mut size = Writer::measure();
             encode(&mut size);

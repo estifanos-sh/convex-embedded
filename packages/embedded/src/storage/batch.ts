@@ -11,7 +11,7 @@ interface Queued {
  * The page reads issued within one turn, crossing into the store together. A handler's
  * concurrent index reads reach the store before the turn's microtasks drain, so they leave as one
  * `doc.batch.read`, answered from one snapshot; a turn's lone read takes its own call. A point
- * read needs no batch: the store answers it on the calling thread.
+ * read is not among them: the store answers a run's point reads on the calling thread (`Points`).
  */
 export class Batch {
   private queued: Queued[] = [];
@@ -60,7 +60,7 @@ export class Batch {
   private async one(read: DocRead): Promise<DocAnswer> {
     switch (read.kind) {
       case "doc":
-        return { kind: "doc", doc: await this.surface.read(read.table, read.id) };
+        return { kind: "doc", doc: (await this.surface.read(read.table, [read.id]))[0] };
       case "page":
         return { kind: "page", page: await this.surface.page.read(read.spec) };
       case "version":

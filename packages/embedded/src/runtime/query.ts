@@ -121,8 +121,14 @@ interface PageWalk {
 export interface QueryStore {
   readonly doc: Pick<DocSurface, "page" | "count" | "search" | "filter"> &
     Partial<Pick<DocSurface, "plan">> & {
-      /** A row, as the store reads it on the calling thread or a system table answers it. */
-      read(table: string, id: string): StoredDoc | undefined | Promise<StoredDoc | undefined>;
+      /**
+       * The rows `ids` names, one answer for each id in its order, as the store reads them on the
+       * calling thread or a system table answers them.
+       */
+      read(
+        table: string,
+        ids: readonly string[],
+      ): readonly (StoredDoc | undefined)[] | Promise<readonly (StoredDoc | undefined)[]>;
     };
 }
 
@@ -1272,7 +1278,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     if (this.searching !== undefined) return key;
     const rowId = key.at(-1);
     if (typeof rowId !== "string") return key;
-    const row = await this.store.doc.read(this.def.name, rowId);
+    const [row] = await this.store.doc.read(this.def.name, [rowId]);
     if (row === undefined) return key;
     const current = this.key(row, orderFields);
     const stands = orderFields.every(

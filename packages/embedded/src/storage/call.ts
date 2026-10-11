@@ -2473,10 +2473,18 @@ function requestMutationReceiptClear(out: Writer, owner: string): void {
 function requestMutationOwnersRead(out: Writer): void {
   out.u32(22);
 }
-function requestDocRead(out: Writer, table: string, id: string, merge?: readonly string[]): void {
+function requestDocRead(
+  out: Writer,
+  table: string,
+  ids: readonly string[],
+  merge?: readonly string[],
+): void {
   out.u32(23);
   out.str(table);
-  out.str(id);
+  out.count(ids.length);
+  for (const v0 of ids) {
+    out.str(v0);
+  }
   if (merge === undefined || merge === null) out.byte(0);
   else {
     out.byte(1);
@@ -3024,7 +3032,7 @@ class MutationCalls implements NativeMutation {
 }
 
 export interface NativeDoc {
-  read(table: string, id: string, merge?: readonly string[]): Row | null;
+  read(table: string, ids: readonly string[], merge?: readonly string[]): Page;
   rowsRead(
     table: string,
     ids: readonly string[],
@@ -3051,12 +3059,10 @@ export interface NativeDoc {
 
 class DocCalls implements NativeDoc {
   constructor(private readonly transport: Transport) {}
-  read(table: string, id: string, merge?: readonly string[]): Row | null {
+  read(table: string, ids: readonly string[], merge?: readonly string[]): Page {
     const out = new Writer();
-    requestDocRead(out, table, id, merge);
-    return Reader.reply(this.transport.callSync(out.finish()), (input) =>
-      input.bool() ? readRow(input) : null,
-    );
+    requestDocRead(out, table, ids, merge);
+    return Reader.reply(this.transport.callSync(out.finish()), (input) => readPage(input));
   }
   rowsRead(
     table: string,
