@@ -169,8 +169,15 @@ class Demo(Command):
                     prepare=True,
                     dry_run=False,
                 )
-                java = Jdk(self.shell).env if action == Action.ANDROID else {}
-                self.expo(f"run:{action}", *served, env=java)
+                if action == Action.ANDROID:
+                    self.expo(f"run:{action}", *served, env=Jdk(self.shell).env)
+                    return
+                # The app stays running after the command, so its simulator is left booted.
+                simulator = Simulator.open(self.shell, self.workspace, "demo ios")
+                try:
+                    self.expo(f"run:{action}", *served, "--device", simulator.udid)
+                finally:
+                    simulator.lock.close()
             case Action.EXPORT:
                 self.export()
             case _:
@@ -227,7 +234,9 @@ class Demo(Command):
         (`diagnostics/index.tsx`) bundled over the bench's application, so it runs without Metro.
         It logs a row per workload with the app's memory as the Expo module's diagnostics read it;
         the rows are written as `linear.<platform>.json` beside the bench's reports and shown.
-        The simulator or emulator is booted for the run only when none was, and stopped after it.
+        iOS runs on the checkout's own simulator (`Simulator`), held for the run and shut down
+        after it when the run booted it; an app silent past the hang guard fails the run, naming
+        what it waited for. The emulator is booted for the run only when none was.
         """
         rows, errors = self.device(platform)
         report = self.workspace.scratch / f"bench/linear.{platform}.json"
@@ -254,7 +263,7 @@ class Demo(Command):
             finally:
                 emulator.close()
         app = self.diagnostics(platform)
-        simulator = Simulator.open(self.shell)
+        simulator = Simulator.open(self.shell, self.workspace, "diagnose")
         try:
             return simulator.diagnose(app, self.BUNDLE, self.shell.fresh("simulator-log"))
         finally:
