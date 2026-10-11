@@ -38,11 +38,14 @@ struct Target {
 
 /// What a replay learns its placeholder's length from: the branch's content, whose length a
 /// first replay compares the placeholder's excess against, or the content at the common version
-/// itself, as the sequenced log stores each prefix's length.
+/// itself, as the sequenced log stores each prefix's length. `Root` names a log whose every event
+/// stands past one placeholder of that length: the replay starts from it and replays every event,
+/// with no walk back to find a common version (one writer's branch, as protocol v19 §4.4 reads it).
 #[derive(Clone, Copy, Debug)]
 pub enum Length {
     Branch(usize),
     Common(u32),
+    Root(u32),
 }
 
 /// A replay's state: its transient order, the insertions it placed under each left origin and
@@ -463,7 +466,7 @@ impl Walker {
         length: Length,
     ) -> Self {
         let shown = match length {
-            Length::Common(exact) => {
+            Length::Common(exact) | Length::Root(exact) => {
                 let mut walker = Self::new(common, exact);
                 walker.replay(log, ranges);
                 return walker;
@@ -533,17 +536,27 @@ impl Walker {
     ) -> Self {
         let mut fresh = Vec::new();
         let mut conflicts = Vec::new();
-        let common = log
-            .history()
-            .conflicting(branch, merge, |start, end, side| {
-                if side == Side::B {
-                    push_reversed(&mut fresh, start, end);
-                } else {
-                    push_reversed(&mut conflicts, start, end);
-                }
-            });
-        fresh.reverse();
-        conflicts.reverse();
+        let common = if matches!(length, Length::Root(_)) {
+            fresh = log.history().diff(branch, merge).1;
+            let first = fresh.first().map_or(log.history().next(), |range| range.0);
+            if first > 0 {
+                conflicts.push((0, first));
+            }
+            Vec::new()
+        } else {
+            let common = log
+                .history()
+                .conflicting(branch, merge, |start, end, side| {
+                    if side == Side::B {
+                        push_reversed(&mut fresh, start, end);
+                    } else {
+                        push_reversed(&mut conflicts, start, end);
+                    }
+                });
+            fresh.reverse();
+            conflicts.reverse();
+            common
+        };
         let mut walker = Self::stand(log, common, &conflicts, branch, length);
         for (start, end) in fresh {
             walker.traverse(log, start, end, Some(out));
@@ -565,10 +578,19 @@ impl Walker {
         version: &[Lv],
     ) -> Option<Vec<C>> {
         let mut spans = Vec::new();
-        let common = log.history().conflicting(head, version, |start, end, _| {
-            push_reversed(&mut spans, start, end);
-        });
-        spans.reverse();
+        let common = if matches!(length, Length::Root(_)) {
+            let next = log.history().next();
+            if next > 0 {
+                spans.push((0, next));
+            }
+            Vec::new()
+        } else {
+            let common = log.history().conflicting(head, version, |start, end, _| {
+                push_reversed(&mut spans, start, end);
+            });
+            spans.reverse();
+            common
+        };
         let mut walker = Self::stand(log, common, &spans, head, length);
         let (retreat, advance) = log.history().diff(&walker.version, version);
         for (lo, hi) in retreat.iter().rev() {

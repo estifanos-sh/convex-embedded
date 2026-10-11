@@ -22,9 +22,14 @@ export type Out<C> =
 /**
  * What a replay learns its placeholder's length from: the branch's content, whose length a first
  * replay compares the placeholder's excess against, or the content at the common version itself,
- * as the sequenced log stores each prefix's length.
+ * as the sequenced log stores each prefix's length. `root` names a log whose every event stands
+ * past one placeholder of that length: the replay starts from it and replays every event, with no
+ * walk back to find a common version (one writer's branch, as protocol v19 §4.4 reads it).
  */
-export type Length = { readonly branch: number } | { readonly common: number };
+export type Length =
+  | { readonly branch: number }
+  | { readonly common: number }
+  | { readonly root: number };
 
 /** The items a run of deletion events deleted: from `target` up when `forward`, else down. */
 interface Target {
@@ -343,8 +348,8 @@ export class Walker {
     branch: readonly number[],
     length: Length,
   ): Walker {
-    if ("common" in length) {
-      const walker = new Walker(common, length.common);
+    if ("common" in length || "root" in length) {
+      const walker = new Walker(common, "common" in length ? length.common : length.root);
       walker.#replay(log, ranges);
       return walker;
     }
@@ -405,13 +410,20 @@ export class Walker {
     merge: readonly number[],
     out: Out<C>[],
   ): Walker {
-    const fresh: [number, number][] = [];
-    const conflicts: [number, number][] = [];
-    const common = log.history.conflicting(branch, merge, (start, end, side) =>
-      pushReversed(side === Side.B ? fresh : conflicts, start, end),
-    );
-    fresh.reverse();
-    conflicts.reverse();
+    let fresh: [number, number][] = [];
+    let conflicts: [number, number][] = [];
+    let common: readonly number[] = [];
+    if ("root" in length) {
+      fresh = log.history.diff(branch, merge).onlyB;
+      const first = fresh[0]?.[0] ?? log.history.next;
+      conflicts = first > 0 ? [[0, first]] : [];
+    } else {
+      common = log.history.conflicting(branch, merge, (start, end, side) =>
+        pushReversed(side === Side.B ? fresh : conflicts, start, end),
+      );
+      fresh.reverse();
+      conflicts.reverse();
+    }
     const walker = Walker.#stand(log, common, conflicts, branch, length);
     for (const [start, end] of fresh) walker.traverse(log, start, end, out);
     return walker;
@@ -432,11 +444,15 @@ export class Walker {
     version: readonly number[],
   ): C[] | undefined {
     const log = new Events(source);
-    const spans: [number, number][] = [];
-    const common = log.history.conflicting(head, version, (start, end) =>
-      pushReversed(spans, start, end),
-    );
-    spans.reverse();
+    let spans: [number, number][] = [];
+    let common: readonly number[] = [];
+    if ("root" in length) spans = log.history.next > 0 ? [[0, log.history.next]] : [];
+    else {
+      common = log.history.conflicting(head, version, (start, end) =>
+        pushReversed(spans, start, end),
+      );
+      spans.reverse();
+    }
     const walker = Walker.#stand(log, common, spans, head, length);
     const { onlyA, onlyB } = log.history.diff(walker.version, version);
     for (let at = onlyA.length - 1; at >= 0; at--) {
