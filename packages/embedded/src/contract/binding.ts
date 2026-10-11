@@ -685,7 +685,7 @@ export const BINDING_DECLARATION = {
       args: { jobId: "str", nowMs: "i64", local: "bool" },
       returns: "ScheduledJob?",
     },
-    "fence.write": { returns: "str" },
+    "fence.write": { args: { floor: "str?" }, returns: "str" },
     "remote.start": { mode: "remote", args: { options: "RemoteOptions" } },
     "remote.close": { mode: "remote" },
     "remote.pull": { mode: "remote", args: { localProgress: "bool" }, returns: "Tick" },

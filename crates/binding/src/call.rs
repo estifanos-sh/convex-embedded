@@ -2745,7 +2745,7 @@ pub trait Handler {
         now_ms: i64,
         local: bool,
     ) -> Result<Option<ScheduledJob>, Failure>;
-    fn fence_write(&self) -> Result<String, Failure>;
+    fn fence_write(&self, floor: Option<String>) -> Result<String, Failure>;
 }
 
 /// How the call `op` numbers is answered; `None` when no operation has that number.
@@ -4309,8 +4309,9 @@ fn answer_schedule_cancel<H: Handler>(
 
 #[inline(never)]
 fn answer_fence_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+    let floor = input.option(&mut |input| input.str())?;
     input.finish()?;
-    Ok(match handler.fence_write() {
+    Ok(match handler.fence_write(floor) {
         Ok(value) => {
             let encode = |out: &mut Writer| {
                 out.str(&value);

@@ -40,6 +40,7 @@ import {
 import { record } from "../lib/record";
 import { Value } from "../runtime/value";
 import { browserStorageId, browserStoragePath } from "./storage";
+import { Once } from "../lib/once";
 
 export interface WorkerRunnerInit {
   bundle: BundleIdentity;
@@ -156,7 +157,7 @@ export class WorkerRunner implements EmbeddedRunner {
   private networkOnline: boolean | undefined;
   private memory = false;
   private readonly pending = new Map<number, PendingRequest>();
-  private closing: Promise<void> | undefined;
+  private readonly closing = new Once();
   private readonly watches = new Map<number, Watch>();
   /** The id of the watch each query is shared under, by name, arguments and auth. */
   private readonly shared = new Map<string, number>();
@@ -470,13 +471,13 @@ export class WorkerRunner implements EmbeddedRunner {
 
   /** Idempotent: every call answers what the one close did. */
   close(): Promise<void> {
-    if (this.closing) return this.closing;
-    this.state = "closed";
-    for (const [type, listener] of this.listeners)
-      this.global.removeEventListener?.(type, listener);
-    this.undamp();
-    this.closing = this.end();
-    return this.closing;
+    return this.closing.run(() => {
+      this.state = "closed";
+      for (const [type, listener] of this.listeners)
+        this.global.removeEventListener?.(type, listener);
+      this.undamp();
+      return this.end();
+    });
   }
 
   /**

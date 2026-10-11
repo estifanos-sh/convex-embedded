@@ -22,6 +22,7 @@ import type { Committed, StopOnUpdate, WatchUpdateInfo } from "../../runtime/wat
 import type { Worker } from "../runtime";
 import type { Peer } from "./peer";
 import type { Message, Term } from "./protocol";
+import { Once } from "../../lib/once";
 
 /** One page's runner as the leader serves it: the local page's, or a follower's over its peer. */
 export interface RunnerState {
@@ -98,7 +99,7 @@ export class Leader {
   private readonly partitionStop: (() => void) | undefined;
   /** The runner whose page the replication session takes its tokens from, once one claimed it. */
   private owner: string | undefined;
-  private closePromise: Promise<void> | undefined;
+  private readonly closing = new Once();
   private deadError: Error | undefined;
   private remoteIdleStop: Promise<void> | undefined;
 
@@ -365,8 +366,7 @@ export class Leader {
   }
 
   close(): Promise<void> {
-    this.closePromise ??= this.shutdown();
-    return this.closePromise;
+    return this.closing.run(() => this.shutdown());
   }
 
   [Symbol.asyncDispose](): Promise<void> {

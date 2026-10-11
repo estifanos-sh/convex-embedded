@@ -25,6 +25,7 @@ import { BrowserTransfer } from "./transfer";
 import { WasmStore } from "./store";
 import type { InitRequest, WorkerResponse } from "./protocol";
 import { WorkerRemote } from "./remote";
+import { Once } from "../lib/once";
 
 /** What the application's bundle gives the runtime: its functions and its schema. */
 export interface WorkerBundle {
@@ -92,6 +93,7 @@ const STARTING: ConnectionFrame = { local: { status: "starting" } };
  */
 export class Worker {
   state: "open" | "abandoned" | "closed" = "open";
+  private readonly closing = new Once();
   /** The leader term that fences every replication frame this runtime produces. */
   term?: { leader: string; incarnation: string };
   recovery?: Recovery;
@@ -306,7 +308,11 @@ export class Worker {
     if (this.state === "open") this.state = "abandoned";
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    return this.closing.run(() => this.shutdown());
+  }
+
+  private async shutdown(): Promise<void> {
     const abandoned = this.abandoned;
     this.state = "closed";
     this.recovery?.close();

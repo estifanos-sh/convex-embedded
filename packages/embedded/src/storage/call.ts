@@ -2801,8 +2801,13 @@ function requestScheduleCancel(out: Writer, jobId: string, nowMs: number, local:
   out.i64(nowMs);
   out.bool(local);
 }
-function requestFenceWrite(out: Writer): void {
+function requestFenceWrite(out: Writer, floor?: string): void {
   out.u32(76);
+  if (floor === undefined || floor === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.str(floor);
+  }
 }
 function requestRemoteStart(out: Writer, options: RemoteOptions): void {
   out.u32(77);
@@ -3507,14 +3512,14 @@ class ScheduleCalls implements NativeSchedule {
 }
 
 export interface NativeFence {
-  write(): Promise<string>;
+  write(floor?: string): Promise<string>;
 }
 
 class FenceCalls implements NativeFence {
   constructor(private readonly transport: Transport) {}
-  async write(): Promise<string> {
+  async write(floor?: string): Promise<string> {
     const out = new Writer();
-    requestFenceWrite(out);
+    requestFenceWrite(out, floor);
     return Reader.reply(await this.transport.call(out.finish()), (input) => input.str());
   }
 }

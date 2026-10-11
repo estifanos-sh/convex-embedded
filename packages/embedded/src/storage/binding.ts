@@ -90,5 +90,6 @@ export interface OriginSurface {
 }
 
 export interface LeaderSurface {
-  fence: { write(): Promise<string> };
+  /** Writes the next leader fence, past `floor` when the stored one is not. */
+  fence: { write(floor: string | undefined): Promise<string> };
 }

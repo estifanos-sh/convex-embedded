@@ -1530,8 +1530,8 @@ impl Handler for EmbeddedStore {
         job(self.schedule().cancel(&job_id, now_ms, local)?)
     }
 
-    fn fence_write(&self) -> Result<String, Failure> {
-        Ok(self.fence().write()?)
+    fn fence_write(&self, floor: Option<String>) -> Result<String, Failure> {
+        Ok(self.fence().write(floor.as_deref())?)
     }
 }
 

@@ -34,6 +34,7 @@ import {
   type Term,
   type Timer,
 } from "./protocol";
+import { Once } from "../../lib/once";
 
 const SEEK_PROBE_MS = 1_000;
 
@@ -116,7 +117,7 @@ export class Coordinator {
   private paused = false;
   /** Resets this worker's page asked for that the leader's reset in progress answers. */
   private readonly joined = new Set<number>();
-  private closing: Promise<void> | undefined;
+  private readonly closing = new Once();
   private closeRequestId: number | undefined;
 
   /** The worker's entry: the page's `init` frame opens the coordinator, every later one reaches it. */
@@ -230,7 +231,7 @@ export class Coordinator {
       case "program":
         return this.program.resolve(request.program);
     }
-    if (this.closing) return this.refuse(request.id, new EmbeddedClosedError());
+    if (this.closing.started) return this.refuse(request.id, new EmbeddedClosedError());
     if (request.op === "reset") return this.reset(request);
     // A follower's page asks the leader it follows; the runner this worker leads with must
     // remember the answer, since a promotion attaches it to a leader that never heard it.
@@ -404,7 +405,7 @@ export class Coordinator {
   }
 
   private readonly message = (message: Message): void => {
-    if (this.closing) return;
+    if (this.closing.started) return;
     switch (message.op) {
       case "seek": {
         if (message.workerId === this.workerId || this.state.kind !== "leader") return;
@@ -588,7 +589,7 @@ export class Coordinator {
    * the control channel, where a leader of another build hears it and fails the scope closed.
    */
   private seek(): void {
-    if (this.closing || this.state.kind !== "seeking") return;
+    if (this.closing.started || this.state.kind !== "seeking") return;
     const seek: Message = { op: "seek", workerId: this.workerId };
     this.knock(seek);
     if (this.highest !== undefined || this.probe !== undefined) return;
@@ -625,7 +626,7 @@ export class Coordinator {
 
   private promote(): Promise<void> {
     if (this.promotion) return this.promotion;
-    if (this.closing) {
+    if (this.closing.started) {
       return Promise.reject(new EmbeddedClosedError());
     }
     this.promotion = this.becomeLeader();
@@ -654,14 +655,8 @@ export class Coordinator {
     const runtime = opened.value;
     let leader: Leader | undefined;
     try {
-      let fence = canonicalFence(await runtime.store.leader.fence.write());
-      // Every worker still knows the reset store's last term, so the new one must rise above it.
-      while (
-        fence !== undefined &&
-        this.floor !== undefined &&
-        compareFence(fence, this.floor) <= 0
-      )
-        fence = canonicalFence(await runtime.store.leader.fence.write());
+      // Every worker still knows the reset store's last term, so the new one rises above it.
+      const fence = canonicalFence(await runtime.store.leader.fence.write(this.floor));
       this.floor = undefined;
       if (fence === undefined) {
         throw new EmbeddedInvariantError("Browser storage returned a non-canonical leader fence.");
@@ -682,7 +677,7 @@ export class Coordinator {
         { identity: this.identity, storagePath: this.init.storagePath },
         (error) => this.dead(error),
       );
-      if (this.closing) {
+      if (this.closing.started) {
         await leader.close();
         return;
       }
@@ -739,7 +734,7 @@ export class Coordinator {
    * A reopen that fails ends the runtime the way an abandoned store does; nothing is deleted.
    */
   private reopen(leader: Leader): void {
-    if (this.closing || this.reopening !== undefined) return;
+    if (this.closing.started || this.reopening !== undefined) return;
     if (this.state.kind !== "leader" || this.state.leader !== leader) return;
     this.reopening = (async () => {
       this.unlead();
@@ -780,8 +775,7 @@ export class Coordinator {
   }
 
   private shutdown(): Promise<void> {
-    this.closing ??= this.teardown();
-    return this.closing;
+    return this.closing.run(() => this.teardown());
   }
 
   private async teardown(): Promise<void> {

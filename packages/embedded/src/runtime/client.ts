@@ -59,6 +59,7 @@ import {
   type EmbeddedReplicationConnectionState,
 } from "./connection";
 import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
+import { Once } from "../lib/once";
 
 /**
  * One traced unit of client or runtime work.
@@ -198,7 +199,7 @@ export class EmbeddedClient {
   private readonly inflight = new Set<Promise<void>>();
   private opened = false;
   private readonly runnerId = randomId("client");
-  private closePromise: Promise<void> | undefined;
+  private readonly closing = new Once();
   private nextMutationId = 1;
   private readonly localRoutes = new Map<string, LocalRoute>();
   private readonly watches = new Set<QueryWatch>();
@@ -556,15 +557,18 @@ export class EmbeddedClient {
    * kept one from stopping cleanly, such as a store's failed shutdown sync. Repeated calls share
    * this result.
    */
-  async close(): Promise<void> {
-    if (this.closePromise) return this.closePromise;
+  close(): Promise<void> {
+    return this.closing.run(() => this.shutdown());
+  }
+
+  private async shutdown(): Promise<void> {
     this.closed = true;
     this.uncertain = undefined;
     this.apply({ local: { status: "closed" }, replication: { status: "closed" } });
     for (const watch of this.watches) watch.stop();
     // A runner whose open failed was never adopted, so nothing but this close reaches it.
     const { runner } = this.options;
-    this.closePromise = (
+    return (
       this.opened
         ? // A reopen in flight replaces `started`; the store to close is the one it leaves open.
           (this.reopening ?? Promise.resolve())
@@ -580,7 +584,6 @@ export class EmbeddedClient {
             .then(() => runner?.close?.())
             .then(() => this.hostedClient?.close())
     ).then(() => undefined);
-    return this.closePromise;
   }
 
   async [Symbol.asyncDispose](): Promise<void> {
