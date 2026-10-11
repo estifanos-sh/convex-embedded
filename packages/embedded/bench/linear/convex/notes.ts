@@ -58,18 +58,17 @@ export const list = replicated.query({
   },
 });
 
-/** `text` typed at the end of every note of `run`, one keystroke each, in one mutation. */
+/**
+ * `text` typed at the end of each of `ids`, one keystroke each, in one mutation: a caller passes
+ * as many as one transaction's index ranges cover.
+ */
 export const typeAll = replicated.mutation({
-  args: { run: v.string(), text: v.string() },
-  handler: async (ctx, { run, text }) => {
-    const notes = await ctx.db
-      .query("notes")
-      .withIndex("by_run", (q) => q.eq("run", run))
-      .collect();
-    for (const note of notes) {
-      await ctx.db.patch(note._id, {
-        body: { text: note.body.text + text, marks: note.body.marks },
-      });
+  args: { ids: v.array(v.id("notes")), text: v.string() },
+  handler: async (ctx, { ids, text }) => {
+    for (const id of ids) {
+      const note = await ctx.db.get(id);
+      if (note === null) throw new Error(`note ${id} not found`);
+      await ctx.db.patch(id, { body: { text: note.body.text + text, marks: note.body.marks } });
     }
     return null;
   },

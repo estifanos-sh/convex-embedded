@@ -24,7 +24,8 @@ import { Replica } from "./linear/replica";
  * - `push`: the device goes offline and types `operations` keystrokes round the notes; timed from
  *   coming back online until the deployment holds them all.
  *
- * It writes `PREFIX.backend.NOTES.WORKLOAD.json`, rows as the Linear race writes them.
+ * It writes `PREFIX.backend.NOTES.WORKLOAD.json`, rows as the Linear race writes them, and logs
+ * the totals of the device's spans over the timed part (`replication split`): where its time went.
  */
 const env = process.env;
 const url = env.EMBEDDED_BENCH_URL;
@@ -49,6 +50,9 @@ interface Listed {
   page: { _id: GenericId<"notes">; length: number }[];
 }
 
+/** Notes one hosted mutation types into: each patch of a collaborative field reads index ranges. */
+const TYPED_NOTES = 25;
+
 const run = crypto.randomUUID().slice(0, 8);
 const hosted = new ConvexHttpClient(url);
 const listArgs = { run, paginationOpts: { numItems: notes, cursor: null } };
@@ -63,6 +67,7 @@ const first = held.page[0]!._id;
 let expected = 0;
 let started = 0;
 const begin = () => {
+  replica.split.clear();
   counter?.start();
   started = performance.now();
 };
@@ -75,7 +80,11 @@ if (workload === "remote-edits") {
   await replica.until<Listed>(list, listArgs, (answer) => typed(answer) === expected);
 } else if (workload === "catch-up") {
   await replica.close();
-  for (let at = 0; at < operations; at += 1) await hosted.mutation(typeAll, { run, text: "h" });
+  for (let at = 0; at < operations; at += 1) {
+    for (let from = 0; from < hostedIds.length; from += TYPED_NOTES) {
+      await hosted.mutation(typeAll, { ids: hostedIds.slice(from, from + TYPED_NOTES), text: "h" });
+    }
+  }
   expected = notes * operations;
   begin();
   await replica.open(true);
@@ -128,4 +137,6 @@ if (out !== undefined) {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, JSON.stringify({ browser: "node", rows: [row] }, null, 2));
 }
+const split = [...replica.split].filter(([key, value]) => value !== 0 && !key.startsWith("queued"));
+console.info(`replication split ${workload}: ${JSON.stringify(Object.fromEntries(split))}`);
 console.info(`replication bench ${workload}: ${ms.toFixed(1)} ms over ${expected} edits`);

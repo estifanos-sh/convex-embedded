@@ -12,6 +12,7 @@ import { NodeTransfer } from "../../src/node/transfer";
 import { WsDialer } from "../../src/node/socket";
 import { EmbeddedClient, type Watch } from "../../src/runtime/client";
 import { NativeStore } from "../../src/storage/native";
+import type { Span } from "../../src/runtime/trace";
 import { Store } from "../../src/storage/store";
 
 /**
@@ -55,8 +56,22 @@ export class Replica {
           ),
       },
     });
+    client.trace.subscribe((span) => this.count(span));
     await client.open();
     this.client = client;
+  }
+
+  /** Totals of the spans the client published, by `name` and `name.attribute`. */
+  readonly split = new Map<string, number>();
+
+  private count(span: Span): void {
+    if (span.end === undefined) return;
+    const add = (key: string, value: number) =>
+      this.split.set(key, (this.split.get(key) ?? 0) + value);
+    add(`${span.name}.count`, 1);
+    add(`${span.name}.ms`, span.end - span.start);
+    for (const [key, value] of Object.entries(span.attributes))
+      if (typeof value === "number") add(`${span.name}.${key}`, value);
   }
 
   mutation(

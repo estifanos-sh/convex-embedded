@@ -83,47 +83,53 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         >,
         Name
       >;
-      checkpointRead: FunctionReference<
+      checkpointReads: FunctionReference<
         "query",
         "internal",
         {
-          checkpointId: string;
-          cursor: { chunk: number } | { commit: bigint } | null;
-          field: string;
-          rowId: string;
-          table: string;
+          chunks: number;
+          limit: number;
+          reads: Array<{
+            checkpointId: string;
+            cursor: { chunk: number } | { commit: bigint } | null;
+            field: string;
+            rowId: string;
+            table: string;
+          }>;
         },
-        | {
-            checkpoint?: {
-              bytes: number;
-              hash: ArrayBuffer;
-              id: string;
-              throughCursor?: bigint;
-            };
-            kind: "stale";
-          }
-        | {
-            checkpoint: {
-              bytes: number;
-              hash: ArrayBuffer;
-              id: string;
-              throughCursor?: bigint;
-            };
-            chunks: Array<{
-              bytes: ArrayBuffer;
-              hash: ArrayBuffer;
-              ordinal: number;
-            }>;
-            continueCursor: { chunk: number } | { commit: bigint } | null;
-            effects: Array<{
-              bytes: ArrayBuffer;
-              cursor: bigint;
-              effectId: ArrayBuffer;
-              hash: ArrayBuffer;
-              learned?: ArrayBuffer;
-            }>;
-            isDone: boolean;
-          },
+        Array<
+          | {
+              checkpoint?: {
+                bytes: number;
+                hash: ArrayBuffer;
+                id: string;
+                throughCursor?: bigint;
+              };
+              kind: "stale";
+            }
+          | {
+              checkpoint: {
+                bytes: number;
+                hash: ArrayBuffer;
+                id: string;
+                throughCursor?: bigint;
+              };
+              chunks: Array<{
+                bytes: ArrayBuffer;
+                hash: ArrayBuffer;
+                ordinal: number;
+              }>;
+              continueCursor: { chunk: number } | { commit: bigint } | null;
+              effects: Array<{
+                bytes: ArrayBuffer;
+                cursor: bigint;
+                effectId: ArrayBuffer;
+                hash: ArrayBuffer;
+                learned?: ArrayBuffer;
+              }>;
+              isDone: boolean;
+            }
+        >,
         Name
       >;
       commit: FunctionReference<
@@ -172,7 +178,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replicaId: string;
                 replicaRoot: string;
                 runtime: {
-                  contractId: "sha256:6fe85d8508d5f7dbc83d38921124973dfd269b546b38956990797d39bf1cdb02";
+                  contractId: "sha256:6b49225aa4db3e78d67ae880d371b9ac7d11225e87ea9991d7a31aa50013c5c8";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -224,7 +230,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:6fe85d8508d5f7dbc83d38921124973dfd269b546b38956990797d39bf1cdb02";
+                  contractId: "sha256:6b49225aa4db3e78d67ae880d371b9ac7d11225e87ea9991d7a31aa50013c5c8";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };

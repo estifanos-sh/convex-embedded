@@ -188,22 +188,38 @@ export const causalReads = query({
   },
 });
 
-export const checkpointRead = query({
-  args: { ...fieldRequest, checkpointId: v.id("blobs"), cursor: imageCursorValidator },
-  returns: v.union(
-    v.object({
-      kind: v.literal("stale"),
-      checkpoint: mergeCheckpointManifestValidator.optional(),
-    }),
-    v.object({
-      checkpoint: mergeCheckpointManifestValidator,
-      chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.bytes() })),
-      effects: v.array(effectWireValidator),
-      continueCursor: imageCursorValidator,
-      isDone: v.boolean(),
-    }),
+/**
+ * A page of each named field's state image and the tail past its cut, the fields read together in
+ * one query; `chunks` and `limit` bound each page's chunks and effects, a share of the read's
+ * budget.
+ */
+export const checkpointReads = query({
+  args: {
+    reads: v.array(
+      v.object({ ...fieldRequest, checkpointId: v.id("blobs"), cursor: imageCursorValidator }),
+    ),
+    chunks: v.number(),
+    limit: v.number(),
+  },
+  returns: v.array(
+    v.union(
+      v.object({
+        kind: v.literal("stale"),
+        checkpoint: mergeCheckpointManifestValidator.optional(),
+      }),
+      v.object({
+        checkpoint: mergeCheckpointManifestValidator,
+        chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.bytes() })),
+        effects: v.array(effectWireValidator),
+        continueCursor: imageCursorValidator,
+        isDone: v.boolean(),
+      }),
+    ),
   ),
-  handler: (ctx, args) => new Pull(ctx).checkpoint(args),
+  handler: (ctx, { reads, chunks, limit }) => {
+    const pull = new Pull(ctx);
+    return Promise.all(reads.map((read) => pull.checkpoint({ ...read, chunks, limit })));
+  },
 });
 
 export const materialize = query({

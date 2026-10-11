@@ -446,10 +446,14 @@ pub enum CheckpointAnswer {
 }
 
 impl CheckpointAnswer {
-    pub fn decode(value: Value) -> RemoteResult<Self> {
-        Ok(match history(value, CheckpointPage::decode)? {
-            Ok(page) => Self::Page(page),
-            Err(offered) => Self::Stale(offered),
+    /// The answers of a batched image read, one per field it named, in order.
+    pub fn decode_batch(value: Value) -> RemoteResult<Vec<Self>> {
+        let mut batch = Fields::exact(value, "image batch", &["images"])?;
+        each(batch.array("images")?, |answer| {
+            Ok(match history(answer, CheckpointPage::decode)? {
+                Ok(page) => Self::Page(page),
+                Err(offered) => Self::Stale(offered),
+            })
         })
     }
 }
@@ -483,21 +487,37 @@ pub struct HeldBy<'a> {
     pub page_id: &'a str,
 }
 
+/// One field a batched image read asks for: where it is, the image it pages and where it is in
+/// that image's transfer.
+#[derive(Clone, Copy)]
+pub struct ImageRead<'a> {
+    pub table: &'a str,
+    pub row_id: &'a str,
+    pub field: &'a str,
+    pub checkpoint_id: &'a str,
+    pub cursor: Option<ImageCursor>,
+}
+
+/// One image read of up to [`storage::WIRE_HISTORY_FIELDS`] fields of the page `page` holds.
 pub fn checkpoint_args(
     runtime: &RuntimeWireIdentity,
     page: HeldBy<'_>,
-    table: &str,
-    row_id: &str,
-    field: &str,
-    checkpoint_id: &str,
-    cursor: Option<ImageCursor>,
+    reads: &[ImageRead<'_>],
 ) -> RemoteResult<ConvexArgs> {
+    let reads = reads
+        .iter()
+        .map(|read| {
+            Ok(Object::default()
+                .text("table", read.table)
+                .text("rowId", read.row_id)
+                .text("field", read.field)
+                .text("checkpointId", read.checkpoint_id)
+                .value("cursor", ImageCursor::value(read.cursor)?)
+                .finish())
+        })
+        .collect::<RemoteResult<Vec<_>>>()?;
     Ok(request("checkpoint", runtime, page)
-        .text("table", table)
-        .text("rowId", row_id)
-        .text("field", field)
-        .text("checkpointId", checkpoint_id)
-        .value("cursor", ImageCursor::value(cursor)?)
+        .value("reads", Value::Array(reads))
         .request())
 }
 

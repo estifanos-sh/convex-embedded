@@ -47,16 +47,21 @@ const pullRequestValidator = v.union(
   }),
   v.object({
     kind: v.literal("checkpoint"),
-    /** The page holding the row, which the read is authorized by. */
+    /** The page holding the rows, which the read is authorized by. */
     replicaId: v.string(),
     epoch: v.number(),
     pageId: v.string(),
     runtime: runtimeRequestValidator,
-    table: v.string(),
-    rowId: v.string(),
-    field: v.string(),
-    checkpointId: v.string(),
-    cursor: imageCursorValidator,
+    /** Up to `WIRE_HISTORY_FIELDS` fields of the page's rows, each paging its state image. */
+    reads: v.array(
+      v.object({
+        table: v.string(),
+        rowId: v.string(),
+        field: v.string(),
+        checkpointId: v.string(),
+        cursor: imageCursorValidator,
+      }),
+    ),
   }),
   v.object({
     kind: v.literal("causal"),
@@ -94,12 +99,21 @@ const pullReturnsValidator = v.union(
   }),
   v.object({ pageIds: v.array(v.string()) }),
   rebaseValidator,
+  // An image read answers each field it named, in order: a page of its image and the tail past
+  // its cut, or that the image moved on, offering the field's newest.
   v.object({
-    checkpoint: mergeCheckpointManifestValidator,
-    chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.bytes() })),
-    effects: effectsValidator,
-    continueCursor: imageCursorValidator,
-    isDone: v.boolean(),
+    images: v.array(
+      v.union(
+        v.object({
+          checkpoint: mergeCheckpointManifestValidator,
+          chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.bytes() })),
+          effects: effectsValidator,
+          continueCursor: imageCursorValidator,
+          isDone: v.boolean(),
+        }),
+        stale,
+      ),
+    ),
   }),
   // A causal read answers each field it named, in order: a page of its log, or that the log is
   // gone where it reads; either offers the field's state image when it has one.
@@ -116,13 +130,14 @@ const pullReturnsValidator = v.union(
       ),
     ),
   }),
-  stale,
   watchedValidator,
   readValidator,
 );
 
-/** The effects one causal read returns across every field it names. */
+/** The effects one causal or image read returns across every field it names. */
 const HISTORY_EFFECTS = 512;
+/** The image chunks one image read returns across every field it names. */
+const IMAGE_CHUNKS = 16;
 
 /**
  * The hosted endpoint a client replicates through: identity, merge history, the replica's inbox
@@ -188,25 +203,33 @@ export class Pull {
       });
       return { pageIds };
     }
-    if (args.kind === "checkpoint") {
-      const { table, rowId, field, cursor } = args;
-      const held = await this.#page.holds(ctx, args);
-      if (held.get(memberKey(table, rowId))?.includes(field) !== true)
-        return { kind: "stale" as const };
-      return await ctx.runQuery(component.protocol.checkpointRead, {
-        table,
-        rowId,
-        field,
-        cursor,
-        checkpointId: args.checkpointId,
-      });
-    }
     if (args.reads.length === 0 || args.reads.length > WIRE_HISTORY_FIELDS)
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
-        `A causal read names 1-${WIRE_HISTORY_FIELDS} fields.`,
+        `A ${args.kind} read names 1-${WIRE_HISTORY_FIELDS} fields.`,
       );
     const held = await this.#page.holds(ctx, args);
+    if (args.kind === "checkpoint") {
+      const readable = args.reads.filter(
+        (read) => held.get(memberKey(read.table, read.rowId))?.includes(read.field) === true,
+      );
+      // The fields share one read's budget of chunks and effects.
+      const pages =
+        readable.length === 0
+          ? []
+          : await ctx.runQuery(component.protocol.checkpointReads, {
+              reads: readable,
+              chunks: Math.max(1, Math.floor(IMAGE_CHUNKS / args.reads.length)),
+              limit: Math.max(1, Math.floor(HISTORY_EFFECTS / args.reads.length)),
+            });
+      let next = 0;
+      const images = args.reads.map((read) =>
+        held.get(memberKey(read.table, read.rowId))?.includes(read.field) === true
+          ? (pages[next++] ?? { kind: "stale" as const })
+          : { kind: "stale" as const },
+      );
+      return { images };
+    }
     // The fields share one read's budget of effects.
     const limit = Math.max(1, Math.floor(HISTORY_EFFECTS / args.reads.length));
     const readable = args.reads.filter(

@@ -1023,7 +1023,9 @@ holding its rows, which the deployment runs again as its watch does, and answers
 no longer holds for that reader `stale`; its fields share one read's
 budget of effects, each paged past its cursor. A field the device never held, or one whose log
 is collected below its cursor, installs the state image the answer offers instead
-(`checkpointRead`, one field a read), so the device catches up and converges
+(`checkpointReads`, up to `WIRE_HISTORY_FIELDS` images a read sharing its budget of chunks and
+effects, a page that ends an image carrying the tail past its cut), so the device catches up and
+converges
 (`a_device_behind_a_field_s_newest_commit_catches_up_and_converges`).
 
 A device keeps each page it holds current by watching it: `embedded:pull`'s `watch` of the page is

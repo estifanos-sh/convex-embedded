@@ -46,10 +46,19 @@ export class Pull {
 
   /**
    * A state image's chunks, then the effects past its cut: `cursor` names where the read is in
-   * that sequence, and `null` starts it. The image is named by its blob, which never changes;
-   * `stale` when it or its field has moved on.
+   * that sequence, and `null` starts it. A page that reads the image's last chunk carries the
+   * effects past its cut too, so a small image and its tail are one answer. `chunks` and `limit`
+   * bound what one page returns, a share of the read's budget. The image is named by its blob,
+   * which never changes; `stale` when it or its field has moved on.
    */
-  async checkpoint(request: FieldRequest & { checkpointId: Id<"blobs">; cursor: ImageCursor }) {
+  async checkpoint(
+    request: FieldRequest & {
+      checkpointId: Id<"blobs">;
+      cursor: ImageCursor;
+      chunks?: number;
+      limit?: number;
+    },
+  ) {
     const field = await this.#fields.read(request);
     if (!field || field.detached) return { kind: "stale" as const };
     // An image that moved on is answered with the field's newest, which the reader pages instead.
@@ -68,38 +77,51 @@ export class Pull {
     if (image === null || !checkpoint || field._id !== checkpoint.fieldId || !manifest || !standing)
       return stale;
     const cursor = request.cursor ?? { chunk: 0 };
+    const share = Math.min(
+      MAX_PULL_CHECKPOINT_CHUNKS,
+      Math.max(1, request.chunks ?? MAX_PULL_CHECKPOINT_CHUNKS),
+    );
+    const limit = Math.min(
+      MAX_PULL_MERGE_PAYLOADS,
+      Math.max(1, request.limit ?? MAX_PULL_MERGE_PAYLOADS),
+    );
     if ("chunk" in cursor) {
       const ordinal = cursor.chunk;
       if (!Number.isSafeInteger(ordinal) || ordinal < 0)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "merge checkpoint chunk cursor is invalid.");
       const blob = await this.ctx.db.get("blobs", image);
       if (blob === null) return stale;
-      const page = await new Blobs(this.ctx).slice(
-        blob,
-        ordinal,
-        ordinal + MAX_PULL_CHECKPOINT_CHUNKS + 1,
-      );
-      const chunks = page.slice(0, MAX_PULL_CHECKPOINT_CHUNKS);
+      const page = await new Blobs(this.ctx).slice(blob, ordinal, ordinal + share + 1);
+      const chunks = page.slice(0, share);
       // Collection deletes a blob's row before any of its chunks, over as many slices as it
       // takes, so a slice that stops at a missing chunk is partly collected and reads as stale,
       // never torn.
       if (
-        chunks.length !== Math.min(MAX_PULL_CHECKPOINT_CHUNKS, blob.chunks - ordinal) ||
+        chunks.length !== Math.min(share, blob.chunks - ordinal) ||
         chunks.some((chunk, index) => chunk.ordinal !== ordinal + index)
       )
         return stale;
+      const wired = chunks.map(({ ordinal, bytes, hash }) => ({ ordinal, bytes, hash }));
+      if (page.length > chunks.length)
+        return {
+          checkpoint: manifest,
+          chunks: wired,
+          effects: [],
+          continueCursor: { chunk: ordinal + chunks.length },
+          isDone: false,
+        };
+      const tail = await this.#effects.page(field, Fields.cut(standing), limit, {
+        through: Fields.cut(standing),
+      });
       return {
         checkpoint: manifest,
-        chunks: chunks.map(({ ordinal, bytes, hash }) => ({ ordinal, bytes, hash })),
-        effects: [],
-        continueCursor:
-          page.length > chunks.length
-            ? { chunk: ordinal + chunks.length }
-            : { commit: Fields.cut(standing) },
-        isDone: false,
+        chunks: wired,
+        effects: tail.effects,
+        continueCursor: tail.continueCursor === null ? null : { commit: tail.continueCursor },
+        isDone: tail.isDone,
       };
     }
-    const page = await this.#effects.page(field, cursor.commit, MAX_PULL_MERGE_PAYLOADS, {
+    const page = await this.#effects.page(field, cursor.commit, limit, {
       through: Fields.cut(standing),
     });
     return {

@@ -14,7 +14,7 @@ use super::{
 use crate::{
     codec, protocol, pull,
     sync::{FunctionResult, SubscriberId},
-    ConvexArgs, RemoteError, RemoteResult,
+    RemoteError, RemoteResult,
 };
 
 /// The page's write for one merge field, and the owner of the image it installs when it installs
@@ -81,19 +81,31 @@ pub(crate) struct MergeRequestKey {
     image: Option<pull::ImageCursor>,
 }
 
-/// One open history request: a causal read of the fields at these indexes, or one field's image.
+/// One open history request: a causal read of the fields at these indexes, or a read of their
+/// images.
 enum Open {
     Causal(Vec<usize>),
-    Checkpoint(usize),
+    Checkpoint(Vec<usize>),
 }
 
-/// The history requests a page holds open, and those waiting for room.
+/// The history requests a page holds open, and those waiting for room: the fields read causally
+/// and those transferring an image, each queue read a batch at a time.
 struct Window {
-    queue: VecDeque<usize>,
+    causal: VecDeque<usize>,
+    images: VecDeque<usize>,
     open: BTreeMap<SubscriberId, (Open, u64)>,
 }
 
 impl Window {
+    /// Queues the field at `index` at the front of its kind's queue.
+    fn requeue(&mut self, index: usize, image: bool) {
+        if image {
+            self.images.push_front(index);
+        } else {
+            self.causal.push_front(index);
+        }
+    }
+
     /// The earliest deadline of an open request, or `None` once none is open.
     fn deadline(&self) -> Option<u64> {
         self.open.values().map(|(_, deadline)| *deadline).min()
@@ -114,8 +126,8 @@ pub(crate) struct History {
 
 impl History {
     /// Fetch the merge history a page needs: the fields it is behind on read together, up to
-    /// [`WIRE_HISTORY_FIELDS`] a request, and each image it installs on its own, one request
-    /// outstanding at a time. Any answer may run to Convex's 16 MiB return limit
+    /// [`WIRE_HISTORY_FIELDS`] a request, and the images it installs read together the same way,
+    /// one request outstanding at a time. Any answer may run to Convex's 16 MiB return limit
     /// (<https://docs.convex.dev/production/state/limits>), so one answer is the bound on what the
     /// window holds in flight; a count of requests would bound nothing.
     pub(crate) async fn prepare_page(
@@ -175,7 +187,8 @@ impl History {
         prepared: &mut [Option<PreparedMerge>],
     ) -> RemoteResult<()> {
         let mut window = Window {
-            queue: fetches.keys().copied().collect(),
+            causal: fetches.keys().copied().collect(),
+            images: VecDeque::new(),
             open: BTreeMap::new(),
         };
         loop {
@@ -192,8 +205,8 @@ impl History {
         }
     }
 
-    /// Subscribes to the queued history requests the window has room for: the causal reads at the
-    /// head of the queue together, and an image transfer alone.
+    /// Subscribes to the queued history requests the window has room for: up to
+    /// [`WIRE_HISTORY_FIELDS`] causal reads together, else as many image transfers together.
     fn fill(
         &mut self,
         session: &mut Session,
@@ -205,42 +218,46 @@ impl History {
         let mut deferred = Vec::new();
         while window.open.is_empty() {
             let mut batch: Vec<(usize, MergeRequestKey)> = Vec::new();
-            let mut image = None;
-            let mut skipped = Vec::new();
-            while let Some(index) = window.queue.pop_front() {
-                let fetch = fetches.get(&index).ok_or_else(|| {
-                    RemoteError::protocol("merge prefetch scheduled a settled field")
-                })?;
-                let key = merge_request_key(&merges[index], fetch);
-                // The window is the only guard against two identical requests being outstanding
-                // at once. `base.subscribe` folds identical arguments onto one query id, so a
-                // shared result would be harvested and unsubscribed under two subscriber ids.
-                if self.inflight.values().flatten().any(|held| held == &key) {
-                    deferred.push(index);
-                    continue;
-                }
-                if fetch.checkpoint.is_some() {
-                    if batch.is_empty() {
-                        image = Some((index, key));
+            let mut images = false;
+            for image in [false, true] {
+                images = image;
+                let queue = if image {
+                    &mut window.images
+                } else {
+                    &mut window.causal
+                };
+                while let Some(index) = queue.pop_front() {
+                    let fetch = fetches.get(&index).ok_or_else(|| {
+                        RemoteError::protocol("merge prefetch scheduled a settled field")
+                    })?;
+                    let key = merge_request_key(&merges[index], fetch);
+                    // The window is the only guard against two identical requests being
+                    // outstanding at once. `base.subscribe` folds identical arguments onto one
+                    // query id, so a shared result would be harvested and unsubscribed under two
+                    // subscriber ids.
+                    if self.inflight.values().flatten().any(|held| held == &key) {
+                        deferred.push((index, image));
+                        continue;
+                    }
+                    batch.push((index, key));
+                    if batch.len() == WIRE_HISTORY_FIELDS {
                         break;
                     }
-                    skipped.push(index);
-                    continue;
                 }
-                batch.push((index, key));
-                if batch.len() == WIRE_HISTORY_FIELDS {
+                if !batch.is_empty() {
                     break;
                 }
             }
-            for index in skipped.into_iter().rev() {
-                window.queue.push_front(index);
-            }
-            let (args, open, keys) = if let Some((index, key)) = image {
-                let fetch = &fetches[&index];
-                let args = checkpoint_history_args(session, query, &merges[index], fetch)?;
-                (args, Open::Checkpoint(index), vec![key])
-            } else if batch.is_empty() {
+            let (args, open, keys) = if batch.is_empty() {
                 break;
+            } else if images {
+                let reads = batch
+                    .iter()
+                    .map(|(index, _)| image_read(&merges[*index], &fetches[index]))
+                    .collect::<RemoteResult<Vec<_>>>()?;
+                let args = pull::checkpoint_args(&session.config.runtime, query, &reads)?;
+                let (indexes, keys) = batch.into_iter().unzip();
+                (args, Open::Checkpoint(indexes), keys)
             } else {
                 let reads = batch
                     .iter()
@@ -266,8 +283,8 @@ impl History {
                 .open
                 .insert(subscriber_id, (open, session.operation_deadline()));
         }
-        for index in deferred.into_iter().rev() {
-            window.queue.push_front(index);
+        for (index, image) in deferred.into_iter().rev() {
+            window.requeue(index, image);
         }
         Ok(())
     }
@@ -297,11 +314,24 @@ impl History {
                 .expect("harvested ids come from the window");
             self.inflight.remove(subscriber_id);
             let answered = match open {
-                Open::Checkpoint(index) => {
-                    let fetch = fetches.get_mut(&index).ok_or_else(|| {
-                        RemoteError::protocol("merge prefetch harvested a settled field")
-                    })?;
-                    vec![(index, apply_checkpoint_page(session, fetch, result)?)]
+                Open::Checkpoint(indexes) => {
+                    let FunctionResult::Value(value) = result else {
+                        return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
+                    };
+                    let answers = pull::CheckpointAnswer::decode_batch(value)?;
+                    if answers.len() != indexes.len() {
+                        return Err(RemoteError::protocol(
+                            "image pull answered another number of fields than it was asked",
+                        ));
+                    }
+                    let mut done = Vec::with_capacity(indexes.len());
+                    for (index, answer) in indexes.into_iter().zip(answers) {
+                        let fetch = fetches.get_mut(&index).ok_or_else(|| {
+                            RemoteError::protocol("merge prefetch harvested a settled field")
+                        })?;
+                        done.push((index, apply_checkpoint_page(session, fetch, answer)?));
+                    }
+                    done
                 }
                 Open::Causal(indexes) => {
                     let FunctionResult::Value(value) = result else {
@@ -330,7 +360,10 @@ impl History {
                         .expect("the settled fetch was just borrowed");
                     prepared[index] = Some(Some(prepared_merge(session, &merges[index], fetch)));
                 } else {
-                    window.queue.push_front(index);
+                    let image = fetches
+                        .get(&index)
+                        .is_some_and(|fetch| fetch.checkpoint.is_some());
+                    window.requeue(index, image);
                 }
             }
         }
@@ -344,25 +377,21 @@ impl History {
     }
 }
 
-fn checkpoint_history_args(
-    session: &Session,
-    query: Query<'_>,
-    merge: &pull::PullMerge,
-    fetch: &MergeFetch,
-) -> RemoteResult<ConvexArgs> {
+fn image_read<'a>(
+    merge: &'a pull::PullMerge,
+    fetch: &'a MergeFetch,
+) -> RemoteResult<pull::ImageRead<'a>> {
     let checkpoint = fetch
         .checkpoint
         .as_ref()
         .ok_or_else(|| RemoteError::protocol("an image transfer names no image"))?;
-    pull::checkpoint_args(
-        &session.config.runtime,
-        query,
-        &merge.table,
-        &merge.id,
-        &merge.field,
-        &checkpoint.id,
-        fetch.image,
-    )
+    Ok(pull::ImageRead {
+        table: &merge.table,
+        row_id: &merge.id,
+        field: &merge.field,
+        checkpoint_id: &checkpoint.id,
+        cursor: fetch.image,
+    })
 }
 
 /// The local manifests of the fields a page discloses, in one store round trip.
@@ -513,11 +542,8 @@ pub(super) fn apply_causal_answer(
 pub(super) fn apply_checkpoint_page(
     session: &Session,
     fetch: &mut MergeFetch,
-    result: FunctionResult,
+    answer: pull::CheckpointAnswer,
 ) -> RemoteResult<bool> {
-    let FunctionResult::Value(value) = result else {
-        return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
-    };
     let MergeFetch {
         checkpoint: slot,
         cursor,
@@ -530,7 +556,7 @@ pub(super) fn apply_checkpoint_page(
     let checkpoint = slot
         .clone()
         .ok_or_else(|| RemoteError::protocol("an image page arrived for no image"))?;
-    let page = match pull::CheckpointAnswer::decode(value)? {
+    let page = match answer {
         pull::CheckpointAnswer::Page(page) => page,
         // The image moved on mid-transfer: the fetch starts again on the newest one it offers.
         pull::CheckpointAnswer::Stale(offered) => {
