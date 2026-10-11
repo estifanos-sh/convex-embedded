@@ -33,7 +33,7 @@ import {
 import { base64url, unbase64url } from "../lib/base64";
 import { sha256Text } from "../lib/sha";
 import { fieldValue } from "../schema/field";
-import type { Disclosure } from "../schema/disclosure";
+import type { Disclosure, Handed } from "../schema/disclosure";
 import type { ReadAuthority } from "./cache";
 import { Value } from "./value";
 import { type End, type Interval, Intervals } from "./intervals";
@@ -108,7 +108,10 @@ export interface Paged {
 
 /** What a query reads its rows through: the store, or a system table's own rows. */
 export interface QueryStore {
-  readonly doc: Pick<DocSurface, "read" | "page" | "count" | "search">;
+  readonly doc: Pick<DocSurface, "page" | "count" | "search"> & {
+    /** A row, as the store reads it on the calling thread or a system table answers it. */
+    read(table: string, id: string): StoredDoc | undefined | Promise<StoredDoc | undefined>;
+  };
 }
 
 /** The rows a mutation staged over one table, as its queries read them. */
@@ -686,8 +689,9 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         this.recordPage(read);
         const stored = exact && watch === undefined ? beyond : inside;
         const out: StoredDoc[] = [];
+        const handed: Handed = [];
         for (const raw of read.docs) {
-          const doc = watch ? watch(raw) : raw;
+          const doc = watch ? watch(raw, handed) : raw;
           for (; next !== undefined && byOrder(next, doc) < 0; next = staged?.next().value) {
             if (!inside(next)) continue;
             if (scan?.spent) break;
@@ -817,6 +821,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const deleted = overlay === undefined ? [] : [...overlay.deleted];
     const watch = this.watcher();
     const merge = watch ? this.disclosure?.fields(this.def.name) : undefined;
+    const together: Handed = [];
     const again = this.disclosure;
     const limit = this.limitCount;
     const spec = {
@@ -862,7 +867,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
           this.meter?.read(this.def, stored);
         }
         this.tracker?.doc?.(this.def.name, stored._id);
-        const doc = watch ? watch(stored) : stored;
+        const doc = watch ? watch(stored, together) : stored;
         this.scores.set(doc._id, ranked.scores[at] ?? 0);
         if (!this.predicates.every((predicate) => predicate(doc))) continue;
         kept.push(doc);
@@ -973,11 +978,11 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   }
 
   /** Each row as the function sees it, its collaborative field reads recorded, when they are. */
-  private watcher(): ((doc: StoredDoc) => StoredDoc) | undefined {
+  private watcher(): ((doc: StoredDoc, handed: Handed) => StoredDoc) | undefined {
     const { def, disclosure } = this;
     if (disclosure === undefined || !this.hidden()) return undefined;
-    const fields = (def.mergeFields ?? []).map(({ field }) => field);
-    return (doc) => disclosure.watch(def.name, doc, fields);
+    const fields = def.mergeFields ?? [];
+    return (doc, handed) => disclosure.watch(def.name, doc, fields, handed);
   }
 
   private activeOverlay(): QueryOverlay | undefined {

@@ -1,7 +1,7 @@
 import { EmbeddedUnsupportedError } from "../lib/error";
 import type { GenericDataModel, UserIdentity } from "convex/server";
 import type { Core } from "./core";
-import { Disclosure } from "../schema/disclosure";
+import { Disclosure, type Rows } from "../schema/disclosure";
 import { Reader } from "./database";
 import { lineage } from "./doc";
 import { record } from "../lib/record";
@@ -62,52 +62,67 @@ export class Queries {
         },
       };
     let storage: FileReader | undefined;
-    // A query inside a mutation reads through the mutation's writer, which builds every field.
-    // The deployment runs a query once, so only the pass that answers is charged: a top-level
-    // pass counts on a meter of its own, and a nested pass that runs again rewinds what the last
-    // one charged its caller's (or its transaction's) meter.
+    // A query inside a mutation reads through the mutation's writer, which builds every field;
+    // any other builds a field on its handler's first read of it. The deployment runs a query
+    // once, so only the pass that answers is charged: a top-level pass counts on a meter of its
+    // own, and a nested pass that runs again (a search the store moved under) rewinds what the
+    // last one charged its caller's (or its transaction's) meter.
     const shared = options.meter ?? tx?.meter;
     const mark = shared?.mark();
     let passes = 0;
-    const { value, disclosure } = await Disclosure.run((disclosure) => {
-      if (passes++ > 0 && mark !== undefined) shared?.rewind(mark);
-      const meter = shared ?? new Meter(core.store);
-      const db =
-        tx?.writer(resolved.scope) ??
-        new Reader<GenericDataModel>(
-          core.store,
-          resolved.scope.schema,
-          tracker,
-          fn.placement === "local" ? "device" : "replicated",
-          disclosure,
-          meter,
-        );
-      return Promise.resolve(
-        fn.handler(
-          {
-            auth: { getUserIdentity: async () => options.auth ?? null },
-            db,
-            meta: {},
-            runQuery: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
-              this.run(childRef, childArgs, {
-                ...options,
-                meter,
-                argsChecked: false,
-                scope: resolved.scope,
-                allowInternal: true,
-                callerPlacement: fn.placement,
-              }),
-            get storage(): FileReader {
-              if (fn.placement === "local") {
-                throw new EmbeddedUnsupportedError("Local functions cannot access file storage.");
-              }
-              return (storage ??= new FileReader(core, tracker));
-            },
-          },
-          checked,
+    const rows: Rows = {
+      read: (table, at, fields) =>
+        core.store.doc.rows.read(
+          table,
+          at.map(({ id }) => id),
+          at.map(({ time }) => time),
+          fields,
         ),
-      );
-    });
+      held: (table, id, fields) => core.store.doc.held(table, id, fields),
+    };
+    const { value, disclosure } = await Disclosure.run(
+      (disclosure) => {
+        if (passes++ > 0 && mark !== undefined) shared?.rewind(mark);
+        const meter = shared ?? new Meter(core.store);
+        const db =
+          tx?.writer(resolved.scope) ??
+          new Reader<GenericDataModel>(
+            core.store,
+            resolved.scope.schema,
+            tracker,
+            fn.placement === "local" ? "device" : "replicated",
+            disclosure,
+            meter,
+          );
+        return Promise.resolve(
+          fn.handler(
+            {
+              auth: { getUserIdentity: async () => options.auth ?? null },
+              db,
+              meta: {},
+              runQuery: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
+                this.run(childRef, childArgs, {
+                  ...options,
+                  meter,
+                  argsChecked: false,
+                  scope: resolved.scope,
+                  allowInternal: true,
+                  callerPlacement: fn.placement,
+                }),
+              get storage(): FileReader {
+                if (fn.placement === "local") {
+                  throw new EmbeddedUnsupportedError("Local functions cannot access file storage.");
+                }
+                return (storage ??= new FileReader(core, tracker));
+              },
+            },
+            checked,
+          ),
+        );
+      },
+      new Map(),
+      rows,
+    );
     for (const [table, fields] of disclosure.read) tracker?.read?.(table, fields);
     return fn.result(value, tx !== undefined);
   }

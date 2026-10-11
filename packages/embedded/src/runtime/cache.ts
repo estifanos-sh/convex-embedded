@@ -182,7 +182,7 @@ export class Retained {
     const base = await store.doc.base.read(table, id);
     if (base === undefined) return true;
     // The comparison omits every collaborative field, so none is built.
-    const current = await store.doc.read(table, id, []);
+    const current = store.doc.read(table, id, []);
     if (current === undefined) return true;
     return !plainEqual(current, base, mergeFields.get(table), true);
   }

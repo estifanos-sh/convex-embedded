@@ -369,7 +369,22 @@ export type DocAnswer =
   | { kind: "error"; error: Error };
 
 export interface DocSurface {
-  read(table: string, id: string, merge?: readonly string[]): Promise<StoredDoc | undefined>;
+  /** One row, read on the calling thread: a handler's first read of a field builds it here. */
+  read(table: string, id: string, merge?: readonly string[]): StoredDoc | undefined;
+  /** Those of `fields`, collaborative fields of the row, that it holds, on the calling thread. */
+  held(table: string, id: string, fields: readonly string[]): string[];
+  rows: {
+    /**
+     * The rows of `table` that `ids` names with their creation `times`, in that order, with the
+     * collaborative `fields` built, on the calling thread; a row gone is left out.
+     */
+    read(
+      table: string,
+      ids: readonly string[],
+      times: readonly number[],
+      fields: readonly string[],
+    ): readonly StoredDoc[];
+  };
   /** Every read answered in order, from one snapshot, in one call. */
   batch: { read(requests: readonly DocRead[]): Promise<DocAnswer[]> };
   /** Bytes one bounded step of store work moves, which a reader of many rows pages by. */

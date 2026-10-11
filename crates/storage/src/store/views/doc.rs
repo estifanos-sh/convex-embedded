@@ -50,6 +50,17 @@ impl Doc<'_> {
         self.store.read(|txn| txn.doc_row(table, id, fields))
     }
 
+    /// The rows of `table` that `rows` names by id and creation time, in that order, with the merge
+    /// `fields` rendered: what a query's handler builds on its first read of a field of a page.
+    pub fn rows(
+        &self,
+        table: &str,
+        rows: &[(String, f64)],
+        fields: &[String],
+    ) -> Result<Page, StorageError> {
+        self.store.read(|txn| txn.doc_rows(table, rows, fields))
+    }
+
     /// Answers every read in order from one snapshot; each read fails on its own.
     pub fn read_batch(
         &self,

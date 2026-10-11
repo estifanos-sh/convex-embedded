@@ -33,6 +33,8 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
     };
     this.doc = {
       read: (table, id, merge) => binding.doc.read(table, id, merge),
+      held: (table, id, fields) => binding.doc.held(table, id, fields),
+      rows: binding.doc.rows,
       batch: binding.doc.batch,
       step: () => binding.doc.step(),
       version: binding.doc.version,

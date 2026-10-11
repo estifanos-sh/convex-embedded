@@ -132,7 +132,7 @@ const SEP = "\u0000";
 
 /** `ctx.db` for a query: reads through the store, recording each read with the tracker. */
 export class Reader<DM extends GenericDataModel> implements GenericDatabaseReader<DM> {
-  private readonly bases = new Map<string, Promise<StoredDoc | undefined>>();
+  private readonly bases = new Map<string, StoredDoc | undefined>();
 
   constructor(
     protected readonly store: StoreBinding,
@@ -263,7 +263,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     tracker?.doc?.(def.name, localId);
     const field =
       typeof witness === "object" ? ("field" in witness ? witness.field : witness.seed) : undefined;
-    const stored = await this.base(def, localId, field);
+    const stored = this.base(def, localId, field);
     tracker?.authority?.readPoint(stored !== undefined, localId);
     const available =
       witness === "none" ||
@@ -279,7 +279,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     if (!stored) return null;
     meter?.read(def, stored);
     const shownDocument =
-      (disclosed ? this.disclosure?.watch(def.name, stored, mergeFields(def)) : undefined) ??
+      (disclosed ? this.disclosure?.watch(def.name, stored, def.mergeFields ?? []) : undefined) ??
       stored;
     return witness === "observed"
       ? this.observed(shownDocument, available, observed)
@@ -302,7 +302,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
    * merge intent reads it. A field the handler never reads is never materialized: its value can
    * be the size of the field's whole history, and nothing the function observes depends on it.
    */
-  protected base(def: TableDef, id: string, field?: string) {
+  protected base(def: TableDef, id: string, field?: string): StoredDoc | undefined {
     // A table without collaborative fields reads through the store's shared row cache.
     const selected = def.mergeFields?.length ? this.disclosure?.fields(def.name) : undefined;
     if (field !== undefined && selected !== undefined && !selected.includes(field))
@@ -310,12 +310,10 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     // Keyed by the fields the read builds, so a read naming a field the row's read builds
     // already, as every field of a mutation's reads is, shares it rather than reading again.
     const key = `${def.name}${SEP}${id}${selected === undefined ? "" : `${SEP}${selected.join(SEP)}`}`;
-    let pending = this.bases.get(key);
-    if (pending) return pending;
-    const { store } = this;
-    pending = store.doc.read(def.name, id, selected);
-    this.bases.set(key, pending);
-    return pending;
+    if (this.bases.has(key)) return this.bases.get(key);
+    const stored = this.store.doc.read(def.name, id, selected);
+    this.bases.set(key, stored);
+    return stored;
   }
 
   private async witnesses(
@@ -633,7 +631,7 @@ export class Writer<DM extends GenericDataModel>
     if (kind === undefined) return undefined;
     const marked = marks(def, field);
     this.#editable(table, id, field);
-    const stored = await this.base(def, id, field);
+    const stored = this.base(def, id, field);
     const base =
       stored === undefined ? emptyMergeValue(kind, marked) : mergeSeed(stored, field, kind, marked);
     // The group names rows by their lineage ids, as the field's history does.

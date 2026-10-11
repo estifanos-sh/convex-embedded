@@ -537,6 +537,16 @@ export const BINDING_DECLARATION = {
       args: { table: "str", id: "str", merge: "str[]?" },
       returns: "Row?",
     },
+    "doc.rowsRead": {
+      mode: "sync",
+      args: { table: "str", ids: "str[]", times: "f64[]", merge: "str[]" },
+      returns: "Page",
+    },
+    "doc.held": {
+      mode: "sync",
+      args: { table: "str", id: "str", fields: "str[]" },
+      returns: "str[]",
+    },
     "doc.versionRead": { args: { table: "str", id: "str" }, returns: "i64?" },
     "doc.pageRead": { args: { spec: "ReadSpec" }, returns: "Page" },
     "doc.countRead": { args: { spec: "CountSpec" }, returns: "i64?" },

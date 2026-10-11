@@ -722,15 +722,21 @@ deployment. Where they can part, precisely:
 ### Disclosure
 
 A replicated function declares nothing about the collaborative fields it reads: what its handler
-reads is what it discloses. A query builds only the fields its handler reads of the rows it reads
-(a property read, an `in` test, an enumeration of the row's keys, or the row returned), by one
-rule on the device and the deployment (`Disclosure`, `src/schema/disclosure.ts`): a run that reads
-a field it did not build runs again building every field the last run read, and the run that
-misses none answers. On the deployment a row carries every field's rendered copy, so its run
-builds every declared field at no further read and runs once: Convex answers one paginated read
-per function, which a second run asking from a field it then read could not repeat, so a handler
-may branch on a collaborative value before it paginates. Every page run
-builds its fields; none counts rows with its fields read as empty. A field no run reads is never built and replicates as a lazy manifest, so its edits never
+reads is what it discloses. A field is built on first read, by one rule on the device and the
+deployment (`Disclosure`, `src/schema/disclosure.ts`): each row a query's handler receives is a
+plain object whose collaborative fields are accessors until their first read and data properties
+after it, so a property read, a spread, `JSON.stringify`, `structuredClone` and the row returned
+each read the fields they touch, and see what a plain row holding them would. An `in` test or an
+enumeration of the row's keys reads only which fields the row holds, which no field's value
+decides, and builds none. A first read records the field as read and builds it; the handler runs
+once. On the device that read builds the field from the store on the calling thread, in one read,
+in every row the store answered with it that holds it unread (a page's rows, a search's), so a
+page whose rows the handler reads costs one read of the store, not one a row; a row gone since the
+run read it reads as the run found it. On the deployment a row carries every field's
+rendered copy, so a read builds nothing more and a handler may branch on a collaborative value
+before it paginates. A run goes again only where the store moved under a search's rows it had
+already handed out (`Disclosure.stale`, "Search"). Every page run
+builds the fields it reads; none counts rows with its fields read as empty. A field no run reads is never built and replicates as a lazy manifest, so its edits never
 re-run the query, and a list page's work does not grow with the fields it never reads. Disclosure is the field's authorization: a device reads a field's
 history only through a page whose run reads it, so a field the application's queries withhold
 never reaches a device. A device loads every field its pages disclose as the rows land, and holds

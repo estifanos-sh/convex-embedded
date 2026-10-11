@@ -2197,17 +2197,48 @@ function requestDocRead(out: Writer, table: string, id: string, merge?: readonly
     }
   }
 }
-function requestDocVersionRead(out: Writer, table: string, id: string): void {
+function requestDocRowsRead(
+  out: Writer,
+  table: string,
+  ids: readonly string[],
+  times: readonly number[],
+  merge: readonly string[],
+): void {
   out.u32(24);
+  out.str(table);
+  out.count(ids.length);
+  for (const v0 of ids) {
+    out.str(v0);
+  }
+  out.count(times.length);
+  for (const v0 of times) {
+    out.f64(v0);
+  }
+  out.count(merge.length);
+  for (const v0 of merge) {
+    out.str(v0);
+  }
+}
+function requestDocHeld(out: Writer, table: string, id: string, fields: readonly string[]): void {
+  out.u32(25);
+  out.str(table);
+  out.str(id);
+  out.count(fields.length);
+  for (const v0 of fields) {
+    out.str(v0);
+  }
+}
+function requestDocVersionRead(out: Writer, table: string, id: string): void {
+  out.u32(26);
   out.str(table);
   out.str(id);
 }
 function requestDocPageRead(out: Writer, spec: ReadSpec): void {
-  out.u32(25);
+  out.u32(27);
   writeReadSpec(out, spec);
 }
 function requestDocCountRead(out: Writer, spec: CountSpec): void {
-  out.u32(26);
+  out.u32(28);
   writeCountSpec(out, spec);
 }
 function requestDocSearchRead(
@@ -2216,7 +2247,7 @@ function requestDocSearchRead(
   rows: number,
   merge?: readonly string[],
 ): void {
-  out.u32(27);
+  out.u32(29);
   writeSearchSpec(out, spec);
   out.u32(rows);
   if (merge === undefined || merge === null) out.byte(0);
@@ -2236,7 +2267,7 @@ function requestDocSearchRowsRead(
   version: number,
   merge?: readonly string[],
 ): void {
-  out.u32(28);
+  out.u32(30);
   out.str(table);
   out.count(ids.length);
   for (const v0 of ids) {
@@ -2257,26 +2288,26 @@ function requestDocSearchRowsRead(
   }
 }
 function requestDocReadBatch(out: Writer, requests: readonly DocReadRequest[]): void {
-  out.u32(29);
+  out.u32(31);
   out.count(requests.length);
   for (const v0 of requests) {
     writeDocReadRequest(out, v0);
   }
 }
 function requestDocStep(out: Writer): void {
-  out.u32(30);
+  out.u32(32);
 }
 function requestDocBaseRead(out: Writer, table: string, id: string): void {
-  out.u32(31);
+  out.u32(33);
   out.str(table);
   out.str(id);
 }
 function requestMergeManifestRead(out: Writer, field: FieldRef): void {
-  out.u32(32);
+  out.u32(34);
   writeFieldRef(out, field);
 }
 function requestMergeFieldHas(out: Writer, field: FieldRef): void {
-  out.u32(33);
+  out.u32(35);
   writeFieldRef(out, field);
 }
 function requestMergeFieldReadBatch(
@@ -2284,7 +2315,7 @@ function requestMergeFieldReadBatch(
   field: FieldRef,
   requests: readonly MergeRead[],
 ): void {
-  out.u32(34);
+  out.u32(36);
   writeFieldRef(out, field);
   out.count(requests.length);
   for (const v0 of requests) {
@@ -2292,35 +2323,35 @@ function requestMergeFieldReadBatch(
   }
 }
 function requestMergeFieldWriter(out: Writer, request: AuthorRequest): void {
-  out.u32(35);
+  out.u32(37);
   writeAuthorRequest(out, request);
 }
 function requestWalFenceWrite(out: Writer): void {
-  out.u32(36);
-}
-function requestGateWrite(out: Writer): void {
-  out.u32(37);
-}
-function requestGateDelete(out: Writer): void {
   out.u32(38);
 }
-function requestMaintenanceWake(out: Writer, reason: MaintenanceWake): void {
+function requestGateWrite(out: Writer): void {
   out.u32(39);
+}
+function requestGateDelete(out: Writer): void {
+  out.u32(40);
+}
+function requestMaintenanceWake(out: Writer, reason: MaintenanceWake): void {
+  out.u32(41);
   writeMaintenanceWake(out, reason);
 }
 function requestMaintenanceStep(out: Writer, frames: number): void {
-  out.u32(40);
+  out.u32(42);
   out.u32(frames);
 }
 function requestMaintenanceDue(out: Writer): void {
-  out.u32(41);
+  out.u32(43);
 }
 function requestResultRead(out: Writer, key: string): void {
-  out.u32(42);
+  out.u32(44);
   out.str(key);
 }
 function requestResultSince(out: Writer, key: string, known?: Uint8Array): void {
-  out.u32(43);
+  out.u32(45);
   out.str(key);
   if (known === undefined || known === null) out.byte(0);
   else {
@@ -2329,43 +2360,43 @@ function requestResultSince(out: Writer, key: string, known?: Uint8Array): void 
   }
 }
 function requestResultDelete(out: Writer, key: string): void {
-  out.u32(44);
+  out.u32(46);
   out.str(key);
 }
 function requestIdWrite(out: Writer, mapping: IdMapping): void {
-  out.u32(45);
+  out.u32(47);
   writeIdMapping(out, mapping);
 }
 function requestIdRead(out: Writer, table: string, localId: string): void {
-  out.u32(46);
+  out.u32(48);
   out.str(table);
   out.str(localId);
 }
 function requestIdPending(out: Writer, table: string, localId: string): void {
-  out.u32(47);
+  out.u32(49);
   out.str(table);
   out.str(localId);
 }
 function requestIdHostedRead(out: Writer, table: string, convexId: string): void {
-  out.u32(48);
+  out.u32(50);
   out.str(table);
   out.str(convexId);
 }
 function requestIdHostedPeek(out: Writer, table: string, convexId: string): void {
-  out.u32(49);
+  out.u32(51);
   out.str(table);
   out.str(convexId);
 }
 function requestIdHostedAny(out: Writer, table: string): void {
-  out.u32(50);
+  out.u32(52);
   out.str(table);
 }
 function requestIdHostedLength(out: Writer, table: string): void {
-  out.u32(51);
+  out.u32(53);
   out.str(table);
 }
 function requestIdList(out: Writer, table: string, after: string | undefined, limit: number): void {
-  out.u32(52);
+  out.u32(54);
   out.str(table);
   if (after === undefined || after === null) out.byte(0);
   else {
@@ -2375,48 +2406,48 @@ function requestIdList(out: Writer, table: string, after: string | undefined, li
   out.u32(limit);
 }
 function requestFileStage(out: Writer): void {
-  out.u32(53);
+  out.u32(55);
 }
 function requestFileAppend(out: Writer, stage: number, piece: Uint8Array): void {
-  out.u32(54);
+  out.u32(56);
   out.i64(stage);
   out.bytes(piece);
 }
 function requestFileDiscard(out: Writer, stage: number): void {
-  out.u32(55);
+  out.u32(57);
   out.i64(stage);
 }
 function requestFileWrite(out: Writer, stage: number, input: FileStoreInput): void {
-  out.u32(56);
+  out.u32(58);
   out.i64(stage);
   writeFileStoreInput(out, input);
 }
 function requestFileBody(out: Writer, sha256: string): void {
-  out.u32(57);
+  out.u32(59);
   out.str(sha256);
 }
 function requestFileChunk(out: Writer, content: number, index: number): void {
-  out.u32(58);
+  out.u32(60);
   out.i64(content);
   out.u32(index);
 }
 function requestFileRead(out: Writer, storageId: string): void {
-  out.u32(59);
+  out.u32(61);
   out.str(storageId);
 }
 function requestFileDelete(out: Writer, storageId: string): void {
-  out.u32(60);
+  out.u32(62);
   out.str(storageId);
 }
 function requestFileList(out: Writer, walk: Walk): void {
-  out.u32(61);
+  out.u32(63);
   writeWalk(out, walk);
 }
 function requestFileWaiting(out: Writer): void {
-  out.u32(62);
+  out.u32(64);
 }
 function requestUploadList(out: Writer, after: string | undefined, limit: number): void {
-  out.u32(63);
+  out.u32(65);
   if (after === undefined || after === null) out.byte(0);
   else {
     out.byte(1);
@@ -2425,82 +2456,82 @@ function requestUploadList(out: Writer, after: string | undefined, limit: number
   out.u32(limit);
 }
 function requestScheduleWrite(out: Writer, job: ScheduledJob): void {
-  out.u32(64);
+  out.u32(66);
   writeScheduledJob(out, job);
 }
 function requestScheduleList(out: Writer, walk: Walk): void {
-  out.u32(65);
+  out.u32(67);
   writeWalk(out, walk);
 }
 function requestScheduleJobRead(out: Writer, jobId: string): void {
-  out.u32(66);
+  out.u32(68);
   out.str(jobId);
 }
 function requestScheduleWakeRead(out: Writer, local: boolean): void {
-  out.u32(67);
+  out.u32(69);
   out.bool(local);
 }
 function requestScheduleLeaseWrite(out: Writer, nowMs: number, local: boolean): void {
-  out.u32(68);
+  out.u32(70);
   out.i64(nowMs);
   out.bool(local);
 }
 function requestScheduleComplete(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(69);
+  out.u32(71);
   out.str(jobId);
   out.i64(nowMs);
 }
 function requestScheduleFail(out: Writer, jobId: string, nowMs: number, error: string): void {
-  out.u32(70);
+  out.u32(72);
   out.str(jobId);
   out.i64(nowMs);
   out.str(error);
 }
 function requestScheduleCancel(out: Writer, jobId: string, nowMs: number, local: boolean): void {
-  out.u32(71);
+  out.u32(73);
   out.str(jobId);
   out.i64(nowMs);
   out.bool(local);
 }
 function requestFenceWrite(out: Writer): void {
-  out.u32(72);
+  out.u32(74);
 }
 function requestRemoteStart(out: Writer, options: RemoteOptions): void {
-  out.u32(73);
+  out.u32(75);
   writeRemoteOptions(out, options);
 }
 function requestRemoteClose(out: Writer): void {
-  out.u32(74);
+  out.u32(76);
 }
 function requestRemotePull(out: Writer, localProgress: boolean): void {
-  out.u32(75);
+  out.u32(77);
   out.bool(localProgress);
 }
 function requestRemoteIdentity(out: Writer): void {
-  out.u32(76);
+  out.u32(78);
 }
 function requestRemoteScopeWrite(out: Writer, scope: Scope): void {
-  out.u32(77);
+  out.u32(79);
   writeScope(out, scope);
 }
 function requestRemoteNext(out: Writer): void {
-  out.u32(78);
+  out.u32(80);
 }
 function requestRemoteAnswer(out: Writer, id: number, reply: Uint8Array): void {
-  out.u32(79);
+  out.u32(81);
   out.u32(id);
   out.bytes(reply);
 }
 function requestRemoteFrame(out: Writer, message: string): void {
-  out.u32(80);
+  out.u32(82);
   out.str(message);
 }
 function requestRemoteClosed(out: Writer, reason: string): void {
-  out.u32(81);
+  out.u32(83);
   out.str(reason);
 }
 function requestRemoteWake(out: Writer): void {
-  out.u32(82);
+  out.u32(84);
 }
 
 export interface NativeClock {
@@ -2684,6 +2715,13 @@ class MutationCalls implements NativeMutation {
 
 export interface NativeDoc {
   read(table: string, id: string, merge?: readonly string[]): Row | null;
+  rowsRead(
+    table: string,
+    ids: readonly string[],
+    times: readonly number[],
+    merge: readonly string[],
+  ): Page;
+  held(table: string, id: string, fields: readonly string[]): string[];
   versionRead(table: string, id: string): Promise<number | null>;
   pageRead(spec: ReadSpec): Promise<Page>;
   countRead(spec: CountSpec): Promise<number | null>;
@@ -2707,6 +2745,23 @@ class DocCalls implements NativeDoc {
     requestDocRead(out, table, id, merge);
     return Reader.reply(this.transport.callSync(out.finish()), (input) =>
       input.bool() ? readRow(input) : null,
+    );
+  }
+  rowsRead(
+    table: string,
+    ids: readonly string[],
+    times: readonly number[],
+    merge: readonly string[],
+  ): Page {
+    const out = new Writer();
+    requestDocRowsRead(out, table, ids, times, merge);
+    return Reader.reply(this.transport.callSync(out.finish()), (input) => readPage(input));
+  }
+  held(table: string, id: string, fields: readonly string[]): string[] {
+    const out = new Writer();
+    requestDocHeld(out, table, id, fields);
+    return Reader.reply(this.transport.callSync(out.finish()), (input) =>
+      input.list(() => input.str()),
     );
   }
   async versionRead(table: string, id: string): Promise<number | null> {

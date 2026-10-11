@@ -133,6 +133,18 @@ impl Txn<'_> {
         self.rows_read(&runtime, rows, merge).map(Some)
     }
 
+    /// The stored rows of `table` that `rows` names by id and creation time, in that order, with
+    /// the merge fields `merge` names rendered; a row gone since is left out.
+    pub(super) fn doc_rows(
+        &self,
+        table: &str,
+        rows: &[(String, f64)],
+        merge: &[String],
+    ) -> Result<Page, StorageError> {
+        let runtime = self.store().runtime(table)?;
+        self.rows_read(&runtime, rows, Some(merge))
+    }
+
     fn version(&self) -> Result<i64, StorageError> {
         Ok(i64::try_from(self.driver.version()?).unwrap_or(i64::MAX))
     }

@@ -1,51 +1,94 @@
 import { record } from "../lib/record";
 
+/** One collaborative field a table declares, as a row handed to a handler carries it. */
+export interface Declared {
+  readonly field: string;
+  /** A field the row may not hold at all, so whether it does is the store's to say. */
+  readonly optional?: boolean;
+}
+
+/** One row the store holds, by id and creation time. */
+export interface RowAt {
+  readonly id: string;
+  readonly time: number;
+}
+
+/** The store a run builds fields from on first read, on the calling thread. */
+export interface Rows {
+  /** The rows `at` names with `fields` built, in that order; a row gone since is left out. */
+  read(
+    table: string,
+    at: readonly RowAt[],
+    fields: readonly string[],
+  ): readonly Record<string, unknown>[];
+  /** Those of `fields` the row holds. */
+  held(table: string, id: string, fields: readonly string[]): readonly string[];
+}
+
+/** Rows handed to the handler together, from one read: a first read of a field builds it in all. */
+export type Handed = object[];
+
+/** A top-level key holding collaborative fields: the fields under it, and whether a row may lack it. */
+interface Root {
+  readonly key: string;
+  readonly names: readonly string[];
+  readonly optional: boolean;
+}
+
+/** A row handed out: what it was read as, and each collaborative key not yet read. */
+interface Held {
+  readonly table: string;
+  readonly at: RowAt;
+  readonly fields: Record<string, unknown>;
+  /** Each key not yet read, with the fields under it. */
+  readonly pending: Map<string, readonly string[]>;
+  /** The rows it was handed with, itself among them. */
+  readonly handed: Handed;
+}
+
 /**
  * The collaborative fields a replicated query reads, derived from its handler rather than
- * declared. A run builds the fields its disclosure names and hands every row through `watch`,
- * which records each collaborative field the handler reads of it, reading the row's keys
- * included; a read of a field the run did not build marks it missed, so its outcome stands on a
- * field that was never built and the query runs again building every field the last run read.
- * The run that misses nothing discloses exactly what its handler read, by the same rule on the
- * device and on the deployment: a field it never reads is never built, and an edit of it never
- * runs the query again.
+ * declared. Each row the handler receives carries its collaborative fields as accessors: the
+ * first read of one records it as read and builds it, through `rows` unless the run built it
+ * already, in every row handed with it, and from then on it is a plain data property. A field
+ * the handler never reads is never built, and an edit of it never runs the query again. The
+ * handler runs once; a run asks to run again only when a search's store moved under rows it had
+ * already handed out (`stale`).
  */
 export class Disclosure {
   readonly #built: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly #rows: Rows | undefined;
   readonly #read = new Map<string, Set<string>>();
-  /** Each watched row: what it wraps, and the fields that returning it reads. */
-  readonly #rows = new WeakMap<
-    object,
-    { target: object; table: string; declared: readonly string[] }
-  >();
-  #missed = false;
+  readonly #layouts = new WeakMap<readonly Declared[], readonly Root[]>();
+  /** Each row handed out, by the object the handler received. */
+  readonly #held = new WeakMap<object, Held>();
+  #stale = false;
 
-  constructor(built: ReadonlyMap<string, ReadonlySet<string>> = new Map()) {
+  constructor(built: ReadonlyMap<string, ReadonlySet<string>> = new Map(), rows?: Rows) {
     this.#built = built;
+    this.#rows = rows;
   }
 
   /**
-   * Runs `pass` until a run misses no field and read nothing the store moved under it, each
-   * with the fields the last one read, the first with `built`. A pass that throws after a miss
-   * threw on a field that was never built or a read that was never whole, so only a run that
-   * missed nothing answers with its own outcome.
+   * Runs `pass` with the fields `built` names already built and every other one built from `rows`
+   * on first read, again only while a run read a search the store moved under; a pass that throws
+   * after that threw on a read that was never whole.
    */
   static async run(
     pass: (disclosure: Disclosure) => Promise<unknown>,
     built: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+    rows?: Rows,
   ): Promise<{ value: unknown; disclosure: Disclosure }> {
-    let disclosure = new Disclosure(built);
     for (;;) {
+      const disclosure = new Disclosure(built, rows);
       let value: unknown;
       try {
         value = disclosure.#settle(await pass(disclosure));
       } catch (error) {
-        if (!disclosure.#missed) throw error;
-        disclosure = disclosure.#next();
+        if (!disclosure.#stale) throw error;
         continue;
       }
-      if (!disclosure.#missed) return { value, disclosure };
-      disclosure = disclosure.#next();
+      if (!disclosure.#stale) return { value, disclosure };
     }
   }
 
@@ -64,66 +107,164 @@ export class Disclosure {
     return [...(this.#read.get(table) ?? [])].sort();
   }
 
-  /** `document` recording each of `declared`, `table`'s collaborative fields, the handler reads. */
-  watch<T extends object>(table: string, document: T, declared: readonly string[]): T {
-    if (declared.length === 0) return document;
-    const mark = (property: PropertyKey): void => {
-      if (typeof property !== "string") return;
-      for (const field of declared) if (root(field) === property) this.#mark(table, field);
+  /**
+   * `document` as the handler receives it: a plain object with the keys a row holding its fields
+   * holds, each top-level key holding one of `declared`, `table`'s collaborative fields, an
+   * accessor that records the fields under it as read and builds them on first read when the run
+   * did not, in every row of `handed` that holds them unread; a row gone by then reads as the run
+   * found it.
+   */
+  watch<T extends Record<string, unknown>>(
+    table: string,
+    document: T,
+    declared: readonly Declared[],
+    handed?: Handed,
+  ): T;
+  watch(
+    table: string,
+    fields: Record<string, unknown>,
+    declared: readonly Declared[],
+    handed: Handed = [],
+  ): Record<string, unknown> {
+    const id = fields._id;
+    const time = fields._creationTime;
+    if (declared.length === 0 || typeof id !== "string" || typeof time !== "number") return fields;
+    const rows = this.#rows;
+    const roots = this.#roots(declared);
+    // A row the run did not build holds none of its collaborative fields' values, so the store
+    // says which optional ones it holds; a required one it always holds.
+    const unsure = roots
+      .filter(({ key, optional }) => optional && !Object.hasOwn(fields, key))
+      .flatMap(({ names }) => names);
+    const held = new Set(
+      unsure.length === 0 || rows === undefined ? [] : rows.held(table, id, unsure),
+    );
+    const pending = new Map<string, readonly string[]>();
+    for (const { key, names, optional } of roots) {
+      const holds =
+        Object.hasOwn(fields, key) ||
+        (rows !== undefined && (!optional || names.some((field) => held.has(field))));
+      if (holds) pending.set(key, names);
+    }
+    const row: Record<string, unknown> = {};
+    const place = (key: string): void => {
+      if (!pending.has(key)) {
+        row[key] = fields[key];
+        return;
+      }
+      Object.defineProperty(row, key, {
+        get: () => {
+          this.#take(row, [key]);
+          return row[key];
+        },
+        set: (value: unknown) => this.#give(row, key, value),
+        enumerable: true,
+        configurable: true,
+      });
     };
-    const watched = new Proxy(document, {
-      get(target, property, receiver) {
-        mark(property);
-        return Reflect.get(target, property, receiver);
-      },
-      has(target, property) {
-        mark(property);
-        return Reflect.has(target, property);
-      },
-      getOwnPropertyDescriptor(target, property) {
-        mark(property);
-        return Reflect.getOwnPropertyDescriptor(target, property);
-      },
-      // Enumerating the row's keys reads every field it could hold.
-      ownKeys: (target) => {
-        for (const field of declared) this.#mark(table, field);
-        return Reflect.ownKeys(target);
-      },
-    });
-    this.#rows.set(watched, { target: document, table, declared });
-    return watched;
+    // A row the store builds holds its fields in name order, a collaborative one among the rest:
+    // one the stored row lacks takes its place among the stored keys, which are in that order.
+    const absent = [...pending.keys()].filter((key) => !Object.hasOwn(fields, key));
+    let next = 0;
+    for (const key of Object.keys(fields)) {
+      for (; next < absent.length && (absent[next] ?? "") < key; next += 1)
+        place(absent[next] ?? "");
+      place(key);
+    }
+    for (; next < absent.length; next += 1) place(absent[next] ?? "");
+    handed.push(row);
+    this.#held.set(row, { table, at: { id, time }, fields, pending, handed });
+    return row;
   }
 
   /** A read the store moved under after the handler took some of it: the run goes again. */
   stale(): void {
-    this.#missed = true;
+    this.#stale = true;
+  }
+
+  /**
+   * Reads `keys` of `row`, recording the fields under each as read and building, in one read of
+   * the store, each in every row handed with it that holds it unread, when the run did not.
+   */
+  #take(row: object, keys: readonly string[]): void {
+    const held = this.#held.get(row);
+    if (held === undefined) return;
+    const { table } = held;
+    const wanted = keys.filter((key) => held.pending.has(key));
+    const names = wanted.flatMap((key) => held.pending.get(key) ?? []);
+    for (const field of names) this.#mark(table, field);
+    const built = this.#built.get(table);
+    const rows = this.#rows;
+    if (rows === undefined || names.every((field) => built?.has(field) === true)) {
+      for (const key of wanted) this.#give(row, key, held.fields[key]);
+      return;
+    }
+    const sharing = held.handed.flatMap((other) => {
+      const state = this.#held.get(other);
+      return state !== undefined && wanted.some((key) => state.pending.has(key))
+        ? [{ other, state }]
+        : [];
+    });
+    const found = rows.read(
+      table,
+      sharing.map(({ state }) => state.at),
+      names,
+    );
+    const read = new Map(found.map((built) => [built._id, built]));
+    for (const { other, state } of sharing) {
+      const source = read.get(state.at.id) ?? state.fields;
+      for (const key of wanted) if (state.pending.has(key)) this.#give(other, key, source[key]);
+    }
+  }
+
+  /** `key` of a handed row as a plain data property holding `value`, read from then on. */
+  #give(row: object, key: string, value: unknown): void {
+    this.#held.get(row)?.pending.delete(key);
+    Object.defineProperty(row, key, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+
+  /** `declared` grouped by the top-level key each field sits under, in key order, kept per table. */
+  #roots(declared: readonly Declared[]): readonly Root[] {
+    const known = this.#layouts.get(declared);
+    if (known !== undefined) return known;
+    const grouped = new Map<string, Declared[]>();
+    for (const field of declared) {
+      const under = grouped.get(root(field.field)) ?? [];
+      under.push(field);
+      grouped.set(root(field.field), under);
+    }
+    const roots = [...grouped]
+      .map(([key, under]) => ({
+        key,
+        names: under.map(({ field }) => field),
+        optional: under.every(({ optional }) => optional === true),
+      }))
+      .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
+    this.#layouts.set(declared, roots);
+    return roots;
   }
 
   #mark(table: string, field: string): void {
     const read = this.#read.get(table) ?? new Set<string>();
     read.add(field);
     this.#read.set(table, read);
-    if (this.#built.get(table)?.has(field) !== true) this.#missed = true;
-  }
-
-  #next(): Disclosure {
-    const built = new Map<string, Set<string>>();
-    for (const [table, fields] of [...this.#built, ...this.#read]) {
-      built.set(table, new Set([...(built.get(table) ?? []), ...fields]));
-    }
-    return new Disclosure(built);
   }
 
   /**
    * The result as it leaves the handler: a row it returns reads every field it carries, and
-   * stands as the row itself, so the result is plain data to serialize, clone, or post.
+   * stands as a plain copy of itself, so the result is plain data to serialize, clone, or post.
    */
   #settle(value: unknown): unknown {
     if (typeof value !== "object" || value === null) return value;
-    const row = this.#rows.get(value);
-    if (row !== undefined) {
-      for (const field of row.declared) this.#mark(row.table, field);
-      return row.target;
+    const held = this.#held.get(value);
+    if (held !== undefined) {
+      this.#take(value, [...held.pending.keys()]);
+      return { ...value };
     }
     if (Array.isArray(value)) {
       let copy: unknown[] | undefined;

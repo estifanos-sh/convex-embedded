@@ -265,6 +265,7 @@ export class Capture implements HostedWriter {
     const rows = values.map((value) => projectWireDoc(this.installation.placements, table, value));
     const merge = this.installation.mergeFields.get(table) ?? new Map();
     const declared = [...merge.keys()];
+    const watched = declared.map((field) => ({ field }));
     const required = new Map(
       [...merge].flatMap(([field, definition]) =>
         definition.optional !== true ? [[field, definition]] : [],
@@ -324,7 +325,7 @@ export class Capture implements HostedWriter {
           ...Capture.#sync(values[index]?.[SYNC_FIELD]),
         });
       }
-      return this.disclosure?.watch(table, materialized, declared) ?? materialized;
+      return this.disclosure?.watch(table, materialized, watched) ?? materialized;
     });
   }
 

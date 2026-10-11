@@ -1045,6 +1045,43 @@ impl Handler for EmbeddedStore {
         Ok(self.remote().doc().base(&table, &id)?)
     }
 
+    fn doc_rows_read(
+        &self,
+        table: String,
+        ids: Vec<String>,
+        times: Vec<f64>,
+        merge: Vec<String>,
+    ) -> Result<Page, Failure> {
+        if ids.len() != times.len() {
+            return Err(StorageError::Unsatisfiable(
+                "a read of rows names each id with its creation time".to_owned(),
+            )
+            .into());
+        }
+        let rows = ids.into_iter().zip(times).collect::<Vec<_>>();
+        Page::try_from(self.doc().rows(&table, &rows, &merge)?)
+    }
+
+    fn doc_held(
+        &self,
+        table: String,
+        id: String,
+        fields: Vec<String>,
+    ) -> Result<Vec<String>, Failure> {
+        let mut held = Vec::with_capacity(fields.len());
+        for field in fields {
+            if self
+                .merge()
+                .manifest()
+                .read(&FieldAt::new(&table, &id, &field))?
+                .is_some()
+            {
+                held.push(field);
+            }
+        }
+        Ok(held)
+    }
+
     fn merge_manifest_read(&self, field: FieldRef) -> Result<Option<Manifest>, Failure> {
         Ok(self
             .merge()
