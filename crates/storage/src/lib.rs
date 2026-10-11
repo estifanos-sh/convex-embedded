@@ -20,7 +20,7 @@ pub use contract::{
     WIRE_ENDPOINT_PUSH, WIRE_HISTORY_FIELDS, WIRE_INBOX_PAGES, WIRE_PAGE_BATCH, WIRE_PAGE_ROWS,
     WIRE_REASON_CHARS,
 };
-pub use error::StorageError;
+pub use error::{panic_message, StorageError};
 pub use field::commands;
 pub use field::{
     MergeAuthorPlan, MergeFieldAuthorRequest, MergeObjectEntry, MergeRead, MergeReadAnswer,

@@ -198,11 +198,7 @@ impl EmbeddedStore {
     #[inline(never)]
     pub fn panicked(&self, panic: &(dyn std::any::Any + Send)) -> StorageError {
         self.driver.end();
-        let message = panic
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-            .unwrap_or("a panic without a message");
+        let message = crate::panic_message(panic).unwrap_or("a panic without a message");
         StorageError::Invariant(format!("a store job panicked: {message}"))
     }
 

@@ -23,11 +23,7 @@ pub struct RemoteExit {
 impl RemoteExit {
     /// A panic that ended the actor, with where it was raised when the hook saw it.
     fn panic(payload: &(dyn std::any::Any + Send), location: Option<String>) -> Self {
-        let reason = payload
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-            .unwrap_or("non-string panic payload");
+        let reason = storage::panic_message(payload).unwrap_or("non-string panic payload");
         let location = location.map_or_default(|at| format!(" at {at}"));
         Self {
             code: "EMBEDDED_REPLICATION",

@@ -192,3 +192,13 @@ impl From<merge::EncodeError> for StorageError {
         Self::Inadmissible(refusal)
     }
 }
+
+/// What a panic's payload says, when it carries a message: a store job's and the remote actor's
+/// alike.
+#[must_use]
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> Option<&str> {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+}
