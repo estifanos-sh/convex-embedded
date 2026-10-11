@@ -3,9 +3,9 @@ use std::collections::hash_map::Entry;
 use super::batch::BatchRows;
 use super::references::References;
 use super::{
-    millis, origin_key, resolve_pending_commit_ts, wall_ns, Arc, ColValue, CommitOptions,
-    CommitResult, DeleteIn, DocWrite, EmbeddedStore, FieldAt, FxHashMap, Ident, Page, ReadSpec,
-    StorageError, TableDef, TablePlacement, Txn, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
+    millis, resolve_pending_commit_ts, wall_ns, Arc, ColValue, CommitOptions, CommitResult,
+    DeleteIn, DocWrite, EmbeddedStore, FieldAt, FxHashMap, Ident, Page, ReadSpec, StorageError,
+    TableDef, TablePlacement, Txn, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
 use crate::data::Data;
 use crate::keyspace::documents::{Doc, Documents, Hit, Layout, Path, Scan};
@@ -610,13 +610,7 @@ impl Txn<'_> {
     fn origin_merge_effects_write(&self, result: &CommitResult) -> Result<(), StorageError> {
         for op in &result.merge_ops {
             self.origin_record_put(
-                &origin_key(&[
-                    result.commit_seq.to_be_bytes().as_slice(),
-                    op.table.as_bytes(),
-                    op.row_id.as_bytes(),
-                    op.field.as_bytes(),
-                    op.effect_id.as_slice(),
-                ]),
+                op.effect_id.as_slice(),
                 &crate::types::Origin::MergeEffect {
                     commit_seq: result.commit_seq,
                 },

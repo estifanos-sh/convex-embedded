@@ -10,6 +10,28 @@ const SIGN: u64 = 0x8000_0000_0000_0000;
 /// The first lead byte of a multi-byte [`Key::ordinal`].
 const ORDINAL: u8 = 0xF8;
 
+/// The prefixes a packed text field ([`Key::packed`]) recognizes before a client's mutation id,
+/// by tag: the id itself, and a push envelope's watermark.
+const PACKED: [&str; 2] = ["", "push_envelope:"];
+
+/// The tag of a packed text field held as its text.
+const PACKED_TEXT: u8 = 0;
+
+/// A client's mutation id, `client:<uuid>:<n>` with its uuid in lowercase hyphenated form and
+/// `n` a decimal without leading zeros: its uuid's sixteen bytes and `n`, or `None` for any
+/// other text.
+fn client_id(text: &str) -> Option<([u8; 16], u64)> {
+    let rest = text.strip_prefix("client:")?;
+    let (uuid, n) = rest.split_once(':')?;
+    let parsed = uuid::Uuid::try_parse(uuid).ok()?;
+    let mut buffer = uuid::Uuid::encode_buffer();
+    let digits = n.bytes().all(|byte| byte.is_ascii_digit()) && (n == "0" || !n.starts_with('0'));
+    if !digits || parsed.hyphenated().encode_lower(&mut buffer) != uuid {
+        return None;
+    }
+    Some((*parsed.as_bytes(), n.parse().ok()?))
+}
+
 /// A key being built, field by field.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Key(Vec<u8>);
@@ -73,6 +95,20 @@ impl Key {
     #[must_use]
     pub(crate) fn int(self, value: i64) -> Self {
         self.fixed(&(value.cast_unsigned() ^ SIGN).to_be_bytes())
+    }
+
+    /// A text field whose common shapes pack to bytes: a client's mutation id, alone or after a
+    /// prefix [`PACKED`] names, is its uuid's sixteen bytes and its sequence; any other text is
+    /// itself. Each reads back as the text it was.
+    #[must_use]
+    pub(crate) fn packed(self, value: &str) -> Self {
+        for (at, prefix) in PACKED.iter().enumerate() {
+            if let Some((uuid, n)) = value.strip_prefix(prefix).and_then(client_id) {
+                let tag = u8::try_from(at + 1).unwrap_or(u8::MAX);
+                return self.tag(tag).fixed(&uuid).ordinal(n);
+            }
+        }
+        self.tag(PACKED_TEXT).text(value)
     }
 
     /// One tag byte, for a field whose values are few and fixed.
@@ -168,6 +204,21 @@ impl<'a> Fields<'a> {
     /// A text field [`Key::text`] wrote.
     pub(crate) fn text(&mut self) -> Result<String, StorageError> {
         String::from_utf8(self.bytes()?).map_err(|_| corrupt("a text key field"))
+    }
+
+    /// A field [`Key::packed`] wrote, as its text.
+    pub(crate) fn packed(&mut self) -> Result<String, StorageError> {
+        let tag = self.tag()?;
+        if tag == PACKED_TEXT {
+            return self.text();
+        }
+        let prefix = PACKED
+            .get(usize::from(tag) - 1)
+            .ok_or_else(|| corrupt("a packed key field"))?;
+        let uuid =
+            uuid::Uuid::from_slice(self.fixed(16)?).map_err(|_| corrupt("a packed key field"))?;
+        let n = self.ordinal()?;
+        Ok(format!("{prefix}client:{}:{n}", uuid.hyphenated()))
     }
 
     /// The bytes not read yet.

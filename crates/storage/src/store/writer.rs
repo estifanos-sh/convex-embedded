@@ -12,14 +12,27 @@ impl Txn<'_> {
 
     fn merge_writer_state_keyed(
         &self,
-        key: &str,
+        key: &[u8; 32],
     ) -> Result<Option<MergeWriterState>, StorageError> {
         if let Some(reserved) = self.store().merge_writer_reserved.lock().get(key) {
             return Ok(Some(reserved.clone()));
         }
-        self.bootstrap_read(key)?
+        self.driver
+            .keys(&mut |keys| keys.writer_read(key))?
             .map(|encoded| MergeWriterState::decode(&encoded))
             .transpose()
+    }
+
+    fn merge_writer_state_put(
+        &self,
+        key: &[u8; 32],
+        state: &MergeWriterState,
+    ) -> Result<(), StorageError> {
+        let encoded = state.encode();
+        self.driver.keys(&mut |keys| {
+            keys.writer_write(key, &encoded);
+            Ok(())
+        })
     }
 
     /// Advance a field's writer past a locally authored group as its effect is appended, in the
@@ -43,11 +56,11 @@ impl Txn<'_> {
             return Ok(());
         }
         state.next_counter = counter.checked_add(1);
-        self.write_bootstrap(&key, &state.encode())?;
+        self.merge_writer_state_put(&key, &state)?;
         if counter == 0 {
             self.write_bootstrap(
                 &MergeWriterState::binding(&identity_key, &state.actor),
-                key.as_bytes(),
+                &key,
             )?;
         }
         self.merge_writer_state_stage(key, state);
@@ -61,22 +74,18 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let identity_key = self.identity_key.read();
         let key = MergeWriterState::key(&identity_key, at);
-        self.write_bootstrap(&key, &state.encode())?;
+        self.merge_writer_state_put(&key, state)?;
         self.write_bootstrap(
             &MergeWriterState::binding(&identity_key, &state.actor),
-            key.as_bytes(),
+            &key,
         )?;
         self.merge_writer_state_stage(key, state.clone());
         Ok(())
     }
 
     /// Replace a field's reserved writer state, remembering what it replaced for a rollback.
-    fn merge_writer_state_stage(&self, key: String, state: MergeWriterState) {
-        let previous = self
-            .store()
-            .merge_writer_reserved
-            .lock()
-            .insert(key.clone(), state);
+    fn merge_writer_state_stage(&self, key: [u8; 32], state: MergeWriterState) {
+        let previous = self.store().merge_writer_reserved.lock().insert(key, state);
         self.store()
             .merge_writer_staged
             .lock()
@@ -110,11 +119,11 @@ impl Txn<'_> {
         for actor in actors {
             let binding = format!("{bindings}{}", hex(&actor));
             match self.bootstrap_read(&binding)? {
-                Some(bound) if bound != key.as_bytes() => {
+                Some(bound) if bound != key => {
                     return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
                 }
                 Some(_) => {}
-                None => self.write_bootstrap(&binding, key.as_bytes())?,
+                None => self.write_bootstrap(&binding, &key)?,
             }
         }
         Ok(())

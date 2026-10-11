@@ -612,12 +612,26 @@ impl Documents<'_, '_> {
     /// The creation time of the row `id` holds and, when the table has indexes, its declared
     /// columns' order keys, read from the stored bytes where the engine keeps them, never
     /// copied out whole.
-    fn fetch_keys(&mut self, prefix: &Key, id: &str) -> Result<Option<RowKeys>, StorageError> {
-        let key = self.row_key(prefix, id);
+    /// The creation time and column keys of the row at `key`. With `unless`, `None` when the row
+    /// holds exactly those bytes, and `Some(None)` when it holds none.
+    #[expect(
+        clippy::option_option,
+        reason = "a row that holds the bytes and one that holds nothing differ"
+    )]
+    fn fetch_keys(
+        &mut self,
+        key: &Key,
+        unless: Option<&[u8]>,
+    ) -> Result<Option<Option<RowKeys>>, StorageError> {
         let indexed = !self.layout.indexes.is_empty();
         let layout = &self.layout;
         let mut held = None;
+        let mut same = false;
         self.keys.read_with(key.as_bytes(), &mut |value| {
+            if unless == Some(value) {
+                same = true;
+                return;
+            }
             held = Some(stored_time(value).and_then(|time| {
                 let cols = if indexed {
                     layout.cols(value.get(8..).unwrap_or_default())?
@@ -627,7 +641,10 @@ impl Documents<'_, '_> {
                 Ok((time, cols))
             }));
         })?;
-        held.transpose()
+        if same {
+            return Ok(None);
+        }
+        held.transpose().map(Some)
     }
 
     pub(crate) fn read(&mut self, id: &str) -> Result<Option<Doc>, StorageError> {
@@ -647,7 +664,13 @@ impl Documents<'_, '_> {
         let prefix = self
             .partition(true)?
             .ok_or_else(|| decoded("a partition"))?;
-        let old = self.fetch_keys(&prefix, id)?;
+        let encoded = doc.encode();
+        let row = self.row_key(&prefix, id);
+        // A write of the bytes the row holds (a collaborative field's edit, which the row does
+        // not carry) changes no entry: nothing is written.
+        let Some(old) = self.fetch_keys(&row, Some(&encoded))? else {
+            return Ok(());
+        };
         for index in &self.layout.indexes {
             let base = self
                 .index_prefix(&prefix, index, true)?
@@ -672,8 +695,7 @@ impl Documents<'_, '_> {
             None => self.write_order(&prefix, id, doc.creation_time),
         }
         self.search_write(&prefix, id, Some(doc))?;
-        let row = self.row_key(&prefix, id);
-        self.keys.write(row.into_bytes(), doc.encode());
+        self.keys.write(row.into_bytes(), encoded);
         Ok(())
     }
 
@@ -706,6 +728,9 @@ impl Documents<'_, '_> {
         let Some(mut doc) = self.fetch(&prefix, id)? else {
             return Ok(false);
         };
+        if doc.data == data {
+            return Ok(true);
+        }
         doc.data = data;
         self.search_write(&prefix, id, Some(&doc))?;
         let row = self.row_key(&prefix, id);
@@ -719,7 +744,8 @@ impl Documents<'_, '_> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(false);
         };
-        let Some((creation_time, cols)) = self.fetch_keys(&prefix, id)? else {
+        let row = self.row_key(&prefix, id);
+        let Some((creation_time, cols)) = self.fetch_keys(&row, None)?.flatten() else {
             return Ok(false);
         };
         for index in &self.layout.indexes {

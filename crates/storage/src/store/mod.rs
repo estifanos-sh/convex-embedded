@@ -199,10 +199,10 @@ pub struct EmbeddedStore {
     /// advances a field's actor counter here and writes nothing; the counter becomes durable in
     /// the transaction that appends the first effect carrying it. A counter reserved for a group
     /// that never commits is reused, which is safe because no persisted effect names it.
-    merge_writer_reserved: Guarded<FxHashMap<String, MergeWriterState>>,
+    merge_writer_reserved: Guarded<FxHashMap<[u8; 32], MergeWriterState>>,
     /// Reserved writer states the transaction in flight replaced, with what they replaced, so a
     /// rollback returns the counter a failed group took.
-    merge_writer_staged: Guarded<Vec<(String, Option<MergeWriterState>)>>,
+    merge_writer_staged: Guarded<Vec<([u8; 32], Option<MergeWriterState>)>>,
     /// Cache entries the transaction in flight inserted for versions it is writing. They are
     /// visible to the rest of the transaction and stay if it commits; a rollback removes exactly
     /// them, so the cache only ever describes durable versions.

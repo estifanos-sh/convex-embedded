@@ -24,7 +24,7 @@ use crate::keyspace::bootstrap::{
     CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY,
     CANDIDATE_MATERIALIZE_CURSOR_KEY, CANDIDATE_MATERIALIZE_STATE_KEY,
     CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SOURCE_KEY, COMMIT_TS_FLOOR_KEY,
-    CREATION_TIME_FLOOR_PREFIX, DELETED_GENERATIONS_KEY, LEADER_FENCE_KEY, NEXT_GENERATION_KEY,
+    DELETED_GENERATIONS_KEY, LEADER_FENCE_KEY, NEXT_GENERATION_KEY,
 };
 use crate::keyspace::counts::Count;
 use crate::keyspace::documents::{Doc, Layout};
@@ -239,7 +239,8 @@ fn counts() -> impl Iterator<Item = Count> {
 
 fn marks() -> impl Iterator<Item = Mark> {
     successors(Some(Mark::CommitSeq), |mark| match mark {
-        Mark::CommitSeq => None,
+        Mark::CommitSeq => Some(Mark::CreationTimeFloor),
+        Mark::CreationTimeFloor => None,
     })
 }
 
@@ -508,10 +509,6 @@ fn migration() -> Vec<(String, Vec<u8>)> {
         records.push((key.to_owned(), bootstrap::number(1_700_000_000_000_000_000)));
     }
     records.push((
-        format!("{CREATION_TIME_FLOOR_PREFIX}{IDENTITY}"),
-        bootstrap::real(1.5),
-    ));
-    records.push((
         DELETED_GENERATIONS_KEY.to_owned(),
         bootstrap::generations(&[1, 2]),
     ));
@@ -710,6 +707,11 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             for (key, bytes) in bootstrap() {
                 keys.bootstrap_write(&key, &bytes);
             }
+            let writer = MergeWriterState {
+                actor: OWNER,
+                next_counter: Some(3),
+            };
+            keys.writer_write(&[7; 32], &writer.encode());
         }
         Table::Origin => {
             let mut at = 0_u8;

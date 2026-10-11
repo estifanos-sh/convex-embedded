@@ -14,6 +14,9 @@ const MARKS: u8 = 0x11;
 pub(crate) enum Mark {
     /// The highest commit sequence the identity reserved.
     CommitSeq = 0,
+    /// The latest creation time a row of the identity holds, as its `f64` bits, which a new
+    /// row's creation time stays above.
+    CreationTimeFloor = 1,
 }
 
 fn encode(mut value: u64) -> Vec<u8> {

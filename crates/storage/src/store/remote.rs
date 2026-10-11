@@ -791,7 +791,6 @@ impl Txn<'_> {
                 ..
             } => self.remote_push_apply(
                 settlement,
-                commit_seq,
                 &Applied {
                     ids,
                     dropped,
@@ -814,7 +813,7 @@ impl Txn<'_> {
                 self.driver.keys(&mut |keys| {
                     keys.mutation_reject(&identity, &settlement.mutation_id, &error, data.as_ref())
                 })?;
-                self.remote_push_reject(settlement, commit_seq, schedules, targets, projections)?
+                self.remote_push_reject(settlement, schedules, targets, projections)?
             }
         };
         projection.committed.extend(self.rev_settle(
@@ -852,7 +851,6 @@ impl Txn<'_> {
     pub(super) fn remote_push_apply(
         &self,
         settlement: &RemoteSettlementWrite,
-        commit_seq: i64,
         applied: &Applied<'_>,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let Applied {
@@ -914,7 +912,7 @@ impl Txn<'_> {
             settlement.now_ms,
         )?);
         projection.reroots.extend(retained);
-        self.remote_push_complete(&settlement.mutation_id, merge, commit_seq)?;
+        self.remote_push_complete(&settlement.mutation_id, merge)?;
         Ok(projection)
     }
 
@@ -961,7 +959,6 @@ impl Txn<'_> {
     pub(super) fn remote_push_reject(
         &self,
         settlement: &RemoteSettlementWrite,
-        commit_seq: i64,
         schedules: &[String],
         targets: &[crate::types::RemoteRowTarget],
         projections: &[AuthoritativeRow],
@@ -995,7 +992,7 @@ impl Txn<'_> {
             self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
         committed.extend(authoritative.committed);
         reroots.extend(authoritative.reroots);
-        self.remote_push_complete(&settlement.mutation_id, &[], commit_seq)?;
+        self.remote_push_complete(&settlement.mutation_id, &[])?;
         Ok(AuthoritativeApplyResult { committed, reroots })
     }
 
@@ -1003,7 +1000,6 @@ impl Txn<'_> {
         &self,
         op_id: &str,
         merge: &[crate::types::MergeRemoteWrite],
-        commit_seq: i64,
     ) -> Result<(), StorageError> {
         let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
         if !merge.is_empty() {
@@ -1027,16 +1023,7 @@ impl Txn<'_> {
         self.watermark_delete(&push_watermark)?;
         self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())?;
         for write in merge {
-            self.origin_delete(
-                OriginKind::MergeEffect,
-                &origin_key(&[
-                    commit_seq.to_be_bytes().as_slice(),
-                    write.table.as_bytes(),
-                    write.id.as_bytes(),
-                    write.field.as_bytes(),
-                    write.effect_id.as_slice(),
-                ]),
-            )?;
+            self.origin_delete(OriginKind::MergeEffect, write.effect_id.as_slice())?;
         }
         Ok(())
     }

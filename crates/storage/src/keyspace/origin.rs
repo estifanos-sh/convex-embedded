@@ -32,9 +32,23 @@ fn record_decode(
     })
 }
 
+/// The tag of a record key that is not text, after which it is its bytes; any other is a packed
+/// text field ([`Key::packed`]).
+const RECORD_BYTES: u8 = 0xFF;
+
+/// A record key [`Keys::origin_key`] wrote.
+fn record_key(fields: &mut Fields<'_>) -> Result<Vec<u8>, StorageError> {
+    if fields.rest().first() == Some(&RECORD_BYTES) {
+        fields.tag()?;
+        return fields.bytes();
+    }
+    Ok(fields.packed()?.into_bytes())
+}
+
 impl Keys<'_> {
     fn origin_generation(&self, generation: i64) -> Key {
-        self.table(Table::Origin).int(generation)
+        self.table(Table::Origin)
+            .ordinal(generation.cast_unsigned())
     }
 
     fn origin_identity(&self, generation: i64, identity: &str) -> Result<Key, StorageError> {
@@ -50,10 +64,13 @@ impl Keys<'_> {
         kind: i64,
         record_key: &[u8],
     ) -> Result<Key, StorageError> {
-        Ok(self
+        let key = self
             .origin_identity(generation, identity)?
-            .int(kind)
-            .bytes(record_key))
+            .ordinal(kind.cast_unsigned());
+        Ok(match std::str::from_utf8(record_key) {
+            Ok(text) => key.packed(text),
+            Err(_) => key.tag(RECORD_BYTES).bytes(record_key),
+        })
     }
 
     pub(crate) fn origin_write(
@@ -149,8 +166,8 @@ impl Keys<'_> {
             limit,
             &mut |mut fields, value| {
                 let identity = keys.identity_of(&mut fields)?;
-                let kind = fields.int()?;
-                let record_key = fields.bytes()?;
+                let kind = fields.ordinal()?.cast_signed();
+                let record_key = record_key(&mut fields)?;
                 out.push(record_decode(identity, kind, record_key, value)?);
                 held = held.saturating_add(value.len());
                 Ok(held < bytes)
@@ -181,8 +198,8 @@ impl Keys<'_> {
                     &mut |mut fields, _| {
                         let record = (
                             keys.identity_of(&mut fields)?,
-                            fields.int()?,
-                            fields.bytes()?,
+                            fields.ordinal()?.cast_signed(),
+                            record_key(&mut fields)?,
                         );
                         held = held.saturating_add(record.0.len() + record.2.len() + 8);
                         doomed.push(record);
@@ -192,14 +209,16 @@ impl Keys<'_> {
             }
             Some(kind) => {
                 for identity in self.origin_identities(generation)? {
-                    let prefix = self.origin_identity(generation, &identity)?.int(kind);
+                    let prefix = self
+                        .origin_identity(generation, &identity)?
+                        .ordinal(kind.cast_unsigned());
                     self.range(
                         &prefix,
                         None,
                         lsm::Order::Asc,
                         usize::MAX,
                         &mut |mut fields, _| {
-                            let record_key = fields.bytes()?;
+                            let record_key = record_key(&mut fields)?;
                             held = held.saturating_add(identity.len() + record_key.len() + 8);
                             doomed.push((identity.clone(), kind, record_key));
                             Ok(held < bytes)
@@ -224,7 +243,9 @@ impl Keys<'_> {
         kind: i64,
     ) -> Result<bool, StorageError> {
         for identity in self.origin_identities(generation)? {
-            let prefix = self.origin_identity(generation, &identity)?.int(kind);
+            let prefix = self
+                .origin_identity(generation, &identity)?
+                .ordinal(kind.cast_unsigned());
             if self.held(&prefix)? {
                 return Ok(true);
             }
@@ -271,7 +292,11 @@ impl Keys<'_> {
                 lsm::Order::Asc,
                 1,
                 &mut |key, _| {
-                    generation = Some(Fields::new(key, table.as_bytes().len()).int());
+                    generation = Some(
+                        Fields::new(key, table.as_bytes().len())
+                            .ordinal()
+                            .map(u64::cast_signed),
+                    );
                 },
             )?;
             let Some(generation) = generation.transpose()? else {

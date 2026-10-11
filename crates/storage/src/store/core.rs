@@ -244,14 +244,6 @@ impl EmbeddedStore {
         self.driver.keys(&mut |keys| keys.layout())
     }
 
-    pub(super) fn creation_time_floor_key(&self) -> String {
-        format!(
-            "{}{}",
-            crate::keyspace::bootstrap::CREATION_TIME_FLOOR_PREFIX,
-            self.identity_key.read()
-        )
-    }
-
     pub(super) fn observe_commit_seq(&self, commit_seq: i64) {
         let mut cache = COMMIT_SEQ_CACHE.lock();
         let entry = cache.entry(self.commit_seq_key.read()).or_insert(0);
@@ -651,28 +643,11 @@ impl Txn<'_> {
     }
 
     pub(super) fn creation_time_floor_read(&self) -> Result<Option<f64>, StorageError> {
-        let key = self.store().creation_time_floor_key();
-        self.bootstrap_read(&key)?
-            .map(|bytes| {
-                let text = std::str::from_utf8(&bytes).map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "bootstrap {key} is not UTF-8: {error}"
-                    ))
-                })?;
-                let value = text.parse::<f64>().map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "bootstrap {key} is not a creation time: {error}"
-                    ))
-                })?;
-                if value.is_finite() {
-                    Ok(value)
-                } else {
-                    Err(StorageError::IncompatibleStore(format!(
-                        "bootstrap {key} is not a finite creation time: {text}"
-                    )))
-                }
-            })
-            .transpose()
+        let identity = self.identity_key.read();
+        Ok(self
+            .driver
+            .keys(&mut |keys| keys.mark_read(Mark::CreationTimeFloor, &identity))?
+            .map(f64::from_bits))
     }
 
     pub(super) fn creation_time_floor_raise(&self, value: f64) -> Result<(), StorageError> {
@@ -683,10 +658,9 @@ impl Txn<'_> {
         if value <= stored {
             return Ok(());
         }
-        self.write_bootstrap(
-            &self.store().creation_time_floor_key(),
-            &crate::keyspace::bootstrap::real(value),
-        )
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.mark_write(Mark::CreationTimeFloor, &identity, value.to_bits()))
     }
 
     pub(super) fn creation_time_note(&self, value: f64) {

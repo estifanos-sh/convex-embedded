@@ -2,7 +2,6 @@ use sha2::{Digest, Sha256};
 
 use super::{hex, FieldAt, StorageError};
 
-const KEY_PREFIX: &str = "merge_writer:";
 pub(super) const RECORD_BYTES: usize = 25;
 const STORED_BYTES: usize = RECORD_BYTES + 4;
 const ACTOR_DRAW_LIMIT: usize = 16;
@@ -15,7 +14,9 @@ pub(crate) struct MergeWriterState {
 }
 
 impl MergeWriterState {
-    pub(super) fn key(identity_key: &str, at: &FieldAt<'_>) -> String {
+    /// The digest that names a field's writer state in the bootstrap table
+    /// ([`crate::keyspace::Keys::writer_read`]).
+    pub(super) fn key(identity_key: &str, at: &FieldAt<'_>) -> [u8; 32] {
         let mut hasher = Sha256::new();
         for part in [
             identity_key.as_bytes(),
@@ -26,7 +27,7 @@ impl MergeWriterState {
             hasher.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_be_bytes());
             hasher.update(part);
         }
-        format!("{KEY_PREFIX}{}", hex(&hasher.finalize()))
+        hasher.finalize().into()
     }
 
     /// The bootstrap key that names the one field an actor writes in an identity partition. Each

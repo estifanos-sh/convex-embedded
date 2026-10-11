@@ -84,7 +84,7 @@ fn attempt_decode(subscription: String, bytes: &[u8]) -> Result<RemotePageAttemp
 
 impl Keys<'_> {
     fn watermark_key(&self, identity: &str, watermark: &str) -> Result<Key, StorageError> {
-        self.keyed(Table::Remote, identity, &[watermark])
+        Ok(self.scoped(Table::Remote, identity)?.packed(watermark))
     }
 
     pub(crate) fn remote_read(
@@ -141,8 +141,8 @@ impl Keys<'_> {
     ) -> Result<Vec<u8>, StorageError> {
         Ok(self
             .scoped(Table::RemoteEnvelopes, identity)?
-            .int(commit_seq)
-            .text(watermark)
+            .ordinal(commit_seq.cast_unsigned())
+            .packed(watermark)
             .into_bytes())
     }
 
@@ -160,8 +160,8 @@ impl Keys<'_> {
             lsm::Order::Asc,
             limit,
             &mut |mut fields, _| {
-                fields.int()?;
-                entries.push(fields.text()?);
+                fields.ordinal()?;
+                entries.push(fields.packed()?);
                 Ok(true)
             },
         )?;
@@ -186,7 +186,7 @@ impl Keys<'_> {
         let prefix = self.scoped(Table::RemoteEnvelopes, identity)?;
         let mut low = None;
         self.range(&prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
-            low = Some(fields.int()?);
+            low = Some(fields.ordinal()?.cast_signed());
             Ok(false)
         })?;
         Ok(low)
@@ -197,7 +197,7 @@ impl Keys<'_> {
         let prefix = self.scoped(Table::RemoteEnvelopes, identity)?;
         let mut high = 0;
         self.range(&prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
-            high = fields.int()?;
+            high = fields.ordinal()?.cast_signed();
             Ok(false)
         })?;
         Ok(high)

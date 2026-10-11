@@ -150,7 +150,7 @@ impl Keys<'_> {
     fn dirty_seq_key(&self, identity: &str, dirty: &Dirty) -> Result<Vec<u8>, StorageError> {
         let at = self
             .scoped(Table::DirtyHeadsBySeq, identity)?
-            .int(dirty.updated_commit_seq);
+            .ordinal(dirty.updated_commit_seq.cast_unsigned());
         Ok(self
             .row_named(at, &dirty.row.table, &dirty.row.document_id)?
             .into_bytes())
@@ -243,7 +243,7 @@ impl Keys<'_> {
     ) -> Result<Vec<RowKey>, StorageError> {
         let prefix = self
             .scoped(Table::DirtyHeadsBySeq, identity)?
-            .int(commit_seq);
+            .ordinal(commit_seq.cast_unsigned());
         let keys = &*self;
         let mut rows = Vec::new();
         self.range(
@@ -265,7 +265,7 @@ impl Keys<'_> {
         let prefix = self.scoped(Table::DirtyHeadsBySeq, identity)?;
         let mut high = 0;
         self.range(&prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
-            high = fields.int()?;
+            high = fields.ordinal()?.cast_signed();
             Ok(false)
         })?;
         Ok(high)

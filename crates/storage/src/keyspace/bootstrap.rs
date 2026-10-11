@@ -23,7 +23,6 @@ pub(crate) const CANDIDATE_DELETE_STATE_KEY: &str = "candidate_delete_state";
 pub(crate) const DELETED_GENERATIONS_KEY: &str = "deleted_generations";
 pub(crate) const COMMIT_TS_FLOOR_KEY: &str = "commit_ts_floor_ns";
 pub(crate) const LEADER_FENCE_KEY: &str = "leader_fence";
-pub(crate) const CREATION_TIME_FLOOR_PREFIX: &str = "creation_time_floor_ms:";
 
 /// Declares the plain-text states one bootstrap key holds: each is written and compared only as
 /// its enum's text, and `ALL` names every variant, so the layout samples (`store::records`) write
@@ -110,11 +109,6 @@ pub(crate) fn number(value: i64) -> Vec<u8> {
     value.to_string().into_bytes()
 }
 
-/// A bootstrap real (a creation-time floor), as its shortest decimal text.
-pub(crate) fn real(value: f64) -> Vec<u8> {
-    value.to_string().into_bytes()
-}
-
 /// The generations a store deleted: their count, then each.
 pub(crate) fn generations(generations: &[i64]) -> Vec<u8> {
     let count = i64::try_from(generations.len()).unwrap_or(i64::MAX);
@@ -135,7 +129,27 @@ pub(crate) enum Layout {
     Foreign,
 }
 
+/// The tag a field writer's state is filed under, before its digest: no text key starts with it.
+const WRITER: u8 = 1;
+
 impl Keys<'_> {
+    fn writer_key(&self, key: &[u8; 32]) -> Vec<u8> {
+        self.table(Table::Bootstrap)
+            .tag(WRITER)
+            .fixed(key)
+            .into_bytes()
+    }
+
+    /// The writer state the digest `key` names ([`crate::store::MergeWriterState::key`]).
+    pub(crate) fn writer_read(&self, key: &[u8; 32]) -> Result<Option<Vec<u8>>, StorageError> {
+        self.read(&self.writer_key(key))
+    }
+
+    pub(crate) fn writer_write(&mut self, key: &[u8; 32], value: &[u8]) {
+        let key = self.writer_key(key);
+        self.write(key, value.to_vec());
+    }
+
     pub(crate) fn bootstrap_read(&mut self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
         self.read(self.table(Table::Bootstrap).text(key).as_bytes())
     }
