@@ -1,10 +1,14 @@
 //! Named files over a fixed pool of raw files. A browser worker can open OPFS sync access handles
 //! only asynchronously, so the worker opens the whole pool before the engine runs and the engine
 //! names, creates, and deletes files inside it synchronously. A slot's header names the file it
-//! holds: `[magic u32][name length u32][name]`, synced before the file is used, and a delete
-//! truncates the slot to nothing and syncs that. A slot whose header is zeros or torn, even
-//! inside its magic, is free; one that starts with another format's magic was written by
-//! something else, and the pool refuses to open over it.
+//! holds: `[magic u32][name length u32][name]`, made durable by the file's own first sync, and a
+//! delete truncates the slot to nothing and syncs that, so a free slot is durably empty. A slot
+//! whose header is zeros or torn, even inside its magic, is free; one that starts with another
+//! format's magic was written by something else, and the pool refuses to open over it.
+//!
+//! A new file's header needs no sync of its own: the engine syncs every file before a manifest
+//! names it, which makes the header durable with it, and a crash before that leaves a slot that is
+//! free or names a file no manifest names, which the next open deletes.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -83,7 +87,6 @@ impl Io for PoolIo {
             let file = &self.slots[free];
             file.truncate(0)?;
             file.write(0, &header)?;
-            file.order().map_err(|_| Error::Indeterminate)?;
             names[free] = Some(name.to_owned());
             free
         };
