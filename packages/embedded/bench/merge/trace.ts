@@ -25,7 +25,10 @@ export interface Row {
   readonly trace: string;
   readonly host: string;
   readonly patches: number;
+  /** The characters of the text the engine reached. */
   readonly chars: number;
+  /** Whether a concurrent trace's walker reached the trace's recorded end. */
+  readonly end?: boolean;
   /** Replaying every patch as its own transaction. */
   readonly applyMs: number;
   /** Replaying again, encoding each transaction's update. */

@@ -22,6 +22,11 @@ export type Answer =
   | { readonly op: "replayed"; readonly applyMs: number }
   | {
       readonly op: "finished";
+      /** The subject's text in characters, which a concurrent trace's walker need not share with
+       * the trace's recorded end. */
+      readonly chars: number;
+      /** Whether that text is the recorded end, for a concurrent trace. */
+      readonly end?: boolean;
       readonly updateMs: number;
       readonly updateBytes: number;
       readonly saveMs: number;
@@ -99,6 +104,8 @@ class Replay {
         throw new Error(`walker on ${trace.name}: its load parts from its replay`);
       return {
         op: "finished",
+        chars: Array.from(text).length,
+        end: text === trace.end,
         updateMs: this.applyMs,
         updateBytes: 0,
         saveMs: 0,
@@ -125,7 +132,15 @@ class Replay {
       updateMs = performance.now() - started;
       checked(subject, trace, "its update replay");
     }
-    return { op: "finished", updateMs, updateBytes, saveMs, saveBytes: saved.byteLength, loadMs };
+    return {
+      op: "finished",
+      chars: Array.from(subject.text()).length,
+      updateMs,
+      updateBytes,
+      saveMs,
+      saveBytes: saved.byteLength,
+      loadMs,
+    };
   }
 }
 

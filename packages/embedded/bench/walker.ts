@@ -6,9 +6,13 @@
  *   line per trace, as `crates/walker/examples/parity.rs replay` does: every digest must match.
  *   `--list` replays it as a list whose items' values are the trace's characters;
  * - `cost <out.json>` measures the deployment's replay of one record against an older base, and
- *   writes the measurements and the worst-case cost function fitted to them.
+ *   writes the measurements and the worst-case cost function fitted to them;
+ * - `wasi <parity.wasm> <argument>...` runs the Rust half built for `wasm32-wasip1`, so the walker
+ *   compiled for a 32-bit WebAssembly target is held to the same digests as the native build.
  */
 import { readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { WASI } from "node:wasi";
 
 import { Branch } from "../src/sequence/branch";
 import { Log } from "../src/sequence/log";
@@ -184,7 +188,22 @@ if (command === "replay") {
   }
 } else if (command === "cost" && rest[0] !== undefined) {
   writeFileSync(rest[0], JSON.stringify(Cost.calibrate(), null, 2));
+} else if (command === "wasi" && rest[0] !== undefined) {
+  const [module, ...args] = rest;
+  // Each trace's directory is preopened under its own path, so the module opens the paths it is
+  // handed as the native build does.
+  const preopens = Object.fromEntries(
+    args.filter((arg) => arg.startsWith("/")).map((arg) => [dirname(arg), dirname(arg)]),
+  );
+  const wasi = new WASI({ version: "preview1", args: ["parity", ...args], preopens });
+  const compiled = await WebAssembly.compile(readFileSync(module));
+  const instance = await WebAssembly.instantiate(compiled, {
+    wasi_snapshot_preview1: wasi.wasiImport,
+  });
+  process.exitCode = wasi.start(instance);
 } else {
-  process.stderr.write("usage: walker replay [--list] <trace.json>... | walker cost <out.json>\n");
+  process.stderr.write(
+    "usage: walker replay [--list] <trace.json>... | walker cost <out.json> | walker wasi <parity.wasm> <argument>...\n",
+  );
   process.exitCode = 1;
 }

@@ -534,7 +534,7 @@ class Bench(Command):
             *traces.paths,
         )
         runner = self.walker()
-        self.parity(build.walker(), runner, traces, prefix)
+        self.parity(build.walker(), build.walker_wasm(), runner, traces, prefix)
         self.shell.run("node", runner, "cost", prefix.with_name(f"{prefix.name}.cost.json"))
         if browsers:
             build.race()
@@ -581,11 +581,20 @@ class Bench(Command):
         )
         return workspace.package / "node_modules/.cache/walker-build/walker.mjs"
 
-    def parity(self, harness: Path, runner: Path, traces: Traces, prefix: Path) -> None:
-        """Hold the walker's Rust and TypeScript ports to one output, failing on any part.
+    def parity(
+        self,
+        harness: Path,
+        wasm: Path,
+        runner: Path,
+        traces: Traces,
+        prefix: Path,
+    ) -> None:
+        """Hold the walker's ports to one output, failing on any part.
 
-        On every trace, and as text and as a list on generated histories, each port replays from
-        nothing and renders earlier versions from the head; the traces the two part on are named.
+        The ports are the Rust harness built natively and for WebAssembly (`wasm`, run under
+        Node's WASI by `runner`) and the TypeScript one. On every trace, and as text and as a list
+        on generated histories, each port replays from nothing and renders earlier versions from
+        the head; the traces the ports part on are named.
         """
         histories = self.workspace.scratch / "bench/histories"
         histories.mkdir(parents=True, exist_ok=True)
@@ -602,15 +611,27 @@ class Bench(Command):
         failures: list[str] = []
         for mode, flags, paths in runs:
             rust = self.shell.read(harness, "replay", *flags, *paths)
+            webassembly = self.shell.read(
+                "node",
+                "--no-warnings",
+                runner,
+                "wasi",
+                wasm,
+                "replay",
+                *flags,
+                *paths,
+            )
             typescript = self.shell.read("node", runner, "replay", *flags, *paths)
-            prefix.with_name(f"{prefix.name}.parity.{mode}.jsonl").write_text(rust + typescript)
-            parity = Parity.decode(mode, rust, typescript)
+            prefix.with_name(f"{prefix.name}.parity.{mode}.jsonl").write_text(
+                rust + webassembly + typescript,
+            )
+            parity = Parity.decode(mode, rust, webassembly, typescript)
             self.output.table(parity.table(str(histories)))
             failures.extend(f"{mode} {trace}" for trace in parity.failures)
         if failures:
             raise FailureError(
                 what="the walker's parity",
-                detail=f"Rust and TypeScript part on {', '.join(failures)}",
+                detail=f"its ports part on {', '.join(failures)}",
             )
 
     def backend(

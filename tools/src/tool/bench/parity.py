@@ -7,17 +7,19 @@ from tool.core.table import Table
 
 @dataclass(frozen=True, slots=True)
 class Parity:
-    """The walker's two ports replaying the same traces, one JSON line per trace each.
+    """The walker's ports replaying the same traces, one JSON line per trace each.
 
-    The ports are Rust (`crates/walker/examples/parity.rs`) and TypeScript (`bench/walker.ts`).
+    The ports are Rust built natively and for `wasm32-wasip1` (`crates/walker/examples/parity.rs`,
+    the WebAssembly build run under Node's WASI) and TypeScript (`bench/walker.ts`).
 
-    A trace agrees when both emitted the same operations (count and digest), reached the same
-    content, and rendered the same earlier versions from the head, each matching a replay to that
-    version. Whether a replay reached the trace's recorded end is shown apart: a trace recorded
-    under another tie-break (Diamond Types' author order) ends otherwise wherever two writers
-    inserted into one gap concurrently, which the walker breaks by sequence.
+    A trace agrees when every port emitted the same operations (count and digest), reached the
+    same content, and rendered the same earlier versions from the head, each matching a replay to
+    that version. Whether a replay reached the trace's recorded end is shown apart: a trace
+    recorded under another tie-break (Diamond Types' author order) ends otherwise wherever two
+    writers inserted into one gap concurrently, which the walker breaks by sequence.
     """
 
+    PORTS: ClassVar[tuple[str, ...]] = ("native", "wasm", "ts")
     KEYS: ClassVar[tuple[str, ...]] = (
         "outputs",
         "digest",
@@ -28,61 +30,65 @@ class Parity:
     )
 
     mode: str
-    pairs: tuple[tuple[dict[str, Any], dict[str, Any]], ...]
+    traces: tuple[tuple[dict[str, Any], ...], ...]
 
     @classmethod
-    def decode(cls, mode: str, rust: str, typescript: str) -> Parity:
-        """Return the pairs two runs' output lines make, trace by trace."""
-        lines = [json.loads(line) for line in rust.splitlines() if line.strip()]
-        others = [json.loads(line) for line in typescript.splitlines() if line.strip()]
-        return cls(mode, tuple(zip(lines, others, strict=True)))
+    def decode(cls, mode: str, *outputs: str) -> Parity:
+        """Return each trace's line from every port's output, in `PORTS` order."""
+        lines = [
+            [json.loads(line) for line in output.splitlines() if line.strip()] for output in outputs
+        ]
+        return cls(mode, tuple(zip(*lines, strict=True)))
 
     @staticmethod
-    def agrees(rust: dict[str, Any], typescript: dict[str, Any]) -> bool:
-        return all(rust.get(key) == typescript.get(key) for key in Parity.KEYS) and bool(
-            rust.get("renderMatches"),
+    def agrees(lines: tuple[dict[str, Any], ...]) -> bool:
+        first = lines[0]
+        return all(
+            all(line.get(key) == first.get(key) for key in Parity.KEYS)
+            and bool(line.get("renderMatches"))
+            for line in lines
         )
 
     @property
     def failures(self) -> list[str]:
-        """The traces the two ports part on."""
-        return [
-            str(rust["trace"])
-            for rust, typescript in self.pairs
-            if not self.agrees(rust, typescript)
-        ]
+        """The traces the ports part on."""
+        return [str(lines[0]["trace"]) for lines in self.traces if not self.agrees(lines)]
 
     def table(self, generated: str) -> Table:
         """Return a row per named trace, and one for the generated histories under `generated`."""
         rows: list[tuple[tuple[str, str], ...]] = []
-        histories = [pair for pair in self.pairs if generated in str(pair[0]["trace"])]
-        for rust, typescript in self.pairs:
-            if generated in str(rust["trace"]):
+        histories = [lines for lines in self.traces if generated in str(lines[0]["trace"])]
+        for lines in self.traces:
+            if generated in str(lines[0]["trace"]):
                 continue
-            name = str(rust["trace"]).rsplit("/", 1)[-1].removesuffix(".json")
-            rows.append(self.row(name, [(rust, typescript)]))
+            name = str(lines[0]["trace"]).rsplit("/", 1)[-1].removesuffix(".json")
+            rows.append(self.row(name, [lines]))
         if histories:
             rows.append(self.row(f"{len(histories)} generated histories", histories))
+        ports = tuple(f"{port} ms" for port in self.PORTS)
         return Table(
-            ("trace", "events", "agree", "renders", "recorded end", "rust ms", "ts ms"),
+            ("trace", "events", "agree", "renders", "recorded end", *ports),
             tuple(rows),
-            title=f"Walker parity, {self.mode}: Rust and TypeScript, the same digests",
-            right=frozenset({1, 3, 5, 6}),
+            title=f"Walker parity, {self.mode}: Rust native and wasm and TypeScript, one digest",
+            right=frozenset({1, 3, *range(5, 5 + len(ports))}),
         )
 
     def row(
         self,
         name: str,
-        pairs: list[tuple[dict[str, Any], dict[str, Any]]],
+        traces: list[tuple[dict[str, Any], ...]],
     ) -> tuple[tuple[str, str], ...]:
-        agree = sum(self.agrees(rust, typescript) for rust, typescript in pairs)
-        ended = sum(bool(rust.get("end")) for rust, _ in pairs)
+        agree = sum(self.agrees(lines) for lines in traces)
+        ended = sum(bool(lines[0].get("end")) for lines in traces)
+        times = tuple(
+            (f"{sum(float(lines[port]['ms']) for lines in traces):,.0f}", "")
+            for port in range(len(self.PORTS))
+        )
         return (
             (name, "label"),
-            (f"{sum(int(rust['events']) for rust, _ in pairs):,}", ""),
-            (f"{agree}/{len(pairs)}", "best" if agree == len(pairs) else "fail"),
-            (f"{sum(int(rust['renders']) for rust, _ in pairs):,}", ""),
-            (f"{ended}/{len(pairs)}", "" if ended == len(pairs) else "dim"),
-            (f"{sum(float(rust['ms']) for rust, _ in pairs):,.0f}", ""),
-            (f"{sum(float(typescript['ms']) for _, typescript in pairs):,.0f}", ""),
+            (f"{sum(int(lines[0]['events']) for lines in traces):,}", ""),
+            (f"{agree}/{len(traces)}", "best" if agree == len(traces) else "fail"),
+            (f"{sum(int(lines[0]['renders']) for lines in traces):,}", ""),
+            (f"{ended}/{len(traces)}", "" if ended == len(traces) else "dim"),
+            *times,
         )
