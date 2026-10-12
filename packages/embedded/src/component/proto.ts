@@ -1088,8 +1088,7 @@ export const sequence = internalMutation({
  */
 /**
  * Places queued records at a field's head one after another, each merged on its writer's branch,
- * in a tree it holds in memory: what a batch writes, and what a preview answers without writing
- * (finding 67).
+ * in a tree it holds in memory: what a batch then writes.
  */
 class Sequencer {
   readonly rows: Rows;
@@ -1232,56 +1231,6 @@ export const feed = query({
   handler: async (ctx, { field, after, limit }) => {
     const rows = await new Log(ctx.db, field).after(after, limit);
     return { entries: rows.map((row) => row.entry), seq: rows.at(-1)?.seq ?? after };
-  },
-});
-
-/** Queued records a preview places provisionally, at most. */
-const PREVIEW = 64;
-
-/**
- * The feed (`feed`), and once it reaches the head, the field's queued records placed after it as
- * the sequencer will place them, in queue order, nothing written: provisional entries a device
- * renders until the sequenced ones confirm them (finding 67). A record's outcome is decided at its
- * push, so a queued record's content is final; only its place can still move, when the sequencer
- * takes records in another order than the queue listed them.
- */
-export const preview = query({
-  args: { field: v.string(), after: v.number(), limit: v.number() },
-  returns: v.object({
-    entries: v.array(v.bytes()),
-    seq: v.number(),
-    provisional: v.array(v.object({ entry: v.bytes(), writer: v.bytes(), counter: v.number() })),
-  }),
-  handler: async (ctx, { field, after, limit }) => {
-    const rows = await new Log(ctx.db, field).after(after, limit);
-    const seq = rows.at(-1)?.seq ?? after;
-    const entries = rows.map((row) => row.entry);
-    const fields = new Fields(ctx.db);
-    const doc = await fields.row(field);
-    if (doc === null || seq < doc.seq) return { entries, seq, provisional: [] };
-    const queued = await ctx.db
-      .query("protoQueue")
-      .withIndex("by_field", (q) => q.eq("field", field))
-      .take(PREVIEW);
-    const sequencer = new Sequencer(
-      ctx.db,
-      doc,
-      fields.tree(doc.field, doc.top, doc.count, doc.head),
-    );
-    const provisional: { entry: ArrayBuffer; writer: ArrayBuffer; counter: number }[] = [];
-    for (const record of await Promise.all(queued.map((entry) => ctx.db.get(entry.record)))) {
-      if (record === null) continue;
-      // A record this read cannot place (its branch already below the log) ends the preview there:
-      // the batch that places it decides, and the feed carries the outcome.
-      const logged = await sequencer.place(record).catch(() => undefined);
-      if (logged === undefined) break;
-      provisional.push({
-        entry: buffer(logged.entry),
-        writer: record.writer,
-        counter: record.counter,
-      });
-    }
-    return { entries, seq, provisional };
   },
 });
 

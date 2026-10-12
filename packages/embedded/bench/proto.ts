@@ -6,8 +6,6 @@ import { createInterface } from "node:readline";
 import { ConvexClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Entry, type Op } from "../src/sequence/proto/op";
-import type { Scalar } from "../src/sequence/proto/id";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Wire } from "./linear/wire";
@@ -96,7 +94,6 @@ const floorLatest = makeFunctionReference<"query">("proto:floorLatest");
 /** The application's handler a record runs: as written, upper-cased (Head), or one that throws. */
 type Handler = "type" | "shout" | "fail";
 const feed = makeFunctionReference<"query">("proto:feed");
-const preview = makeFunctionReference<"query">("proto:preview");
 const open = makeFunctionReference<"mutation">("proto:open");
 const read = makeFunctionReference<"query">("proto:read");
 const close = makeFunctionReference<"mutation">("proto:close");
@@ -225,13 +222,6 @@ class Device {
   #key = "";
   #process: Process | undefined;
   #client: ConvexClient | undefined;
-  /**
-   * The session that follows the field's previews, apart from the one that pushes: Convex answers
-   * a mutation only with the transition that reflects its writes, and every push writes the queue
-   * a preview reads, so on one session each push would wait for the preview to run again
-   * (finding 68).
-   */
-  #watcher: ConvexClient | undefined;
   #applying = Promise.resolve();
   readonly #fields = new Map<string, Held>();
 
@@ -278,9 +268,6 @@ class Device {
     this.#client = new ConvexClient(url!, {
       webSocketConstructor: this.wire.socket((event) => this.#closed(event)),
     });
-    this.#watcher = new ConvexClient(url!, {
-      webSocketConstructor: this.wire.socket(() => undefined),
-    });
     for (const name of fields) {
       const held = this.#fields.get(name) ?? new Held(name);
       this.#fields.set(name, held);
@@ -314,16 +301,9 @@ class Device {
     }, 0);
   }
 
-  /**
-   * Follow the field's feed for its sequenced entries, and apart from it the field's previews for
-   * the records still queued, placed provisionally after its head (`proto:preview`, finding 67):
-   * rendered once the device stands at that head, and confirmed or moved when their sequenced
-   * entries arrive. The preview runs a dry run of the sequencer each time the queue moves, so the
-   * sequenced entries never wait for it (finding 68).
-   */
   #subscribe(held: Held): void {
     held.stop?.();
-    const stopFeed = this.#client!.onUpdate(
+    held.stop = this.#client!.onUpdate(
       feed,
       { field: held.name, after: held.seq, limit: FEED_PAGE },
       (answer) => {
@@ -332,79 +312,6 @@ class Device {
         this.#applying = this.#applying.then(() => this.#answer(held, page.entries));
       },
     );
-    const stopPreview = this.#watcher!.onUpdate(
-      preview,
-      { field: held.name, after: held.seq, limit: FEED_PAGE },
-      (answer) => {
-        const page = answer as { entries: ArrayBuffer[]; seq: number; provisional: Provisional[] };
-        if (page.provisional.length === 0) return;
-        this.#applying = this.#applying.then(async () => {
-          if (held.seq === page.seq) await this.#provisional(held, page.provisional);
-        });
-      },
-    );
-    held.stop = () => {
-      stopFeed();
-      stopPreview();
-    };
-  }
-
-  /** Each other writer's record shown provisionally: its ops as last shown, and whether a Head. */
-  readonly #shown = new Map<string, { ops: string; rank: number; head: boolean }>();
-
-  async #provisional(held: Held, provisional: readonly Provisional[]): Promise<void> {
-    const previewed = await this.#device.ask({
-      op: "preview",
-      field: held.name,
-      entries: provisional.map((item) => base64(item.entry)),
-    });
-    if (previewed.ok !== true) {
-      unrendered.push(String(previewed.error));
-      return;
-    }
-    const now = performance.now();
-    for (const item of provisional) {
-      const key = `${base64(item.writer)}:${item.counter}`;
-      if (key.startsWith(`${this.#key}:`)) continue;
-      const entry = Entry.decode(new Uint8Array(item.entry));
-      const ops = signature(entry.ops);
-      const shown = this.#shown.get(key);
-      if (shown === undefined) {
-        const at = arrivals.get(key);
-        if (at !== undefined) provisionallyVisible.push(now - at);
-        this.#shown.set(key, {
-          ops,
-          rank: entry.ops[0]?.rank ?? 0,
-          head: Buffer.from(entry.writer.bytes).toString("base64") !== base64(item.writer),
-        });
-      } else if (shown.ops !== ops) {
-        previews.moved += 1;
-        this.#shown.set(key, { ...shown, ops, rank: entry.ops[0]?.rank ?? 0 });
-      }
-    }
-  }
-
-  /** Compare each applied entry of another writer with how it was shown provisionally. */
-  #confirm(entries: readonly ArrayBuffer[]): void {
-    for (const bytes of entries) {
-      const entry = Entry.decode(new Uint8Array(bytes));
-      const key = `${Buffer.from(entry.writer.bytes).toString("base64")}:${entry.counter}`;
-      const shown = this.#shown.get(key);
-      if (shown === undefined) continue;
-      this.#shown.delete(key);
-      if (shown.ops === signature(entry.ops)) previews.confirmed += 1;
-      else {
-        previews.changed += 1;
-        previews.shifts.push(Math.abs((entry.ops[0]?.rank ?? 0) - shown.rank));
-      }
-    }
-  }
-
-  /** Records shown provisionally that no sequenced entry of theirs confirmed, by kind. */
-  get unconfirmed(): { heads: number; withdrawn: number } {
-    let heads = 0;
-    for (const shown of this.#shown.values()) if (shown.head) heads += 1;
-    return { heads, withdrawn: this.#shown.size - heads };
   }
 
   async #answer(held: Held, entries: ArrayBuffer[]): Promise<void> {
@@ -415,7 +322,6 @@ class Device {
     });
     if (answered.ok === true) {
       const now = performance.now();
-      this.#confirm(entries);
       for (const [writer, counter] of answered.applied as [string, number][]) {
         if (writer === this.#key) continue;
         const at = arrivals.get(`${writer}:${counter}`);
@@ -686,7 +592,6 @@ class Device {
     await this.#applying;
     for (const held of this.#fields.values()) held.stop?.();
     await this.#client?.close();
-    await this.#watcher?.close();
     this.#process?.close();
     this.#process = undefined;
   }
@@ -732,30 +637,6 @@ const quantiles = (values: readonly number[]) => {
   return { p50: at(0.5), p90: at(0.9), p99: at(0.99) };
 };
 const visible: number[] = [];
-/** Keystroke → shown provisionally on another device, and how provisional records fared. */
-const provisionallyVisible: number[] = [];
-const unrendered: string[] = [];
-const previews = { confirmed: 0, changed: 0, moved: 0, shifts: [] as number[] };
-
-/** A record still queued, as a preview places it provisionally after the head. */
-interface Provisional {
-  readonly entry: ArrayBuffer;
-  readonly writer: ArrayBuffer;
-  readonly counter: number;
-}
-
-const scalarKey = (id: Scalar | undefined) =>
-  id === undefined ? "-" : `${id.writer.hex}:${id.clock}`;
-
-/** Where an entry's ops land, by the ids they expect and mint, whatever their ranks. */
-const signature = (ops: readonly Op[]) =>
-  ops
-    .map((op) =>
-      op.kind === "insert"
-        ? `i ${scalarKey(op.left)} ${scalarKey(op.first)} ${op.text}`
-        : `d ${scalarKey(op.first)} ${op.len}`,
-    )
-    .join("|");
 const extra: Record<string, unknown> = {};
 let started = 0;
 let expected = operations;
@@ -1053,22 +934,6 @@ const report = {
   ...(latencies.length === 0 ? {} : { latency: quantiles(latencies) }),
   ...(canonical.length === 0 ? {} : { canonical: quantiles(canonical) }),
   ...(visible.length === 0 ? {} : { visible: quantiles(visible) }),
-  ...(provisionallyVisible.length === 0
-    ? {}
-    : {
-        provisional: {
-          ...quantiles(provisionallyVisible),
-          shown: provisionallyVisible.length,
-          confirmed: previews.confirmed,
-          changed: previews.changed,
-          movedWhileShown: previews.moved,
-          shift: previews.shifts.length === 0 ? undefined : quantiles(previews.shifts),
-          heads: devices.reduce((sum, device) => sum + device.unconfirmed.heads, 0),
-          withdrawn: devices.reduce((sum, device) => sum + device.unconfirmed.withdrawn, 0),
-          unrendered: unrendered.length,
-          unrenderedSample: unrendered.slice(0, 3),
-        },
-      }),
   closes: devices.reduce((sum, device) => sum + device.closes, 0),
   conflicts: devices.reduce((sum, device) => sum + device.conflicts, 0),
   sent: quantiles(devices.flatMap((device) => device.sent)),

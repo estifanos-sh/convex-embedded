@@ -236,11 +236,6 @@ export const feed = queryGeneric({
   handler: (ctx, args) => ctx.runQuery(components.embedded.proto.feed, args),
 });
 
-export const preview = queryGeneric({
-  args: { field: v.string(), after: v.number(), limit: v.number() },
-  handler: (ctx, args) => ctx.runQuery(components.embedded.proto.preview, args),
-});
-
 export const open = mutationGeneric({
   args: { field: v.string(), writer: v.bytes(), pending: v.array(v.number()) },
   handler: (ctx, args) => ctx.runMutation(components.embedded.proto.open, args),

@@ -840,27 +840,6 @@ impl Device {
         Ok(own)
     }
 
-    /// Apply `entries`, provisional entries past the field's seq, through a scratch tree, checking
-    /// the ids each op expects and writing nothing: the view a device renders until the sequenced
-    /// entries confirm them (finding 67). Answers the length they leave.
-    pub fn preview(&mut self, name: &str, entries: &[Entry]) -> Result<u32, Error> {
-        let engine = Arc::clone(&self.engine);
-        let field = self.field(name)?;
-        let stored = Stored {
-            engine: &engine,
-            prefix: &field.prefix,
-            generation: field.meta.generation,
-        };
-        let mut tree = Tree::new(&stored, field.meta.top, field.meta.count);
-        let mut removed = String::new();
-        for entry in entries {
-            for op in &entry.ops {
-                Self::apply(&mut tree, op, &mut removed)?;
-            }
-        }
-        Ok(tree.count())
-    }
-
     /// The counters of the field's pending records, oldest first: the merged records a push
     /// names so the deployment renders `B` with them when its base lacks them.
     pub fn pending(&mut self, name: &str) -> Result<Vec<u64>, Error> {

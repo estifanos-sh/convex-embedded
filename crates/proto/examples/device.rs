@@ -89,17 +89,6 @@ fn answer(device: &mut Device, field: &str, command: &Json) -> Result<Json, Stri
     }
 }
 
-fn preview(device: &mut Device, field: &str, command: &Json) -> Result<Json, String> {
-    let mut entries = Vec::new();
-    for entry in command["entries"].as_array().ok_or("no entries")? {
-        entries.push(Entry::decode(&bytes(entry)?).map_err(|error| format!("{error:?}"))?);
-    }
-    match device.preview(field, &entries) {
-        Ok(len) => Ok(json!({ "ok": true, "len": len })),
-        Err(error) => Ok(json!({ "ok": false, "error": format!("{error:?}") })),
-    }
-}
-
 fn stage(device: &mut Device, field: &str, command: &Json) -> Result<Json, String> {
     let mut pages = Vec::new();
     for page in command["pages"].as_array().ok_or("no pages")? {
@@ -155,7 +144,6 @@ fn handle(device: &mut Option<Device>, command: &Json) -> Result<Json, String> {
         "edit" => edit(device, field, command),
         "answer" => answer(device, field, command),
         "stage" => stage(device, field, command),
-        "preview" => preview(device, field, command),
         "settle" => {
             let reauthored = device
                 .settle(

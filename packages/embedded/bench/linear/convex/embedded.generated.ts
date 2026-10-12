@@ -103,11 +103,6 @@ export const embeddedManifest = {
       placement: "remote",
       visibility: "public",
     },
-    preview: {
-      kind: "query",
-      placement: "remote",
-      visibility: "public",
-    },
     push: {
       kind: "mutation",
       placement: "remote",
