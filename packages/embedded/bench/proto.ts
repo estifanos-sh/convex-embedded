@@ -189,13 +189,17 @@ class Device {
   readonly images = new Map<string, (string | undefined)[]>();
   /** When each record's keystroke arrived, until its own entry reaches the device. */
   readonly #born = new Map<number, number>();
-  /**
-   * Records sent and not yet back: a merged one until the feed brings its entry, any other until
-   * its push answers. While any is, keystrokes wait in `#unsent` (author on send, finding 47).
-   */
+  /** Records sent and not yet back: a merged one until the feed brings its entry, any other until its push answers. */
   readonly #flying = new Set<number>();
   readonly #unsent: Unsent[] = [];
+  /**
+   * Whether a batch is being authored or its push is unanswered. While it is, keystrokes wait in
+   * `#unsent`, and its answer releases them as the next batch (finding 63), so a lone keystroke
+   * goes at once and a refused record is settled before anything is authored on it.
+   */
   #sending = false;
+  /** A record of the last batch was refused: the next waits until the feed has brought every one sent. */
+  #refused = false;
   #installing = false;
   readonly #drained: (() => void)[] = [];
   /** The newest counter whose push answered: the receipts through it retire. */
@@ -464,14 +468,15 @@ class Device {
   }
 
   /**
-   * Send every held keystroke as one batch once nothing is in flight: each authored in turn, then
+   * Send every held keystroke as one batch once no batch is unanswered: each authored in turn, then
    * all of them in one push call, whose handler runs each record in a subtransaction of its own. A
    * call that reaches the end of its transaction's budget answers the records it ran, and the rest
    * go in the next call.
    */
   #flush(): void {
-    if (this.#sending || this.#installing || this.#flying.size > 0 || this.#unsent.length === 0)
-      return;
+    if (this.#sending || this.#installing || this.#unsent.length === 0) return;
+    if (this.#refused && this.#flying.size > 0) return;
+    this.#refused = false;
     this.#sending = true;
     const batch = this.#unsent.splice(0);
     this.batches += 1;
@@ -481,9 +486,8 @@ class Device {
         for (const unsent of batch) authored.push(await this.#author(unsent));
       } catch (error) {
         for (const unsent of batch) unsent.reject(error);
-        return;
-      } finally {
         this.#sending = false;
+        return;
       }
       try {
         while (authored.length > 0) {
@@ -506,6 +510,7 @@ class Device {
       } catch (error) {
         for (const record of authored) record.unsent.reject(error);
       }
+      this.#sending = false;
       this.#flush();
     })();
   }
@@ -577,6 +582,7 @@ class Device {
       ]);
     held.len = Number(answered.len);
     if (!merged) {
+      this.#refused = true;
       this.#born.delete(counter);
       this.#flying.delete(counter);
       this.#own([]);
