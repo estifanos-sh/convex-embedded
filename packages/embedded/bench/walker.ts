@@ -7,6 +7,8 @@
  *   `--list` replays it as a list whose items' values are the trace's characters;
  * - `cost <out.json>` measures the deployment's replay of one record against an older base, and
  *   writes the measurements and the worst-case cost function fitted to them;
+ * - `order <first seed> <histories> [events] [max writers]` checks that every path a replica merges
+ *   by gives one content, whatever order it learned the events in (`walker/order.ts`);
  * - `wasi <parity.wasm> <argument>...` runs the Rust half built for `wasm32-wasip1`, so the walker
  *   compiled for a 32-bit WebAssembly target is held to the same digests as the native build.
  */
@@ -19,6 +21,7 @@ import { Log } from "../src/sequence/log";
 import { type Out, Walker } from "../src/sequence/walker";
 import { Cost } from "./walker/cost";
 import { cost as kindsCost, Kinds } from "./walker/kinds";
+import { order } from "./walker/order";
 
 interface Txn {
   readonly parents?: readonly number[];
@@ -193,6 +196,9 @@ if (command === "replay") {
   const [kind = "text", size = "1000", edits = "40", seed = "7"] = rest.slice(1);
   for (const row of kindsCost(kind, Number(size), Number(edits), Number(seed)))
     process.stdout.write(`${JSON.stringify(row)}\n`);
+} else if (command === "order") {
+  const [first = "1", count = "1000", events = "120", most = "8"] = rest;
+  if (!order(Number(first), Number(count), Number(events), Number(most))) process.exitCode = 1;
 } else if (command === "cost" && rest[0] !== undefined) {
   writeFileSync(rest[0], JSON.stringify(Cost.calibrate(), null, 2));
 } else if (command === "wasi" && rest[0] !== undefined) {
