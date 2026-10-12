@@ -309,7 +309,14 @@ impl Txn<'_> {
                 }
                 break;
             }
-            chunk = (chunk * 2).min(READ_CAP);
+            // A chunk whose bodies the store step's bytes cut short read index entries it never
+            // used: the next reads as many as the step held. One every filter thinned reads
+            // twice as many.
+            chunk = if bodies < chunk {
+                bodies.max(1)
+            } else {
+                (chunk * 2).min(READ_CAP)
+            };
         }
         self.plan_answer(&runtime, walk, &kept)
     }
