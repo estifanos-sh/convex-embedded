@@ -5,6 +5,13 @@ import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 
 /**
+ * How convex-backend words a nested run past the `transactionLimits` its caller set, which carries
+ * no "This is a Convex limit" (finding 58): "Too many documents read in a single function
+ * execution (limit: 48)".
+ */
+const NESTED = /in a single function execution \(limit: \d+\)/;
+
+/**
  * What one transaction may still spend, as Convex itself counts it
  * (`ctx.meta.getTransactionMetrics`, convex-js `src/server/meta.ts`, 1.46.0;
  * https://docs.convex.dev/production/state/limits): the deployment's side of the device's
@@ -109,7 +116,7 @@ export class Meter {
     if (crossed !== undefined) {
       const { used, remaining } = metrics[crossed];
       message = Limit.text(crossed, used + remaining);
-    } else if (error.message.includes("This is a Convex limit")) {
+    } else if (error.message.includes("This is a Convex limit") || NESTED.test(error.message)) {
       // A nested run past its own `transactionLimits` leaves the outer metrics uncrossed, so only
       // its text names the limit. That text is untrusted (an application can throw it), so the
       // refusal names the ceiling this meter handed the run, never the message.
