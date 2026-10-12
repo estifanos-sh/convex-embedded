@@ -79,6 +79,8 @@ export default defineSchema({
    */
   protoSequencers: defineTable({
     running: v.boolean(),
+    /** Each driver a wake starts takes the next term; a stop or resume of an older one is void. */
+    term: v.number(),
     /** The job driving now, whose state tells a wake whether the driver still runs. */
     job: v.optional(v.id("_scheduled_functions")),
   }),

@@ -649,7 +649,7 @@ export const create = mutation({
     });
     await new Spans(ctx.db, field).base(0, 0, "");
     if ((await ctx.db.query("protoSequencers").first()) === null)
-      await ctx.db.insert("protoSequencers", { running: false });
+      await ctx.db.insert("protoSequencers", { running: false, term: 0 });
     return null;
   },
 });
@@ -806,8 +806,9 @@ export const wake = internalMutation({
       if (job === null || job.state.kind === "pending" || job.state.kind === "inProgress")
         return null;
     }
-    const job = await ctx.scheduler.runAfter(0, internal.proto.drive, {});
-    await ctx.db.patch(driver._id, { running: true, job });
+    const term = driver.term + 1;
+    const job = await ctx.scheduler.runAfter(0, internal.proto.drive, { term });
+    await ctx.db.patch(driver._id, { running: true, job, term });
     return null;
   },
 });
@@ -827,15 +828,17 @@ type Listing = { field: string; ids: Id<"protoQueue">[] }[];
  * still being placed, and every field with records and no batch running starts one; that list is
  * also the next one for the fields still running, which take it as it is when it is full (a
  * backlog) and read again otherwise, so records pushed during a batch join the next one. Once no
- * batch runs and the list is empty, the stop confirms every queue is empty, the one read that meets
- * pushes, and the driver ends. An action drives it rather than mutations rescheduling themselves: a
+ * batch runs and the list is empty, the driver stops and lists once more: a record a push queued
+ * before the stop is in that list, and the driver resumes unless a wake already started another;
+ * one queued after it wakes a fresh driver. No chain mutation reads a queue's range, so none meets
+ * a push. An action drives it rather than mutations rescheduling themselves: a
  * scheduled mutation due a few milliseconds ahead can leave the scheduler idle for five seconds
  * (finding 30), and a batch's optimistic concurrency retries run in the action's own call.
  */
 export const drive = internalAction({
-  args: {},
+  args: { term: v.number() },
   returns: v.null(),
-  handler: async (ctx) => {
+  handler: async (ctx, { term }) => {
     const limits = new Map<string, number>();
     const running = new Map<string, Promise<void>>();
     const placing = new Map<string, Id<"protoQueue">[]>();
@@ -902,25 +905,33 @@ export const drive = internalAction({
         if (!running.has(field) && ids.length > 0) start(field, ids);
       if (running.size > 0) continue;
       try {
-        if (await ctx.runMutation(internal.proto.stop, {})) return null;
+        await ctx.runMutation(internal.proto.stop, { term });
+        // A record queued before the stop is in this list; one queued after it wakes a driver. A
+        // list that failed may have missed one, so the driver resumes.
+        const left = await ctx
+          .runQuery(internal.proto.queued, { limit: 1, after: [] })
+          .catch(() => undefined);
+        if (left?.length === 0) return null;
+        if (!(await ctx.runMutation(internal.proto.resume, { term }))) return null;
+        known = [];
       } catch (error) {
         console.error("proto: stopping the driver failed", error);
       }
     }
     await Promise.all(running.values());
-    await ctx.runMutation(internal.proto.relay, {});
+    await ctx.runMutation(internal.proto.relay, { term });
     return null;
   },
 });
 
-/** Hand the driver to a fresh `drive`, recording its job so a wake can tell it lives. */
+/** Hand the driver's term to a fresh `drive`, recording its job so a wake can tell it lives. */
 export const relay = internalMutation({
-  args: {},
+  args: { term: v.number() },
   returns: v.null(),
-  handler: async (ctx) => {
+  handler: async (ctx, { term }) => {
     const driver = await ctx.db.query("protoSequencers").first();
-    if (driver === null) return null;
-    const job = await ctx.scheduler.runAfter(0, internal.proto.drive, {});
+    if (driver === null || driver.term !== term) return null;
+    const job = await ctx.scheduler.runAfter(0, internal.proto.drive, { term });
     await ctx.db.patch(driver._id, { job });
     return null;
   },
@@ -951,18 +962,28 @@ export const queued = internalQuery({
   },
 });
 
-/**
- * Stop the driver once every queue is empty, answering whether it stopped. The read of the queue
- * conflicts with a push that queues meanwhile, so either this stop sees its record and the driver
- * goes on, or the push's wake finds the driver stopped and starts another.
- */
+/** Mark the driver of `term` stopped, so the next push's wake starts another. */
 export const stop = internalMutation({
-  args: {},
-  returns: v.boolean(),
-  handler: async (ctx) => {
-    if ((await ctx.db.query("protoQueue").first()) !== null) return false;
+  args: { term: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { term }) => {
     const driver = await ctx.db.query("protoSequencers").first();
-    if (driver !== null) await ctx.db.patch(driver._id, { running: false });
+    if (driver !== null && driver.term === term) await ctx.db.patch(driver._id, { running: false });
+    return null;
+  },
+});
+
+/**
+ * Mark the stopped driver of `term` running again, for records queued before its stop; answers
+ * false when a wake has started another term meanwhile, which places them instead.
+ */
+export const resume = internalMutation({
+  args: { term: v.number() },
+  returns: v.boolean(),
+  handler: async (ctx, { term }) => {
+    const driver = await ctx.db.query("protoSequencers").first();
+    if (driver === null || driver.term !== term || driver.running) return false;
+    await ctx.db.patch(driver._id, { running: true });
     return true;
   },
 });
