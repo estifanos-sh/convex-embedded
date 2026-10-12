@@ -95,6 +95,7 @@ const floorLatest = makeFunctionReference<"query">("proto:floorLatest");
 
 /** The application's handler a record runs: as written, upper-cased (Head), or one that throws. */
 type Handler = "type" | "shout" | "fail";
+const feed = makeFunctionReference<"query">("proto:feed");
 const preview = makeFunctionReference<"query">("proto:preview");
 const open = makeFunctionReference<"mutation">("proto:open");
 const read = makeFunctionReference<"query">("proto:read");
@@ -314,25 +315,38 @@ class Device {
   }
 
   /**
-   * Follow the field's feed, and with it the records still queued, placed provisionally after its
-   * head (`proto:preview`, finding 67): rendered once the device stands at that head, and confirmed
-   * or moved when their sequenced entries arrive.
+   * Follow the field's feed for its sequenced entries, and apart from it the field's previews for
+   * the records still queued, placed provisionally after its head (`proto:preview`, finding 67):
+   * rendered once the device stands at that head, and confirmed or moved when their sequenced
+   * entries arrive. The preview runs a dry run of the sequencer each time the queue moves, so the
+   * sequenced entries never wait for it (finding 68).
    */
   #subscribe(held: Held): void {
     held.stop?.();
-    held.stop = this.#watcher!.onUpdate(
+    const stopFeed = this.#client!.onUpdate(
+      feed,
+      { field: held.name, after: held.seq, limit: FEED_PAGE },
+      (answer) => {
+        const page = answer as { entries: ArrayBuffer[]; seq: number };
+        if (page.entries.length === 0) return;
+        this.#applying = this.#applying.then(() => this.#answer(held, page.entries));
+      },
+    );
+    const stopPreview = this.#watcher!.onUpdate(
       preview,
       { field: held.name, after: held.seq, limit: FEED_PAGE },
       (answer) => {
         const page = answer as { entries: ArrayBuffer[]; seq: number; provisional: Provisional[] };
-        if (page.entries.length === 0 && page.provisional.length === 0) return;
+        if (page.provisional.length === 0) return;
         this.#applying = this.#applying.then(async () => {
-          if (page.entries.length > 0) await this.#answer(held, page.entries);
-          if (page.provisional.length > 0 && held.seq === page.seq)
-            await this.#provisional(held, page.provisional);
+          if (held.seq === page.seq) await this.#provisional(held, page.provisional);
         });
       },
     );
+    held.stop = () => {
+      stopFeed();
+      stopPreview();
+    };
   }
 
   /** Each other writer's record shown provisionally: its ops as last shown, and whether a Head. */
