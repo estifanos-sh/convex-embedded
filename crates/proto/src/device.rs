@@ -8,7 +8,7 @@
 //! its ops touch.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -18,6 +18,7 @@ use walker::{
     Branch, Edit, Entries, Entry as GraphEntry, Length, Lv, Run as LogRun, Sequence, Source, Walker,
 };
 
+use crate::copy::Copy;
 use crate::diff::Diff;
 use crate::id::{Hash, Writer};
 use crate::op::{Change, Entry, Op, Record};
@@ -109,6 +110,9 @@ struct Meta {
     archived: u64,
     /// The scalars of the snapshot the field's events stand on: what their empty version holds.
     root: u32,
+    /// The generation of the field's pages and text copy: a snapshot is staged under the next,
+    /// and its last answer page switches to it and drops the old in one transaction (§3.4).
+    generation: u32,
 }
 
 impl Meta {
@@ -133,6 +137,7 @@ impl Meta {
         out.bool(self.dirty);
         out.u64(self.archived);
         out.u32(self.root);
+        out.u32(self.generation);
         out.finish()
     }
 
@@ -160,6 +165,7 @@ impl Meta {
         let dirty = reader.bool()?;
         let archived = reader.u64()?;
         let root = reader.u32()?;
+        let generation = reader.u32()?;
         reader.finish()?;
         Ok(Self {
             seq,
@@ -171,6 +177,7 @@ impl Meta {
             dirty,
             archived,
             root,
+            generation,
         })
     }
 }
@@ -182,6 +189,26 @@ fn key(prefix: &[u8], kind: u8, rest: &[u8]) -> Vec<u8> {
     key.push(kind);
     key.extend_from_slice(rest);
     key
+}
+
+/// A page's key: `f ‖ lp(name) ‖ p ‖ u32be(generation) ‖ id`.
+fn page(prefix: &[u8], generation: u32, id: &Id) -> Vec<u8> {
+    let mut rest = generation.to_be_bytes().to_vec();
+    rest.extend_from_slice(id);
+    key(prefix, b'p', &rest)
+}
+
+/// Where a generation's text copy lives: `f ‖ lp(name) ‖ t ‖ u32be(generation) ‖ …`.
+fn text(prefix: &[u8], generation: u32) -> Vec<u8> {
+    key(prefix, b't', &generation.to_be_bytes())
+}
+
+/// A snapshot being installed an answer page at a time: the tree built so far (its open pages
+/// only, each closed one written as it closes) and the text, which becomes the resident value.
+struct Stage {
+    seq: u64,
+    builder: Builder,
+    text: String,
 }
 
 /// The walker's events, read from the store: one record a run, keyed by its first event.
@@ -313,13 +340,14 @@ impl Source<char> for Events {
 struct Stored<'a> {
     engine: &'a Engine,
     prefix: &'a [u8],
+    generation: u32,
 }
 
 impl Load for Stored<'_> {
     fn load(&self, id: &Id) -> Result<Page, Error> {
         let bytes = self
             .engine
-            .read(&key(self.prefix, b'p', id))?
+            .read(&page(self.prefix, self.generation, id))?
             .ok_or(Error::Mismatch("a page the tree names"))?;
         Ok(Page::decode(&bytes)?)
     }
@@ -330,6 +358,10 @@ struct Field {
     meta: Meta,
     events: Events,
     view: Branch<Text>,
+    copy: Copy,
+    stage: Option<Stage>,
+    /// Pending records a snapshot authored again: what each archives is its write as re-authored.
+    reauthored: HashSet<u64>,
     divergences: u64,
 }
 
@@ -338,14 +370,10 @@ impl Field {
         key(&self.prefix, b'm', &[])
     }
 
-    /// The canonical text, read from the store: O(field), for opening and repairs.
+    /// The canonical text, read from its copy: O(field) bytes in a few-kilobyte chunks, for
+    /// repairs.
     fn canonical_text(&self) -> Result<String, Error> {
-        let stored = Stored {
-            engine: &self.events.engine,
-            prefix: &self.prefix,
-        };
-        let leaves = Tree::new(&stored, self.meta.top, self.meta.count).leaves()?;
-        Ok(leaves.iter().map(|run| run.text.as_str()).collect())
+        self.copy.text(&self.events.engine)
     }
 
     fn reset_view(&mut self, text: String) {
@@ -395,6 +423,16 @@ impl Field {
             last = Some(start + len - 1);
         }
         last
+    }
+
+    /// Delete generation `generation`'s pages and text copy.
+    fn clear(prefix: &[u8], generation: u32, batch: &mut Batch) {
+        let after = generation.wrapping_add(1);
+        batch.delete_range(
+            page(prefix, generation, &[0; 32]),
+            page(prefix, after, &[0; 32]),
+        );
+        batch.delete_range(text(prefix, generation), text(prefix, after));
     }
 
     fn rollback(&mut self, saved: Meta) {
@@ -477,14 +515,17 @@ impl Device {
                 starts,
                 next: meta.next,
             };
+            let (copy, text) = Copy::open(&self.engine, text(&prefix, meta.generation))?;
             let mut field = Field {
                 prefix,
                 view: Branch::new(Text::default(), Vec::new()),
                 meta,
                 events,
+                copy,
+                stage: None,
+                reauthored: HashSet::new(),
                 divergences: 0,
             };
-            let text = field.canonical_text()?;
             field.reset_view(text);
             self.fields.insert(name.to_owned(), field);
         }
@@ -530,13 +571,14 @@ impl Device {
         let clock = self.clock;
         let engine = Arc::clone(&self.engine);
         let field = self.field(name)?;
-        let base = field.view.content.text.clone();
-        let mut written = Text::new(base.clone());
-        let pos = (pos as usize).min(written.chars);
-        written.remove(pos, (remove as usize).min(written.chars - pos));
-        written.insert(pos, &text.chars().collect::<Vec<_>>());
-        let changes = Diff::changes(&base, &written.text);
-        let removed = Diff::removed(&base, &changes);
+        let view = &field.view.content;
+        let pos = (pos as usize).min(view.chars);
+        let from = view.byte(pos);
+        let to = view.byte(pos + (remove as usize).min(view.chars - pos));
+        let base = view.text.as_str();
+        let written = [&base[..from], text, &base[to..]].concat();
+        let changes = Diff::changes(base, &written);
+        let removed = Diff::removed(base, &changes);
         let record = Record {
             counter,
             base: field.meta.seq,
@@ -570,13 +612,19 @@ impl Device {
     /// The push's answer for record `counter`: a Head outcome never becomes canonical as this
     /// device's, so its events leave the overlay, and its after-image (the field as the device
     /// rendered it after the write, §2.7) is archived as a `rejected` revision.
-    pub fn settle(&mut self, name: &str, counter: u64, merged: bool) -> Result<(), Error> {
+    /// Answers whether a snapshot had authored the record again.
+    pub fn settle(&mut self, name: &str, counter: u64, merged: bool) -> Result<bool, Error> {
         let field = self.field(name)?;
+        let reauthored = if merged {
+            field.reauthored.contains(&counter)
+        } else {
+            field.reauthored.remove(&counter)
+        };
         if merged {
-            return Ok(());
+            return Ok(reauthored);
         }
         let Some(last) = field.meta.pending.remove(&counter) else {
-            return Ok(());
+            return Ok(reauthored);
         };
         let content: Vec<char> = field.view.content.text.chars().collect();
         let image = Walker::render(
@@ -600,7 +648,8 @@ impl Device {
         field.meta.dirty = true;
         batch.write(field.meta_key(), field.meta.encode());
         Self::commit(&field.events.engine, batch)?;
-        Self::repair(field)
+        Self::repair(field)?;
+        Ok(reauthored)
     }
 
     /// With nothing pending the overlay is the canonical state, and the events' only use, rebasing
@@ -647,14 +696,17 @@ impl Device {
         let engine = Arc::clone(&self.engine);
         let field = self.field(name)?;
         let saved = field.meta.clone();
+        let chunks = field.copy.chunks();
         let mut batch = Batch::new();
         let mut merged: Vec<Lv> = Vec::new();
         let mut own = Vec::new();
         let mut root = None;
         let prefix = field.prefix.clone();
+        let generation = field.meta.generation;
         let stored = Stored {
             engine: &engine,
             prefix: &prefix,
+            generation,
         };
         let mut tree = Tree::new(&stored, field.meta.top, field.meta.count);
         let result = (|| {
@@ -671,12 +723,15 @@ impl Device {
                 let mut changes = Vec::with_capacity(entry.ops.len());
                 let mut removed = String::new();
                 for op in &entry.ops {
-                    changes.push(Self::apply(&mut tree, op, &mut removed)?);
+                    let change = Self::apply(&mut tree, op, &mut removed)?;
+                    field.copy.apply(&engine, &change)?;
+                    changes.push(change);
                 }
                 let mine =
                     entry.writer == writer && field.meta.pending.contains_key(&entry.counter);
                 if mine {
                     own.push(entry.counter);
+                    field.reauthored.remove(&entry.counter);
                     batch.delete(key(&field.prefix, b'r', &entry.counter.to_be_bytes()));
                     if let Some(last) = field.meta.pending.remove(&entry.counter) {
                         let mut both = field.meta.frontier.clone();
@@ -700,6 +755,7 @@ impl Device {
         })();
         if let Err(error) = result {
             field.rollback(saved);
+            field.copy.restore(chunks);
             return Err(error);
         }
         let Some(root) = root else {
@@ -707,15 +763,17 @@ impl Device {
         };
         if tree.root() != root {
             field.rollback(saved);
+            field.copy.restore(chunks);
             return Err(Error::Mismatch("the visible root"));
         }
         let (written, dropped) = tree.changes();
-        for page in written {
-            batch.write(key(&prefix, b'p', &page.id), page.encode());
+        for written in written {
+            batch.write(page(&prefix, generation, &written.id), written.encode());
         }
         for id in dropped {
-            batch.delete(key(&prefix, b'p', &id));
+            batch.delete(page(&prefix, generation, &id));
         }
+        field.copy.flush(&mut batch);
         field.meta.top = tree.top();
         field.meta.count = tree.count();
         batch.write(field.meta_key(), field.meta.encode());
@@ -774,44 +832,78 @@ impl Device {
         }
     }
 
-    /// Install a snapshot: the visible leaf pages at `seq`, checked against `root`, then the feed
-    /// continues from `seq`. `through` is this writer's newest record the snapshot holds, if any.
-    pub fn snapshot(
+    /// Stage one answer page of a snapshot at `seq` (§3.4, §4.1), its leaf pages in visible
+    /// order, in one transaction: the pages it closes are written under the field's next
+    /// generation, and only the tree's open pages and the text stay in memory. The last page
+    /// (`root` given) finishes the tree, checks `root`, and in one transaction writes the text
+    /// copy, switches the field to the new generation, drops the old one and carries the pending
+    /// records over; the feed then continues from `seq`. `through` is this writer's newest record
+    /// the snapshot holds, if any. Answers, on the last page, the records it holds.
+    pub fn stage(
         &mut self,
         name: &str,
         seq: u64,
         pages: &[Vec<u8>],
-        root: [u8; 32],
+        root: Option<[u8; 32]>,
         through: Option<u64>,
-    ) -> Result<Vec<u64>, Error> {
+    ) -> Result<Option<Vec<u64>>, Error> {
         let field = self.field(name)?;
-        let mut builder = Builder::default();
-        let mut text = String::new();
+        let next = field.meta.generation.wrapping_add(1);
+        let mut batch = Batch::new();
+        if field.stage.as_ref().is_none_or(|stage| stage.seq != seq) {
+            // A new answer clears whatever an earlier one staged (P5).
+            Field::clear(&field.prefix, next, &mut batch);
+            field.stage = Some(Stage {
+                seq,
+                builder: Builder::default(),
+                text: String::new(),
+            });
+        }
+        let stage = field.stage.as_mut().ok_or(Error::Mismatch("a stage"))?;
         for bytes in pages {
-            let page = Page::decode(bytes)?;
-            let Items::Leaves(leaves) = page.items else {
+            let decoded = Page::decode(bytes)?;
+            let Items::Leaves(leaves) = decoded.items else {
                 return Err(Error::Mismatch("a snapshot page above level 0"));
             };
             for leaf in &leaves {
-                text.push_str(&leaf.text);
+                stage.text.push_str(&leaf.text);
             }
-            builder.feed(&leaves);
+            stage.builder.feed(&leaves);
         }
+        for built in std::mem::take(&mut stage.builder.pages) {
+            batch.write(page(&field.prefix, next, &built.id), built.encode());
+        }
+        let Some(root) = root else {
+            Self::commit(&field.events.engine, batch)?;
+            return Ok(None);
+        };
+        let Stage {
+            builder,
+            text: whole,
+            ..
+        } = field.stage.take().ok_or(Error::Mismatch("a stage"))?;
         let (top, count, built) = builder.finish();
         if Digest::root(top) != root {
+            let mut clear = Batch::new();
+            Field::clear(&field.prefix, next, &mut clear);
+            Self::commit(&field.events.engine, clear)?;
             return Err(Error::Mismatch("the snapshot's root"));
         }
-        let mut batch = Batch::new();
-        batch.delete_range(key(&field.prefix, b'p', &[]), key(&field.prefix, b'q', &[]));
-        for page in &built {
-            batch.write(key(&field.prefix, b'p', &page.id), page.encode());
+        for page_built in &built {
+            batch.write(
+                page(&field.prefix, next, &page_built.id),
+                page_built.encode(),
+            );
         }
+        Field::clear(&field.prefix, field.meta.generation, &mut batch);
+        field.copy = Copy::write(text(&field.prefix, next), &whole, &mut batch);
+        field.meta.generation = next;
         field.meta.top = top;
         field.meta.count = count;
         field.meta.seq = seq;
         field.meta.frontier = Vec::new();
         field.meta.root = count;
-        let (overlay, last, held) = Self::reauthor(field, &mut batch, through, &text)?;
+        let (overlay, last, held) = Self::reauthor(field, &mut batch, through, &whole)?;
         field.meta.dirty = last.is_some();
         batch.write(field.meta_key(), field.meta.encode());
         Self::commit(&field.events.engine, batch)?;
@@ -820,7 +912,7 @@ impl Device {
             last.into_iter().collect(),
             field.meta.root,
         );
-        Ok(held)
+        Ok(Some(held))
     }
 
     /// Carry the pending records over a snapshot (§2.7): a record at or below `through`, this
@@ -869,6 +961,7 @@ impl Device {
             }
             if let Some(last) = field.append(batch, &parents, &record.changes, &removed) {
                 field.meta.pending.insert(counter, last);
+                field.reauthored.insert(counter);
                 parents = vec![last];
             } else {
                 field.meta.pending.remove(&counter);

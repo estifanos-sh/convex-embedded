@@ -74,16 +74,19 @@ fn answer(device: &mut Device, field: &str, command: &Json) -> Result<Json, Stri
     }
 }
 
-fn snapshot(device: &mut Device, field: &str, command: &Json) -> Result<Json, String> {
+fn stage(device: &mut Device, field: &str, command: &Json) -> Result<Json, String> {
     let mut pages = Vec::new();
     for page in command["pages"].as_array().ok_or("no pages")? {
         pages.push(bytes(page)?);
     }
-    let root: [u8; 32] = bytes(&command["root"])?
-        .try_into()
-        .map_err(|_| "a root is 32 bytes")?;
+    let root = match command.get("root") {
+        Some(root) if !root.is_null() => {
+            Some(<[u8; 32]>::try_from(bytes(root)?).map_err(|_| "a root is 32 bytes")?)
+        }
+        _ => None,
+    };
     let held = device
-        .snapshot(
+        .stage(
             field,
             command["seq"].as_u64().unwrap_or(0),
             &pages,
@@ -95,7 +98,7 @@ fn snapshot(device: &mut Device, field: &str, command: &Json) -> Result<Json, St
         "ok": true,
         "seq": device.seq(field).map_err(failed)?,
         "len": device.len(field),
-        "own": held,
+        "own": held.unwrap_or_default(),
     }))
 }
 
@@ -115,19 +118,23 @@ fn handle(device: &mut Option<Device>, command: &Json) -> Result<Json, String> {
     let device = device.as_mut().ok_or("not open")?;
     let field = command["field"].as_str().unwrap_or("");
     match op {
-        "seq" => Ok(json!({ "ok": true, "seq": device.seq(field).map_err(failed)? })),
+        "seq" => Ok(json!({
+            "ok": true,
+            "seq": device.seq(field).map_err(failed)?,
+            "len": device.len(field),
+        })),
         "edit" => edit(device, field, command),
         "answer" => answer(device, field, command),
-        "snapshot" => snapshot(device, field, command),
+        "stage" => stage(device, field, command),
         "settle" => {
-            device
+            let reauthored = device
                 .settle(
                     field,
                     command["counter"].as_u64().unwrap_or(0),
                     command["merged"].as_bool().unwrap_or(true),
                 )
                 .map_err(failed)?;
-            Ok(json!({ "ok": true, "len": device.len(field) }))
+            Ok(json!({ "ok": true, "len": device.len(field), "reauthored": reauthored }))
         }
         "state" => {
             let usage = HEAP.process();

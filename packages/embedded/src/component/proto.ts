@@ -50,8 +50,9 @@ function handoff(text: string, branch: Uint8Array | undefined): string {
 
 /** Log rows a push drops below the floor: more than it appends, so the dead log drains. */
 const PAY = 2;
-/** Leaf pages a snapshot answer page carries. */
+/** Leaf pages a snapshot answer page carries, and the bytes past which it carries no more. */
 const SNAPSHOT_PAGES = 256;
+const SNAPSHOT_BYTES = 128 * 1024;
 /** Garbage pages a collection step deletes. */
 const COLLECT = 512;
 
@@ -1181,7 +1182,7 @@ export const read = query({
     const hold = id === null ? null : await ctx.db.get(id);
     if (hold === null) throw new EmbeddedInvariantError("proto: a snapshot read after its close");
     const tree = new Fields(ctx.db).tree(hold.field, hold.top, hold.count);
-    const pages = await tree.pages(args.after, SNAPSHOT_PAGES);
+    const pages = await tree.pages(args.after, SNAPSHOT_PAGES, SNAPSHOT_BYTES);
     const next = args.after + pages.reduce((sum, page) => sum + page.count, 0);
     return {
       pages: pages.map((page) => buffer(page.encode())),

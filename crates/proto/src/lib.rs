@@ -3,6 +3,7 @@
 //! (§4.1) over the store's LSM engine and the walker. `packages/embedded/src/sequence/proto` is
 //! the deployment half, held to the same bytes.
 
+mod copy;
 mod device;
 mod diff;
 mod id;

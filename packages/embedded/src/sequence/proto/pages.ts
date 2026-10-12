@@ -312,13 +312,22 @@ export class Tree {
     return out;
   }
 
-  /** The leaf pages from the one holding scalar `from`, at most `limit`, in visible order. */
-  async pages(from = 0, limit = Number.POSITIVE_INFINITY): Promise<Page[]> {
+  /**
+   * The leaf pages from the one holding scalar `from`, in visible order: at most `limit`, and
+   * no more once they encode to `bytes`.
+   */
+  async pages(
+    from = 0,
+    limit = Number.POSITIVE_INFINITY,
+    bytes = Number.POSITIVE_INFINITY,
+  ): Promise<Page[]> {
     const out: Page[] = [];
     let at = from;
-    while (at < this.count && out.length < limit) {
+    let size = 0;
+    while (at < this.count && out.length < limit && size < bytes) {
       const [page, start] = await this.#at(0, at);
       out.push(page);
+      size += page.encode().length;
       at = start + page.count;
     }
     return out;

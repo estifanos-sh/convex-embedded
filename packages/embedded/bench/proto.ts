@@ -150,11 +150,14 @@ class Device {
   /** When each record's keystroke arrived, until its own entry reaches the device. */
   readonly #born = new Map<number, number>();
   readonly #drained: (() => void)[] = [];
-  /** Records authored and not yet settled, and those a snapshot re-authored meanwhile. */
-  readonly #flight = new Set<number>();
-  readonly #reauthored = new Set<number>();
+  /** Refused records a snapshot had re-authored before they settled (§2.7). */
   reauthored = 0;
   snapshots = 0;
+  /**
+   * How long the device took to open: its process, its store and the last field it holds, whose
+   * text it reads from the store.
+   */
+  opened = 0;
   /** Snapshot answer pages read. */
   reads = 0;
   #writer = new ArrayBuffer(0);
@@ -180,6 +183,7 @@ class Device {
 
   async open(fields: readonly string[]): Promise<void> {
     await mkdir(this.dir, { recursive: true });
+    const opening = performance.now();
     this.#process = new Process(binary!);
     const opened = await this.#device.ask({
       op: "open",
@@ -194,8 +198,12 @@ class Device {
     for (const name of fields) {
       const held = this.#fields.get(name) ?? new Held(name);
       this.#fields.set(name, held);
-      held.seq = Number((await this.#device.ask({ op: "seq", field: name })).seq);
-      if (held.seq === 0 && scale > 0) await this.install(name);
+      const holds = await this.#device.ask({ op: "seq", field: name });
+      held.seq = Number(holds.seq);
+      held.len = Number(holds.len);
+      this.opened = performance.now() - opening;
+      // A seeded field's seq is 0 until its first entry, so a device holds it once it has text.
+      if (held.seq === 0 && held.len === 0 && scale > 0) await this.install(name);
       else this.#subscribe(held);
     }
   }
@@ -270,29 +278,28 @@ class Device {
       root: ArrayBuffer;
       through: number;
     };
-    const pages: string[] = [];
+    // Each answer page is staged as it arrives, in a transaction of its own (§4.1); the last
+    // carries the root, which the device checks before it switches to the snapshot.
+    let installed: Answer = {};
     for (let after = 0, done = false; !done;) {
       const page = (await this.#client!.query(read, { hold: opened.hold, after })) as {
         pages: ArrayBuffer[];
         next: number;
         done: boolean;
       };
-      for (const bytes of page.pages) pages.push(base64(bytes));
       after = page.next;
       done = page.done;
       this.reads += 1;
+      installed = await this.#device.ask({
+        op: "stage",
+        field,
+        seq: opened.seq,
+        pages: page.pages.map(base64),
+        ...(done ? { root: base64(opened.root), through: opened.through } : {}),
+      });
     }
-    const installed = await this.#device.ask({
-      op: "snapshot",
-      field,
-      seq: opened.seq,
-      pages,
-      root: base64(opened.root),
-      through: opened.through,
-    });
     await this.#client!.mutation(close, { hold: opened.hold });
     this.#own(installed.own as number[]);
-    for (const counter of this.#flight) this.#reauthored.add(counter);
     this.snapshots += 1;
     held.seq = opened.seq;
     held.len = Number(installed.len);
@@ -344,7 +351,6 @@ class Device {
       workload === "proto-head" || workload === "proto-converge" || typists !== undefined;
     const authored = await this.#device.ask({ op: "edit", field, pos, remove, text, image });
     const counter = Number(authored.counter);
-    this.#flight.add(counter);
     this.#born.set(counter, arrived);
     held.len = Number(authored.len);
     const settled = (await this.#client!.mutation(sequencer ? enqueue : handler, {
@@ -366,20 +372,16 @@ class Device {
     // the run's write standing, and a record that changed something is archived. A record whose
     // write changed nothing on the device authored nothing to archive.
     const merged = settled.outcome === "merge";
-    const reauthored = this.#reauthored.delete(counter);
+    const answered = await this.#device.ask({ op: "settle", field, counter, merged });
+    // The device archives a refused record as it renders it at settlement, which for a record a
+    // snapshot re-authored meanwhile is the write as re-authored, not as first shown.
+    const reauthored = answered.reauthored === true;
     if (reauthored) this.reauthored += 1;
     if (!merged && Number(authored.changes) > 0)
       this.images.set(field, [
         ...(this.images.get(field) ?? []),
         reauthored ? undefined : String(authored.text),
       ]);
-    const answered = await this.#device.ask({
-      op: "settle",
-      field,
-      counter,
-      merged,
-    });
-    this.#flight.delete(counter);
     held.len = Number(answered.len);
     return settled;
   }
@@ -474,6 +476,7 @@ if (workload === "proto-keystrokes") {
   const target = (await head(x)).seq;
   begin();
   await reader.open([x]);
+  extra.reopenMs = reader.opened;
   await reader.reach(x, target);
   const caught = performance.now();
   const fresh = new Device(join(root, "c"), `c-${id}`, new Wire());

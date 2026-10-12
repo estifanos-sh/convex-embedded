@@ -7,19 +7,26 @@ use crate::op::Change;
 pub struct Diff;
 
 impl Diff {
+    /// Walked over the two strings, never copied: a keystroke in a large text costs one scan
+    /// and no allocation of its size.
     #[must_use]
     pub fn changes(base: &str, written: &str) -> Vec<Change> {
-        let old: Vec<char> = base.chars().collect();
-        let new: Vec<char> = written.chars().collect();
-        let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-        let suffix = old[prefix..]
-            .iter()
+        let prefix = base
+            .chars()
+            .zip(written.chars())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let old = base.chars().count();
+        let new = written.chars().count();
+        let suffix = base
+            .chars()
             .rev()
-            .zip(new[prefix..].iter().rev())
+            .zip(written.chars().rev())
+            .take((old - prefix).min(new - prefix))
             .take_while(|(a, b)| a == b)
             .count();
         let rank = u32::try_from(prefix).unwrap_or(u32::MAX);
-        let removed = old.len() - prefix - suffix;
+        let removed = old - prefix - suffix;
         let mut changes = Vec::new();
         if removed > 0 {
             changes.push(Change::Delete {
@@ -27,10 +34,14 @@ impl Diff {
                 len: u32::try_from(removed).unwrap_or(u32::MAX),
             });
         }
-        if new.len() - suffix > prefix {
+        if new - suffix > prefix {
             changes.push(Change::Insert {
                 rank,
-                text: new[prefix..new.len() - suffix].iter().collect(),
+                text: written
+                    .chars()
+                    .skip(prefix)
+                    .take(new - suffix - prefix)
+                    .collect(),
             });
         }
         changes
@@ -40,18 +51,38 @@ impl Diff {
     /// changes before it left.
     #[must_use]
     pub fn removed(base: &str, changes: &[Change]) -> String {
-        let mut chars: Vec<char> = base.chars().collect();
+        let byte = |text: &str, at: u32| {
+            text.char_indices()
+                .nth(at as usize)
+                .map_or(text.len(), |(byte, _)| byte)
+        };
+        // A diff's changes: one delete, and an insert after it, both at its rank.
+        if let [Change::Delete { rank, len }, ..] = changes {
+            if changes[1..]
+                .iter()
+                .all(|change| matches!(change, Change::Insert { .. }))
+            {
+                let from = byte(base, *rank);
+                let to = from + byte(&base[from..], *len);
+                return base[from..to].to_owned();
+            }
+        }
+        let mut text = base.to_owned();
         let mut removed = String::new();
         for change in changes {
             match change {
                 Change::Delete { rank, len } => {
-                    let from = (*rank as usize).min(chars.len());
-                    let to = (from + *len as usize).min(chars.len());
-                    removed.extend(chars.drain(from..to));
+                    let from = byte(&text, *rank);
+                    let to = from + byte(&text[from..], *len);
+                    removed.push_str(&text[from..to]);
+                    text.replace_range(from..to, "");
                 }
-                Change::Insert { rank, text } => {
-                    let at = (*rank as usize).min(chars.len());
-                    chars.splice(at..at, text.chars());
+                Change::Insert {
+                    rank,
+                    text: inserted,
+                } => {
+                    let at = byte(&text, *rank);
+                    text.insert_str(at, inserted);
                 }
             }
         }

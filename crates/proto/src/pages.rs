@@ -560,6 +560,19 @@ impl Builder {
                     }
                 }
             }
+            // A leaf ends at every clock that is a multiple of 256, so every leaf of the run but
+            // its last is final however the run grows: build them now, and keep a run of one
+            // leaf at most, whatever size the field typed in one run is.
+            if let Some(pending) = self.pending.take() {
+                let mut cut = Vec::new();
+                Digest::cut(&pending, &mut cut);
+                let last = cut.pop();
+                for leaf in cut {
+                    let lvl = Digest::level(&leaf.first.bytes());
+                    self.push(0, lvl, Item::Leaf(leaf));
+                }
+                self.pending = last;
+            }
         }
     }
 
