@@ -6,7 +6,8 @@
  * `crates/kinds/src/op.rs` writes the same bytes.
  */
 import type { Scalar, Writer } from "../proto/id";
-import { Bytes, hex, Values, type Value } from "./value";
+import { idKey } from "./state";
+import { Bytes, Values, type Value } from "./value";
 
 export type Step = { readonly key: string } | { readonly item: Scalar };
 export type Path = readonly Step[];
@@ -25,11 +26,14 @@ export function writePath(out: Bytes, path: Path): void {
   }
 }
 
-/** A path's bytes in hex: the key every container and lane is held under. */
+/**
+ * The key every container and lane is held under: each step as text, never encoded, since a
+ * lookup per item is the compile's hottest path.
+ */
 export function pathKey(path: Path): string {
-  const out = new Bytes();
-  writePath(out, path);
-  return hex(out.finish());
+  let out = "";
+  for (const step of path) out += "key" in step ? `/k${step.key}` : `/i${idKey(step.item)}`;
+  return out;
 }
 
 export function child(path: Path, step: Step): Path {
