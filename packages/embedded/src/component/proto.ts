@@ -3,6 +3,7 @@ import { v } from "convex/values";
 import { EmbeddedInvariantError } from "../lib/error";
 import { sha256Bytes } from "../lib/sha";
 import { Delta, scalars } from "../sequence/proto/delta";
+import { Diff } from "../sequence/proto/diff";
 import { Scalar, Writer } from "../sequence/proto/id";
 import { Entry, Record } from "../sequence/proto/op";
 import { Page, Tree } from "../sequence/proto/pages";
@@ -694,51 +695,106 @@ export const seed = mutation({
   },
 });
 
-/**
- * `B` for a record queued for the sequencer (the spike): canonical(base) from the immutable copy,
- * and the writer's `pending` records (its merged records canonical(base) lacks, by counter) on
- * top, so the read conflicts with no other push and with no sequencer batch.
- */
+/** `B` for one record queued for the sequencer (`based`). */
 export const ahead = query({
   args: { field: v.string(), writer: v.bytes(), base: v.number(), pending: v.array(v.number()) },
   returns: v.object({ text: v.string(), digest: v.string(), needs: v.number() }),
-  handler: async (ctx, { field, writer, base, pending }) => {
-    const text = await new Copy(ctx.db, field).text(base);
-    if (text === undefined)
-      throw new EmbeddedInvariantError("proto: a base below the copy's oldest");
-    const hex = new Writer(bytes(writer)).hex;
-    const records: Pending[] = [];
-    for (const counter of pending) {
-      const record = await ctx.db
-        .query("protoRecords")
-        .withIndex("by_hex_and_counter", (q) => q.eq("hex", hex).eq("counter", counter))
-        .unique();
-      if (record !== null && record.field === field && record.merged)
-        records.push({
-          merged: true,
-          base: record.base,
-          clock: record.clock,
-          changes: Record.parse(bytes(record.changes)),
-          removed: record.removed,
-        });
+  handler: async (ctx, { field, writer, base, pending }) =>
+    await based(ctx.db, field, writer, base, pending, new Map()),
+});
+
+/**
+ * The `B` of every record of one device batch, in order, in one call: each as `ahead` answers it
+ * once the records before it in the batch have merged as they were authored, which is exactly the
+ * record row each one's push writes when it merges. A later record's `B` holds only while every
+ * record before it merged; past one that did not, its push reads `ahead` again.
+ */
+export const aheads = query({
+  args: {
+    writer: v.bytes(),
+    records: v.array(
+      v.object({
+        field: v.string(),
+        base: v.number(),
+        pending: v.array(v.number()),
+        record: v.bytes(),
+      }),
+    ),
+  },
+  returns: v.array(v.object({ text: v.string(), digest: v.string(), needs: v.number() })),
+  handler: async (ctx, { writer, records }) => {
+    const batch = new Map<number, Pending & { field: string }>();
+    const out: { text: string; digest: string; needs: number }[] = [];
+    for (const { field, base, pending, record: encoded } of records) {
+      const read = await based(ctx.db, field, writer, base, pending, batch);
+      out.push(read);
+      const record = Record.decode(bytes(encoded));
+      batch.set(record.counter, {
+        field,
+        merged: true,
+        base: record.base,
+        clock: record.clock,
+        changes: record.changes,
+        removed: Diff.removed(read.text, record.changes),
+      });
     }
-    if (records.length === 0) return { text, digest: handoff(text, base), needs: base };
-    const from = Math.min(...records.map((record) => record.base));
-    const rows = new Rows(ctx.db, field, base);
-    const floor = Push.floor(bytes(writer), from, await rows.since(from));
-    let length: number | undefined;
-    if (floor - 1 === base) length = scalars(text);
-    else if (floor - 1 === 0) length = scalars((await new Copy(ctx.db, field).text(0)) ?? "");
-    else length = (await rows.at(floor - 1))?.length;
-    if (length === undefined) throw new EmbeddedInvariantError("proto: a branch below the log");
-    const logged = await rows.since(floor - 1);
-    const ahead = Push.ahead(bytes(writer), base, text, { length, logged, floor }, records);
-    // The sequencer places this record on its writer's branch from the oldest of these bases: the
-    // log must keep it until then.
-    const needs = Math.min(base, floor - 1);
-    return { text: ahead, digest: handoff(ahead, needs), needs };
+    return out;
   },
 });
+
+/**
+ * `B` for a record queued for the sequencer: canonical(base) from the immutable copy, and the
+ * writer's `pending` records (its merged records canonical(base) lacks, by counter) on top, so the
+ * read conflicts with no other push and with no sequencer batch. A pending record of the same
+ * batch is taken from `batch` as it will merge, not read.
+ */
+async function based(
+  db: QueryCtx["db"],
+  field: string,
+  writer: ArrayBuffer,
+  base: number,
+  pending: readonly number[],
+  batch: ReadonlyMap<number, Pending & { field: string }>,
+): Promise<{ text: string; digest: string; needs: number }> {
+  const text = await new Copy(db, field).text(base);
+  if (text === undefined) throw new EmbeddedInvariantError("proto: a base below the copy's oldest");
+  const hex = new Writer(bytes(writer)).hex;
+  const records: Pending[] = [];
+  for (const counter of pending) {
+    const held = batch.get(counter);
+    if (held !== undefined) {
+      if (held.field === field) records.push(held);
+      continue;
+    }
+    const record = await db
+      .query("protoRecords")
+      .withIndex("by_hex_and_counter", (q) => q.eq("hex", hex).eq("counter", counter))
+      .unique();
+    if (record !== null && record.field === field && record.merged)
+      records.push({
+        merged: true,
+        base: record.base,
+        clock: record.clock,
+        changes: Record.parse(bytes(record.changes)),
+        removed: record.removed,
+      });
+  }
+  if (records.length === 0) return { text, digest: handoff(text, base), needs: base };
+  const from = Math.min(...records.map((record) => record.base));
+  const rows = new Rows(db, field, base);
+  const floor = Push.floor(bytes(writer), from, await rows.since(from));
+  let length: number | undefined;
+  if (floor - 1 === base) length = scalars(text);
+  else if (floor - 1 === 0) length = scalars((await new Copy(db, field).text(0)) ?? "");
+  else length = (await rows.at(floor - 1))?.length;
+  if (length === undefined) throw new EmbeddedInvariantError("proto: a branch below the log");
+  const logged = await rows.since(floor - 1);
+  const ahead = Push.ahead(bytes(writer), base, text, { length, logged, floor }, records);
+  // The sequencer places this record on its writer's branch from the oldest of these bases: the
+  // log must keep it until then.
+  const needs = Math.min(base, floor - 1);
+  return { text: ahead, digest: handoff(ahead, needs), needs };
+}
 
 /**
  * The push of a queued record (the spike): admission as `commit`'s, the handler's write compiled
@@ -1247,6 +1303,23 @@ export const collect = internalMutation({
       await ctx.scheduler.runAfter(0, internal.proto.collect, { field });
     return null;
   },
+});
+
+/** A row of the platform-floor workload: one write, as small as a write is. */
+export const floorWrite = mutation({
+  args: { n: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { n }) => {
+    await ctx.db.insert("protoFloor", { n });
+    return null;
+  },
+});
+
+/** The newest row of the platform-floor workload, which its watch sees each write through. */
+export const floorLatest = query({
+  args: {},
+  returns: v.union(v.null(), v.number()),
+  handler: async (ctx) => (await ctx.db.query("protoFloor").order("desc").first())?.n ?? null,
 });
 
 /** The field's counts: its pages live, written and reused, and its text copy's shape. */

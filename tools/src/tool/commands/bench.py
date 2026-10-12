@@ -144,6 +144,9 @@ class Bench(Command):
         "proto-install",
         "proto-refuse",
         "proto-split",
+        "proto-floor",
+        "typists-2",
+        "typists-10",
     )
     # The embedded-only field and file workloads, which a browser race runs once.
     FEATURES: ClassVar[frozenset[str]] = frozenset({"text", "items", "files"})
@@ -816,7 +819,11 @@ class Bench(Command):
                 started = time.time()
                 # Protocol v19's prototype runs its own devices (`bench/proto.ts`).
                 runner = build / (
-                    "proto.mjs" if workload.startswith("proto-") else "replication.mjs"
+                    "proto.mjs"
+                    if workload.startswith("proto-")
+                    else "typists.mjs"
+                    if workload.startswith("typists-")
+                    else "replication.mjs"
                 )
                 self.shell.run(
                     "node",

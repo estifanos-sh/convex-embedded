@@ -16,6 +16,11 @@ export const embeddedManifest = {
       placement: "replicated",
       visibility: "public",
     },
+    edit: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
     ids: {
       kind: "query",
       placement: "replicated",
@@ -33,6 +38,11 @@ export const embeddedManifest = {
     },
     seed: {
       kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    text: {
+      kind: "query",
       placement: "replicated",
       visibility: "public",
     },
@@ -65,6 +75,26 @@ export const embeddedManifest = {
     },
     feed: {
       kind: "query",
+      placement: "remote",
+      visibility: "public",
+    },
+    floorEmpty: {
+      kind: "mutation",
+      placement: "remote",
+      visibility: "public",
+    },
+    floorLatest: {
+      kind: "query",
+      placement: "remote",
+      visibility: "public",
+    },
+    floorNested: {
+      kind: "mutation",
+      placement: "remote",
+      visibility: "public",
+    },
+    floorWrite: {
+      kind: "mutation",
       placement: "remote",
       visibility: "public",
     },

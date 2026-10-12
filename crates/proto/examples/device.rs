@@ -65,8 +65,23 @@ fn answer(device: &mut Device, field: &str, command: &Json) -> Result<Json, Stri
     for entry in command["entries"].as_array().ok_or("no entries")? {
         entries.push(Entry::decode(&bytes(entry)?).map_err(|error| format!("{error:?}"))?);
     }
+    let before = device.seq(field).map_err(failed)?;
     match device.answer(field, &entries) {
-        Ok(own) => Ok(json!({ "ok": true, "seq": device.seq(field).map_err(failed)?, "own": own })),
+        Ok(own) => {
+            // Every entry this answer applied, as `[writer, counter]`: when another device's
+            // keystroke became visible here.
+            let applied: Vec<Json> = entries
+                .iter()
+                .filter(|entry| entry.seq > before)
+                .map(|entry| json!([STANDARD.encode(entry.writer.0), entry.counter]))
+                .collect();
+            Ok(json!({
+                "ok": true,
+                "seq": device.seq(field).map_err(failed)?,
+                "own": own,
+                "applied": applied,
+            }))
+        }
         Err(proto::Error::Gap { holds, answer }) => {
             Ok(json!({ "ok": false, "gap": true, "holds": holds, "answer": answer }))
         }

@@ -41,6 +41,10 @@ import { Wire } from "./linear/wire";
  *   `proto-converge`, every device must end equal to the deployment.
  * - `proto-install`: `proto-typists-3`, the first typist installing the head again every 25
  *   keystrokes while its records are in flight, so `open` answers pending records under lag.
+ * - `proto-floor`: the platform's own floor on the deployment, `operations` samples each, one at a
+ *   time: an empty mutation's round trip, one with one and with three nested `ctx.runMutation`
+ *   calls, and a row written through one component call until a second client's subscription
+ *   shows it.
  * - `proto-refuse`: `proto-typists-3`, every fifth of the first typist's keystrokes through a
  *   handler that throws: that record settles rejected and the rest of its batch applies.
  * - `proto-split`: `proto-typists-3`, each batch pushed under a read budget of a few records, so
@@ -82,6 +86,10 @@ const create = makeFunctionReference<"mutation">("proto:create");
 const seed = makeFunctionReference<"mutation">("proto:seed");
 const push = makeFunctionReference<"mutation">("proto:push");
 const pushUnder = makeFunctionReference<"mutation">("proto:pushUnder");
+const floorEmpty = makeFunctionReference<"mutation">("proto:floorEmpty");
+const floorNested = makeFunctionReference<"mutation">("proto:floorNested");
+const floorWrite = makeFunctionReference<"mutation">("proto:floorWrite");
+const floorLatest = makeFunctionReference<"query">("proto:floorLatest");
 
 /** The application's handler a record runs: as written, upper-cased (Head), or one that throws. */
 type Handler = "type" | "shout" | "fail";
@@ -210,6 +218,8 @@ class Device {
   calls = 0;
   readonly sent: number[] = [];
   #writer = new ArrayBuffer(0);
+  /** The writer as the device's answers name it (base64). */
+  #key = "";
   #process: Process | undefined;
   #client: ConvexClient | undefined;
   #applying = Promise.resolve();
@@ -254,6 +264,7 @@ class Device {
       replica: this.replica,
     });
     this.#writer = buffer(String(opened.writer));
+    this.#key = String(opened.writer);
     this.#client = new ConvexClient(url!, {
       webSocketConstructor: this.wire.socket((event) => this.#closed(event)),
     });
@@ -310,6 +321,12 @@ class Device {
       entries: entries.map(base64),
     });
     if (answered.ok === true) {
+      const now = performance.now();
+      for (const [writer, counter] of answered.applied as [string, number][]) {
+        if (writer === this.#key) continue;
+        const at = arrivals.get(`${writer}:${counter}`);
+        if (at !== undefined) visible.push(now - at);
+      }
       this.#own(answered.own as number[]);
       const seq = Number(answered.seq);
       if (seq > held.seq) {
@@ -514,6 +531,7 @@ class Device {
     });
     const counter = Number(authored.counter);
     this.#born.set(counter, arrived);
+    arrivals.set(`${this.#key}:${counter}`, arrived);
     this.#flying.add(counter);
     held.len = Number(authored.len);
     return {
@@ -611,6 +629,14 @@ async function field(suffix: string): Promise<string> {
 const wire = new Wire();
 const latencies: number[] = [];
 const canonical: number[] = [];
+/** When each record's keystroke arrived, by `writer:counter`, and keystroke → applied on another device. */
+const arrivals = new Map<string, number>();
+const quantiles = (values: readonly number[]) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
+  return { p50: at(0.5), p90: at(0.9), p99: at(0.99) };
+};
+const visible: number[] = [];
 const extra: Record<string, unknown> = {};
 let started = 0;
 let expected = operations;
@@ -693,6 +719,41 @@ if (workload === "proto-keystrokes") {
   const target = (await head(x)).seq;
   await Promise.all(devices.map((device) => device.reach(x, target)));
   expected = operations * devices.length;
+} else if (workload === "proto-floor") {
+  const writer = new ConvexClient(url, { webSocketConstructor: wire.socket(() => undefined) });
+  const reader = new ConvexClient(url);
+  const timed = async (call: () => Promise<unknown>) => {
+    const samples: number[] = [];
+    for (let at = 0; at < operations; at += 1) {
+      const sent = performance.now();
+      await call();
+      samples.push(performance.now() - sent);
+    }
+    return quantiles(samples);
+  };
+  await writer.mutation(floorEmpty, {});
+  begin();
+  extra.empty = await timed(() => writer.mutation(floorEmpty, {}));
+  extra.nested1 = await timed(() => writer.mutation(floorNested, { depth: 1 }));
+  extra.nested3 = await timed(() => writer.mutation(floorNested, { depth: 3 }));
+  const shown = new Map<number, () => void>();
+  reader.onUpdate(floorLatest, {}, (n) => shown.get(n as number)?.());
+  const written: number[] = [];
+  const delivered: number[] = [];
+  for (let at = 1; at <= operations; at += 1) {
+    stage.at = `floor write ${at}`;
+    const sent = performance.now();
+    const seen = new Promise<void>((resolve) => shown.set(at, resolve));
+    await writer.mutation(floorWrite, { n: at });
+    written.push(performance.now() - sent);
+    await seen;
+    delivered.push(performance.now() - sent);
+  }
+  extra.write = quantiles(written);
+  extra.delivered = quantiles(delivered);
+  await writer.close();
+  await reader.close();
+  expected = operations * 4;
 } else if (typists !== undefined) {
   const count = Number(spread?.[2] ?? 1);
   for (let at = 0; at < count; at += 1) fields.push(await field(count === 1 ? "x" : `x${at}`));
@@ -865,11 +926,6 @@ const row: Row = {
   io: undefined,
   memory: { process: Footprint.read() },
 };
-const quantiles = (values: readonly number[]) => {
-  const sorted = [...values].sort((a, b) => a - b);
-  const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
-  return { p50: at(0.5), p90: at(0.9), p99: at(0.99) };
-};
 const report = {
   browser: "node",
   rows: [row],
@@ -877,6 +933,7 @@ const report = {
   wire: { sent: wire.sent, received: wire.received },
   ...(latencies.length === 0 ? {} : { latency: quantiles(latencies) }),
   ...(canonical.length === 0 ? {} : { canonical: quantiles(canonical) }),
+  ...(visible.length === 0 ? {} : { visible: quantiles(visible) }),
   closes: devices.reduce((sum, device) => sum + device.closes, 0),
   conflicts: devices.reduce((sum, device) => sum + device.conflicts, 0),
   sent: quantiles(devices.flatMap((device) => device.sent)),

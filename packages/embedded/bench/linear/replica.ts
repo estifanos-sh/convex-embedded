@@ -112,6 +112,32 @@ export class Replica {
     });
   }
 
+  /** Calls `answered` with each answer of `reference` the device's watch gives; answers its stop. */
+  watch<T>(
+    reference: FunctionReference<"query">,
+    args: Record<string, Value>,
+    answered: (answer: T) => void,
+  ): () => void {
+    const watch = this.opened().watch(reference, args) as Watch<T>;
+    const check = () => {
+      let answer: T | undefined;
+      try {
+        answer = watch.localQueryResult();
+      } catch {
+        return;
+      }
+      if (answer !== undefined) answered(answer);
+    };
+    const stop = watch.onUpdate(check);
+    check();
+    return stop;
+  }
+
+  /** The client's connection state, for a workload that reports where it stalled. */
+  state(): unknown {
+    return this.opened().connection.get();
+  }
+
   /** Resolves once replication is online with nothing queued: every write has settled. */
   idle(): Promise<void> {
     const client = this.opened();

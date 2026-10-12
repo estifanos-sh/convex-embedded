@@ -38,6 +38,8 @@ const keystrokeArgs = {
   acked: v.number(),
   /** The device's merged records the field at `base` lacks, by counter. */
   pending: v.array(v.number()),
+  /** `B` as its batch's one `aheads` call read it, while every record before it merged. */
+  read: v.optional(v.object({ text: v.string(), digest: v.string(), needs: v.number() })),
 };
 type Keystroke = ObjectType<typeof keystrokeArgs>;
 
@@ -53,12 +55,9 @@ async function keystroke(
   write: (text: string) => string,
 ): Promise<unknown> {
   const { field, writer, base, record, pos, remove, text, acked, pending } = args;
-  const read = await ctx.runQuery(components.embedded.proto.ahead, {
-    field,
-    writer,
-    base,
-    pending,
-  });
+  const read =
+    args.read ??
+    (await ctx.runQuery(components.embedded.proto.ahead, { field, writer, base, pending }));
   const chars = Array.from(read.text);
   chars.splice(Math.min(pos, chars.length), remove, write(text));
   return ctx.runMutation(components.embedded.proto.enqueue, {
@@ -129,16 +128,32 @@ async function batch(
   records: ObjectType<typeof pushArgs>["records"],
 ): Promise<unknown[]> {
   const settled: unknown[] = [];
+  // The first record runs with the whole budget and reads its own `B`; once it has merged, every
+  // later record's `B` comes from one component call, each as it stands once the records before it
+  // merged, so a record past the first runs one component call, not two.
+  let reads: { text: string; digest: string; needs: number }[] = [];
+  let merged = true;
   for (const [at, { handler, ...keystroke }] of records.entries()) {
+    if (at === 1 && merged)
+      reads = await ctx.runQuery(components.embedded.proto.aheads, {
+        writer: keystroke.writer,
+        records: records
+          .slice(1)
+          .map(({ field, base, pending, record }) => ({ field, base, pending, record })),
+      });
     const metrics = await ctx.meta.getTransactionMetrics();
     if (at > 0 && Budget.spent(metrics)) break;
+    const read = merged && at > 0 ? reads[at - 1] : undefined;
     try {
-      settled.push(
-        await ctx.runMutation(handlers[handler], keystroke, {
-          transactionLimits: Budget.nested(metrics),
-        }),
-      );
+      const answer = (await ctx.runMutation(
+        handlers[handler],
+        { ...keystroke, ...(read === undefined ? {} : { read }) },
+        { transactionLimits: Budget.nested(metrics) },
+      )) as { outcome: string };
+      merged &&= answer.outcome === "merge";
+      settled.push(answer);
     } catch (error) {
+      merged = false;
       const limit = await Budget.refused(ctx.meta, error);
       if (limit !== undefined && at > 0) break;
       settled.push(
@@ -170,6 +185,31 @@ export const pushUnder = mutationGeneric({
     ctx.runMutation(makeFunctionReference<"mutation", typeof args, unknown[]>("proto:push"), args, {
       transactionLimits: { documentsRead: UNDER },
     }),
+});
+
+/** The platform floor (`proto-floor`): a mutation that does nothing. */
+export const floorEmpty = mutationGeneric({ args: {}, handler: () => null });
+
+/** The platform floor: `depth` nested `ctx.runMutation` calls of `floorEmpty`, one after another. */
+export const floorNested = mutationGeneric({
+  args: { depth: v.number() },
+  handler: async (ctx, { depth }) => {
+    for (let at = 0; at < depth; at += 1)
+      await ctx.runMutation(makeFunctionReference<"mutation">("proto:floorEmpty"), {});
+    return null;
+  },
+});
+
+/** The platform floor: one row written, through one component call. */
+export const floorWrite = mutationGeneric({
+  args: { n: v.number() },
+  handler: (ctx, args) => ctx.runMutation(components.embedded.proto.floorWrite, args),
+});
+
+/** The platform floor: the newest row, which a second client's subscription watches. */
+export const floorLatest = queryGeneric({
+  args: {},
+  handler: (ctx) => ctx.runQuery(components.embedded.proto.floorLatest, {}),
 });
 
 export const stats = queryGeneric({

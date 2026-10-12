@@ -36,6 +36,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { digest: string; needs: number; text: string },
         Name
       >;
+      aheads: FunctionReference<
+        "query",
+        "internal",
+        {
+          records: Array<{
+            base: number;
+            field: string;
+            pending: Array<number>;
+            record: ArrayBuffer;
+          }>;
+          writer: ArrayBuffer;
+        },
+        Array<{ digest: string; needs: number; text: string }>,
+        Name
+      >;
       close: FunctionReference<
         "mutation",
         "internal",
@@ -71,6 +86,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { after: number; field: string; limit: number },
         { entries: Array<ArrayBuffer>; seq: number },
+        Name
+      >;
+      floorLatest: FunctionReference<
+        "query",
+        "internal",
+        {},
+        null | number,
+        Name
+      >;
+      floorWrite: FunctionReference<
+        "mutation",
+        "internal",
+        { n: number },
+        null,
         Name
       >;
       open: FunctionReference<

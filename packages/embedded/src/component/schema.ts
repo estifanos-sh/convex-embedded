@@ -163,6 +163,8 @@ export default defineSchema({
       }),
     ),
   }).index("by_field_and_last", ["field", "last"]),
+  /** Rows the platform-floor workload writes and watches (`proto-floor`). */
+  protoFloor: defineTable({ n: v.number() }),
   protoReplicas: defineTable({
     writer: v.string(),
     readyThrough: v.number(),

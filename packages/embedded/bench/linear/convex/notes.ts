@@ -20,6 +20,25 @@ export const type = replicated.mutation({
   },
 });
 
+/** One keystroke anywhere: `remove` scalars at `pos` replaced by `text` in the note's rich text. */
+export const edit = replicated.mutation({
+  args: { id: v.id("notes"), pos: v.number(), remove: v.number(), text: v.string() },
+  handler: async (ctx, { id, pos, remove, text }) => {
+    const note = await ctx.db.get(id);
+    if (note === null) throw new Error(`note ${id} not found`);
+    const chars = Array.from(note.body.text);
+    chars.splice(Math.min(pos, chars.length), remove, ...Array.from(text));
+    await ctx.db.patch(id, { body: { text: chars.join(""), marks: note.body.marks } });
+    return null;
+  },
+});
+
+/** The note's text. */
+export const text = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => (await ctx.db.get(id))?.body.text ?? null,
+});
+
 /** One item appended to the note's list. */
 export const append = replicated.mutation({
   args: { id: v.id("notes"), n: v.number() },
