@@ -9,6 +9,7 @@ import { ConvexError, type ObjectType, v } from "convex/values";
 
 import { components } from "../../../../../demos/app/convex/_generated/api";
 import { Meter } from "../../../src/component/meter";
+import { decodeRecord } from "../../../src/sequence/op";
 
 // Protocol v19's prototype push path, as an application drives it (model A): the handler reads the
 // base the component renders, writes its value, and the component compiles that write against the
@@ -17,13 +18,13 @@ import { Meter } from "../../../src/component/meter";
 
 export const create = mutationGeneric({
   args: { field: v.string() },
-  handler: (ctx, args) => ctx.runMutation(components.embedded.proto.create, args),
+  handler: (ctx, args) => ctx.runMutation(components.embedded.sequencer.create, args),
 });
 
 /** Append `chars` characters in runs of `run` to a field nothing has written yet. */
 export const seed = mutationGeneric({
   args: { field: v.string(), chars: v.number(), run: v.number() },
-  handler: (ctx, args) => ctx.runMutation(components.embedded.proto.seed, args),
+  handler: (ctx, args) => ctx.runMutation(components.embedded.sequencer.seed, args),
 });
 
 const keystrokeArgs = {
@@ -34,12 +35,15 @@ const keystrokeArgs = {
   pos: v.number(),
   remove: v.number(),
   text: v.string(),
+  /** The deployment and replica the device's writer derives from (§2.1). */
+  deployment: v.string(),
+  replica: v.string(),
   /** The newest counter whose answer the device holds: its receipts retire (§P6). */
   acked: v.number(),
   /** The device's merged records the field at `base` lacks, by counter. */
   pending: v.array(v.number()),
   /** `B` as its batch's one `aheads` call read it, while every record before it merged. */
-  read: v.optional(v.object({ text: v.string(), digest: v.string(), needs: v.number() })),
+  read: v.optional(v.object({ text: v.string(), token: v.string(), needs: v.number() })),
 };
 type Keystroke = ObjectType<typeof keystrokeArgs>;
 
@@ -49,33 +53,56 @@ type Keystroke = ObjectType<typeof keystrokeArgs>;
  * `write(text)`, and the component compiles that against `B`, decides merge, Head or none, and
  * queues the record for its field's sequencer.
  */
+/**
+ * What a record's push carries of the mutation that ran it, as the bench's device stands in for a
+ * replica: its replica and deployment, the record's counter, and the keystroke's arguments.
+ */
+function envelope(args: Keystroke, functionName: string) {
+  return {
+    deployment: args.deployment,
+    replicaId: args.replica,
+    mutationId: decodeRecord(new Uint8Array(args.record)).counter,
+    logicalFingerprint: "",
+    runtime: "",
+    functionName,
+    args: { pos: args.pos, remove: args.remove, text: args.text },
+    idPaths: null,
+    mutationTime: 0,
+    randomSeed: new ArrayBuffer(0),
+    localSchedules: null,
+    uploads: null,
+    revisionCheckpoints: null,
+    inserts: null,
+  };
+}
+
 async function keystroke(
   ctx: GenericMutationCtx<GenericDataModel>,
   args: Keystroke,
   write: (text: string) => string,
+  functionName: string,
 ): Promise<unknown> {
   const { field, writer, base, record, pos, remove, text, acked, pending } = args;
   const read =
     args.read ??
-    (await ctx.runQuery(components.embedded.proto.ahead, { field, writer, base, pending }));
+    (await ctx.runQuery(components.embedded.sequencer.ahead, { field, writer, base, pending }));
   const chars = Array.from(read.text);
   chars.splice(Math.min(pos, chars.length), remove, write(text));
-  return ctx.runMutation(components.embedded.proto.enqueue, {
+  return ctx.runMutation(components.embedded.sequencer.enqueue, {
     field,
     writer,
     record,
-    base: read.text,
-    digest: read.digest,
+    push: envelope(args, functionName),
+    base: read,
     written: chars.join(""),
     acked,
-    needs: read.needs,
   });
 }
 
 /** One keystroke, written as the device wrote it. */
 export const type = mutationGeneric({
   args: keystrokeArgs,
-  handler: (ctx, args) => keystroke(ctx, args, (text) => text),
+  handler: (ctx, args) => keystroke(ctx, args, (text) => text, "proto:type"),
 });
 
 /**
@@ -85,7 +112,7 @@ export const type = mutationGeneric({
  */
 export const shout = mutationGeneric({
   args: keystrokeArgs,
-  handler: (ctx, args) => keystroke(ctx, args, (text) => text.toUpperCase()),
+  handler: (ctx, args) => keystroke(ctx, args, (text) => text.toUpperCase(), "proto:shout"),
 });
 
 /** A keystroke whose handler refuses it: the record settles rejected, and nothing it wrote stays. */
@@ -131,7 +158,7 @@ async function batch(
   // The first record runs with the whole budget and reads its own `B`; once it has merged, every
   // later record's `B` comes from one component call, each as it stands once the records before it
   // merged, so a record past the first runs one component call, not two.
-  let reads: { text: string; digest: string; needs: number }[] = [];
+  let reads: { text: string; token: string; needs: number }[] = [];
   /** Whether `reads` holds: every record so far merged as authored, and the call read them. */
   let predicted = true;
   const meter = new Meter(ctx);
@@ -144,7 +171,7 @@ async function batch(
       );
       reads = await ctx
         .runQuery(
-          components.embedded.proto.aheads,
+          components.embedded.sequencer.aheads,
           {
             writer: keystroke.writer,
             records: records
@@ -171,10 +198,11 @@ async function batch(
       const limit = (await meter.refuse(error))?.data.message;
       if (limit !== undefined && at > 0) break;
       settled.push(
-        await ctx.runMutation(components.embedded.proto.refuse, {
+        await ctx.runMutation(components.embedded.sequencer.refuse, {
           field: keystroke.field,
           writer: keystroke.writer,
           record: keystroke.record,
+          push: envelope(keystroke, `proto:${handler}`),
           acked: keystroke.acked,
           outcome: limit === undefined ? "rejected" : "limitExceeded",
         }),
@@ -214,39 +242,53 @@ export const floorNested = mutationGeneric({
   },
 });
 
-/** The platform floor: one row written, through one component call. */
+/** The platform floor: one row written, as small as a write is. */
 export const floorWrite = mutationGeneric({
   args: { n: v.number() },
-  handler: (ctx, args) => ctx.runMutation(components.embedded.proto.floorWrite, args),
+  handler: async (ctx, { n }) => {
+    await ctx.db.insert("floor", { n });
+    return null;
+  },
 });
 
 /** The platform floor: the newest row, which a second client's subscription watches. */
 export const floorLatest = queryGeneric({
   args: {},
-  handler: (ctx) => ctx.runQuery(components.embedded.proto.floorLatest, {}),
+  handler: async (ctx) => {
+    const row = await ctx.db.query("floor").order("desc").first();
+    return typeof row?.["n"] === "number" ? row["n"] : null;
+  },
 });
 
 export const stats = queryGeneric({
   args: { field: v.string() },
-  handler: (ctx, args) => ctx.runQuery(components.embedded.proto.stats, args),
+  handler: (ctx, args) => ctx.runQuery(components.embedded.sequencer.stats, args),
+});
+
+const capability = { seq: v.number(), cap: v.optional(v.string()) };
+
+/** What a page that read the field discloses of it: the bench's devices are signed out. */
+export const disclose = queryGeneric({
+  args: { field: v.string() },
+  handler: (ctx, args) => ctx.runQuery(components.embedded.sequencer.disclose, args),
 });
 
 export const feed = queryGeneric({
-  args: { field: v.string(), after: v.number(), limit: v.number() },
-  handler: (ctx, args) => ctx.runQuery(components.embedded.proto.feed, args),
+  args: { field: v.string(), after: v.number(), limit: v.number(), ...capability },
+  handler: (ctx, args) => ctx.runQuery(components.embedded.sequencer.feed, args),
 });
 
 export const open = mutationGeneric({
-  args: { field: v.string(), writer: v.bytes(), pending: v.array(v.number()) },
-  handler: (ctx, args) => ctx.runMutation(components.embedded.proto.open, args),
+  args: { field: v.string(), writer: v.bytes(), pending: v.array(v.number()), ...capability },
+  handler: (ctx, args) => ctx.runMutation(components.embedded.sequencer.open, args),
 });
 
 export const read = queryGeneric({
-  args: { hold: v.string(), after: v.number() },
-  handler: (ctx, args) => ctx.runQuery(components.embedded.proto.read, args),
+  args: { hold: v.string(), after: v.number(), cap: v.optional(v.string()) },
+  handler: (ctx, args) => ctx.runQuery(components.embedded.sequencer.read, args),
 });
 
 export const close = mutationGeneric({
-  args: { hold: v.string() },
-  handler: (ctx, args) => ctx.runMutation(components.embedded.proto.close, args),
+  args: { hold: v.string(), cap: v.optional(v.string()) },
+  handler: (ctx, args) => ctx.runMutation(components.embedded.sequencer.close, args),
 });

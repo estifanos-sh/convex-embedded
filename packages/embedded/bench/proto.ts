@@ -98,6 +98,7 @@ const open = makeFunctionReference<"mutation">("proto:open");
 const read = makeFunctionReference<"query">("proto:read");
 const close = makeFunctionReference<"mutation">("proto:close");
 const stats = makeFunctionReference<"query">("proto:stats");
+const disclose = makeFunctionReference<"query">("proto:disclose");
 
 const FEED_PAGE = 256;
 const SEED_BATCH = 10_000;
@@ -165,10 +166,18 @@ interface Unsent {
   readonly reject: (error: unknown) => void;
 }
 
+/** A field's capability: the seq it names, and the deployment's seal. */
+interface Capability {
+  readonly seq: number;
+  readonly cap?: string;
+}
+
 /** One field a device holds: its seq, its length, its feed and who waits on it. */
 class Held {
   seq = 0;
   len = 0;
+  /** The newest capability a disclosure, feed or snapshot answer handed the device. */
+  capability: Capability = { seq: 0 };
   stop: (() => void) | undefined;
   waiters: { seq: number; resolve: () => void }[] = [];
 
@@ -274,6 +283,8 @@ class Device {
       const holds = await this.#device.ask({ op: "seq", field: name });
       held.seq = Number(holds.seq);
       held.len = Number(holds.len);
+      // The page that holds the field discloses it, as the product's page answer would.
+      held.capability = (await this.#client!.query(disclose, { field: name })) as Capability;
       this.opened = performance.now() - opening;
       // A seeded field's seq is 0 until its first entry, so a device holds it once it has text.
       if (held.seq === 0 && held.len === 0 && scale > 0) await this.install(name);
@@ -305,9 +316,10 @@ class Device {
     held.stop?.();
     held.stop = this.#client!.onUpdate(
       feed,
-      { field: held.name, after: held.seq, limit: FEED_PAGE },
+      { field: held.name, after: held.seq, limit: FEED_PAGE, ...held.capability },
       (answer) => {
-        const page = answer as { entries: ArrayBuffer[]; seq: number };
+        const page = answer as { entries: ArrayBuffer[]; seq: number; capability: Capability };
+        if (page.capability.seq > held.capability.seq) held.capability = page.capability;
         if (page.entries.length === 0) return;
         this.#applying = this.#applying.then(() => this.#answer(held, page.entries));
       },
@@ -374,21 +386,27 @@ class Device {
     // Every pending record's push was sent before the open, on the same socket, so the open answers
     // each one as placed or not.
     const pending = (await this.#device.ask({ op: "pending", field })).pending as number[];
+    // A device that fell behind the log's floor holds a stale capability: its page discloses the
+    // field again before it opens.
+    held.capability = (await this.#client!.query(disclose, { field })) as Capability;
     const opened = (await this.#client!.mutation(open, {
       field,
       writer: this.#writer,
       pending,
+      ...held.capability,
     })) as {
       hold: string;
       seq: number;
       root: ArrayBuffer;
       held: number[];
+      capability: Capability;
     };
+    const cap = opened.capability.cap;
     // Each answer page is staged as it arrives, in a transaction of its own (§4.1); the last
     // carries the root, which the device checks before it switches to the snapshot.
     let installed: Answer = {};
     for (let after = 0, done = false; !done;) {
-      const page = (await this.#client!.query(read, { hold: opened.hold, after })) as {
+      const page = (await this.#client!.query(read, { hold: opened.hold, after, cap })) as {
         pages: ArrayBuffer[];
         next: number;
         done: boolean;
@@ -404,12 +422,13 @@ class Device {
         ...(done ? { root: base64(opened.root), held: opened.held } : {}),
       });
     }
-    await this.#client!.mutation(close, { hold: opened.hold });
+    await this.#client!.mutation(close, { hold: opened.hold, cap });
     this.#own(installed.own as number[]);
     this.snapshots += 1;
     this.pendingAtOpen += pending.length;
     this.heldAtOpen += opened.held.length;
     held.seq = opened.seq;
+    held.capability = opened.capability;
     held.len = Number(installed.len);
     this.#subscribe(held);
   }
@@ -543,6 +562,8 @@ class Device {
         handler,
         field,
         writer: this.#writer,
+        deployment: url!,
+        replica: this.replica,
         base: Number(authored.base),
         record: buffer(String(authored.record)),
         pos,

@@ -4,6 +4,7 @@ import {
   replicatedTable,
 } from "@estifanos-sh/convex-embedded/schema";
 import { e } from "@estifanos-sh/convex-embedded/values";
+import { defineTable } from "convex/server";
 import { v } from "convex/values";
 
 export default defineEmbeddedSchema({
@@ -39,4 +40,6 @@ export default defineEmbeddedSchema({
     doc: e.doc(v.object({ items: v.optional(e.list(v.object({ n: v.number() }))) })),
     run: v.optional(v.string()),
   }).index("by_run", ["run"]),
+  /** Rows the platform-floor workload writes and watches (`proto-floor`): hosted only. */
+  floor: defineTable({ n: v.number() }),
 });
