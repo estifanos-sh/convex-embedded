@@ -30,43 +30,12 @@ pub(crate) enum Framed<'a> {
 }
 
 /// The bytes a varint of `value` takes.
-pub(crate) fn width(value: usize) -> usize {
-    (value | 1).bit_width().div_ceil(7) as usize
+pub(crate) const fn width(value: usize) -> usize {
+    value::Writer::width(value as u64)
 }
 
-pub(crate) fn varint(out: &mut Vec<u8>, mut value: usize) {
-    loop {
-        let low = value.to_le_bytes()[0] & 0x7f;
-        value >>= 7;
-        if value == 0 {
-            out.push(low);
-            return;
-        }
-        out.push(low | 0x80);
-    }
-}
-
-/// A `[length varint][bytes]` field and what follows it.
-fn field(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
-    let short = || Error::corrupt("log frame", "truncated field");
-    let mut size = 0usize;
-    let mut at = 0;
-    loop {
-        let byte = *bytes.get(at).ok_or_else(short)?;
-        size |= usize::from(byte & 0x7f)
-            .checked_shl(u32::try_from(at * 7).map_err(|_| short())?)
-            .ok_or_else(short)?;
-        at += 1;
-        if byte & 0x80 == 0 {
-            break;
-        }
-        if at >= 10 {
-            return Err(short());
-        }
-    }
-    let end = at.checked_add(size).ok_or_else(short)?;
-    let field = bytes.get(at..end).ok_or_else(short)?;
-    Ok((field, &bytes[end..]))
+pub(crate) fn varint(out: &mut Vec<u8>, value: usize) {
+    value::Writer::varint(out, value as u64);
 }
 
 /// One entry a scan reads: borrowed from a transaction, copied out of a memtable, or a slot of
@@ -152,21 +121,17 @@ pub(crate) fn decode(bytes: &[u8], sequence: u64) -> Option<(Vec<Framed<'_>>, us
     ops(frame).ok().map(|ops| (ops, end))
 }
 
+/// The operations of a frame whose checksum held, so its varints are read lax.
 fn ops(frame: &[u8]) -> Result<Vec<Framed<'_>>, Error> {
     let mut out = Vec::new();
-    let mut payload = &frame[HEADER..];
-    while let Some((&kind, rest)) = payload.split_first() {
-        let (key, rest) = field(rest)?;
-        let (op, rest) = match kind {
-            WRITE => {
-                let (value, rest) = field(rest)?;
-                (Framed::Write(key, value), rest)
-            }
-            RANGE => {
-                let (upper, rest) = field(rest)?;
-                (Framed::Range(key, upper), rest)
-            }
-            DELETE => (Framed::Delete(key), rest),
+    let mut payload = value::Lax::new(&frame[HEADER..]);
+    let short = || Error::corrupt("log frame", "truncated field");
+    while let Some(&[kind]) = payload.take(1) {
+        let key = payload.field().ok_or_else(short)?;
+        let op = match kind {
+            WRITE => Framed::Write(key, payload.field().ok_or_else(short)?),
+            RANGE => Framed::Range(key, payload.field().ok_or_else(short)?),
+            DELETE => Framed::Delete(key),
             _ => {
                 return Err(Error::corrupt(
                     "log frame",
@@ -175,7 +140,6 @@ fn ops(frame: &[u8]) -> Result<Vec<Framed<'_>>, Error> {
             }
         };
         out.push(op);
-        payload = rest;
     }
     Ok(out)
 }

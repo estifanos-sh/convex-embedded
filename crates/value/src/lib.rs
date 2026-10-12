@@ -4,19 +4,23 @@
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+mod lax;
 mod limits;
 mod object;
 mod reader;
 mod shape;
+mod tag;
 mod value;
 mod writer;
 
 use std::fmt;
 
+pub use lax::Lax;
 pub use limits::Limits;
 pub use object::Object;
 pub use reader::Reader;
 pub use shape::Shape;
+pub use tag::Tag;
 pub use value::Value;
 pub use writer::Writer;
 
@@ -25,6 +29,24 @@ pub use writer::Writer;
 pub struct Refusal {
     pub at: usize,
     pub expected: &'static str,
+    pub fault: Fault,
+}
+
+/// What kind of wrong a refused byte string is, which a codec with its own refusal vocabulary
+/// (a merge frame's) names in its own words. TypeScript's `Reader` classifies alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The bytes end before what they declare.
+    Truncated,
+    /// A second spelling of a value that has one: a trailing zero group, a leading zero, keys out
+    /// of order.
+    NonCanonical,
+    /// Canonically spelled, but past the width the field holds.
+    Overflow,
+    /// Bytes after the end of the message.
+    Trailing,
+    /// Anything else: a tag, a boolean or text out of range.
+    Malformed,
 }
 
 impl Refusal {
@@ -35,6 +57,7 @@ impl Refusal {
         Self {
             at: 0,
             expected: "a declared operation",
+            fault: Fault::Malformed,
         }
     }
 }

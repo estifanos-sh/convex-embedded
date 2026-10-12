@@ -6,19 +6,7 @@
 //! decoder places them, and what holding the row costs, as `Rows` counts it.
 
 use binding::{Limits, Reader, Refusal};
-
-const NULL: u8 = 0;
-const INT64: u8 = 1;
-const FLOAT64: u8 = 2;
-const FALSE: u8 = 3;
-const TRUE: u8 = 4;
-const STRING: u8 = 5;
-const BYTES: u8 = 6;
-const ARRAY: u8 = 7;
-const OBJECT: u8 = 8;
-const COMMIT_TS: u8 = 9;
-/// The canonical NaN, the one a stored float may hold (`crates/value`).
-const NAN: u64 = 0x7ff8_0000_0000_0000;
+use value::Tag;
 
 const CREATION_TIME: &str = "_creationTime";
 const ID: &str = "_id";
@@ -226,24 +214,24 @@ impl Rows {
             }
             let at = input.at();
             match input.byte()? {
-                NULL | FALSE | TRUE | COMMIT_TS => {}
-                INT64 => {
+                Tag::NULL | Tag::FALSE | Tag::TRUE | Tag::COMMIT_TS => {}
+                Tag::INT64 => {
                     input.i64()?;
                 }
-                FLOAT64 => {
+                Tag::FLOAT64 => {
                     input.f64()?;
                 }
-                STRING => {
+                Tag::STRING => {
                     text.string(input)?;
                 }
-                BYTES => {
+                Tag::BYTES => {
                     input.slice()?;
                 }
-                ARRAY => {
+                Tag::ARRAY => {
                     let count = input.count()?;
                     open.push((false, count));
                 }
-                OBJECT => {
+                Tag::OBJECT => {
                     let count = input.count()?;
                     open.push((true, count));
                 }
@@ -307,52 +295,52 @@ impl Held {
     ) -> Result<f64, Refusal> {
         let at = input.at();
         Ok(match input.byte()? {
-            NULL => {
+            Tag::NULL => {
                 sink.null();
                 row.size += 1;
                 16.0
             }
-            INT64 => {
+            Tag::INT64 => {
                 sink.bigint(input.i64()?);
                 row.size += 9;
                 16.0
             }
-            FLOAT64 => {
+            Tag::FLOAT64 => {
                 let value = input.f64()?;
-                if value.is_nan() && value.to_bits() != NAN {
+                if value.is_nan() && value.to_bits() != Tag::NAN {
                     return Err(input.refusal_at(at, "a canonical NaN"));
                 }
                 sink.number(value);
                 row.size += 9;
                 8.0
             }
-            FALSE => {
+            Tag::FALSE => {
                 sink.boolean(false);
                 row.size += 1;
                 8.0
             }
-            TRUE => {
+            Tag::TRUE => {
                 sink.boolean(true);
                 row.size += 1;
                 8.0
             }
-            STRING => {
+            Tag::STRING => {
                 let string = text.string(input)?;
                 sink.string(string);
                 row.size += 2 + string.len();
                 24.0 + Self::text(string)
             }
-            BYTES => {
+            Tag::BYTES => {
                 let data = input.slice()?;
                 sink.bytes(data);
                 row.binary = true;
                 row.size += 2 + data.len();
                 24.0 + Self::count(data.len())
             }
-            ARRAY | OBJECT if level as usize >= Limits::VALUE_NESTING => {
+            Tag::ARRAY | Tag::OBJECT if level as usize >= Limits::VALUE_NESTING => {
                 return Err(input.refusal_at(at, "a value nested within the depth limit"));
             }
-            ARRAY => {
+            Tag::ARRAY => {
                 *deepest = (*deepest).max(level + 1);
                 let count = input.count()?;
                 sink.array(count);
@@ -364,7 +352,7 @@ impl Held {
                 sink.close();
                 bytes
             }
-            OBJECT => {
+            Tag::OBJECT => {
                 *deepest = (*deepest).max(level + 1);
                 let count = input.count()?;
                 sink.object(count);
@@ -387,7 +375,7 @@ impl Held {
                 sink.close();
                 bytes
             }
-            COMMIT_TS => {
+            Tag::COMMIT_TS => {
                 sink.commit_ts();
                 row.size += 9;
                 16.0

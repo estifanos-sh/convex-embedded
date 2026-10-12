@@ -12,7 +12,7 @@ use crate::hash::HashMap;
 
 use base64::Engine as _;
 
-use crate::bytes::{self, VarintError};
+use crate::bytes::Cursor;
 use crate::protocol::{Address, CanonicalValue, ContainerKind, Group, Operation};
 use crate::{GroupId, OperationId, ScalarId, ScalarRun};
 
@@ -62,40 +62,6 @@ impl WireError {
     }
 }
 
-/// The shared cursor speaking this decoder's vocabulary. A short read here is always truncation;
-/// no group field is optional.
-struct Reader<'a>(bytes::Reader<'a>);
-
-impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Self(bytes::Reader::new(bytes))
-    }
-
-    fn take(&mut self, count: usize) -> Result<&'a [u8], WireError> {
-        self.0.take(count).ok_or(WireError::Truncated)
-    }
-
-    fn byte(&mut self) -> Result<u8, WireError> {
-        self.0.byte().ok_or(WireError::Truncated)
-    }
-
-    /// Minimal LEB128. A redundant continuation byte is noncanonical rather than merely wasteful:
-    /// two spellings of one length would be two spellings of one group. A canonically spelled
-    /// value too wide for the field is a limit, not a malformed frame.
-    fn vu32(&mut self) -> Result<usize, WireError> {
-        let value = self.0.vu32().map_err(|error| match error {
-            VarintError::Truncated => WireError::Truncated,
-            VarintError::NonCanonical => WireError::NonCanonical,
-            VarintError::Overflow => WireError::LimitExceeded,
-        })?;
-        usize::try_from(value).map_err(|_| WireError::LimitExceeded)
-    }
-
-    fn rest(&self) -> &'a [u8] {
-        self.0.rest()
-    }
-}
-
 fn nonzero_actor(identity: &[u8]) -> Result<(), WireError> {
     if identity[..ACTOR_BYTES].iter().all(|byte| *byte == 0) {
         return Err(WireError::ZeroActor);
@@ -109,14 +75,14 @@ fn u64_be(bytes: &[u8]) -> u64 {
         .fold(0u64, |value, byte| (value << 8) | u64::from(*byte))
 }
 
-fn read_operation_id(reader: &mut Reader<'_>) -> Result<OperationId, WireError> {
+fn read_operation_id(reader: &mut Cursor<'_>) -> Result<OperationId, WireError> {
     let bytes = reader.take(OPERATION_ID_BYTES)?;
     nonzero_actor(bytes)?;
     OperationId::decode(bytes).map_err(|_| WireError::ZeroActor)
 }
 
 /// Root or one dynamic container.
-fn read_address(reader: &mut Reader<'_>) -> Result<Address, WireError> {
+fn read_address(reader: &mut Cursor<'_>) -> Result<Address, WireError> {
     match reader.byte()? {
         0x00 => Ok(Address::Root),
         0x01 => Ok(Address::Created(read_operation_id(reader)?)),
@@ -124,7 +90,7 @@ fn read_address(reader: &mut Reader<'_>) -> Result<Address, WireError> {
     }
 }
 
-fn read_optional_operation(reader: &mut Reader<'_>) -> Result<Option<OperationId>, WireError> {
+fn read_optional_operation(reader: &mut Cursor<'_>) -> Result<Option<OperationId>, WireError> {
     match reader.byte()? {
         0x00 => Ok(None),
         0x01 => Ok(Some(read_operation_id(reader)?)),
@@ -132,7 +98,7 @@ fn read_optional_operation(reader: &mut Reader<'_>) -> Result<Option<OperationId
     }
 }
 
-fn read_optional_scalar(reader: &mut Reader<'_>) -> Result<Option<ScalarId>, WireError> {
+fn read_optional_scalar(reader: &mut Cursor<'_>) -> Result<Option<ScalarId>, WireError> {
     match reader.byte()? {
         0x00 => Ok(None),
         0x01 => {
@@ -147,8 +113,8 @@ fn read_optional_scalar(reader: &mut Reader<'_>) -> Result<Option<ScalarId>, Wir
     }
 }
 
-fn read_string(reader: &mut Reader<'_>) -> Result<String, WireError> {
-    let length = reader.vu32()?;
+fn read_string(reader: &mut Cursor<'_>) -> Result<String, WireError> {
+    let length = reader.count()?;
     let bytes = reader.take(length)?;
     String::from_utf8(bytes.to_vec()).map_err(|_| WireError::InvalidUtf8)
 }
@@ -157,8 +123,8 @@ fn read_string(reader: &mut Reader<'_>) -> Result<String, WireError> {
 /// operation then offset with no two runs of one operation touching. Strictness is what rejects
 /// a duplicate, and refusing a touching pair is what gives one set of scalars exactly one
 /// encoding. The list expands to at most [`value::Limits::INSERTION_SCALARS`] scalars.
-fn read_scalar_ids(reader: &mut Reader<'_>) -> Result<Vec<ScalarRun>, WireError> {
-    let runs = reader.vu32()?;
+fn read_scalar_ids(reader: &mut Cursor<'_>) -> Result<Vec<ScalarRun>, WireError> {
+    let runs = reader.count()?;
     if runs == 0 {
         return Err(WireError::NonCanonical);
     }
@@ -169,7 +135,7 @@ fn read_scalar_ids(reader: &mut Reader<'_>) -> Result<Vec<ScalarRun>, WireError>
         let operation = read_operation_id(reader)?;
         let first = u16::from_be_bytes([reader.byte()?, reader.byte()?]);
         let offset = usize::from(first);
-        let count = reader.vu32()?;
+        let count = reader.count()?;
         if count == 0 {
             return Err(WireError::NonCanonical);
         }
@@ -197,7 +163,7 @@ fn read_scalar_ids(reader: &mut Reader<'_>) -> Result<Vec<ScalarRun>, WireError>
 }
 
 /// Two bits: bit one expands the start, bit zero expands the end. There is no third spelling.
-fn read_affinity(reader: &mut Reader<'_>) -> Result<u8, WireError> {
+fn read_affinity(reader: &mut Cursor<'_>) -> Result<u8, WireError> {
     let affinity = reader.byte()?;
     if affinity > 0b11 {
         return Err(WireError::UnknownTag);
@@ -207,26 +173,18 @@ fn read_affinity(reader: &mut Reader<'_>) -> Result<u8, WireError> {
 
 /// A signed magnitude: its descriptor, then the bytes it declares. Zero has one spelling — no
 /// sign and no magnitude — so a signed zero cannot be a second.
-fn read_integer(reader: &mut Reader<'_>) -> Result<crate::integer::Integer, WireError> {
-    let descriptor = reader.byte()?;
-    let length = usize::from(descriptor & 0x7f);
-    if length > MAX_MAGNITUDE_BYTES {
-        return Err(WireError::NonCanonical);
-    }
-    let magnitude = reader.take(length)?;
-    let mut spelled = Vec::with_capacity(length + 1);
-    spelled.push(descriptor);
-    spelled.extend_from_slice(magnitude);
-    crate::integer::Integer::decode(&spelled, MAX_MAGNITUDE_BYTES).ok_or(WireError::NonCanonical)
+fn read_integer(reader: &mut Cursor<'_>) -> Result<crate::integer::Integer, WireError> {
+    let (negative, magnitude) = reader.magnitude(MAX_MAGNITUDE_BYTES)?;
+    Ok(crate::integer::Integer::from_magnitude(negative, magnitude))
 }
 
 /// An integer value as its canonical decimal text, the spelling a value carries to the
 /// application.
-fn read_bigint(reader: &mut Reader<'_>) -> Result<String, WireError> {
+fn read_bigint(reader: &mut Cursor<'_>) -> Result<String, WireError> {
     Ok(read_integer(reader)?.to_string())
 }
 
-fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, WireError> {
+fn read_value(reader: &mut Cursor<'_>, depth: usize) -> Result<CanonicalValue, WireError> {
     match reader.byte()? {
         0x00 => Ok(CanonicalValue::Null),
         0x01 => Ok(CanonicalValue::Boolean { value: false }),
@@ -249,7 +207,7 @@ fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, W
             })
         }
         0x06 => {
-            let length = reader.vu32()?;
+            let length = reader.count()?;
             let bytes = reader.take(length)?;
             Ok(CanonicalValue::Bytes {
                 base64: base64::engine::general_purpose::STANDARD.encode(bytes),
@@ -266,7 +224,7 @@ fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, W
             if depth >= value::Limits::FIELD_DEPTH {
                 return Err(WireError::LimitExceeded);
             }
-            let count = reader.vu32()?;
+            let count = reader.count()?;
             if count > 8_192 {
                 return Err(WireError::LimitExceeded);
             }
@@ -280,7 +238,7 @@ fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, W
             if depth >= value::Limits::FIELD_DEPTH {
                 return Err(WireError::LimitExceeded);
             }
-            let count = reader.vu32()?;
+            let count = reader.count()?;
             if count > 1_024 {
                 return Err(WireError::LimitExceeded);
             }
@@ -472,7 +430,7 @@ fn decode_frame(bytes: &[u8]) -> Result<(Group, usize), WireError> {
     if operation_count > bytes.len() - PRELUDE_BYTES {
         return Err(WireError::Truncated);
     }
-    let mut reader = Reader::new(&bytes[PRELUDE_BYTES..]);
+    let mut reader = Cursor::new(&bytes[PRELUDE_BYTES..]);
     let mut operations = Vec::with_capacity(operation_count);
     for ordinal in 0..operation_count {
         operations.push(read_operation(&mut reader, operation_at(id, ordinal)?)?);
@@ -503,7 +461,7 @@ fn operation_at(id: GroupId, ordinal: usize) -> Result<OperationId, WireError> {
     Ok(OperationId::of(id, ordinal))
 }
 
-fn read_operation(reader: &mut Reader<'_>, id: OperationId) -> Result<Operation, WireError> {
+fn read_operation(reader: &mut Cursor<'_>, id: OperationId) -> Result<Operation, WireError> {
     let tag = reader.byte()?;
     match tag {
         0x00 => {
@@ -534,7 +492,7 @@ fn container_kind(tag: u8) -> Result<ContainerKind, WireError> {
 }
 
 fn read_addressed(
-    reader: &mut Reader<'_>,
+    reader: &mut Cursor<'_>,
     id: OperationId,
     tag: u8,
 ) -> Result<Operation, WireError> {
@@ -602,7 +560,7 @@ fn read_addressed(
 }
 
 fn read_text_or_tree(
-    reader: &mut Reader<'_>,
+    reader: &mut Cursor<'_>,
     id: OperationId,
     container_id: Address,
     tag: u8,
@@ -722,7 +680,7 @@ pub(crate) fn decode_kept(
                 id: operation_at(id, operations.len())?,
             });
         }
-        let mut reader = Reader::new(bytes);
+        let mut reader = Cursor::new(bytes);
         operations.push(read_operation(&mut reader, operation_at(id, *ordinal)?)?);
         if !reader.rest().is_empty() {
             return Err(WireError::TrailingBytes);

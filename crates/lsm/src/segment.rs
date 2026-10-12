@@ -480,19 +480,6 @@ struct Entry<'a> {
     value: Option<std::ops::Range<usize>>,
 }
 
-fn read_varint(bytes: &[u8], at: &mut usize) -> Option<usize> {
-    let mut value = 0usize;
-    for shift in (0..64).step_by(7) {
-        let byte = *bytes.get(*at)?;
-        *at += 1;
-        value |= usize::from(byte & 0x7f).checked_shl(shift)?;
-        if byte & 0x80 == 0 {
-            return Some(value);
-        }
-    }
-    None
-}
-
 #[cold]
 #[inline(never)]
 fn malformed(detail: &str) -> Error {
@@ -585,20 +572,18 @@ impl Block {
 
     /// The entry at `at` among the entries, and where the next starts.
     fn entry(&self, at: usize) -> Result<(Entry<'_>, usize), Error> {
-        let entries = self.entries();
-        let mut at = at;
+        // The block's checksum held when it was read, so its varints are read lax.
+        let mut cursor = value::Lax::new(self.entries().get(at..).unwrap_or_default());
         let parsed = (|| {
-            let shared = read_varint(entries, &mut at)?;
-            let suffix = read_varint(entries, &mut at)?;
-            let key = entries.get(at..at.checked_add(suffix)?)?;
-            at += suffix;
-            let value = match read_varint(entries, &mut at)? {
+            let shared = cursor.usize()?;
+            let suffix = cursor.usize()?;
+            let key = cursor.take(suffix)?;
+            let value = match cursor.usize()? {
                 0 => None,
                 present => {
-                    let value = at..at.checked_add(present - 1)?;
-                    entries.get(value.clone())?;
-                    at = value.end;
-                    Some(value)
+                    let from = at + cursor.at();
+                    cursor.take(present - 1)?;
+                    Some(from..at + cursor.at())
                 }
             };
             Some(Entry {
@@ -608,7 +593,7 @@ impl Block {
             })
         })();
         let entry = parsed.ok_or_else(|| malformed("entry overruns the block"))?;
-        Ok((entry, at))
+        Ok((entry, at + cursor.at()))
     }
 
     /// The whole key restart `number` holds.

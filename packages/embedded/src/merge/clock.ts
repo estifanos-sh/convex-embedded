@@ -134,56 +134,30 @@ const leafNode = (leaf: ContextLeaf): Node => ({
   sole: leaf,
 });
 
-/** A minimal LEB128 of a non-negative integer of any width. */
-const varint = (value: bigint): Uint8Array => {
-  const bytes: number[] = [];
-  let rest = value;
-  do {
-    const byte = Number(rest & 0x7fn);
-    rest >>= 7n;
-    bytes.push(rest === 0n ? byte : byte | 0x80);
-  } while (rest !== 0n);
-  return Uint8Array.from(bytes);
-};
-
-const readVarint = (reader: ByteReader): bigint => {
-  let value = 0n;
-  for (let shift = 0n; ; shift += 7n) {
-    const byte = reader.byte();
-    value |= BigInt(byte & 0x7f) << shift;
-    if ((byte & 0x80) === 0) return value;
-  }
-};
-
 /** A node as its parent's stored body names it: a leaf whole, a branch by its summary. */
 const encodeSummary = (node: Node): Uint8Array =>
   node.sole !== undefined
-    ? concat(
-        Uint8Array.of(0x00),
-        node.sole.actor,
-        varint(node.sole.counter),
-        varint(node.sole.height),
-      )
+    ? concat(Uint8Array.of(0x00), node.sole.actor, vu64(node.sole.counter), vu64(node.sole.height))
     : concat(
         Uint8Array.of(0x01, node.at),
         node.hash,
         node.actor,
-        varint(node.max),
-        varint(BigInt(node.count)),
-        varint(node.total),
+        vu64(node.max),
+        vu64(BigInt(node.count)),
+        vu64(node.total),
       );
 
 const decodeSummary = (reader: ByteReader): Node => {
   if (reader.byte() === 0x00) {
     const actor = reader.take(ACTOR_BYTES);
-    return leafNode({ actor, counter: readVarint(reader), height: readVarint(reader) });
+    return leafNode({ actor, counter: reader.u64(), height: reader.u64() });
   }
   const at = reader.byte();
   const hash = reader.take(32);
   const actor = reader.take(ACTOR_BYTES);
-  const max = readVarint(reader);
-  const count = Number(readVarint(reader));
-  const total = readVarint(reader);
+  const max = reader.u64();
+  const count = Number(reader.u64());
+  const total = reader.u64();
   return {
     hash,
     max,
@@ -274,9 +248,9 @@ export class Paths {
    */
   loadPage(key: string, bytes: Uint8Array): void {
     const reader = new ByteReader(bytes);
-    const count = reader.vu32();
+    const count = reader.u32();
     for (let index = 0; index < count; index += 1) {
-      const body = new ByteReader(reader.take(reader.vu32()));
+      const body = new ByteReader(reader.take(reader.u32()));
       const at = body.byte();
       const left = decodeSummary(body);
       const right = decodeSummary(body);
@@ -769,7 +743,7 @@ export class Witness {
     } else if (kind !== 0x00) {
       refuse("unknownTag");
     }
-    const count = reader.vu32();
+    const count = reader.u32();
     if (count > LIMITS.witnessChanges) refuse("limitExceeded");
     const changes: Change[] = [];
     for (let index = 0; index < count; index += 1) {
@@ -779,7 +753,7 @@ export class Witness {
       if (previous !== undefined && compareBytes(previous.actor, actor) >= 0) {
         refuse("nonCanonical");
       }
-      changes.push({ actor, counter: reader.vu64() });
+      changes.push({ actor, counter: reader.u64() });
     }
     if (reader.rest.length > 0) refuse("trailingBytes");
     return new Witness(base, changes);

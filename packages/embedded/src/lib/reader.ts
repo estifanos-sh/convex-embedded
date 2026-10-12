@@ -14,6 +14,12 @@ const SAFE_HIGH = 2 ** 18;
 const SHORT_TEXT = 12;
 
 /**
+ * What kind of wrong a refused byte string is (`Fault` in `crates/value`), which a codec with its
+ * own refusal vocabulary names in its own words by overriding {@link Reader.fault}.
+ */
+export type Fault = "truncated" | "nonCanonical" | "overflow" | "trailing" | "malformed";
+
+/**
  * The decoder of the call protocol (`crates/binding`) over one message. It admits only the
  * canonical encoding the Rust reader does, and reads bytes as views of the message, not copies.
  */
@@ -21,6 +27,9 @@ export class Reader {
   #view: DataView | undefined;
   private at = 0;
   #measured = 0;
+  /** The halves of the last 64-bit varint {@link wide} read, 35 bits low and the rest high. */
+  #low = 0;
+  #high = 0;
   /**
    * The text of a page's strings once {@link records} decoded it (`data::Records` in
    * `crates/storage`), how far the page's rows have read it, and how many of its UTF-8 bytes
@@ -51,8 +60,27 @@ export class Reader {
     throw new EmbeddedInvariantError(`binding message: expected ${expected} at byte ${this.at}`);
   }
 
+  /** Refuses bytes that are `fault`: a malformed message, unless a codec names it otherwise. */
+  protected fault(_fault: Fault, expected: string): never {
+    return this.refuse(expected);
+  }
+
   finish(): void {
-    if (this.at !== this.message.length) this.refuse("the end of the message");
+    if (this.at !== this.message.length) this.fault("trailing", "the end of the message");
+  }
+
+  /** Everything not yet read, as a view. */
+  get rest(): Uint8Array {
+    return this.message.subarray(this.at);
+  }
+
+  /** The next `count` bytes, as a view of the message. */
+  take(count: number): Uint8Array {
+    if (this.at + count > this.message.length)
+      this.fault("truncated", "the bytes a field declares");
+    const slice = this.message.subarray(this.at, this.at + count);
+    this.at += count;
+    return slice;
   }
 
   get done(): boolean {
@@ -71,7 +99,7 @@ export class Reader {
   }
 
   byte(): number {
-    if (this.at >= this.message.length) this.refuse("a byte");
+    if (this.at >= this.message.length) this.fault("truncated", "a byte");
     return this.message[this.at++];
   }
 
@@ -81,36 +109,30 @@ export class Reader {
     return byte === 1;
   }
 
-  /** An unsigned varint of at most `groups` groups, below 2^53. */
-  private varint(groups: number): number {
-    let value = 0;
-    let scale = 1;
-    for (let group = 0; group < groups; group++) {
-      const byte = this.byte();
-      value += (byte & 0x7f) * scale;
-      if (byte < 0x80) {
-        if (byte === 0 && group > 0) this.refuse("a varint without trailing zero groups");
-        return value;
-      }
-      scale *= 0x80;
-    }
-    return this.refuse("a varint within range");
+  /**
+   * An unsigned varint as `crates/value` reads one: minimal LEB128 within 64 bits. A value past
+   * 2^53 comes back inexact, for a caller that bounds it lower to refuse.
+   */
+  private varint(): number {
+    this.wide();
+    return this.#high * TWO_POW_35 + this.#low;
   }
 
   u32(): number {
-    const value = this.varint(5);
-    if (value >= TWO_POW_32) this.refuse("a 32-bit unsigned integer");
+    const value = this.varint();
+    if (value >= TWO_POW_32) this.fault("overflow", "a 32-bit unsigned integer");
     return value;
   }
 
   count(): number {
-    const count = this.varint(8);
-    if (count > this.message.length - this.at) this.refuse("a count within the message");
+    const count = this.varint();
+    if (count > this.message.length - this.at)
+      this.fault("truncated", "a count within the message");
     return count;
   }
 
   tag(variants: number): number {
-    const tag = this.varint(5);
+    const tag = this.varint();
     if (tag >= variants) this.refuse("a declared variant");
     return tag;
   }
@@ -126,41 +148,77 @@ export class Reader {
 
   private continued(): number {
     const start = this.at;
-    const rest = this.varint(9);
-    if (rest === 0) this.refuse("a varint without trailing zero groups");
+    const rest = this.varint();
+    if (rest === 0) this.fault("nonCanonical", "a varint without trailing zero groups");
     if (this.at - start > 7) this.refuse("a safe integer");
     return rest;
   }
 
   /**
-   * A zigzag 64-bit integer. Hermes allocates for every BigInt operation, so the groups are
-   * gathered as numbers, five to a half, and a value that fits a safe integer is decoded as one.
+   * The one LEB128 loop: a 64-bit varint's groups, gathered as numbers into {@link #low} and
+   * {@link #high}, five groups to a half. Hermes allocates for every BigInt operation, so a value
+   * that fits a safe integer is decoded without one.
    */
-  bigint(): bigint {
+  private wide(): void {
     let low = 0;
     let high = 0;
     let scale = 1;
     for (let group = 0; group < 10; group++) {
       const byte = this.byte();
-      if (group === 9 && byte > 1) this.refuse("a varint within 64 bits");
+      if (group === 9 && byte > 1) this.fault("overflow", "a varint within 64 bits");
       if (group < 5) low += (byte & 0x7f) * scale;
       else high += (byte & 0x7f) * scale;
       if (byte < 0x80) {
-        if (byte === 0 && group > 0) this.refuse("a varint without trailing zero groups");
-        if (high < SAFE_HIGH) {
-          const zigzag = high * TWO_POW_35 + low;
-          return BigInt(zigzag % 2 === 0 ? zigzag / 2 : -(zigzag + 1) / 2);
-        }
-        const zigzag = (BigInt(high) << 35n) | BigInt(low);
-        return (zigzag >> 1n) ^ -(zigzag & 1n);
+        if (byte === 0 && group > 0)
+          this.fault("nonCanonical", "a varint without trailing zero groups");
+        this.#low = low;
+        this.#high = high;
+        return;
       }
       scale = group === 4 ? 1 : scale * 0x80;
     }
-    return this.refuse("a varint within 64 bits");
+  }
+
+  /** An unsigned 64-bit varint. */
+  u64(): bigint {
+    this.wide();
+    const low = this.#low;
+    const high = this.#high;
+    return high < SAFE_HIGH ? BigInt(high * TWO_POW_35 + low) : (BigInt(high) << 35n) | BigInt(low);
+  }
+
+  /** A zigzag 64-bit integer. */
+  bigint(): bigint {
+    this.wide();
+    const low = this.#low;
+    const high = this.#high;
+    if (high < SAFE_HIGH) {
+      const zigzag = high * TWO_POW_35 + low;
+      return BigInt(zigzag % 2 === 0 ? zigzag / 2 : -(zigzag + 1) / 2);
+    }
+    const zigzag = (BigInt(high) << 35n) | BigInt(low);
+    return (zigzag >> 1n) ^ -(zigzag & 1n);
+  }
+
+  /**
+   * A signed magnitude as `Writer.magnitude` spells it, of at most `most` bytes. A leading zero,
+   * a signed zero or a length past `most` is a second spelling, refused.
+   */
+  magnitude(most: number): bigint {
+    const descriptor = this.byte();
+    const negative = (descriptor & 0x80) !== 0;
+    const length = descriptor & 0x7f;
+    if (length > most) this.fault("nonCanonical", "a magnitude within its bound");
+    const magnitude = this.take(length);
+    if (length === 0 ? negative : magnitude[0] === 0)
+      this.fault("nonCanonical", "a magnitude without a leading zero or a signed zero");
+    let value = 0n;
+    for (const byte of magnitude) value = (value << 8n) | BigInt(byte);
+    return negative ? -value : value;
   }
 
   f64(): number {
-    if (this.at + 8 > this.message.length) this.refuse("an 8-byte float");
+    if (this.at + 8 > this.message.length) this.fault("truncated", "an 8-byte float");
     const value = this.view.getFloat64(this.at, true);
     this.at += 8;
     return value;
@@ -211,8 +269,8 @@ export class Reader {
 
   /** A string of the page's text: its length in UTF-8 bytes and in UTF-16 units, then its text. */
   string(): string {
-    const bytes = this.varint(8);
-    const units = this.varint(8);
+    const bytes = this.varint();
+    const units = this.varint();
     const text = this.#text;
     const from = this.#cursor;
     const end = from + units;
@@ -260,7 +318,7 @@ export class Reader {
       const key = this.bytes();
       if (last !== undefined && compareBytes(last, key) >= 0) {
         this.at = start;
-        this.refuse("map keys in ascending order");
+        this.fault("nonCanonical", "map keys in ascending order");
       }
       last = key;
       this.at = start;
@@ -389,7 +447,7 @@ export class Reader {
       const key = this.bytes();
       if (last !== undefined && compareBytes(last, key) >= 0) {
         this.at = at;
-        this.refuse("map keys in ascending order");
+        this.fault("nonCanonical", "map keys in ascending order");
       }
       last = key;
       held.size += key.length + 1;

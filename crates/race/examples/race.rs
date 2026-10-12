@@ -402,20 +402,8 @@ struct Sequenced {
 /// The id of the row a record's field belongs to, as Convex spells one.
 const ROW_ID: &str = "k57a1q2w3e4r5t6y7u8i9o0p1a2s3d4f";
 
-fn varint(mut value: u64, out: &mut Vec<u8>) {
-    loop {
-        let byte = (value & 0x7f) as u8;
-        value >>= 7;
-        if value == 0 {
-            out.push(byte);
-            return;
-        }
-        out.push(byte | 0x80);
-    }
-}
-
-fn zigzag(value: i64) -> u64 {
-    ((value << 1) ^ (value >> 63)).cast_unsigned()
+fn varint(value: u64, out: &mut Vec<u8>) {
+    value::Writer::varint(out, value);
 }
 
 fn length(value: usize) -> u64 {
@@ -477,7 +465,10 @@ impl Sequenced {
         varint(1, out);
         varint(0, out);
         let inserted = patch.insert.chars().count();
-        varint(zigzag(i64::try_from(patch.index).unwrap_or(i64::MAX)), out);
+        varint(
+            value::Writer::zigzag(i64::try_from(patch.index).unwrap_or(i64::MAX)),
+            out,
+        );
         varint((length(patch.remove) << 1) | u64::from(inserted > 0), out);
         if inserted > 0 {
             varint(length(patch.insert.len()), out);

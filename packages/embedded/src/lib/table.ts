@@ -1,4 +1,6 @@
 import { LIMITS } from "./limits";
+import { Reader } from "./reader";
+import { Writer } from "./writer";
 
 const BASE32 = "0123456789abcdefghjkmnpqrstvwxyz";
 
@@ -25,35 +27,22 @@ export class TableNumber {
       }
     }
     if (bits >= 5 || (held & ((1 << bits) - 1)) !== 0) return undefined;
-    let table = 0;
-    let at = 0;
-    for (;;) {
-      const byte = bytes[at];
-      if (byte === undefined || at >= 5) return undefined;
-      table += (byte & 0x7f) * 2 ** (7 * at);
-      at += 1;
-      if (byte < 0x80) break;
+    const reader = new Reader(Uint8Array.from(bytes));
+    let table: number;
+    try {
+      table = reader.u32();
+    } catch {
+      return undefined;
     }
-    if (table === 0 || table > 0xffffffff || (at > 1 && bytes[at - 1] === 0)) return undefined;
-    if (bytes.length !== at + 18) return undefined;
+    const at = bytes.length - reader.rest.length;
+    if (table === 0 || bytes.length !== at + 18) return undefined;
     const [low, high] = TableNumber.checksum(bytes.slice(0, at + 16));
     return bytes[at + 16] === low && bytes[at + 17] === high ? table : undefined;
   }
 
   /** The length of every hosted id of table `number`; the store's `hosted_id_length` agrees. */
   static length(number: number): number {
-    return Math.ceil(((TableNumber.varint(number).length + 18) * 8) / 5);
-  }
-
-  private static varint(number: number): number[] {
-    const bytes: number[] = [];
-    let rest = number;
-    while (rest >= 0x80) {
-      bytes.push((rest % 0x80) | 0x80);
-      rest = Math.floor(rest / 0x80);
-    }
-    bytes.push(rest);
-    return bytes;
+    return Math.ceil(((Writer.width(number) + 18) * 8) / 5);
   }
 
   private static checksum(bytes: readonly number[]): [number, number] {

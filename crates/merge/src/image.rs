@@ -28,7 +28,7 @@
 //! `facts ‖ contexts ‖ nodes`, each a minimal LEB128 count of its items, each item spelled as its
 //! record's body.
 
-use crate::bytes::Reader;
+use crate::bytes;
 use crate::protocol::Group;
 use crate::wire::{decode_kept, scalar_name};
 use crate::WireError;
@@ -108,35 +108,24 @@ pub struct Image {
 /// The operations of one group an image keeps, gathered from their records.
 type Gathered = (u64, Vec<(usize, Box<[u8]>, Option<Window>)>);
 
-struct Cursor<'a>(Reader<'a>);
+/// The shared cursor, with the records an image holds.
+struct Cursor<'a>(bytes::Cursor<'a>);
+
+impl<'a> std::ops::Deref for Cursor<'a> {
+    type Target = bytes::Cursor<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Cursor<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
 
 impl<'a> Cursor<'a> {
-    fn take(&mut self, count: usize) -> Result<&'a [u8], WireError> {
-        self.0.take(count).ok_or(WireError::Truncated)
-    }
-
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], WireError> {
-        self.take(N)?.try_into().map_err(|_| WireError::Truncated)
-    }
-
-    fn byte(&mut self) -> Result<u8, WireError> {
-        self.0.byte().ok_or(WireError::Truncated)
-    }
-
-    fn count(&mut self) -> Result<usize, WireError> {
-        let value = self.0.vu32().map_err(varint)?;
-        usize::try_from(value).map_err(|_| WireError::LimitExceeded)
-    }
-
-    fn vu64(&mut self) -> Result<u64, WireError> {
-        self.0.vu64().map_err(varint)
-    }
-
-    fn framed(&mut self) -> Result<&'a [u8], WireError> {
-        let length = self.count()?;
-        self.take(length)
-    }
-
     fn facts(&mut self) -> Result<Vec<Fact>, WireError> {
         (0..self.count()?).map(|_| self.fact()).collect()
     }
@@ -153,8 +142,8 @@ impl<'a> Cursor<'a> {
 
     fn fact(&mut self) -> Result<Fact, WireError> {
         let actor = self.array()?;
-        let counter = self.vu64()?;
-        let height = self.vu64()?;
+        let counter = self.u64()?;
+        let height = self.u64()?;
         let cut = match self.byte()? {
             0x00 => None,
             0x01 => Some(self.array()?),
@@ -188,14 +177,6 @@ impl<'a> Cursor<'a> {
             })),
             _ => Err(WireError::UnknownTag),
         }
-    }
-}
-
-const fn varint(error: crate::bytes::VarintError) -> WireError {
-    match error {
-        crate::bytes::VarintError::Truncated => WireError::Truncated,
-        crate::bytes::VarintError::NonCanonical => WireError::NonCanonical,
-        crate::bytes::VarintError::Overflow => WireError::LimitExceeded,
     }
 }
 
@@ -267,9 +248,9 @@ impl ImageReader {
                     Err(WireError::TrailingBytes)
                 };
             }
-            let mut cursor = Cursor(Reader::new(&bytes[at..]));
+            let mut cursor = Cursor(bytes::Cursor::new(&bytes[at..]));
             match self.record(&mut cursor) {
-                Ok(()) => at = bytes.len() - cursor.0.rest().len(),
+                Ok(()) => at = bytes.len() - cursor.rest().len(),
                 Err(WireError::Truncated) => return Ok(at),
                 Err(error) => return Err(error),
             }
@@ -302,7 +283,7 @@ impl ImageReader {
             }
             KEPT => {
                 let id: [u8; 24] = cursor.array()?;
-                let height = cursor.vu64()?;
+                let height = cursor.u64()?;
                 let ordinal = cursor.count()?;
                 let operation = cursor.framed()?;
                 let window = cursor.window()?;
@@ -400,15 +381,13 @@ pub struct Learned<'a> {
 impl<'a> Learned<'a> {
     /// The learned section `bytes` spell, or the first way they do not spell one.
     pub fn decode(bytes: &'a [u8]) -> Result<Self, WireError> {
-        let mut cursor = Cursor(Reader::new(bytes));
+        let mut cursor = Cursor(bytes::Cursor::new(bytes));
         let learned = Self {
             facts: cursor.facts()?,
             contexts: cursor.contexts()?,
             nodes: cursor.nodes()?,
         };
-        if !cursor.0.rest().is_empty() {
-            return Err(WireError::TrailingBytes);
-        }
+        cursor.finish()?;
         Ok(learned)
     }
 
@@ -461,7 +440,7 @@ fn write_nodes(out: &mut Vec<u8>, nodes: &[&[u8]]) {
 }
 
 fn vu64(out: &mut Vec<u8>, value: u64) {
-    crate::bytes::write_varint(value, out);
+    value::Writer::varint(out, value);
 }
 
 fn count(out: &mut Vec<u8>, value: usize) {

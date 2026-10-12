@@ -10,7 +10,7 @@
 //! the context holds it through; its height is the receiver's own placement of that group, which
 //! the root checks.
 
-use crate::bytes;
+use crate::bytes::Cursor;
 use crate::checkpoint::ActorClockLeaf;
 use crate::WireError;
 
@@ -79,24 +79,20 @@ impl Witness {
                 out.extend_from_slice(&id);
             }
         }
-        bytes::write_varint(self.changes.len() as u64, out);
+        value::Writer::varint(out, self.changes.len() as u64);
         for change in &self.changes {
             out.extend_from_slice(&change.actor);
-            bytes::write_varint(change.counter, out);
+            value::Writer::varint(out, change.counter);
         }
     }
 
     /// The witness `bytes` are, which must end exactly where the bytes do.
     pub fn decode(input: &[u8]) -> Result<Self, WireError> {
-        let mut reader = bytes::Reader::new(input);
-        let base = match reader.byte().ok_or(WireError::Truncated)? {
+        let mut reader = Cursor::new(input);
+        let base = match reader.byte()? {
             0x00 => Base::Empty,
             0x01 => {
-                let id: [u8; GROUP_BYTES] = reader
-                    .take(GROUP_BYTES)
-                    .ok_or(WireError::Truncated)?
-                    .try_into()
-                    .map_err(|_| WireError::Truncated)?;
+                let id: [u8; GROUP_BYTES] = reader.array()?;
                 if id[..ACTOR_BYTES].iter().all(|byte| *byte == 0) {
                     return Err(WireError::ZeroActor);
                 }
@@ -104,39 +100,24 @@ impl Witness {
             }
             _ => return Err(WireError::UnknownTag),
         };
-        let count = usize::try_from(reader.vu32().map_err(varint)?)
-            .map_err(|_| WireError::LimitExceeded)?;
+        let count = reader.count()?;
         if count > value::Limits::WITNESS_CHANGES {
             return Err(WireError::LimitExceeded);
         }
         let mut changes: Vec<Change> = Vec::with_capacity(count.min(input.len() / 17));
         for _ in 0..count {
-            let actor: [u8; ACTOR_BYTES] = reader
-                .take(ACTOR_BYTES)
-                .ok_or(WireError::Truncated)?
-                .try_into()
-                .map_err(|_| WireError::Truncated)?;
+            let actor: [u8; ACTOR_BYTES] = reader.array()?;
             if actor.iter().all(|byte| *byte == 0) {
                 return Err(WireError::ZeroActor);
             }
             if changes.last().is_some_and(|last| last.actor >= actor) {
                 return Err(WireError::NonCanonical);
             }
-            let counter = reader.vu64().map_err(varint)?;
+            let counter = reader.u64()?;
             changes.push(Change { actor, counter });
         }
-        if !reader.rest().is_empty() {
-            return Err(WireError::TrailingBytes);
-        }
+        reader.finish()?;
         Ok(Self { base, changes })
-    }
-}
-
-fn varint(error: bytes::VarintError) -> WireError {
-    match error {
-        bytes::VarintError::Truncated => WireError::Truncated,
-        bytes::VarintError::NonCanonical => WireError::NonCanonical,
-        bytes::VarintError::Overflow => WireError::LimitExceeded,
     }
 }
 

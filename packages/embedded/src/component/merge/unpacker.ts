@@ -35,11 +35,11 @@ export class Unpacker {
   }
 
   count(): number {
-    return this.#read(() => this.#reader.vu32());
+    return this.#read(() => this.#reader.u32());
   }
 
   counter(): bigint {
-    return this.#read(() => this.#reader.vu64());
+    return this.#read(() => this.#reader.u64());
   }
 
   raw(length: number): Uint8Array {
@@ -52,7 +52,7 @@ export class Unpacker {
   }
 
   text(): string {
-    return this.#read(() => decoder.decode(this.#reader.take(this.#reader.vu32())));
+    return this.#read(() => decoder.decode(this.#reader.take(this.#reader.u32())));
   }
 
   #part(): string {

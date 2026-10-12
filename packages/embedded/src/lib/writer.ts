@@ -34,6 +34,13 @@ export class Writer {
     return out.finish();
   }
 
+  /** The bytes `write` writes: a codec that builds its encoding from parts writes each with one. */
+  static encode(write: (out: Writer) => void, capacity = 16): Uint8Array<ArrayBuffer> {
+    const out = new Writer(capacity);
+    write(out);
+    return out.finish();
+  }
+
   /** An answer with nothing in it. */
   static done(): Uint8Array {
     return Uint8Array.of(0);
@@ -69,7 +76,7 @@ export class Writer {
     this.byte(value ? 1 : 0);
   }
 
-  /** An unsigned varint of a nonnegative integer below 2^53. */
+  /** An unsigned varint of a nonnegative integer below 2^53: minimal LEB128. */
   private varint(value: number): void {
     this.reserve(8);
     while (value >= 0x80) {
@@ -115,17 +122,27 @@ export class Writer {
 
   /**
    * A 64-bit integer, zigzag encoded as `i64` writes one. Hermes allocates for every BigInt
-   * operation, so a safe value is written as a number, and any other zigzags once and is written
-   * from its two 32-bit halves.
+   * operation, so a safe value is written as a number.
    */
   bigint(value: bigint): void {
     if (value >= MIN_SAFE && value <= MAX_SAFE) {
       this.i64(Number(value));
       return;
     }
-    const zigzag = BigInt.asUintN(64, (value << 1n) ^ (value >> 63n));
-    let low = Number(BigInt.asUintN(32, zigzag));
-    let high = Number(zigzag >> 32n);
+    this.u64(BigInt.asUintN(64, (value << 1n) ^ (value >> 63n)));
+  }
+
+  /**
+   * An unsigned 64-bit integer as minimal LEB128, the one spelling `crates/value` writes. A value
+   * past 2^53 is written from its two 32-bit halves, so no group costs a BigInt operation.
+   */
+  u64(value: bigint): void {
+    if (value <= MAX_SAFE) {
+      this.varint(Number(value));
+      return;
+    }
+    let low = Number(BigInt.asUintN(32, value));
+    let high = Number(value >> 32n);
     this.reserve(10);
     // The value passes 2^53, so it takes at least eight groups: four whole ones from `low`, the
     // fifth straddling both halves, and the rest from `high`.
@@ -143,6 +160,23 @@ export class Writer {
     this.buffer[this.at++] = rest;
   }
 
+  /**
+   * A signed magnitude, as a count's sum and a merge integer are spelled (`Writer::magnitude` in
+   * `crates/value`): a descriptor byte of sign and length, then that many big-endian bytes with
+   * no leading zero; zero is the descriptor alone, unsigned.
+   */
+  magnitude(value: bigint): void {
+    let magnitude = value < 0n ? -value : value;
+    const bytes: number[] = [];
+    for (; magnitude > 0n; magnitude >>= 8n) bytes.push(Number(magnitude & 0xffn));
+    if (bytes.length > 0x7f) {
+      throw new EmbeddedInvariantError("binding message: a magnitude past 127 bytes");
+    }
+    this.byte((value < 0n ? 0x80 : 0x00) | bytes.length);
+    this.reserve(bytes.length);
+    for (let index = bytes.length - 1; index >= 0; index--) this.buffer[this.at++] = bytes[index];
+  }
+
   f64(value: number): void {
     this.reserve(8);
     this.view.setFloat64(this.at, value, true);
@@ -151,6 +185,11 @@ export class Writer {
 
   bytes(value: Uint8Array): void {
     this.varint(value.length);
+    this.raw(value);
+  }
+
+  /** Bytes as they stand, with no length before them: a fixed-width field. */
+  raw(value: Uint8Array): void {
     this.reserve(value.length);
     this.buffer.set(value, this.at);
     this.at += value.length;
@@ -195,7 +234,8 @@ export class Writer {
     return true;
   }
 
-  private static width(value: number): number {
+  /** The bytes a varint of `value` takes. */
+  static width(value: number): number {
     let width = 1;
     for (let rest = value; rest >= 0x80; rest = Math.floor(rest / 0x80)) width++;
     return width;

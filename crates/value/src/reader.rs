@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::Refusal;
+use crate::{Fault, Lax, Refusal, Writer};
 
 /// The decoder of the call protocol over one message. It admits only the canonical encoding: a
 /// varint without trailing zero groups, booleans and tags in range, UTF-8 text, map keys in
@@ -18,18 +18,26 @@ impl<'a> Reader<'a> {
         Self { bytes, at: 0 }
     }
 
-    #[cold]
-    #[inline(never)]
-    fn refusal(&self, expected: &'static str) -> Refusal {
-        self.refusal_at(self.at, expected)
-    }
-
     /// The refusal of what starts at byte `at`.
     #[cold]
     #[inline(never)]
     #[must_use]
     pub fn refusal_at(&self, at: usize, expected: &'static str) -> Refusal {
-        Refusal { at, expected }
+        Refusal {
+            at,
+            expected,
+            fault: Fault::Malformed,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fault<T>(&self, fault: Fault, expected: &'static str) -> Result<T, Refusal> {
+        Err(Refusal {
+            at: self.at,
+            expected,
+            fault,
+        })
     }
 
     /// The offset of the next byte to read.
@@ -39,20 +47,46 @@ impl<'a> Reader<'a> {
     }
 
     fn refuse<T>(&self, expected: &'static str) -> Result<T, Refusal> {
-        Err(self.refusal(expected))
+        self.fault(Fault::Malformed, expected)
+    }
+
+    /// The bytes not yet read.
+    #[must_use]
+    pub fn rest(&self) -> &'a [u8] {
+        &self.bytes[self.at..]
+    }
+
+    /// The next `count` bytes, as a view of the message.
+    pub fn take(&mut self, count: usize) -> Result<&'a [u8], Refusal> {
+        let Some(taken) = self
+            .at
+            .checked_add(count)
+            .and_then(|end| self.bytes.get(self.at..end))
+        else {
+            return self.fault(Fault::Truncated, "the bytes a field declares");
+        };
+        self.at += count;
+        Ok(taken)
+    }
+
+    /// The next `N` bytes, a fixed-width field.
+    pub fn array<const N: usize>(&mut self) -> Result<[u8; N], Refusal> {
+        let mut array = [0; N];
+        array.copy_from_slice(self.take(N)?);
+        Ok(array)
     }
 
     pub fn finish(&self) -> Result<(), Refusal> {
         if self.at == self.bytes.len() {
             Ok(())
         } else {
-            self.refuse("the end of the message")
+            self.fault(Fault::Trailing, "the end of the message")
         }
     }
 
     pub fn byte(&mut self) -> Result<u8, Refusal> {
         let Some(&byte) = self.bytes.get(self.at) else {
-            return self.refuse("a byte");
+            return self.fault(Fault::Truncated, "a byte");
         };
         self.at += 1;
         Ok(byte)
@@ -66,28 +100,26 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Minimal LEB128 within 64 bits: a group past the value's last is a second spelling of it,
+    /// so it is refused rather than read.
     pub fn u64(&mut self) -> Result<u64, Refusal> {
-        let mut value = 0u64;
-        for shift in (0..64).step_by(7) {
-            let byte = self.byte()?;
-            let bits = u64::from(byte & 0x7f);
-            if shift == 63 && bits > 1 {
-                return self.refuse("a varint within 64 bits");
-            }
-            value |= bits << shift;
-            if byte & 0x80 == 0 {
-                if byte == 0 && shift > 0 {
-                    return self.refuse("a varint without trailing zero groups");
-                }
-                return Ok(value);
-            }
+        let start = self.at;
+        let value = Lax::varint(self.bytes, &mut self.at)
+            .or_else(|(fault, expected)| self.fault(fault, expected))?;
+        if self.at - start > Writer::width(value) {
+            self.at = start;
+            return self.fault(Fault::NonCanonical, "a varint without trailing zero groups");
         }
-        self.refuse("a varint within 64 bits")
+        Ok(value)
     }
 
     pub fn u32(&mut self) -> Result<u32, Refusal> {
+        let start = self.at;
         let value = self.u64()?;
-        u32::try_from(value).or_else(|_| self.refuse("a 32-bit unsigned integer"))
+        u32::try_from(value).or_else(|_| {
+            self.at = start;
+            self.fault(Fault::Overflow, "a 32-bit unsigned integer")
+        })
     }
 
     pub fn i64(&mut self) -> Result<i64, Refusal> {
@@ -97,7 +129,7 @@ impl<'a> Reader<'a> {
 
     pub fn f64(&mut self) -> Result<f64, Refusal> {
         let Some(chunk) = self.bytes.get(self.at..self.at + 8) else {
-            return self.refuse("an 8-byte float");
+            return self.fault(Fault::Truncated, "an 8-byte float");
         };
         let mut raw = [0u8; 8];
         raw.copy_from_slice(chunk);
@@ -111,7 +143,7 @@ impl<'a> Reader<'a> {
             // Every counted item takes at least one byte, so a count past the bytes left is a
             // truncation, refused before anything is reserved for it.
             Ok(count) if count <= self.bytes.len() - self.at => Ok(count),
-            _ => self.refuse("a count within the message"),
+            _ => self.fault(Fault::Truncated, "a count within the message"),
         }
     }
 
@@ -137,6 +169,31 @@ impl<'a> Reader<'a> {
 
     pub fn str(&mut self) -> Result<String, Refusal> {
         self.text().map(str::to_owned)
+    }
+
+    /// A signed magnitude as [`Writer::magnitude`] spells it, of at most `most` bytes: its sign
+    /// and its big-endian bytes, a view of the message. A leading zero, a signed zero or a length
+    /// past `most` is a second spelling, refused.
+    pub fn magnitude(&mut self, most: usize) -> Result<(bool, &'a [u8]), Refusal> {
+        let start = self.at;
+        let descriptor = self.byte()?;
+        let negative = descriptor & 0x80 != 0;
+        let length = usize::from(descriptor & 0x7f);
+        if length > most {
+            self.at = start;
+            return self.fault(Fault::NonCanonical, "a magnitude within its bound");
+        }
+        let magnitude = self.take(length)?;
+        match magnitude.first() {
+            None if negative => {}
+            Some(0) => {}
+            _ => return Ok((negative, magnitude)),
+        }
+        self.at = start;
+        self.fault(
+            Fault::NonCanonical,
+            "a magnitude without a leading zero or a signed zero",
+        )
     }
 
     pub fn tag(&mut self, variants: u64) -> Result<u64, Refusal> {
@@ -183,7 +240,7 @@ impl<'a> Reader<'a> {
             let key = self.text()?;
             if last.is_some_and(|last| last >= key) {
                 self.at = start;
-                return self.refuse("map keys in ascending order");
+                return self.fault(Fault::NonCanonical, "map keys in ascending order");
             }
             last = Some(key);
             values.insert(key.to_owned(), read(self)?);

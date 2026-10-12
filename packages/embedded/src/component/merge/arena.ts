@@ -29,6 +29,8 @@ import {
   operationOrdinal,
 } from "../../merge/frame.js";
 import { groupActor, groupCounter } from "../../merge/identity.js";
+import { Reader } from "../../lib/reader";
+import { Writer } from "../../lib/writer";
 
 /** One frame placed: the height its witness resolved to and the context it rebuilt. */
 export interface Placement {
@@ -654,23 +656,21 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
    */
   static count(this: void, payload: Uint8Array | undefined): bigint {
     if (payload === undefined) return 0n;
-    const descriptor = payload[0] ?? 0;
-    const length = descriptor & 0x7f;
-    if (length === 0 || payload.length !== length + 1 || payload[1] === 0)
-      throw new Finding("arena count is malformed");
-    let magnitude = 0n;
-    for (const byte of payload.subarray(1)) magnitude = (magnitude << 8n) | BigInt(byte);
-    return (descriptor & 0x80) === 0 ? magnitude : -magnitude;
+    const reader = new Reader(payload);
+    let sum = 0n;
+    try {
+      sum = reader.magnitude(0x7f);
+      reader.finish();
+    } catch {
+      sum = 0n;
+    }
+    if (sum === 0n) throw new Finding("arena count is malformed");
+    return sum;
   }
 
   /** A nonzero sum as [`Arena.count`] reads it. */
   static sum(this: void, sum: bigint): Uint8Array {
-    let magnitude = sum < 0n ? -sum : sum;
-    const bytes: number[] = [];
-    for (; magnitude > 0n; magnitude >>= 8n) bytes.push(Number(magnitude & 0xffn));
-    if (bytes.length > 0x7f) throw new Finding("arena count is past what a descriptor spells");
-    bytes.push((sum < 0n ? 0x80 : 0x00) | bytes.length);
-    return Uint8Array.from(bytes.reverse());
+    return Writer.encode((out) => out.magnitude(sum));
   }
 
   /**

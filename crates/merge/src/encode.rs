@@ -124,7 +124,7 @@ pub enum EncodeError {
 }
 
 fn vu32(value: u32, out: &mut Vec<u8>) {
-    crate::bytes::write_varint(u64::from(value), out);
+    value::Writer::varint(out, u64::from(value));
 }
 
 fn framed(bytes: &[u8], out: &mut Vec<u8>) {
@@ -145,15 +145,7 @@ fn bigint_body(decimal: &str, out: &mut Vec<u8>) {
 
 /// [`bigint_body`] of an integer already held as one.
 fn magnitude_body(value: &crate::integer::Integer, out: &mut Vec<u8>) {
-    if value.is_zero() {
-        out.push(0x00);
-        return;
-    }
-    let bytes = value.magnitude();
-    out.push(
-        if value.negative() { 0x80 } else { 0x00 } | u8::try_from(bytes.len()).expect("magnitude"),
-    );
-    out.extend_from_slice(&bytes);
+    value.write(out).expect("magnitude");
 }
 
 fn address(container: Option<&[u8; OPERATION_ID_BYTES]>, out: &mut Vec<u8>) {

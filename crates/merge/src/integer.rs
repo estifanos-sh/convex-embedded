@@ -58,35 +58,27 @@ impl Integer {
         Self::of(negative, limbs)
     }
 
-    /// A signed magnitude as the wire and an image spell it, filling `bytes` exactly: a descriptor
-    /// byte of sign and length, then that many big-endian bytes with no leading zero; zero is the
-    /// descriptor alone, unsigned. `None` for any other spelling or a magnitude past `most` bytes.
+    /// A signed magnitude as the wire and an image spell it ([`value::Writer::magnitude`]),
+    /// filling `bytes` exactly. `None` for any other spelling or a magnitude past `most` bytes.
     #[must_use]
     pub fn decode(bytes: &[u8], most: usize) -> Option<Self> {
-        let (descriptor, magnitude) = bytes.split_first()?;
-        let negative = descriptor & 0x80 != 0;
-        let length = usize::from(descriptor & 0x7f);
-        if length > most || magnitude.len() != length {
-            return None;
-        }
-        match magnitude.first() {
-            None if negative => None,
-            Some(0) => None,
-            _ => Some(Self::from_magnitude(negative, magnitude)),
-        }
+        let mut reader = value::Reader::new(bytes);
+        let (negative, magnitude) = reader.magnitude(most).ok()?;
+        reader.finish().ok()?;
+        Some(Self::from_magnitude(negative, magnitude))
     }
 
     /// This integer as [`Self::decode`] reads it; `None` past the 127 bytes a descriptor spells.
     #[must_use]
     pub fn encode(&self) -> Option<Vec<u8>> {
-        let magnitude = self.magnitude();
-        let length = u8::try_from(magnitude.len())
-            .ok()
-            .filter(|length| *length <= 0x7f)?;
-        let mut out = Vec::with_capacity(magnitude.len() + 1);
-        out.push(if self.negative { 0x80 } else { 0x00 } | length);
-        out.extend_from_slice(&magnitude);
+        let mut out = Vec::new();
+        self.write(&mut out).ok()?;
         Some(out)
+    }
+
+    /// Appends this integer as [`Self::encode`] spells it.
+    pub fn write(&self, out: &mut Vec<u8>) -> Result<(), value::Refusal> {
+        value::Writer::signed(out, self.negative, &self.magnitude())
     }
 
     /// The magnitude as big-endian bytes with no leading zero byte: none for zero.

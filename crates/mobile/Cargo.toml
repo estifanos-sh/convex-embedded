@@ -19,6 +19,7 @@ futures-util = { workspace = true }
 remote = { workspace = true }
 storage = { workspace = true }
 thiserror = { workspace = true }
+value = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { workspace = true }

@@ -409,13 +409,11 @@ impl<'a> Stored<'a> {
     pub(super) fn new(bodies: impl IntoIterator<Item = &'a [u8]>) -> Option<Self> {
         let mut stored = Self::default();
         for body in bodies {
-            let mut reader = crate::bytes::Reader::new(body);
-            let at = usize::from(reader.byte()?);
+            let mut reader = value::Reader::new(body);
+            let at = usize::from(reader.byte().ok()?);
             let left = summary(&mut reader)?;
             let right = summary(&mut reader)?;
-            if !reader.rest().is_empty() {
-                return None;
-            }
+            reader.finish().ok()?;
             let hash = branch_hash(
                 at,
                 &left.hash(),
@@ -455,30 +453,24 @@ impl Summary {
     }
 }
 
-fn summary(reader: &mut crate::bytes::Reader<'_>) -> Option<Summary> {
-    let actor = |reader: &mut crate::bytes::Reader<'_>| -> Option<[u8; 16]> {
-        reader.take(16)?.try_into().ok()
-    };
-    match reader.byte()? {
-        0x00 => {
-            let actor = actor(reader)?;
-            Some(Summary::Leaf(ActorClockLeaf {
-                actor,
-                through_counter: reader.vu64().ok()?,
-                terminal_height: reader.vu64().ok()?,
-            }))
-        }
+fn summary(reader: &mut value::Reader<'_>) -> Option<Summary> {
+    match reader.byte().ok()? {
+        0x00 => Some(Summary::Leaf(ActorClockLeaf {
+            actor: reader.array().ok()?,
+            through_counter: reader.u64().ok()?,
+            terminal_height: reader.u64().ok()?,
+        })),
         0x01 => {
             // A branch splits on one bit of a 16-byte actor; any other spelling names no trie.
-            let at = usize::from(reader.byte()?);
+            let at = usize::from(reader.byte().ok()?);
             if at >= 128 {
                 return None;
             }
-            let hash = reader.take(32)?.try_into().ok()?;
-            let actor = actor(reader)?;
-            let maximum = reader.vu64().ok()?;
-            reader.vu64().ok()?;
-            reader.vu64().ok()?;
+            let hash = reader.array().ok()?;
+            let actor = reader.array().ok()?;
+            let maximum = reader.u64().ok()?;
+            reader.u64().ok()?;
+            reader.u64().ok()?;
             Some(Summary::Branch {
                 at,
                 hash,
@@ -514,15 +506,13 @@ fn open(node: &Summary, depth: usize, stored: &mut Stored<'_>) -> Option<Arc<Nod
         }
     } else {
         let body = *stored.bodies.get(&hash)?;
-        let mut reader = crate::bytes::Reader::new(body);
-        if usize::from(reader.byte()?) != at {
+        let mut reader = value::Reader::new(body);
+        if usize::from(reader.byte().ok()?) != at {
             return None;
         }
         let left = summary(&mut reader)?;
         let right = summary(&mut reader)?;
-        if !reader.rest().is_empty() {
-            return None;
-        }
+        reader.finish().ok()?;
         let left = open(&left, at + 1, stored)?;
         let right = open(&right, at + 1, stored)?;
         branch(Some(left), Some(right))
@@ -597,17 +587,17 @@ fn write_summary(stood: &Stood<'_>, out: &mut Vec<u8>) -> Option<()> {
         Stood::Leaf(leaf) => {
             out.push(0x00);
             out.extend_from_slice(&leaf.actor);
-            crate::bytes::write_varint(leaf.through_counter, out);
-            crate::bytes::write_varint(leaf.terminal_height, out);
+            value::Writer::varint(out, leaf.through_counter);
+            value::Writer::varint(out, leaf.terminal_height);
         }
         Stood::Split { at, node, .. } => {
             out.push(0x01);
             out.push(u8::try_from(*at).ok()?);
             out.extend_from_slice(&digest(Some(node), *at));
             out.extend_from_slice(&leftmost(node)?);
-            crate::bytes::write_varint(node.maximum(), out);
-            crate::bytes::write_varint(u64::try_from(node.count()).ok()?, out);
-            crate::bytes::write_varint(u64::try_from(node.total()).ok()?, out);
+            value::Writer::varint(out, node.maximum());
+            value::Writer::varint(out, u64::try_from(node.count()).ok()?);
+            value::Writer::varint(out, u64::try_from(node.total()).ok()?);
         }
     }
     Some(())
@@ -651,11 +641,9 @@ impl ClockTree {
         if bytes.is_empty() {
             return Some(Self(None));
         }
-        let mut reader = crate::bytes::Reader::new(bytes);
+        let mut reader = value::Reader::new(bytes);
         let node = summary(&mut reader)?;
-        if !reader.rest().is_empty() {
-            return None;
-        }
+        reader.finish().ok()?;
         Some(Self(Some(open(&node, 0, stored)?)))
     }
 }

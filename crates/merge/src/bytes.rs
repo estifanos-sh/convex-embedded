@@ -1,10 +1,12 @@
 //! Byte-level primitives every codec in this crate reads and writes.
 //!
-//! Hex, minimal LEB128, and a bounds-checked forward cursor are transport spelling, not semantics.
+//! Hex and a bounds-checked forward cursor are transport spelling, not semantics.
 //! A second copy of them reviews nothing: it cannot disagree with the first in any way that means
 //! the protocol was misread, only in a way that means one of the two was typed wrong. The
 //! derivations that are worth an independent second opinion live in [`crate::checkpoint`], and the
 //! conformance suite re-derives those rather than these.
+
+use crate::wire::WireError;
 
 /// Lowercase hex, the only spelling this protocol writes.
 #[must_use]
@@ -67,113 +69,65 @@ pub fn decode_hex_array<const N: usize>(value: &str) -> Result<[u8; N], HexError
     bytes.try_into().map_err(|_| HexError::OddLength)
 }
 
-/// Appends `value` as minimal LEB128.
-pub fn write_varint(mut value: u64, out: &mut Vec<u8>) {
-    loop {
-        let byte = (value & 0x7f) as u8;
-        value >>= 7;
-        if value == 0 {
-            out.push(byte);
-            return;
-        }
-        out.push(byte | 0x80);
+/// The value crate's strict cursor speaking a frame decoder's vocabulary: a short read is
+/// truncation, a second spelling is noncanonical, and a canonically spelled value too wide for its
+/// field is a limit, not a malformed frame. Every merge codec reads through it, as TypeScript's
+/// merge codecs read through `ByteReader`.
+pub(crate) struct Cursor<'a>(value::Reader<'a>);
+
+impl<'a> Cursor<'a> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        Self(value::Reader::new(bytes))
+    }
+
+    pub(crate) fn take(&mut self, count: usize) -> Result<&'a [u8], WireError> {
+        self.0.take(count).map_err(fault)
+    }
+
+    pub(crate) fn array<const N: usize>(&mut self) -> Result<[u8; N], WireError> {
+        self.0.array().map_err(fault)
+    }
+
+    pub(crate) fn byte(&mut self) -> Result<u8, WireError> {
+        self.0.byte().map_err(fault)
+    }
+
+    /// A count or length: a varint within 32 bits.
+    pub(crate) fn count(&mut self) -> Result<usize, WireError> {
+        let value = self.0.u32().map_err(fault)?;
+        usize::try_from(value).map_err(|_| WireError::LimitExceeded)
+    }
+
+    pub(crate) fn u64(&mut self) -> Result<u64, WireError> {
+        self.0.u64().map_err(fault)
+    }
+
+    /// A length-prefixed field.
+    pub(crate) fn framed(&mut self) -> Result<&'a [u8], WireError> {
+        let length = self.count()?;
+        self.take(length)
+    }
+
+    /// A signed magnitude of at most `most` bytes.
+    pub(crate) fn magnitude(&mut self, most: usize) -> Result<(bool, &'a [u8]), WireError> {
+        self.0.magnitude(most).map_err(fault)
+    }
+
+    pub(crate) fn rest(&self) -> &'a [u8] {
+        self.0.rest()
+    }
+
+    /// Refuses bytes after the last field.
+    pub(crate) fn finish(&self) -> Result<(), WireError> {
+        self.0.finish().map_err(fault)
     }
 }
 
-/// Why a varint does not name a canonical `u32`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum VarintError {
-    /// The continuation byte the encoding promised is not there.
-    Truncated,
-    /// A redundant continuation byte. Two spellings of one length would be two spellings of one
-    /// frame, so the longer one is rejected rather than accepted.
-    NonCanonical,
-    /// Canonically spelled, but wider than the `u32` the field is declared to hold.
-    Overflow,
-}
-
-/// A bounds-checked forward cursor over a byte string.
-///
-/// Every read returns an `Option` rather than a codec's own error, because which error a short
-/// read is — truncation, a limit, a malformed frame — is the caller's vocabulary and not this
-/// cursor's.
-pub struct Reader<'a> {
-    bytes: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Reader<'a> {
-    /// A cursor positioned at the start of `bytes`.
-    #[must_use]
-    pub const fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, at: 0 }
-    }
-
-    /// The unread remainder, without advancing.
-    #[must_use]
-    pub fn rest(&self) -> &'a [u8] {
-        &self.bytes[self.at..]
-    }
-
-    /// Advances over `count` bytes and returns them.
-    pub fn take(&mut self, count: usize) -> Option<&'a [u8]> {
-        let end = self.at.checked_add(count)?;
-        let taken = self.bytes.get(self.at..end)?;
-        self.at = end;
-        Some(taken)
-    }
-
-    /// Advances over one byte.
-    pub fn byte(&mut self) -> Option<u8> {
-        Some(self.take(1)?[0])
-    }
-
-    /// Reads one minimal LEB128 `u32`.
-    ///
-    /// The fifth byte may carry only the four bits a `u32` has left, so a wider value is reported
-    /// as [`VarintError::Overflow`] whether or not the encoding itself was minimal.
-    pub fn vu32(&mut self) -> Result<u32, VarintError> {
-        let mut value: u64 = 0;
-        for index in 0..5u32 {
-            let byte = self.byte().ok_or(VarintError::Truncated)?;
-            if index == 4 && byte > 0x0f {
-                return Err(if byte & 0x80 == 0 {
-                    VarintError::Overflow
-                } else {
-                    VarintError::NonCanonical
-                });
-            }
-            value |= u64::from(byte & 0x7f) << (index * 7);
-            if byte & 0x80 == 0 {
-                if index > 0 && byte == 0 {
-                    return Err(VarintError::NonCanonical);
-                }
-                return u32::try_from(value).map_err(|_| VarintError::Overflow);
-            }
-        }
-        Err(VarintError::NonCanonical)
-    }
-
-    /// Reads one minimal LEB128 `u64`; the tenth byte may carry only the one bit left.
-    pub fn vu64(&mut self) -> Result<u64, VarintError> {
-        let mut value: u64 = 0;
-        for index in 0..10u32 {
-            let byte = self.byte().ok_or(VarintError::Truncated)?;
-            if index == 9 && byte > 0x01 {
-                return Err(if byte & 0x80 == 0 {
-                    VarintError::Overflow
-                } else {
-                    VarintError::NonCanonical
-                });
-            }
-            value |= u64::from(byte & 0x7f) << (index * 7);
-            if byte & 0x80 == 0 {
-                if index > 0 && byte == 0 {
-                    return Err(VarintError::NonCanonical);
-                }
-                return Ok(value);
-            }
-        }
-        Err(VarintError::NonCanonical)
+const fn fault(refusal: value::Refusal) -> WireError {
+    match refusal.fault {
+        value::Fault::Truncated => WireError::Truncated,
+        value::Fault::Overflow => WireError::LimitExceeded,
+        value::Fault::Trailing => WireError::TrailingBytes,
+        value::Fault::NonCanonical | value::Fault::Malformed => WireError::NonCanonical,
     }
 }

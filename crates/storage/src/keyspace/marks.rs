@@ -19,41 +19,18 @@ pub(crate) enum Mark {
     CreationTimeFloor = 1,
 }
 
-fn encode(mut value: u64) -> Vec<u8> {
-    let mut out = Vec::with_capacity(10);
-    loop {
-        let low = value.to_le_bytes()[0] & 0x7f;
-        value >>= 7;
-        if value == 0 {
-            out.push(low);
-            return out;
-        }
-        out.push(low | 0x80);
-    }
-}
-
-#[cold]
-fn corrupt() -> StorageError {
-    StorageError::IncompatibleStore("a store mark is not a varint".to_owned())
+fn encode(value: u64) -> Vec<u8> {
+    let mut out = value::Writer::with_capacity(value::Writer::width(value));
+    out.u64(value);
+    out.finish()
 }
 
 fn decode(bytes: &[u8]) -> Result<u64, StorageError> {
-    let mut value = 0u64;
-    for (at, &byte) in bytes.iter().enumerate() {
-        let shift = u32::try_from(at * 7).map_err(|_| corrupt())?;
-        if shift >= 64 {
-            return Err(corrupt());
-        }
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return if at + 1 == bytes.len() {
-                Ok(value)
-            } else {
-                Err(corrupt())
-            };
-        }
-    }
-    Err(corrupt())
+    let mut reader = value::Reader::new(bytes);
+    reader
+        .u64()
+        .and_then(|value| reader.finish().map(|()| value))
+        .map_err(|_| StorageError::IncompatibleStore("a store mark is not a varint".to_owned()))
 }
 
 impl Keys<'_> {

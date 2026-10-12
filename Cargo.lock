@@ -1173,6 +1173,7 @@ version = "0.0.0"
 dependencies = [
  "libc",
  "thiserror 2.0.21",
+ "value",
 ]
 
 [[package]]
@@ -1235,6 +1236,7 @@ dependencies = [
  "remote",
  "storage",
  "thiserror 2.0.21",
+ "value",
 ]
 
 [[package]]

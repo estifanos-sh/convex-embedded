@@ -1,6 +1,7 @@
 import type { ValidatorJSON } from "convex/values";
 
 import { EmbeddedError, errorMessage, storageError } from "../lib/error";
+import { Reader } from "../lib/reader";
 import { validateJson } from "../runtime/validate";
 import type { StoreBinding } from "./binding";
 import { decodePush, type Push } from "./push";
@@ -197,25 +198,14 @@ const ORIGIN_QUARANTINED_OR_DISCARDED = 3;
  * and its UTF-8 bytes, exactly `count` of them and nothing after.
  */
 function originBytes(bytes: Uint8Array, count: number, what: string): Uint8Array[] {
-  const malformed = () =>
-    new EmbeddedError("EMBEDDED_STORAGE", `storage ${what} origin is not a record`);
-  const texts: Uint8Array[] = [];
-  let at = 0;
-  while (texts.length < count) {
-    let length = 0;
-    for (let shift = 0; ; shift += 7) {
-      const byte = bytes[at];
-      if (byte === undefined || shift > 42) throw malformed();
-      at += 1;
-      length += (byte & 0x7f) * 2 ** shift;
-      if ((byte & 0x80) === 0) break;
-    }
-    if (at + length > bytes.length) throw malformed();
-    texts.push(bytes.subarray(at, at + length));
-    at += length;
+  const reader = new Reader(bytes);
+  try {
+    const texts = Array.from({ length: count }, () => reader.bytes());
+    reader.finish();
+    return texts;
+  } catch {
+    throw new EmbeddedError("EMBEDDED_STORAGE", `storage ${what} origin is not a record`);
   }
-  if (at !== bytes.length) throw malformed();
-  return texts;
 }
 
 function compatible(push: Push, tables: ReadonlyMap<string, TableDef>): boolean {

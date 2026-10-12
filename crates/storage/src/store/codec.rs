@@ -141,17 +141,11 @@ pub(super) fn origin_record_check(record: &OriginRecord) -> Result<(), StorageEr
 
 pub(super) fn origin_key(parts: &[&[u8]]) -> Vec<u8> {
     let capacity = parts.iter().map(|part| 2 + part.len()).sum();
-    let mut key = Vec::with_capacity(capacity);
+    let mut key = value::Writer::with_capacity(capacity);
     for part in parts {
-        let mut len = part.len();
-        while len >= 0x80 {
-            key.push(u8::try_from(len & 0x7f).unwrap_or(0) | 0x80);
-            len >>= 7;
-        }
-        key.push(u8::try_from(len).unwrap_or(0));
-        key.extend_from_slice(part);
+        key.bytes(part);
     }
-    key
+    key.finish()
 }
 
 /// An effect's id: its commit, its place there, its field and the digest of the group it carries.

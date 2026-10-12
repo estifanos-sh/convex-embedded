@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use value::{Reader, Refusal, Shape, Value};
+use value::{Reader, Refusal, Shape, Tag, Value, Writer};
 
 use crate::types::{ColValue, TableDef};
 use crate::StorageError;
@@ -237,18 +237,6 @@ impl Data {
     }
 }
 
-/// The value tags [`Records`] reads (`crates/value`).
-const NULL: u8 = 0;
-const INT64: u8 = 1;
-const FLOAT64: u8 = 2;
-const FALSE: u8 = 3;
-const TRUE: u8 = 4;
-const STRING: u8 = 5;
-const BYTES: u8 = 6;
-const ARRAY: u8 = 7;
-const OBJECT: u8 = 8;
-const COMMIT_TS: u8 = 9;
-
 /// A page's rows as [`crate::Page::rows`] carries them to a reader: first the UTF-8 text of every
 /// row's id and string values, length first, which a JavaScript reader decodes in one call where
 /// one call a string costs it several times as much; then each row, its id as its length in
@@ -359,24 +347,24 @@ impl Records {
         let tag_at = input.at();
         let mut opened = None;
         match input.byte()? {
-            STRING => {
+            Tag::STRING => {
                 out.extend_from_slice(&bytes[at..input.at()]);
                 let string = input.slice()?;
                 Self::text(out, text, string);
                 return Ok(None);
             }
-            INT64 => {
+            Tag::INT64 => {
                 input.i64()?;
             }
-            FLOAT64 => {
+            Tag::FLOAT64 => {
                 input.f64()?;
             }
-            BYTES => {
+            Tag::BYTES => {
                 input.slice()?;
             }
-            ARRAY => opened = Some((false, input.count()?)),
-            OBJECT => opened = Some((true, input.count()?)),
-            NULL | FALSE | TRUE | COMMIT_TS => {}
+            Tag::ARRAY => opened = Some((false, input.count()?)),
+            Tag::OBJECT => opened = Some((true, input.count()?)),
+            Tag::NULL | Tag::FALSE | Tag::TRUE | Tag::COMMIT_TS => {}
             _ => return Err(input.refusal_at(tag_at, "a value tag")),
         }
         out.extend_from_slice(&bytes[at..input.at()]);
@@ -402,15 +390,6 @@ impl Records {
     }
 
     fn count(out: &mut Vec<u8>, count: usize) {
-        let mut value = count;
-        loop {
-            let low = value.to_le_bytes()[0] & 0x7f;
-            value >>= 7;
-            if value == 0 {
-                out.push(low);
-                return;
-            }
-            out.push(low | 0x80);
-        }
+        Writer::varint(out, count as u64);
     }
 }

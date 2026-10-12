@@ -146,7 +146,7 @@ const identity = (reader: ByteReader, width: number): Uint8Array => {
 
 /** Checked as it is read, so a bad string is refused where it sits rather than by a later error. */
 const readString = (reader: ByteReader): Uint8Array => {
-  const bytes = reader.take(reader.vu32());
+  const bytes = reader.take(reader.u32());
   try {
     utf8.decode(bytes);
   } catch {
@@ -164,7 +164,7 @@ const readString = (reader: ByteReader): Uint8Array => {
  * reading of the counter, and the corpus carries a decimal-lexical ordering to refuse.
  */
 const readScalarIds = (reader: ByteReader): Uint8Array[] => {
-  const runs = reader.vu32();
+  const runs = reader.u32();
   if (runs === 0) refuse("nonCanonical");
   const scalars: Uint8Array[] = [];
   let previous: Uint8Array | undefined;
@@ -172,7 +172,7 @@ const readScalarIds = (reader: ByteReader): Uint8Array[] => {
   for (let index = 0; index < runs; index += 1) {
     const operation = identity(reader, OPERATION_ID_BYTES);
     const offset = (reader.byte() << 8) + reader.byte();
-    const count = reader.vu32();
+    const count = reader.u32();
     if (count === 0) refuse("nonCanonical");
     const end = offset + count;
     if (end - 1 > MAX_SCALAR_OFFSET) refuse("scalarOffsetOverflow");

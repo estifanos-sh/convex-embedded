@@ -4,6 +4,7 @@ import { record } from "../lib/record";
 import { refuse } from "./refusal.js";
 import { compareText } from "./priority.js";
 import { LIMITS } from "../lib/limits";
+import { Writer } from "../lib/writer";
 
 /**
  * The `merge` production value body codec.
@@ -31,7 +32,6 @@ const OPERATION_ID_BYTES = 26;
 const ACTOR_BYTES = 16;
 /** A magnitude is at most 256 bits, so the descriptor's length nibble tops out at 32. */
 const MAX_BIGINT_MAGNITUDE_BYTES = 32;
-const SIGN_BIT = 0x80;
 const MAX_OBJECT_ENTRIES = 1024;
 /** The one NaN this codec admits; every other NaN bit pattern is noncanonical. */
 const CANONICAL_NAN = 0x7ff8_0000_0000_0000n;
@@ -61,31 +61,11 @@ const encoder = new TextEncoder();
  * it. Zero has one spelling — no sign, no magnitude — so a signed zero cannot exist.
  */
 export function decodeMagnitude(reader: ByteReader): bigint {
-  const descriptor = reader.byte();
-  const negative = (descriptor & SIGN_BIT) !== 0;
-  const length = descriptor & 0x7f;
-  if (length > MAX_BIGINT_MAGNITUDE_BYTES) refuse("nonCanonical");
-  if (length === 0) {
-    if (negative) refuse("nonCanonical");
-    return 0n;
-  }
-  const magnitude = reader.take(length);
-  if (magnitude[0] === 0) refuse("nonCanonical");
-  let value = 0n;
-  for (const byte of magnitude) value = (value << 8n) | BigInt(byte);
-  return negative ? -value : value;
+  return reader.magnitude(MAX_BIGINT_MAGNITUDE_BYTES);
 }
 
 export function encodeMagnitude(value: bigint): Uint8Array {
-  if (value === 0n) return u8(0x00);
-  const negative = value < 0n;
-  let magnitude = negative ? -value : value;
-  const bytes: number[] = [];
-  while (magnitude > 0n) {
-    bytes.unshift(Number(magnitude & 0xffn));
-    magnitude >>= 8n;
-  }
-  return concat(u8((negative ? 0x80 : 0x00) | bytes.length), Uint8Array.from(bytes));
+  return Writer.encode((out) => out.magnitude(value), 34);
 }
 
 export function decodeValue(reader: ByteReader, depth = 0): MergeValue {
@@ -98,7 +78,7 @@ export function decodeValue(reader: ByteReader, depth = 0): MergeValue {
     case TAG_TRUE:
       return { kind: "boolean", value: true };
     case TAG_STRING: {
-      const length = reader.vu32();
+      const length = reader.u32();
       const bytes = reader.take(length);
       try {
         return { kind: "string", value: utf8.decode(bytes) };
@@ -121,7 +101,7 @@ export function decodeValue(reader: ByteReader, depth = 0): MergeValue {
       return { kind: "number", bits };
     }
     case TAG_BYTES:
-      return { kind: "bytes", value: reader.take(reader.vu32()) };
+      return { kind: "bytes", value: reader.take(reader.u32()) };
     case TAG_CONTAINER: {
       const operationId = reader.take(OPERATION_ID_BYTES);
       if (operationId.subarray(0, ACTOR_BYTES).every((byte) => byte === 0)) refuse("zeroActor");
@@ -129,7 +109,7 @@ export function decodeValue(reader: ByteReader, depth = 0): MergeValue {
     }
     case TAG_ARRAY: {
       if (depth >= LIMITS.fieldDepth) refuse("limitExceeded", "valueNesting");
-      const count = reader.vu32();
+      const count = reader.u32();
       // Counted before any item is read, so an over-large count is reported as the bound it
       // broke rather than as the truncation that reading it would have produced.
       if (count > LIMITS.arrayItems) refuse("limitExceeded", "arrayItems");
@@ -139,12 +119,12 @@ export function decodeValue(reader: ByteReader, depth = 0): MergeValue {
     }
     case TAG_OBJECT: {
       if (depth >= LIMITS.fieldDepth) refuse("limitExceeded", "valueNesting");
-      const count = reader.vu32();
+      const count = reader.u32();
       if (count > MAX_OBJECT_ENTRIES) refuse("limitExceeded", "objectEntries");
       const entries: { key: string; value: MergeValue }[] = [];
       let previous: Uint8Array | undefined;
       for (let index = 0; index < count; index += 1) {
-        const keyBytes = reader.take(reader.vu32());
+        const keyBytes = reader.take(reader.u32());
         let key: string;
         try {
           key = utf8.decode(keyBytes);

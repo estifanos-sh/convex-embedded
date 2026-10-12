@@ -1,20 +1,6 @@
 use std::sync::Arc;
 
-use crate::{Limits, Object, Reader, Refusal, Writer};
-
-const NULL: u8 = 0;
-const INT64: u8 = 1;
-const FLOAT64: u8 = 2;
-const FALSE: u8 = 3;
-const TRUE: u8 = 4;
-const STRING: u8 = 5;
-const BYTES: u8 = 6;
-const ARRAY: u8 = 7;
-const OBJECT: u8 = 8;
-const COMMIT_TS: u8 = 9;
-
-/// The one NaN a value encodes: every NaN reads back as this one, so equal values have equal bytes.
-const NAN: u64 = 0x7ff8_0000_0000_0000;
+use crate::{Limits, Object, Reader, Refusal, Tag, Writer};
 
 /// A Convex value, and the one encoding the product carries it in: a tag byte, then the payload.
 ///
@@ -54,41 +40,41 @@ impl Value {
 
     pub fn write(&self, out: &mut Writer) {
         match self {
-            Self::Null => out.byte(NULL),
+            Self::Null => out.byte(Tag::NULL),
             Self::Int64(value) => {
-                out.byte(INT64);
+                out.byte(Tag::INT64);
                 out.i64(*value);
             }
             Self::Float64(value) => {
-                out.byte(FLOAT64);
+                out.byte(Tag::FLOAT64);
                 out.f64(if value.is_nan() {
-                    f64::from_bits(NAN)
+                    f64::from_bits(Tag::NAN)
                 } else {
                     *value
                 });
             }
-            Self::Boolean(value) => out.byte(if *value { TRUE } else { FALSE }),
+            Self::Boolean(value) => out.byte(if *value { Tag::TRUE } else { Tag::FALSE }),
             Self::String(value) => {
-                out.byte(STRING);
+                out.byte(Tag::STRING);
                 out.str(value);
             }
             Self::Bytes(value) => {
-                out.byte(BYTES);
+                out.byte(Tag::BYTES);
                 out.bytes(value);
             }
             Self::Array(items) => {
-                out.byte(ARRAY);
+                out.byte(Tag::ARRAY);
                 out.list(items, &mut |out, item| item.write(out));
             }
             Self::Object(fields) => {
-                out.byte(OBJECT);
+                out.byte(Tag::OBJECT);
                 out.count(fields.len());
                 for (name, value) in fields {
                     out.str(name);
                     value.write(out);
                 }
             }
-            Self::CommitTs => out.byte(COMMIT_TS),
+            Self::CommitTs => out.byte(Tag::COMMIT_TS),
         }
     }
 
@@ -113,21 +99,21 @@ impl Value {
             }
             let at = input.at();
             match input.byte()? {
-                NULL | FALSE | TRUE | COMMIT_TS => {}
-                INT64 => {
+                Tag::NULL | Tag::FALSE | Tag::TRUE | Tag::COMMIT_TS => {}
+                Tag::INT64 => {
                     input.i64()?;
                 }
-                FLOAT64 => {
+                Tag::FLOAT64 => {
                     input.f64()?;
                 }
-                STRING | BYTES => {
+                Tag::STRING | Tag::BYTES => {
                     input.slice()?;
                 }
-                ARRAY => {
+                Tag::ARRAY => {
                     let count = input.count()?;
                     open.push((false, count));
                 }
-                OBJECT => {
+                Tag::OBJECT => {
                     let count = input.count()?;
                     open.push((true, count));
                 }
@@ -140,27 +126,27 @@ impl Value {
     fn nested(input: &mut Reader<'_>, depth: usize) -> Result<Self, Refusal> {
         let at = input.at();
         Ok(match input.byte()? {
-            NULL => Self::Null,
-            INT64 => Self::Int64(input.i64()?),
-            FLOAT64 => {
+            Tag::NULL => Self::Null,
+            Tag::INT64 => Self::Int64(input.i64()?),
+            Tag::FLOAT64 => {
                 let value = input.f64()?;
-                if value.is_nan() && value.to_bits() != NAN {
+                if value.is_nan() && value.to_bits() != Tag::NAN {
                     return Err(input.refusal_at(at, "a canonical NaN"));
                 }
                 Self::Float64(value)
             }
-            FALSE => Self::Boolean(false),
-            TRUE => Self::Boolean(true),
-            STRING => Self::String(input.str()?),
-            BYTES => Self::Bytes(input.bytes()?),
+            Tag::FALSE => Self::Boolean(false),
+            Tag::TRUE => Self::Boolean(true),
+            Tag::STRING => Self::String(input.str()?),
+            Tag::BYTES => Self::Bytes(input.bytes()?),
             // The decoder's stack bound, no second depth law: a row is verified at Convex's 16 levels
             // when the device writes it, and only an internal wrapper of a row nests past that.
-            ARRAY | OBJECT if depth >= Limits::VALUE_NESTING => {
+            Tag::ARRAY | Tag::OBJECT if depth >= Limits::VALUE_NESTING => {
                 return Err(input.refusal_at(at, "a value nested within the depth limit"));
             }
-            ARRAY => Self::Array(input.list(&mut |input| Self::nested(input, depth + 1))?),
-            OBJECT => Self::Object(Self::fields(input, depth + 1)?),
-            COMMIT_TS => Self::CommitTs,
+            Tag::ARRAY => Self::Array(input.list(&mut |input| Self::nested(input, depth + 1))?),
+            Tag::OBJECT => Self::Object(Self::fields(input, depth + 1)?),
+            Tag::COMMIT_TS => Self::CommitTs,
             _ => return Err(input.refusal_at(at, "a value tag")),
         })
     }
