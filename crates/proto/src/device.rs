@@ -539,8 +539,9 @@ impl Device {
         let field = self.field(name)?;
         let base = field.view.content.text.clone();
         let mut written = Text::new(base.clone());
-        written.remove(pos as usize, remove as usize);
-        written.insert(pos as usize, &text.chars().collect::<Vec<_>>());
+        let pos = (pos as usize).min(written.chars);
+        written.remove(pos, (remove as usize).min(written.chars - pos));
+        written.insert(pos, &text.chars().collect::<Vec<_>>());
         let changes = Diff::changes(&base, &written.text);
         let removed = Diff::removed(&base, &changes);
         let record = Record {
@@ -618,27 +619,40 @@ impl Device {
         Self::repair(field)
     }
 
-    /// With nothing pending the overlay is the canonical state; a prediction that parted from it
-    /// (law "Hidden", §2.8) is replaced. Only a drain after another writer's entry merged over
-    /// pending records, or a record answered Head, can part, so only that reads the canonical
-    /// text.
+    /// With nothing pending the overlay is the canonical state, and the events' only use, rebasing
+    /// pending records, is gone: the canonical text becomes the events' root, as a snapshot is
+    /// (§4.1), and the stored events are dropped. A prediction that parted from the canonical
+    /// state (law "Hidden", §2.8) is replaced first. Only a drain after another writer's entry
+    /// merged over pending records, or a record answered Head, can part, so only that reads the
+    /// canonical text. Keeping the old events under a repaired text would leave the walker
+    /// ordering them as the device predicted while the text holds them in canonical order, so
+    /// every later rebase and after-image over that stretch would read the wrong place.
     fn repair(field: &mut Field) -> Result<(), Error> {
-        if !field.meta.pending.is_empty() || !field.meta.dirty {
+        if !field.meta.pending.is_empty() || (field.meta.next == 0 && !field.meta.dirty) {
             return Ok(());
         }
-        let canonical = field.canonical_text()?;
-        if canonical != field.view.content.text {
-            field.divergences += 1;
-        }
-        field.view = Branch::rooted(
-            Text::new(canonical),
-            field.meta.frontier.clone(),
-            field.meta.root,
-        );
-        field.meta.dirty = false;
+        let text = if field.meta.dirty {
+            let canonical = field.canonical_text()?;
+            if canonical != field.view.content.text {
+                field.divergences += 1;
+            }
+            canonical
+        } else {
+            std::mem::take(&mut field.view.content.text)
+        };
         let mut batch = Batch::new();
+        batch.delete_range(field.events.key(0), key(&field.prefix, b'f', &[]));
+        field.events.starts.clear();
+        field.events.next = 0;
+        field.meta.next = 0;
+        field.meta.frontier = Vec::new();
+        field.meta.sequenced.clear();
+        field.meta.root = field.meta.count;
+        field.meta.dirty = false;
         batch.write(field.meta_key(), field.meta.encode());
-        Self::commit(&field.events.engine, batch)
+        Self::commit(&field.events.engine, batch)?;
+        field.view = Branch::rooted(Text::new(text), Vec::new(), field.meta.root);
+        Ok(())
     }
 
     /// Install one answer page of canonical entries (§4.1): apply each entry's ops through the

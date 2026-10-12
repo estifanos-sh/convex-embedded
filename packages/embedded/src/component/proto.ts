@@ -169,7 +169,9 @@ class Writes extends Fields {
         .first();
       if (found !== null) {
         reused++;
-        if (doc.holds > 0) await this.#revive(doc.field, page.id);
+        // A page queued while a hold was open stays queued after the last hold closes, until its
+        // scheduled collection runs; a page written again is live, whatever the holds now.
+        await this.#revive(doc.field, page.id);
       } else {
         fresh++;
         stored++;

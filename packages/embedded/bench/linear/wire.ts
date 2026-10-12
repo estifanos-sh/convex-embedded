@@ -51,7 +51,8 @@ export class Wire {
     };
   }
 
-  get socket(): typeof WebSocket {
+  /** A Convex client's socket class, whose closes `closed` hears before the client does. */
+  socket(closed: (event: CloseEvent) => void): typeof WebSocket {
     const count = this.#count;
     return class extends WebSocket {
       constructor(url: string | URL, protocols?: string | string[]) {
@@ -59,6 +60,7 @@ export class Wire {
         this.addEventListener("message", (event) => {
           count(0, size(event.data));
         });
+        this.addEventListener("close", closed);
       }
 
       override send(data: Parameters<WebSocket["send"]>[0]): void {

@@ -336,7 +336,10 @@ export class Push {
       { root: this.#length },
       logs.version(base),
     );
-    if (rendered === undefined) throw new EmbeddedInvariantError("proto: a base did not render");
+    if (rendered === undefined)
+      throw new EmbeddedInvariantError(
+        `proto: a base did not render (base ${base}, floor ${logs.floor}, length ${this.#length}, head ${Array.from(head).length}, seq ${this.seq}, version ${JSON.stringify(logs.version(base))}, frontier ${JSON.stringify(logs.frontier)}, next ${logs.next})`,
+      );
     return rendered.map((element) => element.ch).join("");
   }
 

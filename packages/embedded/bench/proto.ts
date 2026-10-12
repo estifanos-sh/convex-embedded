@@ -33,6 +33,16 @@ import { Wire } from "./linear/wire";
  *   archived after-image must be the one the device rendered when it wrote.
  * - `proto-fields`: one replica types into two fields in turn while a second types into the first:
  *   one counter and one admission cursor across the replica's fields (finding 8).
+ * - `proto-typists-N`: N devices type `operations` keystrokes each into one field as people do:
+ *   each at its own rate of 5 to 8 keystrokes a second, Poisson arrivals, runs at a cursor that
+ *   now and then jumps, an occasional backspace. A keystroke is authored when it arrives, whatever
+ *   is still in flight, and its latency runs from its arrival until its push settles. As
+ *   `proto-converge`, every device must end equal to the deployment.
+ *
+ * A socket the deployment closes because a push lost its optimistic concurrency retries (1013,
+ * `OptimisticConcurrencyControlFailure`) is opened again at once, not after the client's
+ * reconnect backoff: the push is sent again on the new socket, and its receipt keeps that
+ * idempotent (finding 22).
  *
  * It writes `PREFIX.backend.NOTES.WORKLOAD.json` as `bench/replication.ts` does, with the wire's
  * bytes, the push latencies, the devices' counted heaps, the outcomes and the deployment's page
@@ -45,6 +55,7 @@ const scale = Number(env.EMBEDDED_LINEAR_SCALES ?? 200);
 const operations = Number(env.EMBEDDED_LINEAR_OPERATIONS ?? 200);
 const run = Number(env.EMBEDDED_PROTO_RUN ?? 1);
 const out = env.EMBEDDED_LINEAR_OUT;
+const typists = /^proto-typists-(\d+)$/.exec(workload ?? "")?.[1];
 const stores = env.EMBEDDED_LINEAR_STORES ?? join(process.cwd(), "node_modules/.cache/replication");
 const binary = env.EMBEDDED_PROTO_DEVICE;
 if (url === undefined || workload === undefined || binary === undefined)
@@ -91,7 +102,7 @@ class Process {
       this.#waiting.push((answer) =>
         answer.error === undefined
           ? resolve(answer)
-          : reject(new Error(JSON.stringify(answer.error))),
+          : reject(new Error(`${String(command.op)}: ${JSON.stringify(answer.error)}`)),
       );
       this.#child.stdin.write(`${JSON.stringify(command)}\n`);
     });
@@ -120,8 +131,19 @@ class Held {
 /** A device online: its process, its Convex client, and a feed subscription per field it holds. */
 class Device {
   readonly outcomes = new Map<string, number>();
-  /** Each Head record's after-image as the device rendered it when it wrote, by field. */
-  readonly images = new Map<string, string[]>();
+  /** Sockets the deployment closed, and of them those an exhausted OCC retry closed. */
+  closes = 0;
+  conflicts = 0;
+  /**
+   * Each refused record's after-image as the device rendered it when it wrote, by field; none for
+   * a record a snapshot re-authored while it was in flight (§2.7), whose archived image is of the
+   * write as re-authored.
+   */
+  readonly images = new Map<string, (string | undefined)[]>();
+  /** Records authored and not yet settled, and those a snapshot re-authored meanwhile. */
+  readonly #flight = new Set<number>();
+  readonly #reauthored = new Set<number>();
+  reauthored = 0;
   snapshots = 0;
   /** Snapshot answer pages read. */
   reads = 0;
@@ -156,7 +178,9 @@ class Device {
       replica: this.replica,
     });
     this.#writer = buffer(String(opened.writer));
-    this.#client = new ConvexClient(url!, { webSocketConstructor: this.wire.socket });
+    this.#client = new ConvexClient(url!, {
+      webSocketConstructor: this.wire.socket((event) => this.#closed(event)),
+    });
     for (const name of fields) {
       const held = this.#fields.get(name) ?? new Held(name);
       this.#fields.set(name, held);
@@ -164,6 +188,26 @@ class Device {
       if (held.seq === 0 && scale > 0) await this.install(name);
       else this.#subscribe(held);
     }
+  }
+
+  /**
+   * The client schedules its reconnect after this listener runs, with a backoff of a second and
+   * more for a close it does not classify; an OCC close is no fault of the connection, so the
+   * reconnect it scheduled is replaced by one now.
+   */
+  #closed(event: CloseEvent): void {
+    if (event.code === 1000) return;
+    this.closes += 1;
+    if (!event.reason.includes("OptimisticConcurrencyControl")) return;
+    this.conflicts += 1;
+    const client = this.#client;
+    setTimeout(() => {
+      if (client === undefined || client.closed) return;
+      const manager: unknown = Reflect.get(client.client, "webSocketManager");
+      if (typeof manager !== "object" || manager === null) return;
+      const reconnect: unknown = Reflect.get(manager, "tryReconnectImmediately");
+      if (typeof reconnect === "function") Reflect.apply(reconnect, manager, []);
+    }, 0);
   }
 
   #subscribe(held: Held): void {
@@ -234,6 +278,7 @@ class Device {
       root: base64(opened.root),
     });
     await this.#client!.mutation(close, { hold: opened.hold });
+    for (const counter of this.#flight) this.#reauthored.add(counter);
     this.snapshots += 1;
     held.seq = opened.seq;
     held.len = Number(installed.len);
@@ -260,8 +305,11 @@ class Device {
   ): Promise<Settled> {
     const held = this.#fields.get(field)!;
     // The after-image an archive must match, read where the workload can refuse a record.
-    const image = workload === "proto-head" || workload === "proto-converge";
+    const image =
+      workload === "proto-head" || workload === "proto-converge" || typists !== undefined;
     const authored = await this.#device.ask({ op: "edit", field, pos, remove, text, image });
+    const counter = Number(authored.counter);
+    this.#flight.add(counter);
     held.len = Number(authored.len);
     const settled = (await this.#client!.mutation(handler, {
       field,
@@ -277,15 +325,21 @@ class Device {
     // the run's write standing, and a record that changed something is archived. A record whose
     // write changed nothing on the device authored nothing to archive.
     const merged = settled.outcome === "merge";
+    const reauthored = this.#reauthored.delete(counter);
+    if (reauthored) this.reauthored += 1;
     if (!merged && Number(authored.changes) > 0)
-      this.images.set(field, [...(this.images.get(field) ?? []), String(authored.text)]);
+      this.images.set(field, [
+        ...(this.images.get(field) ?? []),
+        reauthored ? undefined : String(authored.text),
+      ]);
     const answered = await this.#device.ask({
       op: "settle",
       field,
-      counter: Number(authored.counter),
+      counter,
       merged,
       seq: settled.seq,
     });
+    this.#flight.delete(counter);
     held.len = Number(answered.len);
     return settled;
   }
@@ -411,6 +465,47 @@ if (workload === "proto-keystrokes") {
   const target = (await head(x)).seq;
   await Promise.all(devices.map((device) => device.reach(x, target)));
   expected = operations * devices.length;
+} else if (typists !== undefined) {
+  const x = await field("x");
+  fields.push(x);
+  for (let at = 0; at < Number(typists); at += 1) {
+    const opened = new Device(join(root, `t${at}`), `t${at}-${id}`, wire);
+    devices.push(opened);
+    await opened.open([x]);
+  }
+  const uniform = () => pick(999_999) / 1_000_000;
+  begin();
+  await Promise.all(
+    devices.map(async (device, index) => {
+      const rate = 5 + pick(300) / 100;
+      const text = "abcdefghijklmnopqrstuvwxyz"[index % 26] ?? "x";
+      let cursor = pick(device.len(x));
+      let due = performance.now();
+      const typed: Promise<void>[] = [];
+      for (let at = 0; at < operations; at += 1) {
+        stage.at = `typist ${index} keystroke ${at}`;
+        due += (-Math.log(1 - uniform()) * 1000) / rate;
+        await new Promise((resolve) => setTimeout(resolve, Math.max(0, due - performance.now())));
+        const len = device.len(x);
+        if (pick(19) === 0) cursor = pick(len);
+        cursor = Math.min(cursor, len);
+        const back = cursor > 0 && pick(9) === 0;
+        const arrived = performance.now();
+        typed.push(
+          device.type(x, back ? cursor - 1 : cursor, back ? 1 : 0, back ? "" : text).then(() => {
+            latencies.push(performance.now() - arrived);
+          }),
+        );
+        cursor += back ? -1 : 1;
+      }
+      await Promise.all(typed);
+    }),
+  );
+  const typed = performance.now();
+  const target = (await head(x)).seq;
+  await Promise.all(devices.map((device) => device.reach(x, target)));
+  extra.convergeMs = performance.now() - typed;
+  expected = operations * devices.length;
 } else if (workload === "proto-fields") {
   const x = await field("x");
   const y = await field("y");
@@ -440,7 +535,7 @@ if (workload === "proto-keystrokes") {
   expected = operations * 2;
 } else {
   throw new Error(
-    `unknown proto workload ${workload}; one of proto-keystrokes, proto-catch-up, proto-converge, proto-head, proto-fields`,
+    `unknown proto workload ${workload}; one of proto-keystrokes, proto-catch-up, proto-converge, proto-head, proto-fields, proto-typists-N`,
   );
 }
 const ended = performance.now();
@@ -464,7 +559,23 @@ for (const into of fields) {
       divergences: state.divergences,
       archived: archive.length,
       archiveMatches:
-        archive.length === images.length && archive.every((text, at) => text === images[at]),
+        archive.length === images.length &&
+        archive.every((text, at) => images[at] === undefined || text === images[at]),
+      ...(archive.length === images.length &&
+      archive.every((text, at) => images[at] === undefined || text === images[at])
+        ? {}
+        : {
+            mismatch: {
+              archived: archive.length,
+              expected: images.length,
+              at: archive.findIndex((text, at) => images[at] !== undefined && text !== images[at]),
+              sample: archive
+                .map((text, at) => [text, images[at]])
+                .find(([text, image]) => image !== undefined && text !== image),
+            },
+          }),
+      reauthored: device.reauthored,
+      snapshots: device.snapshots,
       live: state.live,
       peak: state.peak,
     });
@@ -497,7 +608,11 @@ const report = {
   rows: [row],
   timed: [epoch(started), epoch(ended)],
   wire: { sent: wire.sent, received: wire.received },
-  ...(sorted.length === 0 ? {} : { latency: { p50: quantile(0.5), p90: quantile(0.9) } }),
+  ...(sorted.length === 0
+    ? {}
+    : { latency: { p50: quantile(0.5), p90: quantile(0.9), p99: quantile(0.99) } }),
+  closes: devices.reduce((sum, device) => sum + device.closes, 0),
+  conflicts: devices.reduce((sum, device) => sum + device.conflicts, 0),
   outcomes,
   devices: checks,
   pages,
@@ -509,7 +624,7 @@ if (out !== undefined) {
   await writeFile(path, JSON.stringify(report, null, 2));
 }
 console.info(
-  `proto bench ${workload}: ${ms.toFixed(1)} ms over ${expected} edits ${JSON.stringify({ outcomes, checks, pages })}`,
+  `proto bench ${workload}: ${ms.toFixed(1)} ms over ${expected} edits ${JSON.stringify({ outcomes, latency: report.latency, closes: report.closes, conflicts: report.conflicts, checks, pages })}`,
 );
 const converged = checks.every(
   (check) =>

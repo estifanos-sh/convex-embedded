@@ -119,7 +119,7 @@ impl Page {
                         .iter()
                         .position(|writer| *writer == leaf.first.writer)
                         .unwrap_or(0);
-                    out.count(index);
+                    out.u32(u32::try_from(index).unwrap_or(u32::MAX));
                     out.i64(
                         i64::try_from(leaf.first.counter).unwrap_or(i64::MAX)
                             - i64::try_from(counter).unwrap_or(i64::MAX),
@@ -161,7 +161,7 @@ impl Page {
             for _ in 0..count {
                 let at = reader.at();
                 let writer = *writers
-                    .get(reader.count()?)
+                    .get(reader.u32()? as usize)
                     .ok_or_else(|| reader.refusal_at(at, "a writer index"))?;
                 counter += reader.i64()?;
                 let at = reader.at();

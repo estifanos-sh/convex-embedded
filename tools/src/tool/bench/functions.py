@@ -90,6 +90,12 @@ class Functions:
         usage = [event.get("usageStats") or {} for event in events]
         return {
             "count": len(events),
+            # Attempts that lost an optimistic concurrency race; `willRetry` is false on the one
+            # that exhausted Convex's retries and closed the client's socket.
+            "occ": sum(1 for event in events if event.get("occInfo")),
+            "occExhausted": sum(
+                1 for event in events if event.get("occInfo") and not event.get("willRetry")
+            ),
             "totalMs": round(sum(times), 1),
             "p50Ms": round(median(times), 1),
             "p90Ms": round(times[int(len(times) * 0.9)] if times else 0.0, 1),
