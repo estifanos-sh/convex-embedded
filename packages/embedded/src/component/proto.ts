@@ -39,6 +39,10 @@ const PART = 1 << 18;
 
 type Field = Doc<"protoFields">;
 
+function equal(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((byte, at) => byte === b[at]);
+}
+
 /** The digest `commit` checks `B` and the branch `prepare` handed over against. */
 function handoff(text: string, branch: Uint8Array | undefined): string {
   const utf8 = new TextEncoder().encode(text);
@@ -69,10 +73,20 @@ class Fields {
       .unique();
   }
 
-  /** The tree whose top is `top`: the field's head, or a snapshot's held root. */
-  tree(field: string, top: { id: ArrayBuffer; level: number } | undefined, count: number): Tree {
+  /**
+   * The tree whose top is `top`, its page held inline as `head`: the field's head, or a snapshot's
+   * held root.
+   */
+  tree(
+    field: string,
+    top: { id: ArrayBuffer; level: number } | undefined,
+    count: number,
+    head: ArrayBuffer | undefined,
+  ): Tree {
+    const inline = head === undefined ? undefined : Page.decode(bytes(head));
     return new Tree(
       async (id) => {
+        if (inline !== undefined && equal(id, inline.id)) return inline;
         const page = await this.db
           .query("protoPages")
           .withIndex("by_field_and_id", (q) => q.eq("field", field).eq("id", buffer(id)))
@@ -164,14 +178,25 @@ class Writes extends Fields {
    * Write the pages `tree` made that are not stored, and collect the stored pages it no longer
    * reaches: deleted in this transaction when no snapshot holds the tree, else queued until the
    * last hold closes. Only the head and held snapshots name pages, so a page the head drops and
-   * no hold pins is garbage. Answers what changed in the counts.
+   * no hold pins is garbage. The top page is never a document: every edit rewrites it, so it is
+   * held inline in the field row (`head`), and a top that becomes a child when the tree grows
+   * becomes a document then, as a stored page that becomes the top when it shrinks stops being
+   * one. Answers what changed in the row.
    */
   async pages(doc: Field, tree: Tree): Promise<Partial<Field>> {
     const { written, dropped } = tree.changes();
-    let fresh = 0;
+    const key = (id: Uint8Array) =>
+      Array.from(id, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const was = doc.top === undefined ? undefined : key(bytes(doc.top.id));
+    const top = tree.top === undefined ? undefined : await tree.page(tree.top.id);
+    const now = top?.key;
+    const fresh = new Set(written.map((page) => page.key));
+    const gone = new Set(dropped.map((id) => key(id)));
+    let created = 0;
     let reused = 0;
     let stored = doc.stored;
-    for (const page of written) {
+    let pages = doc.pages;
+    const store = async (page: Page) => {
       const found = await this.db
         .query("protoPages")
         .withIndex("by_field_and_id", (q) => q.eq("field", doc.field).eq("id", buffer(page.id)))
@@ -182,7 +207,7 @@ class Writes extends Fields {
         // scheduled collection runs; a page written again is live, whatever the holds now.
         await this.#revive(doc.field, page.id);
       } else {
-        fresh++;
+        created++;
         stored++;
         await this.db.insert("protoPages", {
           field: doc.field,
@@ -190,22 +215,42 @@ class Writes extends Fields {
           data: buffer(page.encode()),
         });
       }
-    }
-    for (const id of dropped) {
-      const key = Array.from(id, (byte) => byte.toString(16).padStart(2, "0")).join("");
-      const row = this.loaded.get(key);
+    };
+    const unstore = async (id: Uint8Array) => {
+      const row = this.loaded.get(key(id));
       if (row === undefined) throw new EmbeddedInvariantError("proto: a dropped page not loaded");
       if (doc.holds > 0) await this.db.insert("protoGarbage", { field: doc.field, id: buffer(id) });
       else {
         await this.db.delete(row);
         stored--;
       }
+    };
+    for (const page of written)
+      if (page.key !== now) {
+        await store(page);
+        pages++;
+      }
+    for (const id of dropped)
+      if (key(id) !== was) {
+        await unstore(id);
+        pages--;
+      }
+    if (now !== was) {
+      if (was !== undefined && !gone.has(was) && doc.head !== undefined) {
+        await store(Page.decode(bytes(doc.head)));
+        pages++;
+      }
+      if (top !== undefined && now !== undefined && !fresh.has(now)) {
+        await unstore(top.id);
+        pages--;
+      }
     }
     return {
       top: tree.top === undefined ? undefined : { id: buffer(tree.top.id), level: tree.top.level },
+      head: top === undefined ? undefined : buffer(top.encode()),
       count: tree.count,
-      pages: doc.pages + written.length - dropped.length,
-      written: doc.written + fresh,
+      pages,
+      written: doc.written + created,
       reused: doc.reused + reused,
       stored,
     };
@@ -593,6 +638,95 @@ class Rows {
   }
 }
 
+interface Answered {
+  readonly outcome: string;
+  readonly seq: number;
+  readonly readyThrough: number;
+}
+
+/**
+ * A replica's admission (§P6, §4.4): one row holding its cursor, its clock and the receipts its
+ * device has not yet acknowledged, so a push reads and writes one document for all of it. A push
+ * names the newest counter whose answer its device holds (`acked`); the receipts through it
+ * retire, so the row keeps only the records in flight, a few at most. The claim names the field.
+ */
+class Replicas {
+  private constructor(
+    private readonly db: MutationCtx["db"],
+    private readonly row: Doc<"protoReplicas"> | null,
+    private readonly hex: string,
+    private readonly field: string,
+    private readonly claim: string,
+    private readonly acked: number,
+  ) {}
+
+  static async open(
+    db: MutationCtx["db"],
+    hex: string,
+    field: string,
+    record: ArrayBuffer,
+    acked: number,
+  ): Promise<Replicas> {
+    const row = await db
+      .query("protoReplicas")
+      .withIndex("by_writer", (q) => q.eq("writer", hex))
+      .unique();
+    const claim = sha256Bytes(
+      new Uint8Array([...new TextEncoder().encode(field), 0, ...bytes(record)]),
+    );
+    return new Replicas(db, row, hex, field, claim, acked);
+  }
+
+  get #through(): number {
+    return this.row?.readyThrough ?? -1;
+  }
+
+  /**
+   * The answer a record gets without running: its receipt, a refusal of an acknowledged or
+   * out-of-order counter, or of a clock below the replica's; nothing when it is admitted.
+   */
+  answer(record: Record): Answered | undefined {
+    const readyThrough = this.#through;
+    if (record.counter <= readyThrough) {
+      const receipt = this.row?.receipts.find((held) => held.counter === record.counter);
+      // A counter its device acknowledged is never sent again by a device that keeps its word.
+      if (receipt === undefined) return { outcome: "acked", seq: 0, readyThrough };
+      return {
+        outcome: receipt.claim === this.claim ? receipt.outcome : "reclaimed",
+        seq: receipt.seq,
+        readyThrough,
+      };
+    }
+    if (record.counter !== readyThrough + 1)
+      return { outcome: "out-of-order", seq: 0, readyThrough };
+    // A record minting below its replica's clock would reuse an id an earlier record minted.
+    if (record.clock < (this.row?.clock ?? 0)) return { outcome: "clock", seq: 0, readyThrough };
+    return undefined;
+  }
+
+  /** Settle an admitted record: its receipt joins those in flight, and its counter is ready. */
+  async settle(record: Record, outcome: string, seq: number): Promise<Answered> {
+    const receipt = {
+      counter: record.counter,
+      field: this.field,
+      claim: this.claim,
+      outcome,
+      seq,
+    };
+    const fields = {
+      readyThrough: record.counter,
+      clock: record.clock + Record.minted(record.changes),
+      receipts: [
+        ...(this.row?.receipts ?? []).filter((held) => held.counter > this.acked),
+        receipt,
+      ],
+    };
+    if (this.row === null) await this.db.insert("protoReplicas", { writer: this.hex, ...fields });
+    else await this.db.patch(this.row._id, fields);
+    return { outcome, seq, readyThrough: record.counter };
+  }
+}
+
 const SAMPLE = "abcdefghijklmnopqrstuvwxyz ";
 
 export const create = mutation({
@@ -652,7 +786,7 @@ export const seed = mutation({
       runs.push(new Run(new Scalar(writer, at0 + Math.floor(at0 / run)), piece));
       text += piece;
     }
-    const tree = writes.tree(doc.field, doc.top, doc.count);
+    const tree = writes.tree(doc.field, doc.top, doc.count, doc.head);
     await tree.replace(doc.count, doc.count, runs);
     const patch = await writes.pages(doc, tree);
     const whole = (await writes.text(doc)) + text;
@@ -684,7 +818,7 @@ export const prepare = query({
     const head = await fields.text(doc);
     const branch = await fields.branch(doc, bytes(writer), base);
     const text = new Push(
-      fields.tree(doc.field, doc.top, doc.count),
+      fields.tree(doc.field, doc.top, doc.count, doc.head),
       doc.seq,
       bytes(writer),
       branch,
@@ -714,41 +848,23 @@ export const commit = mutation({
     digest: v.string(),
     branch: v.optional(v.bytes()),
     written: v.string(),
+    acked: v.number(),
   },
   returns: v.object({ outcome: v.string(), seq: v.number(), readyThrough: v.number() }),
   handler: async (ctx, args) => {
     const writer = bytes(args.writer);
     const hex = new Writer(writer).hex;
     const record = Record.decode(bytes(args.record));
-    const claim = sha256Bytes(
-      new Uint8Array([...new TextEncoder().encode(args.field), 0, ...bytes(args.record)]),
-    );
-    const receipt = await ctx.db
-      .query("protoLedger")
-      .withIndex("by_writer_and_counter", (q) => q.eq("writer", hex).eq("counter", record.counter))
-      .unique();
-    const replica = await ctx.db
-      .query("protoReplicas")
-      .withIndex("by_writer", (q) => q.eq("writer", hex))
-      .unique();
-    const readyThrough = replica?.readyThrough ?? -1;
-    if (receipt !== null)
-      return {
-        outcome: receipt.claim === claim ? receipt.outcome : "reclaimed",
-        seq: receipt.seq,
-        readyThrough,
-      };
-    if (record.counter !== readyThrough + 1)
-      return { outcome: "out-of-order", seq: 0, readyThrough };
-    // A record minting below its replica's clock would reuse an id an earlier record minted.
-    if (record.clock < (replica?.clock ?? 0)) return { outcome: "clock", seq: 0, readyThrough };
+    const replicas = await Replicas.open(ctx.db, hex, args.field, args.record, args.acked);
+    const answered = replicas.answer(record);
+    if (answered !== undefined) return answered;
     const writes = new Writes(ctx.db);
     const doc = await writes.row(args.field);
-    if (doc === null) return { outcome: "missing", seq: 0, readyThrough };
+    if (doc === null) return { outcome: "missing", seq: 0, readyThrough: record.counter - 1 };
     const handed = args.branch === undefined ? undefined : bytes(args.branch);
     if (doc.seq !== args.seq || handoff(args.base, handed) !== args.digest)
       throw new EmbeddedInvariantError("proto: a commit's base is not the one prepare handed over");
-    const tree = writes.tree(doc.field, doc.top, doc.count);
+    const tree = writes.tree(doc.field, doc.top, doc.count, doc.head);
     const branch = handed === undefined ? undefined : Handoff.decode(handed);
     const committed = await new Push(tree, doc.seq, writer, branch, doc.clock).commit(
       record,
@@ -788,19 +904,7 @@ export const commit = mutation({
         clock: doc.clock + committed.minted,
       });
     }
-    await ctx.db.insert("protoLedger", {
-      writer: hex,
-      counter: record.counter,
-      field: args.field,
-      claim,
-      outcome,
-      seq,
-    });
-    const clock = record.clock + Record.minted(record.changes);
-    if (replica === null)
-      await ctx.db.insert("protoReplicas", { writer: hex, readyThrough: record.counter, clock });
-    else await ctx.db.patch(replica._id, { readyThrough: record.counter, clock });
-    return { outcome, seq, readyThrough: record.counter };
+    return await replicas.settle(record, outcome, seq);
   },
 });
 
@@ -880,33 +984,16 @@ export const enqueue = mutation({
     base: v.string(),
     digest: v.string(),
     written: v.string(),
+    acked: v.number(),
   },
   returns: v.object({ outcome: v.string(), seq: v.number(), readyThrough: v.number() }),
   handler: async (ctx, args) => {
     const writer = bytes(args.writer);
     const hex = new Writer(writer).hex;
     const record = Record.decode(bytes(args.record));
-    const claim = sha256Bytes(
-      new Uint8Array([...new TextEncoder().encode(args.field), 0, ...bytes(args.record)]),
-    );
-    const receipt = await ctx.db
-      .query("protoLedger")
-      .withIndex("by_writer_and_counter", (q) => q.eq("writer", hex).eq("counter", record.counter))
-      .unique();
-    const replica = await ctx.db
-      .query("protoReplicas")
-      .withIndex("by_writer", (q) => q.eq("writer", hex))
-      .unique();
-    const readyThrough = replica?.readyThrough ?? -1;
-    if (receipt !== null)
-      return {
-        outcome: receipt.claim === claim ? receipt.outcome : "reclaimed",
-        seq: receipt.seq,
-        readyThrough,
-      };
-    if (record.counter !== readyThrough + 1)
-      return { outcome: "out-of-order", seq: 0, readyThrough };
-    if (record.clock < (replica?.clock ?? 0)) return { outcome: "clock", seq: 0, readyThrough };
+    const replicas = await Replicas.open(ctx.db, hex, args.field, args.record, args.acked);
+    const answered = replicas.answer(record);
+    if (answered !== undefined) return answered;
     if (handoff(args.base, undefined) !== args.digest)
       throw new EmbeddedInvariantError("proto: an enqueue's base is not the one ahead handed over");
     const compiled = Push.compile(record, args.base, args.written);
@@ -927,19 +1014,7 @@ export const enqueue = mutation({
       await ctx.db.insert("protoQueue", { field: args.field, record: queued });
       await ctx.scheduler.runAfter(0, internal.proto.wake, { field: args.field });
     }
-    await ctx.db.insert("protoLedger", {
-      writer: hex,
-      counter: record.counter,
-      field: args.field,
-      claim,
-      outcome,
-      seq: -1,
-    });
-    const clock = record.clock + Record.minted(record.changes);
-    if (replica === null)
-      await ctx.db.insert("protoReplicas", { writer: hex, readyThrough: record.counter, clock });
-    else await ctx.db.patch(replica._id, { readyThrough: record.counter, clock });
-    return { outcome, seq: -1, readyThrough: record.counter };
+    return await replicas.settle(record, outcome, -1);
   },
 });
 
@@ -1025,7 +1100,7 @@ export const sequence = internalMutation({
     const doc = await writes.row(field);
     if (doc === null || doc.spans === undefined)
       throw new EmbeddedInvariantError("proto: a queue for no field");
-    const tree = writes.tree(doc.field, doc.top, doc.count);
+    const tree = writes.tree(doc.field, doc.top, doc.count, doc.head);
     const rows = new Rows(ctx.db, field, doc.seq);
     let { seq, last, prior, clock } = doc;
     let delta = new Delta();
@@ -1147,6 +1222,7 @@ export const open = mutation({
       field,
       seq: doc.seq,
       ...(doc.top === undefined ? {} : { top: doc.top }),
+      ...(doc.head === undefined ? {} : { head: doc.head }),
       count: doc.count,
     });
     await ctx.db.patch(doc._id, {
@@ -1181,7 +1257,7 @@ export const read = query({
     const id = ctx.db.normalizeId("protoHolds", args.hold);
     const hold = id === null ? null : await ctx.db.get(id);
     if (hold === null) throw new EmbeddedInvariantError("proto: a snapshot read after its close");
-    const tree = new Fields(ctx.db).tree(hold.field, hold.top, hold.count);
+    const tree = new Fields(ctx.db).tree(hold.field, hold.top, hold.count, hold.head);
     const pages = await tree.pages(args.after, SNAPSHOT_PAGES, SNAPSHOT_BYTES);
     const next = args.after + pages.reduce((sum, page) => sum + page.count, 0);
     return {

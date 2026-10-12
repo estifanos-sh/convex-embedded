@@ -27,12 +27,14 @@ const keystroke = {
   pos: v.number(),
   remove: v.number(),
   text: v.string(),
+  /** The newest counter whose answer the device holds: its receipts retire (§P6). */
+  acked: v.number(),
 };
 
 /** One keystroke: `remove` characters at `pos` replaced by `text`, as the device's handler did. */
 export const type = mutationGeneric({
   args: keystroke,
-  handler: async (ctx, { field, writer, base, record, pos, remove, text }) => {
+  handler: async (ctx, { field, writer, base, record, pos, remove, text, acked }) => {
     const read = await ctx.runQuery(components.embedded.proto.prepare, { field, writer, base });
     const chars = Array.from(read.text);
     chars.splice(Math.min(pos, chars.length), remove, text);
@@ -45,6 +47,7 @@ export const type = mutationGeneric({
       digest: read.digest,
       branch: read.branch,
       written: chars.join(""),
+      acked,
     });
   },
 });
@@ -56,7 +59,7 @@ export const type = mutationGeneric({
  */
 export const shout = mutationGeneric({
   args: keystroke,
-  handler: async (ctx, { field, writer, base, record, pos, remove, text }) => {
+  handler: async (ctx, { field, writer, base, record, pos, remove, text, acked }) => {
     const read = await ctx.runQuery(components.embedded.proto.prepare, { field, writer, base });
     const chars = Array.from(read.text);
     chars.splice(Math.min(pos, chars.length), remove, text.toUpperCase());
@@ -69,6 +72,7 @@ export const shout = mutationGeneric({
       digest: read.digest,
       branch: read.branch,
       written: chars.join(""),
+      acked,
     });
   },
 });
@@ -80,7 +84,7 @@ export const shout = mutationGeneric({
  */
 export const enqueue = mutationGeneric({
   args: { ...keystroke, pending: v.array(v.number()) },
-  handler: async (ctx, { field, writer, base, record, pos, remove, text, pending }) => {
+  handler: async (ctx, { field, writer, base, record, pos, remove, text, acked, pending }) => {
     const read = await ctx.runQuery(components.embedded.proto.ahead, {
       field,
       writer,
@@ -96,6 +100,7 @@ export const enqueue = mutationGeneric({
       base: read.text,
       digest: read.digest,
       written: chars.join(""),
+      acked,
     });
   },
 });

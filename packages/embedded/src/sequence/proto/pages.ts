@@ -219,6 +219,11 @@ export class Tree {
     return { written, dropped };
   }
 
+  /** The page named `id`: one the tree holds, or read from the store. */
+  async page(id: Uint8Array): Promise<Page> {
+    return await this.#page(id);
+  }
+
   async #page(id: Uint8Array): Promise<Page> {
     const key = hex(id);
     const held = this.#cache.get(key);

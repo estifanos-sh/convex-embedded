@@ -25,6 +25,8 @@ export default defineSchema({
     field: v.string(),
     seq: v.number(),
     top: v.optional(v.object({ id: v.bytes(), level: v.number() })),
+    /** The top page itself: every edit rewrites it, so it is held here, not as a document. */
+    head: v.optional(v.bytes()),
     count: v.number(),
     /** The visible length at seq 0, which a seed sets. */
     initial: v.number(),
@@ -130,6 +132,7 @@ export default defineSchema({
     field: v.string(),
     seq: v.number(),
     top: v.optional(v.object({ id: v.bytes(), level: v.number() })),
+    head: v.optional(v.bytes()),
     count: v.number(),
   }),
   protoPages: defineTable({
@@ -166,15 +169,17 @@ export default defineSchema({
     readyThrough: v.number(),
     /** The least clock the replica's next record may mint from: its ids are never reused. */
     clock: v.number(),
+    /** The receipts its device has not acknowledged: the records in flight (§P6). */
+    receipts: v.array(
+      v.object({
+        counter: v.number(),
+        field: v.string(),
+        claim: v.string(),
+        outcome: v.string(),
+        seq: v.number(),
+      }),
+    ),
   }).index("by_writer", ["writer"]),
-  protoLedger: defineTable({
-    writer: v.string(),
-    counter: v.number(),
-    field: v.string(),
-    claim: v.string(),
-    outcome: v.string(),
-    seq: v.number(),
-  }).index("by_writer_and_counter", ["writer", "counter"]),
   /**
    * One run of a replicated query a replica holds: a `paginate` window pinned by `cursor` and
    * `endCursor` (open-ended once `null`), or a whole unpaginated query. `lo`, `hi` and `edge` are

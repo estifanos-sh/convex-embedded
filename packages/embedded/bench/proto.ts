@@ -150,6 +150,8 @@ class Device {
   /** When each record's keystroke arrived, until its own entry reaches the device. */
   readonly #born = new Map<number, number>();
   readonly #drained: (() => void)[] = [];
+  /** The newest counter whose push answered: the receipts through it retire. */
+  #acked = -1;
   /** Refused records a snapshot had re-authored before they settled (§2.7). */
   reauthored = 0;
   snapshots = 0;
@@ -361,8 +363,10 @@ class Device {
       pos,
       remove,
       text,
+      acked: this.#acked,
       ...(sequencer ? { pending: authored.pending } : {}),
     })) as Settled;
+    this.#acked = Math.max(this.#acked, counter);
     if (settled.outcome !== "merge") {
       this.#born.delete(counter);
       this.#own([]);

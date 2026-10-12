@@ -47,6 +47,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          acked: number;
           base: string;
           branch?: ArrayBuffer;
           digest: string;
@@ -70,6 +71,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          acked: number;
           base: string;
           digest: string;
           field: string;
