@@ -43,6 +43,7 @@ export const type = mutationGeneric({
       base: read.text,
       seq: read.seq,
       digest: read.digest,
+      branch: read.branch,
       written: chars.join(""),
     });
   },
@@ -66,6 +67,7 @@ export const shout = mutationGeneric({
       base: read.text,
       seq: read.seq,
       digest: read.digest,
+      branch: read.branch,
       written: chars.join(""),
     });
   },
@@ -81,7 +83,17 @@ export const feed = queryGeneric({
   handler: (ctx, args) => ctx.runQuery(components.embedded.proto.feed, args),
 });
 
-export const snapshot = queryGeneric({
+export const open = mutationGeneric({
   args: { field: v.string() },
-  handler: (ctx, args) => ctx.runQuery(components.embedded.proto.snapshot, args),
+  handler: (ctx, args) => ctx.runMutation(components.embedded.proto.open, args),
+});
+
+export const read = queryGeneric({
+  args: { hold: v.string(), after: v.number() },
+  handler: (ctx, args) => ctx.runQuery(components.embedded.proto.read, args),
+});
+
+export const close = mutationGeneric({
+  args: { hold: v.string() },
+  handler: (ctx, args) => ctx.runMutation(components.embedded.proto.close, args),
 });

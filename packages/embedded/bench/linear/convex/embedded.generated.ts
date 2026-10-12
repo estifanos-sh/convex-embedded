@@ -48,12 +48,27 @@ export const embeddedManifest = {
     },
   },
   proto: {
+    close: {
+      kind: "mutation",
+      placement: "remote",
+      visibility: "public",
+    },
     create: {
       kind: "mutation",
       placement: "remote",
       visibility: "public",
     },
     feed: {
+      kind: "query",
+      placement: "remote",
+      visibility: "public",
+    },
+    open: {
+      kind: "mutation",
+      placement: "remote",
+      visibility: "public",
+    },
+    read: {
       kind: "query",
       placement: "remote",
       visibility: "public",
@@ -65,11 +80,6 @@ export const embeddedManifest = {
     },
     shout: {
       kind: "mutation",
-      placement: "remote",
-      visibility: "public",
-    },
-    snapshot: {
-      kind: "query",
       placement: "remote",
       visibility: "public",
     },

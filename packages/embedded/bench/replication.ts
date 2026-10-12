@@ -67,6 +67,19 @@ interface Listed {
 /** Notes one hosted mutation types into: each patch of a collaborative field reads index ranges. */
 const TYPED_NOTES = 25;
 
+/**
+ * A hang guard: a workload that stalls past `EMBEDDED_BENCH_GUARD_MS` (default 20 minutes) fails
+ * loudly, naming the stage it stalled in, instead of waiting forever. It decides no outcome.
+ */
+const stage = { at: "start" };
+const guard = setTimeout(
+  () => {
+    console.error(`bench stalled past its guard at: ${stage.at}`);
+    process.exit(2);
+  },
+  Number(process.env.EMBEDDED_BENCH_GUARD_MS ?? 1_200_000),
+);
+
 const run = crypto.randomUUID().slice(0, 8);
 const hosted = new ConvexHttpClient(url);
 const single = workload === "keystrokes" || workload === "text-catch-up";
@@ -83,12 +96,15 @@ const hostedIds = (await hosted.mutation(seed, {
 // The keystrokes type into a note already holding `notes` characters: the scale is the field's
 // size, written by hosted mutations below the 65,536 scalars one insertion holds.
 const prefill = workload === "keystrokes" ? notes : 0;
+stage.at = "prefill";
 for (let at = 0; at < prefill; at += 50_000)
   await hosted.mutation(type, {
     id: hostedIds[0]!,
     text: "abcdefghijklmnopqrstuvwxyz ".repeat(1852).slice(0, Math.min(50_000, prefill - at)),
   });
+stage.at = "open";
 await replica.open(true);
+stage.at = "held";
 // The hidden workload holds no list of the notes' text: only its own list of their ids.
 const held =
   workload === "remote-edits-hidden"
@@ -187,14 +203,24 @@ if (workload === "remote-edits") {
   const watcher = new ConvexClient(url);
   let shown = 0;
   let waiting: { length: number; resolve: () => void } | undefined;
-  watcher.onUpdate(list, listArgs, (answer) => {
-    shown = typed(answer as Listed);
-    if (waiting !== undefined && shown >= waiting.length) waiting.resolve();
-  });
+  watcher.onUpdate(
+    list,
+    listArgs,
+    (answer) => {
+      shown = typed(answer as Listed);
+      if (waiting !== undefined && shown >= waiting.length) waiting.resolve();
+    },
+    (error) => {
+      console.error(`keystrokes: the deployment's list failed: ${error.message}`);
+      process.exit(1);
+    },
+  );
   begin();
   for (let at = 1; at <= operations; at += 1) {
     const sent = performance.now();
+    stage.at = `keystroke ${at} mutation (shown ${shown})`;
     await replica.mutation(type, { id: first!, text: "d" });
+    stage.at = `keystroke ${at} shown ${shown} of ${prefill + at}`;
     if (shown < prefill + at)
       await new Promise<void>((resolve) => {
         waiting = { length: prefill + at, resolve };
@@ -254,3 +280,4 @@ if (out !== undefined) {
 const split = [...replica.split].filter(([key, value]) => value !== 0 && !key.startsWith("queued"));
 console.info(`replication split ${workload}: ${JSON.stringify(Object.fromEntries(split))}`);
 console.info(`replication bench ${workload}: ${ms.toFixed(1)} ms over ${expected} edits`);
+clearTimeout(guard);

@@ -57,7 +57,9 @@ const seed = makeFunctionReference<"mutation">("proto:seed");
 const type = makeFunctionReference<"mutation">("proto:type");
 const shout = makeFunctionReference<"mutation">("proto:shout");
 const feed = makeFunctionReference<"query">("proto:feed");
-const snapshot = makeFunctionReference<"query">("proto:snapshot");
+const open = makeFunctionReference<"mutation">("proto:open");
+const read = makeFunctionReference<"query">("proto:read");
+const close = makeFunctionReference<"mutation">("proto:close");
 const stats = makeFunctionReference<"query">("proto:stats");
 
 const FEED_PAGE = 256;
@@ -121,6 +123,8 @@ class Device {
   /** Each Head record's after-image as the device rendered it when it wrote, by field. */
   readonly images = new Map<string, string[]>();
   snapshots = 0;
+  /** Snapshot answer pages read. */
+  reads = 0;
   #writer = new ArrayBuffer(0);
   #process: Process | undefined;
   #client: ConvexClient | undefined;
@@ -199,23 +203,39 @@ class Device {
     });
   }
 
-  /** Install the head's visible state, then follow the feed from it. */
+  /**
+   * Install the head's visible state from a held snapshot, read an answer page at a time, then
+   * close the hold and follow the feed from its seq.
+   */
   async install(field: string): Promise<void> {
     const held = this.#fields.get(field)!;
-    const head = (await this.#client!.query(snapshot, { field })) as {
+    const opened = (await this.#client!.mutation(open, { field })) as {
+      hold: string;
       seq: number;
-      pages: ArrayBuffer[];
       root: ArrayBuffer;
     };
+    const pages: string[] = [];
+    for (let after = 0, done = false; !done;) {
+      const page = (await this.#client!.query(read, { hold: opened.hold, after })) as {
+        pages: ArrayBuffer[];
+        next: number;
+        done: boolean;
+      };
+      for (const bytes of page.pages) pages.push(base64(bytes));
+      after = page.next;
+      done = page.done;
+      this.reads += 1;
+    }
     const installed = await this.#device.ask({
       op: "snapshot",
       field,
-      seq: head.seq,
-      pages: head.pages.map(base64),
-      root: base64(head.root),
+      seq: opened.seq,
+      pages,
+      root: base64(opened.root),
     });
+    await this.#client!.mutation(close, { hold: opened.hold });
     this.snapshots += 1;
-    held.seq = head.seq;
+    held.seq = opened.seq;
     held.len = Number(installed.len);
     this.#subscribe(held);
   }
@@ -239,7 +259,8 @@ class Device {
     handler = type,
   ): Promise<Settled> {
     const held = this.#fields.get(field)!;
-    const image = handler !== type;
+    // The after-image an archive must match, read where the workload can refuse a record.
+    const image = workload === "proto-head" || workload === "proto-converge";
     const authored = await this.#device.ask({ op: "edit", field, pos, remove, text, image });
     held.len = Number(authored.len);
     const settled = (await this.#client!.mutation(handler, {
@@ -252,13 +273,18 @@ class Device {
       text,
     })) as Settled;
     this.outcomes.set(settled.outcome, (this.outcomes.get(settled.outcome) ?? 0) + 1);
-    if (settled.outcome === "head")
+    // Only a merge makes the record canonical: Head, and a run that wrote nothing (`none`), leave
+    // the run's write standing, and a record that changed something is archived. A record whose
+    // write changed nothing on the device authored nothing to archive.
+    const merged = settled.outcome === "merge";
+    if (!merged && Number(authored.changes) > 0)
       this.images.set(field, [...(this.images.get(field) ?? []), String(authored.text)]);
     const answered = await this.#device.ask({
       op: "settle",
       field,
       counter: Number(authored.counter),
-      merged: settled.outcome !== "head",
+      merged,
+      seq: settled.seq,
     });
     held.len = Number(answered.len);
     return settled;
@@ -277,12 +303,25 @@ class Device {
   }
 }
 
+/**
+ * A hang guard: a workload that stalls past `EMBEDDED_BENCH_GUARD_MS` (default 20 minutes) fails
+ * loudly, naming the stage it stalled in, instead of waiting forever. It decides no outcome.
+ */
+const stage = { at: "start" };
+const guard = setTimeout(
+  () => {
+    console.error(`bench stalled past its guard at: ${stage.at}`);
+    process.exit(2);
+  },
+  Number(process.env.EMBEDDED_BENCH_GUARD_MS ?? 1_200_000),
+);
+
 const id = crypto.randomUUID().slice(0, 8);
 const root = join(stores, `proto-${id}`);
 const admin = new ConvexClient(url);
 const name = (suffix: string) => `proto-${workload}-${id}-${suffix}`;
 const head = async (field: string) =>
-  (await admin.query(snapshot, { field })) as { seq: number; root: ArrayBuffer };
+  (await admin.query(stats, { field })) as { seq: number; root: ArrayBuffer };
 
 /** A field seeded with `scale` characters. */
 async function field(suffix: string): Promise<string> {
@@ -319,6 +358,7 @@ if (workload === "proto-keystrokes") {
   await device.open([x]);
   begin();
   for (let at = 0; at < operations; at += 1) {
+    stage.at = `keystroke ${at}`;
     const sent = performance.now();
     await device.type(x, device.len(x), 0, "d");
     latencies.push(performance.now() - sent);
@@ -346,6 +386,7 @@ if (workload === "proto-keystrokes") {
   if (fresh.snapshots === 0) await fresh.install(x);
   await fresh.reach(x, target);
   extra.snapshotMs = performance.now() - installing;
+  extra.snapshotReads = fresh.reads;
   extra.feedMs = caught - started;
 } else if (workload === "proto-converge" || workload === "proto-head") {
   const x = await field("x");
@@ -486,3 +527,4 @@ if (!converged || refused) {
   );
   process.exitCode = 1;
 }
+clearTimeout(guard);
