@@ -14,6 +14,7 @@ import typer
 
 from tool.bench.cost import Cost
 from tool.bench.functions import Functions
+from tool.bench.kinds import Kinds
 from tool.bench.linear import Linear
 from tool.bench.merge import Merge
 from tool.bench.parity import Parity
@@ -557,6 +558,7 @@ class Bench(Command):
         )
         runner = self.walker()
         self.parity(build.walker(), build.walker_wasm(), runner, traces, prefix)
+        self.kinds(build.kinds(), runner, prefix)
         self.shell.run("node", runner, "cost", prefix.with_name(f"{prefix.name}.cost.json"))
         if browsers:
             build.race()
@@ -654,6 +656,42 @@ class Bench(Command):
             raise FailureError(
                 what="the walker's parity",
                 detail=f"its ports part on {', '.join(failures)}",
+            )
+
+    def kinds(self, harness: Path, runner: Path, prefix: Path) -> None:
+        """Hold model A's kinds ports to one trace over concurrent histories, failing on any part.
+
+        The Rust harness writes each schema's histories (two to eight writers authoring, pushing
+        and catching up at random, some pushes run by a handler that writes otherwise); both ports
+        run them, and every line they print (record and entry bytes, roots) must match, and every
+        device must converge on the deployment's root.
+        """
+        histories = self.workspace.scratch / "bench/kinds"
+        histories.mkdir(parents=True, exist_ok=True)
+        paths: list[Path] = []
+        for schema in Kinds.SCHEMAS:
+            for seed, steps, writers in Kinds.HISTORIES:
+                history = histories / f"{schema}-{seed}.json"
+                if not history.exists():
+                    self.shell.run(
+                        harness,
+                        "script",
+                        schema,
+                        str(seed),
+                        str(steps),
+                        str(writers),
+                        history,
+                    )
+                paths.append(history)
+        rust = self.shell.read(harness, "run", *paths, check=False)
+        typescript = self.shell.read("node", runner, "kinds", "run", *paths, check=False)
+        prefix.with_name(f"{prefix.name}.kinds.txt").write_text(rust)
+        kinds = Kinds.decode(rust, typescript)
+        self.output.table(kinds.table())
+        if kinds.failures:
+            raise FailureError(
+                what="model A's kinds parity",
+                detail=f"its ports part or do not converge on {', '.join(kinds.failures)}",
             )
 
     def backend(  # noqa: PLR0913 -- the options a backend race reads

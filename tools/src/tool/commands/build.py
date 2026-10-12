@@ -405,6 +405,20 @@ class Build(Command):
         )
         return self.workspace.target_dir / "release/examples/parity"
 
+    def kinds(self) -> Path:
+        """Build model A's kinds harness (`crates/kinds/examples/kinds.rs`)."""
+        self.shell.run(
+            "cargo",
+            "build",
+            "-p",
+            "kinds",
+            "--release",
+            "--example",
+            "kinds",
+            env={"CARGO_TARGET_DIR": str(self.workspace.target_dir)},
+        )
+        return self.workspace.target_dir / "release/examples/kinds"
+
     def proto_device(self) -> Path:
         """Build protocol v19's prototype device (`crates/proto/examples/device.rs`)."""
         self.shell.run(

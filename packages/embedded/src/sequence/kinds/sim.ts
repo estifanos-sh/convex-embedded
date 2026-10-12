@@ -1,0 +1,304 @@
+/**
+ * Model A end to end, in one process: a deployment that sequences every record (protocol §2.2,
+ * §4.2, §4.4) and devices that author against their view, apply the feed by visible rank and check
+ * every root (§2.6, §4.1). `crates/kinds/src/sim.rs` is the same.
+ */
+import { Hash, Writer } from "../proto/id";
+import { Diff } from "./diff";
+import { direct, type Fix, Lanes, type Own, type Row } from "./lanes";
+import { type Canon, editBytes, type Entry, minted, type Record, recordMinted } from "./op";
+import { Pager } from "./pages";
+import type { Kind } from "./schema";
+import { State, VIEW } from "./state";
+import { compareBytes, hex, invariant, type Value } from "./value";
+
+export type Outcome = "merge" | "head" | "none";
+
+/** What the deployment's pushes did over a run. */
+export interface Tally {
+  rebuilt: number;
+  fixups: number;
+  cycles: number;
+  depth: number;
+}
+
+/** What one push did, for the cost report. */
+export interface Work {
+  rows: number;
+  events: number;
+  head: boolean;
+}
+
+const CHECKPOINT = 64;
+
+export class Deployment {
+  readonly rows: Row[] = [];
+  head: State;
+  readonly #checkpoints = new Map<number, State>();
+  #clock = 0;
+  work: Work = { rows: 0, events: 0, head: false };
+  readonly tally: Tally = { rebuilt: 0, fixups: 0, cycles: 0, depth: 0 };
+
+  constructor(readonly kind: Kind) {
+    this.head = new State(kind);
+    this.#checkpoints.set(0, this.head.clone());
+  }
+
+  get seq(): number {
+    return this.rows.length;
+  }
+
+  /** `canonical(seq)`: the newest checkpoint at or below it and the entries past it. */
+  canonical(seq: number): State {
+    if (seq === this.seq) return this.head.clone();
+    const at = Math.floor(seq / CHECKPOINT) * CHECKPOINT;
+    const start = this.#checkpoints.get(at) ?? invariant("kinds: no checkpoint");
+    const state = start.clone();
+    for (const row of this.rows.slice(at, seq))
+      row.ops.forEach((canon, index) => state.apply(canon, [row.seq, index]));
+    return state;
+  }
+
+  /** Sequence `record` from replica `writer`, whose handler `run` writes from the `B` it reads. */
+  push(writer: Writer, record: Record, run: (value: Value) => Value): [Outcome, Entry | undefined] {
+    const base = record.base;
+    const head = this.seq;
+    const mine = (row: Row): boolean => row.writer.hex === writer.hex;
+    const past: Own[] = [];
+    for (const row of this.rows.slice(base))
+      if (mine(row) && row.own !== undefined) past.push(row.own);
+    let chain = base;
+    for (let at = this.rows.length - 1; at >= 0; at--) {
+      const row = this.rows[at] as Row;
+      if (row.seq <= chain) break;
+      if (mine(row) && row.own !== undefined) chain = Math.min(chain, row.own.base);
+    }
+    const floor = chain + 1;
+    const alone = this.rows
+      .slice(base)
+      .every((row) => mine(row) && row.ops.every((canon) => !canon.fixup));
+    this.work = { rows: 0, events: 0, head: alone };
+    const fixes: Fix[] = [];
+    let pinned: State | undefined;
+    let view: State;
+    if (alone) view = this.head;
+    else {
+      const start = this.canonical(floor - 1);
+      const lanes = new Lanes(start, writer);
+      const state = start.clone();
+      for (const row of this.rows.slice(floor - 1, base)) {
+        lanes.row(row);
+        row.ops.forEach((canon, index) => state.apply(canon, [row.seq, index]));
+      }
+      for (const own of past)
+        lanes.integrate(state, own, VIEW + own.counter, true, { seq: undefined }, [], fixes);
+      this.work.rows += base + 1 - floor;
+      this.work.events += lanes.events;
+      pinned = start;
+      view = state;
+    }
+    const written = run(view.render([]));
+    const compiled = Diff.edits(view, written, writer, record.clock);
+    if (compiled.length === 0) return ["none", undefined];
+    const merged = compareBytes(editBytes(compiled), editBytes(record.edits)) === 0;
+    const own: Own = merged
+      ? { counter: record.counter, base, clock: record.clock, writer, edits: compiled, fixes }
+      : {
+          counter: head + 1,
+          base,
+          clock: this.#clock,
+          writer: Writer.deployment(),
+          edits: Diff.edits(view, written, Writer.deployment(), this.#clock),
+          fixes,
+        };
+    const ops: Canon[] = [];
+    if (pinned !== undefined) {
+      const lanes = new Lanes(pinned, writer);
+      for (const row of this.rows.slice(floor - 1)) lanes.row(row);
+      this.work.rows += head + 1 - floor;
+      lanes.integrate(
+        this.head,
+        own,
+        head + 1,
+        false,
+        merged ? { seq: head + 1 } : undefined,
+        ops,
+        [],
+      );
+      this.work.events += lanes.events;
+    } else direct(this.head, own, head + 1, ops);
+    if (!alone) {
+      this.tally.rebuilt++;
+      this.tally.depth = Math.max(this.tally.depth, head + 1 - floor);
+    }
+    for (const canon of ops)
+      if (canon.fixup) {
+        this.tally.fixups++;
+        if (canon.op.kind === "place") this.tally.cycles++;
+      }
+    const seq = head + 1;
+    const entry: Entry = {
+      seq,
+      writer: own.writer,
+      counter: own.counter,
+      root: new Pager().root(this.head),
+      ops,
+    };
+    if (!merged) this.#clock += own.edits.reduce((sum, edit) => sum + minted(edit), 0);
+    this.rows.push({
+      seq,
+      writer: own.writer,
+      counter: own.counter,
+      ops,
+      own: merged ? own : undefined,
+    });
+    if (seq % CHECKPOINT === 0) this.#checkpoints.set(seq, this.head.clone());
+    return [merged ? "merge" : "head", entry];
+  }
+}
+
+interface Pending {
+  readonly record: Record;
+  readonly fixes: readonly Fix[];
+  readonly deps: readonly number[];
+}
+
+export class Device {
+  canonical: State;
+  seq = 0;
+  readonly #rows: Row[] = [];
+  #pending: Pending[] = [];
+  readonly #bases = new Map<number, State>();
+  #counter = 0;
+  #clock = 0;
+  readonly #refused = new Set<number>();
+  archived = 0;
+
+  constructor(
+    kind: Kind,
+    readonly writer: Writer,
+  ) {
+    this.canonical = new State(kind);
+  }
+
+  get pending(): number {
+    return this.#pending.length;
+  }
+
+  #own(pending: Pending): Own {
+    return {
+      counter: pending.record.counter,
+      base: pending.record.base,
+      clock: pending.record.clock,
+      writer: this.writer,
+      edits: pending.record.edits,
+      fixes: pending.fixes,
+    };
+  }
+
+  /** The pending records the view folds: all but those authored on a refused record's view. */
+  #live(): Pending[] {
+    const doomed = new Set(this.#refused);
+    const live: Pending[] = [];
+    for (const pending of this.#pending)
+      if (pending.deps.some((dep) => doomed.has(dep))) doomed.add(pending.record.counter);
+      else live.push(pending);
+    return live;
+  }
+
+  #chain(pending: readonly Pending[]): number | undefined {
+    if (pending.length === 0) return undefined;
+    let chain = Math.min(...pending.map((held) => held.record.base));
+    for (let at = this.#rows.length - 1; at >= 0; at--) {
+      const row = this.#rows[at] as Row;
+      if (row.seq <= chain) break;
+      if (row.own !== undefined) chain = Math.min(chain, row.own.base);
+    }
+    return chain;
+  }
+
+  /** The device's view, and the repairs that took. */
+  view(): [State, Fix[]] {
+    const live = this.#live();
+    const floor = this.#chain(live);
+    if (floor === undefined) return [this.canonical.clone(), []];
+    const start = this.#bases.get(floor) ?? invariant("kinds: no pinned base");
+    const lanes = new Lanes(start, this.writer);
+    for (const row of this.#rows.slice(floor, this.seq)) lanes.row(row);
+    const state = this.canonical.clone();
+    const fixes: Fix[] = [];
+    for (const pending of live)
+      lanes.integrate(
+        state,
+        this.#own(pending),
+        VIEW + pending.record.counter,
+        true,
+        { seq: undefined },
+        [],
+        fixes,
+      );
+    return [state, fixes];
+  }
+
+  /** Author a record: the handler `run` writes a value from the view it reads. */
+  author(run: (value: Value) => Value): Record | undefined {
+    const [view, fixes] = this.view();
+    const deps = this.#live().map((held) => held.record.counter);
+    const written = run(view.render([]));
+    const edits = Diff.edits(view, written, this.writer, this.#clock);
+    if (edits.length === 0) return undefined;
+    this.#counter++;
+    const record: Record = { counter: this.#counter, base: this.seq, clock: this.#clock, edits };
+    this.#clock += recordMinted(record);
+    if (!this.#bases.has(this.seq)) this.#bases.set(this.seq, this.canonical.clone());
+    this.#pending.push({ record, fixes, deps });
+    return record;
+  }
+
+  /** Apply a canonical entry by visible rank, its ids checked, and check its root. */
+  receive(entry: Entry): void {
+    if (entry.seq !== this.seq + 1) invariant(`kinds: entry ${entry.seq} after ${this.seq}`);
+    entry.ops.forEach((canon, index) => this.canonical.apply(canon, [entry.seq, index]));
+    if (compareBytes(new Pager().root(this.canonical), entry.root) !== 0)
+      invariant(`kinds: entry ${entry.seq} reached another root`);
+    let own: Own | undefined;
+    if (entry.writer.hex === this.writer.hex) {
+      const at = this.#pending.findIndex((held) => held.record.counter === entry.counter);
+      if (at < 0) invariant("kinds: an own entry no record is pending for");
+      const [pending] = this.#pending.splice(at, 1);
+      own = this.#own(pending as Pending);
+    }
+    this.#rows.push({
+      seq: entry.seq,
+      writer: entry.writer,
+      counter: entry.counter,
+      ops: entry.ops,
+      own,
+    });
+    this.seq = entry.seq;
+    this.#forget();
+  }
+
+  /** A settlement: a record that did not merge leaves the pending set, archived. */
+  settle(counter: number, outcome: Outcome): void {
+    if (outcome === "merge") return;
+    const at = this.#pending.findIndex((held) => held.record.counter === counter);
+    if (at >= 0) {
+      this.#pending.splice(at, 1);
+      this.#refused.add(counter);
+      this.archived++;
+    }
+    this.#forget();
+  }
+
+  #forget(): void {
+    const floor = this.#chain(this.#pending);
+    if (floor === undefined) this.#bases.clear();
+    else for (const base of this.#bases.keys()) if (base < floor) this.#bases.delete(base);
+  }
+}
+
+/** A short digest of some bytes, for a trace line. */
+export function short(bytes: Uint8Array): string {
+  return hex(Hash.of("trace", bytes).subarray(0, 8));
+}

@@ -1,0 +1,20 @@
+[package]
+name = "kinds"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Protocol v22's model A for every collaborative kind beyond text, spiked: authoring, the deployment's compile and merge, canonical apply by visible rank, and the visible digest, held to the TypeScript port"
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+proto = { workspace = true }
+walker = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

@@ -972,6 +972,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kinds"
+version = "0.0.0"
+dependencies = [
+ "proto",
+ "serde_json",
+ "walker",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -65,6 +65,15 @@ export class Walker {
     this.tree = Tree.placeholder(len);
   }
 
+  /**
+   * Where item `version` stands at the end version: the items visible there before it, and
+   * whether it is one of them. A mark's window maps through it to the content it merges into.
+   */
+  place(version: number): readonly [number, boolean] | undefined {
+    const at = this.tree.find(version);
+    return at === undefined ? undefined : [this.tree.before("end", at), !this.tree.span(at).end];
+  }
+
   #target(target: Target): void {
     const targets = this.#targets;
     let low = 0;

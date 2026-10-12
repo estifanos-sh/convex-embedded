@@ -1,0 +1,858 @@
+//! The Rust half of the kinds harness (`tool bench --race merge`):
+//!
+//! - `kinds script <kind> <seed> <steps> <writers> <out.json>` writes a concurrent history for
+//!   one schema: writers authoring on their views, pushing and catching up at random, some pushes
+//!   run by a handler that writes otherwise (Head);
+//! - `kinds run <script.json>...` runs each history through the deployment and its devices and
+//!   prints one line per event: every record's and entry's bytes and every root, then whether
+//!   every device converged on the deployment's root. `bench/walker.ts kinds` prints the same
+//!   lines from the TypeScript port;
+//! - `kinds cost <kind> <size> <edits> <seed>` measures one writer's edits on a field of `size`
+//!   elements, alone and against a concurrent entry, as JSON lines per edit kind.
+
+#![expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a measurement harness: its sizes and counts stay far below 2^52"
+)]
+
+use std::collections::{BTreeMap, VecDeque};
+use std::process::ExitCode;
+use std::time::Instant;
+
+use kinds::apps::{diverge, mutate};
+use kinds::{short, Deployment, Device, Entry, Kind, Outcome, Pager, Record, Value};
+use proto::Writer;
+use serde_json::{json, Value as Json};
+
+/// xorshift64*, the script's one source of randomness.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, bound: u64) -> u64 {
+        self.next() % bound.max(1)
+    }
+
+    fn params(&mut self) -> [u32; 4] {
+        [0; 4].map(|_| u32::try_from(self.next() >> 40).unwrap_or(0))
+    }
+}
+
+fn script(kind: &str, seed: u64, steps: u64, writers: u64) -> Json {
+    let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut out = Vec::new();
+    for _ in 0..steps {
+        let device = random.below(writers);
+        let roll = random.below(100);
+        if roll < 45 {
+            let params = random.params();
+            let divergent = random.below(10) == 0;
+            out.push(json!([
+                0,
+                device,
+                params[0],
+                params[1],
+                params[2],
+                params[3],
+                u8::from(divergent)
+            ]));
+        } else if roll < 75 {
+            out.push(json!([1, device]));
+        } else {
+            out.push(json!([2, device, 1 + random.below(4)]));
+        }
+    }
+    json!({ "kind": kind, "seed": seed, "writers": writers, "steps": out })
+}
+
+enum Message {
+    Entry(Entry),
+    Settled(u64, Outcome),
+}
+
+struct Run {
+    kind: String,
+    deployment: Deployment,
+    devices: Vec<Device>,
+    outbox: Vec<VecDeque<(Record, [u32; 4], bool)>>,
+    inbox: Vec<VecDeque<Message>>,
+    lines: Vec<String>,
+    tally: BTreeMap<&'static str, u64>,
+}
+
+fn writer(index: usize) -> Writer {
+    Writer::replica("kinds", &format!("replica-{index}"))
+}
+
+impl Run {
+    fn new(kind: &str, writers: usize) -> Option<Self> {
+        let schema = Kind::named(kind)?;
+        Some(Self {
+            kind: kind.to_owned(),
+            deployment: Deployment::new(schema.clone()),
+            devices: (0..writers)
+                .map(|at| Device::new(schema.clone(), writer(at)))
+                .collect(),
+            outbox: (0..writers).map(|_| VecDeque::new()).collect(),
+            inbox: (0..writers).map(|_| VecDeque::new()).collect(),
+            lines: Vec::new(),
+            tally: BTreeMap::new(),
+        })
+    }
+
+    fn edit(&mut self, device: usize, params: [u32; 4], divergent: bool) -> Result<(), String> {
+        let kind = self.kind.clone();
+        let made = self.devices[device].author(&|value: &Value| mutate(&kind, value, params))?;
+        match made {
+            Some(record) => {
+                self.lines.push(format!(
+                    "edit d={device} c={} base={} record={}",
+                    record.counter,
+                    record.base,
+                    short(&record.encode())
+                ));
+                self.outbox[device].push_back((record, params, divergent));
+            }
+            None => self.lines.push(format!("edit d={device} none")),
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, device: usize) -> Result<(), String> {
+        let Some((record, params, divergent)) = self.outbox[device].pop_front() else {
+            return Ok(());
+        };
+        let kind = self.kind.clone();
+        let params = if divergent { diverge(params) } else { params };
+        let (outcome, entry) =
+            self.deployment
+                .push(self.devices[device].writer, &record, &|value: &Value| {
+                    mutate(&kind, value, params)
+                })?;
+        *self.tally.entry(outcome.name()).or_default() += 1;
+        match &entry {
+            Some(entry) => {
+                self.lines.push(format!(
+                    "push d={device} c={} {} seq={} entry={} root={}",
+                    record.counter,
+                    outcome.name(),
+                    entry.seq,
+                    short(&entry.encode()),
+                    short(&entry.root)
+                ));
+                for inbox in &mut self.inbox {
+                    inbox.push_back(Message::Entry(entry.clone()));
+                }
+            }
+            None => self.lines.push(format!(
+                "push d={device} c={} {}",
+                record.counter,
+                outcome.name()
+            )),
+        }
+        self.inbox[device].push_back(Message::Settled(record.counter, outcome));
+        Ok(())
+    }
+
+    fn deliver(&mut self, device: usize, count: usize) -> Result<(), String> {
+        for _ in 0..count {
+            let Some(message) = self.inbox[device].pop_front() else {
+                break;
+            };
+            match message {
+                Message::Entry(entry) => self.devices[device].receive(&entry)?,
+                Message::Settled(counter, outcome) => {
+                    self.devices[device].settle(counter, outcome);
+                }
+            }
+        }
+        let held = &self.devices[device];
+        let (view, _) = held.view()?;
+        self.lines.push(format!(
+            "deliver d={device} seq={} root={} view={}",
+            held.seq,
+            short(&Pager::default().root(&held.canonical)),
+            short(&Pager::default().root(&view))
+        ));
+        Ok(())
+    }
+
+    fn step(&mut self, step: &[Json]) -> Result<(), String> {
+        let at = |index: usize| step.get(index).and_then(Json::as_u64).unwrap_or(0);
+        let device = usize::try_from(at(1)).unwrap_or(0) % self.devices.len();
+        match at(0) {
+            0 => {
+                let params = [2, 3, 4, 5].map(|index| u32::try_from(at(index)).unwrap_or(0));
+                self.edit(device, params, at(6) == 1)
+            }
+            1 => self.push(device),
+            _ => self.deliver(device, usize::try_from(at(2)).unwrap_or(1)),
+        }
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        while self.outbox.iter().any(|outbox| !outbox.is_empty()) {
+            for device in 0..self.devices.len() {
+                while !self.outbox[device].is_empty() {
+                    self.push(device)?;
+                }
+            }
+        }
+        for device in 0..self.devices.len() {
+            let count = self.inbox[device].len();
+            self.deliver(device, count)?;
+        }
+        let root = Pager::default().root(&self.deployment.head);
+        let mut converged = true;
+        let mut pending = 0;
+        for device in &self.devices {
+            let (view, _) = device.view()?;
+            pending += device.pending();
+            converged &= device.seq == self.deployment.seq()
+                && Pager::default().root(&device.canonical) == root
+                && Pager::default().root(&view) == root
+                && device.canonical.render(&[]) == self.deployment.head.render(&[]);
+        }
+        converged &= pending == 0;
+        let archived: u64 = self.devices.iter().map(|device| device.archived).sum();
+        let count = |name: &str| self.tally.get(name).copied().unwrap_or(0);
+        let tally = &self.deployment.tally;
+        self.lines.push(format!(
+            "end seq={} root={} converged={converged} pending={pending} merge={} head={} none={} archived={archived} rebuilt={} fixups={} cycles={} depth={}",
+            self.deployment.seq(),
+            short(&root),
+            count("merge"),
+            count("head"),
+            count("none"),
+            tally.rebuilt,
+            tally.fixups,
+            tally.cycles,
+            tally.depth,
+        ));
+        Ok(())
+    }
+}
+
+fn run(path: &str) -> Result<Vec<String>, String> {
+    let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+    let loaded: Json = serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
+    let kind = loaded["kind"].as_str().unwrap_or("text");
+    let writers = usize::try_from(loaded["writers"].as_u64().unwrap_or(2)).unwrap_or(2);
+    let mut state = Run::new(kind, writers).ok_or_else(|| format!("{path}: no schema {kind}"))?;
+    let steps = loaded["steps"].as_array().cloned().unwrap_or_default();
+    let mut outcome = Ok(());
+    for (index, step) in steps.iter().enumerate() {
+        outcome = state
+            .step(step.as_array().map_or(&[][..], Vec::as_slice))
+            .map_err(|error| format!("step {index} {step}: {error}"));
+        if outcome.is_err() {
+            break;
+        }
+    }
+    if outcome.is_ok() {
+        outcome = state.finish();
+    }
+    if let Err(error) = outcome {
+        state.lines.push(format!("error {error}"));
+    }
+    Ok(state.lines)
+}
+
+/// The value a cost run seeds its field with: `size` elements of the schema's main sequence.
+fn seeded(kind: &str, size: usize) -> Value {
+    let obj = |fields: Vec<(&str, Value)>| {
+        Value::Obj(
+            fields
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect(),
+        )
+    };
+    let rich = |text: String| {
+        obj(vec![
+            ("marks", Value::Arr(Vec::new())),
+            ("text", Value::Str(text)),
+        ])
+    };
+    let letters = |count: usize| -> String {
+        (0..count)
+            .map(|at| char::from(b'a' + (at % 26) as u8))
+            .collect()
+    };
+    match kind {
+        "text" => Value::Str(letters(size)),
+        "rich" => rich(letters(size)),
+        "list" => Value::Arr(
+            (0..size)
+                .map(|at| {
+                    obj(vec![
+                        ("n", Value::Num(0.0)),
+                        ("v", Value::Num((at % 100) as f64)),
+                    ])
+                })
+                .collect(),
+        ),
+        "tree" => {
+            let width = (size as f64).sqrt().ceil() as usize;
+            let node = |at: usize, children: Vec<Value>| {
+                obj(vec![
+                    ("children", Value::Arr(children)),
+                    ("v", Value::Num((at % 100) as f64)),
+                ])
+            };
+            Value::Arr(
+                (0..width)
+                    .map(|at| {
+                        node(
+                            at,
+                            (0..(size / width).saturating_sub(1))
+                                .map(|leaf| node(leaf, Vec::new()))
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+            )
+        }
+        "map" => {
+            let mut fields: BTreeMap<String, Value> = (0..size)
+                .map(|at| (format!("k{at}"), Value::Num((at % 100) as f64)))
+                .collect();
+            fields.insert("score".to_owned(), Value::Num(0.0));
+            fields.insert("tags".to_owned(), Value::Arr(Vec::new()));
+            Value::Obj(fields)
+        }
+        "set" => Value::Arr((0..size).map(|at| Value::Num((at + 100) as f64)).collect()),
+        "count" => Value::Num(size as f64),
+        "cell" => Value::Num(1.0),
+        "doc" => obj(vec![
+            (
+                "blocks",
+                Value::Arr(
+                    (0..size / 10)
+                        .map(|_| {
+                            obj(vec![
+                                ("children", Value::Arr(Vec::new())),
+                                ("content", rich(letters(10))),
+                                ("type", Value::str("p")),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            ("title", rich(letters(10))),
+        ]),
+        _ => Value::Null,
+    }
+}
+
+const OPS: [(&str, &[&str]); 9] = [
+    ("text", &["insert", "delete"]),
+    ("rich", &["insert", "delete", "mark"]),
+    ("list", &["add", "remove", "move", "set", "count"]),
+    ("tree", &["add", "remove", "move", "set"]),
+    ("map", &["assign", "unset", "tag", "score"]),
+    ("set", &["toggle"]),
+    ("count", &["add"]),
+    ("cell", &["set"]),
+    (
+        "doc",
+        &[
+            "block add",
+            "block remove",
+            "block move",
+            "block type",
+            "type",
+            "type",
+            "type",
+            "title",
+        ],
+    ),
+];
+
+fn op_name(kind: &str, params: [u32; 4]) -> String {
+    let names = OPS
+        .iter()
+        .find(|(name, _)| *name == kind)
+        .map_or(&[][..], |(_, ops)| *ops);
+    if kind == "doc" && (4..7).contains(&(params[0] % 8)) {
+        return ["content insert", "content delete", "content mark"][(params[3] % 3) as usize]
+            .to_owned();
+    }
+    let len = u32::try_from(names.len().max(1)).unwrap_or(1);
+    names
+        .get((params[0] % len) as usize)
+        .map_or_else(|| "edit".to_owned(), |name| (*name).to_owned())
+}
+
+#[derive(Default)]
+struct Sample {
+    count: u64,
+    author_us: f64,
+    push_us: f64,
+    digest_us: f64,
+    receive_us: f64,
+    pages: u64,
+    page_bytes: u64,
+    superseded: u64,
+    record_bytes: u64,
+    entry_bytes: u64,
+    rows: u64,
+    events: u64,
+    head: u64,
+}
+
+fn micros(start: Instant) -> f64 {
+    start.elapsed().as_secs_f64() * 1e6
+}
+
+fn pages(deployment: &Deployment) -> BTreeMap<[u8; 32], usize> {
+    let mut pager = Pager::counting();
+    pager.root(&deployment.head);
+    pager.pages.unwrap_or_default().into_iter().collect()
+}
+
+#[expect(clippy::too_many_lines, reason = "one cost run, end to end")]
+fn cost(kind: &str, size: usize, edits: u64, seed: u64) -> Result<Vec<Json>, String> {
+    let schema = Kind::named(kind).ok_or("no such schema")?;
+    let mut deployment = Deployment::new(schema.clone());
+    let mut a = Device::new(schema.clone(), writer(0));
+    let mut b = Device::new(schema, writer(1));
+    let value = seeded(kind, size);
+    let record = a.author(&|_| value.clone())?.ok_or("an empty seed")?;
+    let (_, entry) = deployment.push(a.writer, &record, &|_| value.clone())?;
+    let entry = entry.ok_or("the seed wrote nothing")?;
+    a.receive(&entry)?;
+    b.receive(&entry)?;
+    let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut samples: BTreeMap<(String, &str), Sample> = BTreeMap::new();
+    for _ in 0..edits {
+        // b authors on the base it holds; a's entry lands past it before b pushes.
+        let params_b = random.params();
+        let start = Instant::now();
+        let concurrent = b.author(&|value: &Value| mutate(kind, value, params_b))?;
+        let author_b = micros(start);
+        let params = random.params();
+        let start = Instant::now();
+        let mine = a.author(&|value: &Value| mutate(kind, value, params))?;
+        let author_a = micros(start);
+        let mut measured = Vec::new();
+        if let Some(record) = mine {
+            measured.push((a.writer, record, params, author_a, "alone"));
+        }
+        if let Some(record) = concurrent {
+            measured.push((b.writer, record, params_b, author_b, "concurrent"));
+        }
+        let mut entries = Vec::new();
+        for (writer, record, params, author_us, mode) in measured {
+            let before = pages(&deployment);
+            let start = Instant::now();
+            let (outcome, entry) = deployment.push(writer, &record, &|value: &Value| {
+                mutate(kind, value, params)
+            })?;
+            let push_us = micros(start);
+            let start = Instant::now();
+            std::hint::black_box(Pager::default().root(&deployment.head));
+            let digest_us = micros(start);
+            let after = pages(&deployment);
+            let sample = samples.entry((op_name(kind, params), mode)).or_default();
+            sample.count += 1;
+            sample.author_us += author_us;
+            sample.push_us += push_us - digest_us;
+            sample.digest_us += digest_us;
+            sample.record_bytes += record.encode().len() as u64;
+            sample.rows += deployment.work.rows;
+            sample.events += deployment.work.events;
+            sample.head += u64::from(outcome == Outcome::Head);
+            for (id, bytes) in &after {
+                if !before.contains_key(id) {
+                    sample.pages += 1;
+                    sample.page_bytes += *bytes as u64;
+                }
+            }
+            sample.superseded += before.keys().filter(|id| !after.contains_key(*id)).count() as u64;
+            if let Some(entry) = entry {
+                sample.entry_bytes += entry.encode().len() as u64;
+                entries.push((
+                    entry,
+                    outcome,
+                    record.counter,
+                    writer,
+                    op_name(kind, params),
+                    mode,
+                ));
+            } else {
+                a.settle(record.counter, outcome);
+                b.settle(record.counter, outcome);
+            }
+        }
+        for (entry, outcome, counter, writer, name, mode) in entries {
+            let start = Instant::now();
+            a.receive(&entry)?;
+            let receive_us = micros(start);
+            b.receive(&entry)?;
+            if writer == a.writer {
+                a.settle(counter, outcome);
+            } else {
+                b.settle(counter, outcome);
+            }
+            if let Some(sample) = samples.get_mut(&(name, mode)) {
+                sample.receive_us += receive_us;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for ((op, mode), sample) in samples {
+        let count = sample.count.max(1) as f64;
+        out.push(json!({
+            "kind": kind, "size": size, "op": op, "mode": mode, "count": sample.count,
+            "authorUs": sample.author_us / count,
+            "pushUs": sample.push_us / count,
+            "digestUs": sample.digest_us / count,
+            "receiveUs": sample.receive_us / count,
+            "pages": sample.pages as f64 / count,
+            "pageBytes": sample.page_bytes as f64 / count,
+            "superseded": sample.superseded as f64 / count,
+            "recordBytes": sample.record_bytes as f64 / count,
+            "entryBytes": sample.entry_bytes as f64 / count,
+            "rows": sample.rows as f64 / count,
+            "events": sample.events as f64 / count,
+            "heads": sample.head,
+        }));
+    }
+    Ok(out)
+}
+
+/// A writer that keeps `lag` records in flight (it hears its entries `lag` pushes late) beside a
+/// writer that hears every entry at once: how far back each of the first writer's pushes replays,
+/// and what it costs, as history grows.
+fn pipeline(
+    kind: &str,
+    size: usize,
+    edits: u64,
+    lag: usize,
+    drain: usize,
+) -> Result<Vec<Json>, String> {
+    let schema = Kind::named(kind).ok_or("no such schema")?;
+    let mut deployment = Deployment::new(schema.clone());
+    let mut a = Device::new(schema.clone(), writer(0));
+    let mut b = Device::new(schema, writer(1));
+    let value = seeded(kind, size);
+    let record = a.author(&|_| value.clone())?.ok_or("an empty seed")?;
+    let (_, entry) = deployment.push(a.writer, &record, &|_| value.clone())?;
+    let entry = entry.ok_or("the seed wrote nothing")?;
+    a.receive(&entry)?;
+    b.receive(&entry)?;
+    let mut random = Random(11);
+    let mut late: VecDeque<(Entry, u64, Outcome)> = VecDeque::new();
+    let mut out = Vec::new();
+    for step in 0..edits {
+        let params = random.params();
+        if let Some(record) = a.author(&|value: &Value| mutate(kind, value, params))? {
+            let start = Instant::now();
+            let (outcome, entry) = deployment.push(a.writer, &record, &|value: &Value| {
+                mutate(kind, value, params)
+            })?;
+            let push_us = micros(start);
+            if step % 25 == 0 || step + 1 == edits {
+                out.push(json!({
+                    "kind": kind, "size": size, "lag": lag, "drain": drain, "push": step,
+                    "rows": deployment.work.rows, "events": deployment.work.events,
+                    "pushUs": push_us, "depth": a.depth(),
+                }));
+            }
+            match entry {
+                Some(entry) => {
+                    b.receive(&entry)?;
+                    late.push_back((entry, record.counter, outcome));
+                }
+                None => a.settle(record.counter, outcome),
+            }
+        }
+        let params = random.params();
+        if let Some(record) = b.author(&|value: &Value| mutate(kind, value, params))? {
+            let (outcome, entry) = deployment.push(b.writer, &record, &|value: &Value| {
+                mutate(kind, value, params)
+            })?;
+            if let Some(entry) = entry {
+                b.receive(&entry)?;
+                late.push_back((entry, 0, outcome));
+            } else {
+                b.settle(record.counter, outcome);
+            }
+        }
+        // Draining: once `drain` of its records are in flight, the writer waits for the feed to
+        // bring every one back before it authors again, which ends its chain.
+        let flight = late.iter().filter(|(_, counter, _)| *counter > 0).count();
+        let keep = if drain > 0 && flight >= drain {
+            0
+        } else {
+            lag * 2
+        };
+        while late.len() > keep {
+            let Some((entry, counter, outcome)) = late.pop_front() else {
+                break;
+            };
+            a.receive(&entry)?;
+            if counter > 0 {
+                a.settle(counter, outcome);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One edit by a lone writer, measured: what authoring and pushing it cost and the pages it
+/// writes.
+fn probe_edit(
+    deployment: &mut Deployment,
+    device: &mut Device,
+    name: &str,
+    edit: &dyn Fn(&Value) -> Value,
+) -> Result<Json, String> {
+    let start = Instant::now();
+    let record = device
+        .author(edit)?
+        .ok_or_else(|| format!("the probe {name} wrote nothing"))?;
+    let author_us = micros(start);
+    let before = pages(deployment);
+    let start = Instant::now();
+    let (_, entry) = deployment.push(device.writer, &record, edit)?;
+    let push_us = micros(start);
+    let after = pages(deployment);
+    let entry = entry.ok_or("the probe settled nothing")?;
+    device.receive(&entry)?;
+    let written: Vec<usize> = after
+        .iter()
+        .filter(|(id, _)| !before.contains_key(*id))
+        .map(|(_, bytes)| *bytes)
+        .collect();
+    Ok(json!({
+        "probe": name, "authorUs": author_us, "pushUs": push_us,
+        "pages": written.len(), "pageBytes": written.iter().sum::<usize>(),
+        "recordBytes": record.encode().len(), "entryBytes": entry.encode().len(),
+        "ops": entry.ops.len(),
+    }))
+}
+
+/// Edits the random mix does not isolate: a subtree moved whole, and a rich text holding many
+/// marks.
+#[expect(clippy::too_many_lines, reason = "each probe's edit spelled out")]
+fn probe(size: usize) -> Result<Vec<Json>, String> {
+    let mut out = Vec::new();
+    let tree = Kind::named("tree").ok_or("no tree")?;
+    let mut deployment = Deployment::new(tree.clone());
+    let mut device = Device::new(tree, writer(0));
+    let seed = seeded("tree", size);
+    probe_edit(&mut deployment, &mut device, "seed", &|_| seed.clone())?;
+    let roots = |value: &Value| value.items().to_vec();
+    out.push(probe_edit(
+        &mut deployment,
+        &mut device,
+        "tree: a leaf to another parent",
+        &|value| {
+            let mut nodes = roots(value);
+            let mut first = nodes[0].clone();
+            let Value::Obj(fields) = &mut first else {
+                return value.clone();
+            };
+            let mut children = fields
+                .get("children")
+                .map_or_else(Vec::new, |held| held.items().to_vec());
+            let leaf = children.remove(0);
+            fields.insert("children".to_owned(), Value::Arr(children));
+            nodes[0] = first;
+            if let Value::Obj(target) = &mut nodes[1] {
+                let mut moved = target
+                    .get("children")
+                    .map_or_else(Vec::new, |held| held.items().to_vec());
+                moved.insert(0, leaf);
+                target.insert("children".to_owned(), Value::Arr(moved));
+            }
+            Value::Arr(nodes)
+        },
+    )?);
+    out.push(probe_edit(
+        &mut deployment,
+        &mut device,
+        "tree: a node and its subtree to the end",
+        &|value| {
+            let mut nodes = roots(value);
+            let node = nodes.remove(0);
+            nodes.push(node);
+            Value::Arr(nodes)
+        },
+    )?);
+    out.push(probe_edit(
+        &mut deployment,
+        &mut device,
+        "tree: a node and its subtree under another",
+        &|value| {
+            let mut nodes = roots(value);
+            let node = nodes.remove(0);
+            if let Value::Obj(target) = &mut nodes[0] {
+                let mut children = target
+                    .get("children")
+                    .map_or_else(Vec::new, |held| held.items().to_vec());
+                children.push(node);
+                target.insert("children".to_owned(), Value::Arr(children));
+            }
+            Value::Arr(nodes)
+        },
+    )?);
+    for every in [0usize, 4] {
+        let rich = Kind::named("rich").ok_or("no rich")?;
+        let mut deployment = Deployment::new(rich.clone());
+        let mut device = Device::new(rich, writer(0));
+        let text: String = (0..size)
+            .map(|at| char::from(b'a' + (at % 26) as u8))
+            .collect();
+        let marks: Vec<Value> = match size.checked_div(every) {
+            None => Vec::new(),
+            Some(runs) => (0..runs)
+                .map(|run| {
+                    Value::Obj(
+                        [
+                            ("from".to_owned(), Value::Num((run * every) as f64)),
+                            ("key".to_owned(), Value::str("b")),
+                            (
+                                "to".to_owned(),
+                                Value::Num((run * every + every / 2) as f64),
+                            ),
+                            ("value".to_owned(), Value::Bool(true)),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    )
+                })
+                .collect(),
+        };
+        let seed = Value::Obj(
+            [
+                ("marks".to_owned(), Value::Arr(marks)),
+                ("text".to_owned(), Value::Str(text)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        probe_edit(&mut deployment, &mut device, "seed", &|_| seed.clone())?;
+        let label = if every == 0 {
+            "no marks"
+        } else {
+            "a mark run every 4 chars"
+        };
+        let at = size / 2 + 1;
+        out.push(probe_edit(
+            &mut deployment,
+            &mut device,
+            &format!("rich, {label}: insert inside a run"),
+            &|value| mutate("rich", value, [0, 0, u32::try_from(at).unwrap_or(0), 1]),
+        )?);
+        out.push(probe_edit(
+            &mut deployment,
+            &mut device,
+            &format!("rich, {label}: mark 6 chars"),
+            &|value| mutate("rich", value, [2, 4, u32::try_from(at).unwrap_or(0), 5]),
+        )?);
+    }
+    Ok(out)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let number = |at: usize| {
+        args.get(at)
+            .and_then(|text| text.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    match args.first().map(String::as_str) {
+        Some("script") if args.len() == 6 => {
+            let out = script(&args[1], number(2), number(3), number(4));
+            if std::fs::write(&args[5], out.to_string()).is_err() {
+                return ExitCode::FAILURE;
+            }
+            ExitCode::SUCCESS
+        }
+        Some("run") => {
+            let mut failed = false;
+            for path in &args[1..] {
+                match run(path) {
+                    Ok(lines) => {
+                        for line in lines {
+                            failed |= line.starts_with("error") || line.contains("converged=false");
+                            println!("{path} {line}");
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("{error}");
+                        failed = true;
+                    }
+                }
+            }
+            if failed {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+        Some("probe") if args.len() == 2 => match probe(usize::try_from(number(1)).unwrap_or(0)) {
+            Ok(lines) => {
+                for line in lines {
+                    println!("{line}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("pipeline") if args.len() == 6 => {
+            let size = usize::try_from(number(2)).unwrap_or(0);
+            let lag = usize::try_from(number(4)).unwrap_or(1);
+            let drain = usize::try_from(number(5)).unwrap_or(0);
+            match pipeline(&args[1], size, number(3), lag, drain) {
+                Ok(lines) => {
+                    for line in lines {
+                        println!("{line}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("cost") if args.len() == 5 => {
+            let size = usize::try_from(number(2)).unwrap_or(0);
+            match cost(&args[1], size, number(3), number(4)) {
+                Ok(lines) => {
+                    for line in lines {
+                        println!("{line}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        _ => {
+            eprintln!(
+                "usage: kinds script <kind> <seed> <steps> <writers> <out.json> | run <script.json>... | cost <kind> <size> <edits> <seed>"
+            );
+            ExitCode::FAILURE
+        }
+    }
+}

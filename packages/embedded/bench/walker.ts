@@ -18,6 +18,7 @@ import { Branch } from "../src/sequence/branch";
 import { Log } from "../src/sequence/log";
 import { type Out, Walker } from "../src/sequence/walker";
 import { Cost } from "./walker/cost";
+import { cost as kindsCost, Kinds } from "./walker/kinds";
 
 interface Txn {
   readonly parents?: readonly number[];
@@ -186,6 +187,12 @@ if (command === "replay") {
     const row = list ? replay(path, item) : replay(path, character);
     process.stdout.write(`${JSON.stringify(row)}\n`);
   }
+} else if (command === "kinds" && rest[0] === "run") {
+  if (!Kinds.run(rest.slice(1))) process.exitCode = 1;
+} else if (command === "kinds" && rest[0] === "cost") {
+  const [kind = "text", size = "1000", edits = "40", seed = "7"] = rest.slice(1);
+  for (const row of kindsCost(kind, Number(size), Number(edits), Number(seed)))
+    process.stdout.write(`${JSON.stringify(row)}\n`);
 } else if (command === "cost" && rest[0] !== undefined) {
   writeFileSync(rest[0], JSON.stringify(Cost.calibrate(), null, 2));
 } else if (command === "wasi" && rest[0] !== undefined) {
@@ -203,7 +210,7 @@ if (command === "replay") {
   process.exitCode = wasi.start(instance);
 } else {
   process.stderr.write(
-    "usage: walker replay [--list] <trace.json>... | walker cost <out.json> | walker wasi <parity.wasm> <argument>...\n",
+    "usage: walker replay [--list] <trace.json>... | walker kinds run <script.json>... | walker cost <out.json> | walker wasi <parity.wasm> <argument>...\n",
   );
   process.exitCode = 1;
 }
