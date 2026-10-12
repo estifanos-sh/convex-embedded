@@ -23,16 +23,35 @@ pub(crate) struct Slots {
 }
 
 impl Slots {
+    /// The newest manifest the store's slots hold, read without creating their file; before the
+    /// first publish, the empty store.
+    pub(crate) fn newest(io: &dyn Io, name: &str) -> Result<Manifest, Error> {
+        let path = format!("{name}.manifest");
+        if !io.has(&path)? {
+            return Ok(Self::empty());
+        }
+        Self::read(io.open(&path)?.as_ref())
+    }
+
     /// The slots, and the newest manifest they hold; before the first publish, the empty store.
     pub(crate) fn open(io: &dyn Io, name: &str) -> Result<(Self, Manifest), Error> {
         let file = io.open(&format!("{name}.manifest"))?;
-        let mut newest = Manifest {
+        let newest = Self::read(file.as_ref())?;
+        Ok((Self { file }, newest))
+    }
+
+    fn empty() -> Manifest {
+        Manifest {
             version: 0,
             generation: 1,
             first: 1,
             frozen: None,
             segments: Vec::new(),
-        };
+        }
+    }
+
+    fn read(file: &dyn File) -> Result<Manifest, Error> {
+        let mut newest = Self::empty();
         for slot in 0..2 {
             let mut bytes = vec![0; usize::try_from(SLOT).unwrap_or(4096)];
             let read = file.read(slot * SLOT, &mut bytes)?;
@@ -42,7 +61,7 @@ impl Slots {
                 }
             }
         }
-        Ok((Self { file }, newest))
+        Ok(newest)
     }
 
     /// Writes `manifest` over the older slot and syncs it: from then on it is the store.

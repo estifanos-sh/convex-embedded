@@ -239,6 +239,9 @@ impl Engine {
 
     /// Opens the store named `name` to run by `options`.
     pub fn open_with(io: Arc<dyn Io>, name: &str, options: Options) -> Result<Self, Error> {
+        // Files a crash left that the newest manifest does not name go before any file is opened
+        // or created: in a pool of fixed size they could otherwise hold every slot.
+        Self::collect(io.as_ref(), name, &Slots::newest(io.as_ref(), name)?);
         let (slots, manifest) = Slots::open(io.as_ref(), name)?;
         let cache = Arc::new(Cache::new(options.cache));
         let segments = manifest
@@ -277,7 +280,6 @@ impl Engine {
         if let Some(frozen) = &frozen {
             log.inherit(&frozen.log);
         }
-        Self::collect(io.as_ref(), name, &manifest);
         let next = manifest
             .segments
             .iter()
