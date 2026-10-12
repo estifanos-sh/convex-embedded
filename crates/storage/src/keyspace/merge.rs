@@ -224,7 +224,7 @@ fn effect_payload(bytes: &[u8]) -> Result<(&str, &[u8]), StorageError> {
     values.bytes()?;
     values.opt_bytes()?;
     let status = values.text_ref()?;
-    values.opt_text()?;
+    values.opt_int()?;
     Ok((status, values.bytes()?))
 }
 
