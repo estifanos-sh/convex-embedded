@@ -38,6 +38,7 @@ export class Reader {
   #text: string | undefined;
   #cursor = 0;
   #unread = 0;
+  readonly #held: Held = { value: null, bytes: 0, depth: 0, binary: false, size: 0 };
 
   constructor(private readonly message: Uint8Array) {}
 
@@ -361,10 +362,16 @@ export class Reader {
    * A value one level inside a document, as {@link field} reads it, each array and object frozen
    * as it is built, with what `Value.freeze` counts of it: what holding it costs, how deep its
    * arrays and objects nest, and whether it holds bytes, which no shared value may; and its size
-   * as Convex measures it (`DocumentSize`), read off the encoding.
+   * as Convex measures it (`DocumentSize`), read off the encoding. Every field is answered in the
+   * one record, which the next read overwrites.
    */
   held(): Held {
-    const held: Held = { value: null, bytes: 0, depth: 0, binary: false, size: 0 };
+    const held = this.#held;
+    held.value = null;
+    held.bytes = 0;
+    held.depth = 0;
+    held.binary = false;
+    held.size = 0;
     const start = this.at;
     const tag = this.message[start];
     if (tag === Tag.ARRAY || tag === Tag.OBJECT) {

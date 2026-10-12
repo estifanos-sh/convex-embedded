@@ -7,7 +7,7 @@ import type { StoreBinding } from "../storage/binding";
 import type { TableDef } from "../storage/types";
 import { FIRST, type Interval, Intervals, LAST, type End } from "./intervals";
 import { Journal } from "./journal";
-import { StoredMark, Value } from "./value";
+import { Stored } from "./value";
 
 /** The metrics a read spends, which a nested run's rewind restores. */
 const READS: ReadonlySet<Metric> = new Set(["documentsRead", "bytesRead", "databaseQueries"]);
@@ -196,8 +196,8 @@ export class Meter {
    * the deployment holds the row under, since that is the document it counts.
    */
   private document(def: TableDef, row: object): number {
-    const stored: unknown = Reflect.get(row, Value.stored);
-    if (stored instanceof StoredMark) {
+    const stored = Stored.read(row);
+    if (stored !== undefined) {
       const id: unknown = Reflect.get(row, "_id");
       return (
         stored.size +

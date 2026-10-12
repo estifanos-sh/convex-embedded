@@ -48,6 +48,38 @@ export class StoredMark {
   ) {}
 }
 
+/** A base whose constructor answers the object it is handed, so a subclass's fields land on it. */
+class Target {
+  constructor(target: object) {
+    return target;
+  }
+}
+
+/**
+ * The {@link StoredMark} of a frozen, binary-free document the store's row decoder built from
+ * bytes the artifact checked when it stored them. A check shares such a document without walking
+ * it again, bounding only its depth, and a freeze answers its size. The mark is a private field
+ * of the document: no key listing, spread, copy or clone carries it, so only the document the
+ * decoder built is marked, and adding it is an ordinary property add where a non-enumerable
+ * symbol needs a `defineProperty` call for every row.
+ */
+export class Stored extends Target {
+  readonly #mark: StoredMark;
+
+  private constructor(target: object, mark: StoredMark) {
+    super(target);
+    this.#mark = mark;
+  }
+
+  static write(target: object, mark: StoredMark): void {
+    void new Stored(target, mark);
+  }
+
+  static read(value: object): StoredMark | undefined {
+    return #mark in value ? value.#mark : undefined;
+  }
+}
+
 /** Convex values as the runtime holds them: checked, copied, compared, frozen, and carried as text. */
 export class Value {
   /**
@@ -67,12 +99,6 @@ export class Value {
   }
 
   static readonly view = Symbol("value.view");
-  /**
-   * Marks a frozen, binary-free document the store's row decoder built from bytes the artifact
-   * checked when it stored them; its value is a {@link StoredMark}. A check shares such a
-   * document without walking it again, bounding only its depth, and a freeze answers its size.
-   */
-  static readonly stored = Symbol("value.stored");
 
   /** Parsed JSON text: without a reviver, `JSON.parse` yields nothing outside `JSONValue`. */
   static parse(text: string): JSONValue {
@@ -466,8 +492,8 @@ class Walk {
     const view = Reflect.get(value, Value.view) === true;
     if (view) this.views = true;
     // An observed view reads through to the document it wraps, marker and all, but is not it.
-    const stored: unknown = view ? undefined : Reflect.get(value, Value.stored);
-    if (stored instanceof StoredMark && this.size === undefined) {
+    const stored = view ? undefined : Stored.read(value);
+    if (stored !== undefined && this.size === undefined) {
       if (depth + 1 + stored.depth > LIMITS.valueNesting) Walk.nested(this.#path());
       this.nesting = Math.max(this.nesting, depth + 1 + stored.depth);
       return value;
@@ -560,8 +586,8 @@ class Walk {
       this.binary = true;
       return 24 + value.byteLength;
     }
-    const stored: unknown = Reflect.get(value, Value.stored);
-    if (stored instanceof StoredMark) {
+    const stored = Stored.read(value);
+    if (stored !== undefined) {
       this.deepest = Math.max(this.deepest, level + 1 + stored.depth);
       return stored.bytes;
     }

@@ -1,5 +1,5 @@
 import { commitTsPlaceholder } from "../lib/commit";
-import { StoredMark, Value } from "../runtime/value";
+import { Stored, StoredMark, Value } from "../runtime/value";
 import { Reader } from "../lib/reader";
 import { DocumentSize } from "../lib/size";
 import type { StoredDoc } from "./types";
@@ -120,9 +120,7 @@ export class Rows {
       input.reach(end);
       const stored = Rows.stored(extra > 0 ? Rows.ordered(doc) : doc);
       if (shareable) {
-        Object.defineProperty(stored, Value.stored, {
-          value: new StoredMark(nested, size, measured),
-        });
+        Stored.write(stored, new StoredMark(nested, size, measured));
       } else binary = true;
       docs.push(Object.freeze(stored));
       cost += 8 + size;
@@ -148,9 +146,7 @@ export class Rows {
       const measured = marks[4 * index + 3];
       if (depth > 0) for (const name in doc) Rows.frozen(doc[name]);
       if ((flags & BINARY) === 0) {
-        Object.defineProperty(doc, Value.stored, {
-          value: new StoredMark(depth, size, measured),
-        });
+        Stored.write(doc, new StoredMark(depth, size, measured));
       } else binary = true;
       Object.freeze(doc);
       cost += 8 + size;
