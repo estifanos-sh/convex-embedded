@@ -790,6 +790,32 @@ export const enqueue = mutation({
 });
 
 /**
+ * Settle a record whose handler threw: its counter is spent and its receipt answers `outcome`, as
+ * a run that refused it, so its replica's later records are admitted in order. Nothing is queued.
+ */
+export const refuse = mutation({
+  args: {
+    field: v.string(),
+    writer: v.bytes(),
+    record: v.bytes(),
+    acked: v.number(),
+    outcome: v.string(),
+  },
+  returns: v.object({ outcome: v.string(), seq: v.number(), readyThrough: v.number() }),
+  handler: async (ctx, args) => {
+    const record = Record.decode(bytes(args.record));
+    const replicas = await Replicas.open(
+      ctx.db,
+      new Writer(bytes(args.writer)).hex,
+      args.field,
+      args.record,
+      args.acked,
+    );
+    return replicas.answer(record) ?? (await replicas.settle(record, args.outcome, -1));
+  },
+});
+
+/**
  * A push's wake: start the sequencer driver unless it runs. A wake that finds it running writes
  * nothing, so it conflicts with nothing; the driver reads every queue before it stops, so a record
  * queued while it ran is placed by it.

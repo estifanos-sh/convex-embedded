@@ -41,6 +41,10 @@ import { Wire } from "./linear/wire";
  *   `proto-converge`, every device must end equal to the deployment.
  * - `proto-install`: `proto-typists-3`, the first typist installing the head again every 25
  *   keystrokes while its records are in flight, so `open` answers pending records under lag.
+ * - `proto-refuse`: `proto-typists-3`, every fifth of the first typist's keystrokes through a
+ *   handler that throws: that record settles rejected and the rest of its batch applies.
+ * - `proto-split`: `proto-typists-3`, each batch pushed under a read budget of a few records, so
+ *   a batch splits at a record boundary across calls.
  *
  * Every keystroke goes through the sequenced push (finding 30): its push decides the outcome
  * against `B` from the immutable copy and queues the record, and the field's sequencer chain, an
@@ -64,7 +68,9 @@ const operations = Number(env.EMBEDDED_LINEAR_OPERATIONS ?? 200);
 const run = Number(env.EMBEDDED_PROTO_RUN ?? 1);
 const out = env.EMBEDDED_LINEAR_OUT;
 const spread = /^proto-typists-(\d+)(?:-fields-(\d+))?$/.exec(workload ?? "");
-const typists = spread?.[1] ?? (workload === "proto-install" ? "3" : undefined);
+const typists =
+  spread?.[1] ??
+  (["proto-install", "proto-refuse", "proto-split"].includes(workload ?? "") ? "3" : undefined);
 const stores = env.EMBEDDED_LINEAR_STORES ?? join(process.cwd(), "node_modules/.cache/replication");
 const binary = env.EMBEDDED_PROTO_DEVICE;
 if (url === undefined || workload === undefined || binary === undefined)
@@ -74,8 +80,11 @@ if (url === undefined || workload === undefined || binary === undefined)
 
 const create = makeFunctionReference<"mutation">("proto:create");
 const seed = makeFunctionReference<"mutation">("proto:seed");
-const type = makeFunctionReference<"mutation">("proto:type");
-const shout = makeFunctionReference<"mutation">("proto:shout");
+const push = makeFunctionReference<"mutation">("proto:push");
+const pushUnder = makeFunctionReference<"mutation">("proto:pushUnder");
+
+/** The application's handler a record runs: as written, upper-cased (Head), or one that throws. */
+type Handler = "type" | "shout" | "fail";
 const feed = makeFunctionReference<"query">("proto:feed");
 const open = makeFunctionReference<"mutation">("proto:open");
 const read = makeFunctionReference<"query">("proto:read");
@@ -127,13 +136,22 @@ interface Settled {
   readonly seq: number;
 }
 
+/** A held keystroke as authored: its record, and the arguments its push carries. */
+interface Authored {
+  readonly unsent: Unsent;
+  readonly counter: number;
+  readonly changes: number;
+  readonly text: string;
+  readonly args: Record<string, unknown>;
+}
+
 /** A keystroke the device holds unsent while its last batch is in flight (finding 47). */
 interface Unsent {
   readonly field: string;
   readonly pos: number;
   readonly remove: number;
   readonly text: string;
-  readonly handler: typeof type;
+  readonly handler: Handler;
   readonly arrived: number;
   readonly resolve: (settled: Settled) => void;
   readonly reject: (error: unknown) => void;
@@ -187,8 +205,9 @@ class Device {
   /** Records pending when a snapshot opened, and of them those it held (`open` by counters). */
   pendingAtOpen = 0;
   heldAtOpen = 0;
-  /** Batches sent, and from each record's send until its push answered. */
+  /** Batches sent, the calls they took (more than one when a call split), and from each record's send until its push answered. */
   batches = 0;
+  calls = 0;
   readonly sent: number[] = [];
   #writer = new ArrayBuffer(0);
   #process: Process | undefined;
@@ -418,7 +437,7 @@ class Device {
     pos: number,
     remove: number,
     text: string,
-    handler = type,
+    handler: Handler = "type",
     arrived = performance.now(),
   ): Promise<Settled> {
     return new Promise((resolve, reject) => {
@@ -427,7 +446,12 @@ class Device {
     });
   }
 
-  /** Send every held keystroke as one batch once nothing is in flight. */
+  /**
+   * Send every held keystroke as one batch once nothing is in flight: each authored in turn, then
+   * all of them in one push call, whose handler runs each record in a subtransaction of its own. A
+   * call that reaches the end of its transaction's budget answers the records it ran, and the rest
+   * go in the next call.
+   */
   #flush(): void {
     if (this.#sending || this.#installing || this.#flying.size > 0 || this.#unsent.length === 0)
       return;
@@ -435,33 +459,51 @@ class Device {
     const batch = this.#unsent.splice(0);
     this.batches += 1;
     void (async () => {
+      let authored: Authored[] = [];
       try {
-        // Each record is authored, then its push sent, before the next is authored, so the pushes
-        // leave on the socket in counter order.
-        for (const [at, unsent] of batch.entries()) {
-          try {
-            const { settled } = await this.#send(unsent);
-            settled.then(unsent.resolve, unsent.reject);
-          } catch (error) {
-            for (const failed of batch.slice(at)) failed.reject(error);
-            return;
-          }
-        }
+        for (const unsent of batch) authored.push(await this.#author(unsent));
+      } catch (error) {
+        for (const unsent of batch) unsent.reject(error);
+        return;
       } finally {
         this.#sending = false;
-        this.#flush();
       }
+      try {
+        while (authored.length > 0) {
+          this.calls += 1;
+          const sent = performance.now();
+          const settled = (await this.#client!.mutation(
+            workload === "proto-split" ? pushUnder : push,
+            {
+              records: authored.map((record) => record.args),
+            },
+          )) as Settled[];
+          const at = performance.now() - sent;
+          for (const [index, answer] of settled.entries()) {
+            const record = authored[index]!;
+            this.sent.push(at);
+            record.unsent.resolve(await this.#settle(record, answer));
+          }
+          authored = authored.slice(settled.length);
+        }
+      } catch (error) {
+        for (const record of authored) record.unsent.reject(error);
+      }
+      this.#flush();
     })();
   }
 
-  /** Author `unsent` and send its push; answers once it is sent, with its settlement to come. */
-  async #send(unsent: Unsent): Promise<{ settled: Promise<Settled> }> {
+  /** Author `unsent` on the view now: the record and the push arguments it travels with. */
+  async #author(unsent: Unsent): Promise<Authored> {
     const { field, remove, text, handler, arrived } = unsent;
     const held = this.#fields.get(field)!;
     const pos = Math.min(unsent.pos, held.len);
     // The after-image an archive must match, read where the workload can refuse a record.
     const image =
-      workload === "proto-head" || workload === "proto-converge" || typists !== undefined;
+      workload === "proto-head" ||
+      workload === "proto-converge" ||
+      workload === "proto-refuse" ||
+      typists !== undefined;
     const authored = await this.#device.ask({
       op: "edit",
       field,
@@ -474,9 +516,13 @@ class Device {
     this.#born.set(counter, arrived);
     this.#flying.add(counter);
     held.len = Number(authored.len);
-    const sent = performance.now();
-    const settled = (async () => {
-      const settled = (await this.#client!.mutation(handler, {
+    return {
+      unsent,
+      counter,
+      changes: Number(authored.changes),
+      text: String(authored.text),
+      args: {
+        handler,
         field,
         writer: this.#writer,
         base: Number(authored.base),
@@ -486,33 +532,38 @@ class Device {
         text,
         acked: this.#acked,
         pending: authored.pending,
-      })) as Settled;
-      this.sent.push(performance.now() - sent);
-      this.#acked = Math.max(this.#acked, counter);
-      this.outcomes.set(settled.outcome, (this.outcomes.get(settled.outcome) ?? 0) + 1);
-      // Only a merge makes the record canonical: Head, and a run that wrote nothing (`none`), leave
-      // the run's write standing, and a record that changed something is archived. A record whose
-      // write changed nothing on the device authored nothing to archive.
-      const merged = settled.outcome === "merge";
-      const answered = await this.#device.ask({ op: "settle", field, counter, merged });
-      // The device archives a refused record as it renders it at settlement, which for a record a
-      // snapshot re-authored meanwhile is the write as re-authored, not as first shown.
-      const reauthored = answered.reauthored === true;
-      if (reauthored) this.reauthored += 1;
-      if (!merged && Number(authored.changes) > 0)
-        this.images.set(field, [
-          ...(this.images.get(field) ?? []),
-          reauthored ? undefined : String(authored.text),
-        ]);
-      held.len = Number(answered.len);
-      if (!merged) {
-        this.#born.delete(counter);
-        this.#flying.delete(counter);
-        this.#own([]);
-      }
-      return settled;
-    })();
-    return { settled };
+      },
+    };
+  }
+
+  /** Settle a record by its push's answer, in the order the records were authored. */
+  async #settle(record: Authored, settled: Settled): Promise<Settled> {
+    const { counter, unsent } = record;
+    const { field } = unsent;
+    const held = this.#fields.get(field)!;
+    this.#acked = Math.max(this.#acked, counter);
+    this.outcomes.set(settled.outcome, (this.outcomes.get(settled.outcome) ?? 0) + 1);
+    // Only a merge makes the record canonical: Head, a run that wrote nothing (`none`) and a
+    // refused run (`rejected`) leave the run's write standing, and a record that changed something
+    // is archived. A record whose write changed nothing on the device authored nothing to archive.
+    const merged = settled.outcome === "merge";
+    const answered = await this.#device.ask({ op: "settle", field, counter, merged });
+    // The device archives a refused record as it renders it at settlement, which for a record a
+    // snapshot re-authored meanwhile is the write as re-authored, not as first shown.
+    const reauthored = answered.reauthored === true;
+    if (reauthored) this.reauthored += 1;
+    if (!merged && record.changes > 0)
+      this.images.set(field, [
+        ...(this.images.get(field) ?? []),
+        reauthored ? undefined : record.text,
+      ]);
+    held.len = Number(answered.len);
+    if (!merged) {
+      this.#born.delete(counter);
+      this.#flying.delete(counter);
+      this.#own([]);
+    }
+    return settled;
   }
 
   state(field: string): Promise<Answer> {
@@ -632,7 +683,8 @@ if (workload === "proto-keystrokes") {
       for (let at = 0; at < operations; at += 1) {
         const pos = pick(device.len(x));
         const remove = at % 7 === 6 && pos < device.len(x) ? 1 : 0;
-        const handler = workload === "proto-head" && index === 0 && at % 4 === 3 ? shout : type;
+        const handler: Handler =
+          workload === "proto-head" && index === 0 && at % 4 === 3 ? "shout" : "type";
         await device.type(x, pos, remove, "abc"[index] ?? "x", handler);
       }
     }),
@@ -650,6 +702,7 @@ if (workload === "proto-keystrokes") {
     await opened.open([fields[at % count]!]);
   }
   const uniform = () => pick(999_999) / 1_000_000;
+  const bursts = workload === "proto-refuse" || workload === "proto-split";
   begin();
   await Promise.all(
     devices.map(async (device, index) => {
@@ -661,8 +714,11 @@ if (workload === "proto-keystrokes") {
       const typed: Promise<void>[] = [];
       for (let at = 0; at < operations; at += 1) {
         stage.at = `typist ${index} keystroke ${at}`;
-        due += (-Math.log(1 - uniform()) * 1000) / rate;
-        await new Promise((resolve) => setTimeout(resolve, Math.max(0, due - performance.now())));
+        // `proto-refuse` and `proto-split` type in bursts of five at once, so batches hold several.
+        if (!bursts || at % 5 === 0) {
+          due += ((bursts ? 5 : 1) * (-Math.log(1 - uniform()) * 1000)) / rate;
+          await new Promise((resolve) => setTimeout(resolve, Math.max(0, due - performance.now())));
+        }
         const len = device.len(x);
         if (pick(19) === 0) cursor = pick(len);
         cursor = Math.min(cursor, len);
@@ -672,7 +728,14 @@ if (workload === "proto-keystrokes") {
           typed.push(device.reinstall(x));
         typed.push(
           device
-            .type(x, back ? cursor - 1 : cursor, back ? 1 : 0, back ? "" : text, type, arrived)
+            .type(
+              x,
+              back ? cursor - 1 : cursor,
+              back ? 1 : 0,
+              back ? "" : text,
+              workload === "proto-refuse" && index === 0 && at % 5 === 4 ? "fail" : "type",
+              arrived,
+            )
             .then(() => {
               latencies.push(performance.now() - arrived);
             }),
@@ -818,6 +881,7 @@ const report = {
   conflicts: devices.reduce((sum, device) => sum + device.conflicts, 0),
   sent: quantiles(devices.flatMap((device) => device.sent)),
   batches: devices.reduce((sum, device) => sum + device.batches, 0),
+  calls: devices.reduce((sum, device) => sum + device.calls, 0),
   pendingAtOpen: devices.reduce((sum, device) => sum + device.pendingAtOpen, 0),
   heldAtOpen: devices.reduce((sum, device) => sum + device.heldAtOpen, 0),
   reauthored: devices.reduce((sum, device) => sum + device.reauthored, 0),
@@ -843,7 +907,10 @@ const converged = checks.every(
     check.archiveMatches === true,
 );
 const refused = Object.keys(outcomes).some(
-  (outcome) => !["merge", "head", "none"].includes(outcome),
+  (outcome) =>
+    !["merge", "head", "none", ...(workload === "proto-refuse" ? ["rejected"] : [])].includes(
+      outcome,
+    ),
 );
 if (!converged || refused) {
   console.error(

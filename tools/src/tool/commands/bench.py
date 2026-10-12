@@ -142,6 +142,8 @@ class Bench(Command):
         "proto-typists-5-fields-5",
         "proto-typists-10-fields-5",
         "proto-install",
+        "proto-refuse",
+        "proto-split",
     )
     # The embedded-only field and file workloads, which a browser race runs once.
     FEATURES: ClassVar[frozenset[str]] = frozenset({"text", "items", "files"})

@@ -1,12 +1,14 @@
 import {
   type GenericDataModel,
   type GenericMutationCtx,
+  makeFunctionReference,
   mutationGeneric,
   queryGeneric,
 } from "convex/server";
-import { type ObjectType, v } from "convex/values";
+import { ConvexError, type ObjectType, v } from "convex/values";
 
 import { components } from "../../../../../demos/app/convex/_generated/api";
+import { Budget } from "../../../src/server/budget";
 
 // Protocol v19's prototype push path, as an application drives it (model A): the handler reads the
 // base the component renders, writes its value, and the component compiles that write against the
@@ -85,6 +87,89 @@ export const type = mutationGeneric({
 export const shout = mutationGeneric({
   args: keystrokeArgs,
   handler: (ctx, args) => keystroke(ctx, args, (text) => text.toUpperCase()),
+});
+
+/** A keystroke whose handler refuses it: the record settles rejected, and nothing it wrote stays. */
+export const fail = mutationGeneric({
+  args: keystrokeArgs,
+  handler: () => {
+    throw new ConvexError({
+      code: "EMBEDDED_REJECTED",
+      message: "the handler refused this keystroke",
+    });
+  },
+});
+
+const handlers = {
+  type: makeFunctionReference<"mutation", Keystroke>("proto:type"),
+  shout: makeFunctionReference<"mutation", Keystroke>("proto:shout"),
+  fail: makeFunctionReference<"mutation", Keystroke>("proto:fail"),
+};
+
+const pushArgs = {
+  records: v.array(
+    v.object({
+      ...keystrokeArgs,
+      handler: v.union(v.literal("type"), v.literal("shout"), v.literal("fail")),
+    }),
+  ),
+};
+
+/**
+ * One device batch in one call: each record runs its handler once, on the data the records before
+ * it left, in a subtransaction of its own (`ctx.runMutation`), so it applies or is refused alone
+ * and the batch commits as if they ran back to back. A handler that throws settles its record
+ * rejected, which still spends its counter. Each record runs under what the transaction has left,
+ * less a refusal's reserve (`Budget`); once that is spent, or a record after the first crosses a
+ * Convex limit within it, the call answers the records it ran and the device sends the rest in the
+ * next, so a batch splits at a record boundary and never fails whole.
+ */
+async function batch(
+  ctx: GenericMutationCtx<GenericDataModel>,
+  records: ObjectType<typeof pushArgs>["records"],
+): Promise<unknown[]> {
+  const settled: unknown[] = [];
+  for (const [at, { handler, ...keystroke }] of records.entries()) {
+    const metrics = await ctx.meta.getTransactionMetrics();
+    if (at > 0 && Budget.spent(metrics)) break;
+    try {
+      settled.push(
+        await ctx.runMutation(handlers[handler], keystroke, {
+          transactionLimits: Budget.nested(metrics),
+        }),
+      );
+    } catch (error) {
+      const limit = await Budget.refused(ctx.meta, error);
+      if (limit !== undefined && at > 0) break;
+      settled.push(
+        await ctx.runMutation(components.embedded.proto.refuse, {
+          field: keystroke.field,
+          writer: keystroke.writer,
+          record: keystroke.record,
+          acked: keystroke.acked,
+          outcome: limit === undefined ? "rejected" : "limitExceeded",
+        }),
+      );
+    }
+  }
+  return settled;
+}
+
+export const push = mutationGeneric({
+  args: pushArgs,
+  handler: (ctx, { records }) => batch(ctx, records),
+});
+
+/** Documents a `pushUnder` call may read: a refusal's reserve and a few records' pushes. */
+const UNDER = Budget.RESERVE.documentsRead + 48;
+
+/** `push` held to a small read budget, so a batch of more than a few records splits (`proto-split`). */
+export const pushUnder = mutationGeneric({
+  args: pushArgs,
+  handler: (ctx, args) =>
+    ctx.runMutation(makeFunctionReference<"mutation", typeof args, unknown[]>("proto:push"), args, {
+      transactionLimits: { documentsRead: UNDER },
+    }),
 });
 
 export const stats = queryGeneric({

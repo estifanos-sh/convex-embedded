@@ -93,6 +93,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { done: boolean; next: number; pages: Array<ArrayBuffer> },
         Name
       >;
+      refuse: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          acked: number;
+          field: string;
+          outcome: string;
+          record: ArrayBuffer;
+          writer: ArrayBuffer;
+        },
+        { outcome: string; readyThrough: number; seq: number },
+        Name
+      >;
       seed: FunctionReference<
         "mutation",
         "internal",
