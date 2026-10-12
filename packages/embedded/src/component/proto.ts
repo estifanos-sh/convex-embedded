@@ -1086,6 +1086,67 @@ export const sequence = internalMutation({
  * span and the field row written once for the batch. It reads the queue only by those ids, so it
  * meets no push. A record an earlier attempt already placed has left the queue and is skipped.
  */
+/**
+ * Places queued records at a field's head one after another, each merged on its writer's branch,
+ * in a tree it holds in memory: what a batch writes, and what a preview answers without writing
+ * (finding 67).
+ */
+class Sequencer {
+  readonly rows: Rows;
+  seq: number;
+  last: Field["last"];
+  prior: number;
+  clock: number;
+  delta = new Delta();
+
+  constructor(
+    db: QueryCtx["db"],
+    private readonly doc: Field,
+    readonly tree: Tree,
+  ) {
+    this.rows = new Rows(db, doc.field, doc.seq);
+    ({ seq: this.seq, last: this.last, prior: this.prior, clock: this.clock } = doc);
+  }
+
+  /** Place `record` at the head: its canonical entry, appended to the rows read after it. */
+  async place(record: Doc<"protoRecords">): Promise<Logged> {
+    const { doc, rows } = this;
+    const writer = bytes(record.writer);
+    const last = this.last;
+    const foreign = last === undefined ? 0 : last.writer === record.hex ? this.prior : last.seq;
+    let branch: Branch | undefined;
+    if (foreign > record.base) {
+      const past = await rows.since(record.base);
+      const floor = Push.floor(writer, record.base, past);
+      if (floor - 1 < doc.floor)
+        throw new EmbeddedInvariantError("proto: a queued record's branch below the log");
+      const before = await rows.at(floor - 1);
+      const length = before?.length ?? (floor - 1 === 0 ? doc.initial : undefined);
+      if (length === undefined) throw new EmbeddedInvariantError("proto: a branch's length");
+      branch = { length, logged: await rows.since(floor - 1), floor };
+    }
+    const committed = await new Push(this.tree, this.seq, writer, branch, this.clock).sequence(
+      record.counter,
+      record.base,
+      record.clock,
+      {
+        merged: record.merged,
+        changes: Record.parse(bytes(record.changes)),
+        removed: record.removed,
+      },
+    );
+    const { logged } = committed;
+    rows.append(logged);
+    const author = new Writer(logged.writer).hex;
+    this.prior = last === undefined || last.writer === author ? this.prior : last.seq;
+    this.last = { writer: author, seq: logged.seq };
+    this.seq = logged.seq;
+    this.clock += committed.minted;
+    this.delta = this.delta.compose(committed.delta);
+    return logged;
+  }
+}
+
 async function place(
   ctx: MutationCtx,
   field: string,
@@ -1100,39 +1161,14 @@ async function place(
   if (doc === null || doc.spans === undefined)
     throw new EmbeddedInvariantError("proto: a queue for no field");
   const tree = writes.tree(doc.field, doc.top, doc.count, doc.head);
-  const rows = new Rows(ctx.db, field, doc.seq);
-  let { seq, last, prior, clock } = doc;
-  let delta = new Delta();
+  const sequencer = new Sequencer(ctx.db, doc, tree);
   const appended: Row[] = [];
   const records = await Promise.all(waiting.map((entry) => ctx.db.get(entry.record)));
   for (const [at, entry] of waiting.entries()) {
     const record = records[at];
     if (record === undefined || record === null)
       throw new EmbeddedInvariantError("proto: a queued record");
-    const writer = bytes(record.writer);
-    const foreign = last === undefined ? 0 : last.writer === record.hex ? prior : last.seq;
-    let branch: Branch | undefined;
-    if (foreign > record.base) {
-      const past = await rows.since(record.base);
-      const floor = Push.floor(writer, record.base, past);
-      if (floor - 1 < doc.floor)
-        throw new EmbeddedInvariantError("proto: a queued record's branch below the log");
-      const before = await rows.at(floor - 1);
-      const length = before?.length ?? (floor - 1 === 0 ? doc.initial : undefined);
-      if (length === undefined) throw new EmbeddedInvariantError("proto: a branch's length");
-      branch = { length, logged: await rows.since(floor - 1), floor };
-    }
-    const committed = await new Push(tree, seq, writer, branch, clock).sequence(
-      record.counter,
-      record.base,
-      record.clock,
-      {
-        merged: record.merged,
-        changes: Record.parse(bytes(record.changes)),
-        removed: record.removed,
-      },
-    );
-    const { logged } = committed;
+    const logged = await sequencer.place(record);
     appended.push({
       seq: logged.seq,
       base: logged.base,
@@ -1144,15 +1180,9 @@ async function place(
       erased: logged.erased,
       length: logged.length,
     });
-    rows.append(logged);
-    const author = new Writer(logged.writer).hex;
-    prior = last === undefined || last.writer === author ? prior : last.seq;
-    last = { writer: author, seq: logged.seq };
-    seq = logged.seq;
-    clock += committed.minted;
-    delta = delta.compose(committed.delta);
     await ctx.db.delete(entry._id);
   }
+  const { seq, last, prior, clock, delta } = sequencer;
   await ctx.db.insert("protoLogPages", { field, first: doc.seq + 1, last: seq, rows: appended });
   const pages = await writes.pages(doc, tree);
   const spans = new Spans(ctx.db, field);
@@ -1202,6 +1232,56 @@ export const feed = query({
   handler: async (ctx, { field, after, limit }) => {
     const rows = await new Log(ctx.db, field).after(after, limit);
     return { entries: rows.map((row) => row.entry), seq: rows.at(-1)?.seq ?? after };
+  },
+});
+
+/** Queued records a preview places provisionally, at most. */
+const PREVIEW = 64;
+
+/**
+ * The feed (`feed`), and once it reaches the head, the field's queued records placed after it as
+ * the sequencer will place them, in queue order, nothing written: provisional entries a device
+ * renders until the sequenced ones confirm them (finding 67). A record's outcome is decided at its
+ * push, so a queued record's content is final; only its place can still move, when the sequencer
+ * takes records in another order than the queue listed them.
+ */
+export const preview = query({
+  args: { field: v.string(), after: v.number(), limit: v.number() },
+  returns: v.object({
+    entries: v.array(v.bytes()),
+    seq: v.number(),
+    provisional: v.array(v.object({ entry: v.bytes(), writer: v.bytes(), counter: v.number() })),
+  }),
+  handler: async (ctx, { field, after, limit }) => {
+    const rows = await new Log(ctx.db, field).after(after, limit);
+    const seq = rows.at(-1)?.seq ?? after;
+    const entries = rows.map((row) => row.entry);
+    const fields = new Fields(ctx.db);
+    const doc = await fields.row(field);
+    if (doc === null || seq < doc.seq) return { entries, seq, provisional: [] };
+    const queued = await ctx.db
+      .query("protoQueue")
+      .withIndex("by_field", (q) => q.eq("field", field))
+      .take(PREVIEW);
+    const sequencer = new Sequencer(
+      ctx.db,
+      doc,
+      fields.tree(doc.field, doc.top, doc.count, doc.head),
+    );
+    const provisional: { entry: ArrayBuffer; writer: ArrayBuffer; counter: number }[] = [];
+    for (const record of await Promise.all(queued.map((entry) => ctx.db.get(entry.record)))) {
+      if (record === null) continue;
+      // A record this read cannot place (its branch already below the log) ends the preview there:
+      // the batch that places it decides, and the feed carries the outcome.
+      const logged = await sequencer.place(record).catch(() => undefined);
+      if (logged === undefined) break;
+      provisional.push({
+        entry: buffer(logged.entry),
+        writer: record.writer,
+        counter: record.counter,
+      });
+    }
+    return { entries, seq, provisional };
   },
 });
 

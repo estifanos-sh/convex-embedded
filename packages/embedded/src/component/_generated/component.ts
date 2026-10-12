@@ -115,6 +115,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Name
       >;
+      preview: FunctionReference<
+        "query",
+        "internal",
+        { after: number; field: string; limit: number },
+        {
+          entries: Array<ArrayBuffer>;
+          provisional: Array<{
+            counter: number;
+            entry: ArrayBuffer;
+            writer: ArrayBuffer;
+          }>;
+          seq: number;
+        },
+        Name
+      >;
       read: FunctionReference<
         "query",
         "internal",
