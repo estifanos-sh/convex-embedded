@@ -15,7 +15,8 @@ use std::sync::Arc;
 use lsm::{Batch, Engine, FsIo, Next, Options, Order, Wake};
 use value::{Reader, Refusal, Writer as Bytes};
 use walker::{
-    Branch, Edit, Entries, Entry as GraphEntry, Length, Lv, Run as LogRun, Sequence, Source, Walker,
+    Branch, Edit, Entries, Entry as GraphEntry, History, Length, Lv, Run as LogRun, Sequence,
+    Source, Walker,
 };
 
 use crate::copy::Copy;
@@ -104,6 +105,9 @@ struct Meta {
     count: u32,
     /// Each pending record's counter and the last event it authored.
     pending: BTreeMap<u64, Lv>,
+    /// This writer's events since the field's events were last dropped, by their first: each
+    /// record's last event and the place it ranks at among concurrent insertions (`Ranked`).
+    own: BTreeMap<Lv, (Lv, Lv)>,
     /// Whether another writer's entry merged into the overlay while records were pending, so a
     /// prediction may have parted from the canonical order (§2.8).
     dirty: bool,
@@ -134,6 +138,12 @@ impl Meta {
             out.u64(*counter);
             out.u32(*last);
         }
+        out.count(self.own.len());
+        for (first, (last, place)) in &self.own {
+            out.u32(*first);
+            out.u32(*last);
+            out.u32(*place);
+        }
         out.bool(self.dirty);
         out.u64(self.archived);
         out.u32(self.root);
@@ -162,6 +172,10 @@ impl Meta {
         for _ in 0..reader.count()? {
             pending.insert(reader.u64()?, reader.u32()?);
         }
+        let mut own = BTreeMap::new();
+        for _ in 0..reader.count()? {
+            own.insert(reader.u32()?, (reader.u32()?, reader.u32()?));
+        }
         let dirty = reader.bool()?;
         let archived = reader.u64()?;
         let root = reader.u32()?;
@@ -174,6 +188,7 @@ impl Meta {
             top,
             count,
             pending,
+            own,
             dirty,
             archived,
             root,
@@ -308,7 +323,7 @@ impl Events {
     }
 
     fn history_dominators(&self, versions: &[Lv]) -> Vec<Lv> {
-        (self as &dyn Source<char>).history().dominators(versions)
+        History::new(self).dominators(versions)
     }
 }
 
@@ -322,17 +337,44 @@ impl Entries for Events {
     }
 }
 
-impl Source<char> for Events {
+/// The walker's events as the deployment's sequence ranks concurrent insertions into one gap
+/// (§2.8): another writer's event at its place in the log, where the feed appends entries in seq
+/// order; an own event of a pending record after every other; and an own event of a record the
+/// feed made canonical at the place the log stood at then, after every entry before it and before
+/// every entry since. Ranking own events by when they were authored would put a pending record
+/// before entries sequenced ahead of it, and every path that replays them would part from the
+/// deployment's `B` and from each other once canonical ops landed on that order.
+struct Ranked<'a> {
+    events: &'a Events,
+    own: &'a BTreeMap<Lv, (Lv, Lv)>,
+}
+
+impl<'a> Ranked<'a> {
+    const fn new(events: &'a Events, meta: &'a Meta) -> Self {
+        Self {
+            events,
+            own: &meta.own,
+        }
+    }
+}
+
+impl Source<char> for Ranked<'_> {
     fn entries(&self) -> &dyn Entries {
-        self
+        self.events
     }
 
     fn run(&self, version: Lv) -> Cow<'_, LogRun<char>> {
-        Cow::Owned(self.load(version).1)
+        Cow::Owned(self.events.load(version).1)
     }
 
     fn rank(&self, version: Lv) -> (u32, Lv) {
-        (0, version)
+        let place = self
+            .own
+            .range(..=version)
+            .next_back()
+            .filter(|(_, (last, _))| version <= *last)
+            .map_or(version, |(_, (_, place))| *place);
+        (place, version)
     }
 }
 
@@ -380,7 +422,8 @@ impl Field {
         self.view = Branch::rooted(Text::new(text), self.meta.frontier.clone(), self.meta.root);
         let pending: Vec<Lv> = self.meta.pending.values().copied().collect();
         if !pending.is_empty() {
-            self.view.merge(&self.events, &pending);
+            self.view
+                .merge(&Ranked::new(&self.events, &self.meta), &pending);
         }
     }
 
@@ -587,8 +630,10 @@ impl Device {
         };
         let mut batch = Batch::new();
         let parents = field.view.version.clone();
+        let first = field.meta.next;
         if let Some(last) = field.append(&mut batch, &parents, &record.changes, &removed) {
             field.meta.pending.insert(record.counter, last);
+            field.meta.own.insert(first, (last, Lv::MAX));
             batch.write(
                 key(&field.prefix, b'r', &record.counter.to_be_bytes()),
                 record.encode(),
@@ -602,7 +647,9 @@ impl Device {
         batch.write(REPLICA.to_vec(), replica.finish());
         Self::commit(&engine, batch)?;
         if let Some(last) = field.meta.pending.get(&record.counter).copied() {
-            field.view.merge(&field.events, &[last]);
+            field
+                .view
+                .merge(&Ranked::new(&field.events, &field.meta), &[last]);
         }
         self.counter = counter + 1;
         self.clock = clock + minted;
@@ -628,7 +675,7 @@ impl Device {
         };
         let content: Vec<char> = field.view.content.text.chars().collect();
         let image = Walker::render(
-            &field.events,
+            &Ranked::new(&field.events, &field.meta),
             &field.view.version,
             &content,
             Length::Rooted {
@@ -679,6 +726,7 @@ impl Device {
         field.events.next = 0;
         field.meta.next = 0;
         field.meta.frontier = Vec::new();
+        field.meta.own.clear();
         field.meta.root = field.meta.count;
         field.meta.dirty = false;
         batch.write(field.meta_key(), field.meta.encode());
@@ -734,6 +782,11 @@ impl Device {
                     field.reauthored.remove(&entry.counter);
                     batch.delete(key(&field.prefix, b'r', &entry.counter.to_be_bytes()));
                     if let Some(last) = field.meta.pending.remove(&entry.counter) {
+                        let next = field.meta.next;
+                        if let Some((_, (_, place))) = field.meta.own.range_mut(..=last).next_back()
+                        {
+                            *place = next;
+                        }
                         let mut both = field.meta.frontier.clone();
                         both.push(last);
                         field.meta.frontier = field.events.history_dominators(&both);
@@ -779,7 +832,9 @@ impl Device {
         batch.write(field.meta_key(), field.meta.encode());
         Self::commit(&engine, batch)?;
         if !merged.is_empty() {
-            field.view.merge(&field.events, &merged);
+            field
+                .view
+                .merge(&Ranked::new(&field.events, &field.meta), &merged);
         }
         Self::repair(field)?;
         Ok(own)
@@ -958,8 +1013,10 @@ impl Device {
                     }
                 }
             }
+            let first = field.meta.next;
             if let Some(last) = field.append(batch, &parents, &record.changes, &removed) {
                 field.meta.pending.insert(counter, last);
+                field.meta.own.insert(first, (last, Lv::MAX));
                 field.reauthored.insert(counter);
                 parents = vec![last];
             } else {
