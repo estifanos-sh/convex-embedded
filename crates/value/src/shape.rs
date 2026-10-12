@@ -64,6 +64,27 @@ impl Shape {
         Ok(fields)
     }
 
+    /// The [`Object::size`] of the row `bytes` encode under this shape, read off the bytes
+    /// without building the row.
+    pub fn measure(&self, bytes: &[u8]) -> Result<usize, Refusal> {
+        let width = self.names.len().div_ceil(8);
+        let mut input = Reader::new(bytes);
+        for _ in 0..width {
+            input.byte()?;
+        }
+        let mut size = 2;
+        for (index, name) in self.names.iter().enumerate() {
+            if bytes[index / 8] & (1 << (index % 8)) != 0 {
+                size += name.len() + 1 + Value::measure(&mut input)?;
+            }
+        }
+        for _ in 0..input.count()? {
+            size += input.slice()?.len() + 1 + Value::measure(&mut input)?;
+        }
+        input.finish()?;
+        Ok(size)
+    }
+
     pub fn write(&self, fields: &Object, out: &mut Writer) {
         self.write_without(fields, &[], out);
     }

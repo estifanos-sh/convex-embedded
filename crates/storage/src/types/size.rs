@@ -19,7 +19,13 @@ impl DocumentSize {
     /// [`Self::measure`] of a document holding `fields`.
     #[must_use]
     pub fn fields(fields: &Object, id: usize) -> usize {
-        fields.size() + Self::CREATION_BYTES + Self::id(id)
+        Self::sized(fields.size(), id)
+    }
+
+    /// [`Self::measure`] of a document whose fields measure `fields` bytes.
+    #[must_use]
+    pub const fn sized(fields: usize, id: usize) -> usize {
+        fields + Self::CREATION_BYTES + Self::id(id)
     }
 
     /// What an `_id` of a hosted id `length` characters long adds to a document (`"_id"`, its

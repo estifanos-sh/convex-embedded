@@ -85,42 +85,61 @@ impl Value {
     /// Reads past one value without building it: a caller that wants a few fields of a row skips
     /// the rest at the cost of their bytes, never of their allocations.
     pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
-        // Each open array or object, with how many values it has left; an object's values each
-        // follow their name.
-        let mut open: Vec<(bool, usize)> = vec![(false, 1)];
-        while let Some((named, left)) = open.last_mut() {
-            if *left == 0 {
-                open.pop();
-                continue;
-            }
-            *left -= 1;
-            if *named {
-                input.slice()?;
+        Self::measure(input).map(drop)
+    }
+
+    /// Reads past one value without building it, answering its [`Self::size`]: a row's Convex
+    /// size is read off its bytes. Only an array or object allocates, for the containers it
+    /// holds open.
+    pub fn measure(input: &mut Reader<'_>) -> Result<usize, Refusal> {
+        let mut bytes = 0;
+        // Each open array or object below the value, with how many values it has left; an
+        // object's values each follow their name.
+        let mut open: Vec<(bool, usize)> = Vec::new();
+        let mut top = true;
+        loop {
+            let named = match open.last_mut() {
+                Some((_, 0)) => {
+                    open.pop();
+                    continue;
+                }
+                Some((named, left)) => {
+                    *left -= 1;
+                    *named
+                }
+                None if top => {
+                    top = false;
+                    false
+                }
+                None => return Ok(bytes),
+            };
+            if named {
+                bytes += input.slice()?.len() + 1;
             }
             let at = input.at();
-            match input.byte()? {
-                Tag::NULL | Tag::FALSE | Tag::TRUE | Tag::COMMIT_TS => {}
+            bytes += match input.byte()? {
+                Tag::NULL | Tag::FALSE | Tag::TRUE => 1,
+                Tag::COMMIT_TS => 9,
                 Tag::INT64 => {
                     input.i64()?;
+                    9
                 }
                 Tag::FLOAT64 => {
                     input.f64()?;
+                    9
                 }
-                Tag::STRING | Tag::BYTES => {
-                    input.slice()?;
-                }
+                Tag::STRING | Tag::BYTES => 2 + input.slice()?.len(),
                 Tag::ARRAY => {
-                    let count = input.count()?;
-                    open.push((false, count));
+                    open.push((false, input.count()?));
+                    2
                 }
                 Tag::OBJECT => {
-                    let count = input.count()?;
-                    open.push((true, count));
+                    open.push((true, input.count()?));
+                    2
                 }
                 _ => return Err(input.refusal_at(at, "a value tag")),
-            }
+            };
         }
-        Ok(())
     }
 
     fn nested(input: &mut Reader<'_>, depth: usize) -> Result<Self, Refusal> {

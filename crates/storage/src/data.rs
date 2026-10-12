@@ -112,6 +112,12 @@ impl Data {
         self.shape.decode(bytes).map_err(refused)
     }
 
+    /// The size of the fields a stored row holds, as [`value::Object::size`] counts it, read off
+    /// its bytes.
+    pub(crate) fn measure(&self, bytes: &[u8]) -> Result<usize, StorageError> {
+        self.shape.measure(bytes).map_err(refused)
+    }
+
     /// The value at a dotted `path` of `fields`.
     pub(crate) fn path<'v>(fields: &'v Fields, path: &str) -> Option<&'v Value> {
         let mut segments = path.split('.');

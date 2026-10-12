@@ -10,7 +10,8 @@ use rustc_hash::FxHashSet;
 
 use super::documents::{doc_scan, doc_scan_run, page_merge_fields, TableRuntime};
 use super::{ColValue, StorageError, Txn, DEFAULT_READ_PAGE, READ_CAP};
-use crate::data::{Fields, Records};
+use crate::data::{Data, Fields, Records};
+use crate::keyspace::documents::{Doc, Hit};
 use crate::query::Filters;
 use crate::types::{Order, Page, Plan, PlanAnswer};
 
@@ -50,6 +51,20 @@ fn compare_keys(left: &[ColValue], right: &[ColValue], order: Order) -> Ordering
         Order::Asc => ascending,
         Order::Desc => ascending.reverse(),
     }
+}
+
+/// Sets `slot` to `key`, reusing what it holds.
+fn set(slot: &mut Option<Vec<ColValue>>, key: &[ColValue]) {
+    match slot {
+        Some(held) => key.clone_into(held),
+        None => *slot = Some(key.to_vec()),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn unread() -> StorageError {
+    StorageError::Invariant("a plan read a row without its document".to_owned())
 }
 
 enum Next {
@@ -96,12 +111,15 @@ impl<'p> Walk<'p> {
     }
 
     /// Visits one row in walk order; `Stop` once the walk ends before or at it.
+    /// `size` is the row's fields' size; `fields` the row built, which a walk with no filter
+    /// leaves unbuilt.
     fn visit(
         &mut self,
         key: &[ColValue],
         id: &str,
         creation_time: f64,
-        fields: &Fields,
+        size: usize,
+        fields: Option<&Fields>,
         hand: impl FnOnce(&mut Self),
     ) -> Result<Next, StorageError> {
         let plan = self.plan;
@@ -118,11 +136,11 @@ impl<'p> Walk<'p> {
             self.stopped = true;
             return Ok(Next::Stop);
         }
-        let size = crate::DocumentSize::fields(fields, 0);
+        let size = crate::DocumentSize::sized(size, 0);
         self.answer.read += 1;
         self.answer.bytes += size + plan.hosted;
         self.scanned += size + id.len();
-        self.answer.last = Some(key.to_vec());
+        set(&mut self.answer.last, key);
         if plan.page.is_some() {
             self.keys.push(key.to_vec());
         }
@@ -130,12 +148,14 @@ impl<'p> Walk<'p> {
             self.stopped = true;
             return Ok(Next::Stop);
         }
-        if !self
-            .filters
-            .passes(id, creation_time, fields)
-            .map_err(|refused| StorageError::Convex(refused.0))?
-        {
-            return Ok(Next::Go);
+        if let Some(fields) = fields {
+            if !self
+                .filters
+                .passes(id, creation_time, fields)
+                .map_err(|refused| StorageError::Convex(refused.0))?
+            {
+                return Ok(Next::Go);
+            }
         }
         hand(self);
         self.emitted += 1;
@@ -146,6 +166,13 @@ impl<'p> Walk<'p> {
         Ok(Next::Go)
     }
 
+    /// Hands on the store's row `hit` names, stored as `bytes`.
+    fn hand(&mut self, data: &Data, hit: &Hit, bytes: &[u8]) -> Result<(), StorageError> {
+        data.row(&mut self.rows, hit.id(), hit.creation_time, bytes)?;
+        self.answer.order.push(0);
+        Ok(())
+    }
+
     /// Visits the next staged row.
     fn staged(&mut self) -> Result<Next, StorageError> {
         let plan = self.plan;
@@ -154,11 +181,18 @@ impl<'p> Walk<'p> {
             return Ok(Next::Go);
         };
         let read = self.answer.read;
-        let next = self.visit(&row.key, &row.id, row.creation_time, &row.fields, |walk| {
-            walk.answer
-                .order
-                .push(u32::try_from(at + 1).unwrap_or(u32::MAX));
-        })?;
+        let next = self.visit(
+            &row.key,
+            &row.id,
+            row.creation_time,
+            row.fields.size(),
+            Some(&row.fields),
+            |walk| {
+                walk.answer
+                    .order
+                    .push(u32::try_from(at + 1).unwrap_or(u32::MAX));
+            },
+        )?;
         if self.answer.read > read {
             self.answer.staged = at + 1;
         }
@@ -199,6 +233,7 @@ impl Txn<'_> {
             .take
             .saturating_add(shadowed.len())
             .clamp(1, DEFAULT_READ_PAGE);
+        let replicated = runtime.def.placement == crate::types::TablePlacement::Replicated;
         let mut ids: Vec<String> = Vec::new();
         'store: loop {
             scan.after.clone_from(&after);
@@ -215,57 +250,56 @@ impl Txn<'_> {
                 .take(chunk)
                 .take_while(|(_, doc)| doc.is_some())
                 .count();
-            let mut docs = Vec::with_capacity(bodies);
-            for (hit, doc) in &hits[..bodies] {
-                if shadowed.contains(hit.id()) {
-                    continue;
-                }
-                let Some(doc) = doc else { continue };
-                docs.push((hit.id().to_owned(), runtime.layout.data.decode(&doc.data)?));
-            }
-            self.materialize_merge_rows_fields(
-                &runtime.def,
-                &rendered,
-                &mut docs,
-                super::dirty::Reader::Caller,
-            )?;
-            let mut decoded = docs.into_iter();
+            // A walk with no filter and nothing to render hands each row on as it is stored, so it
+            // builds none: it reads each row's size off its bytes.
+            let built = !rendered.is_empty() || !plan.filters.is_empty();
+            let docs = if built {
+                self.plan_rows(&runtime, &rendered, &shadowed, &hits[..bodies])?
+            } else {
+                Vec::new()
+            };
+            let mut decoded = docs.into_iter().map(|(_, fields)| fields);
             for (hit, doc) in &hits[..bodies] {
                 if let Next::Stop = walk.staged_before(&hit.columns)? {
                     break 'store;
                 }
                 if shadowed.contains(hit.id()) {
-                    after = Some(hit.columns.clone());
+                    set(&mut after, &hit.columns);
                     continue;
                 }
-                let (Some(doc), Some((_, fields))) = (doc, decoded.next()) else {
-                    return Err(StorageError::Invariant(
-                        "a plan read a row without its document".to_owned(),
-                    ));
+                let doc = doc.as_ref().ok_or_else(unread)?;
+                let (fields, size) = if built {
+                    let fields = decoded.next().ok_or_else(unread)?;
+                    let size = fields.size();
+                    (Some(fields), size)
+                } else {
+                    (None, runtime.layout.data.measure(&doc.data)?)
                 };
                 let read = walk.answer.read;
                 let mut written = Ok(());
-                let next =
-                    walk.visit(&hit.columns, hit.id(), hit.creation_time, &fields, |walk| {
-                        let bytes = if rendered.is_empty() {
-                            std::borrow::Cow::Borrowed(doc.data.as_slice())
-                        } else {
-                            std::borrow::Cow::Owned(
-                                runtime.layout.data.encode_without(&fields, &unbuilt),
-                            )
+                let next = walk.visit(
+                    &hit.columns,
+                    hit.id(),
+                    hit.creation_time,
+                    size,
+                    fields.as_ref(),
+                    |walk| {
+                        written = match &fields {
+                            Some(fields) if !rendered.is_empty() => walk.hand(
+                                &runtime.layout.data,
+                                hit,
+                                &runtime.layout.data.encode_without(fields, &unbuilt),
+                            ),
+                            _ => walk.hand(&runtime.layout.data, hit, &doc.data),
                         };
-                        written = runtime.layout.data.row(
-                            &mut walk.rows,
-                            hit.id(),
-                            hit.creation_time,
-                            &bytes,
-                        );
-                        walk.answer.order.push(0);
-                        ids.push(hit.id().to_owned());
-                    })?;
+                        if replicated {
+                            ids.push(hit.id().to_owned());
+                        }
+                    },
+                )?;
                 written?;
                 if walk.answer.read > read {
-                    after = Some(hit.columns.clone());
+                    set(&mut after, &hit.columns);
                 }
                 if let Next::Stop = next {
                     break 'store;
@@ -282,6 +316,32 @@ impl Txn<'_> {
             chunk = (chunk * 2).min(READ_CAP);
         }
         self.plan_answer(&runtime, walk, after, &ids)
+    }
+
+    /// The fields of the rows `hits` holds that no staged row shadows, with the collaborative
+    /// fields `rendered` names built.
+    fn plan_rows(
+        &self,
+        runtime: &TableRuntime,
+        rendered: &[crate::types::MergeFieldDef],
+        shadowed: &FxHashSet<&str>,
+        hits: &[(Hit, Option<Doc>)],
+    ) -> Result<Vec<(String, Fields)>, StorageError> {
+        let mut docs = Vec::with_capacity(hits.len());
+        for (hit, doc) in hits {
+            if shadowed.contains(hit.id()) {
+                continue;
+            }
+            let Some(doc) = doc else { continue };
+            docs.push((hit.id().to_owned(), runtime.layout.data.decode(&doc.data)?));
+        }
+        self.materialize_merge_rows_fields(
+            &runtime.def,
+            rendered,
+            &mut docs,
+            super::dirty::Reader::Caller,
+        )?;
+        Ok(docs)
     }
 
     fn plan_answer(
