@@ -108,6 +108,7 @@ impl EmbeddedStore {
             gate: Guarded::new(super::views::gate::Held::default()),
             closed: super::AtomicBool::new(false),
             stages: Guarded::new(FxHashMap::default()),
+            shapes: Guarded::new(FxHashMap::default()),
         };
         store.lock().validate_layout()?;
         if store.layout()? == Layout::Bootstrapped {
@@ -288,6 +289,35 @@ impl EmbeddedStore {
             )));
         }
         Ok(definition)
+    }
+
+    /// The id a page names `data`'s shape by, which this instance keeps for as long as it lives:
+    /// a reader asks for a shape's names after the page that named it, whatever the schema has
+    /// moved to since.
+    pub(super) fn shape_id(&self, data: &crate::data::Data) -> u32 {
+        self.shapes
+            .lock()
+            .entry(data.id())
+            .or_insert_with(|| Arc::clone(data.shape()));
+        data.id()
+    }
+
+    /// The names of the shape a page named by `id`.
+    pub(super) fn shape_names(&self, id: u32) -> Result<Vec<String>, StorageError> {
+        if id == 0 {
+            return Ok(Vec::new());
+        }
+        self.shapes
+            .lock()
+            .get(&id)
+            .map(|shape| {
+                shape
+                    .names()
+                    .iter()
+                    .map(|name| (**name).to_owned())
+                    .collect()
+            })
+            .ok_or_else(|| StorageError::Invariant(format!("no page named the shape {id}")))
     }
 
     pub(super) fn runtime(&self, table: &str) -> Result<Arc<TableRuntime>, StorageError> {

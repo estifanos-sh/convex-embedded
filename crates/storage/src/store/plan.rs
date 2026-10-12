@@ -380,13 +380,7 @@ impl Txn<'_> {
         answer.disclosed = filters.disclosed();
         let held: Vec<&str> = ids.iter().map(String::as_str).collect();
         answer.page = Page {
-            shape: runtime
-                .layout
-                .data
-                .names()
-                .iter()
-                .map(|name| (**name).to_owned())
-                .collect(),
+            shape: self.store().shape_id(&runtime.layout.data),
             rows: rows.finish(),
             next: None,
             versions: self.page_versions(&runtime.def.name, &held)?,

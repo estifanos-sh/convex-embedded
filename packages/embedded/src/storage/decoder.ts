@@ -1,8 +1,8 @@
-import { Rows } from "./rows";
+import { Rows, type RowShape } from "./rows";
 
 /** How a host turns a page's rows into documents: the one way its engine runs fastest. */
 export interface RowDecoder {
-  decode(shape: readonly string[], bytes: Uint8Array): Rows;
+  decode(shape: RowShape, bytes: Uint8Array): Rows;
 }
 
 /**
@@ -10,7 +10,7 @@ export interface RowDecoder {
  * (`audit/rust-client-spike.md`), where nothing that crosses to the artifact and back is faster.
  */
 export class ScriptDecoder implements RowDecoder {
-  decode(shape: readonly string[], bytes: Uint8Array): Rows {
+  decode(shape: RowShape, bytes: Uint8Array): Rows {
     return Rows.decode(shape, bytes);
   }
 }

@@ -9,6 +9,7 @@ import {
   type NativeMerge,
 } from "./call";
 import { type RowDecoder, ScriptDecoder } from "./decoder";
+import { Shapes } from "./shapes";
 import { Host } from "./host";
 import { type Dialer, SocketTransport } from "./socket";
 import type { Transfer } from "./transfer";
@@ -153,6 +154,7 @@ export class NativeStore implements StoreBinding {
     const origin = native.origin();
     const mutation = native.mutation();
     const doc = native.doc();
+    const shapes = new Shapes(decoder, doc);
     const filter = native.filter();
     const merge = native.merge();
     const wal = native.wal();
@@ -208,22 +210,22 @@ export class NativeStore implements StoreBinding {
     this.doc = {
       // A point read is answered on the calling thread under the store's lock: a sequential run
       // of gets never waits on the store thread's queue.
-      read: (table, ids, merge) => decodeRows(decoder, doc.read(table, ids, merge), ids),
+      read: (table, ids, merge) => decodeRows(shapes, doc.read(table, ids, merge), ids),
       held: (table, id, fields) => doc.held(table, id, fields),
       rows: {
         read: (table, ids, times, fields) =>
-          decodePage(decoder, doc.rowsRead(table, ids, times, fields)).docs,
+          decodePage(shapes, doc.rowsRead(table, ids, times, fields)).docs,
       },
       step: () => doc.step(),
       batch: {
         read: (requests) =>
           doc
             .readBatch(requests.map(encodeDocRead))
-            .then((answers) => decodeDocAnswers(decoder, answers)),
+            .then((answers) => decodeDocAnswers(shapes, answers)),
       },
       version: { read: async (table, id) => maybe(await doc.versionRead(table, id)) },
-      page: { read: async (spec) => decodePage(decoder, await doc.pageRead(encodeSpec(spec))) },
-      plan: { read: async (spec) => decodePlan(decoder, await doc.planRead(encodePlanSpec(spec))) },
+      page: { read: async (spec) => decodePage(shapes, await doc.pageRead(encodeSpec(spec))) },
+      plan: { read: async (spec) => decodePlan(shapes, await doc.planRead(encodePlanSpec(spec))) },
       filter: {
         read: (filters, rows) => filter.read(filters.map(encodeFilter), rows.map(encodeDocData)),
       },
@@ -231,12 +233,12 @@ export class NativeStore implements StoreBinding {
       search: {
         read: async (spec, rows, merge) => {
           const ranked = await doc.searchRead(encodeSearchSpec(spec), rows, merge);
-          return { ...ranked, page: decodePage(decoder, ranked.page) };
+          return { ...ranked, page: decodePage(shapes, ranked.page) };
         },
         rows: {
           read: async (table, ids, times, version, merge) => {
             const page = await doc.searchRowsRead(table, ids, times, version, merge);
-            return page === null ? undefined : decodePage(decoder, page);
+            return page === null ? undefined : decodePage(shapes, page);
           },
         },
       },

@@ -211,6 +211,8 @@ pub struct EmbeddedStore {
     closed: AtomicBool,
     /// The file bytes this instance is streaming in, by content id.
     stages: Guarded<FxHashMap<u64, content::Stage>>,
+    /// Every shape a page has named, by id (`Txn::shape_id`).
+    shapes: Guarded<FxHashMap<u32, Arc<value::Shape>>>,
 }
 
 fn durable_doc_data(table: &TableDef, data: value::Value, keep: &[String]) -> value::Value {

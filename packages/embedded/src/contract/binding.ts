@@ -241,13 +241,13 @@ export const BINDING_DECLARATION = {
     },
     Page: {
       fields: {
-        shape: "str[]",
+        shape: "u32",
         records: "bytes",
         next: "Scalar[]?",
         versions: "i64{}",
       },
     },
-    Row: { fields: { shape: "str[]", records: "bytes" } },
+    Row: { fields: { shape: "u32", records: "bytes" } },
     SearchRanked: {
       fields: {
         ids: "str[]",
@@ -580,6 +580,7 @@ export const BINDING_DECLARATION = {
       args: { table: "str", ids: "str[]", times: "f64[]", merge: "str[]" },
       returns: "Page",
     },
+    "doc.shapeRead": { mode: "sync", args: { shape: "u32" }, returns: "str[]" },
     "doc.held": {
       mode: "sync",
       args: { table: "str", id: "str", fields: "str[]" },

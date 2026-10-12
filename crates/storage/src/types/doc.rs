@@ -202,7 +202,8 @@ pub enum DocAnswer {
 /// when the scan is exhausted.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Page {
-    pub shape: Vec<String>,
+    /// The id of the shape the rows are written under, whose names `Doc::names` answers.
+    pub shape: u32,
     pub rows: Vec<u8>,
     /// The key past which the next page starts, one value per physical order column (`index
     /// columns…, creation_time_ms, id`), when more rows follow.
@@ -217,7 +218,7 @@ impl Page {}
 /// One document as the row its table stores, framed as [`Page::rows`] frames each of its rows.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Row {
-    pub shape: Vec<String>,
+    pub shape: u32,
     pub row: Vec<u8>,
 }
 

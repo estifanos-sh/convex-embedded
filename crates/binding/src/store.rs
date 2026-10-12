@@ -1197,6 +1197,10 @@ impl Handler for EmbeddedStore {
         Page::try_from(self.doc().rows(&table, &rows, &merge)?)
     }
 
+    fn doc_shape_read(&self, shape: u32) -> Result<Vec<String>, Failure> {
+        Ok(self.doc().names(shape)?)
+    }
+
     fn doc_held(
         &self,
         table: String,

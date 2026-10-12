@@ -341,11 +341,7 @@ impl Txn<'_> {
             self.merged_rows(table, &fields, kept, data, &mut rows)?;
         }
         Ok(Page {
-            shape: data
-                .names()
-                .iter()
-                .map(|name| (**name).to_owned())
-                .collect(),
+            shape: self.store().shape_id(data),
             rows: rows.finish(),
             next,
             versions: self.page_versions(&table.name, &ids)?,
@@ -510,7 +506,7 @@ impl Txn<'_> {
         table: &str,
         ids: &[String],
         fields: Option<&[String]>,
-    ) -> Result<(Vec<String>, Records), StorageError> {
+    ) -> Result<(u32, Records), StorageError> {
         let table = self.store().runtime(table)?;
         debug_assert!(Ident::decode(&table.def.name).is_ok());
         let docs = self.documents(&table, |documents| {
@@ -537,12 +533,7 @@ impl Txn<'_> {
                 data.row(&mut rows, id, doc.creation_time, &data.encode(&fields))?;
             }
         }
-        let shape = data
-            .names()
-            .iter()
-            .map(|name| (**name).to_owned())
-            .collect();
-        Ok((shape, rows))
+        Ok((self.store().shape_id(data), rows))
     }
 
     pub(super) fn commit_ts_allocate(&self) -> Result<i64, StorageError> {

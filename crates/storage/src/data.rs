@@ -2,6 +2,7 @@
 //! under its table's [`Shape`], without `_id` and `_creationTime`, which its key holds. Nothing on
 //! the device path parses JSON: a read decodes the row once into the document [`Value`].
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use value::{Reader, Refusal, Shape, Tag, Value, Writer};
@@ -27,10 +28,16 @@ fn not_object() -> StorageError {
     StorageError::Unsatisfiable("stored document data must be an object".to_owned())
 }
 
+/// The id the next table codec takes: each is told apart in this instance of the artifact by its
+/// own, which a page names its shape by. `0` is the empty shape's.
+static SHAPES: AtomicU32 = AtomicU32::new(1);
+
 /// The codec of one table's rows.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Data {
-    shape: Shape,
+    shape: Arc<Shape>,
+    /// The shape's id: a page names its rows' shape by it, and a reader asks for the names once.
+    id: u32,
     /// The top-level fields the declared columns read, in ascending order, each once.
     heads: Vec<Arc<str>>,
 }
@@ -62,13 +69,18 @@ impl Data {
         heads.sort_unstable();
         heads.dedup();
         Self {
-            shape: Shape::new(names),
+            shape: Arc::new(Shape::new(names)),
+            id: SHAPES.fetch_add(1, Ordering::Relaxed),
             heads,
         }
     }
 
-    pub(crate) fn names(&self) -> &[Arc<str>] {
-        self.shape.names()
+    pub(crate) const fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub(crate) const fn shape(&self) -> &Arc<Shape> {
+        &self.shape
     }
 
     /// Appends a document stored as `bytes` to a page's rows as [`crate::Page::rows`] reads it.

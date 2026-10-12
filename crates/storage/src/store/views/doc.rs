@@ -66,6 +66,11 @@ impl Doc<'_> {
         self.store.snapshot(|txn| txn.doc_rows(table, rows, fields))
     }
 
+    /// The names of the shape a page named by `shape`, in the order its rows hold them.
+    pub fn names(&self, shape: u32) -> Result<Vec<String>, StorageError> {
+        self.store.shape_names(shape)
+    }
+
     /// Which of `fields` of the row the store holds a manifest of, from one snapshot.
     pub fn held(
         &self,

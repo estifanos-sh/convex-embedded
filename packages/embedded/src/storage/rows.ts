@@ -18,6 +18,35 @@ const BINARY = 1;
 const SYSTEM_SIZE = 2 + (ID.length + 1 + 2) + (CREATION_TIME.length + 1 + 9);
 
 /**
+ * The names a table's rows carry their fields under (`Shape` in `crates/value`), with what reading
+ * a row under them needs, built once for every page that names it: the order a row's fields are
+ * placed in (the shape's, with the id and creation time among them), each name's part of a
+ * document's Convex size, and the names joined by NULs as a native walk takes them.
+ */
+export class RowShape {
+  readonly plan: readonly number[];
+  readonly sizes: readonly number[];
+  readonly joined: string;
+
+  constructor(readonly names: readonly string[]) {
+    const plan: number[] = [];
+    const system: [string, number][] = [
+      [CREATION_TIME, PLACE_CREATION_TIME],
+      [ID, PLACE_ID],
+    ];
+    let next = 0;
+    for (let index = 0; index < names.length; index++) {
+      while (next < system.length && system[next][0] < names[index]) plan.push(system[next++][1]);
+      plan.push(index);
+    }
+    while (next < system.length) plan.push(system[next++][1]);
+    this.plan = plan;
+    this.sizes = names.map((name) => DocumentSize.utf8(name) + 1);
+    this.joined = names.join("\0");
+  }
+}
+
+/**
  * A page's documents as the artifact hands them over: each one the row its table stores
  * (`Page` in `crates/storage`, `Shape` in `crates/value`), its strings gathered in the page's
  * text, which decodes in one call (`data::Records`), decoded once into a frozen document whose
@@ -32,10 +61,8 @@ export class Rows {
     readonly cost: number | undefined,
   ) {}
 
-  static decode(shape: readonly string[], bytes: Uint8Array): Rows {
-    const plan = Rows.plan(shape);
-    const names = shape.map((name) => DocumentSize.utf8(name) + 1);
-    const width = (shape.length + 7) >> 3;
+  static decode({ names, plan, sizes }: RowShape, bytes: Uint8Array): Rows {
+    const width = (names.length + 7) >> 3;
     const bitmap = new Uint8Array(width);
     const input = new Reader(bytes);
     input.records();
@@ -48,7 +75,7 @@ export class Rows {
       const creationTime = input.f64();
       const end = input.part();
       for (let at = 0; at < width; at++) bitmap[at] = input.byte();
-      const unused = width * 8 - shape.length;
+      const unused = width * 8 - names.length;
       if (width > 0 && bitmap[width - 1] >> (8 - unused) !== 0) {
         input.refuse("a presence bitmap within the shape");
       }
@@ -64,13 +91,13 @@ export class Rows {
           doc[CREATION_TIME] = creationTime;
           size += 58;
         } else if ((bitmap[step >> 3] & (1 << (step & 7))) !== 0) {
-          const name = shape[step];
+          const name = names[step];
           const held = input.held();
           Value.put(doc, name, held.value);
           if (held.binary) shareable = false;
           else nested = Math.max(nested, held.depth);
           size += 24 + name.length * 2 + (held.binary ? 0 : held.bytes);
-          measured += names[step] + held.size;
+          measured += sizes[step] + held.size;
         }
       }
       const extra = input.count();
@@ -80,7 +107,7 @@ export class Rows {
           const name = input.str();
           measured += input.measured + 1;
           if (last !== undefined && last >= name) input.refuse("extra fields in ascending order");
-          if (shape.includes(name)) input.refuse("an extra field the shape does not hold");
+          if (names.includes(name)) input.refuse("an extra field the shape does not hold");
           last = name;
           const held = input.held();
           Value.put(doc, name, held.value);
@@ -143,22 +170,6 @@ export class Rows {
     if (value === commitTsPlaceholder) return;
     for (const entry of Object.values(value)) Rows.frozen(entry);
     Object.freeze(value);
-  }
-
-  /** The order a row's fields are placed in: the shape's, with the id and creation time among them. */
-  private static plan(shape: readonly string[]): number[] {
-    const plan: number[] = [];
-    const system: [string, number][] = [
-      [CREATION_TIME, PLACE_CREATION_TIME],
-      [ID, PLACE_ID],
-    ];
-    let next = 0;
-    for (let index = 0; index < shape.length; index++) {
-      while (next < system.length && system[next][0] < shape[index]) plan.push(system[next++][1]);
-      plan.push(index);
-    }
-    while (next < system.length) plan.push(system[next++][1]);
-    return plan;
   }
 
   /** The document with its fields in ascending name order, as a row with extra fields needs. */

@@ -1,7 +1,7 @@
 import { commitTsPlaceholder } from "../lib/commit";
 import { EmbeddedInvariantError } from "../lib/error";
 import type { RowDecoder } from "../storage/decoder";
-import { Rows } from "../storage/rows";
+import { Rows, type RowShape } from "../storage/rows";
 
 /** The JSI host function both modules install (`cpp/ConvexEmbeddedRows.cpp`). */
 export interface NativeRows {
@@ -23,8 +23,8 @@ export interface NativeRows {
 export class JsiDecoder implements RowDecoder {
   constructor(private readonly native: NativeRows) {}
 
-  decode(shape: readonly string[], bytes: Uint8Array): Rows {
-    const built = this.native.docs(shape.join("\0"), bytes, commitTsPlaceholder);
+  decode(shape: RowShape, bytes: Uint8Array): Rows {
+    const built = this.native.docs(shape.joined, bytes, commitTsPlaceholder);
     if (typeof built === "string") throw new EmbeddedInvariantError(built);
     return Rows.built(built[0], built[1]);
   }
