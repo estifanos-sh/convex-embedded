@@ -1,16 +1,14 @@
 /**
- * The deployment's push of one text record under model A (protocol §2.2, §4.2, §4.4): the
- * handler reads the record's base `B` (canonical(S) and the replica's own entries past S), the
- * push compiles the handler's write `W` against that same `B`, merges the record's changes when
- * the compile reproduces them byte for byte and the run's compile under the deployment's writer
- * otherwise (Head), and emits the canonical entry: its ops at the head, each with the ids it
- * expects and mints, read from and applied to the visible tree (`pages.ts`) at the cost of the
- * pages they touch.
- *
- * When no other writer's entry stands past `S`, `B` is the head's text and the push reads no log.
- * Otherwise the walker reads the canonical history as one writer's branch sees it (§4.4): every
- * other writer's entry is its canonical ops, applied in seq order on the prefix before it, and
- * only this writer's own entries keep the bases they were authored against.
+ * The deployment's half of a text record under model A (protocol §2.2, §4.2, §4.4), in the
+ * sequenced push: the push compiles the handler's write `W` against the `B` it read (canonical(S)
+ * from the immutable copy, with the writer's own merged records past S merged on top by the
+ * walker), merging the record's changes when the compile reproduces them byte for byte and
+ * authoring the run's compile under the deployment's writer otherwise (Head). The sequencer then
+ * places it: merged with every other writer's entry since its base on its writer's branch (§4.4),
+ * where every other writer's entry is its canonical ops in seq order and only this writer's own
+ * entries keep the bases they were authored against, and emitted as the next canonical entry, its
+ * ops at the head with the ids they expect and mint, read from and applied to the visible tree
+ * (`pages.ts`) at the cost of the pages they touch.
  */
 import { EmbeddedInvariantError } from "../../lib/error";
 import { type Entries, type Entry as GraphEntry, History } from "../history";
@@ -20,7 +18,6 @@ import { type Out, Walker } from "../walker";
 import { Diff } from "./diff";
 import { Scalar, Writer } from "./id";
 import { type Change, Entry, type Op, Record } from "./op";
-import { Bytes, Read } from "./codec";
 import { Delta, scalars } from "./delta";
 import type { Tree } from "./pages";
 import { Run } from "./visible";
@@ -87,69 +84,6 @@ export interface Branch {
   readonly floor: number;
 }
 
-/**
- * A branch as `prepare` hands it to `commit` beside `B`: the log rows the render read, so the
- * merge reads them once (finding 22).
- */
-export class Handoff {
-  static encode(branch: Branch): Uint8Array {
-    const out = new Bytes();
-    out.u64(branch.length);
-    out.u64(branch.floor);
-    out.u64(branch.logged.length);
-    for (const row of branch.logged) {
-      out.u64(row.seq);
-      out.u64(row.base);
-      out.bytes(row.writer);
-      out.u64(row.counter);
-      Handoff.#optional(out, row.changes);
-      Handoff.#optional(out, row.removed === undefined ? undefined : encoder.encode(row.removed));
-      out.bytes(row.entry);
-      out.str(row.erased);
-      out.u64(row.length);
-    }
-    return out.finish();
-  }
-
-  static decode(bytes: Uint8Array): Branch {
-    const read = new Read(bytes);
-    const length = read.u64();
-    const floor = read.u64();
-    const logged: Logged[] = [];
-    for (let count = read.u64(), at = 0; at < count; at++) {
-      const seq = read.u64();
-      const base = read.u64();
-      const writer = read.bytes();
-      const counter = read.u64();
-      const changes = read.byte() === 1 ? read.bytes() : undefined;
-      const removed = read.byte() === 1 ? decoder.decode(read.bytes()) : undefined;
-      logged.push({
-        seq,
-        base,
-        writer,
-        counter,
-        changes,
-        removed,
-        entry: read.bytes(),
-        erased: read.str(),
-        length: read.u64(),
-      });
-    }
-    read.finish();
-    return { length, floor, logged };
-  }
-
-  static #optional(out: Bytes, value: Uint8Array | undefined): void {
-    if (value === undefined) out.byte(0);
-    else {
-      out.byte(1);
-      out.bytes(value);
-    }
-  }
-}
-
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
 const unknown = new Scalar(new Writer(new Uint8Array(17)), 0);
 
 /** Each insert's first scalar when `changes` mint their writer's clock from `first`, in order. */
@@ -352,39 +286,12 @@ export class Push {
     return floor + 1;
   }
 
-  /** How many scalars an entry adds to the visible length. */
-  static grows(logged: Logged): number {
-    let grows = 0;
-    for (const op of Entry.decode(logged.entry).ops)
-      grows += op.kind === "delete" ? -op.len : scalars(op.text);
-    return grows;
-  }
-
   static changes(ops: readonly Op[]): Change[] {
     return ops.map((op) =>
       op.kind === "delete"
         ? { kind: "delete", rank: op.rank, len: op.len }
         : { kind: "insert", rank: op.rank, text: op.text },
     );
-  }
-
-  /** `B`, the text the record's handler reads, from the head's text `head`. */
-  base(base: number, head: string): string {
-    const logs = this.#logs;
-    if (logs === undefined) return head;
-    const content = Array.from(head, (ch): Element => ({ ch, id: unknown }));
-    const rendered = Walker.render(
-      logs,
-      logs.frontier,
-      content,
-      { root: this.#length },
-      logs.version(base),
-    );
-    if (rendered === undefined)
-      throw new EmbeddedInvariantError(
-        `proto: a base did not render (base ${base}, floor ${logs.floor}, length ${this.#length}, head ${Array.from(head).length}, seq ${this.seq}, version ${JSON.stringify(logs.version(base))}, frontier ${JSON.stringify(logs.frontier)}, next ${logs.next})`,
-      );
-    return rendered.map((element) => element.ch).join("");
   }
 
   /**
@@ -400,14 +307,6 @@ export class Push {
       changes,
       removed: Diff.removed(base, changes),
     };
-  }
-
-  /** Commit `record`, whose handler wrote `written` against `base`, the `B` it read. */
-  async commit(record: Record, base: string, written: string): Promise<Committed | undefined> {
-    const compiled = Push.compile(record, base, written);
-    return compiled === undefined
-      ? undefined
-      : await this.sequence(record.counter, record.base, record.clock, compiled);
   }
 
   /**

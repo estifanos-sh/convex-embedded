@@ -33,7 +33,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           pending: Array<number>;
           writer: ArrayBuffer;
         },
-        { digest: string; text: string },
+        { digest: string; needs: number; text: string },
         Name
       >;
       close: FunctionReference<
@@ -41,23 +41,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { hold: string },
         null,
-        Name
-      >;
-      commit: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          acked: number;
-          base: string;
-          branch?: ArrayBuffer;
-          digest: string;
-          field: string;
-          record: ArrayBuffer;
-          seq: number;
-          writer: ArrayBuffer;
-          written: string;
-        },
-        { outcome: string; readyThrough: number; seq: number },
         Name
       >;
       create: FunctionReference<
@@ -75,6 +58,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           base: string;
           digest: string;
           field: string;
+          needs: number;
           record: ArrayBuffer;
           writer: ArrayBuffer;
           written: string;
@@ -102,13 +86,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Name
       >;
-      prepare: FunctionReference<
-        "query",
-        "internal",
-        { base: number; field: string; writer: ArrayBuffer },
-        { branch?: ArrayBuffer; digest: string; seq: number; text: string },
-        Name
-      >;
       read: FunctionReference<
         "query",
         "internal",
@@ -128,12 +105,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { field: string },
         null | {
-          base: number;
           count: number;
           dropped: number;
           floor: number;
           level: null | number;
-          levels: Array<{ bytes: number; pushes: number }>;
           pages: number;
           reused: number;
           root: ArrayBuffer;

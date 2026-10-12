@@ -39,10 +39,10 @@ import { Wire } from "./linear/wire";
  *   is still in flight, and its latency runs from its arrival until its push settles. As
  *   `proto-converge`, every device must end equal to the deployment.
  *
- * With `EMBEDDED_PROTO_SEQUENCER=1` every keystroke goes through the sequencer spike instead
- * (`proto:enqueue`): its push decides the outcome against `B` from the immutable copy and queues
- * the record, and a scheduled batch places it. Beside each push's latency the report then gives
- * each keystroke's canonical latency, until its own entry reached its device through the feed.
+ * Every keystroke goes through the sequenced push (finding 30): its push decides the outcome
+ * against `B` from the immutable copy and queues the record, and the field's sequencer chain, an
+ * action, places it. Beside each push's latency the report gives each keystroke's canonical
+ * latency, until its own entry reached its device through the feed.
  *
  * A socket the deployment closes because a push lost its optimistic concurrency retries (1013,
  * `OptimisticConcurrencyControlFailure`) is opened again at once, not after the client's
@@ -61,7 +61,6 @@ const operations = Number(env.EMBEDDED_LINEAR_OPERATIONS ?? 200);
 const run = Number(env.EMBEDDED_PROTO_RUN ?? 1);
 const out = env.EMBEDDED_LINEAR_OUT;
 const typists = /^proto-typists-(\d+)$/.exec(workload ?? "")?.[1];
-const sequencer = env.EMBEDDED_PROTO_SEQUENCER === "1";
 const stores = env.EMBEDDED_LINEAR_STORES ?? join(process.cwd(), "node_modules/.cache/replication");
 const binary = env.EMBEDDED_PROTO_DEVICE;
 if (url === undefined || workload === undefined || binary === undefined)
@@ -73,7 +72,6 @@ const create = makeFunctionReference<"mutation">("proto:create");
 const seed = makeFunctionReference<"mutation">("proto:seed");
 const type = makeFunctionReference<"mutation">("proto:type");
 const shout = makeFunctionReference<"mutation">("proto:shout");
-const enqueue = makeFunctionReference<"mutation">("proto:enqueue");
 const feed = makeFunctionReference<"query">("proto:feed");
 const open = makeFunctionReference<"mutation">("proto:open");
 const read = makeFunctionReference<"query">("proto:read");
@@ -355,7 +353,7 @@ class Device {
     const counter = Number(authored.counter);
     this.#born.set(counter, arrived);
     held.len = Number(authored.len);
-    const settled = (await this.#client!.mutation(sequencer ? enqueue : handler, {
+    const settled = (await this.#client!.mutation(handler, {
       field,
       writer: this.#writer,
       base: Number(authored.base),
@@ -364,7 +362,7 @@ class Device {
       remove,
       text,
       acked: this.#acked,
-      ...(sequencer ? { pending: authored.pending } : {}),
+      pending: authored.pending,
     })) as Settled;
     this.#acked = Math.max(this.#acked, counter);
     if (settled.outcome !== "merge") {
@@ -627,6 +625,20 @@ for (const into of fields) {
               sample: archive
                 .map((text, at) => [text, images[at]])
                 .find(([text, image]) => image !== undefined && text !== image),
+              all: archive.flatMap((text, at) => {
+                const image = images[at];
+                if (image === undefined || image === text) return [];
+                let first = 0;
+                while (first < text.length && text[first] === image[first]) first++;
+                return [
+                  {
+                    at,
+                    archived: text.slice(first, first + 12),
+                    shown: image.slice(first, first + 12),
+                    lengths: [text.length, image.length],
+                  },
+                ];
+              }),
             },
           }),
       reauthored: device.reauthored,
@@ -666,7 +678,6 @@ const report = {
   rows: [row],
   timed: [epoch(started), epoch(ended)],
   wire: { sent: wire.sent, received: wire.received },
-  sequencer,
   ...(latencies.length === 0 ? {} : { latency: quantiles(latencies) }),
   ...(canonical.length === 0 ? {} : { canonical: quantiles(canonical) }),
   closes: devices.reduce((sum, device) => sum + device.closes, 0),

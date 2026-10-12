@@ -1,5 +1,10 @@
-import { mutationGeneric, queryGeneric } from "convex/server";
-import { v } from "convex/values";
+import {
+  type GenericDataModel,
+  type GenericMutationCtx,
+  mutationGeneric,
+  queryGeneric,
+} from "convex/server";
+import { type ObjectType, v } from "convex/values";
 
 import { components } from "../../../../../demos/app/convex/_generated/api";
 
@@ -19,7 +24,7 @@ export const seed = mutationGeneric({
   handler: (ctx, args) => ctx.runMutation(components.embedded.proto.seed, args),
 });
 
-const keystroke = {
+const keystrokeArgs = {
   field: v.string(),
   writer: v.bytes(),
   base: v.number(),
@@ -29,27 +34,47 @@ const keystroke = {
   text: v.string(),
   /** The newest counter whose answer the device holds: its receipts retire (§P6). */
   acked: v.number(),
+  /** The device's merged records the field at `base` lacks, by counter. */
+  pending: v.array(v.number()),
 };
+type Keystroke = ObjectType<typeof keystrokeArgs>;
 
-/** One keystroke: `remove` characters at `pos` replaced by `text`, as the device's handler did. */
+/**
+ * The keystroke's handler (model A): it reads `B`, the field at the record's base with the
+ * device's merged records still `pending` on top, writes `remove` characters at `pos` replaced by
+ * `write(text)`, and the component compiles that against `B`, decides merge, Head or none, and
+ * queues the record for its field's sequencer.
+ */
+async function keystroke(
+  ctx: GenericMutationCtx<GenericDataModel>,
+  args: Keystroke,
+  write: (text: string) => string,
+): Promise<unknown> {
+  const { field, writer, base, record, pos, remove, text, acked, pending } = args;
+  const read = await ctx.runQuery(components.embedded.proto.ahead, {
+    field,
+    writer,
+    base,
+    pending,
+  });
+  const chars = Array.from(read.text);
+  chars.splice(Math.min(pos, chars.length), remove, write(text));
+  return ctx.runMutation(components.embedded.proto.enqueue, {
+    field,
+    writer,
+    record,
+    base: read.text,
+    digest: read.digest,
+    written: chars.join(""),
+    acked,
+    needs: read.needs,
+  });
+}
+
+/** One keystroke, written as the device wrote it. */
 export const type = mutationGeneric({
-  args: keystroke,
-  handler: async (ctx, { field, writer, base, record, pos, remove, text, acked }) => {
-    const read = await ctx.runQuery(components.embedded.proto.prepare, { field, writer, base });
-    const chars = Array.from(read.text);
-    chars.splice(Math.min(pos, chars.length), remove, text);
-    return ctx.runMutation(components.embedded.proto.commit, {
-      field,
-      writer,
-      record,
-      base: read.text,
-      seq: read.seq,
-      digest: read.digest,
-      branch: read.branch,
-      written: chars.join(""),
-      acked,
-    });
-  },
+  args: keystrokeArgs,
+  handler: (ctx, args) => keystroke(ctx, args, (text) => text),
 });
 
 /**
@@ -58,51 +83,8 @@ export const type = mutationGeneric({
  * stands (Head, finding 4).
  */
 export const shout = mutationGeneric({
-  args: keystroke,
-  handler: async (ctx, { field, writer, base, record, pos, remove, text, acked }) => {
-    const read = await ctx.runQuery(components.embedded.proto.prepare, { field, writer, base });
-    const chars = Array.from(read.text);
-    chars.splice(Math.min(pos, chars.length), remove, text.toUpperCase());
-    return ctx.runMutation(components.embedded.proto.commit, {
-      field,
-      writer,
-      record,
-      base: read.text,
-      seq: read.seq,
-      digest: read.digest,
-      branch: read.branch,
-      written: chars.join(""),
-      acked,
-    });
-  },
-});
-
-/**
- * The keystroke through the sequencer (the spike): the handler reads `B` from the copy at its
- * base, with the device's merged records still `pending` on top, and the component queues the
- * compiled write for the sequencer, which places it in a batch of its own transaction.
- */
-export const enqueue = mutationGeneric({
-  args: { ...keystroke, pending: v.array(v.number()) },
-  handler: async (ctx, { field, writer, base, record, pos, remove, text, acked, pending }) => {
-    const read = await ctx.runQuery(components.embedded.proto.ahead, {
-      field,
-      writer,
-      base,
-      pending,
-    });
-    const chars = Array.from(read.text);
-    chars.splice(Math.min(pos, chars.length), remove, text);
-    return ctx.runMutation(components.embedded.proto.enqueue, {
-      field,
-      writer,
-      record,
-      base: read.text,
-      digest: read.digest,
-      written: chars.join(""),
-      acked,
-    });
-  },
+  args: keystrokeArgs,
+  handler: (ctx, args) => keystroke(ctx, args, (text) => text.toUpperCase()),
 });
 
 export const stats = queryGeneric({
