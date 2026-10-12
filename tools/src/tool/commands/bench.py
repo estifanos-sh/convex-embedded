@@ -22,10 +22,14 @@ from tool.bench.provenance import Provenance
 from tool.bench.quiet import Monitor
 from tool.bench.revisions import Revisions
 from tool.bench.runs import Runs, Schedule
+from tool.bench.target import Target
 from tool.bench.traces import Traces
 from tool.commands.build import Build
+from tool.commands.dev import Dev
 from tool.core.backend import Backend
+from tool.core.checkout import Checkout
 from tool.core.command import Command
+from tool.core.deployments import Deployments
 from tool.core.error import FailureError
 
 if TYPE_CHECKING:
@@ -59,15 +63,16 @@ class Host(StrEnum):
 
 
 class Venue(StrEnum):
-    """What a Node race runs beside: the store alone, or a private local Convex backend."""
+    """What a Node race runs beside: the store, a private local backend or the dev deployment."""
 
     DEVICE = "device"
     BACKEND = "backend"
+    DEV = "dev"
 
     def check(self, host: Host) -> None:
         """Refuse a backend venue anywhere but the Node addon."""
-        if self is Venue.BACKEND and host is not Host.NODE:
-            raise FailureError(what="tool bench --venue backend", detail="it runs on --host node")
+        if self is not Venue.DEVICE and host is not Host.NODE:
+            raise FailureError(what=f"tool bench --venue {self}", detail="it runs on --host node")
 
 
 class Browser(StrEnum):
@@ -253,7 +258,9 @@ class Bench(Command):
                     "What a Node race runs beside: the store alone (device), or a private local "
                     "Convex backend on free ports the bench's application is deployed to, which "
                     "the replication workloads measure against and which is stopped when they end "
-                    "(backend; scales are notes, default 200)."
+                    "(backend; scales are notes, default 200), or the shared cloud dev deployment, "
+                    "under its lease, wiped, given the bench's application, then wiped and given "
+                    "main's again (dev)."
                 ),
             ),
         ] = Venue.DEVICE,
@@ -418,10 +425,11 @@ class Bench(Command):
         heap: bool,
     ) -> None:
         """Race on the Node addon: the store alone, or replicating with a private backend."""
-        if venue is Venue.BACKEND:
+        if venue is not Venue.DEVICE:
             self.backend(
                 self.flags(EMBEDDED_LINEAR_OPERATIONS=operations, EMBEDDED_LINEAR_OUT=str(prefix)),
                 prefix,
+                venue=venue,
                 scales=scales or [200],
                 workloads=workloads,
                 heap=heap,
@@ -644,20 +652,22 @@ class Bench(Command):
                 detail=f"its ports part on {', '.join(failures)}",
             )
 
-    def backend(
+    def backend(  # noqa: PLR0913 -- the options a backend race reads
         self,
         flags: dict[str, str],
         prefix: Path,
         *,
+        venue: Venue,
         scales: list[int],
         workloads: list[str] | None,
         heap: bool,
     ) -> None:
-        """Measure replication against a private local backend, then show the report.
+        """Measure replication against a backend, then show the report.
 
-        The backend runs on free ports with a key of its own, never the shared dev deployment;
-        the bench's application is deployed to it, each workload runs in a Node process of its
-        own over notes of a run of its own, and the backend is stopped when they end.
+        The backend venue runs a private local backend on free ports with a key of its own, never
+        the shared dev deployment; the dev venue runs on the shared one under its lease
+        (`target`). The bench's application is deployed to it, and each workload runs in a Node
+        process of its own over notes of a run of its own.
         """
         names = workloads or list(self.REPLICATION)
         unknown = [name for name in names if name not in self.REPLICATION]
@@ -686,20 +696,20 @@ class Bench(Command):
         before = self.others()
         functions = prefix.with_name(f"{prefix.name}.backend.functions.jsonl")
         with (
-            Backend.open(workspace, self.shell, f"bench-{os.getpid()}") as backend,
-            self.deployed(backend) as project,
-            self.logged(backend, project, functions),
+            self.target(venue) as target,
+            self.deployed(target) as project,
+            self.logged(target, project, functions),
         ):
             env = {
                 **workspace.environment(),
                 **flags,
                 "CONVEX_EMBEDDED_NATIVE": str(addon),
                 "EMBEDDED_LINEAR_STORES": str(stores),
-                "EMBEDDED_BENCH_URL": backend.url,
+                "EMBEDDED_BENCH_URL": target.url,
                 "EMBEDDED_PROTO_DEVICE": str(device),
                 **({"EMBEDDED_LINEAR_HEAP": "1"} if heap else {}),
             }
-            written, windows, revisions = self.replicate(backend, env, prefix, scales, names)
+            written, windows, revisions = self.replicate(target, env, prefix, scales, names)
         stats = Functions.open(functions, windows, revisions)
         prefix.with_name(f"{prefix.name}.backend.functions.json").write_text(
             json.dumps(stats.report(), indent=2),
@@ -713,9 +723,38 @@ class Bench(Command):
         self.output.table(stats.table())
         self.quiet(before)
 
+    @contextlib.contextmanager
+    def target(self, venue: Venue) -> Iterator[Target]:
+        """Hold what the workloads run against for as long as they run.
+
+        The dev venue takes the shared deployment's lease, wipes it and yields it; on the way out
+        it wipes it again and deploys `main` to it as `tool dev deploy main` does, so it leaves the
+        deployment running what it holds by default. Its functions are the bench's while the race
+        runs, which a deploy of a revision cannot give: they live in the bench's application, not
+        the demo's the root `convex.json` names.
+        """
+        workspace = self.workspace
+        if venue is Venue.BACKEND:
+            with Backend.open(workspace, self.shell, f"bench-{os.getpid()}") as backend:
+                yield Target(backend.url, backend.env, backend.database)
+            return
+        deployments = Deployments.open(self.shell.env)
+        with deployments.hold(self.shell, "bench") as leased:
+            deployment = workspace.environment().get("CONVEX_DEPLOYMENT", "")
+            url = workspace.deployment_url()
+            if not deployment or not url:
+                raise FailureError(what="tool bench --venue dev", detail="no dev deployment set")
+            deployments.wipe(leased, workspace)
+            try:
+                yield Target(url, {**leased.env, "CONVEX_DEPLOYMENT": deployment}, None)
+            finally:
+                deployments.wipe(leased, workspace)
+                checkout, shell = Checkout(workspace, leased, self.output).at(Dev.CHECKOUT, "main")
+                shell.run(checkout.vp, "exec", "convex", "dev", "--once", cwd=checkout.root)
+
     def replicate(
         self,
-        backend: Backend,
+        target: Target,
         env: dict[str, str],
         prefix: Path,
         scales: list[int],
@@ -729,7 +768,7 @@ class Bench(Command):
         revisions: dict[str, dict[str, int]] = {}
         for scale in scales:
             for workload in names:
-                counted = Revisions.read(backend.database)
+                counted = None if target.database is None else Revisions.read(target.database)
                 started = time.time()
                 # Protocol v19's prototype runs its own devices (`bench/proto.ts`).
                 runner = build / (
@@ -748,13 +787,14 @@ class Bench(Command):
                 name = f"{scale} {workload}"
                 report = prefix.with_name(f"{prefix.name}.backend.{scale}.{workload}.json")
                 windows.append((name, *self.timed(report, (started, time.time()))))
-                revisions[name] = Revisions.read(backend.database).since(counted)
+                if target.database is not None and counted is not None:
+                    revisions[name] = Revisions.read(target.database).since(counted)
                 written.append(report)
         return written, windows, revisions
 
     @contextlib.contextmanager
-    def logged(self, backend: Backend, project: Path, path: Path) -> Iterator[None]:
-        """Stream every execution `backend` completes to `path`, as JSON lines, while open."""
+    def logged(self, target: Target, project: Path, path: Path) -> Iterator[None]:
+        """Stream every execution `target` completes to `path`, as JSON lines, while open."""
         path.unlink(missing_ok=True)
         logs = self.shell.at(project).spawn(
             self.workspace.bin("convex"),
@@ -762,7 +802,7 @@ class Bench(Command):
             "--jsonl",
             "--success",
             log=path,
-            env=backend.env,
+            env=target.env,
         )
         try:
             yield
@@ -773,8 +813,8 @@ class Bench(Command):
             logs.wait()
 
     @contextlib.contextmanager
-    def deployed(self, backend: Backend) -> Iterator[Path]:
-        """Deploy the bench's application to `backend`, from a project of its own, held open.
+    def deployed(self, target: Target) -> Iterator[Path]:
+        """Deploy the bench's application to `target`, from a project of its own, held open.
 
         The bench's functions are no project's, so a throwaway one names their directory. It sits
         in the package's build cache, as the bench's builds do, so the Convex CLI bundles them with
@@ -802,7 +842,7 @@ class Bench(Command):
                 "--codegen",
                 "disable",
                 cwd=project,
-                env=backend.env,
+                env=target.env,
             )
             yield project
         finally:
