@@ -74,16 +74,14 @@ export default defineSchema({
     removed: v.string(),
   }).index("by_hex_and_counter", ["hex", "counter"]),
   /**
-   * Whether a field's sequencer chain is running: one run at a time, so runs never conflict with
-   * each other. Only a wake reads it, never a push, and a wake that finds it running writes
-   * nothing.
+   * Whether the sequencer driver is running: one action for every field's chain, one run at a
+   * time. Only a wake reads it, never a push, and a wake that finds it running writes nothing.
    */
   protoSequencers: defineTable({
-    field: v.string(),
     running: v.boolean(),
-    /** The job driving the chain now, whose state tells a wake whether the chain still runs. */
+    /** The job driving now, whose state tells a wake whether the driver still runs. */
     job: v.optional(v.id("_scheduled_functions")),
-  }).index("by_field", ["field"]),
+  }),
   /** Records waiting for the sequencer, in arrival order. */
   protoQueue: defineTable({
     field: v.string(),

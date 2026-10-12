@@ -33,7 +33,8 @@ import { Wire } from "./linear/wire";
  *   archived after-image must be the one the device rendered when it wrote.
  * - `proto-fields`: one replica types into two fields in turn while a second types into the first:
  *   one counter and one admission cursor across the replica's fields (finding 8).
- * - `proto-typists-N`: N devices type `operations` keystrokes each into one field as people do:
+ * - `proto-typists-N` (and `proto-typists-N-fields-F`, typist i in field i mod F): N devices type
+ *   `operations` keystrokes each into one field as people do:
  *   each at its own rate of 5 to 8 keystrokes a second, Poisson arrivals, runs at a cursor that
  *   now and then jumps, an occasional backspace. A keystroke is authored when it arrives, whatever
  *   is still in flight, and its latency runs from its arrival until its push settles. As
@@ -60,7 +61,8 @@ const scale = Number(env.EMBEDDED_LINEAR_SCALES ?? 200);
 const operations = Number(env.EMBEDDED_LINEAR_OPERATIONS ?? 200);
 const run = Number(env.EMBEDDED_PROTO_RUN ?? 1);
 const out = env.EMBEDDED_LINEAR_OUT;
-const typists = /^proto-typists-(\d+)$/.exec(workload ?? "")?.[1];
+const spread = /^proto-typists-(\d+)(?:-fields-(\d+))?$/.exec(workload ?? "");
+const typists = spread?.[1];
 const stores = env.EMBEDDED_LINEAR_STORES ?? join(process.cwd(), "node_modules/.cache/replication");
 const binary = env.EMBEDDED_PROTO_DEVICE;
 if (url === undefined || workload === undefined || binary === undefined)
@@ -175,6 +177,10 @@ class Device {
   get #device(): Process {
     if (this.#process === undefined) throw new Error("proto device: not open");
     return this.#process;
+  }
+
+  holds(field: string): boolean {
+    return this.#fields.has(field);
   }
 
   len(field: string): number {
@@ -522,17 +528,18 @@ if (workload === "proto-keystrokes") {
   await Promise.all(devices.map((device) => device.reach(x, target)));
   expected = operations * devices.length;
 } else if (typists !== undefined) {
-  const x = await field("x");
-  fields.push(x);
+  const count = Number(spread?.[2] ?? 1);
+  for (let at = 0; at < count; at += 1) fields.push(await field(count === 1 ? "x" : `x${at}`));
   for (let at = 0; at < Number(typists); at += 1) {
     const opened = new Device(join(root, `t${at}`), `t${at}-${id}`, wire);
     devices.push(opened);
-    await opened.open([x]);
+    await opened.open([fields[at % count]!]);
   }
   const uniform = () => pick(999_999) / 1_000_000;
   begin();
   await Promise.all(
     devices.map(async (device, index) => {
+      const x = fields[index % count]!;
       const rate = 5 + pick(300) / 100;
       const text = "abcdefghijklmnopqrstuvwxyz"[index % 26] ?? "x";
       let cursor = pick(device.len(x));
@@ -561,8 +568,12 @@ if (workload === "proto-keystrokes") {
   );
   const typed = performance.now();
   await Promise.all(devices.map((device) => device.drained()));
-  const target = (await head(x)).seq;
-  await Promise.all(devices.map((device) => device.reach(x, target)));
+  for (const x of fields) {
+    const target = (await head(x)).seq;
+    await Promise.all(
+      devices.filter((device) => device.holds(x)).map((device) => device.reach(x, target)),
+    );
+  }
   extra.convergeMs = performance.now() - typed;
   expected = operations * devices.length;
 } else if (workload === "proto-fields") {
@@ -605,7 +616,7 @@ const checks: Answer[] = [];
 for (const into of fields) {
   const deployed = Buffer.from((await head(into)).root).toString("base64");
   for (const device of devices) {
-    if (workload === "proto-fields" && device !== devices[0] && into !== fields[0]) continue;
+    if (!device.holds(into)) continue;
     const state = await device.state(into);
     const images = device.images.get(into) ?? [];
     const archive = (state.archive as string[] | undefined) ?? [];

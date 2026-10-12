@@ -648,7 +648,8 @@ export const create = mutation({
       spans: { batches: 0, weight: 0, bases: [{ seq: 0, batch: 0 }] },
     });
     await new Spans(ctx.db, field).base(0, 0, "");
-    await ctx.db.insert("protoSequencers", { field, running: false });
+    if ((await ctx.db.query("protoSequencers").first()) === null)
+      await ctx.db.insert("protoSequencers", { running: false });
     return null;
   },
 });
@@ -782,146 +783,186 @@ export const enqueue = mutation({
         removed: compiled.removed,
       });
       await ctx.db.insert("protoQueue", { field: args.field, record: queued, needs: args.needs });
-      await ctx.scheduler.runAfter(0, internal.proto.wake, { field: args.field });
+      await ctx.scheduler.runAfter(0, internal.proto.wake, {});
     }
     return await replicas.settle(record, outcome, -1);
   },
 });
 
 /**
- * A push's wake: start the field's sequencer chain unless it runs. A wake that finds it running
- * writes nothing, so it conflicts with nothing; the chain reads the queue before it stops, so a
- * record queued while it ran is placed by it.
+ * A push's wake: start the sequencer driver unless it runs. A wake that finds it running writes
+ * nothing, so it conflicts with nothing; the driver reads every queue before it stops, so a record
+ * queued while it ran is placed by it.
  */
 export const wake = internalMutation({
-  args: { field: v.string() },
+  args: {},
   returns: v.null(),
-  handler: async (ctx, { field }) => {
-    const sequencer = await ctx.db
-      .query("protoSequencers")
-      .withIndex("by_field", (q) => q.eq("field", field))
-      .unique();
-    if (sequencer === null) return null;
-    if (sequencer.running) {
-      // A chain whose job is gone (it failed, or was canceled) runs nothing: start another.
-      const job = sequencer.job === undefined ? null : await ctx.db.system.get(sequencer.job);
+  handler: async (ctx) => {
+    const driver = await ctx.db.query("protoSequencers").first();
+    if (driver === null) return null;
+    if (driver.running) {
+      // A driver whose job is gone (it failed, or was canceled) runs nothing: start another.
+      const job = driver.job === undefined ? null : await ctx.db.system.get(driver.job);
       if (job === null || job.state.kind === "pending" || job.state.kind === "inProgress")
         return null;
     }
-    const job = await ctx.scheduler.runAfter(0, internal.proto.drive, { field });
-    await ctx.db.patch(sequencer._id, { running: true, job });
+    const job = await ctx.scheduler.runAfter(0, internal.proto.drive, {});
+    await ctx.db.patch(driver._id, { running: true, job });
     return null;
   },
 });
 
-/** Batches one `drive` runs before it hands the chain to a fresh one, within an action's life. */
+/** Batches one `drive` starts before it hands over to a fresh one, within an action's life. */
 const DRIVE = 2000;
 
+type Listing = { field: string; ids: Id<"protoQueue">[] }[];
+
 /**
- * A field's sequencer chain: one batch after another, each its own transaction, until the queue is
- * empty. Each turn lists the queued records in a query, which reads at a snapshot and so conflicts
- * with nothing, and hands their ids to the batch, which reads them by id: a record a push commits
- * after the list joins the next batch, so no wait decides which batch takes it. Only the stop meets
- * pushes, by reading the queue's range. An action drives it rather than mutations rescheduling
- * themselves: a scheduled mutation due a few milliseconds ahead can leave the scheduler idle for
- * five seconds (finding 30), and a batch's optimistic concurrency retries run in the action's own
- * call, not through the scheduler.
+ * The sequencer driver: one action for every field's chain, so its cost follows how long anything
+ * is being typed, not how many fields are (finding 37). Each field's chain is one batch after
+ * another, each its own transaction; different fields' batches touch disjoint rows and run at once.
+ * A list of every queue, read in a query (a snapshot, conflicting with nothing), names each batch's
+ * records, which the batch reads by id: a record a push commits after the list joins a later batch,
+ * so no wait decides which. Whenever a batch ends the queues are listed again, past the records
+ * still being placed, and every field with records and no batch running starts one; that list is
+ * also the next one for the fields still running, which take it as it is when it is full (a
+ * backlog) and read again otherwise, so records pushed during a batch join the next one. Once no
+ * batch runs and the list is empty, the stop confirms every queue is empty, the one read that meets
+ * pushes, and the driver ends. An action drives it rather than mutations rescheduling themselves: a
+ * scheduled mutation due a few milliseconds ahead can leave the scheduler idle for five seconds
+ * (finding 30), and a batch's optimistic concurrency retries run in the action's own call.
  */
 export const drive = internalAction({
-  args: { field: v.string() },
+  args: {},
   returns: v.null(),
-  handler: async (ctx, { field }) => {
-    let limit = BATCH;
-    let next: Id<"protoQueue">[] | undefined;
-    for (let at = 0; at < DRIVE; at++) {
+  handler: async (ctx) => {
+    const limits = new Map<string, number>();
+    const running = new Map<string, Promise<void>>();
+    const placing = new Map<string, Id<"protoQueue">[]>();
+    /** Fields whose batch failed: the list read while it ran lacks its records, so it lists again. */
+    const failed = new Set<string>();
+    let started = 0;
+    const start = (field: string, ids: Id<"protoQueue">[]) => {
+      const limit = limits.get(field) ?? BATCH;
+      const batch = ids.slice(0, limit);
+      started++;
+      failed.delete(field);
+      placing.set(field, batch);
+      running.set(
+        field,
+        ctx.runMutation(internal.proto.sequence, { field, ids: batch }).then(
+          () => {
+            limits.set(field, Math.min(BATCH, limit * 2));
+            running.delete(field);
+            placing.delete(field);
+          },
+          (error: unknown) => {
+            // A batch that failed placed nothing: it lost its optimistic concurrency retries, or
+            // ran past Convex's time limit. Its field runs again half as large, so a batch that
+            // cannot fit shrinks to one record, and no other field waits on it. Dying here would
+            // leave the driver marked running with nothing driving it.
+            console.error(
+              `proto: a sequencer batch of ${field} failed; running a smaller one`,
+              error,
+            );
+            limits.set(field, Math.max(1, Math.floor(limit / 2)));
+            failed.add(field);
+            running.delete(field);
+            placing.delete(field);
+          },
+        ),
+      );
+    };
+    const list = async (): Promise<Listing> => {
       try {
-        const ids =
-          next ?? (await ctx.runQuery(internal.proto.queued, { field, limit, after: [] }));
-        next = undefined;
-        if (ids.length === 0) {
-          if (await ctx.runMutation(internal.proto.stop, { field })) return null;
-          continue;
-        }
-        // The next turn's list is read while this batch runs, past the records it places: on a
-        // cloud deployment each call costs tens of milliseconds before it runs. A full list is a
-        // backlog the next batch takes as it is; a short one is read again once this batch ends,
-        // so the records pushed while it ran join the next batch, not the one after.
-        const [, following] = await Promise.all([
-          ctx.runMutation(internal.proto.sequence, { field, ids }),
-          ctx.runQuery(internal.proto.queued, { field, limit, after: ids }),
-        ]);
-        next = following.length >= limit ? following : undefined;
-        limit = Math.min(BATCH, limit * 2);
+        return await ctx.runQuery(internal.proto.queued, {
+          limit: BATCH,
+          after: [...placing.values()].flat(),
+        });
       } catch (error) {
-        // A turn that failed placed nothing: its batch lost its optimistic concurrency retries, or
-        // ran past Convex's time limit. It runs again, half as large, so a batch that cannot fit
-        // shrinks to one record. Dying here would leave the field's chain marked running with
-        // nothing driving it.
-        console.error("proto: a sequencer batch failed; running a smaller one", error);
-        next = undefined;
-        limit = Math.max(1, Math.floor(limit / 2));
+        console.error("proto: listing the queues failed", error);
+        return [];
+      }
+    };
+    let known: Listing = [];
+    while (started < DRIVE) {
+      if (running.size > 0) {
+        await Promise.race(running.values());
+        // A field whose list was full when its batch began takes it as it is.
+        for (const { field, ids } of known)
+          if (
+            !running.has(field) &&
+            !failed.has(field) &&
+            ids.length >= (limits.get(field) ?? BATCH)
+          )
+            start(field, ids);
+      }
+      known = await list();
+      for (const { field, ids } of known)
+        if (!running.has(field) && ids.length > 0) start(field, ids);
+      if (running.size > 0) continue;
+      try {
+        if (await ctx.runMutation(internal.proto.stop, {})) return null;
+      } catch (error) {
+        console.error("proto: stopping the driver failed", error);
       }
     }
-    await ctx.runMutation(internal.proto.relay, { field });
+    await Promise.all(running.values());
+    await ctx.runMutation(internal.proto.relay, {});
     return null;
   },
 });
 
-/** Hand a field's chain to a fresh `drive`, recording its job so a wake can tell it lives. */
+/** Hand the driver to a fresh `drive`, recording its job so a wake can tell it lives. */
 export const relay = internalMutation({
-  args: { field: v.string() },
+  args: {},
   returns: v.null(),
-  handler: async (ctx, { field }) => {
-    const sequencer = await ctx.db
-      .query("protoSequencers")
-      .withIndex("by_field", (q) => q.eq("field", field))
-      .unique();
-    if (sequencer === null) return null;
-    const job = await ctx.scheduler.runAfter(0, internal.proto.drive, { field });
-    await ctx.db.patch(sequencer._id, { job });
+  handler: async (ctx) => {
+    const driver = await ctx.db.query("protoSequencers").first();
+    if (driver === null) return null;
+    const job = await ctx.scheduler.runAfter(0, internal.proto.drive, {});
+    await ctx.db.patch(driver._id, { job });
     return null;
   },
 });
+
+/** Queue documents one listing reads at most, so a long backlog never fills a query. */
+const LISTED = 1024;
 
 /**
- * The oldest `limit` queued records of a field, in arrival order, but those of the batch `after`
- * (placed, or being placed as this reads): the next batch.
+ * Every field's oldest `limit` queued records, in arrival order, but those of the batches `after`
+ * (placed, or being placed as this reads): the next batch of each.
  */
 export const queued = internalQuery({
-  args: { field: v.string(), limit: v.number(), after: v.array(v.id("protoQueue")) },
-  returns: v.array(v.id("protoQueue")),
-  handler: async (ctx, { field, limit, after }) => {
+  args: { limit: v.number(), after: v.array(v.id("protoQueue")) },
+  returns: v.array(v.object({ field: v.string(), ids: v.array(v.id("protoQueue")) })),
+  handler: async (ctx, { limit, after }) => {
     const placing = new Set<string>(after);
-    const out: Id<"protoQueue">[] = [];
-    for await (const entry of ctx.db
-      .query("protoQueue")
-      .withIndex("by_field", (q) => q.eq("field", field))) {
-      if (out.length >= limit) break;
-      if (!placing.has(entry._id)) out.push(entry._id);
+    const fields = new Map<string, Id<"protoQueue">[]>();
+    let read = 0;
+    for await (const entry of ctx.db.query("protoQueue")) {
+      if (++read > LISTED) break;
+      if (placing.has(entry._id)) continue;
+      const ids = fields.get(entry.field) ?? [];
+      fields.set(entry.field, ids);
+      if (ids.length < limit) ids.push(entry._id);
     }
-    return out;
+    return [...fields].map(([field, ids]) => ({ field, ids }));
   },
 });
 
 /**
- * Stop a field's chain once its queue is empty, answering whether it stopped. The read of the
- * queue's range conflicts with a push that queues meanwhile, so either this stop sees its record
- * and the chain goes on, or the push's wake finds the chain stopped and starts another.
+ * Stop the driver once every queue is empty, answering whether it stopped. The read of the queue
+ * conflicts with a push that queues meanwhile, so either this stop sees its record and the driver
+ * goes on, or the push's wake finds the driver stopped and starts another.
  */
 export const stop = internalMutation({
-  args: { field: v.string() },
+  args: {},
   returns: v.boolean(),
-  handler: async (ctx, { field }) => {
-    const next = await ctx.db
-      .query("protoQueue")
-      .withIndex("by_field", (q) => q.eq("field", field))
-      .first();
-    if (next !== null) return false;
-    const sequencer = await ctx.db
-      .query("protoSequencers")
-      .withIndex("by_field", (q) => q.eq("field", field))
-      .unique();
-    if (sequencer !== null) await ctx.db.patch(sequencer._id, { running: false });
+  handler: async (ctx) => {
+    if ((await ctx.db.query("protoQueue").first()) !== null) return false;
+    const driver = await ctx.db.query("protoSequencers").first();
+    if (driver !== null) await ctx.db.patch(driver._id, { running: false });
     return true;
   },
 });
