@@ -906,9 +906,9 @@ type Listing = { field: string; ids: Id<"protoQueue">[] }[];
  * another, each its own transaction; different fields' batches touch disjoint rows and run at once.
  * A list of every queue, read in a query (a snapshot, conflicting with nothing), names each batch's
  * records, which the batch reads by id: a record a push commits after the list joins a later batch,
- * so no wait decides which. While any batch runs one listing is always being read, past the records
- * being placed, so a field whose batch ends starts its next at once from the newest list, however
- * short (finding 64); a field whose batch failed waits for a list read after the failure, since
+ * so no wait decides which. Each time a batch starts or ends the queues are listed again, past the
+ * records being placed, while the batches run, so a field whose batch ends starts its next at once
+ * from the newest list, however short (finding 64); a field whose batch failed waits for a list read after the failure, since
  * one read before it lacks the failed records. Once no batch runs and the list is empty, the driver
  * stops and lists once more: a record a push queued before the stop is in that list, and the
  * driver resumes unless a wake already started another; one queued after it wakes a fresh driver.
@@ -930,11 +930,18 @@ export const drive = internalAction({
     let latest = new Map<string, Id<"protoQueue">[]>();
     let issued = 0;
     let listing: Promise<{ at: number; listed: Listing }> | undefined;
+    /**
+     * Whether a batch started or ended since the last listing was issued. A listing whose reads
+     * nothing changed answers from Convex's cache at once, so one is issued only on that event,
+     * never in a loop.
+     */
+    let moved = true;
     let started = 0;
     const start = (field: string, ids: Id<"protoQueue">[]) => {
       const limit = limits.get(field) ?? BATCH;
       const batch = ids.slice(0, limit);
       started++;
+      moved = true;
       failed.delete(field);
       latest.delete(field);
       placing.set(field, batch);
@@ -943,6 +950,7 @@ export const drive = internalAction({
         ctx.runMutation(internal.proto.sequence, { field, ids: batch }).then(
           () => {
             limits.set(field, Math.min(BATCH, limit * 2));
+            moved = true;
             running.delete(field);
             placing.delete(field);
           },
@@ -957,6 +965,7 @@ export const drive = internalAction({
             );
             limits.set(field, Math.max(1, Math.floor(limit / 2)));
             failed.set(field, issued);
+            moved = true;
             latest.delete(field);
             running.delete(field);
             placing.delete(field);
@@ -981,10 +990,12 @@ export const drive = internalAction({
         if (!running.has(field) && ids.length > 0) start(field, ids);
     };
     while (started < DRIVE) {
-      listing ??= list();
-      const pending = listing;
+      if (listing === undefined && (moved || running.size === 0)) {
+        moved = false;
+        listing = list();
+      }
       const listed = await Promise.race([
-        pending,
+        ...(listing === undefined ? [] : [listing]),
         ...[...running.values()].map(async (batch) => {
           await batch;
           return undefined;
