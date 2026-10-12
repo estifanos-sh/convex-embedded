@@ -281,26 +281,13 @@ impl Txn<'_> {
                 "scan: page size {page_size} outside 1..={READ_CAP}"
             )));
         }
-        let cursor_values = match (&spec.cursor, &spec.resume_after_key) {
-            (Some(_), Some(_)) => {
-                return Err(StorageError::InvalidCursor(
-                    "cursor and resume_after_key are mutually exclusive".to_owned(),
-                ));
-            }
-            (Some(cursor), None) => Some(super::cursor::decode_cursor(
-                cursor,
-                &super::cursor::read_page_shape(spec),
-            )?),
-            (None, Some(key)) => Some(key.clone()),
-            (None, None) => None,
-        };
         let (mut scan, filter) = doc_scan(
             &runtime,
             spec.index.as_deref(),
             spec.bounds.as_deref().unwrap_or(&[]),
             spec.order == crate::types::Order::Desc,
         )?;
-        scan.after = cursor_values;
+        scan.after.clone_from(&spec.resume_after_key);
         // A page ends at `page_size` rows or once its rows hold a store step's bytes, whichever
         // comes first, and at least one row: the hit past the last body read only tells whether
         // more follow, so its body is never read.
@@ -319,15 +306,12 @@ impl Txn<'_> {
             .take_while(|(_, doc)| doc.is_some())
             .count();
         let more = hits.len() > read;
-        let cursor = match read.checked_sub(1).and_then(|last| hits.get(last)) {
-            Some((last, _)) if more => Some(super::cursor::encode_cursor(
-                &super::cursor::read_page_shape(spec),
-                &last.columns,
-            )),
+        let next = match read.checked_sub(1).and_then(|last| hits.get(last)) {
+            Some((last, _)) if more => Some(last.columns.clone()),
             _ => None,
         };
         let kept = &hits[..read];
-        self.page_of(&runtime, spec.merge.as_deref(), kept, cursor)
+        self.page_of(&runtime, spec.merge.as_deref(), kept, next)
     }
 
     /// The page `kept` makes: its rows, with the merge fields `merge` discloses rendered.
@@ -336,7 +320,7 @@ impl Txn<'_> {
         runtime: &TableRuntime,
         merge: Option<&[String]>,
         kept: &[(Hit, Option<Doc>)],
-        cursor: Option<String>,
+        next: Option<Vec<ColValue>>,
     ) -> Result<Page, StorageError> {
         let table = &runtime.def;
         let data = &runtime.layout.data;
@@ -363,7 +347,7 @@ impl Txn<'_> {
                 .map(|name| (**name).to_owned())
                 .collect(),
             rows: rows.finish(),
-            cursor,
+            next,
             versions: self.page_versions(&table.name, &ids)?,
         })
     }
@@ -514,7 +498,7 @@ impl Txn<'_> {
         Ok(Page {
             shape,
             rows: rows.finish(),
-            cursor: None,
+            next: None,
             versions: std::collections::BTreeMap::new(),
         })
     }

@@ -42,7 +42,7 @@ export class Reads implements ReadTracker {
   ends: ReadonlyMap<string, string> | undefined;
   /** The paginated reads the evaluation made, in order. */
   readonly pages: Paged[] = [];
-  /** Where each page pinned its end, by `PageCursor.page`, across the watch's peers. */
+  /** Where each page pinned its end, by `Answer.pin`, across the watch's peers. */
   starts: ReadonlyMap<string, string> | undefined;
   /** The pages whose pinned end a paginated read of the evaluation started at. */
   readonly anchors = new Set<string>();

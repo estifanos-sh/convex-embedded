@@ -160,7 +160,6 @@ pub struct ReadSpec {
     pub bounds: Option<Vec<Bound>>,
     pub order: Order,
     pub page_size: Option<u32>,
-    pub cursor: Option<String>,
     pub resume_after_key: Option<Vec<Scalar>>,
     pub merge: Option<Vec<String>>,
 }
@@ -173,7 +172,6 @@ impl ReadSpec {
             bounds: input.option(&mut |input| input.list(&mut |input| Bound::decode(input)))?,
             order: Order::decode(input)?,
             page_size: input.option(&mut |input| input.u32())?,
-            cursor: input.option(&mut |input| input.str())?,
             resume_after_key: input
                 .option(&mut |input| input.list(&mut |input| Scalar::decode(input)))?,
             merge: input.option(&mut |input| input.list(&mut |input| input.str()))?,
@@ -984,7 +982,7 @@ impl CommitResult {
 pub struct Page {
     pub shape: Vec<String>,
     pub records: Vec<u8>,
-    pub cursor: Option<String>,
+    pub next: Option<Vec<Scalar>>,
     pub versions: BTreeMap<String, i64>,
 }
 
@@ -994,8 +992,10 @@ impl Page {
             out.str(v0);
         });
         out.bytes(&self.records);
-        out.option(self.cursor.as_ref(), &mut |out, v0| {
-            out.str(v0);
+        out.option(self.next.as_ref(), &mut |out, v0| {
+            out.list(v0, &mut |out, v1| {
+                v1.encode(out);
+            });
         });
         out.map(&self.versions, &mut |out, v0| {
             out.i64(*v0);
@@ -1585,18 +1585,6 @@ pub enum ContainerKind {
 }
 
 impl ContainerKind {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u64(match self {
-            Self::Cell => 0,
-            Self::Count => 1,
-            Self::Set => 2,
-            Self::Map => 3,
-            Self::Sequence => 4,
-            Self::Text => 5,
-            Self::Tree => 6,
-        });
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(7)? {
             0 => Self::Cell,
@@ -1640,32 +1628,7 @@ impl MergeRef {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct MergePagination {
-    pub num_items: u32,
-    pub cursor: Option<String>,
-}
-
-impl MergePagination {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            num_items: input.u32()?,
-            cursor: input.option(&mut |input| input.str())?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub enum MergeRead {
-    List {
-        kind: ContainerKind,
-        r#ref: Option<MergeRef>,
-        pagination: MergePagination,
-    },
-    TreeList {
-        r#ref: Option<MergeRef>,
-        parent_node_id: Option<Token>,
-        pagination: MergePagination,
-    },
     Locate {
         r#ref: Option<MergeRef>,
         index: String,
@@ -1678,18 +1641,8 @@ pub enum MergeRead {
 
 impl MergeRead {
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(4)? {
-            0 => Self::List {
-                kind: ContainerKind::decode(input)?,
-                r#ref: input.option(&mut |input| MergeRef::decode(input))?,
-                pagination: MergePagination::decode(input)?,
-            },
-            1 => Self::TreeList {
-                r#ref: input.option(&mut |input| MergeRef::decode(input))?,
-                parent_node_id: input.option(&mut |input| Token::decode(input))?,
-                pagination: MergePagination::decode(input)?,
-            },
-            2 => Self::Locate {
+        Ok(match input.tag(2)? {
+            0 => Self::Locate {
                 r#ref: input.option(&mut |input| MergeRef::decode(input))?,
                 index: input.str()?,
             },
@@ -1698,128 +1651,6 @@ impl MergeRead {
                 index: input.str()?,
             },
         })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum MergeValue {
-    Null,
-    Boolean { value: bool },
-    String { value: String },
-    Integer { value: String },
-    Float { bits: String },
-    Bytes { base64: String },
-    Container { id: Token, kind: ContainerKind },
-    Array { items: Vec<MergeValue> },
-    Object { entries: Vec<MergeEntry> },
-}
-
-impl MergeValue {
-    pub fn encode(&self, out: &mut Writer) {
-        match self {
-            Self::Null => {
-                out.u64(0);
-            }
-            Self::Boolean { value } => {
-                out.u64(1);
-                out.bool(*value);
-            }
-            Self::String { value } => {
-                out.u64(2);
-                out.str(value);
-            }
-            Self::Integer { value } => {
-                out.u64(3);
-                out.str(value);
-            }
-            Self::Float { bits } => {
-                out.u64(4);
-                out.str(bits);
-            }
-            Self::Bytes { base64 } => {
-                out.u64(5);
-                out.str(base64);
-            }
-            Self::Container { id, kind } => {
-                out.u64(6);
-                id.encode(out);
-                kind.encode(out);
-            }
-            Self::Array { items } => {
-                out.u64(7);
-                out.list(items, &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
-            Self::Object { entries } => {
-                out.u64(8);
-                out.list(entries, &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MergeEntry {
-    pub key: String,
-    pub value: MergeValue,
-}
-
-impl MergeEntry {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.key);
-        self.value.encode(out);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MapEntry {
-    pub key: String,
-    pub operation_id: Token,
-    pub value: MergeValue,
-}
-
-impl MapEntry {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.key);
-        self.operation_id.encode(out);
-        self.value.encode(out);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct SequenceEntry {
-    pub id: Token,
-    pub position_id: Token,
-    pub value: MergeValue,
-}
-
-impl SequenceEntry {
-    pub fn encode(&self, out: &mut Writer) {
-        self.id.encode(out);
-        self.position_id.encode(out);
-        self.value.encode(out);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct TreeEntry {
-    pub id: Token,
-    pub parent_node_id: Option<Token>,
-    pub position_id: Token,
-    pub value: MergeValue,
-}
-
-impl TreeEntry {
-    pub fn encode(&self, out: &mut Writer) {
-        self.id.encode(out);
-        out.option(self.parent_node_id.as_ref(), &mut |out, v0| {
-            v0.encode(out);
-        });
-        self.position_id.encode(out);
-        self.value.encode(out);
     }
 }
 
@@ -1855,85 +1686,28 @@ impl TextScalar {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReadAnswer {
-    Map {
-        page: Vec<MapEntry>,
-        is_done: bool,
-        continue_cursor: String,
-    },
-    Sequence {
-        page: Vec<SequenceEntry>,
-        is_done: bool,
-        continue_cursor: String,
-    },
-    Tree {
-        page: Vec<TreeEntry>,
-        is_done: bool,
-        continue_cursor: String,
-    },
-    Scalar {
-        scalar: Option<TextScalar>,
-    },
-    Keys {
-        keys: Vec<String>,
-    },
-    Error {
-        error: String,
-    },
+    Scalar { scalar: Option<TextScalar> },
+    Keys { keys: Vec<String> },
+    Error { error: String },
 }
 
 impl ReadAnswer {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Map {
-                page,
-                is_done,
-                continue_cursor,
-            } => {
-                out.u64(0);
-                out.list(page, &mut |out, v0| {
-                    v0.encode(out);
-                });
-                out.bool(*is_done);
-                out.str(continue_cursor);
-            }
-            Self::Sequence {
-                page,
-                is_done,
-                continue_cursor,
-            } => {
-                out.u64(1);
-                out.list(page, &mut |out, v0| {
-                    v0.encode(out);
-                });
-                out.bool(*is_done);
-                out.str(continue_cursor);
-            }
-            Self::Tree {
-                page,
-                is_done,
-                continue_cursor,
-            } => {
-                out.u64(2);
-                out.list(page, &mut |out, v0| {
-                    v0.encode(out);
-                });
-                out.bool(*is_done);
-                out.str(continue_cursor);
-            }
             Self::Scalar { scalar } => {
-                out.u64(3);
+                out.u64(0);
                 out.option(scalar.as_ref(), &mut |out, v0| {
                     v0.encode(out);
                 });
             }
             Self::Keys { keys } => {
-                out.u64(4);
+                out.u64(1);
                 out.list(keys, &mut |out, v0| {
                     out.str(v0);
                 });
             }
             Self::Error { error } => {
-                out.u64(5);
+                out.u64(2);
                 out.str(error);
             }
         }

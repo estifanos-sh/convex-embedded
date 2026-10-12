@@ -328,7 +328,7 @@ impl Txn<'_> {
                 .map(|name| (**name).to_owned())
                 .collect(),
             rows: rows.finish(),
-            cursor: None,
+            next: None,
             versions: self.page_versions(&runtime.def.name, &held)?,
         };
         Ok(answer)

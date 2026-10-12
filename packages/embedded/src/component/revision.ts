@@ -1,11 +1,11 @@
 import type { PaginationOptions } from "convex/server";
 
 import type { internal } from "./_generated/api";
-import { errorMessage, hostedError } from "../lib/error";
+import { EmbeddedError, hostedError, hostedFailure } from "../lib/error";
 import { Reference } from "../lib/reference";
-import { pagination } from "../merge/wire";
 import type { Doc, MutationCtx, QueryCtx } from "./server";
-import { RevisionCursor } from "./cursor";
+import { Answer } from "../lib/answer";
+import { Cursor } from "../lib/cursor";
 import { Scan } from "../runtime/scan";
 import { read as readTime } from "./time";
 
@@ -54,12 +54,6 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   }
 
   async list(where: Where, paginationOpts: PaginationOptions, disclose = false) {
-    try {
-      pagination(paginationOpts);
-    } catch (error) {
-      // Convex redacts an untyped error thrown on the deployment to "Server Error".
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", errorMessage(error));
-    }
     const page = await this.#page(where, paginationOpts);
     return { ...page, page: page.page.map((row) => Revisions.#value(row, disclose)) };
   }
@@ -186,7 +180,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     };
   }
 
-  static #older(a: Revision, b: Revision): boolean {
+  static #older(a: Revision, b: Pick<Revision, "createdAt" | "revId">): boolean {
     return a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.revId < b.revId);
   }
 
@@ -195,32 +189,30 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
    * component and a replica's store read it alike, as Convex's `paginate` reads a range: held to
    * `maximumRowsRead` and `maximumBytesRead` and answering `splitCursor` and `pageStatus` by the
    * runtime's `Scan`, and, with `endCursor`, running to that position whatever `numItems` asks. A
-   * cursor names the last row a page read, and the page resumes past it by index: the rest of its
-   * creation time, then every earlier one; a done page answers the end, which reads the range's
-   * rest. A cursor of another row is refused as Convex refuses one from another query.
+   * cursor is scoped to the row's table and lineage id, the same on the device and the deployment,
+   * so a device's cursor resumes the deployment's run of the same page, and names the last row a
+   * page read by its creation time and `revId`, which every replica holding the revision shares:
+   * the page resumes past it by index, the rest of its creation time, then every earlier one.
    */
   async #page({ table, rowId, lineage }: Where, opts: PaginationOptions) {
-    const refusal = Scan.refusal(opts);
-    if (refusal !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refusal);
     if (lineage === undefined)
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         "A row's revisions are listed only inside a replicated function.",
       );
-    const named = { table, lineage };
-    const after = RevisionCursor.decode(named, opts.cursor);
-    const end = RevisionCursor.decode(named, opts.endCursor ?? null);
-    const done = RevisionCursor.end(named).encode();
-    if (after?.end === true)
-      return {
-        page: [],
-        isDone: true,
-        continueCursor: opts.endCursor ?? done,
-        splitCursor: null,
-        pageStatus: null,
-      };
+    const scope = Cursor.scope("revisions", JSON.stringify([table, lineage]));
+    let answer: Answer;
+    try {
+      answer = Answer.open(opts, scope);
+    } catch (error) {
+      if (error instanceof EmbeddedError) throw hostedFailure(error);
+      throw error;
+    }
+    const exhausted = answer.exhausted;
+    if (exhausted !== undefined) return exhausted;
+    const position = Revisions.#position(answer.start);
+    const end = Revisions.#position(answer.end);
     const index = "by_table_and_rowid_and_createdat_and_revid";
-    const position = after?.position;
     const ranges =
       position === undefined
         ? [
@@ -247,38 +239,54 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
               )
               .order("desc"),
           ];
-    const scan = new Scan<Revision>(opts, end !== undefined);
+    const scan = new Scan<Revision>(opts, answer.pinned);
     const page: Revision[] = [];
-    let exhausted = true;
+    let exhaustedRange = true;
     walk: for (const rows of ranges) {
       for await (const row of rows) {
-        if (end?.before(row) === true || scan.spent) {
-          exhausted = false;
+        if ((end !== undefined && Revisions.#older(row, end)) || scan.spent) {
+          exhaustedRange = false;
           break walk;
         }
         scan.read(row);
         page.push(row);
-        if (end === undefined && page.length >= opts.numItems) {
-          exhausted = false;
+        if (!answer.pinned && page.length >= opts.numItems) {
+          exhaustedRange = false;
           break walk;
         }
       }
     }
-    if (exhausted) scan.drained();
+    if (exhaustedRange) scan.drained();
     // A page a limit cut ends after the last row it read.
-    if (scan.cut) exhausted = false;
-    const last = page.at(-1);
-    const continueCursor =
-      end !== undefined
-        ? (opts.endCursor ?? done)
-        : exhausted || last === undefined
-          ? done
-          : RevisionCursor.of(named, last).encode();
-    return {
+    if (scan.cut) exhaustedRange = false;
+    const middle = scan.middle;
+    return answer.page({
       page,
-      isDone: end === undefined ? exhausted : end.end && exhausted,
-      continueCursor,
-      ...scan.split(page.length, (row) => RevisionCursor.of(named, row).encode()),
-    };
+      exhausted: exhaustedRange,
+      last: Revisions.#entries(page.at(-1)),
+      middle: Revisions.#entries(middle),
+      status: scan.status(page.length),
+    });
+  }
+
+  static #entries(row: Revision | undefined) {
+    return row === undefined
+      ? undefined
+      : [
+          { field: "createdAt", value: row.createdAt },
+          { field: "revId", value: row.revId },
+        ];
+  }
+
+  /** The revision a cursor stands at, `undefined` at the end of the range or for none. */
+  static #position(cursor: Cursor | undefined): { createdAt: number; revId: string } | undefined {
+    const [createdAt, revId] = cursor?.key ?? [];
+    if (cursor === undefined || cursor.end) return undefined;
+    if (typeof createdAt !== "number" || typeof revId !== "string")
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `invalid pagination cursor: ${cursor.encode()}`,
+      );
+    return { createdAt, revId };
   }
 }

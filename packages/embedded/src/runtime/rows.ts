@@ -1,14 +1,22 @@
+import { Cursor } from "../lib/cursor";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { Value } from "./value";
 import type { GenericDataModel } from "convex/server";
 import type { Value as ConvexValue } from "convex/values";
 import type { IdMapping, WriteBatch } from "../storage/types";
 import { Change } from "./change";
+import { column } from "./doc";
 import type { Core } from "./core";
 import { Writer } from "./database";
 import { Staged } from "./transaction";
 import { STORAGE_TABLES } from "./file";
 import type { Watch } from "./watch";
+
+/** One page of a listing: its rows, and the key past its last one when more follow. */
+interface Listed<Row extends object = object> {
+  next: readonly unknown[] | undefined;
+  rows: Row[];
+}
 
 export interface RowPage {
   cursor: string | null;
@@ -27,18 +35,39 @@ export class Rows {
 
   read(table: string, cursor: string | null): Promise<RowPage> {
     return this.core.trace.span("runtime.rows", { table }, async () => {
-      if (this.core.scope.schema.has(table)) {
-        const page = await this.core.store.doc.page.read({
-          cursor: cursor ?? undefined,
-          order: "asc",
-          pageSize: PAGE,
-          table,
-        });
-        return { cursor: page.cursor, rows: page.docs };
-      }
-      const page = await this.system(table, cursor);
-      return { cursor: page.cursor, rows: page.rows.map((row) => Value.object(row)) };
+      const scope = Cursor.scope("devtools", table);
+      const after = Cursor.read(cursor, scope)?.key;
+      const page: Listed<Record<string, unknown>> = this.core.scope.schema.has(table)
+        ? await this.table(table, after)
+        : await this.system(table, after).then(({ next, rows }) => ({
+            next,
+            rows: rows.map((row) => Value.object(row)),
+          }));
+      return {
+        cursor:
+          page.next === undefined
+            ? null
+            : Cursor.at(
+                scope,
+                page.next.map((value, index) => ({ field: String(index), value })),
+              ).encode(),
+        rows: page.rows,
+      };
     });
+  }
+
+  /** A page of an application table in its store order, past the key `after` names. */
+  private async table(
+    table: string,
+    after: unknown[] | undefined,
+  ): Promise<Listed<Record<string, unknown>>> {
+    const page = await this.core.store.doc.page.read({
+      ...(after === undefined ? {} : { resumeAfterKey: after.map((value) => column(value)) }),
+      order: "asc",
+      pageSize: PAGE,
+      table,
+    });
+    return { next: page.next ?? undefined, rows: page.docs };
   }
 
   /** Replaces the document's fields; a field the editor dropped is gone, not kept by a merge. */
@@ -120,58 +149,61 @@ export class Rows {
 
   /**
    * A page of a system table, read through the store a page at a time: each table in its store
-   * key order, past the key the cursor names.
+   * key order, past the key `after` names.
    */
-  private async system(
-    table: string,
-    cursor: string | null,
-  ): Promise<{ cursor: string | null; rows: object[] }> {
+  private async system(table: string, after: unknown[] | undefined): Promise<Listed> {
     const service = this.core.store;
+    const [first, second] = after ?? [];
+    const id = after === undefined ? undefined : Rows.text(first);
     switch (table) {
       case "_scheduled_jobs":
         return Rows.cut(
           await service.schedule.read({
             created: false,
             order: "asc",
-            ...(cursor === null ? {} : { id: cursor }),
+            ...(id === undefined ? {} : { id }),
             limit: PAGE + 1,
           }),
-          (job) => job.jobId,
+          (job) => [job.jobId],
         );
       case "_pending_uploads":
-        return Rows.cut(
-          await service.upload.read(cursor, PAGE + 1),
-          (upload) => upload.localStorageId,
-        );
+        return Rows.cut(await service.upload.read(id ?? null, PAGE + 1), (upload) => [
+          upload.localStorageId,
+        ]);
       case "_id_mappings":
-        return await this.mappings(cursor);
+        return await this.mappings(
+          after === undefined ? undefined : [Rows.text(first), Rows.text(second)],
+        );
       case "_storage":
-        return await this.files(cursor);
+        return await this.files(id ?? null);
       default:
         throw new EmbeddedInvalidArgumentError(`unknown table: ${table}`);
     }
   }
 
-  /** A page of `items` read one past it: the page, and the key of its last item when more follow. */
-  private static cut<T>(
-    items: readonly T[],
-    key: (item: T) => string,
-  ): { cursor: string | null; rows: T[] } {
-    const rows = items.slice(0, PAGE);
-    const last = rows.at(-1);
-    return { cursor: items.length > PAGE && last !== undefined ? key(last) : null, rows };
+  /** A cursor's text value; a cursor this listing minted holds nothing else there. */
+  private static text(value: unknown): string {
+    if (typeof value !== "string")
+      throw new EmbeddedInvalidArgumentError("invalid pagination cursor");
+    return value;
   }
 
-  /** The mappings of every table in turn: a cursor names a table and the local id past which. */
-  private async mappings(
-    cursor: string | null,
-  ): Promise<{ cursor: string | null; rows: object[] }> {
+  /** A page of `items` read one past it: the page, and the key of its last item when more follow. */
+  private static cut<T extends object>(
+    items: readonly T[],
+    key: (item: T) => unknown[],
+  ): { next: unknown[] | undefined; rows: T[] } {
+    const rows = items.slice(0, PAGE);
+    const last = rows.at(-1);
+    return { next: items.length > PAGE && last !== undefined ? key(last) : undefined, rows };
+  }
+
+  /** The mappings of every table in turn, past the table and local id `mark` names. */
+  private async mappings(mark: [string, string] | undefined): Promise<Listed> {
     const service = this.core.store;
     const tables = [...this.core.replicated, "_storage"];
-    const mark = cursor === null ? undefined : Rows.mark(cursor);
     const start = mark === undefined ? 0 : tables.indexOf(mark[0]);
-    if (cursor !== null && (mark === undefined || start < 0))
-      throw new EmbeddedInvalidArgumentError(`invalid pagination cursor: ${cursor}`);
+    if (start < 0) throw new EmbeddedInvalidArgumentError("invalid pagination cursor");
     const rows: IdMapping[] = [];
     for (const table of tables.slice(start)) {
       const wanted = PAGE + 1 - rows.length;
@@ -180,37 +212,23 @@ export class Rows {
       rows.push(...page);
       if (rows.length > PAGE) break;
     }
-    return Rows.cut(rows, (mapping) => JSON.stringify([mapping.table, mapping.localId]));
-  }
-
-  /** The table and local id a mappings cursor names, or `undefined` for any other text. */
-  private static mark(cursor: string): [string, string] | undefined {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(cursor);
-    } catch {
-      return undefined;
-    }
-    if (!Array.isArray(parsed)) return undefined;
-    const [table, after] = parsed;
-    return typeof table === "string" && typeof after === "string" ? [table, after] : undefined;
+    return Rows.cut(rows, (mapping) => [mapping.table, mapping.localId]);
   }
 
   /**
-   * Files a page at a time, in id order past the cursor: every file the device holds is mapped
-   * from the moment it is stored, an upload still held included, each read for its metadata.
+   * Files a page at a time, in id order past `after`: every file the device holds is mapped from
+   * the moment it is stored, an upload still held included, each read for its metadata.
    */
-  private async files(cursor: string | null): Promise<{ cursor: string | null; rows: object[] }> {
+  private async files(after: string | null): Promise<Listed> {
     const service = this.core.store;
-    const page = Rows.cut(
-      await service.id.page.read("_storage", cursor, PAGE + 1),
-      (mapping) => mapping.localId,
-    );
+    const page = Rows.cut(await service.id.page.read("_storage", after, PAGE + 1), (mapping) => [
+      mapping.localId,
+    ]);
     const rows: object[] = [];
     for (const { localId } of page.rows) {
       const metadata = await service.file.read(localId);
       if (metadata) rows.push(metadata);
     }
-    return { cursor: page.cursor, rows };
+    return { next: page.next, rows };
   }
 }

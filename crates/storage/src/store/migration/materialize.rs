@@ -2,6 +2,7 @@ use crate::data::Data;
 use crate::keyspace::bootstrap::MaterializeState;
 use crate::keyspace::documents::{Doc, Stored};
 use crate::keyspace::memberships::Range;
+use crate::keyspace::record::{Record, Values};
 use crate::push::Image;
 use crate::store::{
     json_decode, millis, origin_disposition_decode, origin_hash, push_decode, Arc, DocWrite,
@@ -530,39 +531,21 @@ pub(in crate::store) struct DeviceCursor {
 
 impl DeviceCursor {
     pub(in crate::store) fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        for field in [self.table.as_bytes(), self.identity.as_bytes()] {
-            out.extend_from_slice(&u32::try_from(field.len()).unwrap_or(u32::MAX).to_le_bytes());
-            out.extend_from_slice(field);
-        }
-        if let Some(after) = &self.after {
-            out.extend_from_slice(after);
-        }
-        out
+        Record::default()
+            .text(&self.table)
+            .text(&self.identity)
+            .opt_bytes(self.after.as_deref())
+            .into_bytes()
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
-        let corrupt = || {
-            StorageError::IncompatibleStore("candidate device copy cursor is corrupt".to_owned())
+        let mut values = Values::new(bytes);
+        let cursor = Self {
+            table: values.text()?,
+            identity: values.text()?,
+            after: values.opt_bytes()?.map(<[u8]>::to_vec),
         };
-        let mut rest = bytes;
-        let mut text = || -> Result<String, StorageError> {
-            let size = rest
-                .get(..4)
-                .and_then(|size| size.try_into().ok())
-                .map(u32::from_le_bytes)
-                .ok_or_else(corrupt)? as usize;
-            let field = rest.get(4..4 + size).ok_or_else(corrupt)?;
-            let field = String::from_utf8(field.to_vec()).map_err(|_| corrupt())?;
-            rest = &rest[4 + size..];
-            Ok(field)
-        };
-        let table = text()?;
-        let identity = text()?;
-        Ok(Self {
-            table,
-            identity,
-            after: (!rest.is_empty()).then(|| rest.to_vec()),
-        })
+        values.end()?;
+        Ok(cursor)
     }
 }

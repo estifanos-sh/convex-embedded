@@ -66,38 +66,7 @@ export interface ScalarId<S> extends ScalarSelector<S>, Identity<S, "scalar"> {}
 export interface ScalarRun<S> extends ScalarSelector<S> {
   readonly count: number;
 }
-/** Cursor pagination request for a field read. */
-export interface PaginationOpts {
-  /** Maximum entries requested. The backend may return fewer. */
-  numItems: number;
-  /** Cursor from the preceding page, or `null` for the first page. */
-  cursor: string | null;
-}
-/**
- * One page of a deterministic field read.
- *
- * @typeParam T The materialized item type.
- */
-export interface Page<T> {
-  /** Entries in the requested order. */
-  page: readonly T[];
-  /** Whether no more entries follow `continueCursor`. */
-  isDone: boolean;
-  /** Cursor to supply for the next page. */
-  continueCursor: string;
-}
 /** Current lifecycle and synchronization status for a bound field. */
-/**
- * Materialized value and winning operation for one map key.
- *
- * @typeParam S The field scope.
- * @typeParam V The materialized value type.
- */
-export interface MapEntry<S, V> {
-  key: string;
-  operationId: OperationId<S>;
-  value: V;
-}
 /** Why an operation of a field renders nothing; `field.inert.list` names each one. */
 export type InertReason =
   | "unknownReference"
@@ -108,31 +77,8 @@ export type InertReason =
   | "treeCycle"
   | "invalidTextMarkRange";
 /** Args for a slot's contributions; `maximal` lists only the conflict. */
-/**
- * Materialized sequence element with its stable element and placement identities.
- *
- * @typeParam S The field scope.
- * @typeParam V The materialized value type.
- */
-export interface SequenceEntry<S, V> {
-  id: ElementId<S>;
-  positionId: Identity<S, "position:sequence">;
-  value: V;
-}
 /** Read surface for a set container. @typeParam V The member type the set admits. */
 /** The container whose materialized state changed, if it remains addressable. @typeParam S The field scope. */
 /** Source event that produced a materialized field change. @typeParam S The field scope. */
 /** A materialized field delta delivered to change observers. @typeParam S The field scope. */
-/**
- * Materialized tree node with its parent and sibling-placement identities.
- *
- * @typeParam S The field scope.
- * @typeParam V The materialized value type.
- */
-export interface TreeEntry<S, V> {
-  id: NodeId<S>;
-  parentNodeId: NodeId<S> | null;
-  positionId: Identity<S, "position:tree">;
-  value: V;
-}
 /** Read surface for marks attached to text scalars. @typeParam S The field scope. */

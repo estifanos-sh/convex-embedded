@@ -205,7 +205,7 @@ export interface ReadSpec {
   bounds?: Bound[];
   order: "asc" | "desc";
   pageSize?: number;
-  cursor?: string;
+  /** The key past which the page starts: a prior page's `next`, or a key of the read's order. */
   resumeAfterKey?: ColValue[];
   /**
    * The merge field paths the caller discloses. Storage materialises only these; omitting the list
@@ -263,7 +263,8 @@ export interface PlanRead {
 
 export interface DocPage {
   docs: StoredDoc[];
-  cursor: string | null;
+  /** The key past which the next page starts, when more rows follow. */
+  next: ColValue[] | null;
   versions?: Record<string, number>;
   /** What holding the page costs, when its decoder froze it; a page holding binary has none. */
   cost?: number;

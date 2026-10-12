@@ -85,9 +85,6 @@ pub enum StorageError {
         got: String,
     },
 
-    #[error("invalid scan cursor: {0}")]
-    InvalidCursor(String),
-
     #[error("system clock is before the unix epoch")]
     Clock,
 
@@ -137,7 +134,6 @@ impl StorageError {
             | Self::Token(_)
             | Self::IncompatibleStore(_)
             | Self::Layout(_)
-            | Self::InvalidCursor(_)
             | Self::InvalidIdent(_)
             | Self::LineagePending(_)
             | Self::FieldPending(_)

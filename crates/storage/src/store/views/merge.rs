@@ -105,7 +105,6 @@ impl Materialized<'_> {
         &self,
         at: &FieldAt<'_>,
         requests: Vec<crate::MergeRead>,
-        bytes: &dyn crate::PageBytes,
     ) -> Result<Vec<Result<crate::MergeReadAnswer, StorageError>>, StorageError> {
         self.store.read(|txn| {
             FieldAt::decode(at)?;
@@ -135,7 +134,7 @@ impl Materialized<'_> {
                         return Err(not_live());
                     };
                     if crate::data::Data::path(&stored, at.field).is_some() {
-                        return txn.merge_seed_read(at, definition.kind, requests, bytes);
+                        return txn.merge_seed_read(at, definition.kind, requests);
                     }
                     txn.ensure_merge_manifest_for(at, definition.kind)?
                 };
@@ -145,16 +144,9 @@ impl Materialized<'_> {
                     ));
                 }
                 let scope = txn.merge_lineage_ensure(at)?;
-                let cursor_key = txn.merge_materialized_cursor_key()?;
                 txn.merge_field_current_read(&manifest, |doc| {
-                    let reader = crate::field::MergeMaterializedReader::new(
-                        doc,
-                        bytes,
-                        definition.kind,
-                        scope,
-                        manifest.version,
-                        cursor_key,
-                    );
+                    let reader =
+                        crate::field::MergeMaterializedReader::new(doc, definition.kind, scope);
                     Ok(requests
                         .into_iter()
                         .map(|request| reader.execute(request))

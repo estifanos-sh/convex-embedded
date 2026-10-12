@@ -5,7 +5,7 @@ import { Reader } from "../lib/reader";
 import { validateJson } from "../runtime/validate";
 import type { StoreBinding } from "./binding";
 import { decodePush, type Push } from "./push";
-import type { StoreSchema, StoredDoc, TableDef } from "./types";
+import type { ColValue, StoreSchema, StoredDoc, TableDef } from "./types";
 
 export interface StoreSetupCandidate {
   readonly activeGeneration: number;
@@ -130,17 +130,17 @@ export class Setup<R> {
     const { store } = this;
     const tables = new Map(this.options.schema.tables.map((table) => [table.name, table]));
     for (const table of tables.values()) {
-      let cursor: string | undefined;
+      let after: ColValue[] | null = null;
       do {
         const page = await store.doc.page.read({
-          cursor,
+          ...(after === null ? {} : { resumeAfterKey: after }),
           order: "asc",
           pageSize: 512,
           table: table.name,
         });
         for (const doc of page.docs) checkTargetDoc(table, doc, generation);
-        cursor = page.cursor ?? undefined;
-      } while (cursor !== undefined);
+        after = page.next;
+      } while (after !== null);
     }
   }
 

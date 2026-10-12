@@ -8,6 +8,7 @@ import type { GenericId as Id } from "convex/values";
 import type { StoreBinding } from "../storage/binding";
 import type {
   Bound,
+  ColValue,
   DocPage,
   FileMetadata,
   ReadSpec,
@@ -219,9 +220,7 @@ export class System implements SystemReader {
       return 0;
     };
     const bounds = spec.bounds ?? [];
-    const after = spec.cursor === undefined ? spec.resumeAfterKey : decodeKey(spec.cursor, created);
-    if (spec.cursor !== undefined && after === undefined)
-      throw new EmbeddedInvalidArgumentError(`invalid pagination cursor: ${spec.cursor}`);
+    const after = spec.resumeAfterKey;
     const walk: Walk = {
       created,
       order: spec.order,
@@ -246,7 +245,7 @@ export class System implements SystemReader {
     const docs = [...byId.values()].sort((a, b) => order(key(a), key(b)));
     return {
       docs,
-      cursor: end !== undefined && within(bounds, end) ? JSON.stringify(end) : null,
+      next: end !== undefined && within(bounds, end) ? end : null,
     };
   }
 
@@ -257,8 +256,9 @@ export class System implements SystemReader {
   private async walk(
     table: string,
     walk: Walk,
-  ): Promise<{ rows: StoredDoc[]; end: unknown[] | undefined }> {
-    const place = (time: number, id: string): unknown[] => (walk.created ? [time, id] : [id, time]);
+  ): Promise<{ rows: StoredDoc[]; end: ColValue[] | undefined }> {
+    const place = (time: number, id: string): ColValue[] =>
+      walk.created ? [time, id] : [id, time];
     switch (table) {
       case "_storage": {
         const files = await this.store.file.page.read(walk);
@@ -328,24 +328,6 @@ function start(
   // them, descending it reads below them.
   if (order === "asc") return { time: inclusive ? Math.ceil(value) : Math.floor(value) + 1 };
   return { time: inclusive ? Math.floor(value) + 1 : Math.ceil(value) };
-}
-
-/**
- * The store key a page's cursor names, `[time, id]` by creation time and `[id, time]` by id, or
- * `undefined` for any other text.
- */
-function decodeKey(cursor: string, created: boolean): unknown[] | undefined {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(cursor);
-  } catch {
-    return undefined;
-  }
-  if (!Array.isArray(parsed) || parsed.length !== 2) return undefined;
-  const [time, id]: unknown[] = created ? parsed : [parsed[1], parsed[0]];
-  return typeof time === "number" && Number.isFinite(time) && typeof id === "string"
-    ? parsed
-    : undefined;
 }
 
 /** A file's `_storage` document (convex-backend `file_storage/virtual_table.rs`). */

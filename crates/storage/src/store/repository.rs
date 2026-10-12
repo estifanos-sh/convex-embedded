@@ -1,7 +1,4 @@
-use super::{
-    merge_hydrated_field_key, millis, wall_ms, FieldAt, MergeField, StorageError, Txn,
-    MERGE_MATERIALIZED_CURSOR_KEY,
-};
+use super::{merge_hydrated_field_key, millis, wall_ms, FieldAt, MergeField, StorageError, Txn};
 use crate::keyspace::merge::{CheckpointHead, Place};
 
 /// Whether a checkpoint folded through `incoming` covers strictly more than one folded through
@@ -253,21 +250,6 @@ impl Txn<'_> {
         })
     }
 
-    pub(super) fn merge_materialized_cursor_key(&self) -> Result<[u8; 32], StorageError> {
-        if let Some(bytes) = self.bootstrap_read(MERGE_MATERIALIZED_CURSOR_KEY)? {
-            return bytes.try_into().map_err(|_| {
-                StorageError::IncompatibleStore(
-                    "materialized merge cursor key has invalid width".to_owned(),
-                )
-            });
-        }
-        let mut key = [0; 32];
-        key[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-        key[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-        self.write_bootstrap(MERGE_MATERIALIZED_CURSOR_KEY, &key)?;
-        Ok(key)
-    }
-
     /// Reads of a field a schema change made collaborative, before its first edit seeds it: it
     /// holds its row's plain value and reads as that seed, the group the edit authors first, so
     /// what a read locates is what the edit anchors on. No manifest is written, or the edit would
@@ -303,17 +285,9 @@ impl Txn<'_> {
         at: &FieldAt<'_>,
         kind: crate::types::MergeFieldKind,
         requests: Vec<crate::MergeRead>,
-        bytes: &dyn crate::PageBytes,
     ) -> Result<Vec<Result<crate::MergeReadAnswer, StorageError>>, StorageError> {
         let (doc, scope) = self.merge_seeded(at, kind)?;
-        let reader = crate::field::MergeMaterializedReader::new(
-            &doc,
-            bytes,
-            kind,
-            scope,
-            0,
-            self.merge_materialized_cursor_key()?,
-        );
+        let reader = crate::field::MergeMaterializedReader::new(&doc, kind, scope);
         Ok(requests
             .into_iter()
             .map(|request| reader.execute(request))

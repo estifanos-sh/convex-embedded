@@ -5,7 +5,7 @@ import { record } from "../lib/record";
 
 import type { RemoteSubscription } from "../storage/types";
 import { owner } from "./doc";
-import { PageCursor } from "./query";
+import { Cursor } from "../lib/cursor";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 
 /**
@@ -54,13 +54,13 @@ export async function hostedPullArgs(
   }
   const [pinned, ...others] = ends.values();
   if (others.length > 0) return undefined;
-  const end = await hostedBoundary(store, PageCursor.decode(pinned), tables);
+  const end = await hostedBoundary(store, Cursor.decode(pinned), tables);
   const bounded = end === null ? {} : { end: { boundary: end === "end" ? null : end } };
   const cursor = cursors[0];
   if (!cursor) return { subscription: { args: encoded, ...bounded }, tables };
-  const { page } = cursor.value;
-  const anchored = page === undefined ? undefined : starts.get(page);
-  const start = anchored === undefined ? cursor.value : PageCursor.decode(anchored);
+  const { pin } = cursor.value;
+  const anchored = pin === undefined ? undefined : starts.get(pin);
+  const start = anchored === undefined ? cursor.value : Cursor.decode(anchored);
   const boundary = await hostedBoundary(store, start, tables);
   if (boundary === null || boundary === "end") return undefined;
   Pointer.write(encoded, cursor.path, null);
@@ -79,12 +79,23 @@ type HostedBoundary = NonNullable<RemoteSubscription["cursor"]>["boundary"];
  */
 async function hostedBoundary(
   store: StoreBinding,
-  cursor: PageCursor | undefined,
+  cursor: Cursor | undefined,
   tables: Set<string>,
 ): Promise<HostedBoundary | "end" | null> {
   if (cursor === undefined) return null;
-  const localBoundary = cursor.boundary;
-  if (localBoundary === undefined) return "end";
+  const { position } = cursor;
+  if (position === undefined) return "end";
+  const rowId = position.at(-1)?.value;
+  if (typeof rowId !== "string")
+    throw new EmbeddedInvalidArgumentError("pagination cursor has no document boundary");
+  const localBoundary = {
+    rowId,
+    values: position.map(({ field, value }) =>
+      value === undefined
+        ? { field, missing: true as const }
+        : { field, value: Value.convexJson(value) },
+    ),
+  };
   const table = owner(localBoundary.rowId);
   if (!table)
     throw new EmbeddedInvalidArgumentError(
@@ -114,13 +125,13 @@ async function hostedBoundary(
   };
 }
 
-function paginationCursors(value: unknown, path = ""): Array<{ path: string; value: PageCursor }> {
+function paginationCursors(value: unknown, path = ""): Array<{ path: string; value: Cursor }> {
   if (Array.isArray(value)) {
     return value.flatMap((entry, index) => paginationCursors(entry, `${path}/${index}`));
   }
   const fields = record(value);
   if (fields === undefined) return [];
-  const cursor = PageCursor.decode(fields.cursor);
+  const cursor = Cursor.decode(fields.cursor);
   const found =
     cursor !== undefined && typeof fields.numItems === "number"
       ? [{ path: `${path}/cursor`, value: cursor }]

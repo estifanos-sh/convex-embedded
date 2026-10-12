@@ -8,7 +8,9 @@ import { EmbeddedError, errorMessage, fieldPending } from "../lib/error";
 import type { RemoteQueryRefusal, RemoteSubscription, ResultEntry } from "../storage/types";
 import { ReadAuthority, Retained, UnattributableIdError } from "./cache";
 import { owner } from "./doc";
-import { PageCursor } from "./query";
+import { Answer } from "../lib/answer";
+import { Cursor } from "../lib/cursor";
+import { fieldValue } from "../schema/field";
 import { connectionError } from "./connection";
 import { Change, type Commit, type CommitSource } from "./change";
 import type { Core, Stop } from "./core";
@@ -177,11 +179,11 @@ export class Watch {
   private readonly healing = new Set<Watcher>();
   private readonly scope = new Scope<Watcher>();
   /**
-   * Where each watched page pinned its end, by `PageCursor.page`: the start of every page chained
+   * Where each watched page pinned its end, by `Answer.pin`: the start of every page chained
    * from that page's provisional end.
    */
   private readonly starts = new Map<string, string>();
-  /** The watchers with a page started at each page's pinned end, by `PageCursor.page`. */
+  /** The watchers with a page started at each page's pinned end, by `Answer.pin`. */
   private readonly anchored = new Map<string, Set<Watcher>>();
   /** Each refused hosted result's refusal, which every watcher answering into it reports. */
   private readonly refusals = new Map<string, EmbeddedError>();
@@ -277,7 +279,7 @@ export class Watch {
         watcher.reads.lease?.release();
         this.anchor(watcher, watcher.reads, undefined);
         for (const read of watcher.ends.keys()) {
-          const page = PageCursor.page(read);
+          const page = Answer.pin(read);
           if (!this.anchored.has(page)) this.starts.delete(page);
         }
         this.enroll(watcher, false);
@@ -567,7 +569,7 @@ export class Watch {
     for (const read of new Set([...before.keys(), ...watcher.ends.keys()])) {
       const end = watcher.ends.get(read);
       if (end === before.get(read)) continue;
-      const page = PageCursor.page(read);
+      const page = Answer.pin(read);
       if (end === undefined) this.starts.delete(page);
       else this.starts.set(page, end);
       for (const chained of this.anchored.get(page) ?? []) {
@@ -592,7 +594,7 @@ export class Watch {
       // it would pin the hosted page at the end of the range and pull the whole table.
       const before = new Map(watcher.ends);
       for (const [key, end] of before) {
-        if (PageCursor.decode(end)?.boundary !== undefined) continue;
+        if (Cursor.decode(end)?.end === false) continue;
         watcher.ends.delete(key);
       }
       if (watcher.ends.size !== before.size) {
@@ -867,8 +869,9 @@ export class Watch {
     if (fields === undefined || typeof fields.continueCursor !== "string" || others.length > 0)
       return undefined;
     if (fields.isDone !== false) {
-      if (!read.pinned) return { ...fields, continueCursor: PageCursor.provisional(read.key) };
-      return PageCursor.decode(read.continueCursor)?.end === true
+      if (!read.pinned)
+        return { ...fields, continueCursor: Answer.provisional(read.scope, read.key) };
+      return Cursor.decode(read.continueCursor)?.end === true
         ? { ...fields, continueCursor: read.continueCursor }
         : undefined;
     }
@@ -878,10 +881,14 @@ export class Watch {
       table === undefined || typeof id !== "string"
         ? undefined
         : this.core.store.doc.read(table, [id])[0];
-    const cursor = last === undefined ? undefined : PageCursor.after(last, read);
-    if (cursor === undefined) return undefined;
-    if (!read.pinned) return { ...fields, continueCursor: cursor };
-    if (!PageCursor.same(cursor, read.continueCursor)) return undefined;
+    if (last === undefined) return undefined;
+    const cursor = Cursor.at(
+      read.scope,
+      read.fields.map((field) => ({ field, value: fieldValue(last, field) })),
+    );
+    if (!read.pinned) return { ...fields, continueCursor: cursor.encode() };
+    const pinned = Cursor.decode(read.continueCursor);
+    if (pinned === undefined || !cursor.same(pinned, "_creationTime")) return undefined;
     return { ...fields, continueCursor: read.continueCursor };
   }
 

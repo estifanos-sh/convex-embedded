@@ -44,7 +44,6 @@ export interface ReadSpec {
   bounds?: Bound[];
   order: Order;
   pageSize?: number;
-  cursor?: string;
   resumeAfterKey?: Scalar[];
   merge?: string[];
 }
@@ -236,7 +235,7 @@ export interface CommitResult {
 export interface Page {
   shape: string[];
   records: Uint8Array;
-  cursor?: string;
+  next?: Scalar[];
   versions: Record<string, number>;
 }
 export interface Row {
@@ -374,45 +373,9 @@ export interface MergeRef {
   id: Token;
   kind: ContainerKind;
 }
-export interface MergePagination {
-  numItems: number;
-  cursor?: string;
-}
 export type MergeRead =
-  | { method: "list"; kind: ContainerKind; ref?: MergeRef; pagination: MergePagination }
-  | { method: "treeList"; ref?: MergeRef; parentNodeId?: Token; pagination: MergePagination }
   | { method: "locate"; ref?: MergeRef; index: string }
   | { method: "carried"; ref?: MergeRef; index: string };
-export type MergeValue =
-  | { type: "null" }
-  | { type: "boolean"; value: boolean }
-  | { type: "string"; value: string }
-  | { type: "integer"; value: string }
-  | { type: "float"; bits: string }
-  | { type: "bytes"; base64: string }
-  | { type: "container"; id: Token; kind: ContainerKind }
-  | { type: "array"; items: MergeValue[] }
-  | { type: "object"; entries: MergeEntry[] };
-export interface MergeEntry {
-  key: string;
-  value: MergeValue;
-}
-export interface MapEntry {
-  key: string;
-  operationId: Token;
-  value: MergeValue;
-}
-export interface SequenceEntry {
-  id: Token;
-  positionId: Token;
-  value: MergeValue;
-}
-export interface TreeEntry {
-  id: Token;
-  parentNodeId?: Token;
-  positionId: Token;
-  value: MergeValue;
-}
 export interface ScalarId {
   bytes: Uint8Array;
   key: string;
@@ -424,9 +387,6 @@ export interface TextScalar {
   value: string;
 }
 export type ReadAnswer =
-  | { kind: "map"; page: MapEntry[]; isDone: boolean; continueCursor: string }
-  | { kind: "sequence"; page: SequenceEntry[]; isDone: boolean; continueCursor: string }
-  | { kind: "tree"; page: TreeEntry[]; isDone: boolean; continueCursor: string }
   | { kind: "scalar"; scalar?: TextScalar }
   | { kind: "keys"; keys: string[] }
   | { kind: "error"; error: string };
@@ -746,11 +706,6 @@ function writeReadSpec(out: Writer, value: ReadSpec): void {
   else {
     out.byte(1);
     out.u32(value.pageSize);
-  }
-  if (value.cursor === undefined || value.cursor === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.cursor);
   }
   if (value.resumeAfterKey === undefined || value.resumeAfterKey === null) out.byte(0);
   else {
@@ -1354,10 +1309,10 @@ function readCommitResult(input: Reader): CommitResult {
 function readPage(input: Reader): Page {
   const $shape = input.list(() => input.str());
   const $records = input.bytes();
-  const $cursor = input.bool() ? input.str() : undefined;
+  const $next = input.bool() ? input.list(() => readScalar(input)) : undefined;
   const $versions = input.map(() => input.i64());
   const result: Page = { shape: $shape, records: $records, versions: $versions };
-  if ($cursor !== undefined) result.cursor = $cursor;
+  if ($next !== undefined) result.next = $next;
   return result;
 }
 function readRow(input: Reader): Row {
@@ -1721,64 +1676,14 @@ function writeContainerKind(out: Writer, value: ContainerKind): void {
       return;
   }
 }
-function readContainerKind(input: Reader): ContainerKind {
-  switch (input.tag(7)) {
-    case 0:
-      return "cell";
-    case 1:
-      return "count";
-    case 2:
-      return "set";
-    case 3:
-      return "map";
-    case 4:
-      return "sequence";
-    case 5:
-      return "text";
-    default:
-      return "tree";
-  }
-}
 function writeMergeRef(out: Writer, value: MergeRef): void {
   writeToken(out, value.id);
   writeContainerKind(out, value.kind);
 }
-function writeMergePagination(out: Writer, value: MergePagination): void {
-  out.u32(value.numItems);
-  if (value.cursor === undefined || value.cursor === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.cursor);
-  }
-}
 function writeMergeRead(out: Writer, value: MergeRead): void {
   switch (value.method) {
-    case "list":
-      out.u32(0);
-      writeContainerKind(out, value.kind);
-      if (value.ref === undefined || value.ref === null) out.byte(0);
-      else {
-        out.byte(1);
-        writeMergeRef(out, value.ref);
-      }
-      writeMergePagination(out, value.pagination);
-      return;
-    case "treeList":
-      out.u32(1);
-      if (value.ref === undefined || value.ref === null) out.byte(0);
-      else {
-        out.byte(1);
-        writeMergeRef(out, value.ref);
-      }
-      if (value.parentNodeId === undefined || value.parentNodeId === null) out.byte(0);
-      else {
-        out.byte(1);
-        writeToken(out, value.parentNodeId);
-      }
-      writeMergePagination(out, value.pagination);
-      return;
     case "locate":
-      out.u32(2);
+      out.u32(0);
       if (value.ref === undefined || value.ref === null) out.byte(0);
       else {
         out.byte(1);
@@ -1787,7 +1692,7 @@ function writeMergeRead(out: Writer, value: MergeRead): void {
       out.str(value.index);
       return;
     case "carried":
-      out.u32(3);
+      out.u32(1);
       if (value.ref === undefined || value.ref === null) out.byte(0);
       else {
         out.byte(1);
@@ -1796,88 +1701,6 @@ function writeMergeRead(out: Writer, value: MergeRead): void {
       out.str(value.index);
       return;
   }
-}
-function readMergeValue(input: Reader): MergeValue {
-  switch (input.tag(9)) {
-    case 0: {
-      const result: Extract<MergeValue, { type: "null" }> = { type: "null" };
-      return result;
-    }
-    case 1: {
-      const $value = input.bool();
-      const result: Extract<MergeValue, { type: "boolean" }> = { type: "boolean", value: $value };
-      return result;
-    }
-    case 2: {
-      const $value = input.str();
-      const result: Extract<MergeValue, { type: "string" }> = { type: "string", value: $value };
-      return result;
-    }
-    case 3: {
-      const $value = input.str();
-      const result: Extract<MergeValue, { type: "integer" }> = { type: "integer", value: $value };
-      return result;
-    }
-    case 4: {
-      const $bits = input.str();
-      const result: Extract<MergeValue, { type: "float" }> = { type: "float", bits: $bits };
-      return result;
-    }
-    case 5: {
-      const $base64 = input.str();
-      const result: Extract<MergeValue, { type: "bytes" }> = { type: "bytes", base64: $base64 };
-      return result;
-    }
-    case 6: {
-      const $id = readToken(input);
-      const $kind = readContainerKind(input);
-      const result: Extract<MergeValue, { type: "container" }> = {
-        type: "container",
-        id: $id,
-        kind: $kind,
-      };
-      return result;
-    }
-    case 7: {
-      const $items = input.list(() => readMergeValue(input));
-      const result: Extract<MergeValue, { type: "array" }> = { type: "array", items: $items };
-      return result;
-    }
-    default: {
-      const $entries = input.list(() => readMergeEntry(input));
-      const result: Extract<MergeValue, { type: "object" }> = { type: "object", entries: $entries };
-      return result;
-    }
-  }
-}
-function readMergeEntry(input: Reader): MergeEntry {
-  const $key = input.str();
-  const $value = readMergeValue(input);
-  const result: MergeEntry = { key: $key, value: $value };
-  return result;
-}
-function readMapEntry(input: Reader): MapEntry {
-  const $key = input.str();
-  const $operationId = readToken(input);
-  const $value = readMergeValue(input);
-  const result: MapEntry = { key: $key, operationId: $operationId, value: $value };
-  return result;
-}
-function readSequenceEntry(input: Reader): SequenceEntry {
-  const $id = readToken(input);
-  const $positionId = readToken(input);
-  const $value = readMergeValue(input);
-  const result: SequenceEntry = { id: $id, positionId: $positionId, value: $value };
-  return result;
-}
-function readTreeEntry(input: Reader): TreeEntry {
-  const $id = readToken(input);
-  const $parentNodeId = input.bool() ? readToken(input) : undefined;
-  const $positionId = readToken(input);
-  const $value = readMergeValue(input);
-  const result: TreeEntry = { id: $id, positionId: $positionId, value: $value };
-  if ($parentNodeId !== undefined) result.parentNodeId = $parentNodeId;
-  return result;
 }
 function readScalarId(input: Reader): ScalarId {
   const $bytes = input.bytes();
@@ -1899,50 +1722,14 @@ function readTextScalar(input: Reader): TextScalar {
   return result;
 }
 function readReadAnswer(input: Reader): ReadAnswer {
-  switch (input.tag(6)) {
+  switch (input.tag(3)) {
     case 0: {
-      const $page = input.list(() => readMapEntry(input));
-      const $isDone = input.bool();
-      const $continueCursor = input.str();
-      const result: Extract<ReadAnswer, { kind: "map" }> = {
-        kind: "map",
-        page: $page,
-        isDone: $isDone,
-        continueCursor: $continueCursor,
-      };
-      return result;
-    }
-    case 1: {
-      const $page = input.list(() => readSequenceEntry(input));
-      const $isDone = input.bool();
-      const $continueCursor = input.str();
-      const result: Extract<ReadAnswer, { kind: "sequence" }> = {
-        kind: "sequence",
-        page: $page,
-        isDone: $isDone,
-        continueCursor: $continueCursor,
-      };
-      return result;
-    }
-    case 2: {
-      const $page = input.list(() => readTreeEntry(input));
-      const $isDone = input.bool();
-      const $continueCursor = input.str();
-      const result: Extract<ReadAnswer, { kind: "tree" }> = {
-        kind: "tree",
-        page: $page,
-        isDone: $isDone,
-        continueCursor: $continueCursor,
-      };
-      return result;
-    }
-    case 3: {
       const $scalar = input.bool() ? readTextScalar(input) : undefined;
       const result: Extract<ReadAnswer, { kind: "scalar" }> = { kind: "scalar" };
       if ($scalar !== undefined) result.scalar = $scalar;
       return result;
     }
-    case 4: {
+    case 1: {
       const $keys = input.list(() => input.str());
       const result: Extract<ReadAnswer, { kind: "keys" }> = { kind: "keys", keys: $keys };
       return result;

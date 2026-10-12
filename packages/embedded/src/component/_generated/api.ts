@@ -14,7 +14,6 @@ import type * as bounds from "../bounds.js";
 import type * as collection from "../collection.js";
 import type * as commit from "../commit.js";
 import type * as copies from "../copies.js";
-import type * as cursor from "../cursor.js";
 import type * as definitions from "../definitions.js";
 import type * as fan from "../fan.js";
 import type * as flags from "../flags.js";
@@ -80,7 +79,6 @@ const fullApi: ApiFromModules<{
   collection: typeof collection;
   commit: typeof commit;
   copies: typeof copies;
-  cursor: typeof cursor;
   definitions: typeof definitions;
   fan: typeof fan;
   flags: typeof flags;

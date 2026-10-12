@@ -175,7 +175,10 @@ export function encodeDocData(data: unknown): ConvexValue {
  */
 export function decodePage(decoder: RowDecoder, page: Call.Page): DocPage {
   const rows = decoder.decode(page.shape, page.records);
-  const sidecars = { cursor: page.cursor ?? null, versions: page.versions };
+  const sidecars = {
+    next: page.next?.map((value) => column(value)) ?? null,
+    versions: page.versions,
+  };
   const held = RuntimeValue.freeze({ ...sidecars, docs: [] }).bytes;
   return Object.freeze({
     ...sidecars,
@@ -190,7 +193,6 @@ export function encodeSpec(spec: ReadSpec): Call.ReadSpec {
   const specBounds = bounds(spec.table, spec.index, spec.bounds);
   if (specBounds !== undefined) encoded.bounds = specBounds;
   if (spec.pageSize !== undefined) encoded.pageSize = spec.pageSize;
-  if (spec.cursor !== undefined) encoded.cursor = spec.cursor;
   if (spec.resumeAfterKey !== undefined)
     encoded.resumeAfterKey = spec.resumeAfterKey.map((value) => scalar(value));
   if (spec.merge !== undefined) encoded.merge = [...spec.merge];

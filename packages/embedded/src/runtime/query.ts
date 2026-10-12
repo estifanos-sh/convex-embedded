@@ -31,8 +31,8 @@ import {
   type StoredDoc,
   type TableDef,
 } from "../storage/types";
-import { base64url, unbase64url } from "../lib/base64";
-import { sha256Text } from "../lib/sha";
+import { Answer } from "../lib/answer";
+import { Cursor } from "../lib/cursor";
 import { fieldValue } from "../schema/field";
 import type { Disclosure, Handed } from "../schema/disclosure";
 import type { ReadAuthority } from "./cache";
@@ -79,7 +79,7 @@ export interface ReadTracker {
   /** The end a watch pinned the paginated read `key` names at: Convex's query journal. */
   pinned?(key: string): string | undefined;
   /**
-   * Where the page `page` (by `PageCursor.page`) pinned its end, which a page chained from its
+   * Where the page `page` (by `Answer.pin`) pinned its end, which a page chained from its
    * provisional end starts at; `undefined` while it has pinned nothing.
    */
   anchor?(page: string): string | undefined;
@@ -105,7 +105,7 @@ export interface Paged {
   /** Whether it read to a fixed end: the caller's `endCursor`, or the one its watch pinned. */
   pinned: boolean;
   fields: readonly string[];
-  signature: string;
+  scope: string;
 }
 
 /** One page's rows, whether its range ran out, the keys it ends and splits at, and its status. */
@@ -507,34 +507,17 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   }
 
   async paginate(options: PaginationOptions): Promise<PaginationResult<Doc<DM, T>>> {
-    const { numItems }: { numItems: unknown } = options;
-    // convex-js `query_impl.ts` `paginate`, then convex-backend `async_syscall.rs` `query_page`.
-    if (typeof numItems !== "number" || numItems < 0)
-      throw new EmbeddedInvalidArgumentError(
-        `\`options.numItems\` must be a positive number. Received \`${String(numItems)}\`.`,
-      );
-    integer(numItems, "paginate", 0);
-    if (numItems === 0)
-      throw new EmbeddedInvalidArgumentError("Must request at least 1 document while paginating");
-    if (numItems > Meter.ROWS)
-      throw new EmbeddedInvalidArgumentError(`Requested too many items: ${numItems}`);
-    const refusal = Scan.refusal(options);
-    if (refusal !== undefined) throw new EmbeddedInvalidArgumentError(refusal);
     const query = this.use();
     const orderFields = query.orderFields();
-    const signature = query.signature();
-    const cursor = PageCursor.read(options.cursor, signature);
-    const anchor = cursor?.page === undefined ? undefined : query.tracker?.anchor?.(cursor.page);
-    const start = anchor === undefined ? cursor : PageCursor.read(anchor, signature);
-    const key = `${signature}\0${options.cursor ?? ""}`;
-    const endCursor = options.endCursor ?? query.tracker?.pinned?.(key) ?? null;
-    const end = PageCursor.read(endCursor, signature);
-    const read = { key, pinned: end !== undefined, fields: orderFields, signature };
-    if (start?.end) {
-      const continueCursor = endCursor ?? PageCursor.provisional(key);
-      query.tracker?.paged?.({ ...read, continueCursor, isDone: true });
-      return { continueCursor, isDone: true, page: [], pageStatus: null, splitCursor: null };
+    const scope = Cursor.scope("query", query.signature());
+    const answer = Answer.open(options, scope, query.tracker);
+    const read = { key: answer.key, pinned: answer.pinned, fields: orderFields, scope };
+    const exhausted = answer.exhausted;
+    if (exhausted !== undefined) {
+      query.tracker?.paged?.({ ...read, ...exhausted });
+      return exhausted;
     }
+    const { start, end } = answer;
     const after = start === undefined ? undefined : await query.standing(start, orderFields);
     const endKey =
       end === undefined || end.end ? undefined : await query.standing(end, orderFields);
@@ -544,25 +527,22 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       plan === undefined
         ? await query.pageWalked(options, after, end, endKey, orderFields)
         : await query.pagePlanned(plan, options, after, end, endKey, orderFields);
-    const { page, exhausted, last } = walk;
     if (query.windowed)
-      query.trackWindow(after, endKey ?? (exhausted || last === undefined ? undefined : last));
-    const cursorAfter = (key: KeyTuple): string => PageCursor.encode(key, orderFields, signature);
-    const continueCursor =
-      endCursor !== null
-        ? endCursor
-        : exhausted || last === undefined
-          ? PageCursor.provisional(key)
-          : cursorAfter(last);
-    const isDone = end === undefined ? exhausted : end.end && exhausted;
-    query.tracker?.paged?.({ ...read, continueCursor, isDone });
-    return {
-      continueCursor,
-      isDone,
-      page: typed<DM, T>(page),
-      splitCursor: walk.middle === undefined ? null : cursorAfter(walk.middle),
-      pageStatus: walk.status,
-    };
+      query.trackWindow(
+        after,
+        endKey ?? (walk.exhausted || walk.last === undefined ? undefined : walk.last),
+      );
+    const entries = (key: KeyTuple | undefined) =>
+      key?.map((value, index) => ({ field: orderFields[index] ?? "", value }));
+    const page = answer.page({
+      page: typed<DM, T>(walk.page),
+      exhausted: walk.exhausted,
+      last: entries(walk.last),
+      middle: entries(walk.middle),
+      status: walk.status,
+    });
+    query.tracker?.paged?.({ ...read, continueCursor: page.continueCursor, isDone: page.isDone });
+    return page;
   }
 
   /**
@@ -573,7 +553,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     plan: NonNullable<QueryStore["doc"]["plan"]>,
     options: PaginationOptions,
     after: KeyTuple | undefined,
-    end: PageCursor | undefined,
+    end: Cursor | undefined,
     endKey: KeyTuple | undefined,
     orderFields: readonly string[],
   ): Promise<PageWalk> {
@@ -614,7 +594,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   private async pageWalked(
     options: PaginationOptions,
     after: KeyTuple | undefined,
-    end: PageCursor | undefined,
+    end: Cursor | undefined,
     endKey: KeyTuple | undefined,
     orderFields: readonly string[],
   ): Promise<PageWalk> {
@@ -762,7 +742,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       meter?.read(def, row);
       last = row;
     };
-    let cursor: string | undefined;
+    let resume = resumeAfterKey;
     let pageSize = firstPage;
     try {
       for (;;) {
@@ -772,8 +752,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
           bounds,
           order: this.orderDir,
           pageSize,
-          cursor,
-          resumeAfterKey: cursor === undefined ? resumeAfterKey : undefined,
+          resumeAfterKey: resume,
           merge,
         });
         this.recordPage(read.docs);
@@ -809,8 +788,8 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         }
         if (out.length) yield out;
         if (scan?.cut) return;
-        if (read.cursor === null) break;
-        cursor = read.cursor;
+        if (read.next === null) break;
+        resume = read.next;
         pageSize = Math.min(pageSize * 2, DEFAULT_READ_PAGE);
       }
 
@@ -1273,8 +1252,8 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
    * time once its push applies, so a cursor minted before that stands at its row, not at a time
    * the row no longer has.
    */
-  private async standing(cursor: PageCursor, orderFields: readonly string[]): Promise<KeyTuple> {
-    const { key } = cursor;
+  private async standing(cursor: Cursor, orderFields: readonly string[]): Promise<KeyTuple> {
+    const key = cursor.key ?? [];
     if (this.searching !== undefined) return key;
     const rowId = key.at(-1);
     if (typeof rowId !== "string") return key;
@@ -1425,149 +1404,6 @@ function boundsExact(bounds: Bound[] | undefined): boolean {
           (bound.upper === undefined && bound.upperInclusive !== undefined)),
     )
   );
-}
-
-interface CursorBoundary {
-  rowId: string;
-  values: Array<{ field: string; value?: JSONValue; missing?: true }>;
-}
-
-/** A page's continuation: the order key of its last row, or the end of the range. */
-export class PageCursor {
-  static readonly END = base64url(JSON.stringify({ e: true }));
-
-  private constructor(
-    readonly text: string,
-    private readonly fields: readonly string[],
-    private readonly keys: readonly JSONValue[],
-    private readonly missing: ReadonlySet<number>,
-    private readonly query: string | undefined,
-    /** The page a provisional end stands at the end of, by `PageCursor.page`. */
-    readonly page?: string,
-  ) {}
-
-  /** The name a paginated read's end is pinned under, wherever a cursor names it. */
-  static page(key: string): string {
-    return sha256Text(key);
-  }
-
-  /**
-   * The end of the done page `key` reads, wherever that page first pins: the end of the range,
-   * or the row its first complete answer stops at. A page chained from it starts there.
-   */
-  static provisional(key: string): string {
-    return base64url(JSON.stringify({ e: true, p: PageCursor.page(key) }));
-  }
-
-  static encode(key: KeyTuple, fields: readonly string[], query: string): string {
-    const missing: number[] = [];
-    const values = key.map((value, i) => {
-      if (value === undefined) {
-        missing.push(i);
-        return null;
-      }
-      return Value.convexJson(Value.check(value));
-    });
-    return base64url(JSON.stringify({ f: fields, k: values, u: missing, q: query }));
-  }
-
-  /** The cursor just past `doc` in the order `read` walks. */
-  static after(doc: StoredDoc, read: Pick<Paged, "fields" | "signature">): string {
-    return PageCursor.encode(
-      read.fields.map((field) => fieldValue(doc, field)),
-      read.fields,
-      read.signature,
-    );
-  }
-
-  /**
-   * Whether two cursors of one read stand at one place: the same text, or the same row at the same
-   * values, whatever creation time each read the row at.
-   */
-  static same(left: string, right: string): boolean {
-    if (left === right) return true;
-    const [a, b] = [PageCursor.decode(left), PageCursor.decode(right)];
-    if (a === undefined || b === undefined || a.end || b.end || a.query !== b.query) return false;
-    const [x, y] = [a.key, b.key];
-    return (
-      x.length === y.length &&
-      a.fields.every(
-        (field, index) =>
-          field === b.fields[index] &&
-          (field === "_creationTime" || Value.compare(x[index], y[index]) === 0),
-      )
-    );
-  }
-
-  /** The cursor `value` carries, the end marker included; anything else decodes to `undefined`. */
-  static decode(value: unknown): PageCursor | undefined {
-    if (typeof value !== "string") return undefined;
-    if (value === PageCursor.END) return new PageCursor(value, [], [], new Set(), undefined);
-    let parsed: JSONValue;
-    try {
-      parsed = Value.parse(unbase64url(value));
-    } catch {
-      return undefined;
-    }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
-    const { f: fields, k: keys, u: missing, q: query, e: end, p: page } = parsed;
-    if (end === true && typeof page === "string")
-      return new PageCursor(value, [], [], new Set(), undefined, page);
-    if (
-      !Array.isArray(fields) ||
-      !Array.isArray(keys) ||
-      !Array.isArray(missing) ||
-      fields.length !== keys.length ||
-      !fields.every((field) => typeof field === "string") ||
-      !missing.every((index) => typeof index === "number")
-    ) {
-      return undefined;
-    }
-    return new PageCursor(
-      value,
-      fields,
-      keys,
-      new Set(missing),
-      typeof query === "string" ? query : undefined,
-    );
-  }
-
-  /** The cursor a request carries; one that is not ours, or came from another read, is refused. */
-  static read(text: string | null, query: string): PageCursor | undefined {
-    if (text === null) return undefined;
-    const cursor = PageCursor.decode(text);
-    if (cursor === undefined)
-      throw new EmbeddedInvalidArgumentError(`invalid pagination cursor: ${text}`);
-    if (!cursor.end && cursor.query !== query) {
-      throw new EmbeddedInvalidArgumentError(
-        "Tried to run a query starting from a cursor, but it looks like this cursor is from a different query.",
-      );
-    }
-    return cursor;
-  }
-
-  get end(): boolean {
-    return this.text === PageCursor.END || this.page !== undefined;
-  }
-
-  get key(): KeyTuple {
-    return this.keys.map((value, i) => (this.missing.has(i) ? undefined : Value.convex(value)));
-  }
-
-  /** The row the cursor stands after, or `undefined` at the end of the range. */
-  get boundary(): CursorBoundary | undefined {
-    if (this.end) return undefined;
-    const rowId = this.keys.at(-1);
-    if (typeof rowId !== "string" || this.missing.has(this.keys.length - 1)) {
-      throw new EmbeddedInvalidArgumentError("pagination cursor has no document boundary");
-    }
-    return {
-      rowId,
-      values: this.fields.map((field, index) =>
-        this.missing.has(index) ? { field, missing: true } : { field, value: this.keys[index] },
-      ),
-    };
-  }
 }
 
 // The one place a stored row becomes the table's typed document: rows passed schema validation

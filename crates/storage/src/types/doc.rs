@@ -204,7 +204,9 @@ pub enum DocAnswer {
 pub struct Page {
     pub shape: Vec<String>,
     pub rows: Vec<u8>,
-    pub cursor: Option<String>,
+    /// The key past which the next page starts, one value per physical order column (`index
+    /// columns…, creation_time_ms, id`), when more rows follow.
+    pub next: Option<Vec<ColValue>>,
     /// Sidecar per-row adoption versions (`localId -> pull seq`) for a document page. It stays
     /// outside compact app-row JSON and is empty for key pages.
     pub versions: std::collections::BTreeMap<String, i64>,
@@ -529,7 +531,7 @@ pub enum Order {
 /// represent exactly are widened (worst case dropped), so a page may over-approximate — callers
 /// re-check exact order/bounds on the decoded documents.
 ///
-/// Pages resume through keyset cursors over the physical order columns
+/// Pages resume after a key over the physical order columns
 /// (`index columns…, creation_time_ms, id`). Cursors are stable under inserts and deletes outside
 /// the visited prefix; a row whose key columns are patched mid-pagination may be seen twice or
 /// skipped, matching Convex pagination semantics.
@@ -541,11 +543,8 @@ pub struct ReadSpec {
     pub order: Order,
     /// Max rows in this page, `1..=READ_CAP`. Defaults to `DEFAULT_READ_PAGE`.
     pub page_size: Option<usize>,
-    /// Opaque continuation token from a prior page of the same
-    /// (table, index, bounds-shape, order). Produced and parsed only by this crate.
-    pub cursor: Option<String>,
-    /// Alternative to `cursor`: resume strictly after this explicit key tuple, one value per
-    /// physical order column (`index columns…, creation_time_ms, id`).
+    /// Resume strictly after this key tuple, one value per physical order column (`index
+    /// columns…, creation_time_ms, id`): a prior page's `next`.
     pub resume_after_key: Option<Vec<ColValue>>,
     /// merge field paths the caller discloses. When present, a document read materialises only
     /// these fields; when absent every declared merge field is materialised. Undisclosed fields are
@@ -684,12 +683,15 @@ impl StoreSchema {
     }
 }
 
+/// Columns every document table keeps, which no declared column may take.
+const RESERVED: [&str; 4] = ["id", "identity_key", "creation_time_ms", "data"];
+
 impl TableDef {
     fn decode_layout(&self) -> Result<(), StorageError> {
         let mut columns = FxHashSet::default();
         for column in &self.columns {
             Ident::decode(&column.name)?;
-            if crate::store::cursor::RESERVED.contains(&column.name.as_str()) {
+            if RESERVED.contains(&column.name.as_str()) {
                 return Err(StorageError::ReservedColumn(column.name.clone()));
             }
             if !columns.insert(column.name.as_str()) {
