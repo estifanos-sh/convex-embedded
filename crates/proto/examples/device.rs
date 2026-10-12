@@ -62,6 +62,7 @@ fn handle(device: &mut Option<Device>, command: &Json) -> Result<Json, String> {
                 "base": record.base,
                 "record": STANDARD.encode(record.encode()),
                 "len": device.len(field),
+                "changes": record.changes.len(),
                 "text": image,
             }))
         }
@@ -99,6 +100,7 @@ fn handle(device: &mut Option<Device>, command: &Json) -> Result<Json, String> {
                     field,
                     command["counter"].as_u64().unwrap_or(0),
                     command["merged"].as_bool().unwrap_or(true),
+                    command["seq"].as_u64().unwrap_or(0),
                 )
                 .map_err(failed)?;
             Ok(json!({ "ok": true, "len": device.len(field) }))

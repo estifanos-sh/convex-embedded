@@ -3,7 +3,7 @@
 //! Per text field the value is resident; the canonical branch (the visible tree's pages, `pages`),
 //! the walker's events, the pending records and the archive live in the store. A write authors a
 //! record against the canonical seq `S` it stands on; the overlay is the canonical state with the
-//! pending records rebased by the walker; each answer page applies its canonical ops through the
+//! pending records rebased by the walker, and carried over a snapshot; each answer page applies its canonical ops through the
 //! tree, checking every expected id, and checks the visible root (§2.6), at a cost of the pages
 //! its ops touch.
 
@@ -37,8 +37,6 @@ pub enum Error {
     },
     /// An op's expected id, or the root after the page, is not what this device holds.
     Mismatch(&'static str),
-    /// Slice 1 installs a snapshot only with no record pending.
-    Pending,
 }
 
 impl From<lsm::Error> for Error {
@@ -105,6 +103,9 @@ struct Meta {
     count: u32,
     /// Each pending record's counter and the last event it authored.
     pending: BTreeMap<u64, Lv>,
+    /// The seq each pending record merged at, once its push answered: a snapshot at or past it
+    /// holds the record.
+    sequenced: BTreeMap<u64, u64>,
     /// Whether another writer's entry merged into the overlay while records were pending, so a
     /// prediction may have parted from the canonical order (§2.8).
     dirty: bool,
@@ -131,6 +132,11 @@ impl Meta {
         for (counter, last) in &self.pending {
             out.u64(*counter);
             out.u32(*last);
+        }
+        out.count(self.sequenced.len());
+        for (counter, seq) in &self.sequenced {
+            out.u64(*counter);
+            out.u64(*seq);
         }
         out.bool(self.dirty);
         out.u64(self.archived);
@@ -159,6 +165,10 @@ impl Meta {
         for _ in 0..reader.count()? {
             pending.insert(reader.u64()?, reader.u32()?);
         }
+        let mut sequenced = BTreeMap::new();
+        for _ in 0..reader.count()? {
+            sequenced.insert(reader.u64()?, reader.u64()?);
+        }
         let dirty = reader.bool()?;
         let archived = reader.u64()?;
         let root = reader.u32()?;
@@ -170,6 +180,7 @@ impl Meta {
             top,
             count,
             pending,
+            sequenced,
             dirty,
             archived,
             root,
@@ -541,6 +552,10 @@ impl Device {
         let parents = field.view.version.clone();
         if let Some(last) = field.append(&mut batch, &parents, &record.changes, &removed) {
             field.meta.pending.insert(record.counter, last);
+            batch.write(
+                key(&field.prefix, b'r', &record.counter.to_be_bytes()),
+                record.encode(),
+            );
         }
         batch.write(field.meta_key(), field.meta.encode());
         let mut replica = Bytes::new();
@@ -557,14 +572,27 @@ impl Device {
     /// The push's answer for record `counter`: a Head outcome never becomes canonical as this
     /// device's, so its events leave the overlay, and its after-image (the field as the device
     /// rendered it after the write, §2.7) is archived as a `rejected` revision.
-    pub fn settle(&mut self, name: &str, counter: u64, merged: bool) -> Result<(), Error> {
+    pub fn settle(
+        &mut self,
+        name: &str,
+        counter: u64,
+        merged: bool,
+        seq: u64,
+    ) -> Result<(), Error> {
         let field = self.field(name)?;
         if merged {
+            if field.meta.pending.contains_key(&counter) {
+                field.meta.sequenced.insert(counter, seq);
+                let mut batch = Batch::new();
+                batch.write(field.meta_key(), field.meta.encode());
+                Self::commit(&field.events.engine, batch)?;
+            }
             return Ok(());
         }
         let Some(last) = field.meta.pending.remove(&counter) else {
             return Ok(());
         };
+        field.meta.sequenced.remove(&counter);
         let content: Vec<char> = field.view.content.text.chars().collect();
         let image = Walker::render(
             &field.events,
@@ -578,6 +606,7 @@ impl Device {
         )
         .ok_or(Error::Mismatch("a record's after-image"))?;
         let mut batch = Batch::new();
+        batch.delete(key(&field.prefix, b'r', &counter.to_be_bytes()));
         batch.write(
             key(&field.prefix, b'a', &counter.to_be_bytes()),
             image.into_iter().collect::<String>().into_bytes(),
@@ -647,6 +676,8 @@ impl Device {
                 }
                 let own = entry.writer == writer && field.meta.pending.contains_key(&entry.counter);
                 if own {
+                    field.meta.sequenced.remove(&entry.counter);
+                    batch.delete(key(&field.prefix, b'r', &entry.counter.to_be_bytes()));
                     if let Some(last) = field.meta.pending.remove(&entry.counter) {
                         let mut both = field.meta.frontier.clone();
                         both.push(last);
@@ -746,9 +777,6 @@ impl Device {
         root: [u8; 32],
     ) -> Result<(), Error> {
         let field = self.field(name)?;
-        if !field.meta.pending.is_empty() {
-            return Err(Error::Pending);
-        }
         let mut builder = Builder::default();
         let mut text = String::new();
         for bytes in pages {
@@ -775,11 +803,74 @@ impl Device {
         field.meta.seq = seq;
         field.meta.frontier = Vec::new();
         field.meta.root = count;
-        field.meta.dirty = false;
+        let (overlay, last) = Self::reauthor(field, &mut batch, seq, &text)?;
+        field.meta.dirty = last.is_some();
         batch.write(field.meta_key(), field.meta.encode());
         Self::commit(&field.events.engine, batch)?;
-        field.reset_view(text);
+        field.view = Branch::rooted(
+            Text::new(overlay),
+            last.into_iter().collect(),
+            field.meta.root,
+        );
         Ok(())
+    }
+
+    /// Carry the pending records over a snapshot at `seq` (§2.7): a record merged at or below
+    /// `seq` is in it and leaves; every other one is authored again, in order, as fresh events
+    /// standing on the snapshot, its changes as written. That overlay is a prediction: the
+    /// deployment's record is unchanged, and the drain's repair replaces any part it got wrong
+    /// (§2.8). Answers the overlay's text and its last event.
+    fn reauthor(
+        field: &mut Field,
+        batch: &mut Batch,
+        seq: u64,
+        text: &str,
+    ) -> Result<(String, Option<Lv>), Error> {
+        let mut overlay = Text::new(text.to_owned());
+        let mut parents: Vec<Lv> = Vec::new();
+        let counters: Vec<u64> = field.meta.pending.keys().copied().collect();
+        for counter in counters {
+            let record_key = key(&field.prefix, b'r', &counter.to_be_bytes());
+            if field
+                .meta
+                .sequenced
+                .get(&counter)
+                .is_some_and(|merged| *merged <= seq)
+            {
+                field.meta.pending.remove(&counter);
+                field.meta.sequenced.remove(&counter);
+                batch.delete(record_key);
+                continue;
+            }
+            let bytes = field
+                .events
+                .engine
+                .read(&record_key)?
+                .ok_or(Error::Mismatch("a pending record's changes"))?;
+            let record = Record::decode(&bytes)?;
+            let removed = Diff::removed(&overlay.text, &record.changes);
+            for change in &record.changes {
+                match change {
+                    Change::Delete { rank, len } => {
+                        let at = (*rank as usize).min(overlay.chars);
+                        let len = (*len as usize).min(overlay.chars - at);
+                        overlay.remove(at, len);
+                    }
+                    Change::Insert { rank, text } => {
+                        let at = (*rank as usize).min(overlay.chars);
+                        overlay.insert(at, &text.chars().collect::<Vec<_>>());
+                    }
+                }
+            }
+            if let Some(last) = field.append(batch, &parents, &record.changes, &removed) {
+                field.meta.pending.insert(counter, last);
+                parents = vec![last];
+            } else {
+                field.meta.pending.remove(&counter);
+                batch.delete(record_key);
+            }
+        }
+        Ok((overlay.text, parents.first().copied()))
     }
 
     /// The field as the device holds it: its overlay, its canonical text and root (read from the
