@@ -198,7 +198,10 @@ class Device {
    * goes at once and a refused record is settled before anything is authored on it.
    */
   #sending = false;
-  /** A record of the last batch was refused: the next waits until the feed has brought every one sent. */
+  /**
+   * A record of the last batch was refused, or a snapshot was installed: the next batch waits until
+   * the feed has brought every record sent.
+   */
   #refused = false;
   #installing = false;
   readonly #drained: (() => void)[] = [];
@@ -411,6 +414,9 @@ class Device {
     await this.#client!.mutation(close, { hold: opened.hold });
     this.#own(installed.own as number[]);
     this.snapshots += 1;
+    // The records it carried over are authored again on the snapshot as a prediction: the next
+    // batch waits until the feed has brought every record sent, as after a refusal.
+    this.#refused = true;
     this.pendingAtOpen += pending.length;
     this.heldAtOpen += opened.held.length;
     held.seq = opened.seq;
