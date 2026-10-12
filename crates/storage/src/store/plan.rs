@@ -79,6 +79,24 @@ enum Next {
     Stop,
 }
 
+/// What a plan read reads each chunk of rows with.
+#[derive(Clone, Copy)]
+struct Reading<'r> {
+    runtime: &'r TableRuntime,
+    rendered: &'r [crate::types::MergeFieldDef],
+    unbuilt: &'r crate::paths::Paths,
+    shadowed: &'r FxHashSet<&'r str>,
+    replicated: bool,
+}
+
+/// Where a row the walk reads stands: a staged row by its index, or a store row by its chunk and
+/// its place in it, which a page splitting at its middle row reads the key of once the walk ends.
+#[derive(Clone, Copy)]
+enum Place {
+    Staged(usize),
+    Store(usize, usize),
+}
+
 /// The walk's running tally.
 struct Walk<'p> {
     plan: &'p Plan,
@@ -88,8 +106,14 @@ struct Walk<'p> {
     emitted: usize,
     /// The bytes the page's limits count: each row as the device holds it.
     scanned: usize,
-    keys: Vec<Vec<ColValue>>,
+    /// The place of the row being visited, and of every row the walk read.
+    at: Place,
+    places: Vec<Place>,
     stopped: bool,
+    /// Where the store's walk stands, which the next chunk and execution resume past.
+    after: Option<Vec<ColValue>>,
+    /// The ids of the store rows handed on, whose versions a replicated table's page carries.
+    ids: Vec<String>,
 }
 
 impl<'p> Walk<'p> {
@@ -101,8 +125,11 @@ impl<'p> Walk<'p> {
             rows: Records::default(),
             emitted: 0,
             scanned: 0,
-            keys: Vec::new(),
+            at: Place::Staged(0),
+            places: Vec::new(),
             stopped: false,
+            after: plan.after.clone(),
+            ids: Vec::new(),
         }
     }
 
@@ -149,7 +176,7 @@ impl<'p> Walk<'p> {
         self.scanned += size + id.len();
         set(&mut self.answer.last, key);
         if plan.page.is_some() {
-            self.keys.push(key.to_vec());
+            self.places.push(self.at);
         }
         if self.answer.read > plan.budget.rows || self.answer.bytes > plan.budget.bytes {
             self.stopped = true;
@@ -188,6 +215,7 @@ impl<'p> Walk<'p> {
             return Ok(Next::Go);
         };
         let read = self.answer.read;
+        self.at = Place::Staged(at);
         let next = self.visit(
             &row.key,
             &row.id,
@@ -234,16 +262,22 @@ impl Txn<'_> {
         scan.budget = self.driver.step_bytes();
         let (rendered, unbuilt) = rendering(&runtime.def, plan);
         let shadowed: FxHashSet<&str> = plan.shadowed.iter().map(String::as_str).collect();
+        let reading = Reading {
+            runtime: &runtime,
+            rendered: &rendered,
+            unbuilt: &unbuilt,
+            shadowed: &shadowed,
+            replicated: runtime.def.placement == crate::types::TablePlacement::Replicated,
+        };
         let mut walk = Walk::new(plan);
-        let mut after = plan.after.clone();
         let mut chunk = plan
             .take
             .saturating_add(shadowed.len())
             .clamp(1, DEFAULT_READ_PAGE);
-        let replicated = runtime.def.placement == crate::types::TablePlacement::Replicated;
-        let mut ids: Vec<String> = Vec::new();
-        'store: loop {
-            scan.after.clone_from(&after);
+        // The hits of each chunk read, their bodies dropped, kept for a page's middle key.
+        let mut kept: Vec<Vec<(Hit, Option<Doc>)>> = Vec::new();
+        loop {
+            scan.after.clone_from(&walk.after);
             let hits = doc_scan_run(
                 self,
                 &runtime,
@@ -257,73 +291,103 @@ impl Txn<'_> {
                 .take(chunk)
                 .take_while(|(_, doc)| doc.is_some())
                 .count();
-            // A walk with no filter and nothing to render hands each row on as it is stored, so it
-            // builds none: it reads each row's size off its bytes.
-            let built = !rendered.is_empty() || !plan.filters.is_empty();
-            let docs = if built {
-                self.plan_rows(&runtime, &rendered, &shadowed, &hits[..bodies])?
-            } else {
-                Vec::new()
-            };
-            walk.rows.reserve(text(&hits[..bodies]));
-            let mut decoded = docs.into_iter().map(|(_, fields)| fields);
-            for (hit, doc) in &hits[..bodies] {
-                if let Next::Stop = walk.staged_before(&hit.columns)? {
-                    break 'store;
+            let done = self.plan_chunk(&reading, &mut walk, &hits[..bodies], kept.len())?;
+            let more = hits.len() > bodies;
+            if plan.page.is_some() {
+                let mut hits = hits;
+                for (_, doc) in &mut hits {
+                    *doc = None;
                 }
-                if shadowed.contains(hit.id()) {
-                    set(&mut after, &hit.columns);
-                    continue;
-                }
-                let doc = doc.as_ref().ok_or_else(unread)?;
-                let (fields, size) = if built {
-                    let fields = decoded.next().ok_or_else(unread)?;
-                    let size = fields.size();
-                    (Some(fields), size)
-                } else {
-                    (None, runtime.layout.data.measure(&doc.data)?)
-                };
-                let read = walk.answer.read;
-                let mut written = Ok(());
-                let next = walk.visit(
-                    &hit.columns,
-                    hit.id(),
-                    hit.creation_time,
-                    size,
-                    fields.as_ref(),
-                    |walk| {
-                        written = match &fields {
-                            Some(fields) if !rendered.is_empty() => walk.hand(
-                                &runtime.layout.data,
-                                hit,
-                                &runtime.layout.data.encode_without(fields, &unbuilt),
-                            ),
-                            _ => walk.hand(&runtime.layout.data, hit, &doc.data),
-                        };
-                        if replicated {
-                            ids.push(hit.id().to_owned());
-                        }
-                    },
-                )?;
-                written?;
-                if walk.answer.read > read {
-                    set(&mut after, &hit.columns);
-                }
-                if let Next::Stop = next {
-                    break 'store;
-                }
+                kept.push(hits);
             }
-            if hits.len() <= bodies {
+            if done {
+                break;
+            }
+            if !more {
                 while walk.answer.staged < plan.staged.len() {
                     if let Next::Stop = walk.staged()? {
-                        break 'store;
+                        break;
                     }
                 }
                 break;
             }
             chunk = (chunk * 2).min(READ_CAP);
         }
-        self.plan_answer(&runtime, walk, after, &ids)
+        self.plan_answer(&runtime, walk, &kept)
+    }
+
+    /// Walks the rows `hits` holds, the chunk `place` of the read; whether the walk ended in it.
+    fn plan_chunk(
+        &self,
+        reading: &Reading<'_>,
+        walk: &mut Walk<'_>,
+        hits: &[(Hit, Option<Doc>)],
+        place: usize,
+    ) -> Result<bool, StorageError> {
+        let Reading {
+            runtime,
+            rendered,
+            unbuilt,
+            shadowed,
+            replicated,
+        } = *reading;
+        let data = &runtime.layout.data;
+        // A walk with no filter and nothing to render hands each row on as it is stored, so it
+        // builds none: it reads each row's size off its bytes.
+        let built = !rendered.is_empty() || !walk.plan.filters.is_empty();
+        let docs = if built {
+            self.plan_rows(runtime, rendered, shadowed, hits)?
+        } else {
+            Vec::new()
+        };
+        walk.rows.reserve(text(hits));
+        let mut decoded = docs.into_iter().map(|(_, fields)| fields);
+        for (index, (hit, doc)) in hits.iter().enumerate() {
+            if let Next::Stop = walk.staged_before(&hit.columns)? {
+                return Ok(true);
+            }
+            if shadowed.contains(hit.id()) {
+                set(&mut walk.after, &hit.columns);
+                continue;
+            }
+            let doc = doc.as_ref().ok_or_else(unread)?;
+            let (fields, size) = if built {
+                let fields = decoded.next().ok_or_else(unread)?;
+                let size = fields.size();
+                (Some(fields), size)
+            } else {
+                (None, data.measure(&doc.data)?)
+            };
+            let read = walk.answer.read;
+            let mut written = Ok(());
+            walk.at = Place::Store(place, index);
+            let next = walk.visit(
+                &hit.columns,
+                hit.id(),
+                hit.creation_time,
+                size,
+                fields.as_ref(),
+                |walk| {
+                    written = match &fields {
+                        Some(fields) if !rendered.is_empty() => {
+                            walk.hand(data, hit, &data.encode_without(fields, unbuilt))
+                        }
+                        _ => walk.hand(data, hit, &doc.data),
+                    };
+                    if replicated {
+                        walk.ids.push(hit.id().to_owned());
+                    }
+                },
+            )?;
+            written?;
+            if walk.answer.read > read {
+                set(&mut walk.after, &hit.columns);
+            }
+            if let Next::Stop = next {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The fields of the rows `hits` holds that no staged row shadows, with the collaborative
@@ -356,8 +420,7 @@ impl Txn<'_> {
         &self,
         runtime: &TableRuntime,
         walk: Walk<'_>,
-        after: Option<Vec<ColValue>>,
-        ids: &[String],
+        kept: &[Vec<(Hit, Option<Doc>)>],
     ) -> Result<PlanAnswer, StorageError> {
         let Walk {
             plan,
@@ -365,8 +428,10 @@ impl Txn<'_> {
             mut answer,
             rows,
             scanned,
-            keys,
+            places,
             stopped,
+            after,
+            ids,
             ..
         } = walk;
         answer.exhausted = !stopped;
@@ -380,8 +445,14 @@ impl Txn<'_> {
                 answer.cut = true;
                 answer.exhausted = false;
             }
-            if keys.len() > 2 {
-                answer.middle = keys.get(keys.len() / 2).cloned();
+            if places.len() > 2 {
+                answer.middle = places.get(places.len() / 2).and_then(|place| match *place {
+                    Place::Staged(at) => plan.staged.get(at).map(|row| row.key.clone()),
+                    Place::Store(chunk, at) => kept
+                        .get(chunk)
+                        .and_then(|hits| hits.get(at))
+                        .map(|(hit, _)| hit.columns.clone()),
+                });
             }
         }
         answer.after = after;
