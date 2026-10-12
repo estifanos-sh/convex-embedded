@@ -310,11 +310,11 @@ export class Tree {
     return out;
   }
 
-  /** Every leaf page, in visible order. */
-  async pages(): Promise<Page[]> {
+  /** The leaf pages from the one holding scalar `from`, at most `limit`, in visible order. */
+  async pages(from = 0, limit = Number.POSITIVE_INFINITY): Promise<Page[]> {
     const out: Page[] = [];
-    let at = 0;
-    while (at < this.count) {
+    let at = from;
+    while (at < this.count && out.length < limit) {
       const [page, start] = await this.#at(0, at);
       out.push(page);
       at = start + page.count;

@@ -1,15 +1,16 @@
 import { v } from "convex/values";
 
 import { EmbeddedInvariantError } from "../lib/error";
-import { sha256Bytes, sha256Text } from "../lib/sha";
+import { sha256Bytes } from "../lib/sha";
 import { Delta } from "../sequence/proto/delta";
 import { Scalar, Writer } from "../sequence/proto/id";
 import { Record } from "../sequence/proto/op";
 import { Page, Tree } from "../sequence/proto/pages";
-import { type Branch, type Logged, Push } from "../sequence/proto/push";
+import { type Branch, Handoff, type Logged, Push } from "../sequence/proto/push";
 import { Digest, Run } from "../sequence/proto/visible";
-import type { Doc } from "./_generated/dataModel";
-import { type MutationCtx, mutation, query, type QueryCtx } from "./server";
+import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
+import { internalMutation, type MutationCtx, mutation, query, type QueryCtx } from "./server";
 
 // Protocol v19's prototype push, feed and snapshot for text fields (`sequence/proto`). A record's
 // handler runs in the application, between `prepare`, which answers the base `B` it reads, and
@@ -30,7 +31,26 @@ const PART = 1 << 18;
 
 type Field = Doc<"protoFields">;
 
+/** The digest `commit` checks `B` and the branch `prepare` handed over against. */
+function handoff(text: string, branch: Uint8Array | undefined): string {
+  const utf8 = new TextEncoder().encode(text);
+  const all = new Uint8Array(utf8.length + (branch?.length ?? 0));
+  all.set(utf8);
+  if (branch !== undefined) all.set(branch, utf8.length);
+  return sha256Bytes(all);
+}
+
+/** Log rows a push drops below the floor: more than it appends, so the dead log drains. */
+const PAY = 2;
+/** Leaf pages a snapshot answer page carries. */
+const SNAPSHOT_PAGES = 256;
+/** Garbage pages a collection step deletes. */
+const COLLECT = 512;
+
 class Fields {
+  /** The document of each stored page this call loaded, by its hex id. */
+  protected readonly loaded = new Map<string, Id<"protoPages">>();
+
   constructor(protected readonly db: QueryCtx["db"]) {}
 
   async row(field: string): Promise<Field | null> {
@@ -40,18 +60,21 @@ class Fields {
       .unique();
   }
 
-  tree(doc: Field): Tree {
+  /** The tree whose top is `top`: the field's head, or a snapshot's held root. */
+  tree(field: string, top: { id: ArrayBuffer; level: number } | undefined, count: number): Tree {
     return new Tree(
       async (id) => {
         const page = await this.db
           .query("protoPages")
-          .withIndex("by_field_and_id", (q) => q.eq("field", doc.field).eq("id", buffer(id)))
+          .withIndex("by_field_and_id", (q) => q.eq("field", field).eq("id", buffer(id)))
           .first();
         if (page === null) throw new EmbeddedInvariantError("proto: a page the tree names");
-        return Page.decode(bytes(page.data));
+        const decoded = Page.decode(bytes(page.data));
+        this.loaded.set(decoded.key, page._id);
+        return decoded;
       },
-      doc.top === undefined ? undefined : { id: bytes(doc.top.id), level: doc.top.level },
-      doc.count,
+      top === undefined ? undefined : { id: bytes(top.id), level: top.level },
+      count,
     );
   }
 
@@ -87,6 +110,11 @@ class Fields {
         .collect()
     ).map((row) => Fields.#logged(row));
     const floor = Push.floor(writer, base, past);
+    // A base whose log is collected cannot be rendered: the handler reads the head (§4.4 row 9).
+    if (floor - 1 < doc.floor) return undefined;
+    const first = past[0];
+    if (floor === base + 1 && first !== undefined && first.seq === floor)
+      return { length: first.length - Push.grows(first), logged: past, floor };
     const below = (
       await this.db
         .query("protoLog")
@@ -123,24 +151,43 @@ class Writes extends Fields {
     super(db);
   }
 
-  /** Write the pages `tree` made that are not stored; answers what changed in the counts. */
+  /**
+   * Write the pages `tree` made that are not stored, and collect the stored pages it no longer
+   * reaches: deleted in this transaction when no snapshot holds the tree, else queued until the
+   * last hold closes. Only the head and held snapshots name pages, so a page the head drops and
+   * no hold pins is garbage. Answers what changed in the counts.
+   */
   async pages(doc: Field, tree: Tree): Promise<Partial<Field>> {
     const { written, dropped } = tree.changes();
     let fresh = 0;
     let reused = 0;
+    let stored = doc.stored;
     for (const page of written) {
       const found = await this.db
         .query("protoPages")
         .withIndex("by_field_and_id", (q) => q.eq("field", doc.field).eq("id", buffer(page.id)))
         .first();
-      if (found !== null) reused++;
-      else {
+      if (found !== null) {
+        reused++;
+        if (doc.holds > 0) await this.#revive(doc.field, page.id);
+      } else {
         fresh++;
+        stored++;
         await this.db.insert("protoPages", {
           field: doc.field,
           id: buffer(page.id),
           data: buffer(page.encode()),
         });
+      }
+    }
+    for (const id of dropped) {
+      const key = Array.from(id, (byte) => byte.toString(16).padStart(2, "0")).join("");
+      const row = this.loaded.get(key);
+      if (row === undefined) throw new EmbeddedInvariantError("proto: a dropped page not loaded");
+      if (doc.holds > 0) await this.db.insert("protoGarbage", { field: doc.field, id: buffer(id) });
+      else {
+        await this.db.delete(row);
+        stored--;
       }
     }
     return {
@@ -149,7 +196,63 @@ class Writes extends Fields {
       pages: doc.pages + written.length - dropped.length,
       written: doc.written + fresh,
       reused: doc.reused + reused,
+      stored,
     };
+  }
+
+  /** A page a push writes again is live again: it leaves the garbage queue. */
+  async #revive(field: string, id: Uint8Array): Promise<void> {
+    for (const row of await this.db
+      .query("protoGarbage")
+      .withIndex("by_field_and_id", (q) => q.eq("field", field).eq("id", buffer(id)))
+      .collect())
+      await this.db.delete(row._id);
+  }
+
+  /**
+   * Take a checkpoint once the log since the last weighs as much as the text, keep the log from
+   * the second-newest checkpoint and no held seq, and drop at most `PAY` rows below that floor.
+   */
+  async log(doc: Field, seq: number, appended: number): Promise<Partial<Field>> {
+    let since = doc.since + appended;
+    let checkpoints = doc.checkpoints;
+    if (since >= Math.max(doc.base, REBASE)) {
+      checkpoints = [...checkpoints, seq].slice(-2);
+      since = 0;
+    }
+    const floor = Math.max(
+      doc.floor,
+      Math.min(checkpoints.length === 2 ? (checkpoints[0] ?? 0) : 0, doc.pinned ?? Infinity),
+    );
+    const dead = await this.db
+      .query("protoLog")
+      .withIndex("by_field_and_seq", (q) => q.eq("field", doc.field).lt("seq", floor))
+      .take(PAY);
+    for (const row of dead) await this.db.delete(row._id);
+    return { since, checkpoints, floor, dropped: doc.dropped + dead.length };
+  }
+
+  /** Delete up to `COLLECT` queued garbage pages; answers whether any remain. */
+  async collect(field: string): Promise<boolean> {
+    const garbage = await this.db
+      .query("protoGarbage")
+      .withIndex("by_field", (q) => q.eq("field", field))
+      .take(COLLECT + 1);
+    let deleted = 0;
+    for (const row of garbage.slice(0, COLLECT)) {
+      const page = await this.db
+        .query("protoPages")
+        .withIndex("by_field_and_id", (q) => q.eq("field", field).eq("id", row.id))
+        .first();
+      if (page !== null) {
+        await this.db.delete(page._id);
+        deleted++;
+      }
+      await this.db.delete(row._id);
+    }
+    const doc = await this.row(field);
+    if (doc !== null) await this.db.patch(doc._id, { stored: doc.stored - deleted });
+    return garbage.length > COLLECT;
   }
 
   /**
@@ -244,6 +347,12 @@ export const create = mutation({
       pages: 0,
       written: 0,
       reused: 0,
+      stored: 0,
+      dropped: 0,
+      holds: 0,
+      checkpoints: [],
+      since: 0,
+      floor: 0,
     });
     return null;
   },
@@ -273,7 +382,7 @@ export const seed = mutation({
       runs.push(new Run(new Scalar(writer, doc.count + at, 0, 0), piece));
       text += piece;
     }
-    const tree = writes.tree(doc);
+    const tree = writes.tree(doc.field, doc.top, doc.count);
     await tree.replace(doc.count, doc.count, runs);
     const patch = await writes.pages(doc, tree);
     const copy = await writes.rebase(field, (await writes.text(doc)) + text);
@@ -285,15 +394,31 @@ export const seed = mutation({
 /** `B`, the text a record's handler reads: canonical(base) and its writer's entries past it. */
 export const prepare = query({
   args: { field: v.string(), writer: v.bytes(), base: v.number() },
-  returns: v.object({ text: v.string(), seq: v.number(), digest: v.string() }),
+  returns: v.object({
+    text: v.string(),
+    seq: v.number(),
+    digest: v.string(),
+    branch: v.optional(v.bytes()),
+  }),
   handler: async (ctx, { field, writer, base }) => {
     const fields = new Fields(ctx.db);
     const doc = await fields.row(field);
-    if (doc === null) return { text: "", seq: 0, digest: sha256Text("") };
+    if (doc === null) return { text: "", seq: 0, digest: handoff("", undefined) };
     const head = await fields.text(doc);
     const branch = await fields.branch(doc, bytes(writer), base);
-    const text = new Push(fields.tree(doc), doc.seq, bytes(writer), branch).base(base, head);
-    return { text, seq: doc.seq, digest: sha256Text(text) };
+    const text = new Push(
+      fields.tree(doc.field, doc.top, doc.count),
+      doc.seq,
+      bytes(writer),
+      branch,
+    ).base(base, head);
+    const handed = branch === undefined ? undefined : Handoff.encode(branch);
+    return {
+      text,
+      seq: doc.seq,
+      digest: handoff(text, handed),
+      ...(handed === undefined ? {} : { branch: buffer(handed) }),
+    };
   },
 });
 
@@ -310,6 +435,7 @@ export const commit = mutation({
     base: v.string(),
     seq: v.number(),
     digest: v.string(),
+    branch: v.optional(v.bytes()),
     written: v.string(),
   },
   returns: v.object({ outcome: v.string(), seq: v.number(), readyThrough: v.number() }),
@@ -340,10 +466,11 @@ export const commit = mutation({
     const writes = new Writes(ctx.db);
     const doc = await writes.row(args.field);
     if (doc === null) return { outcome: "missing", seq: 0, readyThrough };
-    if (doc.seq !== args.seq || sha256Text(args.base) !== args.digest)
+    const handed = args.branch === undefined ? undefined : bytes(args.branch);
+    if (doc.seq !== args.seq || handoff(args.base, handed) !== args.digest)
       throw new EmbeddedInvariantError("proto: a commit's base is not the one prepare handed over");
-    const tree = writes.tree(doc);
-    const branch = await writes.branch(doc, writer, record.base);
+    const tree = writes.tree(doc.field, doc.top, doc.count);
+    const branch = handed === undefined ? undefined : Handoff.decode(handed);
     const committed = await new Push(tree, doc.seq, writer, branch).commit(
       record,
       args.base,
@@ -370,10 +497,12 @@ export const commit = mutation({
       });
       const pages = await writes.pages(doc, tree);
       const copy = await writes.copy(doc, committed.delta);
+      const log = await writes.log(doc, seq, logged.entry.length + logged.erased.length);
       const last = doc.last;
       await ctx.db.patch(doc._id, {
         ...pages,
         ...copy,
+        ...log,
         seq,
         last: { writer: author, seq },
         prior: last === undefined || last.writer === author ? doc.prior : last.seq,
@@ -407,21 +536,78 @@ export const feed = query({
   },
 });
 
-/** The visible state at the head as its leaf pages, and its root. */
-export const snapshot = query({
+/**
+ * Open a snapshot (§3.4): pin the head's tree under a hold, so collection keeps its pages and the
+ * log from its seq, until the device closes it. Answers the hold, its seq and its root.
+ */
+export const open = mutation({
   args: { field: v.string() },
-  returns: v.object({ seq: v.number(), pages: v.array(v.bytes()), root: v.bytes() }),
+  returns: v.object({ hold: v.string(), seq: v.number(), root: v.bytes(), count: v.number() }),
   handler: async (ctx, { field }) => {
-    const fields = new Fields(ctx.db);
-    const doc = await fields.row(field);
-    if (doc === null) return { seq: 0, pages: [], root: buffer(Digest.root(undefined)) };
-    const tree = fields.tree(doc);
-    const pages = await tree.pages();
-    return {
+    const doc = await new Fields(ctx.db).row(field);
+    if (doc === null) throw new EmbeddedInvariantError("proto: a snapshot of no field");
+    const hold = await ctx.db.insert("protoHolds", {
+      field,
       seq: doc.seq,
+      ...(doc.top === undefined ? {} : { top: doc.top }),
+      count: doc.count,
+    });
+    await ctx.db.patch(doc._id, {
+      holds: doc.holds + 1,
+      pinned: Math.min(doc.pinned ?? doc.seq, doc.seq),
+    });
+    const top = doc.top === undefined ? undefined : { id: bytes(doc.top.id), level: doc.top.level };
+    return { hold, seq: doc.seq, root: buffer(Digest.root(top)), count: doc.count };
+  },
+});
+
+/** One answer page of a held snapshot: the leaf pages from scalar `after`, and where to go on. */
+export const read = query({
+  args: { hold: v.string(), after: v.number() },
+  returns: v.object({ pages: v.array(v.bytes()), next: v.number(), done: v.boolean() }),
+  handler: async (ctx, args) => {
+    const id = ctx.db.normalizeId("protoHolds", args.hold);
+    const hold = id === null ? null : await ctx.db.get(id);
+    if (hold === null) throw new EmbeddedInvariantError("proto: a snapshot read after its close");
+    const tree = new Fields(ctx.db).tree(hold.field, hold.top, hold.count);
+    const pages = await tree.pages(args.after, SNAPSHOT_PAGES);
+    const next = args.after + pages.reduce((sum, page) => sum + page.count, 0);
+    return {
       pages: pages.map((page) => buffer(page.encode())),
-      root: buffer(tree.root),
+      next,
+      done: next >= hold.count,
     };
+  },
+});
+
+/** Close a snapshot: its pages are no longer pinned, and collection drains what it held back. */
+export const close = mutation({
+  args: { hold: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const id = ctx.db.normalizeId("protoHolds", args.hold);
+    const hold = id === null ? null : await ctx.db.get(id);
+    if (hold === null) return null;
+    await ctx.db.delete(hold._id);
+    const doc = await new Fields(ctx.db).row(hold.field);
+    if (doc === null) return null;
+    const holds = doc.holds - 1;
+    await ctx.db.patch(doc._id, { holds, pinned: holds === 0 ? undefined : doc.pinned });
+    if (holds === 0) await ctx.scheduler.runAfter(0, internal.proto.collect, { field: hold.field });
+    return null;
+  },
+});
+
+/** Collect the garbage a closed snapshot held back, a bounded step at a time. */
+export const collect = internalMutation({
+  args: { field: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { field }) => {
+    const doc = await new Fields(ctx.db).row(field);
+    if (doc === null || doc.holds > 0) return null;
+    if (await new Writes(ctx.db).collect(field))
+      await ctx.scheduler.runAfter(0, internal.proto.collect, { field });
+    return null;
   },
 });
 
@@ -439,6 +625,10 @@ export const stats = query({
       reused: v.number(),
       levels: v.array(v.object({ pushes: v.number(), bytes: v.number() })),
       base: v.number(),
+      stored: v.number(),
+      floor: v.number(),
+      dropped: v.number(),
+      root: v.bytes(),
     }),
   ),
   handler: async (ctx, { field }) => {
@@ -453,6 +643,14 @@ export const stats = query({
       reused: doc.reused,
       levels: doc.levels,
       base: doc.base,
+      stored: doc.stored,
+      floor: doc.floor,
+      dropped: doc.dropped,
+      root: buffer(
+        Digest.root(
+          doc.top === undefined ? undefined : { id: bytes(doc.top.id), level: doc.top.level },
+        ),
+      ),
     };
   },
 });

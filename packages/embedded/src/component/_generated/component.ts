@@ -24,11 +24,19 @@ import type { FunctionReference } from "convex/server";
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
     proto: {
+      close: FunctionReference<
+        "mutation",
+        "internal",
+        { hold: string },
+        null,
+        Name
+      >;
       commit: FunctionReference<
         "mutation",
         "internal",
         {
           base: string;
+          branch?: ArrayBuffer;
           digest: string;
           field: string;
           record: ArrayBuffer;
@@ -53,11 +61,25 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { entries: Array<ArrayBuffer>; seq: number },
         Name
       >;
+      open: FunctionReference<
+        "mutation",
+        "internal",
+        { field: string },
+        { count: number; hold: string; root: ArrayBuffer; seq: number },
+        Name
+      >;
       prepare: FunctionReference<
         "query",
         "internal",
         { base: number; field: string; writer: ArrayBuffer },
-        { digest: string; seq: number; text: string },
+        { branch?: ArrayBuffer; digest: string; seq: number; text: string },
+        Name
+      >;
+      read: FunctionReference<
+        "query",
+        "internal",
+        { after: number; hold: string },
+        { done: boolean; next: number; pages: Array<ArrayBuffer> },
         Name
       >;
       seed: FunctionReference<
@@ -67,13 +89,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { count: number; pages: number },
         Name
       >;
-      snapshot: FunctionReference<
-        "query",
-        "internal",
-        { field: string },
-        { pages: Array<ArrayBuffer>; root: ArrayBuffer; seq: number },
-        Name
-      >;
       stats: FunctionReference<
         "query",
         "internal",
@@ -81,11 +96,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null | {
           base: number;
           count: number;
+          dropped: number;
+          floor: number;
           level: null | number;
           levels: Array<{ bytes: number; pushes: number }>;
           pages: number;
           reused: number;
+          root: ArrayBuffer;
           seq: number;
+          stored: number;
           written: number;
         },
         Name

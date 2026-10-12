@@ -39,7 +39,34 @@ export default defineSchema({
     pages: v.number(),
     written: v.number(),
     reused: v.number(),
+    /** Page documents stored, live or garbage, and log rows collected. */
+    stored: v.number(),
+    dropped: v.number(),
+    /** Open snapshot holds, and the lowest seq any of them pins. */
+    holds: v.number(),
+    pinned: v.optional(v.number()),
+    /**
+     * The newest two checkpoints' seqs, the log bytes appended since the newest, and the floor:
+     * the log is kept from the floor, the second-newest checkpoint, and below no held seq.
+     */
+    checkpoints: v.array(v.number()),
+    since: v.number(),
+    floor: v.number(),
   }).index("by_field", ["field"]),
+  /** Pages superseded while a snapshot held the tree, collected once no hold remains. */
+  protoGarbage: defineTable({
+    field: v.string(),
+    id: v.bytes(),
+  })
+    .index("by_field", ["field"])
+    .index("by_field_and_id", ["field", "id"]),
+  /** A snapshot's pinned tree, read a page range at a time until the device closes it. */
+  protoHolds: defineTable({
+    field: v.string(),
+    seq: v.number(),
+    top: v.optional(v.object({ id: v.bytes(), level: v.number() })),
+    count: v.number(),
+  }),
   protoPages: defineTable({
     field: v.string(),
     id: v.bytes(),

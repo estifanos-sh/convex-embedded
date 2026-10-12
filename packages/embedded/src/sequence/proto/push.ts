@@ -20,7 +20,8 @@ import { type Out, Walker } from "../walker";
 import { Diff } from "./diff";
 import { Scalar, Writer } from "./id";
 import { type Change, Entry, type Op, Record } from "./op";
-import { Delta } from "./delta";
+import { Bytes, Read } from "./codec";
+import { Delta, scalars } from "./delta";
 import type { Tree } from "./pages";
 import { Run } from "./visible";
 
@@ -69,6 +70,69 @@ export interface Branch {
   readonly floor: number;
 }
 
+/**
+ * A branch as `prepare` hands it to `commit` beside `B`: the log rows the render read, so the
+ * merge reads them once (finding 22).
+ */
+export class Handoff {
+  static encode(branch: Branch): Uint8Array {
+    const out = new Bytes();
+    out.u64(branch.length);
+    out.u64(branch.floor);
+    out.u64(branch.logged.length);
+    for (const row of branch.logged) {
+      out.u64(row.seq);
+      out.u64(row.base);
+      out.bytes(row.writer);
+      out.u64(row.counter);
+      Handoff.#optional(out, row.changes);
+      Handoff.#optional(out, row.removed === undefined ? undefined : encoder.encode(row.removed));
+      out.bytes(row.entry);
+      out.str(row.erased);
+      out.u64(row.length);
+    }
+    return out.finish();
+  }
+
+  static decode(bytes: Uint8Array): Branch {
+    const read = new Read(bytes);
+    const length = read.u64();
+    const floor = read.u64();
+    const logged: Logged[] = [];
+    for (let count = read.u64(), at = 0; at < count; at++) {
+      const seq = read.u64();
+      const base = read.u64();
+      const writer = read.bytes();
+      const counter = read.u64();
+      const changes = read.byte() === 1 ? read.bytes() : undefined;
+      const removed = read.byte() === 1 ? decoder.decode(read.bytes()) : undefined;
+      logged.push({
+        seq,
+        base,
+        writer,
+        counter,
+        changes,
+        removed,
+        entry: read.bytes(),
+        erased: read.str(),
+        length: read.u64(),
+      });
+    }
+    read.finish();
+    return { length, floor, logged };
+  }
+
+  static #optional(out: Bytes, value: Uint8Array | undefined): void {
+    if (value === undefined) out.byte(0);
+    else {
+      out.byte(1);
+      out.bytes(value);
+    }
+  }
+}
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 const unknown = new Scalar(new Writer(new Uint8Array(17)), 0, 0, 0);
 
 /** Changes as the walker's edits, each insert's scalars from `ids`, each delete's from `removed`. */
@@ -242,6 +306,14 @@ export class Push {
     for (const entry of past)
       if (new Writer(entry.writer).hex === hex) floor = Math.min(floor, entry.base);
     return floor + 1;
+  }
+
+  /** How many scalars an entry adds to the visible length. */
+  static grows(logged: Logged): number {
+    let grows = 0;
+    for (const op of Entry.decode(logged.entry).ops)
+      grows += op.kind === "delete" ? -op.len : scalars(op.text);
+    return grows;
   }
 
   static changes(ops: readonly Op[]): Change[] {
