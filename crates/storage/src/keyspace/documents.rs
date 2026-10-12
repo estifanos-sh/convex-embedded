@@ -80,6 +80,9 @@ pub(crate) struct Doc {
 /// A stored row's creation time and its declared columns' order keys.
 type RowKeys = (f64, Vec<Vec<u8>>);
 
+/// What a visit hands a row it finds: its creation time and data.
+pub(crate) type Found<'f> = dyn FnMut(f64, &[u8]) -> Result<(), StorageError> + 'f;
+
 /// The key a document scan reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Path {
@@ -651,6 +654,23 @@ impl Documents<'_, '_> {
             Some(prefix) => self.fetch(&prefix, id),
             None => Ok(None),
         }
+    }
+
+    /// Hands `found` the creation time and data of the row `id` holds, read where the engine
+    /// keeps them, never copied out; answers whether a row was found.
+    pub(crate) fn visit(&mut self, id: &str, found: &mut Found<'_>) -> Result<bool, StorageError> {
+        let Some(prefix) = self.partition(false)? else {
+            return Ok(false);
+        };
+        let key = self.row_key(&prefix, id);
+        let mut visited = Ok(false);
+        self.keys.read_with(key.as_bytes(), &mut |value| {
+            visited = stored_time(value).and_then(|time| {
+                found(time, value.get(8..).unwrap_or_default())?;
+                Ok(true)
+            });
+        })?;
+        visited
     }
 
     pub(crate) fn has(&mut self, id: &str) -> Result<bool, StorageError> {

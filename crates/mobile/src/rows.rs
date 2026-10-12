@@ -1,9 +1,10 @@
 //! A page's rows as the store hands them over (`data::Records` in `crates/storage`: the text of
-//! every string first, then each row its id, its creation time and its fields under the table's
-//! shape, `Shape` in `crates/value`, each string its lengths in that text), walked into the
-//! documents the host builds from them, without building a `Value`: each row's fields in
-//! ascending name order with `_id` and `_creationTime` among them, as the TypeScript `Rows`
-//! decoder places them, and what holding the row costs, as `Rows` counts it.
+//! every string first, its length as four little-endian bytes, then each row its id, its creation
+//! time and its fields under the table's shape, `Shape` in `crates/value`, each string its lengths
+//! in that text), walked into the documents the host builds from them, without building a
+//! `Value`: each row's fields in ascending name order with `_id` and `_creationTime` among them,
+//! as the TypeScript `Rows` decoder places them, and what holding the row costs, as `Rows` counts
+//! it.
 
 use binding::{Limits, Reader, Refusal};
 use value::Tag;
@@ -88,13 +89,17 @@ impl Rows {
         } else {
             names.split('\0').collect()
         };
-        let mut input = Reader::new(bytes);
-        let mut text = Text {
-            text: input.text()?,
-            at: 0,
-        };
+        let (text, rows) = bytes
+            .split_first_chunk::<4>()
+            .and_then(|(length, rest)| {
+                rest.split_at_checked(usize::try_from(u32::from_le_bytes(*length)).ok()?)
+            })
+            .and_then(|(text, rows)| Some((std::str::from_utf8(text).ok()?, rows)))
+            .ok_or_else(|| Reader::new(bytes).refusal_at(0, "a page's UTF-8 text"))?;
+        let mut input = Reader::new(rows);
+        let mut text = Text { text, at: 0 };
         let mut slots: Vec<(&str, Slot)> = Vec::with_capacity(shape.len() + 2);
-        while input.at() < bytes.len() {
+        while input.at() < rows.len() {
             let id = text.string(&mut input)?;
             let creation_time = input.f64()?;
             let part = input.slice()?;

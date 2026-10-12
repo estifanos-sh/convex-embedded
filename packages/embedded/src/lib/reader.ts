@@ -248,13 +248,16 @@ export class Reader {
   }
 
   /**
-   * Reads a page's text, which every string value of its rows, and each row's id, is then read
-   * from: one call into the decoder for the page, where one a string costs several times that.
+   * Reads a page's text, its length first as four little-endian bytes, which every string value
+   * of its rows, and each row's id, is then read from: one call into the decoder for the page,
+   * where one a string costs several times that.
    */
   records(): void {
     const start = this.at;
-    const length = this.count();
-    const from = this.at;
+    if (start + 4 > this.message.length) this.refuse("a page's text length");
+    const length = this.view.getUint32(start, true);
+    if (length > this.message.length - start - 4) this.refuse("a page's text within the message");
+    const from = start + 4;
     this.at = from + length;
     this.#text = length === 0 ? "" : this.text(from, this.at, start);
     this.#cursor = 0;

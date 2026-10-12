@@ -61,6 +61,13 @@ fn set(slot: &mut Option<Vec<ColValue>>, key: &[ColValue]) {
     }
 }
 
+/// The most text the rows `hits` holds can write to a page: each row's id and its stored bytes.
+fn text(hits: &[(Hit, Option<Doc>)]) -> usize {
+    hits.iter()
+        .map(|(hit, doc)| hit.id().len() + doc.as_ref().map_or(0, |doc| doc.data.len()))
+        .sum()
+}
+
 #[cold]
 #[inline(never)]
 fn unread() -> StorageError {
@@ -258,6 +265,7 @@ impl Txn<'_> {
             } else {
                 Vec::new()
             };
+            walk.rows.reserve(text(&hits[..bodies]));
             let mut decoded = docs.into_iter().map(|(_, fields)| fields);
             for (hit, doc) in &hits[..bodies] {
                 if let Next::Stop = walk.staged_before(&hit.columns)? {

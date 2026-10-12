@@ -324,7 +324,11 @@ impl Txn<'_> {
     ) -> Result<Page, StorageError> {
         let table = &runtime.def;
         let data = &runtime.layout.data;
-        let mut rows = Records::default();
+        let mut rows = Records::with_capacity(
+            kept.iter()
+                .map(|(hit, doc)| hit.id().len() + doc.as_ref().map_or(0, |doc| doc.data.len()))
+                .sum(),
+        );
         let replicated = table.placement == TablePlacement::Replicated;
         let ids = if replicated {
             kept.iter().map(|(hit, _)| hit.id()).collect()
@@ -509,29 +513,36 @@ impl Txn<'_> {
     ) -> Result<(u32, Records), StorageError> {
         let table = self.store().runtime(table)?;
         debug_assert!(Ident::decode(&table.def.name).is_ok());
+        let data = &table.layout.data;
+        let selected = page_merge_fields(&table.def, fields);
+        let mut rows = Records::default();
+        if selected.is_empty() {
+            self.documents(&table, |documents| {
+                for id in ids {
+                    documents.visit(id, &mut |creation_time, bytes| {
+                        data.row(&mut rows, id, creation_time, bytes)
+                    })?;
+                }
+                Ok(())
+            })?;
+            return Ok((self.store().shape_id(data), rows));
+        }
         let docs = self.documents(&table, |documents| {
             ids.iter()
                 .map(|id| documents.read(id))
                 .collect::<Result<Vec<_>, _>>()
         })?;
-        let data = &table.layout.data;
-        let selected = page_merge_fields(&table.def, fields);
-        let mut rows = Records::default();
         for (id, doc) in ids.iter().zip(docs) {
             let Some(doc) = doc else { continue };
-            if selected.is_empty() {
-                data.row(&mut rows, id, doc.creation_time, &doc.data)?;
-            } else {
-                let mut fields = data.decode(&doc.data)?;
-                self.materialize_merge_row_fields(
-                    &table.def,
-                    &selected,
-                    id,
-                    &mut fields,
-                    super::dirty::Reader::Caller,
-                )?;
-                data.row(&mut rows, id, doc.creation_time, &data.encode(&fields))?;
-            }
+            let mut fields = data.decode(&doc.data)?;
+            self.materialize_merge_row_fields(
+                &table.def,
+                &selected,
+                id,
+                &mut fields,
+                super::dirty::Reader::Caller,
+            )?;
+            data.row(&mut rows, id, doc.creation_time, &data.encode(&fields))?;
         }
         Ok((self.store().shape_id(data), rows))
     }

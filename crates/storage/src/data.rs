@@ -255,21 +255,50 @@ impl Data {
     }
 }
 
+/// The bytes of a page text's length (`Records`).
+const TEXT_LENGTH: usize = 4;
+
 /// A page's rows as [`crate::Page::rows`] carries them to a reader: first the UTF-8 text of every
-/// row's id and string values, length first, which a JavaScript reader decodes in one call where
-/// one call a string costs it several times as much; then each row, its id as its length in
-/// bytes and in UTF-16 units, its creation time, and its fields as its table's [`Shape`] writes
-/// them, length first, but each string value as its tag and those two lengths, its text in the
-/// page's, in the order the row holds them.
-#[derive(Default)]
+/// row's id and string values, its length first as four little-endian bytes, which a JavaScript
+/// reader decodes in one call where one call a string costs it several times as much; then each
+/// row, its id as its length in bytes and in UTF-16 units, its creation time, and its fields as
+/// its table's [`Shape`] writes them, length first, but each string value as its tag and those
+/// two lengths, its text in the page's, in the order the row holds them.
+///
+/// The text's length has a fixed width so the text is written where the page ends up: finishing
+/// the page fills in the length and appends the rows behind it, never copying the text.
 pub(crate) struct Records {
+    /// The text's length, then the text.
     text: Vec<u8>,
     rows: Vec<u8>,
     /// The row being written, whose length frames it: one buffer every row reuses.
     row: Vec<u8>,
 }
 
+impl Default for Records {
+    fn default() -> Self {
+        Self::with_capacity(0)
+    }
+}
+
 impl Records {
+    /// Records whose text holds `text` bytes before it grows: a reader that knows the rows it
+    /// will write sizes the text by them.
+    pub(crate) fn with_capacity(text: usize) -> Self {
+        let mut held = Vec::with_capacity(TEXT_LENGTH + text);
+        held.extend_from_slice(&[0; TEXT_LENGTH]);
+        Self {
+            text: held,
+            rows: Vec::new(),
+            row: Vec::new(),
+        }
+    }
+
+    /// Makes room for `text` more bytes of text.
+    pub(crate) fn reserve(&mut self, text: usize) {
+        self.text.reserve(text);
+    }
+
     /// Appends the row `bytes` encode under a shape whose presence bitmap is `width` bytes.
     fn push(
         &mut self,
@@ -314,11 +343,11 @@ impl Records {
 
     /// The page's rows: the text, length first, then the rows.
     pub(crate) fn finish(self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.text.len() + 5 + self.rows.len());
-        Self::count(&mut out, self.text.len());
-        out.extend_from_slice(&self.text);
-        out.extend_from_slice(&self.rows);
-        out
+        let Self { mut text, rows, .. } = self;
+        let length = u32::try_from(text.len() - TEXT_LENGTH).unwrap_or(u32::MAX);
+        text[..TEXT_LENGTH].copy_from_slice(&length.to_le_bytes());
+        text.extend_from_slice(&rows);
+        text
     }
 
     /// Copies one value from `input` to `out`, each string's text moved to `text`: every other
