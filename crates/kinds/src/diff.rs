@@ -4,7 +4,8 @@
 //! - text: the common prefix and suffix trimmed, the window between one delete and one insert
 //!   (the prototype's one hunk; the product diffs the window by Myers);
 //! - rich text: the text's edits, then per key the runs whose written mark differs from what the
-//!   visible rule renders after them, assigned or retracted;
+//!   base renders after them (an inserted scalar renders none), assigned or retracted over the
+//!   scalars they cover;
 //! - list and tree: per list, the items outside the longest run the base already orders (LIS)
 //!   move, an item without `_id` is placed, a node under a new parent moves there, and an `_id`
 //!   the value drops is retracted (a tree node with its subtree), after every move; then each
@@ -329,16 +330,8 @@ impl<'a> Diff<'a> {
         self.text(path, chars, text);
         let inserted = new.len() - prefix - suffix;
         // What renders after the text's edits: the base's marks where it keeps its scalars, and
-        // the visible rule's on what it inserts.
-        let inherit: BTreeMap<String, Value> = match (prefix.checked_sub(1), chars.len() - suffix) {
-            (Some(before), after) if suffix > 0 => chars[before]
-                .marks
-                .iter()
-                .filter(|(key, value)| chars[after].marks.get(*key) == Some(*value))
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-            _ => BTreeMap::new(),
-        };
+        // none on what it inserts.
+        let none = BTreeMap::new();
         let writer = self.writer;
         let mut ids: Vec<Id> = Vec::with_capacity(new.len());
         let mut shown: Vec<&BTreeMap<String, Value>> = Vec::with_capacity(new.len());
@@ -351,7 +344,7 @@ impl<'a> Diff<'a> {
                 writer,
                 clock: first + offset,
             });
-            shown.push(&inherit);
+            shown.push(&none);
         }
         for char in &chars[chars.len() - suffix..] {
             ids.push(char.id);
@@ -394,8 +387,7 @@ impl<'a> Diff<'a> {
                         to: u32::try_from(at).unwrap_or(u32::MAX),
                         key: key.clone(),
                         value: want.cloned(),
-                        first: ids[from],
-                        last: ids[at - 1],
+                        covers: runs(&ids[from..at]),
                     },
                 );
             }
@@ -743,6 +735,18 @@ fn index(value: f64) -> usize {
         // The marks an application writes are integral character offsets.
         format!("{value:.0}").parse().unwrap_or(0)
     }
+}
+
+/// Scalars as runs of consecutive ids: each run's first id and its length.
+fn runs(ids: &[Id]) -> Vec<(Id, u32)> {
+    let mut out: Vec<(Id, u32)> = Vec::new();
+    for id in ids {
+        match out.last_mut() {
+            Some((first, count)) if first.add(*count - 1).precedes(id) => *count += 1,
+            _ => out.push((*id, 1)),
+        }
+    }
+    out
 }
 
 /// The common prefix and suffix of a text and its written value.

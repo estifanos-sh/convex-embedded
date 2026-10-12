@@ -782,6 +782,62 @@ fn probe(size: usize) -> Result<Vec<Json>, String> {
     Ok(out)
 }
 
+/// The owner's mark rule, by example: one writer bolds `abcdef` while another concurrently
+/// inserts `X` inside it. The mark covers exactly what its author marked, so `X` stays plain.
+fn marks() -> Result<String, String> {
+    let rich = Kind::named("rich").ok_or("no rich")?;
+    let mut deployment = Deployment::new(rich.clone());
+    let mut a = Device::new(rich.clone(), writer(0));
+    let mut b = Device::new(rich, writer(1));
+    let text = |text: &str, marks: Vec<Value>| {
+        Value::Obj(
+            [
+                ("marks".to_owned(), Value::Arr(marks)),
+                ("text".to_owned(), Value::str(text)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    };
+    let bold = |from: f64, to: f64| {
+        Value::Obj(
+            [
+                ("from".to_owned(), Value::Num(from)),
+                ("key".to_owned(), Value::str("b")),
+                ("to".to_owned(), Value::Num(to)),
+                ("value".to_owned(), Value::Bool(true)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    };
+    let seed = text("abcdefgh", Vec::new());
+    let record = a.author(&|_| seed.clone())?.ok_or("no seed")?;
+    let (_, entry) = deployment.push(a.writer, &record, &|_| seed.clone())?;
+    let entry = entry.ok_or("no entry")?;
+    a.receive(&entry)?;
+    b.receive(&entry)?;
+    let marked = text("abcdefgh", vec![bold(0.0, 6.0)]);
+    let inserted = text("abcXdefgh", Vec::new());
+    let mark = a.author(&|_| marked.clone())?.ok_or("no mark")?;
+    let insert = b.author(&|_| inserted.clone())?.ok_or("no insert")?;
+    let mut entries = Vec::new();
+    let (_, entry) = deployment.push(b.writer, &insert, &|_| inserted.clone())?;
+    entries.extend(entry);
+    let (outcome, entry) = deployment.push(a.writer, &mark, &|_| marked.clone())?;
+    entries.extend(entry);
+    for entry in &entries {
+        a.receive(entry)?;
+        b.receive(entry)?;
+    }
+    let same = Pager::default().root(&a.canonical) == Pager::default().root(&b.canonical);
+    Ok(format!(
+        "mark {} | head {:?} | devices equal {same}",
+        outcome.name(),
+        deployment.head.render(&[])
+    ))
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let number = |at: usize| {
@@ -819,6 +875,16 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
         }
+        Some("marks") => match marks() {
+            Ok(line) => {
+                println!("{line}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        },
         Some("probe") if args.len() == 2 => match probe(usize::try_from(number(1)).unwrap_or(0)) {
             Ok(lines) => {
                 for line in lines {

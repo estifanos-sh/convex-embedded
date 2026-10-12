@@ -9,7 +9,6 @@
 import { Scalar, type Writer } from "../proto/id";
 import { type Edit as Event, editLength, Log } from "../log";
 import { Events } from "../source";
-import { PLACEHOLDER } from "../tree";
 import { type Out, Walker } from "../walker";
 import {
   type Canon,
@@ -65,18 +64,12 @@ class Lane {
   frontier: readonly number[] = [];
   readonly after: [number, readonly number[]][] = [];
   readonly own: [number | undefined, number, number][] = [];
-  readonly ids = new Map<string, number>();
   walker: Walker | undefined;
-  pinned: Map<string, number> | undefined;
 
   constructor(readonly root: number) {}
 
   push(parents: readonly number[], event: Event<Atom>): number {
-    const start = this.log.history.next;
-    if (event.kind === "insert")
-      event.content.forEach((atom, offset) => this.ids.set(idKey(atom.id), start + offset));
-    this.log.push(parents, event);
-    return start + editLength(event) - 1;
+    return this.log.push(parents, event) + editLength(event) - 1;
   }
 
   atSeq(seq: number): readonly number[] {
@@ -462,25 +455,21 @@ export class Lanes {
         this.#lanes.get(key)?.own.push([mine.seq, own.counter, last]);
   }
 
-  /** A change that is no walker event: a mark's window, a map key, a member, a count, a cell. */
+  /** A change that is no walker event: a mark, a map key, a member, a count, a cell. */
   #settleChange(z: State, path: Path, change: Change, put: (canon: Canon) => void): void {
     const canon = (op: Op): Canon => ({ path, op, fixup: false });
     switch (change.kind) {
-      case "mark": {
-        const key = this.#key(path, undefined);
-        this.#lane(path, undefined);
-        this.#ensure(key);
-        const window = this.#window(key, path, change.first, change.last);
-        if (window !== undefined && window[0] < window[1]) {
-          const first = z.id(path, undefined, window[0]);
-          const last = z.id(path, undefined, window[1] - 1);
+      case "mark":
+        for (const [start, end] of covered(z, path, change.covers)) {
+          const first = z.id(path, undefined, start);
+          const last = z.id(path, undefined, end - 1);
           if (first === undefined || last === undefined)
             return invariant("kinds: a mark past the end");
           put(
             canon({
               kind: "mark",
-              rank: window[0],
-              len: window[1] - window[0],
+              rank: start,
+              len: end - start,
               key: change.key,
               value: change.value,
               first,
@@ -489,7 +478,6 @@ export class Lanes {
           );
         }
         return;
-      }
       case "assign":
         return put(canon({ kind: "assign", key: change.key, value: change.value }));
       case "unset":
@@ -532,29 +520,29 @@ export class Lanes {
     const last = lane.push(lane.frontier, made[1]);
     this.#advance(key, last);
   }
+}
 
-  /** A mark's window at the content the fold stands on, at visible ranks. */
-  #window(key: string, path: Path, first: Scalar, last: Scalar): [number, number] | undefined {
-    const lane = this.#lanes.get(key);
-    if (lane === undefined) return undefined;
-    const lookup = (id: Scalar): number | undefined => {
-      const version = lane.ids.get(idKey(id));
-      if (version !== undefined) return version;
-      if (lane.pinned === undefined) {
-        lane.pinned = new Map();
-        this.pinned.text(path).forEach((char, at) => lane.pinned?.set(idKey(char.id), at));
-      }
-      const at = lane.pinned.get(idKey(id));
-      return at === undefined ? undefined : PLACEHOLDER + at;
-    };
-    const from = lookup(first);
-    const to = lookup(last);
-    if (from === undefined || to === undefined || lane.walker === undefined) return undefined;
-    const start = lane.walker.place(from);
-    const end = lane.walker.place(to);
-    if (start === undefined || end === undefined) return undefined;
-    return [start[0], Math.max(start[0], end[0] + (end[1] ? 1 : 0))];
-  }
+/**
+ * Where the scalars a mark covers render in `z`: each maximal run of them that renders
+ * contiguously. A scalar deleted since renders nowhere, and one inserted among them since is not
+ * covered.
+ */
+function covered(
+  z: State,
+  path: Path,
+  covers: readonly (readonly [Scalar, number])[],
+): [number, number][] {
+  const named = new Set<string>();
+  for (const [first, count] of covers)
+    for (let offset = 0; offset < count; offset++) named.add(idKey(first.add(offset)));
+  const out: [number, number][] = [];
+  z.text(path).forEach((char, at) => {
+    if (!named.has(idKey(char.id))) return;
+    const last = out.at(-1);
+    if (last !== undefined && last[1] === at) last[1]++;
+    else out.push([at, at + 1]);
+  });
+  return out;
 }
 
 /** A walker's output as the canonical op it is, its expected ids read from `z`. */

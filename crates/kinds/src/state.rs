@@ -4,9 +4,9 @@
 //! were retracted, and each placement's tag (the order its entry and op ran in), which picks the
 //! placement that wins when two moves of one item meet.
 //!
-//! A rich text's marks are kept per scalar as they render. A scalar an insert places takes, per
-//! key, the value both its visible neighbours render, and no other: the visible rule, which the
-//! device predicts exactly because it reads only what renders.
+//! A rich text's marks are kept per scalar as they render. A mark covers exactly the scalars its
+//! author marked, and a scalar an insert places carries no mark but those its own author's write
+//! gave it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -231,22 +231,13 @@ impl State {
                 if at > chars.len() || *left != at.checked_sub(1).map(|left| chars[left].id) {
                     return Err(mismatch("insert", path));
                 }
-                let inherit: BTreeMap<String, Value> = match (at.checked_sub(1), chars.get(at)) {
-                    (Some(before), Some(after)) => chars[before]
-                        .marks
-                        .iter()
-                        .filter(|(key, value)| after.marks.get(*key) == Some(*value))
-                        .map(|(key, value)| (key.clone(), value.clone()))
-                        .collect(),
-                    _ => BTreeMap::new(),
-                };
                 let fresh: Vec<Char> = text
                     .chars()
                     .zip(0u32..)
                     .map(|(ch, offset)| Char {
                         id: first.add(offset),
                         ch,
-                        marks: inherit.clone(),
+                        marks: BTreeMap::new(),
                     })
                     .collect();
                 chars.splice(at..at, fresh);

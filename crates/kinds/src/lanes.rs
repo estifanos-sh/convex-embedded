@@ -12,10 +12,10 @@
 //! deletes kept with the record authored on it (`Fix`), so every later replay stands where the
 //! record did.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use proto::Writer;
-use walker::{Edit as Event, Length, Log, Lv, Out, Walker, PLACEHOLDER};
+use walker::{Edit as Event, Length, Log, Lv, Out, Walker};
 
 use crate::op::{path_bytes, Canon, Change, Edit, Id, Op, Path, Step};
 use crate::schema::Kind;
@@ -71,21 +71,12 @@ struct Lane {
     after: Vec<(u64, Vec<Lv>)>,
     /// Each own record's last event: its seq (none past the view), counter, and event.
     own: Vec<(Option<u64>, u64, Lv)>,
-    ids: HashMap<Id, Lv>,
     walker: Option<Walker>,
-    /// The placeholder's scalars by id, read once a mark names one.
-    pinned: Option<HashMap<Id, u32>>,
 }
 
 impl Lane {
     fn push(&mut self, parents: &[Lv], event: Event<Atom>) -> Lv {
         let len = event.len();
-        let start = self.log.history().next();
-        if let Event::Insert { content, .. } = &event {
-            for (offset, atom) in (0..).zip(content) {
-                self.ids.insert(atom.id, start + offset);
-            }
-        }
         let start = self.log.push(parents, event);
         start + len - 1
     }
@@ -279,9 +270,7 @@ impl<'p> Lanes<'p> {
             frontier: Vec::new(),
             after: Vec::new(),
             own: Vec::new(),
-            ids: HashMap::new(),
             walker: None,
-            pinned: None,
         });
         (lane, key)
     }
@@ -503,33 +492,27 @@ impl<'p> Lanes<'p> {
                 Change::Mark {
                     key: name,
                     value,
-                    first,
-                    last,
+                    covers,
                     ..
                 } => {
-                    let key = (path_bytes(path), None);
-                    self.lane(path, None);
-                    self.ensure(&key);
-                    if let Some((start, end)) = self.window(&key, path, first, last) {
-                        if start < end {
-                            let canon = Canon {
-                                path: path.clone(),
-                                op: Op::Mark {
-                                    rank: start,
-                                    len: end - start,
-                                    key: name.clone(),
-                                    value: value.clone(),
-                                    first: z
-                                        .id(path, None, start)
-                                        .ok_or("kinds: a mark past the end")?,
-                                    last: z
-                                        .id(path, None, end - 1)
-                                        .ok_or("kinds: a mark past the end")?,
-                                },
-                                fixup: false,
-                            };
-                            put(z, canon, emit)?;
-                        }
+                    for (start, end) in covered(z, path, covers) {
+                        let canon = Canon {
+                            path: path.clone(),
+                            op: Op::Mark {
+                                rank: start,
+                                len: end - start,
+                                key: name.clone(),
+                                value: value.clone(),
+                                first: z
+                                    .id(path, None, start)
+                                    .ok_or("kinds: a mark past the end")?,
+                                last: z
+                                    .id(path, None, end - 1)
+                                    .ok_or("kinds: a mark past the end")?,
+                            },
+                            fixup: false,
+                        };
+                        put(z, canon, emit)?;
                     }
                 }
                 Change::Assign { key, value } => put(
@@ -756,37 +739,27 @@ impl<'p> Lanes<'p> {
         lane.join(last);
         done
     }
+}
 
-    /// A mark's window at the content the fold stands on: from its first scalar through its
-    /// last, with whatever was inserted between them since, at visible ranks.
-    fn window(&mut self, key: &Key, path: &Path, first: &Id, last: &Id) -> Option<(u32, u32)> {
-        let pinned = self.pinned;
-        let lane = self.held.get_mut(key)?;
-        let mut lookup = |id: &Id| -> Option<Lv> {
-            if let Some(version) = lane.ids.get(id) {
-                return Some(*version);
-            }
-            let index = lane.pinned.get_or_insert_with(|| {
-                pinned
-                    .text(path)
-                    .iter()
-                    .zip(0u32..)
-                    .map(|(char, at)| (char.id, at))
-                    .collect()
-            });
-            index.get(id).map(|at| PLACEHOLDER + at)
-        };
-        let from = lookup(first)?;
-        let to = lookup(last)?;
-        let walker = lane.walker.as_ref()?;
-        let (start, _) = walker.place(from)?;
-        let (end, shown) = walker.place(to)?;
-        let end = end + u64::from(shown);
-        Some((
-            u32::try_from(start).ok()?,
-            u32::try_from(end.max(start)).ok()?,
-        ))
+/// Where the scalars a mark covers render in `z`: each maximal run of them that renders
+/// contiguously, at visible ranks. A scalar deleted since renders nowhere, and one inserted among
+/// them since is not covered.
+fn covered(z: &State, path: &Path, covers: &[(Id, u32)]) -> Vec<(u32, u32)> {
+    let named: HashSet<Id> = covers
+        .iter()
+        .flat_map(|(first, count)| (0..*count).map(|offset| first.add(offset)))
+        .collect();
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for (at, char) in (0u32..).zip(z.text(path)) {
+        if !named.contains(&char.id) {
+            continue;
+        }
+        match out.last_mut() {
+            Some((_, end)) if *end == at => *end += 1,
+            _ => out.push((at, at + 1)),
+        }
     }
+    out
 }
 
 /// A walker's output as the canonical op it is, its expected ids read from `z`.

@@ -54,15 +54,15 @@ pub enum Change {
         rank: u32,
         len: u32,
     },
-    /// Marks scalars `from..to` with `value` under `key` (`None` retracts), the window from
-    /// `first` through `last`.
+    /// Marks scalars `from..to` with `value` under `key` (`None` retracts): exactly the scalars
+    /// its author saw there, named as runs of consecutive ids, and no scalar inserted among them
+    /// since.
     Mark {
         from: u32,
         to: u32,
         key: String,
         value: Option<Value>,
-        first: Id,
-        last: Id,
+        covers: Vec<(Id, u32)>,
     },
     /// Fresh items (their plain fields) at `rank` under `parent` (`None`: a list, or the root).
     Place {
@@ -140,16 +140,18 @@ impl Edit {
                 to,
                 key,
                 value,
-                first,
-                last,
+                covers,
             } => {
                 out.u8(3);
                 out.u32(*from);
                 out.u32(*to);
                 out.str(key);
                 out.opt_value(value.as_ref());
-                out.id(first);
-                out.id(last);
+                out.len(covers.len());
+                for (first, count) in covers {
+                    out.id(first);
+                    out.u32(*count);
+                }
             }
             Change::Place {
                 parent,

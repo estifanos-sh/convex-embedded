@@ -54,8 +54,8 @@ export type Change =
       readonly to: number;
       readonly key: string;
       readonly value: Value | undefined;
-      readonly first: Scalar;
-      readonly last: Scalar;
+      /** Exactly the scalars its author marked, as runs of consecutive ids. */
+      readonly covers: readonly (readonly [Scalar, number])[];
     }
   | {
       readonly kind: "place";
@@ -117,8 +117,11 @@ function writeEdit(out: Bytes, edit: Edit): void {
       out.u32(change.to);
       out.str(change.key);
       out.optValue(change.value);
-      out.id(change.first);
-      out.id(change.last);
+      out.len(change.covers.length);
+      for (const [first, count] of change.covers) {
+        out.id(first);
+        out.u32(count);
+      }
       break;
     case "place":
       out.u8(4);

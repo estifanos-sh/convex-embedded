@@ -91,14 +91,6 @@ impl Walker {
         &self.tree
     }
 
-    /// Where item `version` stands at the end version: the items visible there before it, and
-    /// whether it is one of them. A mark's window maps through it to the content it merges into.
-    #[must_use]
-    pub fn place(&self, version: Lv) -> Option<(u64, bool)> {
-        let at = self.tree.find(version)?;
-        Some((self.tree.before(Count::End, at), !self.tree.span(at).end))
-    }
-
     /// The item ranges the deletion events `start..end` deleted.
     fn deleted(&self, start: Lv, end: Lv) -> Vec<(Lv, u32)> {
         let mut out = Vec::new();

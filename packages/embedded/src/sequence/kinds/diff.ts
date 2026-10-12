@@ -83,6 +83,17 @@ function nodeKey(index: number | undefined): string {
   return index === undefined ? NONE : String(index);
 }
 
+/** Scalars as runs of consecutive ids: each run's first id and its length. */
+function runs(ids: readonly Scalar[]): [Scalar, number][] {
+  const out: [Scalar, number][] = [];
+  for (const id of ids) {
+    const last = out.at(-1);
+    if (last !== undefined && last[0].add(last[1] - 1).precedes(id)) last[1]++;
+    else out.push([id, 1]);
+  }
+  return out;
+}
+
 /** The common prefix and suffix of a text and its written value. */
 function trim(chars: readonly Char[], fresh: readonly string[]): [number, number] {
   let prefix = 0;
@@ -229,13 +240,7 @@ export class Diff {
     const first = this.clock;
     this.#text(path, chars, text);
     const inserted = fresh.length - prefix - suffix;
-    const inherit = new Map<string, Value>();
-    if (prefix > 0 && suffix > 0) {
-      const before = chars[prefix - 1] as Char;
-      const after = chars[chars.length - suffix] as Char;
-      for (const [key, value] of before.marks)
-        if (Values.equal(after.marks.get(key), value)) inherit.set(key, value);
-    }
+    const none: ReadonlyMap<string, Value> = new Map();
     const ids: Scalar[] = [];
     const shown: ReadonlyMap<string, Value>[] = [];
     for (const char of chars.slice(0, prefix)) {
@@ -244,7 +249,7 @@ export class Diff {
     }
     for (let offset = 0; offset < inserted; offset++) {
       ids.push(new Scalar(this.writer, first + offset));
-      shown.push(inherit);
+      shown.push(none);
     }
     for (const char of chars.slice(chars.length - suffix)) {
       ids.push(char.id);
@@ -282,8 +287,7 @@ export class Diff {
           to: at,
           key,
           value: want,
-          first: ids[from] as Scalar,
-          last: ids[at - 1] as Scalar,
+          covers: runs(ids.slice(from, at)),
         });
       }
     }
