@@ -1043,28 +1043,37 @@ export const relay = internalMutation({
   },
 });
 
-/** Queue documents one listing reads at most, so a long backlog never fills a query. */
-const LISTED = 1024;
-
 /**
  * Every field's oldest `limit` queued records, in arrival order, but those of the batches `after`
- * (placed, or being placed as this reads): the next batch of each.
+ * (placed, or being placed as this reads): the next batch of each. It skips from one field with
+ * records to the next along the queue's field index (finding 65), so it reads only fields with
+ * records, and of each at most its next batch and the records being placed.
  */
 export const queued = internalQuery({
   args: { limit: v.number(), after: v.array(v.id("protoQueue")) },
   returns: v.array(v.object({ field: v.string(), ids: v.array(v.id("protoQueue")) })),
   handler: async (ctx, { limit, after }) => {
     const placing = new Set<string>(after);
-    const fields = new Map<string, Id<"protoQueue">[]>();
-    let read = 0;
-    for await (const entry of ctx.db.query("protoQueue")) {
-      if (++read > LISTED) break;
-      if (placing.has(entry._id)) continue;
-      const ids = fields.get(entry.field) ?? [];
-      fields.set(entry.field, ids);
-      if (ids.length < limit) ids.push(entry._id);
+    const out: { field: string; ids: Id<"protoQueue">[] }[] = [];
+    let field: string | undefined;
+    for (;;) {
+      const past = field;
+      const next = await ctx.db
+        .query("protoQueue")
+        .withIndex("by_field", (q) => (past === undefined ? q : q.gt("field", past)))
+        .first();
+      if (next === null) break;
+      field = next.field;
+      const ids: Id<"protoQueue">[] = [];
+      for await (const entry of ctx.db
+        .query("protoQueue")
+        .withIndex("by_field", (q) => q.eq("field", next.field))) {
+        if (ids.length >= limit) break;
+        if (!placing.has(entry._id)) ids.push(entry._id);
+      }
+      out.push({ field, ids });
     }
-    return [...fields].map(([field, ids]) => ({ field, ids }));
+    return out;
   },
 });
 
