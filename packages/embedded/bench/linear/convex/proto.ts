@@ -190,7 +190,7 @@ export const push = mutationGeneric({
 });
 
 /** Documents a `pushUnder` call may read: a refusal's reserve and a few records' pushes. */
-const UNDER = Budget.RESERVE.documentsRead + 48;
+const UNDER = Budget.RESERVE.documentsRead + 160;
 
 /** `push` held to a small read budget, so a batch of more than a few records splits (`proto-split`). */
 export const pushUnder = mutationGeneric({

@@ -906,16 +906,16 @@ type Listing = { field: string; ids: Id<"protoQueue">[] }[];
  * another, each its own transaction; different fields' batches touch disjoint rows and run at once.
  * A list of every queue, read in a query (a snapshot, conflicting with nothing), names each batch's
  * records, which the batch reads by id: a record a push commits after the list joins a later batch,
- * so no wait decides which. Whenever a batch ends the queues are listed again, past the records
- * still being placed, and every field with records and no batch running starts one; that list is
- * also the next one for the fields still running, which take it as it is when it is full (a
- * backlog) and read again otherwise, so records pushed during a batch join the next one. Once no
- * batch runs and the list is empty, the driver stops and lists once more: a record a push queued
- * before the stop is in that list, and the driver resumes unless a wake already started another;
- * one queued after it wakes a fresh driver. No chain mutation reads a queue's range, so none meets
- * a push. An action drives it rather than mutations rescheduling themselves: a
- * scheduled mutation due a few milliseconds ahead can leave the scheduler idle for five seconds
- * (finding 30), and a batch's optimistic concurrency retries run in the action's own call.
+ * so no wait decides which. While any batch runs one listing is always being read, past the records
+ * being placed, so a field whose batch ends starts its next at once from the newest list, however
+ * short (finding 64); a field whose batch failed waits for a list read after the failure, since
+ * one read before it lacks the failed records. Once no batch runs and the list is empty, the driver
+ * stops and lists once more: a record a push queued before the stop is in that list, and the
+ * driver resumes unless a wake already started another; one queued after it wakes a fresh driver.
+ * No chain mutation reads a queue's range, so none meets a push. An action drives it rather than
+ * mutations rescheduling themselves: a scheduled mutation due a few milliseconds ahead can leave
+ * the scheduler idle for five seconds (finding 30), and a batch's optimistic concurrency retries
+ * run in the action's own call.
  */
 export const drive = internalAction({
   args: { term: v.number() },
@@ -924,14 +924,19 @@ export const drive = internalAction({
     const limits = new Map<string, number>();
     const running = new Map<string, Promise<void>>();
     const placing = new Map<string, Id<"protoQueue">[]>();
-    /** Fields whose batch failed: the list read while it ran lacks its records, so it lists again. */
-    const failed = new Set<string>();
+    /** Each failed field, by the listing count at its failure: only a later listing restarts it. */
+    const failed = new Map<string, number>();
+    /** The newest listing's records by field, taken as each field's next batch starts. */
+    let latest = new Map<string, Id<"protoQueue">[]>();
+    let issued = 0;
+    let listing: Promise<{ at: number; listed: Listing }> | undefined;
     let started = 0;
     const start = (field: string, ids: Id<"protoQueue">[]) => {
       const limit = limits.get(field) ?? BATCH;
       const batch = ids.slice(0, limit);
       started++;
       failed.delete(field);
+      latest.delete(field);
       placing.set(field, batch);
       running.set(
         field,
@@ -951,41 +956,50 @@ export const drive = internalAction({
               error,
             );
             limits.set(field, Math.max(1, Math.floor(limit / 2)));
-            failed.add(field);
+            failed.set(field, issued);
+            latest.delete(field);
             running.delete(field);
             placing.delete(field);
           },
         ),
       );
     };
-    const list = async (): Promise<Listing> => {
-      try {
-        return await ctx.runQuery(internal.proto.queued, {
-          limit: BATCH,
-          after: [...placing.values()].flat(),
-        });
-      } catch (error) {
-        console.error("proto: listing the queues failed", error);
-        return [];
-      }
+    const list = (): Promise<{ at: number; listed: Listing }> => {
+      const at = ++issued;
+      return ctx
+        .runQuery(internal.proto.queued, { limit: BATCH, after: [...placing.values()].flat() })
+        .then(
+          (listed) => ({ at, listed }),
+          (error: unknown) => {
+            console.error("proto: listing the queues failed", error);
+            return { at, listed: [] };
+          },
+        );
     };
-    let known: Listing = [];
-    while (started < DRIVE) {
-      if (running.size > 0) {
-        await Promise.race(running.values());
-        // A field whose list was full when its batch began takes it as it is.
-        for (const { field, ids } of known)
-          if (
-            !running.has(field) &&
-            !failed.has(field) &&
-            ids.length >= (limits.get(field) ?? BATCH)
-          )
-            start(field, ids);
-      }
-      known = await list();
-      for (const { field, ids } of known)
+    const idle = () => {
+      for (const [field, ids] of latest)
         if (!running.has(field) && ids.length > 0) start(field, ids);
-      if (running.size > 0) continue;
+    };
+    while (started < DRIVE) {
+      listing ??= list();
+      const pending = listing;
+      const listed = await Promise.race([
+        pending,
+        ...[...running.values()].map(async (batch) => {
+          await batch;
+          return undefined;
+        }),
+      ]);
+      if (listed !== undefined) {
+        listing = undefined;
+        latest = new Map(
+          listed.listed
+            .filter(({ field }) => (failed.get(field) ?? -1) < listed.at)
+            .map(({ field, ids }) => [field, ids]),
+        );
+      }
+      idle();
+      if (running.size > 0 || listed === undefined) continue;
       try {
         await ctx.runMutation(internal.proto.stop, { term });
         // A record queued before the stop is in this list; one queued after it wakes a driver. A
@@ -995,7 +1009,6 @@ export const drive = internalAction({
           .catch(() => undefined);
         if (left?.length === 0) return null;
         if (!(await ctx.runMutation(internal.proto.resume, { term }))) return null;
-        known = [];
       } catch (error) {
         console.error("proto: stopping the driver failed", error);
       }
