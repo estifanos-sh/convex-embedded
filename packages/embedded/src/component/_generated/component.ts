@@ -23,116 +23,39 @@ import type { FunctionReference } from "convex/server";
  */
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
-    proto: {
-      ahead: FunctionReference<
+    feed: {
+      disclose: FunctionReference<
         "query",
         "internal",
-        {
-          base: number;
-          field: string;
-          pending: Array<number>;
-          writer: ArrayBuffer;
-        },
-        { digest: string; needs: number; text: string },
-        Name
-      >;
-      aheads: FunctionReference<
-        "query",
-        "internal",
-        {
-          records: Array<{
-            base: number;
-            field: string;
-            pending: Array<number>;
-            record: ArrayBuffer;
-          }>;
-          writer: ArrayBuffer;
-        },
-        Array<{ digest: string; needs: number; text: string }>,
-        Name
-      >;
-      close: FunctionReference<
-        "mutation",
-        "internal",
-        { hold: string },
-        null,
-        Name
-      >;
-      create: FunctionReference<
-        "mutation",
-        "internal",
-        { field: string },
-        null,
-        Name
-      >;
-      enqueue: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          acked: number;
-          base: string;
-          digest: string;
-          field: string;
-          needs: number;
-          record: ArrayBuffer;
-          writer: ArrayBuffer;
-          written: string;
-        },
-        { outcome: string; readyThrough: number; seq: number },
+        { field: string; identity?: string },
+        { cap: string; seq: number },
         Name
       >;
       feed: FunctionReference<
         "query",
         "internal",
-        { after: number; field: string; limit: number },
-        { entries: Array<ArrayBuffer>; seq: number },
-        Name
-      >;
-      floorLatest: FunctionReference<
-        "query",
-        "internal",
-        {},
-        null | number,
-        Name
-      >;
-      floorWrite: FunctionReference<
-        "mutation",
-        "internal",
-        { n: number },
-        null,
-        Name
-      >;
-      open: FunctionReference<
-        "mutation",
-        "internal",
-        { field: string; pending: Array<number>; writer: ArrayBuffer },
         {
-          count: number;
-          held: Array<number>;
-          hold: string;
-          root: ArrayBuffer;
+          after: number;
+          cap?: string;
+          field: string;
+          identity?: string;
+          limit: number;
+          seq: number;
+        },
+        {
+          capability: { cap: string; seq: number };
+          entries: Array<ArrayBuffer>;
           seq: number;
         },
         Name
       >;
-      read: FunctionReference<
-        "query",
-        "internal",
-        { after: number; hold: string },
-        { done: boolean; next: number; pages: Array<ArrayBuffer> },
-        Name
-      >;
-      refuse: FunctionReference<
+    };
+    head: {
+      create: FunctionReference<
         "mutation",
         "internal",
-        {
-          acked: number;
-          field: string;
-          outcome: string;
-          record: ArrayBuffer;
-          writer: ArrayBuffer;
-        },
-        { outcome: string; readyThrough: number; seq: number },
+        { field: string },
+        null,
         Name
       >;
       seed: FunctionReference<
@@ -494,6 +417,140 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
+    push: {
+      ahead: FunctionReference<
+        "query",
+        "internal",
+        {
+          base: number;
+          field: string;
+          pending: Array<number>;
+          writer: ArrayBuffer;
+        },
+        { needs: number; text: string; token: string },
+        Name
+      >;
+      aheads: FunctionReference<
+        "query",
+        "internal",
+        {
+          records: Array<{
+            base: number;
+            field: string;
+            pending: Array<number>;
+            record: ArrayBuffer;
+          }>;
+          writer: ArrayBuffer;
+        },
+        Array<{ needs: number; text: string; token: string }>,
+        Name
+      >;
+      enqueue: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          acked: number;
+          base: { needs: number; text: string; token: string };
+          field: string;
+          push: {
+            args: any;
+            deployment: string;
+            functionName: string;
+            idPaths: any;
+            inserts: any;
+            localSchedules: any;
+            logicalFingerprint: string;
+            mutationId: number;
+            mutationTime: number;
+            randomSeed: ArrayBuffer;
+            replicaId: string;
+            revisionCheckpoints: any;
+            runtime: string;
+            uploads: any;
+          };
+          record: ArrayBuffer;
+          writer: ArrayBuffer;
+          written: string;
+        },
+        {
+          handle?: string;
+          outcome:
+            | "merge"
+            | "head"
+            | "none"
+            | "rejected"
+            | "limitExceeded"
+            | "reclaimed"
+            | "acked"
+            | "out-of-order"
+            | "clock";
+          readyThrough: number;
+          seq: number;
+        },
+        Name
+      >;
+      hosted: FunctionReference<
+        "query",
+        "internal",
+        { field: string },
+        { needs: number; seq: number; text: string; token: string },
+        Name
+      >;
+      refuse: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          acked: number;
+          field: string;
+          outcome: "rejected" | "limitExceeded";
+          push: {
+            args: any;
+            deployment: string;
+            functionName: string;
+            idPaths: any;
+            inserts: any;
+            localSchedules: any;
+            logicalFingerprint: string;
+            mutationId: number;
+            mutationTime: number;
+            randomSeed: ArrayBuffer;
+            replicaId: string;
+            revisionCheckpoints: any;
+            runtime: string;
+            uploads: any;
+          };
+          record: ArrayBuffer;
+          writer: ArrayBuffer;
+        },
+        {
+          handle?: string;
+          outcome:
+            | "merge"
+            | "head"
+            | "none"
+            | "rejected"
+            | "limitExceeded"
+            | "reclaimed"
+            | "acked"
+            | "out-of-order"
+            | "clock";
+          readyThrough: number;
+          seq: number;
+        },
+        Name
+      >;
+      write: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          base: { needs: number; seq: number; text: string; token: string };
+          field: string;
+          written: string;
+        },
+        "merge" | "none",
+        Name
+      >;
+    };
     replay: {
       commit: FunctionReference<
         "mutation",
@@ -555,7 +612,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replicaId: string;
                 replicaRoot: string;
                 runtime: {
-                  contractId: "sha256:467582a5b5324e180a7579f7f5b81159c3fdb2b3b4940503ce6596b81c38ebb2";
+                  contractId: "sha256:520fc1e5418d670cf7893dffacc78da99d2b22cb77fb1f75fdf21fb82b76bffe";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -607,7 +664,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:467582a5b5324e180a7579f7f5b81159c3fdb2b3b4940503ce6596b81c38ebb2";
+                  contractId: "sha256:520fc1e5418d670cf7893dffacc78da99d2b22cb77fb1f75fdf21fb82b76bffe";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -1167,6 +1224,43 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           replicaId: string;
         },
         Array<string>,
+        Name
+      >;
+    };
+    snapshot: {
+      close: FunctionReference<
+        "mutation",
+        "internal",
+        { cap?: string; hold: string; identity?: string },
+        null,
+        Name
+      >;
+      open: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          cap?: string;
+          field: string;
+          identity?: string;
+          pending: Array<number>;
+          seq: number;
+          writer: ArrayBuffer;
+        },
+        {
+          capability: { cap: string; seq: number };
+          count: number;
+          held: Array<number>;
+          hold: string;
+          root: ArrayBuffer;
+          seq: number;
+        },
+        Name
+      >;
+      read: FunctionReference<
+        "query",
+        "internal",
+        { after: number; cap?: string; hold: string; identity?: string },
+        { done: boolean; next: number; pages: Array<ArrayBuffer> },
         Name
       >;
     };

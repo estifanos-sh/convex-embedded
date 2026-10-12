@@ -1,0 +1,101 @@
+import { Hasher } from "../../lib/digest";
+import { Domain } from "../../lib/domain";
+import { EmbeddedInvariantError } from "../../lib/error";
+import { Diff } from "../../sequence/proto/diff";
+import { Writer } from "../../sequence/proto/id";
+import { Record } from "../../sequence/proto/op";
+import { internal } from "../_generated/api";
+import type { MutationCtx, QueryCtx } from "../server";
+import type { Based } from "./answers";
+import { Base } from "./base";
+import { Bytes } from "./bytes";
+import { Fields } from "./fields";
+
+/** `B` as a hosted mutation reads it, with the head seq it stands on. */
+export interface HostedBase extends Based {
+  readonly seq: number;
+}
+
+/**
+ * The writes of mutations no device ran (internal, scheduled, cron): each field's hosted writer
+ * authors the run's compile against `B` (the head, with the writer's own records still queued on
+ * top, so a mutation reads every hosted write committed before it) as a record of its own, merged
+ * as authored and queued like any device's. The writer is the deployment's (namespace `0x02`), one
+ * a field, apart from the writer Head outcomes mint under, so its records keep the bases they were
+ * authored on when the sequencer places them on its branch; its counter and clock are its
+ * admission row's, which serializes two hosted writes of one field under OCC.
+ */
+export class Hosted {
+  readonly writer: Writer;
+
+  constructor(private readonly field: string) {
+    const author = new Hasher(Domain.AUTHOR).text("hosted").text(field).finish();
+    const bytes = new Uint8Array(17);
+    bytes[0] = 0x02;
+    bytes.set(author.subarray(0, 16), 1);
+    this.writer = new Writer(bytes);
+  }
+
+  async #admission(db: QueryCtx["db"]) {
+    return await db
+      .query("admissions")
+      .withIndex("by_writer", (q) => q.eq("writer", this.writer.hex))
+      .unique();
+  }
+
+  /** The writer's records still queued: the newest of its counters while each is. */
+  async #pending(db: QueryCtx["db"], through: number): Promise<number[]> {
+    const pending: number[] = [];
+    for await (const record of db
+      .query("records")
+      .withIndex("by_hex_and_counter", (q) => q.eq("hex", this.writer.hex).lte("counter", through))
+      .order("desc")) {
+      const queued = await db
+        .query("queue")
+        .withIndex("by_record", (q) => q.eq("record", record._id))
+        .first();
+      if (queued === null) break;
+      pending.unshift(record.counter);
+    }
+    return pending;
+  }
+
+  async read(db: QueryCtx["db"]): Promise<HostedBase> {
+    const doc = await new Fields(db).row(this.field);
+    if (doc === null) throw new EmbeddedInvariantError("sequencer: a hosted read of no field");
+    const admission = await this.#admission(db);
+    const pending = await this.#pending(db, admission?.readyThrough ?? -1);
+    const base = await (
+      await Base.open(db)
+    ).read(this.field, this.writer.bytes, doc.seq, pending, new Map());
+    return { ...base, seq: doc.seq };
+  }
+
+  /** Queue the run's write `written`, compiled against `read`: nothing when it changes nothing. */
+  async write(ctx: MutationCtx, read: HostedBase, written: string): Promise<"merge" | "none"> {
+    (await Base.open(ctx.db)).verify(this.writer.bytes, this.field, read.seq, read);
+    const changes = Diff.changes(read.text, written);
+    if (changes.length === 0) return "none";
+    const admission = await this.#admission(ctx.db);
+    const counter = (admission?.readyThrough ?? -1) + 1;
+    const clock = admission?.clock ?? 0;
+    const record = await ctx.db.insert("records", {
+      field: this.field,
+      writer: Bytes.buffer(this.writer.bytes),
+      hex: this.writer.hex,
+      counter,
+      base: read.seq,
+      clock,
+      merged: true,
+      changes: Bytes.buffer(Record.changes(changes)),
+      removed: Diff.removed(read.text, changes),
+    });
+    await ctx.db.insert("queue", { field: this.field, record, needs: read.needs });
+    const fields = { readyThrough: counter, clock: clock + Record.minted(changes), receipts: [] };
+    if (admission === null)
+      await ctx.db.insert("admissions", { writer: this.writer.hex, ...fields });
+    else await ctx.db.patch(admission._id, fields);
+    await ctx.scheduler.runAfter(0, internal.driver.wake, {});
+    return "merge";
+  }
+}

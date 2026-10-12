@@ -1,0 +1,102 @@
+import { ConvexError, v } from "convex/values";
+
+import { Hasher, Hex } from "../../lib/digest";
+import { Keyed } from "../../lib/domain";
+import type { QueryCtx } from "../server";
+import { Bytes } from "./bytes";
+import { Secret } from "./secret";
+
+/**
+ * Why a sequenced read refused the capability it was handed: none, one this deployment did not
+ * mint for this identity, field and seq, or one minted at a seq the field's log no longer keeps,
+ * which only a fresh disclosure (a page that reads the field) replaces.
+ */
+export const CAPABILITY_CODES = [
+  "capabilityMissing",
+  "capabilityForeign",
+  "capabilityStale",
+] as const;
+export type CapabilityCode = (typeof CAPABILITY_CODES)[number];
+
+/** A capability as an answer hands it: the seq it names, and its seal. */
+export const capabilityValidator = v.object({ seq: v.number(), cap: v.string() });
+
+/** Bytes a capability or a handle keeps of its seal (§2.3). */
+const SEAL = 16;
+
+/**
+ * The deployment's capabilities and handles (protocol §2.3): `cap(I, F, s)` names what a page or
+ * feed answer disclosed of field `F` to identity `I` at seq `s`, and `handle(R, c)` a replica's
+ * settled record. Each is the deployment's keyed seal, so none can be forged and none names
+ * anything another identity, field or replica could spend.
+ */
+export class Capabilities {
+  private constructor(private readonly secret: Uint8Array) {}
+
+  static async open(this: void, db: QueryCtx["db"]): Promise<Capabilities> {
+    return new Capabilities(await Secret.read(db));
+  }
+
+  cap(identity: string | undefined, field: string, seq: number): string {
+    return Hex.encode(
+      Hasher.keyed(Keyed.CAPABILITY, this.secret)
+        .text(identity ?? "")
+        .text(field)
+        .fixed(Bytes.u64(seq))
+        .finish()
+        .subarray(0, SEAL),
+    );
+  }
+
+  handle(replicaId: string, counter: number): string {
+    return Hex.encode(
+      Hasher.keyed(Keyed.HANDLE, this.secret)
+        .text(replicaId)
+        .fixed(Bytes.u64(counter))
+        .finish()
+        .subarray(0, SEAL),
+    );
+  }
+
+  /**
+   * Refuses `cap` unless it is this deployment's for `identity`, `field` and `seq`, and `seq` is
+   * at or past `floor`, below which the log is gone and the disclosure with it.
+   */
+  check(
+    identity: string | undefined,
+    field: string,
+    seq: number,
+    cap: string | undefined,
+    floor = 0,
+  ): void {
+    if (cap === undefined)
+      throw Capabilities.#refusal("capabilityMissing", "no capability was handed");
+    const expected = this.cap(identity, field, seq);
+    // Compared in constant time: how far a forged capability matches says nothing.
+    let difference = expected.length ^ cap.length;
+    for (let at = 0; at < expected.length; at += 1)
+      difference |= expected.charCodeAt(at) ^ cap.charCodeAt(at);
+    if (difference !== 0)
+      throw Capabilities.#refusal(
+        "capabilityForeign",
+        "the capability is not this field's for its caller",
+      );
+    if (seq < floor)
+      throw Capabilities.#refusal(
+        "capabilityStale",
+        `the capability's seq ${seq} is below the field's log floor ${floor}; disclose it again`,
+      );
+  }
+
+  static #refusal(
+    this: void,
+    refusal: CapabilityCode,
+    message: string,
+  ): ConvexError<{
+    code: "EMBEDDED_INVALID_ARGUMENT";
+    refusal: CapabilityCode;
+    message: string;
+  }> {
+    return new ConvexError({ code: "EMBEDDED_INVALID_ARGUMENT", refusal, message });
+  }
+}

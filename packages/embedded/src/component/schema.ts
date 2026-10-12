@@ -2,6 +2,7 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
 import { workValidator } from "./pass";
+import { settledValidator } from "./sequenced/answers";
 import { shapeValidator, storedPageValidator } from "./pages";
 import { revisionOriginValidator, revisionStatusValidator } from "../contract/revision";
 import {
@@ -14,13 +15,13 @@ import {
 
 export default defineSchema({
   /**
-   * Protocol v19's prototype (`sequence/proto`), text fields only. A field's row holds its seq,
-   * its visible tree's top page, the writers of its newest entries and its sequencer's state; its
-   * other pages (`Pages`, keyed by their digest), its immutable text copy and its log are
-   * documents of their own, and each replica's admission cursor and receipts are one row. Only
-   * the sequencer writes a field's row, so pushes never conflict.
+   * The sequenced protocol's fields (protocol §4.2, `sequenced/`), text fields. A field's head row
+   * holds its seq, its visible tree's top page, the writers of its newest entries and its
+   * sequencer's state; its other pages (`treePages`, keyed by their digest), its immutable text
+   * copy and its log are documents of their own, and each writer's admission cursor and receipts
+   * are one row. Only the sequencer writes a head row, so pushes never conflict.
    */
-  protoFields: defineTable({
+  heads: defineTable({
     field: v.string(),
     seq: v.number(),
     top: v.optional(v.object({ id: v.bytes(), level: v.number() })),
@@ -48,7 +49,7 @@ export default defineSchema({
     clock: v.number(),
     /**
      * The sequencer's copy of the text: batches sequenced, span bytes since the newest base, and
-     * the bases kept, oldest first (`protoSpans`, `protoBases`).
+     * the bases kept, oldest first (`spans`, `bases`).
      */
     spans: v.optional(
       v.object({
@@ -62,7 +63,7 @@ export default defineSchema({
    * A record a push compiled and the sequencer has yet to place, or has placed: immutable, so a
    * later push of its replica reads it without conflicting with anything (the sequencer spike).
    */
-  protoRecords: defineTable({
+  records: defineTable({
     field: v.string(),
     writer: v.bytes(),
     hex: v.string(),
@@ -77,7 +78,7 @@ export default defineSchema({
    * Whether the sequencer driver is running: one action for every field's chain, one run at a
    * time. Only a wake reads it, never a push, and a wake that finds it running writes nothing.
    */
-  protoSequencers: defineTable({
+  sequencers: defineTable({
     running: v.boolean(),
     /** Each driver a wake starts takes the next term; a stop or resume of an older one is void. */
     term: v.number(),
@@ -85,9 +86,9 @@ export default defineSchema({
     job: v.optional(v.id("_scheduled_functions")),
   }),
   /** Records waiting for the sequencer, in arrival order. */
-  protoQueue: defineTable({
+  queue: defineTable({
     field: v.string(),
-    record: v.id("protoRecords"),
+    record: v.id("records"),
     /** The oldest seq its placement reads the log from: the log is kept down to it. */
     needs: v.number(),
   })
@@ -101,7 +102,7 @@ export default defineSchema({
    * (`deltas`), so a reader takes any run of them from one document; `from` and `to` are the seqs
    * before and after the unit, `start` the seq before its block's first unit.
    */
-  protoSpans: defineTable({
+  spans: defineTable({
     field: v.string(),
     level: v.number(),
     index: v.number(),
@@ -113,7 +114,7 @@ export default defineSchema({
     .index("by_field_and_level_and_index", ["field", "level", "index"])
     .index("by_field_and_level_and_to", ["field", "level", "to"]),
   /** The whole text after `batch` batches (at `seq`), in parts. */
-  protoBases: defineTable({
+  bases: defineTable({
     field: v.string(),
     seq: v.number(),
     batch: v.number(),
@@ -121,21 +122,22 @@ export default defineSchema({
     text: v.string(),
   }).index("by_field_and_seq_and_part", ["field", "seq", "part"]),
   /** Pages superseded while a snapshot held the tree, collected once no hold remains. */
-  protoGarbage: defineTable({
+  garbage: defineTable({
     field: v.string(),
     id: v.bytes(),
+    page: v.id("treePages"),
   })
     .index("by_field", ["field"])
     .index("by_field_and_id", ["field", "id"]),
   /** A snapshot's pinned tree, read a page range at a time until the device closes it. */
-  protoHolds: defineTable({
+  snapshots: defineTable({
     field: v.string(),
     seq: v.number(),
     top: v.optional(v.object({ id: v.bytes(), level: v.number() })),
     head: v.optional(v.bytes()),
     count: v.number(),
   }),
-  protoPages: defineTable({
+  treePages: defineTable({
     field: v.string(),
     id: v.bytes(),
     data: v.bytes(),
@@ -145,7 +147,7 @@ export default defineSchema({
    * `last`. The page holding seq s is the first with `last ≥ s`, so a reader's range ends at a page
    * that exists, and an append never lands inside it.
    */
-  protoLogPages: defineTable({
+  logPages: defineTable({
     field: v.string(),
     first: v.number(),
     last: v.number(),
@@ -163,9 +165,11 @@ export default defineSchema({
       }),
     ),
   }).index("by_field_and_last", ["field", "last"]),
-  /** Rows the platform-floor workload writes and watches (`proto-floor`). */
-  protoFloor: defineTable({ n: v.number() }),
-  protoReplicas: defineTable({
+  /**
+   * Each writer's admission (§P6): its cursor, its clock and the receipts above what its device
+   * acknowledged. A replica's writer is its device's; a field's hosted writer has one too.
+   */
+  admissions: defineTable({
     writer: v.string(),
     readyThrough: v.number(),
     /** The least clock the replica's next record may mint from: its ids are never reused. */
@@ -176,7 +180,7 @@ export default defineSchema({
         counter: v.number(),
         field: v.string(),
         claim: v.string(),
-        outcome: v.string(),
+        outcome: settledValidator,
         seq: v.number(),
       }),
     ),
