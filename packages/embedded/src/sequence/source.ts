@@ -13,7 +13,10 @@ export interface Source<C> {
   run(version: number): Run<C>;
   /**
    * Whether event `a` ranks before event `b` among concurrent insertions in one gap: by sequence,
-   * after author when the log is ranked by author.
+   * after author when the log is ranked by author. It is one total order over the field's events
+   * on every replica: an event not yet sequenced ranks after every sequenced one, and a source may
+   * change an event's rank as it learns its place, but never the order of two events, or the
+   * merge depends on the order it learned them in.
    */
   ranksBefore(a: number, b: number): boolean;
 }

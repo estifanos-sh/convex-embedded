@@ -14,7 +14,10 @@ pub trait Source<C: Clone> {
     /// The run holding event `version`.
     fn run(&self, version: Lv) -> Cow<'_, Run<C>>;
     /// The rank two concurrent insertions with one left origin and right parent are ordered by:
-    /// the event's sequence, after its author's when the log is ranked by author.
+    /// the event's sequence, after its author's when the log is ranked by author. It is one total
+    /// order over the field's events on every replica: an event not yet sequenced ranks after
+    /// every sequenced one, and a source may change an event's rank as it learns its place, but
+    /// never the order of two events, or the merge depends on the order it learned them in.
     fn rank(&self, version: Lv) -> (u32, Lv);
 }
 

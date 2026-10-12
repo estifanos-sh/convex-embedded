@@ -8,6 +8,7 @@ mod branch;
 mod graph;
 mod history;
 mod log;
+mod siblings;
 mod source;
 mod tree;
 mod walker;

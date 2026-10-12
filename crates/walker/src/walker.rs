@@ -12,11 +12,12 @@
 //! left origin and right parent are indexed by rank, so an insertion into a gap many concurrent
 //! insertions share starts its scan past the last that ranks before it, never at the first.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::graph::Lv;
 use crate::history::Side;
 use crate::log::{Edit, Run};
+use crate::siblings::Siblings;
 use crate::source::Source;
 use crate::tree::{Count, Span, Tree, INSERTED, NONE, NOT_YET, PLACEHOLDER};
 
@@ -55,10 +56,10 @@ pub enum Length {
 /// right parent, what each deletion it applied deleted, and the version it stands at.
 pub struct Walker {
     tree: Tree,
-    /// Each placed insertion that does not continue the event before it, as its left origin,
-    /// right parent and rank: siblings under one pair stand in the order in rank order, since
-    /// each was placed among the others by rank and every one was concurrent with the next.
-    siblings: BTreeSet<(Lv, Lv, (u32, Lv))>,
+    /// Each placed insertion that does not continue the event before it, by left origin and
+    /// right parent: siblings under one pair stand in the order in rank order, since each was
+    /// placed among the others by rank and every one was concurrent with the next.
+    siblings: BTreeMap<(Lv, Lv), Siblings>,
     targets: BTreeMap<Lv, Target>,
     version: Vec<Lv>,
 }
@@ -80,7 +81,7 @@ impl Walker {
     pub fn new(version: Vec<Lv>, len: u32) -> Self {
         Self {
             tree: Tree::placeholder(len),
-            siblings: BTreeSet::new(),
+            siblings: BTreeMap::new(),
             targets: BTreeMap::new(),
             version,
         }
@@ -220,7 +221,7 @@ impl Walker {
             // left origin's subtree and concurrent with it, so the scan passes them without
             // stopping, and nothing it carries survives passing a sibling: it resumes past it.
             if let Some(at) = self
-                .sibling(log, left, right, rank)
+                .sibling(log, id, left, right)
                 .and_then(|sibling| self.tree.find(sibling))
             {
                 scan = self.tree.past(at);
@@ -268,7 +269,7 @@ impl Walker {
             }
         }
         if left.checked_add(1) != Some(id) {
-            self.siblings.insert((left, right, rank));
+            self.siblings.entry((left, right)).or_default().add(log, id);
         }
         self.tree.insert(
             dest,
@@ -284,20 +285,14 @@ impl Walker {
         u32::try_from(end).unwrap_or(u32::MAX)
     }
 
-    /// The last sibling under `left` and `right` ranking before `rank`: a listed insertion, or
-    /// the item after `left` in its run, which has `left` as its left origin without being listed.
-    fn sibling<C: Clone>(
-        &self,
-        log: &dyn Source<C>,
-        left: Lv,
-        right: Lv,
-        rank: (u32, Lv),
-    ) -> Option<Lv> {
+    /// The last sibling under `left` and `right` ranking before `id`: a listed insertion, or the
+    /// item after `left` in its run, which has `left` as its left origin without being listed.
+    fn sibling<C: Clone>(&self, log: &dyn Source<C>, id: Lv, left: Lv, right: Lv) -> Option<Lv> {
+        let rank = log.rank(id);
         let listed = self
             .siblings
-            .range((left, right, (0, 0))..(left, right, rank))
-            .next_back()
-            .map(|(_, _, (_, id))| *id);
+            .get(&(left, right))
+            .and_then(|siblings| siblings.floor(log, id));
         let next = left.checked_add(1).filter(|next| {
             self.tree.find(*next).is_some_and(|at| {
                 let span = self.tree.span(at);
