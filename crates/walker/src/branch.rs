@@ -55,6 +55,9 @@ pub struct Branch<S> {
     /// The items the log's empty version holds: a snapshot's, where the replica installed one.
     root: u32,
     walker: Option<Walker>,
+    /// The version the kept replay stands at. Its owner moves `version` by its own edits, which
+    /// the replay never placed: a merge places them first.
+    held: Vec<Lv>,
 }
 
 impl<S> Branch<S> {
@@ -70,6 +73,7 @@ impl<S> Branch<S> {
             version,
             root,
             walker: None,
+            held: Vec::new(),
         }
     }
 
@@ -95,6 +99,7 @@ impl<S> Branch<S> {
         let mut walker = self
             .walker
             .take()
+            .and_then(|walker| self.caught_up(log, walker))
             .unwrap_or_else(|| Walker::new(self.version.clone(), length));
         if !walker.advance(log, &self.version, version, &mut outs) {
             outs.clear();
@@ -114,9 +119,23 @@ impl<S> Branch<S> {
         self.version = log.history().dominators(&both);
         self.apply(&outs);
         if self.version.len() > 1 {
+            self.held.clone_from(&self.version);
             self.walker = Some(walker);
         }
         outs
+    }
+
+    /// The kept replay, having placed the events the branch moved past it by (its owner's own
+    /// edits, already in `content`), emitting nothing: none when the branch did not move forward
+    /// from it, or one of those events stands behind its base.
+    fn caught_up<C: Clone>(&self, log: &dyn Source<C>, mut walker: Walker) -> Option<Walker> {
+        if self.held == self.version {
+            return Some(walker);
+        }
+        let (behind, _) = log.history().diff(&self.held, &self.version);
+        let mut placed = Vec::new();
+        (behind.is_empty() && walker.advance(log, &self.held, &self.version, &mut placed))
+            .then_some(walker)
     }
 
     /// The document at the log's every event, replayed from nothing. Wherever every event so far

@@ -15,6 +15,11 @@ import { type Out, Walker } from "./walker";
  */
 export class Branch<C> {
   #walker: Walker | undefined;
+  /**
+   * The version the kept replay stands at. Its owner moves `version` by its own edits, which the
+   * replay never placed: a merge places them first.
+   */
+  #held: readonly number[] = [];
 
   constructor(
     readonly content: Chunks<C> = new Chunks(),
@@ -31,7 +36,7 @@ export class Branch<C> {
   merge(source: Source<C>, version: readonly number[]): Out<C>[] {
     const log = new Events(source);
     let outs: Out<C>[] = [];
-    let walker = this.#walker ?? new Walker(this.version, this.content.length);
+    let walker = this.#caughtUp(log, this.#walker) ?? new Walker(this.version, this.content.length);
     this.#walker = undefined;
     if (!walker.advance(log, this.version, version, outs)) {
       outs = [];
@@ -39,8 +44,28 @@ export class Branch<C> {
     }
     this.version = log.history.dominators([...this.version, ...version]);
     this.apply(outs);
-    if (this.version.length > 1) this.#walker = walker;
+    if (this.version.length > 1) {
+      this.#held = this.version;
+      this.#walker = walker;
+    }
     return outs;
+  }
+
+  /**
+   * The kept replay, having placed the events the branch moved past it by (its owner's own edits,
+   * already in `content`), emitting nothing: none when the branch did not move forward from it,
+   * or one of those events stands behind its base.
+   */
+  #caughtUp(log: Events<C>, walker: Walker | undefined): Walker | undefined {
+    if (walker === undefined) return undefined;
+    const held = this.#held;
+    if (
+      held.length === this.version.length &&
+      held.every((at, index) => at === this.version[index])
+    )
+      return walker;
+    if (log.history.diff(held, this.version).onlyA.length > 0) return undefined;
+    return walker.advance(log, held, this.version, []) ? walker : undefined;
   }
 
   /**
