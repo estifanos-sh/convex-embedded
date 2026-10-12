@@ -68,7 +68,7 @@ impl Txn<'_> {
             false,
         )?;
         let hits = super::documents::doc_scan_run(self, &runtime, scan, filter.as_deref(), 1, 0)?;
-        Ok(hits.first().map_or_else(
+        Ok(hits.hits.first().map_or_else(
             || {
                 format!(
                     "{REVISIONS}|{}",

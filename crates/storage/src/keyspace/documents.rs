@@ -77,11 +77,44 @@ pub(crate) struct Doc {
     pub(crate) cols: Vec<Vec<u8>>,
 }
 
+/// Where a document a scan found keeps its data in the scan's [`Found`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Body {
+    start: usize,
+    end: usize,
+}
+
+/// The documents a scan found, in its order, the first of them with their bodies. The bodies
+/// share one buffer, so a page of rows costs one allocation for its data where it cost one a row.
+#[derive(Debug, Default)]
+pub(crate) struct Found {
+    pub(crate) hits: Vec<(Hit, Option<Body>)>,
+    bodies: Vec<u8>,
+}
+
+impl Found {
+    /// The data of the document `body` holds, without its creation time.
+    pub(crate) fn data(&self, body: Body) -> &[u8] {
+        self.bodies.get(body.start..body.end).unwrap_or_default()
+    }
+
+    /// Keeps the data of the stored row `value`.
+    fn hold(bodies: &mut Vec<u8>, value: &[u8]) -> Result<Body, StorageError> {
+        stored_time(value)?;
+        let start = bodies.len();
+        bodies.extend_from_slice(value.get(8..).unwrap_or_default());
+        Ok(Body {
+            start,
+            end: bodies.len(),
+        })
+    }
+}
+
 /// A stored row's creation time and its declared columns' order keys.
 type RowKeys = (f64, Vec<Vec<u8>>);
 
 /// What a visit hands a row it finds: its creation time and data.
-pub(crate) type Found<'f> = dyn FnMut(f64, &[u8]) -> Result<(), StorageError> + 'f;
+pub(crate) type Visitor<'f> = dyn FnMut(f64, &[u8]) -> Result<(), StorageError> + 'f;
 
 /// The key a document scan reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -658,7 +691,11 @@ impl Documents<'_, '_> {
 
     /// Hands `found` the creation time and data of the row `id` holds, read where the engine
     /// keeps them, never copied out; answers whether a row was found.
-    pub(crate) fn visit(&mut self, id: &str, found: &mut Found<'_>) -> Result<bool, StorageError> {
+    pub(crate) fn visit(
+        &mut self,
+        id: &str,
+        found: &mut Visitor<'_>,
+    ) -> Result<bool, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(false);
         };
@@ -813,9 +850,9 @@ impl Documents<'_, '_> {
         def: &TableDef,
         scan: &Scan,
         bodies: usize,
-    ) -> Result<Vec<(Hit, Option<Doc>)>, StorageError> {
+    ) -> Result<Found, StorageError> {
         let Some(prefix) = self.partition(false)? else {
-            return Ok(Vec::new());
+            return Ok(Found::default());
         };
         let columns = self.layout.columns(def, scan.path);
         let base = match scan.path {
@@ -825,7 +862,7 @@ impl Documents<'_, '_> {
                 let index = &self.layout.indexes[at];
                 match self.index_prefix(&prefix, index, false)? {
                     Some(base) => base,
-                    None => return Ok(Vec::new()),
+                    None => return Ok(Found::default()),
                 }
             }
         };
@@ -837,7 +874,7 @@ impl Documents<'_, '_> {
         };
         let skip = base.as_bytes().len();
         let (table, path) = (self.table, scan.path);
-        let mut out = Vec::new();
+        let mut out = Found::default();
         let mut failed = None;
         let mut spent = 0usize;
         let mut cut = false;
@@ -851,10 +888,10 @@ impl Documents<'_, '_> {
                     return;
                 }
                 let found = hit(key, value, skip, table, &columns, path).and_then(|hit| {
-                    let doc = match path {
+                    let body = match path {
                         Path::Ids if bodies > 0 && spent < scan.budget => {
                             spent = spent.saturating_add(value.len());
-                            Some(Doc::decode(value)?)
+                            Some(Found::hold(&mut out.bodies, value)?)
                         }
                         Path::Ids if bodies > 0 => {
                             cut = true;
@@ -862,10 +899,10 @@ impl Documents<'_, '_> {
                         }
                         _ => None,
                     };
-                    Ok((hit, doc))
+                    Ok((hit, body))
                 });
                 match found {
-                    Ok(found) => out.push(found),
+                    Ok(found) => out.hits.push(found),
                     Err(error) => failed = Some(error),
                 }
             },
@@ -886,20 +923,20 @@ impl Documents<'_, '_> {
     fn page_bodies(
         &mut self,
         prefix: &Key,
-        out: &mut Vec<(Hit, Option<Doc>)>,
+        out: &mut Found,
         bodies: usize,
         budget: usize,
     ) -> Result<(), StorageError> {
-        let read = bodies.min(out.len());
+        let read = bodies.min(out.hits.len());
         let (mut start, mut width, mut spent) = (0, 1, 0usize);
         while start < read && spent < budget {
             let end = start.saturating_add(width).min(read);
-            spent = spent.saturating_add(self.bodies(prefix, &mut out[start..end])?);
+            spent = spent.saturating_add(self.bodies(prefix, out, start..end)?);
             start = end;
             width = width.saturating_mul(2);
         }
         if start < read {
-            out.truncate(start + 1);
+            out.hits.truncate(start + 1);
         }
         Ok(())
     }
@@ -920,9 +957,9 @@ impl Documents<'_, '_> {
         upper: Option<(&str, bool)>,
         admits: &dyn Fn(&str) -> bool,
         bodies: usize,
-    ) -> Result<Vec<(Hit, Option<Doc>)>, StorageError> {
+    ) -> Result<Found, StorageError> {
         let Some(prefix) = self.partition(false)? else {
-            return Ok(Vec::new());
+            return Ok(Found::default());
         };
         let rows = prefix.clone().tag(ROWS);
         let skip = rows.as_bytes().len();
@@ -991,7 +1028,7 @@ impl Documents<'_, '_> {
                 })
                 .into_bytes()
         });
-        let mut out: Vec<(Hit, Option<Doc>)> = keyed
+        let hits = keyed
             .into_iter()
             .filter(|(key, _)| {
                 after.as_ref().is_none_or(|after| {
@@ -1005,6 +1042,10 @@ impl Documents<'_, '_> {
             .take(scan.limit)
             .map(|(_, hit)| (hit, None))
             .collect();
+        let mut out = Found {
+            hits,
+            bodies: Vec::new(),
+        };
         self.page_bodies(&prefix, &mut out, bodies, scan.budget)?;
         Ok(out)
     }
@@ -1180,20 +1221,20 @@ impl Documents<'_, '_> {
     }
 
     /// The documents `found` names, each by id and creation time, with their bodies, in order.
-    pub(crate) fn found(
-        &mut self,
-        found: &[(String, f64)],
-    ) -> Result<Vec<(Hit, Option<Doc>)>, StorageError> {
+    pub(crate) fn found(&mut self, found: &[(String, f64)]) -> Result<Found, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Err(StorageError::Unsatisfiable(
                 "a search result names a missing partition".to_owned(),
             ));
         };
-        let mut out: Vec<(Hit, Option<Doc>)> = found
-            .iter()
-            .map(|(id, creation_time)| (Hit::new(id, *creation_time), None))
-            .collect();
-        self.bodies(&prefix, &mut out)?;
+        let mut out = Found {
+            hits: found
+                .iter()
+                .map(|(id, creation_time)| (Hit::new(id, *creation_time), None))
+                .collect(),
+            bodies: Vec::new(),
+        };
+        self.bodies(&prefix, &mut out, 0..found.len())?;
         Ok(out)
     }
 
@@ -1204,8 +1245,11 @@ impl Documents<'_, '_> {
     fn bodies(
         &mut self,
         prefix: &Key,
-        out: &mut [(Hit, Option<Doc>)],
+        found: &mut Found,
+        range: std::ops::Range<usize>,
     ) -> Result<usize, StorageError> {
+        let Found { hits, bodies } = found;
+        let out = hits.get_mut(range).unwrap_or_default();
         if out.is_empty() {
             return Ok(0);
         }
@@ -1237,8 +1281,8 @@ impl Documents<'_, '_> {
         let mut read = 0usize;
         self.keys.read_many(&sorted, &mut |at, value| {
             read = read.saturating_add(value.len());
-            match Doc::decode(value) {
-                Ok(doc) => out[order[at]].1 = Some(doc),
+            match Found::hold(bodies, value) {
+                Ok(body) => out[order[at]].1 = Some(body),
                 Err(error) => failed = Some(error),
             }
         })?;

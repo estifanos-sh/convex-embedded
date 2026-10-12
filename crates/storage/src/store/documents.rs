@@ -8,7 +8,7 @@ use super::{
     TableDef, TablePlacement, Txn, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
 use crate::data::{Data, Records};
-use crate::keyspace::documents::{Doc, Documents, Hit, Layout, Path, Scan};
+use crate::keyspace::documents::{Body, Doc, Documents, Found, Hit, Layout, Path, Scan};
 use crate::types::{Bound, IdMapping, IdMappingContent, RowKey};
 
 pub(super) struct TableRuntime {
@@ -237,7 +237,7 @@ pub(super) fn doc_scan_run(
     filter: Option<&[Bound]>,
     limit: usize,
     bodies: usize,
-) -> Result<Vec<(Hit, Option<Doc>)>, StorageError> {
+) -> Result<Found, StorageError> {
     scan.limit = limit;
     let identity = txn.identity_key.read();
     let Some(bounds) = filter else {
@@ -292,7 +292,7 @@ impl Txn<'_> {
         // comes first, and at least one row: the hit past the last body read only tells whether
         // more follow, so its body is never read.
         scan.budget = self.driver.step_bytes();
-        let hits = doc_scan_run(
+        let found = doc_scan_run(
             self,
             &runtime,
             scan,
@@ -300,33 +300,36 @@ impl Txn<'_> {
             page_size + 1,
             page_size,
         )?;
-        let read = hits
+        let read = found
+            .hits
             .iter()
             .take(page_size)
-            .take_while(|(_, doc)| doc.is_some())
+            .take_while(|(_, body)| body.is_some())
             .count();
-        let more = hits.len() > read;
-        let next = match read.checked_sub(1).and_then(|last| hits.get(last)) {
+        let more = found.hits.len() > read;
+        let next = match read.checked_sub(1).and_then(|last| found.hits.get(last)) {
             Some((last, _)) if more => Some(last.columns.clone()),
             _ => None,
         };
-        let kept = &hits[..read];
-        self.page_of(&runtime, spec.merge.as_deref(), kept, next)
+        self.page_of(&runtime, spec.merge.as_deref(), &found, read, next)
     }
 
-    /// The page `kept` makes: its rows, with the merge fields `merge` discloses rendered.
+    /// The page the first `read` rows `found` holds make: its rows, with the merge fields
+    /// `merge` discloses rendered.
     pub(super) fn page_of(
         &self,
         runtime: &TableRuntime,
         merge: Option<&[String]>,
-        kept: &[(Hit, Option<Doc>)],
+        found: &Found,
+        read: usize,
         next: Option<Vec<ColValue>>,
     ) -> Result<Page, StorageError> {
         let table = &runtime.def;
         let data = &runtime.layout.data;
+        let kept = found.hits.get(..read).unwrap_or_default();
         let mut rows = Records::with_capacity(
             kept.iter()
-                .map(|(hit, doc)| hit.id().len() + doc.as_ref().map_or(0, |doc| doc.data.len()))
+                .map(|(hit, body)| hit.id().len() + body.map_or(0, |body| found.data(body).len()))
                 .sum(),
         );
         let replicated = table.placement == TablePlacement::Replicated;
@@ -337,12 +340,12 @@ impl Txn<'_> {
         };
         let fields = page_merge_fields(table, merge);
         if fields.is_empty() {
-            for (hit, doc) in kept {
-                let doc = doc.as_ref().ok_or_else(unread)?;
-                data.row(&mut rows, hit.id(), hit.creation_time, &doc.data)?;
+            for (hit, body) in kept {
+                let body = body.ok_or_else(unread)?;
+                data.row(&mut rows, hit.id(), hit.creation_time, found.data(body))?;
             }
         } else {
-            self.merged_rows(table, &fields, kept, data, &mut rows)?;
+            self.merged_rows(table, &fields, found, kept, data, &mut rows)?;
         }
         Ok(Page {
             shape: self.store().shape_id(data),
@@ -357,14 +360,15 @@ impl Txn<'_> {
         &self,
         table: &TableDef,
         fields: &[crate::types::MergeFieldDef],
-        kept: &[(Hit, Option<Doc>)],
+        found: &Found,
+        kept: &[(Hit, Option<Body>)],
         data: &Data,
         rows: &mut Records,
     ) -> Result<(), StorageError> {
         let mut docs = Vec::with_capacity(kept.len());
-        for (hit, doc) in kept {
-            let doc = doc.as_ref().ok_or_else(unread)?;
-            docs.push((hit.id().to_owned(), data.decode(&doc.data)?));
+        for (hit, body) in kept {
+            let body = body.ok_or_else(unread)?;
+            docs.push((hit.id().to_owned(), data.decode(found.data(body))?));
         }
         self.materialize_merge_rows_fields(table, fields, &mut docs, super::dirty::Reader::Caller)?;
         for ((hit, _), (_, fields)) in kept.iter().zip(docs) {

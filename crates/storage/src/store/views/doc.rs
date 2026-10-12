@@ -162,7 +162,7 @@ impl Count<'_> {
                 usize::MAX,
                 0,
             )?;
-            Ok(Some(i64::try_from(hits.len()).unwrap_or(i64::MAX)))
+            Ok(Some(i64::try_from(hits.hits.len()).unwrap_or(i64::MAX)))
         })
     }
 }

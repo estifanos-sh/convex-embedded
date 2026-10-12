@@ -11,7 +11,7 @@ use rustc_hash::FxHashSet;
 use super::documents::{doc_scan, doc_scan_run, page_merge_fields, TableRuntime};
 use super::{ColValue, StorageError, Txn, DEFAULT_READ_PAGE, READ_CAP};
 use crate::data::{Data, Fields, Records};
-use crate::keyspace::documents::{Doc, Hit};
+use crate::keyspace::documents::{Body, Found, Hit};
 use crate::query::Filters;
 use crate::types::{Order, Page, Plan, PlanAnswer};
 
@@ -61,10 +61,11 @@ fn set(slot: &mut Option<Vec<ColValue>>, key: &[ColValue]) {
     }
 }
 
-/// The most text the rows `hits` holds can write to a page: each row's id and its stored bytes.
-fn text(hits: &[(Hit, Option<Doc>)]) -> usize {
+/// The most text the rows `hits` of `found` holds can write to a page: each row's id and its
+/// stored bytes.
+fn text(found: &Found, hits: &[(Hit, Option<Body>)]) -> usize {
     hits.iter()
-        .map(|(hit, doc)| hit.id().len() + doc.as_ref().map_or(0, |doc| doc.data.len()))
+        .map(|(hit, body)| hit.id().len() + body.map_or(0, |body| found.data(body).len()))
         .sum()
 }
 
@@ -274,11 +275,11 @@ impl Txn<'_> {
             .take
             .saturating_add(shadowed.len())
             .clamp(1, DEFAULT_READ_PAGE);
-        // The hits of each chunk read, their bodies dropped, kept for a page's middle key.
-        let mut kept: Vec<Vec<(Hit, Option<Doc>)>> = Vec::new();
+        // The hits of each chunk read, without their bodies, kept for a page's middle key.
+        let mut kept: Vec<Vec<(Hit, Option<Body>)>> = Vec::new();
         loop {
             scan.after.clone_from(&walk.after);
-            let hits = doc_scan_run(
+            let found = doc_scan_run(
                 self,
                 &runtime,
                 scan.clone(),
@@ -286,19 +287,16 @@ impl Txn<'_> {
                 chunk + 1,
                 chunk,
             )?;
-            let bodies = hits
+            let bodies = found
+                .hits
                 .iter()
                 .take(chunk)
-                .take_while(|(_, doc)| doc.is_some())
+                .take_while(|(_, body)| body.is_some())
                 .count();
-            let done = self.plan_chunk(&reading, &mut walk, &hits[..bodies], kept.len())?;
-            let more = hits.len() > bodies;
+            let done = self.plan_chunk(&reading, &mut walk, &found, bodies, kept.len())?;
+            let more = found.hits.len() > bodies;
             if plan.page.is_some() {
-                let mut hits = hits;
-                for (_, doc) in &mut hits {
-                    *doc = None;
-                }
-                kept.push(hits);
+                kept.push(found.hits);
             }
             if done {
                 break;
@@ -316,14 +314,17 @@ impl Txn<'_> {
         self.plan_answer(&runtime, walk, &kept)
     }
 
-    /// Walks the rows `hits` holds, the chunk `place` of the read; whether the walk ended in it.
+    /// Walks the first `bodies` rows `found` holds, the chunk `place` of the read; whether the
+    /// walk ended in it.
     fn plan_chunk(
         &self,
         reading: &Reading<'_>,
         walk: &mut Walk<'_>,
-        hits: &[(Hit, Option<Doc>)],
+        found: &Found,
+        bodies: usize,
         place: usize,
     ) -> Result<bool, StorageError> {
+        let hits = found.hits.get(..bodies).unwrap_or_default();
         let Reading {
             runtime,
             rendered,
@@ -336,13 +337,13 @@ impl Txn<'_> {
         // builds none: it reads each row's size off its bytes.
         let built = !rendered.is_empty() || !walk.plan.filters.is_empty();
         let docs = if built {
-            self.plan_rows(runtime, rendered, shadowed, hits)?
+            self.plan_rows(runtime, rendered, shadowed, found, hits)?
         } else {
             Vec::new()
         };
-        walk.rows.reserve(text(hits));
+        walk.rows.reserve(text(found, hits));
         let mut decoded = docs.into_iter().map(|(_, fields)| fields);
-        for (index, (hit, doc)) in hits.iter().enumerate() {
+        for (index, (hit, body)) in hits.iter().enumerate() {
             if let Next::Stop = walk.staged_before(&hit.columns)? {
                 return Ok(true);
             }
@@ -350,13 +351,13 @@ impl Txn<'_> {
                 set(&mut walk.after, &hit.columns);
                 continue;
             }
-            let doc = doc.as_ref().ok_or_else(unread)?;
+            let stored = found.data(body.ok_or_else(unread)?);
             let (fields, size) = if built {
                 let fields = decoded.next().ok_or_else(unread)?;
                 let size = fields.size();
                 (Some(fields), size)
             } else {
-                (None, data.measure(&doc.data)?)
+                (None, data.measure(stored)?)
             };
             let read = walk.answer.read;
             let mut written = Ok(());
@@ -372,7 +373,7 @@ impl Txn<'_> {
                         Some(fields) if !rendered.is_empty() => {
                             walk.hand(data, hit, &data.encode_without(fields, unbuilt))
                         }
-                        _ => walk.hand(data, hit, &doc.data),
+                        _ => walk.hand(data, hit, stored),
                     };
                     if replicated {
                         walk.ids.push(hit.id().to_owned());
@@ -397,15 +398,19 @@ impl Txn<'_> {
         runtime: &TableRuntime,
         rendered: &[crate::types::MergeFieldDef],
         shadowed: &FxHashSet<&str>,
-        hits: &[(Hit, Option<Doc>)],
+        found: &Found,
+        hits: &[(Hit, Option<Body>)],
     ) -> Result<Vec<(String, Fields)>, StorageError> {
         let mut docs = Vec::with_capacity(hits.len());
-        for (hit, doc) in hits {
+        for (hit, body) in hits {
             if shadowed.contains(hit.id()) {
                 continue;
             }
-            let Some(doc) = doc else { continue };
-            docs.push((hit.id().to_owned(), runtime.layout.data.decode(&doc.data)?));
+            let Some(body) = body else { continue };
+            docs.push((
+                hit.id().to_owned(),
+                runtime.layout.data.decode(found.data(*body))?,
+            ));
         }
         self.materialize_merge_rows_fields(
             &runtime.def,
@@ -420,7 +425,7 @@ impl Txn<'_> {
         &self,
         runtime: &TableRuntime,
         walk: Walk<'_>,
-        kept: &[Vec<(Hit, Option<Doc>)>],
+        kept: &[Vec<(Hit, Option<Body>)>],
     ) -> Result<PlanAnswer, StorageError> {
         let Walk {
             plan,
