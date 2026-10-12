@@ -2,7 +2,7 @@ import { v } from "convex/values";
 
 import { hostedError } from "../lib/error";
 import { internal } from "./_generated/api";
-import { Allowance } from "./allowance";
+import { Meter } from "./meter";
 import { COLLECT_SLICE, Retention } from "./retention";
 import { Collection } from "./collection";
 import { Fan, fanCursorValidator } from "./fan";
@@ -16,7 +16,7 @@ import { internalMutation, mutation, query, type Id, type MutationCtx } from "./
 
 /** Pending holders one place step reads; each scans the roots it bridges. */
 const PENDING_HOLDERS = 256;
-/** Stale holders one prune step reads, as its allowance admits. */
+/** Stale holders one prune step reads, as its meter admits. */
 const PRUNED_HOLDERS = 256;
 
 /** A re-run mutation reads and writes at most this many pages. */
@@ -152,11 +152,11 @@ async function place(
   work: Extract<Work, { pass: "place" }>,
 ): Promise<Work | null> {
   const { pageId, settled } = work;
-  const allowance = new Allowance(ctx);
-  const holders = new Holders(ctx, allowance);
+  const meter = new Meter(ctx);
+  const holders = new Holders(ctx, meter);
   const flags = new Flags(ctx);
   const flag = await flags.read(pageId);
-  const room = await allowance.room(PENDING_HOLDERS);
+  const room = await meter.room(PENDING_HOLDERS);
   const waiting = await ctx.db
     .query("holders")
     .withIndex("by_pageid_and_pending", (q) => q.eq("pageId", pageId).eq("pending", true))
@@ -164,7 +164,7 @@ async function place(
   let filed = false;
   let done = 0;
   for (const holder of waiting) {
-    if (await allowance.spent()) break;
+    if (await meter.spent()) break;
     if (flag === null || holder.generation < flag.generation) await holders.remove(holder);
     else if (await holders.settle(holder)) filed = true;
     else break;
@@ -181,10 +181,10 @@ async function place(
  * gone, one slice at a time; whether any are left.
  */
 async function prune(ctx: MutationCtx, pageId: Id<"pages">): Promise<boolean> {
-  const allowance = new Allowance(ctx);
-  const holders = new Holders(ctx, allowance);
+  const meter = new Meter(ctx);
+  const holders = new Holders(ctx, meter);
   const flag = await new Flags(ctx).read(pageId);
-  const room = await allowance.room(PRUNED_HOLDERS);
+  const room = await meter.room(PRUNED_HOLDERS);
   const stale = await ctx.db
     .query("holders")
     .withIndex("by_pageid_and_generation", (q) =>
@@ -194,7 +194,7 @@ async function prune(ctx: MutationCtx, pageId: Id<"pages">): Promise<boolean> {
     )
     .take(room);
   for (const holder of stale) {
-    if (await allowance.spent()) break;
+    if (await meter.spent()) break;
     await holders.remove(holder);
   }
   return room === 0 || stale.length > 0;

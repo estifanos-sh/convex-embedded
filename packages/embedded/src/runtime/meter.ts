@@ -1,6 +1,6 @@
 import type { Value as ConvexValue } from "convex/values";
 
-import { EmbeddedInadmissibleError } from "../lib/error";
+import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import type { StoreBinding } from "../storage/binding";
@@ -9,9 +9,8 @@ import { FIRST, type Interval, Intervals, LAST, type End } from "./intervals";
 import { Journal } from "./journal";
 import { StoredMark, Value } from "./value";
 
-/** convex-backend `crates/database/src/reads.rs` `OVER_LIMIT_HELP`. */
-const OVER_LIMIT_HELP =
-  "Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions.";
+/** The metrics a read spends, which a nested run's rewind restores. */
+const READS: ReadonlySet<Metric> = new Set(["documentsRead", "bytesRead", "databaseQueries"]);
 
 interface Span {
   lower: End;
@@ -28,7 +27,7 @@ interface Span {
  * write counts once whatever it rewrites, at its new document's size (`writes.rs` `update`), and
  * a scheduled function at its arguments' size (`model/src/scheduled_jobs/mod.rs`
  * `check_scheduling_limits`). Crossing one is `EMBEDDED_INADMISSIBLE` `limitExceeded` with
- * Convex's text, as the deployment refuses the replay or hosted call crossing it.
+ * Convex's text ({@link Limit}), as the deployment refuses the replay or hosted call crossing it.
  *
  * A system table's documents (`_storage`, `_scheduled_functions`) count toward its index ranges
  * and never toward the documents and bytes read, which Convex counts for user tables alone
@@ -41,16 +40,15 @@ interface Span {
  * the deployment runs it once.
  */
 export class Meter {
-  /** The documents one execution reads, which also bounds a page's `numItems`. */
-  static readonly ROWS = LIMITS.documentsRead;
-  static readonly BYTES = LIMITS.bytesRead;
-  private documentsRead = 0;
-  private bytesRead = 0;
-  private documentsWritten = 0;
-  private bytesWritten = 0;
-  private functionsScheduled = 0;
-  private scheduledBytes = 0;
-  private ranges = 0;
+  readonly #used: Record<Metric, number> = {
+    documentsRead: 0,
+    bytesRead: 0,
+    databaseQueries: 0,
+    documentsWritten: 0,
+    bytesWritten: 0,
+    functionsScheduled: 0,
+    scheduledFunctionArgsBytes: 0,
+  };
   private readonly points = new Map<string, Set<string>>();
   private readonly spans = new Map<string, Span[]>();
   /** Each table's hosted id length, read once a transaction. */
@@ -75,42 +73,51 @@ export class Meter {
     this.reads.rewind(mark);
   }
 
+  /**
+   * Spends `cost`, then refuses at the first metric past its limit, as Convex counts a read or a
+   * write before it checks it. A read's spending is undone by {@link rewind}, a write's and a
+   * schedule's by the transaction's journal.
+   */
+  charge(cost: Partial<Usage>): void {
+    for (const metric of Limit.METRICS) {
+      const added = cost[metric];
+      if (added === undefined) continue;
+      const was = this.#used[metric];
+      (READS.has(metric) ? this.reads : this.journal)?.record(() => {
+        this.#used[metric] = was;
+      });
+      this.#used[metric] = was + added;
+    }
+    for (const metric of Limit.METRICS)
+      if (cost[metric] !== undefined && this.#used[metric] > Limit.OF[metric]) Limit.refuse(metric);
+  }
+
+  /** Refuses, spending nothing, when `cost` would carry a metric past its limit. */
+  reserve(cost: Partial<Usage>): void {
+    for (const metric of Limit.METRICS)
+      if (this.#used[metric] + (cost[metric] ?? 0) > Limit.OF[metric]) Limit.refuse(metric);
+  }
+
+  /** What the transaction may still spend of each metric before Convex refuses it. */
+  residual(): Usage {
+    const left = { ...this.#used };
+    for (const metric of Limit.METRICS) left[metric] = Limit.OF[metric] - this.#used[metric];
+    return left;
+  }
+
   /** A row an index read of `def` yielded, before any filter tests it. */
   read(def: TableDef, row: object): void {
-    if (def.name.startsWith("_")) return;
-    this.charge(def, 1, this.document(def, row));
+    if (!def.name.startsWith("_"))
+      this.charge({ documentsRead: 1, bytesRead: this.document(def, row) });
   }
 
   /**
    * `rows` rows an index read of `def` yielded, before any filter, `bytes` their size as the
    * deployment holds them.
    */
-  charge(def: TableDef, rows: number, bytes: number): void {
+  rows(def: TableDef, rows: number, bytes: number): void {
     if (def.name.startsWith("_")) return;
-    const documents = this.documentsRead;
-    const read = this.bytesRead;
-    this.reads.record(() => {
-      this.documentsRead = documents;
-      this.bytesRead = read;
-    });
-    this.documentsRead += rows;
-    this.bytesRead += bytes;
-    if (this.documentsRead > LIMITS.documentsRead)
-      Meter.refuse(
-        `Too many documents read in a single function execution (limit: ${LIMITS.documentsRead}). ${OVER_LIMIT_HELP}`,
-      );
-    if (this.bytesRead > LIMITS.bytesRead)
-      Meter.refuse(
-        `Too many bytes read in a single function execution (limit: ${LIMITS.bytesRead} bytes). ${OVER_LIMIT_HELP}`,
-      );
-  }
-
-  /** What the transaction may still read before Convex refuses it. */
-  get budget(): { rows: number; bytes: number } {
-    return {
-      rows: LIMITS.documentsRead - this.documentsRead,
-      bytes: LIMITS.bytesRead - this.bytesRead,
-    };
+    this.charge({ documentsRead: rows, bytesRead: bytes });
   }
 
   /** The length of the hosted ids `def`'s rows hold, which a document is measured with. */
@@ -131,9 +138,8 @@ export class Meter {
     ids.add(id);
     this.reads.record(() => {
       ids.delete(id);
-      this.ranges -= 1;
     });
-    this.counted(1);
+    this.charge({ databaseQueries: 1 });
   }
 
   /**
@@ -163,9 +169,8 @@ export class Meter {
     const merged = spans.splice(low, end - low, span);
     this.reads.record(() => {
       spans.splice(low, 1, ...merged);
-      this.ranges -= 1 - merged.length;
     });
-    this.counted(1 - merged.length);
+    this.charge({ databaseQueries: 1 - merged.length });
   }
 
   /**
@@ -173,49 +178,17 @@ export class Meter {
    * (`RowData.bytes`; none for a delete).
    */
   write(def: TableDef, size: number | undefined): void {
-    const documents = this.documentsWritten;
-    const bytes = this.bytesWritten;
-    this.documentsWritten += 1;
-    this.bytesWritten += size === undefined ? 0 : size + DocumentSize.id(this.hosted(def));
-    this.journal?.record(() => {
-      this.documentsWritten = documents;
-      this.bytesWritten = bytes;
+    this.charge({
+      documentsWritten: 1,
+      bytesWritten: size === undefined ? 0 : size + DocumentSize.id(this.hosted(def)),
     });
-    if (this.documentsWritten > LIMITS.documentsWritten)
-      Meter.refuse(
-        `Too many writes in a single function execution (limit: ${LIMITS.documentsWritten})`,
-      );
-    if (this.bytesWritten > LIMITS.bytesWritten)
-      Meter.refuse("Too many bytes written in a single function execution (limit: 16 MiB)");
   }
 
   /** One scheduled function, refused before it counts, as Convex checks before it schedules. */
   schedule(args: ConvexValue): void {
-    const size = DocumentSize.value([args]);
-    if (this.functionsScheduled >= LIMITS.functionsScheduled)
-      Meter.refuse(
-        `Too many functions scheduled by this mutation (limit: ${LIMITS.functionsScheduled})`,
-      );
-    if (this.scheduledBytes + size > LIMITS.scheduledArgumentBytes)
-      Meter.refuse(
-        `Too large total size of the arguments of scheduled functions from this mutation (limit: ${LIMITS.scheduledArgumentBytes} bytes)`,
-      );
-    const functions = this.functionsScheduled;
-    const bytes = this.scheduledBytes;
-    this.functionsScheduled += 1;
-    this.scheduledBytes += size;
-    this.journal?.record(() => {
-      this.functionsScheduled = functions;
-      this.scheduledBytes = bytes;
-    });
-  }
-
-  private counted(added: number): void {
-    this.ranges += added;
-    if (this.ranges > LIMITS.indexRanges)
-      Meter.refuse(
-        `Too many reads in a single function execution (limit: ${LIMITS.indexRanges}). ${OVER_LIMIT_HELP}`,
-      );
+    const cost = { functionsScheduled: 1, scheduledFunctionArgsBytes: DocumentSize.value([args]) };
+    this.reserve(cost);
+    this.charge(cost);
   }
 
   /**
@@ -245,10 +218,6 @@ export class Meter {
     const id = value["_id"];
     const size = DocumentSize.value(value) + DocumentSize.id(this.hosted(def));
     return typeof id === "string" ? size - DocumentSize.id(id.length) : size;
-  }
-
-  private static refuse(message: string): never {
-    throw new EmbeddedInadmissibleError("limitExceeded", { message });
   }
 
   // Every row the meter sees is a checked Convex document: the store's, or one a write staged.

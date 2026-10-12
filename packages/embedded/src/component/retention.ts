@@ -1,7 +1,7 @@
 import type { Infer } from "convex/values";
 
 import { hostedError } from "../lib/error";
-import { Allowance } from "./allowance";
+import { Meter } from "./meter";
 import { CHUNK_SLICE } from "./blob";
 import { Fields } from "./merge/field";
 import type { collectedValidator, retentionReasonValidator, sweptValidator } from "./model";
@@ -240,8 +240,8 @@ export class Retention {
     field: Doc<"fields">,
     spent: { budget: number; held: Collected["held"]; invalidated: Collected["invalidated"] },
   ): Promise<"done" | "held" | "starved"> {
-    // Every unexpired hold is reported, read as the allowance admits.
-    const allowance = new Allowance(this.ctx);
+    // Every unexpired hold is reported, read as the meter admits.
+    const meter = new Meter(this.ctx);
     const now = readTime();
     const pinned = new Set<Id<"checkpoints">>();
     let whole = false;
@@ -250,7 +250,7 @@ export class Retention {
       .withIndex("by_fieldid_and_expiresat", (q) =>
         q.eq("fieldId", field._id).gte("expiresAt", now),
       )) {
-      if (await allowance.spent()) return "starved";
+      if (await meter.spent()) return "starved";
       spent.held.push({
         reason: hold.reason,
         ...(hold.checkpointId === undefined ? {} : { checkpointId: hold.checkpointId }),
@@ -263,7 +263,7 @@ export class Retention {
     for await (const checkpoint of this.ctx.db
       .query("checkpoints")
       .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", field._id))) {
-      if (await allowance.spent()) return "starved";
+      if (await meter.spent()) return "starved";
       if (checkpoint._id === latest?._id || pinned.has(checkpoint._id)) continue;
       if (spent.budget <= 0) return "starved";
       const removed = await this.#fields.checkpointRemove(checkpoint, spent.budget);
@@ -285,13 +285,13 @@ export class Retention {
     field: Doc<"fields">,
     spent: { budget: number; held: Collected["held"]; invalidated: Collected["invalidated"] },
   ): Promise<bigint | undefined | "starved"> {
-    // What remains is the latest checkpoint and those a hold names, read as the allowance admits.
-    const allowance = new Allowance(this.ctx);
+    // What remains is the latest checkpoint and those a hold names, read as the meter admits.
+    const meter = new Meter(this.ctx);
     const cuts: (bigint | undefined)[] = [];
     for await (const checkpoint of this.ctx.db
       .query("checkpoints")
       .withIndex("by_fieldid_and_throughcursor", (q) => q.eq("fieldId", field._id))) {
-      if (await allowance.spent()) return "starved";
+      if (await meter.spent()) return "starved";
       cuts.push(checkpoint.image === undefined ? undefined : Fields.cut(checkpoint.image));
     }
     if (cuts.length === 0 || cuts.some((cut) => cut === undefined)) return undefined;

@@ -3,7 +3,7 @@ import type { WithoutSystemFields } from "convex/server";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { IndexKey } from "../server/key";
-import { Allowance } from "./allowance";
+import { Meter } from "./meter";
 import { Pass } from "./pass";
 import type { Doc, Id, MutationCtx } from "./server";
 
@@ -19,7 +19,7 @@ export interface Range {
 
 const INDEX = "by_topic_and_replicaid_and_parent_and_lo";
 
-/** Clusters one transaction merges, beside what its allowance lets it read and write. */
+/** Clusters one transaction merges, beside what its meter lets it read and write. */
 const TRANSACTION_MERGES = 1_024;
 
 /** Roots one range of a placement reads. */
@@ -46,12 +46,12 @@ export class Holders {
 
   constructor(
     private readonly ctx: MutationCtx,
-    private readonly allowance = new Allowance(ctx),
+    private readonly meter = new Meter(ctx),
   ) {}
 
   /**
    * Files `held` for `pageId` under `generation`, merging every cluster it overlaps into one;
-   * whether it did. Once the allowance is spent it files nothing, not even a pending holder.
+   * whether it did. Once the meter is spent it files nothing, not even a pending holder.
    */
   async place(
     replicaId: string,
@@ -59,7 +59,7 @@ export class Holders {
     held: Held,
     generation: number,
   ): Promise<boolean> {
-    if (await this.allowance.spent()) return false;
+    if (await this.meter.spent()) return false;
     const document = { ...held, replicaId, pageId, generation, digest: Holders.digest(held) };
     if (held.lo.byteLength === 0) {
       await this.#insert(document);
@@ -70,7 +70,7 @@ export class Holders {
       await this.#insert({ ...document, cluster });
       return true;
     }
-    if (await this.allowance.spent()) return false;
+    if (await this.meter.spent()) return false;
     await this.#insert({ ...document, pending: true });
     await new Pass(this.ctx).start({ pass: "place", pageId, settled: false });
     return true;
@@ -90,7 +90,7 @@ export class Holders {
 
   /**
    * The roots `held` reaches, transitively, from the top: up to `take` of them, read in ranges
-   * the allowance admits. Disjoint roots descend in `hi` as in `lo`, so they are a run from the
+   * the meter admits. Disjoint roots descend in `hi` as in `lo`, so they are a run from the
    * top that ends at the first one it does not cross, and any prefix of it is contiguous among
    * the roots, so merging a prefix alone keeps the roots disjoint. `complete` is whether the run
    * read is the whole of it.
@@ -104,7 +104,7 @@ export class Holders {
     let reach: Range = { lo: held.lo, hi: held.hi };
     let below = held.hi;
     for (;;) {
-      const room = await this.allowance.room(Math.min(ROOTS, take - run.length + 1));
+      const room = await this.meter.room(Math.min(ROOTS, take - run.length + 1));
       if (room === 0) return { run, complete: false };
       const bound = below;
       const roots = await this.ctx.db
@@ -179,16 +179,16 @@ export class Holders {
     await new Pass(this.ctx).start({ pass: "clusters" });
   }
 
-  /** Deletes the empty clusters its allowance admits, releasing each from its parent; whether any were. */
+  /** Deletes the empty clusters its meter admits, releasing each from its parent; whether any were. */
   async sweep(): Promise<boolean> {
-    const room = await this.allowance.room(ROOTS);
+    const room = await this.meter.room(ROOTS);
     if (room === 0) return true;
     const empty = await this.ctx.db
       .query("clusters")
       .withIndex("by_count", (q) => q.eq("count", 0))
       .take(room);
     for (const cluster of empty) {
-      if (await this.allowance.spent()) return true;
+      if (await this.meter.spent()) return true;
       await this.ctx.db.delete("clusters", cluster._id);
       if (cluster.parent === null) continue;
       const parent = await this.ctx.db.get("clusters", cluster.parent);

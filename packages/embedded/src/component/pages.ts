@@ -3,7 +3,8 @@ import { v, type Infer } from "convex/values";
 import { hostedError } from "../lib/error";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
-import { Allowance } from "./allowance";
+import { DocumentSize } from "../lib/size";
+import { Meter } from "./meter";
 import { Flags, type Building } from "./flags";
 import { Holders } from "./holders";
 import { Pass } from "./pass";
@@ -195,7 +196,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     reads: readonly PageInput["holders"][number][],
     shapes: readonly PageInput["shapes"][number][],
   ): string | undefined {
-    const bytes = reads.reduce((total, read) => total + Allowance.size(read), 0);
+    const bytes = reads.reduce((total, read) => total + DocumentSize.value(read), 0);
     if (bytes > PAGE_READ_BYTES) {
       return (
         `The page's reads hold ${bytes} bytes of index keys, past the ${PAGE_READ_BYTES} one ` +
@@ -247,10 +248,10 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       }
     }
     const ids: Id<"pages">[] = [];
-    const allowance = new Allowance(this.ctx);
-    const placing = new Holders(this.ctx, allowance);
+    const meter = new Meter(this.ctx);
+    const placing = new Holders(this.ctx, meter);
     const shapes = new Set<string>();
-    // Once the allowance is spent, each page left is written dirty and registers nothing, so the
+    // Once the meter is spent, each page left is written dirty and registers nothing, so the
     // device runs it again, alone, in a transaction of its own.
     let registering = true;
     for (const [index, input] of pages.entries()) {
@@ -291,8 +292,8 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
               set,
               through: "",
             };
-      const through = (await this.#shapes(allowance, shapes, read))
-        ? await this.#register(allowance, placing, scope.replicaId, id, reads, building, fresh)
+      const through = (await this.#shapes(meter, shapes, read))
+        ? await this.#register(meter, placing, scope.replicaId, id, reads, building, fresh)
         : building.through;
       if (through === undefined) {
         await flags.publish(flag, building.generation);
@@ -312,11 +313,11 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
    * Files the page's reads, in digest order, under the registration `building`, past the reads it
    * filed already; `undefined` once every read is filed, else the last digest filed. A retry of
    * the same read set skips the filed prefix at no cost and files at least the next read whenever
-   * its allowance admits one, so its `through` strictly advances until the set is published.
+   * its meter admits one, so its `through` strictly advances until the set is published.
    */
   async #register(
     this: Pages<MutationCtx>,
-    allowance: Allowance,
+    meter: Meter,
     placing: Holders,
     replicaId: string,
     pageId: Id<"pages">,
@@ -327,7 +328,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     let through = building.through;
     for (const [digest, holder] of reads) {
       if (digest <= through) continue;
-      if (await allowance.spent()) return through;
+      if (await meter.spent()) return through;
       if (fresh || !(await this.#keep(pageId, holder, building.generation))) {
         if (!(await placing.place(replicaId, pageId, holder, building.generation))) return through;
       }
@@ -370,18 +371,18 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * Registers each shape the call has not yet, as its allowance admits; whether it held out.
+   * Registers each shape the call has not yet, as its meter admits; whether it held out.
    */
   async #shapes(
     this: Pages<MutationCtx>,
-    allowance: Allowance,
+    meter: Meter,
     seen: Set<string>,
     shapes: PageInput["shapes"],
   ): Promise<boolean> {
     for (const shape of shapes) {
       const name = Pages.#shape(shape);
       if (seen.has(name)) continue;
-      if (await allowance.spent()) return false;
+      if (await meter.spent()) return false;
       seen.add(name);
       const known = await this.ctx.db
         .query("shapes")

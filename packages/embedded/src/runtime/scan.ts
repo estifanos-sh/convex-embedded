@@ -1,7 +1,7 @@
 import type { PaginationOptions, PaginationResult } from "convex/server";
 
+import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
-import { Meter } from "./meter";
 
 /** A page longer than this is recommended split: 3/4 of a Convex array's 8,192 items. */
 const SOFT_PAGE_ROWS = 6_144;
@@ -110,8 +110,8 @@ export class Scan<Row extends object> {
   ): PaginationResult<unknown>["pageStatus"] {
     const { maximumRowsRead, maximumBytesRead } = options;
     const recommended =
-      rows > (Math.min(maximumRowsRead ?? Infinity, Meter.ROWS) * 3) / 4 ||
-      bytes > (Math.min(maximumBytesRead ?? Infinity, Meter.BYTES) * 3) / 4 ||
+      rows > (Math.min(maximumRowsRead ?? Infinity, LIMITS.documentsRead) * 3) / 4 ||
+      bytes > (Math.min(maximumBytesRead ?? Infinity, LIMITS.bytesRead) * 3) / 4 ||
       returned > SOFT_PAGE_ROWS;
     return cut ? "SplitRequired" : recommended ? "SplitRecommended" : null;
   }

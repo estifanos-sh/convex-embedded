@@ -34,7 +34,7 @@ import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
 import type { Installation } from "./installation";
 import { Disclosure } from "../schema/disclosure";
-import { Budget } from "./budget";
+import { Meter } from "../component/meter";
 import { REPLICA_TABLE, Revisions } from "../component/revision";
 
 const TRANSPORT_FIELD = "embeddedTransport";
@@ -262,15 +262,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           ({ value: result } = await Disclosure.run(pass, declared));
         } catch (thrown) {
           // A run past a Convex limit is refused typed, naming the limit, as a write is.
-          const refusal = await Budget.refused(ctx.meta, thrown);
-          const error =
-            refusal === undefined
-              ? thrown
-              : new ConvexError({
-                  code: "EMBEDDED_INADMISSIBLE",
-                  refusal: "limitExceeded",
-                  message: refusal,
-                });
+          const error = (await new Meter(ctx).refuse(thrown)) ?? thrown;
           if (transport?.page !== true) throw error;
           // A query cannot read its request's id, so its redaction names none.
           const disclosed = redacted(error);

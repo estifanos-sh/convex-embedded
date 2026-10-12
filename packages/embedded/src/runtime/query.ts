@@ -40,7 +40,7 @@ import { Value } from "./value";
 import { type End, type Interval, Intervals } from "./intervals";
 import { column } from "./doc";
 import { Filter } from "./filter";
-import { Meter } from "./meter";
+import type { Meter } from "./meter";
 import { Scan } from "./scan";
 import type { Ordered } from "../lib/ordered";
 import { LIMITS } from "../lib/limits";
@@ -889,6 +889,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const key = (tuple: KeyTuple | undefined) => tuple?.map((value) => column(value, "index key"));
     const after = key(options.after);
     const end = key(options.end);
+    const left = meter?.residual();
     const read = await plan.read({
       table: def.name,
       ...(this.indexName === undefined ? {} : { index: this.indexName }),
@@ -903,10 +904,13 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       take: options.take,
       ...(options.page === undefined ? {} : { page: options.page }),
       ...(end === undefined ? {} : { end }),
-      budget: meter?.budget ?? { rows: Infinity, bytes: Infinity },
+      budget:
+        left === undefined
+          ? { rows: Infinity, bytes: Infinity }
+          : { rows: left.documentsRead, bytes: left.bytesRead },
       hosted: meter?.hosted(def) ?? 0,
     });
-    meter?.charge(def, read.read, read.bytes);
+    meter?.rows(def, read.read, read.bytes);
     if (read.disclosed.length > 0) this.disclosure?.touch(def.name, read.disclosed);
     this.recordPage(read.docs);
     const docs: StoredDoc[] = [];

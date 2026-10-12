@@ -8,7 +8,6 @@
  * @module
  */
 
-import type * as allowance from "../allowance.js";
 import type * as blob from "../blob.js";
 import type * as bounds from "../bounds.js";
 import type * as collection from "../collection.js";
@@ -51,6 +50,7 @@ import type * as merge_unpacker from "../merge/unpacker.js";
 import type * as merge_view from "../merge/view.js";
 import type * as merge_walk from "../merge/walk.js";
 import type * as merge_writer from "../merge/writer.js";
+import type * as meter from "../meter.js";
 import type * as model from "../model.js";
 import type * as pages from "../pages.js";
 import type * as pass from "../pass.js";
@@ -73,7 +73,6 @@ import type {
 import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
-  allowance: typeof allowance;
   blob: typeof blob;
   bounds: typeof bounds;
   collection: typeof collection;
@@ -116,6 +115,7 @@ const fullApi: ApiFromModules<{
   "merge/view": typeof merge_view;
   "merge/walk": typeof merge_walk;
   "merge/writer": typeof merge_writer;
+  meter: typeof meter;
   model: typeof model;
   pages: typeof pages;
   pass: typeof pass;

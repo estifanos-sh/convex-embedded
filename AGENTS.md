@@ -582,16 +582,18 @@ checked at runtime as well as by brand; one from another field, container, or ki
   A transaction is bounded by Convex's own limits and nothing else: a replay, a hosted replicated
   mutation or a replicated query that would cross one (documents scanned, data read, index ranges
   read, documents written, data written; https://docs.convex.dev/production/state/limits) is
-  refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, naming the limit, before Convex fails it
-  untyped, whether the handler crosses it or the authoring and mirroring after it do (a hosted
+  refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's own text for the limit, before
+  Convex fails it untyped, whether the handler crosses it or the authoring and mirroring after it do (a hosted
   mutation's limit is its whole transaction's). A replay's direct call that reads past what a
   refusal could still settle within lands nothing, and its settle path runs it under what the push
-  has left less what settling it spends (`Budget`), so it settles refused there, its device
+  has left less what settling it spends (`Meter.SETTLE`, `component/meter.ts`, which reads Convex's
+  `getTransactionMetrics`), so it settles refused there, its device
   archives it as a `rejected` revision, and it is never retried. A device's own run of any query
   or mutation, its nested `runQuery` and `runMutation` included, is held to the same limits and
   to the scheduling ones (functions scheduled, their arguments' total bytes), counted as Convex
   counts them (`runtime/meter.ts`), and refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with
-  Convex's own text as its message.
+  Convex's own text as its message. Both meters read the generated `LIMITS` and one table of
+  Convex's refusal text (`lib/limit.ts`).
 - Widths: an operation identity is its group's 24 bytes and a 16-bit ordinal (26 bytes), and a
   scalar identity that and a 16-bit offset (28 bytes); every identity token carries them whole. A
   list item's or tree node's `_id` is its creating operation's 26 bytes, base64url without

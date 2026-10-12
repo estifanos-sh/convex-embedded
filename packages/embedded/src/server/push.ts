@@ -1,4 +1,4 @@
-import { Budget } from "./budget";
+import { Meter } from "../component/meter";
 import { ConvexError, v, type Infer } from "convex/values";
 import { hostedError, redacted } from "../lib/error";
 import { unbase64 } from "../lib/base64";
@@ -185,6 +185,7 @@ export class Push {
     );
     // The replicated mutation replays the request itself and returns the wire settlement;
     // this call only survives its failure, which rolls the replay back and settles here.
+    const meter = new Meter(ctx);
     try {
       assertReplicated(manifest, functionName, "mutation");
       if (Object.hasOwn(authoredArgs, REPLAY_FIELD)) {
@@ -199,7 +200,7 @@ export class Push {
         await ctx.runMutation(
           target,
           { ...authoredArgs, [REPLAY_FIELD]: { ...replay, settle: true } },
-          { transactionLimits: Budget.nested(await ctx.meta.getTransactionMetrics()) },
+          { transactionLimits: await meter.residual(Meter.SETTLE) },
         ),
       );
       if (settlement === undefined) {
@@ -216,7 +217,7 @@ export class Push {
       }
       // A replay past a Convex limit outside its handler (its commit, its rows' copies) fails
       // its nested transaction untyped; it settles refused as one its handler hit does.
-      const refusal = await Budget.refused(ctx.meta, error);
+      const refusal = (await meter.refuse(error))?.data.message;
       const [identity, { requestId }] = await Promise.all([
         identityAttribute(ctx),
         ctx.meta.getRequestMetadata(),

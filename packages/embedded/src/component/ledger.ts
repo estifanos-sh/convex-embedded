@@ -1,7 +1,7 @@
 import type { WithoutSystemFields } from "convex/server";
 import { ConvexError, type Infer } from "convex/values";
 
-import { Allowance } from "./allowance";
+import { Meter } from "./meter";
 import type { settlementValidator } from "./model";
 import type { Doc, MutationCtx, QueryCtx } from "./server";
 import { hostedError } from "../lib/error";
@@ -211,10 +211,11 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
     // past one slice is reclaimed over the pushes after it. A settlement carries the rows its run
     // wrote, so the slice also stops once it has read `PRUNE_BYTES` of the push's transaction, a
     // mutation at a time, and a mutation goes only once its tokens have.
-    const allowance = new Allowance(this.ctx);
-    const start = await allowance.read();
+    const meter = new Meter(this.ctx);
+    const start = (await meter.residual()).bytesRead;
     for (let pruned = 0; pruned < PRUNE_SLICE; pruned += 1) {
-      if ((await allowance.read()) - start >= PRUNE_BYTES || (await allowance.spent())) return;
+      if (start - (await meter.residual()).bytesRead >= PRUNE_BYTES || (await meter.spent()))
+        return;
       const mutation = await this.ctx.db
         .query("mutations")
         .withIndex("by_identity_and_replica_and_commitseq", (q) =>

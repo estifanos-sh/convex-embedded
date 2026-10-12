@@ -1,7 +1,7 @@
 import type { PaginationOptions, PaginationResult } from "convex/server";
 
 import { Scan } from "../runtime/scan";
-import { Meter } from "../runtime/meter";
+import { LIMITS } from "./limits";
 import { Cursor, type CursorEntry } from "./cursor";
 import { EmbeddedInvalidArgumentError } from "./error";
 import { Hasher, Hex } from "./digest";
@@ -63,7 +63,7 @@ export class Answer {
       throw new EmbeddedInvalidArgumentError("paginate: n must be a non-negative integer");
     if (numItems === 0)
       throw new EmbeddedInvalidArgumentError("Must request at least 1 document while paginating");
-    if (numItems > Meter.ROWS)
+    if (numItems > LIMITS.documentsRead)
       throw new EmbeddedInvalidArgumentError(`Requested too many items: ${numItems}`);
     const refusal = Scan.refusal(options);
     if (refusal !== undefined) throw new EmbeddedInvalidArgumentError(refusal);

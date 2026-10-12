@@ -1,6 +1,6 @@
 import type { Infer } from "convex/values";
 
-import { Allowance } from "./allowance";
+import { Meter } from "./meter";
 import { Holders } from "./holders";
 import type { collectionValidator } from "./pass";
 import type { Doc, MutationCtx } from "./server";
@@ -11,39 +11,39 @@ const COLLECT_HOLDERS = 256;
 type Selection = Infer<typeof collectionValidator>;
 
 /**
- * Deletes the selected pages and their holders in slices, each within its allowance. A page goes
+ * Deletes the selected pages and their holders in slices, each within its meter. A page goes
  * only once its last holder has, so a slice that stops inside a page leaves the rest for the next
  * one to find by the same read, and no cursor is kept.
  */
 export class Collection {
-  readonly #allowance: Allowance;
+  readonly #meter: Meter;
   readonly #holders: Holders;
 
   constructor(private readonly ctx: MutationCtx) {
-    this.#allowance = new Allowance(ctx);
-    this.#holders = new Holders(ctx, this.#allowance);
+    this.#meter = new Meter(ctx);
+    this.#holders = new Holders(ctx, this.#meter);
   }
 
-  /** Collects until the slice's allowance is spent; whether any selected page remains. */
+  /** Collects until the slice's meter is spent; whether any selected page remains. */
   async run(selection: Selection): Promise<boolean> {
     for (;;) {
-      if (await this.#allowance.spent()) return true;
+      if (await this.#meter.spent()) return true;
       const flag = await this.#next(selection);
       if (flag === null) return "epoch" in selection && (await this.#redemptions(selection.epoch));
       for (;;) {
-        const room = await this.#allowance.room(COLLECT_HOLDERS);
+        const room = await this.#meter.room(COLLECT_HOLDERS);
         if (room === 0) return true;
         const held = await this.ctx.db
           .query("holders")
           .withIndex("by_pageid_and_pending", (q) => q.eq("pageId", flag.pageId))
           .take(room);
         for (const holder of held) {
-          if (await this.#allowance.spent()) return true;
+          if (await this.#meter.spent()) return true;
           await this.#holders.remove(holder);
         }
         if (held.length < room) break;
       }
-      if (await this.#allowance.spent()) return true;
+      if (await this.#meter.spent()) return true;
       await this.ctx.db.delete("pages", flag.pageId);
       await this.ctx.db.delete("flags", flag._id);
     }
@@ -51,7 +51,7 @@ export class Collection {
 
   /** Deletes a slice of a retired epoch's redemptions; whether any remain. */
   async #redemptions(epoch: number): Promise<boolean> {
-    const room = await this.#allowance.room(COLLECT_HOLDERS);
+    const room = await this.#meter.room(COLLECT_HOLDERS);
     if (room === 0) return true;
     const spent = await this.ctx.db
       .query("redemptions")

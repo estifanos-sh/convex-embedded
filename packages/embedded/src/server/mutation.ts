@@ -35,7 +35,7 @@ import { RevisionCapture } from "./revision";
 import { Allocations } from "./allocation";
 import { mergeWitnesses } from "./witness";
 import { Mirror } from "./mirror";
-import { Budget } from "./budget";
+import { Meter } from "../component/meter";
 import { identityKeyOf } from "../merge/identity";
 
 /**
@@ -116,7 +116,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
           await fan(ctx, installation, capture);
           return result;
         })().catch(async (error: unknown) => {
-          throw (await Budget.refusedHosted(ctx.meta, error)) ?? error;
+          throw (await new Meter(ctx).refuse(error)) ?? error;
         });
       }
       assertReplicated(manifest, functionName, "mutation");
@@ -202,9 +202,9 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         );
       } catch (error) {
         if (replayFailureOf(error, true) !== null) throw error;
-        const refusal = await Budget.refused(ctx.meta, error);
+        const refusal = await new Meter(ctx).refuse(error);
         if (refusal !== undefined)
-          throw replayFailure("EMBEDDED_INADMISSIBLE", [], refusal, "limitExceeded");
+          throw replayFailure("EMBEDDED_INADMISSIBLE", [], refusal.data.message, "limitExceeded");
         effects.faulted();
         const { requestId } = await ctx.meta.getRequestMetadata();
         const disclosed = redacted(error, requestId);
@@ -212,7 +212,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       }
       // Past what the push could still settle refused, the run is the settle path's, where the
       // limits it runs under make its refusal typed.
-      if (direct && Budget.spent(await ctx.meta.getTransactionMetrics())) throw settled();
+      if (direct && !(await new Meter(ctx).reserve(Meter.SETTLE))) throw settled();
       const initial = capture.initializers();
       const inserts = matchInserts(
         replay.mutationId,

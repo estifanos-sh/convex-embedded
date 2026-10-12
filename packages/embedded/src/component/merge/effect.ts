@@ -2,7 +2,7 @@ import { compareValues, type Infer } from "convex/values";
 
 import { hostedError } from "../../lib/error";
 import type { mergeEffectValidator } from "../model";
-import { Allowance } from "../allowance";
+import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { read as readTime } from "../time";
 import type { Placed } from "./admission";
@@ -113,14 +113,14 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
 
   /**
    * One page of a field's log past `after`, oldest first: up to `limit` effects, and fewer when
-   * the transaction's allowance (`Allowance`) admits fewer, since an effect carries its group's
+   * the transaction's meter (`Meter`) admits fewer, since an effect carries its group's
    * bytes. The effects one mutation applied share a cursor, and a cursor is the only place a page
    * can end: a page that would end inside such a run ends before the run instead, and only a run
    * that fills the page alone is read whole, which its one commit bounds, as Convex bounds what
    * one transaction writes.
    */
   async page(field: Field, after: bigint | undefined, limit: number, image?: Standing) {
-    const room = await new Allowance(this.ctx).room(limit + 1);
+    const room = await new Meter(this.ctx).room(limit + 1);
     const size = Math.max(1, Math.min(limit, room - 1));
     const page = await this.log(field, after).take(size + 1);
     const effects = page.slice(0, size);
