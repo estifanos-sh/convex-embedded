@@ -62,6 +62,8 @@ else await typist(Number(role));
 
 /** One device: opens, types on `go`, and reports what it typed and when it saw others' markers. */
 async function typist(index: number): Promise<void> {
+  // A typist whose parent is gone, however it went, has no one to report to: it ends.
+  process.on("disconnect", () => process.exit(1));
   const run = env.EMBEDDED_TYPISTS_RUN!;
   // Each device's store in a directory of its own, as on a device.
   const replica = new Replica(join(stores, `typists-${run}-t${index}`, "store.db"), url!);
@@ -177,7 +179,18 @@ async function parent(): Promise<void> {
     });
   const script = fileURLToPath(import.meta.url);
   const reports: Report[][] = [];
-  const children = Array.from({ length: count }, (_, index) => {
+  const children: ReturnType<typeof fork>[] = [];
+  const reap = () => {
+    for (const child of children) if (child.exitCode === null) child.kill();
+  };
+  // Every way out (an end, a failure, the guard's exit, a signal) takes the typists with it.
+  process.on("exit", reap);
+  for (const signal of ["SIGTERM", "SIGINT"] as const)
+    process.on(signal, () => {
+      reap();
+      process.exit(1);
+    });
+  for (let index = 0; index < count; index += 1) {
     reports.push([]);
     const child = fork(script, [], {
       env: { ...env, EMBEDDED_TYPIST: String(index), EMBEDDED_TYPISTS_RUN: run },
@@ -188,8 +201,8 @@ async function parent(): Promise<void> {
         process.exit(1);
       }
     });
-    return child;
-  });
+    children.push(child);
+  }
   const listeners: ((index: number, report: Report) => void)[] = [];
   children.forEach((child, index) =>
     child.on("message", (report: Report) => {
