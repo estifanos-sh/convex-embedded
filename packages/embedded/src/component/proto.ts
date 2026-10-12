@@ -1,7 +1,8 @@
 import { v } from "convex/values";
 
 import { EmbeddedInvariantError } from "../lib/error";
-import { sha256Bytes } from "../lib/sha";
+import { Hasher, Hex } from "../lib/digest";
+import { Domain } from "../lib/domain";
 import { Delta, scalars } from "../sequence/proto/delta";
 import { Diff } from "../sequence/proto/diff";
 import { Scalar, Writer } from "../sequence/proto/id";
@@ -45,7 +46,9 @@ function equal(a: Uint8Array, b: Uint8Array): boolean {
 
 /** The digest `enqueue` checks the `B` that `ahead` handed over, and the seq it needs, against. */
 function handoff(text: string, needs: number): string {
-  return sha256Bytes(new TextEncoder().encode(`${needs}:${text}`));
+  return Hex.encode(
+    new Hasher(Domain.FILE).fixed(new TextEncoder().encode(`${needs}:${text}`)).finish(),
+  );
 }
 
 /** Log pages a batch drops below the floor: one a batch writes, so the dead log drains. */
@@ -569,8 +572,10 @@ class Replicas {
       .query("protoReplicas")
       .withIndex("by_writer", (q) => q.eq("writer", hex))
       .unique();
-    const claim = sha256Bytes(
-      new Uint8Array([...new TextEncoder().encode(field), 0, ...bytes(record)]),
+    const claim = Hex.encode(
+      new Hasher(Domain.FILE)
+        .fixed(new Uint8Array([...new TextEncoder().encode(field), 0, ...bytes(record)]))
+        .finish(),
     );
     return new Replicas(db, row, hex, field, claim, acked);
   }

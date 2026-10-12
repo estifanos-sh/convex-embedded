@@ -8,7 +8,7 @@ import {
 import { ConvexError, type ObjectType, v } from "convex/values";
 
 import { components } from "../../../../../demos/app/convex/_generated/api";
-import { Budget } from "../../../src/server/budget";
+import { Meter } from "../../../src/component/meter";
 
 // Protocol v19's prototype push path, as an application drives it (model A): the handler reads the
 // base the component renders, writes its value, and the component compiles that write against the
@@ -119,7 +119,7 @@ const pushArgs = {
  * it left, in a subtransaction of its own (`ctx.runMutation`), so it applies or is refused alone
  * and the batch commits as if they ran back to back. A handler that throws settles its record
  * rejected, which still spends its counter. Each record runs under what the transaction has left,
- * less a refusal's reserve (`Budget`); once that is spent, or a record after the first crosses a
+ * less a refusal's reserve (`Meter.SETTLE`); once that is spent, or a record after the first crosses a
  * Convex limit within it, the call answers the records it ran and the device sends the rest in the
  * next, so a batch splits at a record boundary and never fails whole.
  */
@@ -134,12 +134,13 @@ async function batch(
   let reads: { text: string; digest: string; needs: number }[] = [];
   /** Whether `reads` holds: every record so far merged as authored, and the call read them. */
   let predicted = true;
+  const meter = new Meter(ctx);
   for (const [at, { handler, ...keystroke }] of records.entries()) {
     if (at === 1 && predicted) {
       // Held to half of what is left, so the records keep the rest; past it, each reads its own.
-      const limits = Budget.nested(await ctx.meta.getTransactionMetrics());
+      const limits = await meter.residual(Meter.SETTLE);
       const half = Object.fromEntries(
-        Object.entries(limits).map(([limit, left]) => [limit, Math.floor((left ?? 0) / 2)]),
+        Object.entries(limits).map(([limit, left]) => [limit, Math.floor(left / 2)]),
       );
       reads = await ctx
         .runQuery(
@@ -155,20 +156,19 @@ async function batch(
         .catch(() => []);
       predicted = reads.length > 0;
     }
-    const metrics = await ctx.meta.getTransactionMetrics();
-    if (at > 0 && Budget.spent(metrics)) break;
+    if (at > 0 && !(await meter.reserve(Meter.SETTLE))) break;
     const read = predicted && at > 0 ? reads[at - 1] : undefined;
     try {
       const answer = (await ctx.runMutation(
         handlers[handler],
         { ...keystroke, ...(read === undefined ? {} : { read }) },
-        { transactionLimits: Budget.nested(metrics) },
+        { transactionLimits: await meter.residual(Meter.SETTLE) },
       )) as { outcome: string };
       predicted &&= answer.outcome === "merge";
       settled.push(answer);
     } catch (error) {
       predicted = false;
-      const limit = await Budget.refused(ctx.meta, error);
+      const limit = (await meter.refuse(error))?.data.message;
       if (limit !== undefined && at > 0) break;
       settled.push(
         await ctx.runMutation(components.embedded.proto.refuse, {
@@ -190,7 +190,7 @@ export const push = mutationGeneric({
 });
 
 /** Documents a `pushUnder` call may read: a refusal's reserve and a few records' pushes. */
-const UNDER = Budget.RESERVE.documentsRead + 160;
+const UNDER = (Meter.SETTLE.documentsRead ?? 0) + 160;
 
 /** `push` held to a small read budget, so a batch of more than a few records splits (`proto-split`). */
 export const pushUnder = mutationGeneric({

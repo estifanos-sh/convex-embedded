@@ -2,7 +2,8 @@
  * Identities (protocol §2.1): a writer is a namespace byte and a 16-byte author id; a scalar is
  * its writer and the writer's clock. `crates/proto/src/id.rs` is the same.
  */
-import { Sha256 } from "../../lib/sha";
+import { Hasher } from "../../lib/digest";
+import { Domain } from "../../lib/domain";
 
 const encoder = new TextEncoder();
 
@@ -26,7 +27,7 @@ export class Hash {
       all.set(part, at);
       at += part.length;
     }
-    return new Sha256().finish(all);
+    return new Hasher(Domain.FILE).fixed(all).finish();
   }
 }
 
