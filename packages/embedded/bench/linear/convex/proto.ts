@@ -132,28 +132,42 @@ async function batch(
   // later record's `B` comes from one component call, each as it stands once the records before it
   // merged, so a record past the first runs one component call, not two.
   let reads: { text: string; digest: string; needs: number }[] = [];
-  let merged = true;
+  /** Whether `reads` holds: every record so far merged as authored, and the call read them. */
+  let predicted = true;
   for (const [at, { handler, ...keystroke }] of records.entries()) {
-    if (at === 1 && merged)
-      reads = await ctx.runQuery(components.embedded.proto.aheads, {
-        writer: keystroke.writer,
-        records: records
-          .slice(1)
-          .map(({ field, base, pending, record }) => ({ field, base, pending, record })),
-      });
+    if (at === 1 && predicted) {
+      // Held to half of what is left, so the records keep the rest; past it, each reads its own.
+      const limits = Budget.nested(await ctx.meta.getTransactionMetrics());
+      const half = Object.fromEntries(
+        Object.entries(limits).map(([limit, left]) => [limit, Math.floor((left ?? 0) / 2)]),
+      );
+      reads = await ctx
+        .runQuery(
+          components.embedded.proto.aheads,
+          {
+            writer: keystroke.writer,
+            records: records
+              .slice(1)
+              .map(({ field, base, pending, record }) => ({ field, base, pending, record })),
+          },
+          { transactionLimits: half },
+        )
+        .catch(() => []);
+      predicted = reads.length > 0;
+    }
     const metrics = await ctx.meta.getTransactionMetrics();
     if (at > 0 && Budget.spent(metrics)) break;
-    const read = merged && at > 0 ? reads[at - 1] : undefined;
+    const read = predicted && at > 0 ? reads[at - 1] : undefined;
     try {
       const answer = (await ctx.runMutation(
         handlers[handler],
         { ...keystroke, ...(read === undefined ? {} : { read }) },
         { transactionLimits: Budget.nested(metrics) },
       )) as { outcome: string };
-      merged &&= answer.outcome === "merge";
+      predicted &&= answer.outcome === "merge";
       settled.push(answer);
     } catch (error) {
-      merged = false;
+      predicted = false;
       const limit = await Budget.refused(ctx.meta, error);
       if (limit !== undefined && at > 0) break;
       settled.push(
