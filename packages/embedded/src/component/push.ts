@@ -12,6 +12,7 @@ import { Bytes } from "./sequenced/bytes";
 import { envelopeValidator } from "./sequenced/claim";
 import { Hosted } from "./sequenced/hosted";
 import { Replicas } from "./sequenced/replicas";
+import { Secret } from "./sequenced/secret";
 
 // The sequenced push (protocol §4.2): a record's handler runs in the application between `ahead`,
 // which answers the base `B` it reads, and `enqueue`, which compiles its write against that same
@@ -85,11 +86,12 @@ export const enqueue = mutation({
   returns: answerValidator,
   handler: async (ctx, args) => {
     const writer = Bytes.of(args.writer);
-    const replicas = await Replicas.open(ctx.db, args);
+    const secret = await Secret.read(ctx.db);
+    const replicas = await Replicas.open(ctx.db, secret, args);
     const { record } = replicas;
     const answered = replicas.answer();
     if (answered !== undefined) return answered;
-    (await Base.open(ctx.db)).verify(writer, args.field, record.base, args.base);
+    new Base(ctx.db, secret).verify(writer, args.field, record.base, args.base);
     const compiled = Push.compile(record, args.base.text, args.written);
     if (compiled === undefined) return await replicas.settle("none", -1);
     const queued = await ctx.db.insert("records", {
@@ -125,7 +127,7 @@ export const refuse = mutation({
   },
   returns: answerValidator,
   handler: async (ctx, args) => {
-    const replicas = await Replicas.open(ctx.db, args);
+    const replicas = await Replicas.open(ctx.db, await Secret.read(ctx.db), args);
     return replicas.answer() ?? (await replicas.settle(args.outcome, -1));
   },
 });

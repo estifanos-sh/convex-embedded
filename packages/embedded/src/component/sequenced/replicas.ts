@@ -29,10 +29,12 @@ export class Replicas {
 
   /**
    * The admission of one replica's push of `record`: its envelope names it by the counter the
-   * record carries, and its claim is the record's (§P6).
+   * record carries, and its claim is the record's (§P6). `secret` is the component's, read once
+   * for the push.
    */
   static async open(
     db: MutationCtx["db"],
+    secret: Uint8Array,
     push: {
       readonly field: string;
       readonly writer: ArrayBuffer;
@@ -51,11 +53,18 @@ export class Replicas {
       { fieldRef: push.field, base: record.base, ops: Record.changes(record.changes) },
     ]);
     const hex = new Writer(Bytes.of(push.writer)).hex;
+    // A replica writes only as the writer its deployment and replica id derive (§2.1), so no push
+    // admits, clocks or settles another replica's records.
+    if (Writer.replica(push.push.deployment, push.push.replicaId).hex !== hex)
+      throw new ConvexError({
+        code: "EMBEDDED_INVALID_ARGUMENT",
+        message: "a push's writer is not the one its deployment and replica derive",
+      });
     const row = await db
       .query("admissions")
       .withIndex("by_writer", (q) => q.eq("writer", hex))
       .unique();
-    const handles = { capabilities: await Capabilities.open(db), replicaId: push.push.replicaId };
+    const handles = { capabilities: new Capabilities(secret), replicaId: push.push.replicaId };
     return new Replicas(db, row, hex, push.field, claim, push.acked, handles, record);
   }
 

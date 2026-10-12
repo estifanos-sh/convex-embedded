@@ -31,7 +31,7 @@ const SEAL = 16;
  * anything another identity, field or replica could spend.
  */
 export class Capabilities {
-  private constructor(private readonly secret: Uint8Array) {}
+  constructor(private readonly secret: Uint8Array) {}
 
   static async open(this: void, db: QueryCtx["db"]): Promise<Capabilities> {
     return new Capabilities(await Secret.read(db));

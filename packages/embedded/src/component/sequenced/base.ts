@@ -23,7 +23,7 @@ export type Batched = Pending & { readonly field: string };
  * the base, the oldest seq its placement reads and the text.
  */
 export class Base {
-  private constructor(
+  constructor(
     private readonly db: QueryCtx["db"],
     private readonly secret: Uint8Array,
   ) {}
