@@ -289,10 +289,10 @@ class Writes extends Fields {
 const SPAN = 16;
 /**
  * Queued records one sequencer batch places at most: a batch is one mutation, held to Convex's
- * one-second limit, and on a cloud deployment one record's placement costs tens of milliseconds
- * of reads (finding 33).
+ * one-second limit. On a cloud deployment a batch of 16 ran about 160 ms, half of it fixed, and
+ * under ten typists the cap, not the work, bounded throughput (finding 37).
  */
-const BATCH = 16;
+const BATCH = 32;
 /** Spans and bases a batch collects below the oldest base it keeps, at most. */
 const SWEEP = 8;
 
@@ -832,14 +832,25 @@ export const drive = internalAction({
   returns: v.null(),
   handler: async (ctx, { field }) => {
     let limit = BATCH;
+    let next: Id<"protoQueue">[] | undefined;
     for (let at = 0; at < DRIVE; at++) {
       try {
-        const ids = await ctx.runQuery(internal.proto.queued, { field, limit });
+        const ids =
+          next ?? (await ctx.runQuery(internal.proto.queued, { field, limit, after: [] }));
+        next = undefined;
         if (ids.length === 0) {
           if (await ctx.runMutation(internal.proto.stop, { field })) return null;
           continue;
         }
-        await ctx.runMutation(internal.proto.sequence, { field, ids });
+        // The next turn's list is read while this batch runs, past the records it places: on a
+        // cloud deployment each call costs tens of milliseconds before it runs. A full list is a
+        // backlog the next batch takes as it is; a short one is read again once this batch ends,
+        // so the records pushed while it ran join the next batch, not the one after.
+        const [, following] = await Promise.all([
+          ctx.runMutation(internal.proto.sequence, { field, ids }),
+          ctx.runQuery(internal.proto.queued, { field, limit, after: ids }),
+        ]);
+        next = following.length >= limit ? following : undefined;
         limit = Math.min(BATCH, limit * 2);
       } catch (error) {
         // A turn that failed placed nothing: its batch lost its optimistic concurrency retries, or
@@ -847,6 +858,7 @@ export const drive = internalAction({
         // shrinks to one record. Dying here would leave the field's chain marked running with
         // nothing driving it.
         console.error("proto: a sequencer batch failed; running a smaller one", error);
+        next = undefined;
         limit = Math.max(1, Math.floor(limit / 2));
       }
     }
@@ -871,17 +883,24 @@ export const relay = internalMutation({
   },
 });
 
-/** The oldest `limit` queued records of a field, in arrival order: the next batch. */
+/**
+ * The oldest `limit` queued records of a field, in arrival order, but those of the batch `after`
+ * (placed, or being placed as this reads): the next batch.
+ */
 export const queued = internalQuery({
-  args: { field: v.string(), limit: v.number() },
+  args: { field: v.string(), limit: v.number(), after: v.array(v.id("protoQueue")) },
   returns: v.array(v.id("protoQueue")),
-  handler: async (ctx, { field, limit }) =>
-    (
-      await ctx.db
-        .query("protoQueue")
-        .withIndex("by_field", (q) => q.eq("field", field))
-        .take(limit)
-    ).map((entry) => entry._id),
+  handler: async (ctx, { field, limit, after }) => {
+    const placing = new Set<string>(after);
+    const out: Id<"protoQueue">[] = [];
+    for await (const entry of ctx.db
+      .query("protoQueue")
+      .withIndex("by_field", (q) => q.eq("field", field))) {
+      if (out.length >= limit) break;
+      if (!placing.has(entry._id)) out.push(entry._id);
+    }
+    return out;
+  },
 });
 
 /**
