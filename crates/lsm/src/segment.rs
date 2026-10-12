@@ -10,9 +10,10 @@
 //! entries are followed by each restart's offset `[u32]` and their count `[u32]`, so a read finds
 //! a key in a block as it lies in the file, by a search of its restarts and a walk of one run,
 //! and the cache keeps blocks as they lie. Then the segment's table, laid out as a read uses it
-//! ([`crate::index`]): its block index, range deletions, Bloom filter over every key it holds, and
-//! the work its entries stand for ([`Segment::work`]); then a footer
-//! `[table offset u64][table length u32][table checksum u32][magic u32]`.
+//! ([`crate::index`]): its block index, range deletions, Bloom filter over every key it holds,
+//! the work its entries stand for ([`Segment::work`]) and the segment's own id, which an open
+//! checks against the id it was asked for, so a file never stands for another segment; then a
+//! footer `[table offset u64][table length u32][table checksum u32][magic u32]`.
 
 use std::cmp::Ordering;
 use std::ops::Bound;
@@ -43,7 +44,7 @@ const FOOTER: usize = 20;
 /// Blocks of one input a merge's hot check looks at for one block it writes: an output block
 /// holds about one input block's entries, and a few more cover the edges of its range.
 const HOT: usize = 8;
-const MAGIC: u32 = 0x4c53_4d37;
+const MAGIC: u32 = 0x4c53_4d38;
 /// Entries from one restart to the next: a read of a key walks at most this many.
 const RESTART: usize = 16;
 
@@ -356,6 +357,7 @@ impl Builder {
                 }
                 Stage::Footer => {
                     tail.table.extend_from_slice(&self.work.to_le_bytes());
+                    tail.table.extend_from_slice(&self.id.to_le_bytes());
                     self.write(tail)?;
                     let rest = &tail.table[tail.written..];
                     let checksum = tail.checksum.finish(rest);
@@ -853,6 +855,9 @@ impl Segment {
             return Err(corrupt("table checksum"));
         }
         let table = Index::decode(table)?;
+        if table.id != id {
+            return Err(corrupt(&format!("it holds segment {}", table.id)));
+        }
         Ok(Self {
             id,
             work: table.work,
