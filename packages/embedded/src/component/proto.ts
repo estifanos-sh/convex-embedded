@@ -3,13 +3,15 @@ import { v } from "convex/values";
 import { EmbeddedInvariantError } from "../lib/error";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
-import { Delta, scalars } from "../sequence/proto/delta";
-import { Diff } from "../sequence/proto/diff";
-import { Scalar, Writer } from "../sequence/proto/id";
-import { Entry, Record } from "../sequence/proto/op";
-import { Page, Tree } from "../sequence/proto/pages";
-import { type Branch, type Logged, type Pending, Push } from "../sequence/proto/push";
-import { Digest, Run } from "../sequence/proto/visible";
+import { Diff } from "../sequence/diff";
+import { Digest } from "../sequence/digest";
+import { Id as Scalar, Writer } from "../sequence/id";
+import { decodeEntry } from "../sequence/op";
+import type { Pages } from "../sequence/store";
+import { Delta, scalars } from "../sequence/text/delta";
+import { Page, Tree } from "../sequence/text/pages";
+import { type Branch, type Logged, type Pending, Push, Record } from "../sequence/text/push";
+import { Run } from "../sequence/text/visible";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
@@ -83,18 +85,27 @@ class Fields {
     head: ArrayBuffer | undefined,
   ): Tree {
     const inline = head === undefined ? undefined : Page.decode(bytes(head));
-    return new Tree(
-      async (id) => {
-        if (inline !== undefined && equal(id, inline.id)) return inline;
+    const pages: Pages = {
+      read: async ({ id }) => {
+        if (inline !== undefined && equal(id, inline.id)) return bytes(head ?? new ArrayBuffer(0));
         const page = await this.db
           .query("protoPages")
           .withIndex("by_field_and_id", (q) => q.eq("field", field).eq("id", buffer(id)))
           .first();
         if (page === null) throw new EmbeddedInvariantError("proto: a page the tree names");
-        const decoded = Page.decode(bytes(page.data));
-        this.loaded.set(decoded.key, page._id);
-        return decoded;
+        this.loaded.set(Hex.encode(id), page._id);
+        return bytes(page.data);
       },
+      write: async () => {
+        throw new EmbeddedInvariantError("proto: a page written through a read");
+      },
+      delete: async () => {
+        throw new EmbeddedInvariantError("proto: a page deleted through a read");
+      },
+    };
+    return new Tree(
+      pages,
+      { field: new TextEncoder().encode(field) },
       top === undefined ? undefined : { id: bytes(top.id), level: top.level },
       count,
     );
@@ -399,7 +410,7 @@ class Copy {
     // The batch holding `seq` is one log page.
     if (holding.to !== seq)
       for (const row of await new Log(this.db, this.field).range(holding.from, seq))
-        for (const change of Push.changes(Entry.decode(row.entry).ops))
+        for (const change of Push.changes(decodeEntry(row.entry).ops))
           delta = delta.compose(Delta.of(change));
     return delta.apply(base.text);
   }
@@ -1285,7 +1296,7 @@ export const open = mutation({
         .first();
       if (queued === null) held.push(counter);
     }
-    return { hold, seq: doc.seq, root: buffer(Digest.root(top)), count: doc.count, held };
+    return { hold, seq: doc.seq, root: buffer(Digest.text(top)), count: doc.count, held };
   },
 });
 
@@ -1388,7 +1399,7 @@ export const stats = query({
       floor: doc.floor,
       dropped: doc.dropped,
       root: buffer(
-        Digest.root(
+        Digest.text(
           doc.top === undefined ? undefined : { id: bytes(doc.top.id), level: doc.top.level },
         ),
       ),

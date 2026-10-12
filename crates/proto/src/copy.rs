@@ -10,7 +10,7 @@ use std::sync::Arc;
 use lsm::{Batch, Engine, Order};
 
 use crate::device::Error;
-use sequence::text::op::Change;
+use sequence::Change;
 
 /// A chunk's bytes once it splits, and the size the copy is written in.
 const MAX: usize = 8 * 1024;
@@ -170,6 +170,7 @@ impl Copy {
                     }
                 }
             }
+            _ => return Err(Error::Mismatch("a change a text copy does not hold")),
         }
         Ok(())
     }

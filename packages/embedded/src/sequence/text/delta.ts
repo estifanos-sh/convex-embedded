@@ -1,10 +1,14 @@
 /**
  * A text change as retained, inserted and deleted runs of scalars, composable: the deployment's
- * copy of a field's text is a base and composed deltas in levels (`component/proto.ts`), so a push
+ * copy of a field's text is a base and composed deltas in levels (the component's copy), so a push
  * writes its change and a handler's read of the whole value reads a bounded number of documents.
  */
-import { Bytes, Read } from "./codec";
-import type { Change } from "./op";
+import { Reader } from "../../lib/reader";
+import { Writer as Bytes } from "../../lib/writer";
+import type { Change } from "../op";
+
+/** A text field's change at its root: an insertion or a deletion. */
+export type Text = Extract<Change, { readonly kind: "insert" | "delete" }>;
 
 export type Step =
   | { readonly kind: "retain"; readonly n: number }
@@ -48,7 +52,8 @@ class Cursor {
 
   /** At most `n` scalars of the current step. */
   take(n: number): Step {
-    const step = this.steps[this.#at] as Step;
+    const step = this.steps[this.#at];
+    if (step === undefined) return { kind: "retain", n: 0 };
     const left = step.n - this.#offset;
     const k = Math.min(n, left);
     let piece: Step;
@@ -68,7 +73,7 @@ export class Delta {
   readonly steps: Step[] = [];
 
   /** A canonical or authored change at its rank, as a delta. */
-  static of(change: Change): Delta {
+  static of(change: Text): Delta {
     const delta = new Delta();
     delta.push({ kind: "retain", n: change.rank });
     if (change.kind === "delete") delta.push({ kind: "delete", n: change.len });
@@ -149,27 +154,27 @@ export class Delta {
   }
 
   encode(): Uint8Array {
-    const out = new Bytes();
-    out.u64(this.steps.length);
-    for (const step of this.steps) {
-      out.byte(step.kind === "retain" ? 0 : step.kind === "insert" ? 1 : 2);
-      if (step.kind === "insert") out.str(step.text);
-      else out.u64(step.n);
-    }
-    return out.finish();
+    return Bytes.encode((out) => {
+      out.count(this.steps.length);
+      for (const step of this.steps) {
+        out.byte(step.kind === "retain" ? 0 : step.kind === "insert" ? 1 : 2);
+        if (step.kind === "insert") out.str(step.text);
+        else out.u64(BigInt(step.n));
+      }
+    });
   }
 
   static decode(bytes: Uint8Array): Delta {
-    const read = new Read(bytes);
+    const reader = new Reader(bytes);
     const delta = new Delta();
-    for (let count = read.u64(), at = 0; at < count; at++) {
-      const tag = read.byte();
+    for (let count = reader.count(), at = 0; at < count; at++) {
+      const tag = reader.tag(3);
       if (tag === 1) {
-        const text = read.str();
+        const text = reader.str();
         delta.steps.push({ kind: "insert", n: scalars(text), text });
-      } else delta.steps.push({ kind: tag === 0 ? "retain" : "delete", n: read.u64() });
+      } else delta.steps.push({ kind: tag === 0 ? "retain" : "delete", n: Number(reader.u64()) });
     }
-    read.finish();
+    reader.finish();
     return delta;
   }
 }

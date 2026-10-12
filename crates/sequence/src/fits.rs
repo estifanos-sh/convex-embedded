@@ -1,0 +1,171 @@
+//! Whether a field's written value fits a Convex document's bounds as it will render (AGENTS.md
+//! "Bounds", `fits`): its Convex JSON at most `documentBytes`, measured as
+//! `JSON.stringify(convexToJson(value))` writes it, each object at most `objectFields` fields and
+//! each array at most `arrayItems` items. A list item or tree node the write places renders with the
+//! `_id` it mints, and a node with its `children`, so both count where the written value leaves
+//! them out. Walked without recursion and stopped at the first bound crossed, so an oversized value
+//! costs the bound, not its size. `packages/embedded/src/sequence/fits.ts` measures the same.
+
+use std::fmt::Write as _;
+
+use value::{Limits, Value};
+
+use crate::error::Error;
+use crate::schema::Kind;
+
+/// `,"_id":"…"`: a comma, the quoted key and its colon, and 34 base64url characters quoted.
+const ID: usize = 1 + 5 + 1 + 36;
+/// `,"children":[]`.
+const CHILDREN: usize = 1 + 10 + 1 + 2;
+
+pub struct Fits {
+    bytes: usize,
+}
+
+/// A value to measure, and the kind its schema declares for it, when it declares one.
+type Visit<'v, 'k> = (&'v Value, Option<&'k Kind>);
+
+impl Fits {
+    /// Refuses `written` past a bound, `limitExceeded`, naming the bound.
+    pub fn check(kind: &Kind, written: &Value) -> Result<(), Error> {
+        let mut fits = Self { bytes: 0 };
+        let mut stack: Vec<Visit<'_, '_>> = vec![(written, Some(kind))];
+        while let Some((value, kind)) = stack.pop() {
+            fits.bytes += Self::node(value);
+            match value {
+                Value::Array(items) => {
+                    if items.len() > Limits::ARRAY_ITEMS {
+                        return Err(Error::limit(format!(
+                            "a field's array holds more than {} items",
+                            Limits::ARRAY_ITEMS
+                        )));
+                    }
+                    let item = kind.and_then(Kind::item);
+                    let tree = matches!(kind, Some(Kind::Tree(_)));
+                    for value in items {
+                        let mut fields = 0;
+                        if let (Some(Kind::Map(_)), Value::Object(object)) = (item, value) {
+                            if !object.contains_key("_id") {
+                                fits.bytes += ID;
+                                fields += 1;
+                            }
+                            if tree && !object.contains_key("children") {
+                                fits.bytes += CHILDREN;
+                                fields += 1;
+                            }
+                            if object.len() + fields > Limits::OBJECT_FIELDS {
+                                return Err(Self::fields());
+                            }
+                        }
+                        stack.push((value, if tree { kind } else { item }));
+                    }
+                }
+                Value::Object(object) => {
+                    if object.len() > Limits::OBJECT_FIELDS {
+                        return Err(Self::fields());
+                    }
+                    for (key, field) in object {
+                        // A tree's node is visited under the tree's kind: its `children` are the tree's.
+                        let nested = match kind {
+                            Some(Kind::Tree(_)) if key == "children" => kind,
+                            Some(Kind::Tree(item)) => item.field(key),
+                            Some(kind) => kind.field(key),
+                            None => None,
+                        };
+                        stack.push((field, nested));
+                    }
+                }
+                _ => {}
+            }
+            if fits.bytes > Limits::DOCUMENT_BYTES {
+                return Err(Error::limit(format!(
+                    "a field's value is more than {} bytes of JSON",
+                    Limits::DOCUMENT_BYTES
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fields() -> Error {
+        Error::limit(format!(
+            "a field's object holds more than {} fields",
+            Limits::OBJECT_FIELDS
+        ))
+    }
+
+    /// What `value` adds to its JSON beside its items' and fields' values.
+    fn node(value: &Value) -> usize {
+        match value {
+            Value::Null | Value::Boolean(true) => 4,
+            Value::Boolean(false) => 5,
+            Value::Int64(_) => Self::tagged("$integer", 8),
+            Value::Float64(number) => Self::number(*number).unwrap_or(Self::tagged("$float", 8)),
+            Value::String(text) => Self::quoted(text),
+            Value::Bytes(bytes) => Self::tagged("$bytes", bytes.len()),
+            Value::Array(items) => 2 + items.len().saturating_sub(1),
+            Value::Object(fields) => {
+                2 + fields.len().saturating_sub(1)
+                    + fields
+                        .keys()
+                        .map(|key| Self::quoted(key) + 1)
+                        .sum::<usize>()
+            }
+            Value::CommitTs => 2 + Self::quoted("$commitTs") + 1 + 4,
+        }
+    }
+
+    /// `{"<tag>":"<base64 of len bytes>"}`.
+    fn tagged(tag: &str, len: usize) -> usize {
+        2 + Self::quoted(tag) + 1 + len.div_ceil(3) * 4 + 2
+    }
+
+    /// A string's length as JSON: its UTF-8 bytes, its quotes, and each escape.
+    fn quoted(text: &str) -> usize {
+        text.bytes()
+            .map(|byte| match byte {
+                b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
+                0..0x20 => 6,
+                _ => 1,
+            })
+            .sum::<usize>()
+            + 2
+    }
+
+    /// A double's length as JavaScript's `Number.prototype.toString` writes it (ECMA-262
+    /// `Number::toString`): its shortest round-tripping digits `d₁…dₖ` and `n` with the value
+    /// `0.d₁…dₖ × 10ⁿ`, in plain decimal from 1e-7 up to 1e21 and with an exponent beyond. `None`
+    /// for what JSON has no number for: a non-finite double and negative zero.
+    fn number(value: f64) -> Option<usize> {
+        if value == 0.0 {
+            return (!value.is_sign_negative()).then_some(1);
+        }
+        if !value.is_finite() {
+            return None;
+        }
+        let mut text = String::with_capacity(32);
+        write!(text, "{:e}", value.abs()).ok()?;
+        let (mantissa, exponent) = text.split_once('e')?;
+        let k = i64::try_from(mantissa.bytes().filter(u8::is_ascii_digit).count()).ok()?;
+        let n = exponent.parse::<i64>().ok()? + 1;
+        let sign = usize::from(value < 0.0);
+        let digits = |value: i64| value.unsigned_abs().to_string().len();
+        let length = if k <= n && n <= 21 {
+            n
+        } else if 0 < n && n <= 21 {
+            k + 1
+        } else if -6 < n && n <= 0 {
+            2 - n + k
+        } else {
+            let exponent = i64::try_from(2 + digits(n - 1)).ok()?;
+            if k == 1 {
+                1 + exponent
+            } else {
+                k + 1 + exponent
+            }
+        };
+        Some(sign + usize::try_from(length).ok()?)
+    }
+}

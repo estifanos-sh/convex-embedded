@@ -14,14 +14,16 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::graph::Lv;
-use crate::id::Writer;
-use crate::log::{Edit as Event, Log};
-use crate::walker::{Length, Out, Walker};
+use value::Value;
 
-use crate::op::{path_bytes, Canon, Change, Edit, Id, Op, Path, Step};
+use crate::error::Error;
+use crate::graph::Lv;
+use crate::id::{Id, Writer};
+use crate::log::{Edit as Event, Log};
+use crate::op::{Canon, Change, Edit, Op, Path, Step};
 use crate::schema::Kind;
-use crate::state::{child, kind_at, Container, State};
+use crate::state::{Container, State};
+use crate::walker::{Length, Out, Walker};
 
 /// What a lane's event inserts: a scalar and its character, or a placement of an item.
 #[derive(Clone, Debug)]
@@ -119,7 +121,7 @@ struct Cursor {
 type Left = Option<(Option<Id>, Option<Id>)>;
 
 /// One of the sequencer's repairs, applied and emitted.
-type Put<'a> = &'a mut dyn FnMut(&mut State, Canon, &mut Vec<Canon>) -> Result<(), String>;
+type Put<'a> = &'a mut dyn FnMut(&mut State, Canon, &mut Vec<Canon>) -> Result<(), Error>;
 
 #[derive(Default)]
 struct Settle {
@@ -253,6 +255,15 @@ pub struct Lanes<'p> {
 }
 
 impl<'p> Lanes<'p> {
+    /// A count's difference as the double its sum is.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a write law difference is an integer below 2^53"
+    )]
+    const fn float(delta: i64) -> f64 {
+        delta as f64
+    }
+
     #[must_use]
     pub const fn new(pinned: &'p State, writer: Writer) -> Self {
         Self {
@@ -264,7 +275,7 @@ impl<'p> Lanes<'p> {
     }
 
     fn lane(&mut self, path: &Path, parent: Option<Id>) -> (&mut Lane, Key) {
-        let key = (path_bytes(path), parent);
+        let key = (Step::bytes(path), parent);
         let pinned = self.pinned;
         let lane = self.held.entry(key.clone()).or_insert_with(|| Lane {
             log: Log::new(),
@@ -422,21 +433,21 @@ impl<'p> Lanes<'p> {
         mine: Option<Option<u64>>,
         emit: &mut Vec<Canon>,
         fixes: &mut Vec<Fix>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Error> {
         let mut cursor = Cursor {
             base: own.base,
             last: BTreeMap::new(),
             edited: BTreeSet::new(),
         };
         let mut index = 0u32;
-        let mut put = |z: &mut State, canon: Canon, emit: &mut Vec<Canon>| -> Result<(), String> {
+        let mut put = |z: &mut State, canon: Canon, emit: &mut Vec<Canon>| -> Result<(), Error> {
             z.apply(&canon, (order, index))?;
             index += 1;
             emit.push(canon);
             Ok(())
         };
         for fix in &own.fixes {
-            let key = (path_bytes(&fix.path), fix.parent);
+            let key = (Step::bytes(&fix.path), fix.parent);
             self.lane(&fix.path, fix.parent);
             self.ensure(&key);
             let (key, last) = self.fix_event(&mut cursor, fix);
@@ -446,14 +457,14 @@ impl<'p> Lanes<'p> {
             }
         }
         let mut clock = own.clock;
-        let mut fresh: HashMap<Id, crate::value::Value> = HashMap::new();
+        let mut fresh: HashMap<Id, Value> = HashMap::new();
         let mut settle = Settle::default();
         for edit in &own.edits {
             let path = &edit.path;
             if !holds(z, edit) {
-                return Err(format!(
-                    "kinds: an edit names what the state does not hold: {edit:?}"
-                ));
+                return Err(Error::mismatch(format!(
+                    "an edit names what the state does not hold: {edit:?}"
+                )));
             }
             match &edit.change {
                 Change::Place { values, .. } => {
@@ -481,7 +492,7 @@ impl<'p> Lanes<'p> {
             }
             let retract = matches!(edit.change, Change::Retract { .. });
             for (parent, event) in events(edit, &mut clock, own.writer) {
-                let key = (path_bytes(path), parent);
+                let key = (Step::bytes(path), parent);
                 self.lane(path, parent);
                 self.ensure(&key);
                 let (key, last) = self.edit_event(&mut cursor, path, parent, event);
@@ -507,10 +518,10 @@ impl<'p> Lanes<'p> {
                                 value: value.clone(),
                                 first: z
                                     .id(path, None, start)
-                                    .ok_or("kinds: a mark past the end")?,
+                                    .ok_or_else(|| Error::mismatch("a mark past the end"))?,
                                 last: z
                                     .id(path, None, end - 1)
-                                    .ok_or("kinds: a mark past the end")?,
+                                    .ok_or_else(|| Error::mismatch("a mark past the end"))?,
                             },
                             fixup: false,
                         };
@@ -570,7 +581,7 @@ impl<'p> Lanes<'p> {
                         Canon {
                             path: path.clone(),
                             op: Op::Count {
-                                value: held + delta,
+                                value: held + Self::float(*delta),
                             },
                             fixup: false,
                         },
@@ -632,7 +643,7 @@ impl<'p> Lanes<'p> {
         }
         if !view {
             for (path, id, left) in &settle.moved {
-                let tree = matches!(kind_at(&z.kind, path), Some(Kind::Tree(_)));
+                let tree = matches!(Kind::at(&z.kind, path), Some(Kind::Tree(_)));
                 if !tree || !cycles(z, path, id) {
                     continue;
                 }
@@ -697,13 +708,14 @@ impl<'p> Lanes<'p> {
         put: Put<'_>,
         emit: &mut Vec<Canon>,
         fixes: &mut Vec<Fix>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Error> {
         let canon = Canon {
             path: path.clone(),
             op,
             fixup: true,
         };
-        let (parent, event) = event_of(&canon).ok_or("kinds: a repair that is no placement")?;
+        let (parent, event) =
+            event_of(&canon).ok_or_else(|| Error::mismatch("a repair that is no placement"))?;
         if let Op::Unplace { rank, retract, .. } = &canon.op {
             if view {
                 fixes.push(Fix {
@@ -771,12 +783,15 @@ fn outcome(
     parent: Option<Id>,
     out: &Out<Atom>,
     retract: bool,
-    fresh: &HashMap<Id, crate::value::Value>,
-) -> Result<Canon, String> {
+    fresh: &HashMap<Id, Value>,
+) -> Result<Canon, Error> {
     let text = matches!(z.get(path), Some(Container::Text(_)));
     let op = match out {
         Out::Insert { pos, content } => {
-            let first = content.first().ok_or("kinds: an empty insert")?.id;
+            let first = content
+                .first()
+                .ok_or_else(|| Error::mismatch("an empty insert"))?
+                .id;
             if text {
                 Op::Insert {
                     rank: *pos,
@@ -798,10 +813,10 @@ fn outcome(
         }
         Out::Delete { pos, len } => {
             let first = z.id(path, parent.as_ref(), *pos).ok_or_else(|| {
-                format!(
-                    "kinds: a delete past the end ({pos}+{len} of {} under {parent:?} at {path:?})",
+                Error::mismatch(format!(
+                    "a delete past the end ({pos}+{len} of {} under {parent:?} at {path:?})",
                     z.len(path, parent.as_ref())
-                )
+                ))
             })?;
             if text {
                 Op::Delete {
@@ -838,12 +853,16 @@ fn holds(z: &State, edit: &Edit) -> bool {
         Change::Place { parent, .. } | Change::Retract { parent, .. } => vec![*parent],
         _ => Vec::new(),
     };
+    let item = |id: Id| {
+        z.get(&Step::child(&edit.path, Step::Item(id))).is_some()
+            || z.plain(&Step::child(&edit.path, Step::Item(id))).is_some()
+    };
     z.get(&edit.path).is_some()
-        && named.is_none_or(|id| z.get(&child(&edit.path, Step::Item(id))).is_some())
-        && parents
-            .into_iter()
-            .flatten()
-            .all(|parent| z.get(&child(&edit.path, Step::Item(parent))).is_some())
+        && named.is_none_or(item)
+        && parents.into_iter().flatten().all(|parent| {
+            z.get(&Step::child(&edit.path, Step::Item(parent)))
+                .is_some()
+        })
 }
 
 /// Whether `node` is under `ancestor` in the tree at `path`.
@@ -878,10 +897,10 @@ fn cycles(z: &State, path: &Path, node: &Id) -> bool {
 /// does when no other writer's entry stands past its base (`B` is the head, protocol §4.2). No
 /// walker runs, and there is nothing for the sequencer to settle.
 #[expect(clippy::too_many_lines, reason = "one arm per change")]
-pub fn direct(z: &mut State, own: &Own, order: u64, emit: &mut Vec<Canon>) -> Result<(), String> {
+pub fn direct(z: &mut State, own: &Own, order: u64, emit: &mut Vec<Canon>) -> Result<(), Error> {
     let mut index = 0u32;
     let mut clock = own.clock;
-    let missing = || "kinds: an edit past the end".to_owned();
+    let missing = || Error::mismatch("an edit past the end");
     for edit in &own.edits {
         let path = &edit.path;
         let mut ops: Vec<Op> = Vec::new();
@@ -990,7 +1009,7 @@ pub fn direct(z: &mut State, own: &Own, order: u64, emit: &mut Vec<Canon>) -> Re
                     _ => 0.0,
                 };
                 ops.push(Op::Count {
-                    value: held + delta,
+                    value: held + Lanes::float(*delta),
                 });
             }
             Change::Cell { value } => ops.push(Op::Cell {

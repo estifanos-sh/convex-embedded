@@ -51,4 +51,9 @@ export const LIMITS_DECLARATION = {
   witnessChanges: 1024,
   mergeWitnesses: 8192,
   fieldDepth: 16,
+  /**
+   * The sequenced protocol's bound on one record: the edits it carries across its fields (spec
+   * §2.4, `K`). It replaces `groupCommands` when the sequenced protocol cuts over.
+   */
+  recordCommands: 256,
 } as const;

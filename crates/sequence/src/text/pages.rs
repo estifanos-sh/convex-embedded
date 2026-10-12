@@ -1,18 +1,21 @@
-//! Protocol v19's `Pages` (§P3) as a text field's visible tree (§2.5): content-addressed pages,
+//! A text field's visible tree (§2.5, §P3): content-addressed pages,
 //! each named by its visible digest (a text field keeps no sidecars, so the digest names the
 //! page's whole content). A page closes after an item whose key's level exceeds the page's, so the
 //! tree's shape is a function of the visible leaves alone, and an edit rewrites only the pages on
 //! its path and the run of pages its boundaries moved: O(changed · log n) pages read, hashed and
-//! written. `sequence/proto/pages.ts` is the deployment's, held to the same digests.
+//! written. Pages are read and written through the store's port (`store`). `packages/embedded/src/
+//! sequence/text/pages.ts` is the deployment's, held to the same digests.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use value::{Reader, Refusal, Writer as Bytes};
 
-use crate::id::{Scalar, Writer, WRITER};
-use crate::text::visible::{Digest, Run, Runs};
-use crate::Error;
+use crate::digest::Digest;
+use crate::error::Error;
+use crate::id::{Id as Scalar, Writer, WRITER};
+use crate::store::{Pages, Scope, StoreKey};
+use crate::text::visible::{Run, Runs};
 
 pub type Id = [u8; 32];
 
@@ -42,9 +45,7 @@ impl Items {
     /// Whether the last item closes a page at `level`.
     fn closed(&self, level: u8) -> bool {
         match self {
-            Self::Leaves(leaves) => leaves
-                .last()
-                .is_some_and(|leaf| Digest::level(&leaf.first.bytes()) > level),
+            Self::Leaves(leaves) => leaves.last().is_some_and(|leaf| leaf.level() > level),
             Self::Children(children) => children.last().is_some_and(|child| child.lvl > level),
         }
     }
@@ -64,11 +65,9 @@ impl Page {
     pub fn new(level: u8, items: Items) -> Self {
         let (digests, count, lvl): (Vec<Id>, u32, u8) = match &items {
             Items::Leaves(leaves) => (
-                leaves.iter().map(Digest::leaf).collect(),
+                leaves.iter().map(Run::digest).collect(),
                 leaves.iter().map(Run::len).sum(),
-                leaves
-                    .last()
-                    .map_or(0, |leaf| Digest::level(&leaf.first.bytes())),
+                leaves.last().map_or(0, Run::level),
             ),
             Items::Children(children) => (
                 children.iter().map(|child| child.id).collect(),
@@ -111,7 +110,7 @@ impl Page {
                 }
                 out.count(writers.len());
                 for writer in &writers {
-                    out.bytes(&writer.0);
+                    out.raw(&writer.0);
                 }
                 out.count(leaves.len());
                 let mut clocks = vec![0u64; writers.len()];
@@ -129,7 +128,7 @@ impl Page {
             Items::Children(children) => {
                 out.count(children.len());
                 for child in children {
-                    out.bytes(&child.id);
+                    out.raw(&child.id);
                     out.u32(child.count);
                     out.byte(child.lvl);
                 }
@@ -144,12 +143,7 @@ impl Page {
         let items = if level == 0 {
             let mut writers = Vec::new();
             for _ in 0..reader.count()? {
-                let at = reader.at();
-                let writer: [u8; WRITER] = reader
-                    .slice()?
-                    .try_into()
-                    .map_err(|_| reader.refusal_at(at, "a writer"))?;
-                writers.push(Writer(writer));
+                writers.push(Writer(reader.array::<WRITER>()?));
             }
             let count = reader.count()?;
             let mut leaves = Vec::with_capacity(count.min(1024));
@@ -172,13 +166,8 @@ impl Page {
             let count = reader.count()?;
             let mut children = Vec::with_capacity(count.min(1024));
             for _ in 0..count {
-                let at = reader.at();
-                let id: Id = reader
-                    .slice()?
-                    .try_into()
-                    .map_err(|_| reader.refusal_at(at, "a page id"))?;
                 children.push(Child {
-                    id,
+                    id: reader.array::<32>()?,
                     count: reader.u32()?,
                     lvl: reader.byte()?,
                 });
@@ -197,7 +186,7 @@ impl Page {
             Items::Leaves(leaves) => {
                 let mut open = Vec::new();
                 for leaf in leaves {
-                    let closes = Digest::level(&leaf.first.bytes()) > level;
+                    let closes = leaf.level() > level;
                     open.push(leaf);
                     if closes {
                         pages.push(Self::new(level, Items::Leaves(std::mem::take(&mut open))));
@@ -225,35 +214,11 @@ impl Page {
     }
 }
 
-/// Runs joined where id-consecutive and cut into leaves at offsets that are multiples of 256.
-#[must_use]
-pub fn leaves(runs: &[Run]) -> Vec<Run> {
-    let mut joined: Vec<Run> = Vec::new();
-    for run in runs {
-        if run.is_empty() {
-            continue;
-        }
-        match joined.last_mut() {
-            Some(last) if last.joins(run) => last.text.push_str(&run.text),
-            _ => joined.push(run.clone()),
-        }
-    }
-    let mut out = Vec::with_capacity(joined.len());
-    for run in &joined {
-        Digest::cut(run, &mut out);
-    }
-    out
-}
-
-/// Where a tree reads the pages it does not hold: the device's store.
-pub trait Load {
-    fn load(&self, id: &Id) -> Result<Page, Error>;
-}
-
 /// A text field's visible tree while it is edited: the pages read and written so far, and the
 /// stored pages its edits superseded.
 pub struct Tree<'a> {
-    load: &'a dyn Load,
+    pages: &'a dyn Pages,
+    scope: Scope,
     top: Option<(Id, u8)>,
     count: u32,
     cache: HashMap<Id, Rc<Page>>,
@@ -263,9 +228,10 @@ pub struct Tree<'a> {
 
 impl<'a> Tree<'a> {
     #[must_use]
-    pub fn new(load: &'a dyn Load, top: Option<(Id, u8)>, count: u32) -> Self {
+    pub fn new(pages: &'a dyn Pages, scope: Scope, top: Option<(Id, u8)>, count: u32) -> Self {
         Self {
-            load,
+            pages,
+            scope,
             top,
             count,
             cache: HashMap::new(),
@@ -286,7 +252,29 @@ impl<'a> Tree<'a> {
 
     #[must_use]
     pub fn root(&self) -> [u8; 32] {
-        Digest::root(self.top)
+        Digest::text(self.top)
+    }
+
+    /// Write the pages the tree reaches that its edits made, and delete the stored pages it no
+    /// longer reaches.
+    pub fn flush(&self, pages: &mut dyn Pages) -> Result<(), Error> {
+        let (written, dropped) = self.changes();
+        for page in written {
+            pages.write(
+                StoreKey {
+                    scope: self.scope.clone(),
+                    id: page.id,
+                },
+                page.encode(),
+            )?;
+        }
+        for id in dropped {
+            pages.delete(&StoreKey {
+                scope: self.scope.clone(),
+                id,
+            })?;
+        }
+        Ok(())
     }
 
     /// The pages written that the tree still reaches, and the stored pages it no longer does.
@@ -310,7 +298,15 @@ impl<'a> Tree<'a> {
         if let Some(page) = self.cache.get(id) {
             return Ok(Rc::clone(page));
         }
-        let page = Rc::new(self.load.load(id)?);
+        let key = StoreKey {
+            scope: self.scope.clone(),
+            id: *id,
+        };
+        let bytes = self
+            .pages
+            .read(&key)?
+            .ok_or_else(|| Error::mismatch("a page the tree names"))?;
+        let page = Rc::new(Page::decode(&bytes)?);
         self.cache.insert(*id, Rc::clone(&page));
         Ok(page)
     }
@@ -331,12 +327,14 @@ impl<'a> Tree<'a> {
     /// The page at `level` holding scalar `rank` (the last page for `rank == count`) and the
     /// rank its first scalar has.
     fn at(&mut self, level: u8, rank: u32) -> Result<(Rc<Page>, u32), Error> {
-        let (id, _) = self.top.ok_or(Error::Mismatch("a page of an empty tree"))?;
+        let (id, _) = self
+            .top
+            .ok_or_else(|| Error::mismatch("a page of an empty tree"))?;
         let mut page = self.page(&id)?;
         let mut start = 0u32;
         while page.level > level {
             let Items::Children(children) = &page.items else {
-                return Err(Error::Mismatch("a leaf page above level 0"));
+                return Err(Error::mismatch("a leaf page above level 0"));
             };
             let mut chosen = None;
             let mut first = start;
@@ -347,7 +345,7 @@ impl<'a> Tree<'a> {
                 }
                 first += child.count;
             }
-            let id = chosen.ok_or(Error::Mismatch("an empty page"))?;
+            let id = chosen.ok_or_else(|| Error::mismatch("an empty page"))?;
             start = first;
             page = self.page(&id)?;
         }
@@ -374,7 +372,7 @@ impl<'a> Tree<'a> {
         }
         let (page, start) = self.at(0, rank)?;
         let Items::Leaves(leaves) = &page.items else {
-            return Err(Error::Mismatch("a child page at level 0"));
+            return Err(Error::mismatch("a child page at level 0"));
         };
         Ok(Runs(leaves.clone()).id(rank - start))
     }
@@ -387,7 +385,7 @@ impl<'a> Tree<'a> {
         while at < end {
             let (page, start) = self.at(0, at)?;
             let Items::Leaves(leaves) = &page.items else {
-                return Err(Error::Mismatch("a child page at level 0"));
+                return Err(Error::mismatch("a child page at level 0"));
             };
             let mut first = start;
             for leaf in leaves {
@@ -428,7 +426,7 @@ impl<'a> Tree<'a> {
         let inserted: u32 = runs.iter().map(Run::len).sum();
         let total = self.count;
         let Some((_, top)) = self.top else {
-            let pages = Page::chunk(0, Items::Leaves(leaves(runs)));
+            let pages = Page::chunk(0, Items::Leaves(Runs::leaves(runs)));
             self.count = inserted;
             return self.settle(0, pages);
         };
@@ -447,7 +445,7 @@ impl<'a> Tree<'a> {
             region.insert(at, run.first, &run.text);
             at += run.len();
         }
-        let mut items = Items::Leaves(leaves(&region.0));
+        let mut items = Items::Leaves(Runs::leaves(&region.0));
         let mut level = 0u8;
         loop {
             while !items.closed(level) && b < total {
@@ -459,7 +457,7 @@ impl<'a> Tree<'a> {
                     (Items::Children(into), Items::Children(from)) => {
                         into.extend(from.iter().cloned());
                     }
-                    _ => return Err(Error::Mismatch("pages of two kinds at one level")),
+                    _ => return Err(Error::mismatch("pages of two kinds at one level")),
                 }
             }
             let fresh = Page::chunk(level, items);
@@ -474,7 +472,7 @@ impl<'a> Tree<'a> {
             for parent in parents {
                 self.supersede(parent.id);
                 let Items::Children(held) = &parent.items else {
-                    return Err(Error::Mismatch("a leaf page above level 0"));
+                    return Err(Error::mismatch("a leaf page above level 0"));
                 };
                 for child in held {
                     if pos < a || pos >= b {
@@ -565,10 +563,10 @@ impl Builder {
             // leaf at most, whatever size the field typed in one run is.
             if let Some(pending) = self.pending.take() {
                 let mut cut = Vec::new();
-                Digest::cut(&pending, &mut cut);
+                pending.cut(&mut cut);
                 let last = cut.pop();
                 for leaf in cut {
-                    let lvl = Digest::level(&leaf.first.bytes());
+                    let lvl = leaf.level();
                     self.push(0, lvl, Item::Leaf(leaf));
                 }
                 self.pending = last;
@@ -578,9 +576,9 @@ impl Builder {
 
     fn flush(&mut self, run: &Run) {
         let mut cut = Vec::new();
-        Digest::cut(run, &mut cut);
+        run.cut(&mut cut);
         for leaf in cut {
-            let lvl = Digest::level(&leaf.first.bytes());
+            let lvl = leaf.level();
             self.push(0, lvl, Item::Leaf(leaf));
         }
     }

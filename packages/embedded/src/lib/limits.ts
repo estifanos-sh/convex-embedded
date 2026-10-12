@@ -24,4 +24,5 @@ export const LIMITS = {
   witnessChanges: 1024,
   mergeWitnesses: 8192,
   fieldDepth: 16,
+  recordCommands: 256,
 } as const;

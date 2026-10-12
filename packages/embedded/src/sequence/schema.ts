@@ -1,7 +1,8 @@
 /**
  * What a field declares: its root kind and, inside a map (a `doc`, a list item, a tree node), the
- * keys that hold nested kinds. Every other key of a map is plain. `crates/sequence/src/schema.rs` is
- * the same.
+ * keys that hold nested kinds. Every other key of a map is plain, and a list whose items are plain
+ * values (`e.list(v.id(...))`) holds `value` items, each its own identity.
+ * `crates/sequence/src/schema.rs` is the same.
  */
 import type { Step } from "./op";
 
@@ -13,7 +14,9 @@ export type Kind =
   | { readonly kind: "map"; readonly fields: readonly (readonly [string, Kind])[] }
   | { readonly kind: "set" }
   | { readonly kind: "count" }
-  | { readonly kind: "cell" };
+  | { readonly kind: "cell" }
+  /** A plain value: a plain-value list's item, a slot `0x00 ‖ val(v)` in its list's leaf. */
+  | { readonly kind: "value" };
 
 const TAGS = {
   text: 0x01,
@@ -24,6 +27,7 @@ const TAGS = {
   set: 0x06,
   count: 0x07,
   cell: 0x08,
+  value: 0x00,
 } as const;
 
 export class Schema {
@@ -42,6 +46,11 @@ export class Schema {
     return kind.kind === "list" || kind.kind === "tree" ? kind.item : undefined;
   }
 
+  /** Whether `kind` is a list of plain values, each its own identity. */
+  static plain(kind: Kind | undefined): boolean {
+    return kind?.kind === "list" && kind.item.kind === "value";
+  }
+
   /** The kind at `path` under `kind`. */
   static at(kind: Kind, path: readonly Step[]): Kind | undefined {
     let at: Kind | undefined = kind;
@@ -50,45 +59,5 @@ export class Schema {
       at = "key" in step ? Schema.field(at, step.key) : Schema.item(at);
     }
     return at;
-  }
-
-  /** The schemas the harness drives, by name. */
-  static named(name: string): Kind | undefined {
-    const rich: Kind = { kind: "rich" };
-    switch (name) {
-      case "text":
-        return { kind: "text" };
-      case "rich":
-        return rich;
-      case "list":
-        return { kind: "list", item: { kind: "map", fields: [["n", { kind: "count" }]] } };
-      case "tree":
-      case "cycle":
-        return { kind: "tree", item: { kind: "map", fields: [] } };
-      case "map":
-        return {
-          kind: "map",
-          fields: [
-            ["tags", { kind: "set" }],
-            ["score", { kind: "count" }],
-          ],
-        };
-      case "set":
-        return { kind: "set" };
-      case "count":
-        return { kind: "count" };
-      case "cell":
-        return { kind: "cell" };
-      case "doc":
-        return {
-          kind: "map",
-          fields: [
-            ["title", rich],
-            ["blocks", { kind: "tree", item: { kind: "map", fields: [["content", rich]] } }],
-          ],
-        };
-      default:
-        return undefined;
-    }
   }
 }

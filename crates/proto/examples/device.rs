@@ -8,7 +8,7 @@ use std::io::{BufRead, Write};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use proto::Device;
-use sequence::text::op::Entry;
+use sequence::Entry;
 use serde_json::{json, Value as Json};
 
 #[global_allocator]
@@ -52,11 +52,11 @@ fn edit(device: &mut Device, field: &str, command: &Json) -> Result<Json, String
     pending.retain(|counter| *counter != record.counter);
     Ok(json!({
         "counter": record.counter,
-        "base": record.base,
+        "base": record.fields.first().map_or(0, |write| write.base),
         "pending": pending,
         "record": STANDARD.encode(record.encode()),
         "len": device.len(field),
-        "changes": record.changes.len(),
+        "changes": record.commands(),
         "text": image,
     }))
 }

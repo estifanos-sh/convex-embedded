@@ -1,12 +1,16 @@
 //! What a field declares: its root kind and, inside a map (a `doc`, a list item, a tree node), the
-//! keys that hold nested kinds. Every other key of a map is plain.
+//! keys that hold nested kinds. Every other key of a map is plain, and a list whose items are
+//! plain values (`e.list(v.id(...))`) holds `Kind::Value` items, each its own identity.
+//! `packages/embedded/src/sequence/schema.ts` is the same.
+
+use crate::op::Step;
 
 /// A kind and its role tag in the digest (protocol §2.5).
 #[derive(Clone, Debug)]
 pub enum Kind {
     Text,
     Rich,
-    /// Items, each a map of the fields its schema declares.
+    /// Items: maps of the fields their schema declares, or plain values.
     List(Box<Kind>),
     /// Nodes, each a map, ordered under their parent.
     Tree(Box<Kind>),
@@ -14,6 +18,8 @@ pub enum Kind {
     Set,
     Count,
     Cell,
+    /// A plain value: a plain-value list's item, a slot `0x00 ‖ val(v)` in its list's leaf.
+    Value,
 }
 
 impl Kind {
@@ -28,6 +34,7 @@ impl Kind {
             Self::Set => 0x06,
             Self::Count => 0x07,
             Self::Cell => 0x08,
+            Self::Value => 0x00,
         }
     }
 
@@ -52,27 +59,22 @@ impl Kind {
         }
     }
 
-    /// The schemas the harness drives, by name.
+    /// Whether this is a list of plain values, each its own identity.
     #[must_use]
-    pub fn named(name: &str) -> Option<Self> {
-        let block = || Self::Map(vec![("content".to_owned(), Self::Rich)]);
-        Some(match name {
-            "text" => Self::Text,
-            "rich" => Self::Rich,
-            "list" => Self::List(Box::new(Self::Map(vec![("n".to_owned(), Self::Count)]))),
-            "tree" | "cycle" => Self::Tree(Box::new(Self::Map(Vec::new()))),
-            "map" => Self::Map(vec![
-                ("tags".to_owned(), Self::Set),
-                ("score".to_owned(), Self::Count),
-            ]),
-            "set" => Self::Set,
-            "count" => Self::Count,
-            "cell" => Self::Cell,
-            "doc" => Self::Map(vec![
-                ("title".to_owned(), Self::Rich),
-                ("blocks".to_owned(), Self::Tree(Box::new(block()))),
-            ]),
-            _ => return None,
-        })
+    pub const fn plain(&self) -> bool {
+        matches!(self, Self::List(item) if matches!(**item, Self::Value))
+    }
+
+    /// The kind at `path` under this one.
+    #[must_use]
+    pub fn at<'a>(&'a self, path: &[Step]) -> Option<&'a Self> {
+        let mut kind = self;
+        for step in path {
+            kind = match step {
+                Step::Key(key) => kind.field(key)?,
+                Step::Item(_) => kind.item()?,
+            };
+        }
+        Some(kind)
     }
 }

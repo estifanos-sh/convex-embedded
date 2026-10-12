@@ -21,10 +21,40 @@ use std::collections::{BTreeMap, VecDeque};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use sequence::apps::{diverge, mutate};
-use sequence::Writer;
-use sequence::{short, Deployment, Device, Entry, Kind, Outcome, Pager, Record, Value};
+mod apps;
+mod sim;
+
+use apps::{diverge, mutate};
+use sequence::{Entry, Kind, Pager, Record, Values, Writer};
 use serde_json::{json, Value as Json};
+use sim::{field, short, Deployment, Device, Outcome};
+use value::{Object, Value};
+
+type Fail = Box<dyn std::error::Error>;
+
+/// The schemas the harness drives, by name.
+fn named(name: &str) -> Option<Kind> {
+    let block = || Kind::Map(vec![("content".to_owned(), Kind::Rich)]);
+    Some(match name {
+        "text" => Kind::Text,
+        "rich" => Kind::Rich,
+        "list" => Kind::List(Box::new(Kind::Map(vec![("n".to_owned(), Kind::Count)]))),
+        "tree" | "cycle" => Kind::Tree(Box::new(Kind::Map(Vec::new()))),
+        "map" => Kind::Map(vec![
+            ("tags".to_owned(), Kind::Set),
+            ("score".to_owned(), Kind::Count),
+        ]),
+        "set" => Kind::Set,
+        "count" => Kind::Count,
+        "cell" => Kind::Cell,
+        "doc" => Kind::Map(vec![
+            ("title".to_owned(), Kind::Rich),
+            ("blocks".to_owned(), Kind::Tree(Box::new(block()))),
+        ]),
+        "ids" => Kind::List(Box::new(Kind::Value)),
+        _ => return None,
+    })
+}
 
 /// xorshift64*, the script's one source of randomness.
 struct Random(u64);
@@ -96,7 +126,7 @@ fn writer(index: usize) -> Writer {
 
 impl Run {
     fn new(kind: &str, writers: usize) -> Option<Self> {
-        let schema = Kind::named(kind)?;
+        let schema = named(kind)?;
         Some(Self {
             kind: kind.to_owned(),
             deployment: Deployment::new(schema.clone()),
@@ -110,7 +140,7 @@ impl Run {
         })
     }
 
-    fn edit(&mut self, device: usize, params: [u32; 4], divergent: bool) -> Result<(), String> {
+    fn edit(&mut self, device: usize, params: [u32; 4], divergent: bool) -> Result<(), Fail> {
         let kind = self.kind.clone();
         let made = self.devices[device].author(&|value: &Value| mutate(&kind, value, params))?;
         match made {
@@ -118,7 +148,7 @@ impl Run {
                 self.lines.push(format!(
                     "edit d={device} c={} base={} record={}",
                     record.counter,
-                    record.base,
+                    field(&record).base,
                     short(&record.encode())
                 ));
                 self.outbox[device].push_back((record, params, divergent));
@@ -128,7 +158,7 @@ impl Run {
         Ok(())
     }
 
-    fn push(&mut self, device: usize) -> Result<(), String> {
+    fn push(&mut self, device: usize) -> Result<(), Fail> {
         let Some((record, params, divergent)) = self.outbox[device].pop_front() else {
             return Ok(());
         };
@@ -164,7 +194,7 @@ impl Run {
         Ok(())
     }
 
-    fn deliver(&mut self, device: usize, count: usize) -> Result<(), String> {
+    fn deliver(&mut self, device: usize, count: usize) -> Result<(), Fail> {
         for _ in 0..count {
             let Some(message) = self.inbox[device].pop_front() else {
                 break;
@@ -187,7 +217,7 @@ impl Run {
         Ok(())
     }
 
-    fn step(&mut self, step: &[Json]) -> Result<(), String> {
+    fn step(&mut self, step: &[Json]) -> Result<(), Fail> {
         let at = |index: usize| step.get(index).and_then(Json::as_u64).unwrap_or(0);
         let device = usize::try_from(at(1)).unwrap_or(0) % self.devices.len();
         match at(0) {
@@ -200,7 +230,7 @@ impl Run {
         }
     }
 
-    fn finish(&mut self) -> Result<(), String> {
+    fn finish(&mut self) -> Result<(), Fail> {
         while self.outbox.iter().any(|outbox| !outbox.is_empty()) {
             for device in 0..self.devices.len() {
                 while !self.outbox[device].is_empty() {
@@ -243,18 +273,18 @@ impl Run {
     }
 }
 
-fn run(path: &str) -> Result<Vec<String>, String> {
+fn run(path: &str) -> Result<Vec<String>, Fail> {
     let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
     let loaded: Json = serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
     let kind = loaded["kind"].as_str().unwrap_or("text");
     let writers = usize::try_from(loaded["writers"].as_u64().unwrap_or(2)).unwrap_or(2);
     let mut state = Run::new(kind, writers).ok_or_else(|| format!("{path}: no schema {kind}"))?;
     let steps = loaded["steps"].as_array().cloned().unwrap_or_default();
-    let mut outcome = Ok(());
+    let mut outcome: Result<(), Fail> = Ok(());
     for (index, step) in steps.iter().enumerate() {
         outcome = state
             .step(step.as_array().map_or(&[][..], Vec::as_slice))
-            .map_err(|error| format!("step {index} {step}: {error}"));
+            .map_err(|error| Fail::from(format!("step {index} {step}: {error}")));
         if outcome.is_err() {
             break;
         }
@@ -270,18 +300,11 @@ fn run(path: &str) -> Result<Vec<String>, String> {
 
 /// The value a cost run seeds its field with: `size` elements of the schema's main sequence.
 fn seeded(kind: &str, size: usize) -> Value {
-    let obj = |fields: Vec<(&str, Value)>| {
-        Value::Obj(
-            fields
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), value))
-                .collect(),
-        )
-    };
+    let obj = |fields: Vec<(&str, Value)>| Value::Object(fields.into_iter().collect());
     let rich = |text: String| {
         obj(vec![
-            ("marks", Value::Arr(Vec::new())),
-            ("text", Value::Str(text)),
+            ("marks", Value::Array(Vec::new())),
+            ("text", Value::String(text)),
         ])
     };
     let letters = |count: usize| -> String {
@@ -290,14 +313,14 @@ fn seeded(kind: &str, size: usize) -> Value {
             .collect()
     };
     match kind {
-        "text" => Value::Str(letters(size)),
+        "text" => Value::String(letters(size)),
         "rich" => rich(letters(size)),
-        "list" => Value::Arr(
+        "list" => Value::Array(
             (0..size)
                 .map(|at| {
                     obj(vec![
-                        ("n", Value::Num(0.0)),
-                        ("v", Value::Num((at % 100) as f64)),
+                        ("n", Value::Float64(0.0)),
+                        ("v", Value::Float64((at % 100) as f64)),
                     ])
                 })
                 .collect(),
@@ -306,11 +329,11 @@ fn seeded(kind: &str, size: usize) -> Value {
             let width = (size as f64).sqrt().ceil() as usize;
             let node = |at: usize, children: Vec<Value>| {
                 obj(vec![
-                    ("children", Value::Arr(children)),
-                    ("v", Value::Num((at % 100) as f64)),
+                    ("children", Value::Array(children)),
+                    ("v", Value::Float64((at % 100) as f64)),
                 ])
             };
-            Value::Arr(
+            Value::Array(
                 (0..width)
                     .map(|at| {
                         node(
@@ -324,26 +347,30 @@ fn seeded(kind: &str, size: usize) -> Value {
             )
         }
         "map" => {
-            let mut fields: BTreeMap<String, Value> = (0..size)
-                .map(|at| (format!("k{at}"), Value::Num((at % 100) as f64)))
+            let mut fields: Object = (0..size)
+                .map(|at| (format!("k{at}"), Value::Float64((at % 100) as f64)))
                 .collect();
-            fields.insert("score".to_owned(), Value::Num(0.0));
-            fields.insert("tags".to_owned(), Value::Arr(Vec::new()));
-            Value::Obj(fields)
+            fields.insert("score", Value::Float64(0.0));
+            fields.insert("tags", Value::Array(Vec::new()));
+            Value::Object(fields)
         }
-        "set" => Value::Arr((0..size).map(|at| Value::Num((at + 100) as f64)).collect()),
-        "count" => Value::Num(size as f64),
-        "cell" => Value::Num(1.0),
+        "set" => Value::Array(
+            (0..size)
+                .map(|at| Value::Float64((at + 100) as f64))
+                .collect(),
+        ),
+        "count" => Value::Float64(size as f64),
+        "cell" => Value::Float64(1.0),
         "doc" => obj(vec![
             (
                 "blocks",
-                Value::Arr(
+                Value::Array(
                     (0..size / 10)
                         .map(|_| {
                             obj(vec![
-                                ("children", Value::Arr(Vec::new())),
+                                ("children", Value::Array(Vec::new())),
                                 ("content", rich(letters(10))),
-                                ("type", Value::str("p")),
+                                ("type", Value::String("p".to_owned())),
                             ])
                         })
                         .collect(),
@@ -422,8 +449,8 @@ fn pages(deployment: &Deployment) -> BTreeMap<[u8; 32], usize> {
 }
 
 #[expect(clippy::too_many_lines, reason = "one cost run, end to end")]
-fn cost(kind: &str, size: usize, edits: u64, seed: u64) -> Result<Vec<Json>, String> {
-    let schema = Kind::named(kind).ok_or("no such schema")?;
+fn cost(kind: &str, size: usize, edits: u64, seed: u64) -> Result<Vec<Json>, Fail> {
+    let schema = named(kind).ok_or("no such schema")?;
     let mut deployment = Deployment::new(schema.clone());
     let mut a = Device::new(schema.clone(), writer(0));
     let mut b = Device::new(schema, writer(1));
@@ -544,8 +571,8 @@ fn pipeline(
     edits: u64,
     lag: usize,
     batch: bool,
-) -> Result<Vec<Json>, String> {
-    let schema = Kind::named(kind).ok_or("no such schema")?;
+) -> Result<Vec<Json>, Fail> {
+    let schema = named(kind).ok_or("no such schema")?;
     let mut deployment = Deployment::new(schema.clone());
     let mut a = Device::new(schema.clone(), writer(0));
     let mut b = Device::new(schema, writer(1));
@@ -633,7 +660,7 @@ fn probe_edit(
     device: &mut Device,
     name: &str,
     edit: &dyn Fn(&Value) -> Value,
-) -> Result<Json, String> {
+) -> Result<Json, Fail> {
     let start = Instant::now();
     let record = device
         .author(edit)?
@@ -662,14 +689,14 @@ fn probe_edit(
 /// Edits the random mix does not isolate: a subtree moved whole, and a rich text holding many
 /// marks.
 #[expect(clippy::too_many_lines, reason = "each probe's edit spelled out")]
-fn probe(size: usize) -> Result<Vec<Json>, String> {
+fn probe(size: usize) -> Result<Vec<Json>, Fail> {
     let mut out = Vec::new();
-    let tree = Kind::named("tree").ok_or("no tree")?;
+    let tree = named("tree").ok_or("no tree")?;
     let mut deployment = Deployment::new(tree.clone());
     let mut device = Device::new(tree, writer(0));
     let seed = seeded("tree", size);
     probe_edit(&mut deployment, &mut device, "seed", &|_| seed.clone())?;
-    let roots = |value: &Value| value.items().to_vec();
+    let roots = |value: &Value| Values::items(value).to_vec();
     out.push(probe_edit(
         &mut deployment,
         &mut device,
@@ -677,23 +704,23 @@ fn probe(size: usize) -> Result<Vec<Json>, String> {
         &|value| {
             let mut nodes = roots(value);
             let mut first = nodes[0].clone();
-            let Value::Obj(fields) = &mut first else {
+            let Value::Object(fields) = &mut first else {
                 return value.clone();
             };
             let mut children = fields
                 .get("children")
-                .map_or_else(Vec::new, |held| held.items().to_vec());
+                .map_or_else(Vec::new, |held| Values::items(held).to_vec());
             let leaf = children.remove(0);
-            fields.insert("children".to_owned(), Value::Arr(children));
+            fields.insert("children".to_owned(), Value::Array(children));
             nodes[0] = first;
-            if let Value::Obj(target) = &mut nodes[1] {
+            if let Value::Object(target) = &mut nodes[1] {
                 let mut moved = target
                     .get("children")
-                    .map_or_else(Vec::new, |held| held.items().to_vec());
+                    .map_or_else(Vec::new, |held| Values::items(held).to_vec());
                 moved.insert(0, leaf);
-                target.insert("children".to_owned(), Value::Arr(moved));
+                target.insert("children".to_owned(), Value::Array(moved));
             }
-            Value::Arr(nodes)
+            Value::Array(nodes)
         },
     )?);
     out.push(probe_edit(
@@ -704,7 +731,7 @@ fn probe(size: usize) -> Result<Vec<Json>, String> {
             let mut nodes = roots(value);
             let node = nodes.remove(0);
             nodes.push(node);
-            Value::Arr(nodes)
+            Value::Array(nodes)
         },
     )?);
     out.push(probe_edit(
@@ -714,18 +741,18 @@ fn probe(size: usize) -> Result<Vec<Json>, String> {
         &|value| {
             let mut nodes = roots(value);
             let node = nodes.remove(0);
-            if let Value::Obj(target) = &mut nodes[0] {
+            if let Value::Object(target) = &mut nodes[0] {
                 let mut children = target
                     .get("children")
-                    .map_or_else(Vec::new, |held| held.items().to_vec());
+                    .map_or_else(Vec::new, |held| Values::items(held).to_vec());
                 children.push(node);
-                target.insert("children".to_owned(), Value::Arr(children));
+                target.insert("children".to_owned(), Value::Array(children));
             }
-            Value::Arr(nodes)
+            Value::Array(nodes)
         },
     )?);
     for every in [0usize, 4] {
-        let rich = Kind::named("rich").ok_or("no rich")?;
+        let rich = named("rich").ok_or("no rich")?;
         let mut deployment = Deployment::new(rich.clone());
         let mut device = Device::new(rich, writer(0));
         let text: String = (0..size)
@@ -735,15 +762,15 @@ fn probe(size: usize) -> Result<Vec<Json>, String> {
             None => Vec::new(),
             Some(runs) => (0..runs)
                 .map(|run| {
-                    Value::Obj(
+                    Value::Object(
                         [
-                            ("from".to_owned(), Value::Num((run * every) as f64)),
-                            ("key".to_owned(), Value::str("b")),
+                            ("from".to_owned(), Value::Float64((run * every) as f64)),
+                            ("key".to_owned(), Value::String("b".to_owned())),
                             (
                                 "to".to_owned(),
-                                Value::Num((run * every + every / 2) as f64),
+                                Value::Float64((run * every + every / 2) as f64),
                             ),
-                            ("value".to_owned(), Value::Bool(true)),
+                            ("value".to_owned(), Value::Boolean(true)),
                         ]
                         .into_iter()
                         .collect(),
@@ -751,10 +778,10 @@ fn probe(size: usize) -> Result<Vec<Json>, String> {
                 })
                 .collect(),
         };
-        let seed = Value::Obj(
+        let seed = Value::Object(
             [
-                ("marks".to_owned(), Value::Arr(marks)),
-                ("text".to_owned(), Value::Str(text)),
+                ("marks".to_owned(), Value::Array(marks)),
+                ("text".to_owned(), Value::String(text)),
             ]
             .into_iter()
             .collect(),
@@ -784,28 +811,28 @@ fn probe(size: usize) -> Result<Vec<Json>, String> {
 
 /// The owner's mark rule, by example: one writer bolds `abcdef` while another concurrently
 /// inserts `X` inside it. The mark covers exactly what its author marked, so `X` stays plain.
-fn marks() -> Result<String, String> {
-    let rich = Kind::named("rich").ok_or("no rich")?;
+fn marks() -> Result<String, Fail> {
+    let rich = named("rich").ok_or("no rich")?;
     let mut deployment = Deployment::new(rich.clone());
     let mut a = Device::new(rich.clone(), writer(0));
     let mut b = Device::new(rich, writer(1));
     let text = |text: &str, marks: Vec<Value>| {
-        Value::Obj(
+        Value::Object(
             [
-                ("marks".to_owned(), Value::Arr(marks)),
-                ("text".to_owned(), Value::str(text)),
+                ("marks".to_owned(), Value::Array(marks)),
+                ("text".to_owned(), Value::String(text.to_owned())),
             ]
             .into_iter()
             .collect(),
         )
     };
     let bold = |from: f64, to: f64| {
-        Value::Obj(
+        Value::Object(
             [
-                ("from".to_owned(), Value::Num(from)),
-                ("key".to_owned(), Value::str("b")),
-                ("to".to_owned(), Value::Num(to)),
-                ("value".to_owned(), Value::Bool(true)),
+                ("from".to_owned(), Value::Float64(from)),
+                ("key".to_owned(), Value::String("b".to_owned())),
+                ("to".to_owned(), Value::Float64(to)),
+                ("value".to_owned(), Value::Boolean(true)),
             ]
             .into_iter()
             .collect(),

@@ -1,0 +1,131 @@
+/**
+ * Identities (protocol §2.1): a writer is a namespace byte and a 16-byte author id, and an id
+ * (a scalar, a list item or tree node, a record) is its writer and a u64 of that writer's: its
+ * clock, or its counter. An application reads a list item's or tree node's id as `_id`, the 25
+ * bytes in base64url without padding. `crates/sequence/src/id.rs` is the same.
+ */
+import { Hasher, Hex } from "../lib/digest";
+import { Domain } from "../lib/domain";
+
+export const WRITER = 17;
+export const ID = 25;
+
+const URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const DIGITS = new Map(Array.from(URL, (digit, at) => [digit, at]));
+
+export class Writer {
+  readonly hex: string;
+
+  constructor(readonly bytes: Uint8Array) {
+    this.hex = Hex.encode(bytes);
+  }
+
+  /** A replica's writer: `0x01 ‖ H(author, lp(deployment) ‖ lp(replicaId))[..16]`. */
+  static replica(deployment: string, replica: string): Writer {
+    const digest = new Hasher(Domain.AUTHOR).text(deployment).text(replica).finish();
+    const bytes = new Uint8Array(WRITER);
+    bytes[0] = 0x01;
+    bytes.set(digest.subarray(0, 16), 1);
+    return new Writer(bytes);
+  }
+
+  /** The deployment's writer, under which Head outcomes and hosted writes are named. */
+  static deployment(): Writer {
+    const bytes = new Uint8Array(WRITER);
+    bytes[0] = 0x02;
+    return new Writer(bytes);
+  }
+
+  static decode(bytes: Uint8Array): Writer | undefined {
+    return bytes.length === WRITER ? new Writer(bytes.slice()) : undefined;
+  }
+
+  equals(other: Writer): boolean {
+    return this.hex === other.hex;
+  }
+}
+
+/**
+ * `writer ‖ u64be(clock)`: an element named by its writer's clock, which the writer's replica
+ * advances by one for each scalar or item it mints, across its records and fields (§2.1, finding
+ * 12), so a typed run is id-consecutive; or a record named by its writer's counter.
+ */
+export class Id {
+  constructor(
+    readonly writer: Writer,
+    readonly clock: number,
+  ) {}
+
+  get bytes(): Uint8Array {
+    const out = new Uint8Array(ID);
+    out.set(this.writer.bytes, 0);
+    new DataView(out.buffer).setBigUint64(WRITER, BigInt(this.clock));
+    return out;
+  }
+
+  static decode(bytes: Uint8Array): Id | undefined {
+    if (bytes.length !== ID) return undefined;
+    const clock = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(
+      WRITER,
+    );
+    if (clock > BigInt(Number.MAX_SAFE_INTEGER)) return undefined;
+    return new Id(new Writer(bytes.slice(0, WRITER)), Number(clock));
+  }
+
+  /** The id as text: its writer's hex and its clock, a map key no two ids share. */
+  get key(): string {
+    return `${this.writer.hex}:${this.clock}`;
+  }
+
+  /** `_id`: the 25 bytes in base64url without padding. */
+  get text(): string {
+    const bytes = this.bytes;
+    let out = "";
+    for (let at = 0; at < ID; at += 3) {
+      const a = bytes[at] ?? 0;
+      const b = bytes[at + 1] ?? 0;
+      const c = bytes[at + 2] ?? 0;
+      const left = ID - at;
+      out += (URL[a >> 2] ?? "") + (URL[((a & 3) << 4) | (b >> 4)] ?? "");
+      if (left > 1) out += URL[((b & 15) << 2) | (c >> 6)] ?? "";
+      if (left > 2) out += URL[c & 63] ?? "";
+    }
+    return out;
+  }
+
+  /** The id an application's `_id` spells, in its one spelling, or `undefined`. */
+  static parse(text: string): Id | undefined {
+    if (text.length !== 34) return undefined;
+    const bytes = new Uint8Array(ID);
+    let at = 0;
+    for (let index = 0; index < text.length; index += 4) {
+      const digits = Array.from(text.slice(index, index + 4), (digit) => DIGITS.get(digit));
+      if (digits.some((digit) => digit === undefined)) return undefined;
+      const [a = 0, b = 0, c = 0, d = 0] = digits.map((digit) => digit ?? 0);
+      bytes[at++] = (a << 2) | (b >> 4);
+      if (digits.length > 2) bytes[at++] = ((b & 15) << 4) | (c >> 2);
+      else if ((b & 15) !== 0) return undefined;
+      if (digits.length > 3) bytes[at++] = ((c & 3) << 6) | d;
+    }
+    return Id.decode(bytes);
+  }
+
+  add(by: number): Id {
+    return new Id(this.writer, this.clock + by);
+  }
+
+  equals(other: Id | undefined): boolean {
+    return other !== undefined && this.clock === other.clock && this.writer.equals(other.writer);
+  }
+
+  /** Whether `next` is the id right after this one in its writer's clock. */
+  precedes(next: Id): boolean {
+    return this.clock + 1 === next.clock && this.writer.equals(next.writer);
+  }
+
+  /** Ids as Rust orders their 25 bytes: by writer, then clock. */
+  static compare(a: Id, b: Id): number {
+    if (a.writer.hex !== b.writer.hex) return a.writer.hex < b.writer.hex ? -1 : 1;
+    return a.clock - b.clock;
+  }
+}

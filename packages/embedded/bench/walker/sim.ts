@@ -3,14 +3,36 @@
  * §4.2, §4.4) and devices that author against their view, apply the feed by visible rank and check
  * every root (§2.6, §4.1). `crates/sequence/src/sim.rs` is the same.
  */
-import { Hash, Writer } from "../proto/id";
-import { Diff } from "./diff";
-import { direct, type Fix, Lanes, type Own, type Row } from "./lanes";
-import { type Canon, editBytes, type Entry, minted, type Record, recordMinted } from "./op";
-import { Pager } from "./pages";
-import type { Kind } from "./schema";
-import { State, VIEW } from "./state";
-import { compareBytes, hex, invariant, type Value } from "./value";
+import type { Value } from "convex/values";
+
+import { Hasher, Hex } from "../../src/lib/digest";
+import { Domain } from "../../src/lib/domain";
+import { EmbeddedInvariantError } from "../../src/lib/error";
+import { Diff } from "../../src/sequence/diff";
+import { Pager } from "../../src/sequence/digest";
+import { Writer } from "../../src/sequence/id";
+import { direct, type Fix, Lanes, type Own, type Row } from "../../src/sequence/lanes";
+import {
+  type Canon,
+  editBytes,
+  type Entry,
+  minted,
+  type Record,
+  recordMinted,
+  type Write,
+} from "../../src/sequence/op";
+import type { Kind } from "../../src/sequence/schema";
+import { State, VIEW } from "../../src/sequence/state";
+import { Values } from "../../src/sequence/values";
+
+const invariant = (message: string): never => {
+  throw new EmbeddedInvariantError(`sequence: ${message}`);
+};
+
+/** The one field a harness record writes. */
+export function field(record: Record): Write {
+  return record.fields[0] ?? invariant("a record with no field");
+}
 
 export type Outcome = "merge" | "head" | "none";
 
@@ -26,17 +48,17 @@ export interface Tally {
 export interface Work {
   rows: number;
   events: number;
-  head: boolean;
 }
 
 const CHECKPOINT = 64;
+const FIELD = new TextEncoder().encode("field");
 
 export class Deployment {
   readonly rows: Row[] = [];
   head: State;
   readonly #checkpoints = new Map<number, State>();
   #clock = 0;
-  work: Work = { rows: 0, events: 0, head: false };
+  work: Work = { rows: 0, events: 0 };
   readonly tally: Tally = { rebuilt: 0, fixups: 0, cycles: 0, depth: 0 };
 
   constructor(readonly kind: Kind) {
@@ -52,7 +74,7 @@ export class Deployment {
   canonical(seq: number): State {
     if (seq === this.seq) return this.head.clone();
     const at = Math.floor(seq / CHECKPOINT) * CHECKPOINT;
-    const start = this.#checkpoints.get(at) ?? invariant("kinds: no checkpoint");
+    const start = this.#checkpoints.get(at) ?? invariant("no checkpoint");
     const state = start.clone();
     for (const row of this.rows.slice(at, seq))
       row.ops.forEach((canon, index) => state.apply(canon, [row.seq, index]));
@@ -61,7 +83,7 @@ export class Deployment {
 
   /** Sequence `record` from replica `writer`, whose handler `run` writes from the `B` it reads. */
   push(writer: Writer, record: Record, run: (value: Value) => Value): [Outcome, Entry | undefined] {
-    const base = record.base;
+    const base = field(record).base;
     const head = this.seq;
     const mine = (row: Row): boolean => row.writer.hex === writer.hex;
     const past: Own[] = [];
@@ -77,7 +99,7 @@ export class Deployment {
     const alone = this.rows
       .slice(base)
       .every((row) => mine(row) && row.ops.every((canon) => !canon.fixup));
-    this.work = { rows: 0, events: 0, head: alone };
+    this.work = { rows: 0, events: 0 };
     const fixes: Fix[] = [];
     let pinned: State | undefined;
     let view: State;
@@ -100,7 +122,7 @@ export class Deployment {
     const written = run(view.render([]));
     const compiled = Diff.edits(view, written, writer, record.clock);
     if (compiled.length === 0) return ["none", undefined];
-    const merged = compareBytes(editBytes(compiled), editBytes(record.edits)) === 0;
+    const merged = Values.bytes(editBytes(compiled), editBytes(field(record).edits)) === 0;
     const own: Own = merged
       ? { counter: record.counter, base, clock: record.clock, writer, edits: compiled, fixes }
       : {
@@ -188,10 +210,10 @@ export class Device {
   #own(pending: Pending): Own {
     return {
       counter: pending.record.counter,
-      base: pending.record.base,
+      base: field(pending.record).base,
       clock: pending.record.clock,
       writer: this.writer,
-      edits: pending.record.edits,
+      edits: field(pending.record).edits,
       fixes: pending.fixes,
     };
   }
@@ -208,7 +230,7 @@ export class Device {
 
   #chain(pending: readonly Pending[]): number | undefined {
     if (pending.length === 0) return undefined;
-    let chain = Math.min(...pending.map((held) => held.record.base));
+    let chain = Math.min(...pending.map((held) => field(held.record).base));
     for (let at = this.#rows.length - 1; at >= 0; at--) {
       const row = this.#rows[at] as Row;
       if (row.seq <= chain) break;
@@ -222,7 +244,7 @@ export class Device {
     const live = this.#live();
     const floor = this.#chain(live);
     if (floor === undefined) return [this.canonical.clone(), []];
-    const start = this.#bases.get(floor) ?? invariant("kinds: no pinned base");
+    const start = this.#bases.get(floor) ?? invariant("no pinned base");
     const lanes = new Lanes(start, this.writer);
     for (const row of this.#rows.slice(floor, this.seq)) lanes.row(row);
     const state = this.canonical.clone();
@@ -248,7 +270,11 @@ export class Device {
     const edits = Diff.edits(view, written, this.writer, this.#clock);
     if (edits.length === 0) return undefined;
     this.#counter++;
-    const record: Record = { counter: this.#counter, base: this.seq, clock: this.#clock, edits };
+    const record: Record = {
+      counter: this.#counter,
+      clock: this.#clock,
+      fields: [{ field: FIELD, base: this.seq, edits }],
+    };
     this.#clock += recordMinted(record);
     if (!this.#bases.has(this.seq)) this.#bases.set(this.seq, this.canonical.clone());
     this.#pending.push({ record, fixes, deps });
@@ -257,14 +283,14 @@ export class Device {
 
   /** Apply a canonical entry by visible rank, its ids checked, and check its root. */
   receive(entry: Entry): void {
-    if (entry.seq !== this.seq + 1) invariant(`kinds: entry ${entry.seq} after ${this.seq}`);
+    if (entry.seq !== this.seq + 1) invariant(`entry ${entry.seq} after ${this.seq}`);
     entry.ops.forEach((canon, index) => this.canonical.apply(canon, [entry.seq, index]));
-    if (compareBytes(new Pager().root(this.canonical), entry.root) !== 0)
-      invariant(`kinds: entry ${entry.seq} reached another root`);
+    if (Values.bytes(new Pager().root(this.canonical), entry.root) !== 0)
+      invariant(`entry ${entry.seq} reached another root`);
     let own: Own | undefined;
     if (entry.writer.hex === this.writer.hex) {
       const at = this.#pending.findIndex((held) => held.record.counter === entry.counter);
-      if (at < 0) invariant("kinds: an own entry no record is pending for");
+      if (at < 0) invariant("an own entry no record is pending for");
       const [pending] = this.#pending.splice(at, 1);
       own = this.#own(pending as Pending);
     }
@@ -300,5 +326,5 @@ export class Device {
 
 /** A short digest of some bytes, for a trace line. */
 export function short(bytes: Uint8Array): string {
-  return hex(Hash.of("trace", bytes).subarray(0, 8));
+  return Hex.encode(new Hasher(Domain.FILE).fixed(bytes).finish().subarray(0, 8));
 }

@@ -2,15 +2,38 @@ use std::fmt;
 
 use value::Refusal;
 
-/// What the engine refuses: bytes that are not a message, or a state that does not hold what an
-/// op or a page names.
+/// What the engine refuses, each as the lexicon names it: bytes that are not a message, a write
+/// the API does not accept (`EMBEDDED_INVALID_ARGUMENT`), a write past a declared bound
+/// (`EMBEDDED_INADMISSIBLE` `limitExceeded`), and a state that does not hold what an op, a page
+/// or a root names, which a snapshot repairs.
 #[derive(Debug)]
 pub enum Error {
     Decode(Refusal),
-    /// An op's expected id, a page, or a root is not what this replica holds.
-    Mismatch(&'static str),
+    Invalid(String),
+    Limit(String),
+    Mismatch(String),
     /// The page store failed to read or write.
     Store(String),
+}
+
+impl Error {
+    #[cold]
+    #[inline(never)]
+    pub fn invalid(what: impl Into<String>) -> Self {
+        Self::Invalid(what.into())
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn limit(what: impl Into<String>) -> Self {
+        Self::Limit(what.into())
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn mismatch(what: impl Into<String>) -> Self {
+        Self::Mismatch(what.into())
+    }
 }
 
 impl From<Refusal> for Error {
@@ -23,6 +46,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Decode(refusal) => write!(f, "{refusal}"),
+            Self::Invalid(what) | Self::Limit(what) => f.write_str(what),
             Self::Mismatch(what) => write!(f, "sequence: {what}"),
             Self::Store(what) => write!(f, "sequence: the page store failed: {what}"),
         }

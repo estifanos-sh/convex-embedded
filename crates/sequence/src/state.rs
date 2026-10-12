@@ -6,13 +6,18 @@
 //!
 //! A rich text's marks are kept per scalar as they render. A mark covers exactly the scalars its
 //! author marked, and a scalar an insert places carries no mark but those its own author's write
-//! gave it.
+//! gave it. `packages/embedded/src/sequence/state.ts` is the same.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::op::{path_bytes, Canon, Id, Op, Path, Step};
+use value::{Object, Value};
+
+use crate::error::Error;
+use crate::id::Id;
+use crate::key::Key;
+use crate::op::{Canon, Op, Step};
 use crate::schema::Kind;
-use crate::value::{hex, Value};
+use crate::values::Values;
 
 /// The order a placement was made in: its entry's seq (or, in a device's view, past every seq,
 /// its record's counter) and its op's index.
@@ -40,6 +45,8 @@ pub struct Seq {
     pub lists: BTreeMap<Option<Id>, Vec<Atom>>,
     /// Each placed item's lists, one per visible placement: one, except while a merge settles.
     pub at: HashMap<Id, Vec<Option<Id>>>,
+    /// A plain-value list's values, by item.
+    pub values: HashMap<Id, Value>,
 }
 
 impl Seq {
@@ -79,25 +86,24 @@ impl Seq {
 pub enum Container {
     Text(Vec<Char>),
     Seq(Seq),
-    Map(BTreeMap<String, Value>),
+    Map(Object),
+    /// Members by their Convex index key, in Convex's value order.
     Set(BTreeMap<Vec<u8>, Value>),
     Count(f64),
     Cell(Value),
 }
 
 impl Container {
-    fn new(kind: &Kind) -> Self {
-        match kind {
+    fn new(kind: &Kind) -> Option<Self> {
+        Some(match kind {
             Kind::Text | Kind::Rich => Self::Text(Vec::new()),
-            Kind::List(_) | Kind::Tree(_) => Self::Seq(Seq {
-                lists: BTreeMap::new(),
-                at: HashMap::new(),
-            }),
-            Kind::Map(_) => Self::Map(BTreeMap::new()),
+            Kind::List(_) | Kind::Tree(_) => Self::Seq(Seq::default()),
+            Kind::Map(_) => Self::Map(Object::new()),
             Kind::Set => Self::Set(BTreeMap::new()),
             Kind::Count => Self::Count(0.0),
             Kind::Cell => Self::Cell(Value::Null),
-        }
+            Kind::Value => return None,
+        })
     }
 }
 
@@ -108,28 +114,10 @@ pub struct State {
     pub retracted: HashSet<Id>,
 }
 
-/// The kind at `path` under `kind`.
-#[must_use]
-pub fn kind_at<'a>(kind: &'a Kind, path: &[Step]) -> Option<&'a Kind> {
-    let mut kind = kind;
-    for step in path {
-        kind = match step {
-            Step::Key(key) => kind.field(key)?,
-            Step::Item(_) => kind.item()?,
-        };
-    }
-    Some(kind)
-}
-
-#[must_use]
-pub fn child(path: &[Step], step: Step) -> Path {
-    let mut out = path.to_vec();
-    out.push(step);
-    out
-}
-
-fn mismatch(what: &str, path: &[Step]) -> String {
-    format!("kinds: an op's expected id does not hold ({what} at {path:?})")
+fn mismatch(what: &str, path: &[Step]) -> Error {
+    Error::mismatch(format!(
+        "an op's expected id does not hold ({what} at {path:?})"
+    ))
 }
 
 impl State {
@@ -146,17 +134,32 @@ impl State {
     }
 
     fn create(&mut self, path: &[Step], kind: &Kind) {
-        self.boxes.insert(path_bytes(path), Container::new(kind));
+        let Some(container) = Container::new(kind) else {
+            return;
+        };
+        self.boxes.insert(Step::bytes(path), container);
         if let Kind::Map(fields) = kind {
             for (key, nested) in fields {
-                self.create(&child(path, Step::Key(key.clone())), nested);
+                self.create(&Step::child(path, Step::Key(key.clone())), nested);
             }
         }
     }
 
     #[must_use]
     pub fn get(&self, path: &[Step]) -> Option<&Container> {
-        self.boxes.get(&path_bytes(path))
+        self.boxes.get(&Step::bytes(path))
+    }
+
+    /// A plain-value list item's value, its path the list's then the item's.
+    #[must_use]
+    pub fn plain(&self, path: &[Step]) -> Option<&Value> {
+        let (Step::Item(id), list) = path.split_last()? else {
+            return None;
+        };
+        match self.get(list)? {
+            Container::Seq(seq) => seq.values.get(id),
+            _ => None,
+        }
     }
 
     #[must_use]
@@ -205,17 +208,19 @@ impl State {
 
     /// Apply a canonical op, its expected ids checked first.
     #[expect(clippy::too_many_lines, reason = "one arm per op")]
-    pub fn apply(&mut self, canon: &Canon, tag: Tag) -> Result<(), String> {
+    pub fn apply(&mut self, canon: &Canon, tag: Tag) -> Result<(), Error> {
         let path = &canon.path;
-        let key = path_bytes(path);
+        let key = Step::bytes(path);
         let mut created: Vec<(Id, Value)> = Vec::new();
         let mut retract: Vec<Id> = Vec::new();
-        let tree = matches!(kind_at(&self.kind, path), Some(Kind::Tree(_)));
+        let kind = Kind::at(&self.kind, path);
+        let tree = matches!(kind, Some(Kind::Tree(_)));
+        let plain = kind.is_some_and(Kind::plain);
         let Some(container) = self.boxes.get_mut(&key) else {
-            return Err(format!(
-                "kinds: no container at {path:?} for {:?}",
+            return Err(Error::mismatch(format!(
+                "no container at {path:?} for {:?}",
                 canon.op
-            ));
+            )));
         };
         match (&canon.op, container) {
             (
@@ -244,7 +249,7 @@ impl State {
             }
             (Op::Delete { rank, len, first }, Container::Text(chars)) => {
                 let at = *rank as usize;
-                if at + *len as usize > chars.len() || chars[at].id != *first {
+                if *len == 0 || at + *len as usize > chars.len() || chars[at].id != *first {
                     return Err(mismatch("delete", path));
                 }
                 chars.drain(at..at + *len as usize);
@@ -293,8 +298,12 @@ impl State {
                 list.splice(at..at, items.iter().map(|(id, _)| Atom { id: *id, tag }));
                 for (id, value) in items {
                     seq.at.entry(*id).or_default().push(*parent);
-                    if let Some(value) = value {
-                        created.push((*id, value.clone()));
+                    match value {
+                        Some(value) if plain => {
+                            seq.values.insert(*id, value.clone());
+                        }
+                        Some(value) => created.push((*id, value.clone())),
+                        None => {}
                     }
                 }
             }
@@ -311,7 +320,7 @@ impl State {
                 let list = seq.lists.entry(*parent).or_default();
                 let at = *rank as usize;
                 let end = at + *len as usize;
-                if end > list.len() || list[at].id != *first {
+                if *len == 0 || end > list.len() || list[at].id != *first {
                     return Err(mismatch("unplace", path));
                 }
                 let gone: Vec<Id> = list.drain(at..end).map(|atom| atom.id).collect();
@@ -338,31 +347,37 @@ impl State {
                 }
             }
             (Op::Assign { key, value }, Container::Map(fields)) => {
-                fields.insert(key.clone(), value.clone());
+                fields.insert(key.as_str(), value.clone());
             }
             (Op::Unset { key }, Container::Map(fields)) => {
                 fields.remove(key);
             }
             (Op::Add { value }, Container::Set(members)) => {
-                members.insert(value.bytes(), value.clone());
+                members.insert(Key::of(value), value.clone());
             }
             (Op::Remove { value }, Container::Set(members)) => {
-                members.remove(&value.bytes());
+                members.remove(&Key::of(value));
             }
             (Op::Count { value }, Container::Count(count)) => *count = *value,
             (Op::Cell { value }, Container::Cell(cell)) => *cell = value.clone(),
-            _ => return Err(format!("kinds: an op of another kind at {path:?}")),
+            _ => {
+                return Err(Error::mismatch(format!(
+                    "an op of another kind at {path:?}"
+                )))
+            }
         }
         self.retracted.extend(retract);
         if !created.is_empty() {
-            let Some(item) = kind_at(&self.kind, path).and_then(Kind::item).cloned() else {
-                return Err(format!("kinds: items placed outside a list at {path:?}"));
+            let Some(item) = Kind::at(&self.kind, path).and_then(Kind::item).cloned() else {
+                return Err(Error::mismatch(format!(
+                    "items placed outside a list at {path:?}"
+                )));
             };
             for (id, value) in created {
-                let at = child(path, Step::Item(id));
+                let at = Step::child(path, Step::Item(id));
                 self.create(&at, &item);
-                if let (Some(Container::Map(fields)), Value::Obj(plain)) =
-                    (self.boxes.get_mut(&path_bytes(&at)), value)
+                if let (Some(Container::Map(fields)), Value::Object(plain)) =
+                    (self.boxes.get_mut(&Step::bytes(&at)), value)
                 {
                     fields.extend(plain);
                 }
@@ -374,32 +389,40 @@ impl State {
     /// The value an application reads at `path`.
     #[must_use]
     pub fn render(&self, path: &[Step]) -> Value {
-        let Some(kind) = kind_at(&self.kind, path) else {
+        let Some(kind) = Kind::at(&self.kind, path) else {
             return Value::Null;
         };
         match (kind, self.get(path)) {
             (Kind::Text, Some(Container::Text(chars))) => {
-                Value::Str(chars.iter().map(|char| char.ch).collect())
+                Value::String(chars.iter().map(|char| char.ch).collect())
             }
             (Kind::Rich, Some(Container::Text(chars))) => {
-                let mut marks = Vec::new();
-                for (from, to, key, value) in mark_runs(chars) {
-                    let mut fields = BTreeMap::new();
-                    fields.insert("from".to_owned(), Value::Num(f64::from(from)));
-                    fields.insert("to".to_owned(), Value::Num(f64::from(to)));
-                    fields.insert("key".to_owned(), Value::Str(key));
-                    fields.insert("value".to_owned(), value);
-                    marks.push(Value::Obj(fields));
-                }
-                let mut fields = BTreeMap::new();
-                fields.insert(
-                    "text".to_owned(),
-                    Value::Str(chars.iter().map(|char| char.ch).collect()),
-                );
-                fields.insert("marks".to_owned(), Value::Arr(marks));
-                Value::Obj(fields)
+                let marks = mark_runs(chars)
+                    .into_iter()
+                    .map(|(from, to, key, value)| {
+                        Value::Object(Object::from([
+                            ("from", Value::Float64(f64::from(from))),
+                            ("key", Value::String(key)),
+                            ("to", Value::Float64(f64::from(to))),
+                            ("value", value),
+                        ]))
+                    })
+                    .collect();
+                Value::Object(Object::from([
+                    ("marks", Value::Array(marks)),
+                    (
+                        "text",
+                        Value::String(chars.iter().map(|char| char.ch).collect()),
+                    ),
+                ]))
             }
-            (Kind::List(_), Some(Container::Seq(seq))) => Value::Arr(
+            (Kind::List(_), Some(Container::Seq(seq))) if kind.plain() => Value::Array(
+                seq.list(None)
+                    .iter()
+                    .map(|atom| seq.values.get(&atom.id).cloned().unwrap_or(Value::Null))
+                    .collect(),
+            ),
+            (Kind::List(_), Some(Container::Seq(seq))) => Value::Array(
                 seq.list(None)
                     .iter()
                     .map(|atom| self.item(path, &atom.id))
@@ -407,31 +430,31 @@ impl State {
             ),
             (Kind::Tree(_), Some(Container::Seq(seq))) => {
                 let mut seen = HashSet::new();
-                Value::Arr(self.nodes(path, seq, None, &mut seen))
+                Value::Array(self.nodes(path, seq, None, &mut seen))
             }
             (Kind::Map(fields), Some(Container::Map(plain))) => {
                 let mut out = plain.clone();
                 for (key, _) in fields {
                     out.insert(
-                        key.clone(),
-                        self.render(&child(path, Step::Key(key.clone()))),
+                        key.as_str(),
+                        self.render(&Step::child(path, Step::Key(key.clone()))),
                     );
                 }
-                Value::Obj(out)
+                Value::Object(out)
             }
             (Kind::Set, Some(Container::Set(members))) => {
-                Value::Arr(members.values().cloned().collect())
+                Value::Array(members.values().cloned().collect())
             }
-            (Kind::Count, Some(Container::Count(count))) => Value::Num(*count),
+            (Kind::Count, Some(Container::Count(count))) => Value::Float64(*count),
             (Kind::Cell, Some(Container::Cell(value))) => value.clone(),
             _ => Value::Null,
         }
     }
 
     fn item(&self, path: &[Step], id: &Id) -> Value {
-        let mut value = self.render(&child(path, Step::Item(*id)));
-        if let Value::Obj(fields) = &mut value {
-            fields.insert("_id".to_owned(), Value::Str(hex(id)));
+        let mut value = self.render(&Step::child(path, Step::Item(*id)));
+        if let Value::Object(fields) = &mut value {
+            fields.insert("_id", Value::String(id.text()));
         }
         value
     }
@@ -450,8 +473,8 @@ impl State {
             }
             let mut node = self.item(path, &atom.id);
             let children = self.nodes(path, seq, Some(&atom.id), seen);
-            if let Value::Obj(fields) = &mut node {
-                fields.insert("children".to_owned(), Value::Arr(children));
+            if let Value::Object(fields) = &mut node {
+                fields.insert("children", Value::Array(children));
             }
             out.push(node);
         }
@@ -470,7 +493,7 @@ pub fn mark_runs(chars: &[Char]) -> Vec<(u32, u32, String, Value)> {
         for (at, char) in chars.iter().enumerate() {
             let here = char.marks.get(key);
             match (open, here) {
-                (Some((_, value)), Some(next)) if value == next => {}
+                (Some((_, value)), Some(next)) if Values::same(value, next) => {}
                 (Some((from, value)), _) => {
                     runs.push((from, at, key.clone(), value.clone()));
                     open = here.map(|next| (at, next));

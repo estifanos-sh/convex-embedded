@@ -1,13 +1,13 @@
-//! What travels (protocol §3.1, §3.3), for every kind: a record's edits, each a change at a
-//! container's path, positional against the state the edits before it left; and a canonical
-//! entry's ops, positional at the canonical state before each, carrying the ids they expect.
-//! A path names a nested container for its life: a map key, or a list item or tree node.
+//! What travels (protocol §3.1, §3.3), for every kind, in the one strict codec (`crates/value`'s
+//! `Writer` and `Reader`): a record's edits, each a change at a container's path, positional
+//! against the state the edits before it left; a canonical entry's ops, positional at the
+//! canonical state before each and carrying the ids they expect; and the push's answer. A path
+//! names a nested container for its life: a map key, or a list item or tree node.
+//! `packages/embedded/src/sequence/op.ts` writes the same bytes.
 
-use crate::id::{Scalar, Writer};
+use value::{Reader, Refusal, Value, Writer as Bytes};
 
-use crate::value::{Bytes, Value};
-
-pub type Id = Scalar;
+use crate::id::{Id, Writer, ID, WRITER};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Step {
@@ -16,30 +16,6 @@ pub enum Step {
 }
 
 pub type Path = Vec<Step>;
-
-/// `path := step*`, `step := 0x00 lp(key) | 0x01 item` (§2.1), behind the step count.
-pub fn path(out: &mut Bytes, path: &[Step]) {
-    out.len(path.len());
-    for step in path {
-        match step {
-            Step::Key(key) => {
-                out.u8(0);
-                out.str(key);
-            }
-            Step::Item(id) => {
-                out.u8(1);
-                out.id(id);
-            }
-        }
-    }
-}
-
-#[must_use]
-pub fn path_bytes(steps: &[Step]) -> Vec<u8> {
-    let mut out = Bytes::default();
-    path(&mut out, steps);
-    out.0
-}
 
 /// One change a record authors, against the state the changes before it left. Inserted scalars
 /// and placed items mint the writer's clock from the record's `clock`, in order. A move, a
@@ -64,7 +40,8 @@ pub enum Change {
         value: Option<Value>,
         covers: Vec<(Id, u32)>,
     },
-    /// Fresh items (their plain fields) at `rank` under `parent` (`None`: a list, or the root).
+    /// Fresh items at `rank` under `parent` (`None`: a list, or the root): a list item's or
+    /// tree node's plain fields, or a plain-value list's values.
     Place {
         parent: Option<Id>,
         rank: u32,
@@ -97,8 +74,9 @@ pub enum Change {
     Remove {
         value: Value,
     },
+    /// A count's difference: the written value less the base, an integer.
     Count {
-        delta: f64,
+        delta: i64,
     },
     Cell {
         value: Value,
@@ -111,146 +89,25 @@ pub struct Edit {
     pub change: Change,
 }
 
-impl Edit {
-    /// The scalars and items the edit mints.
-    #[must_use]
-    pub fn minted(&self) -> u64 {
-        match &self.change {
-            Change::Insert { text, .. } => text.chars().count() as u64,
-            Change::Place { values, .. } => values.len() as u64,
-            _ => 0,
-        }
-    }
-
-    pub fn encode(&self, out: &mut Bytes) {
-        path(out, &self.path);
-        match &self.change {
-            Change::Insert { rank, text } => {
-                out.u8(1);
-                out.u32(*rank);
-                out.str(text);
-            }
-            Change::Delete { rank, len } => {
-                out.u8(2);
-                out.u32(*rank);
-                out.u32(*len);
-            }
-            Change::Mark {
-                from,
-                to,
-                key,
-                value,
-                covers,
-            } => {
-                out.u8(3);
-                out.u32(*from);
-                out.u32(*to);
-                out.str(key);
-                out.opt_value(value.as_ref());
-                out.len(covers.len());
-                for (first, count) in covers {
-                    out.id(first);
-                    out.u32(*count);
-                }
-            }
-            Change::Place {
-                parent,
-                rank,
-                values,
-            } => {
-                out.u8(4);
-                out.opt_id(parent.as_ref());
-                out.u32(*rank);
-                out.len(values.len());
-                for value in values {
-                    value.encode(out);
-                }
-            }
-            Change::Retract { parent, rank, id } => {
-                out.u8(5);
-                out.opt_id(parent.as_ref());
-                out.u32(*rank);
-                out.id(id);
-            }
-            Change::Move {
-                from,
-                at,
-                to,
-                rank,
-                id,
-            } => {
-                out.u8(6);
-                out.opt_id(from.as_ref());
-                out.u32(*at);
-                out.opt_id(to.as_ref());
-                out.u32(*rank);
-                out.id(id);
-            }
-            Change::Assign { key, value } => {
-                out.u8(7);
-                out.str(key);
-                value.encode(out);
-            }
-            Change::Unset { key } => {
-                out.u8(8);
-                out.str(key);
-            }
-            Change::Add { value } => {
-                out.u8(9);
-                value.encode(out);
-            }
-            Change::Remove { value } => {
-                out.u8(10);
-                value.encode(out);
-            }
-            Change::Count { delta } => {
-                out.u8(11);
-                out.raw(&delta.to_bits().to_be_bytes());
-            }
-            Change::Cell { value } => {
-                out.u8(12);
-                value.encode(out);
-            }
-        }
-    }
-
-    /// The edits' bytes alone: what the deployment's compile must reproduce (model A).
-    #[must_use]
-    pub fn bytes(edits: &[Self]) -> Vec<u8> {
-        let mut out = Bytes::default();
-        out.len(edits.len());
-        for edit in edits {
-            edit.encode(&mut out);
-        }
-        out.0
-    }
+/// One field a record writes: the field, the canonical seq `S` its edits stand on, and its edits.
+/// `cap` (the page answer's capability, §2.3) and `sig` (an author's signature) are reserved:
+/// neither changes what the record means, so neither enters its claim.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Write {
+    pub field: Vec<u8>,
+    pub base: u64,
+    pub cap: Option<[u8; 16]>,
+    pub edits: Vec<Edit>,
+    pub sig: Option<[u8; 64]>,
 }
 
-/// A device's write of one field: its counter, the canonical seq it stands on, the first clock
-/// its inserts mint, and its edits.
+/// A device's record: the replica's one counter, the first clock its inserts mint (in field
+/// order, then edit order), and the fields it writes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Record {
     pub counter: u64,
-    pub base: u64,
     pub clock: u64,
-    pub edits: Vec<Edit>,
-}
-
-impl Record {
-    #[must_use]
-    pub fn minted(&self) -> u64 {
-        self.edits.iter().map(Edit::minted).sum()
-    }
-
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Bytes::default();
-        out.u64(self.counter);
-        out.u64(self.base);
-        out.u64(self.clock);
-        out.raw(&Edit::bytes(&self.edits));
-        out.0
-    }
+    pub fields: Vec<Write>,
 }
 
 /// One canonical op, checked against the ids it expects before it applies.
@@ -267,6 +124,7 @@ pub enum Op {
         len: u32,
         first: Id,
     },
+    /// Marks the visible run `[rank, rank + len)`.
     Mark {
         rank: u32,
         len: u32,
@@ -275,8 +133,8 @@ pub enum Op {
         first: Id,
         last: Id,
     },
-    /// Items placed at `rank` under `parent`: fresh ones with their plain fields, and an existing
-    /// one (a move's or a repair's placement) with none.
+    /// Items placed at `rank` under `parent`: fresh ones with their value, and an existing one
+    /// (a move's or a repair's placement) with none.
     Place {
         parent: Option<Id>,
         rank: u32,
@@ -323,105 +181,8 @@ pub struct Canon {
     pub fixup: bool,
 }
 
-impl Canon {
-    pub fn encode(&self, out: &mut Bytes) {
-        path(out, &self.path);
-        out.u8(u8::from(self.fixup));
-        match &self.op {
-            Op::Insert {
-                rank,
-                left,
-                first,
-                text,
-            } => {
-                out.u8(1);
-                out.u32(*rank);
-                out.opt_id(left.as_ref());
-                out.id(first);
-                out.str(text);
-            }
-            Op::Delete { rank, len, first } => {
-                out.u8(2);
-                out.u32(*rank);
-                out.u32(*len);
-                out.id(first);
-            }
-            Op::Mark {
-                rank,
-                len,
-                key,
-                value,
-                first,
-                last,
-            } => {
-                out.u8(3);
-                out.u32(*rank);
-                out.u32(*len);
-                out.str(key);
-                out.opt_value(value.as_ref());
-                out.id(first);
-                out.id(last);
-            }
-            Op::Place {
-                parent,
-                rank,
-                left,
-                items,
-            } => {
-                out.u8(4);
-                out.opt_id(parent.as_ref());
-                out.u32(*rank);
-                out.opt_id(left.as_ref());
-                out.len(items.len());
-                for (id, value) in items {
-                    out.id(id);
-                    out.opt_value(value.as_ref());
-                }
-            }
-            Op::Unplace {
-                parent,
-                rank,
-                len,
-                first,
-                retract,
-            } => {
-                out.u8(5);
-                out.opt_id(parent.as_ref());
-                out.u32(*rank);
-                out.u32(*len);
-                out.id(first);
-                out.u8(u8::from(*retract));
-            }
-            Op::Assign { key, value } => {
-                out.u8(7);
-                out.str(key);
-                value.encode(out);
-            }
-            Op::Unset { key } => {
-                out.u8(8);
-                out.str(key);
-            }
-            Op::Add { value } => {
-                out.u8(9);
-                value.encode(out);
-            }
-            Op::Remove { value } => {
-                out.u8(10);
-                value.encode(out);
-            }
-            Op::Count { value } => {
-                out.u8(11);
-                out.raw(&value.to_bits().to_be_bytes());
-            }
-            Op::Cell { value } => {
-                out.u8(12);
-                value.encode(out);
-            }
-        }
-    }
-}
-
-/// One canonical entry: its seq, the group it names, the visible root after it, and its ops.
+/// One canonical entry: its seq, the record it names (a replica's when it merged, the
+/// deployment's otherwise), the visible root after it, and its ops.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub seq: u64,
@@ -431,18 +192,684 @@ pub struct Entry {
     pub ops: Vec<Canon>,
 }
 
+/// What a push answers for one record (§3.1). `Merge`, `Head`, `None` and `Rejected` settle it;
+/// `Acked` answers a counter at or below what the device acknowledged; `OutOfOrder` and `Clock`
+/// settle nothing and write nothing: the device resends from `ready_through + 1`, or after
+/// advancing its clock past `clock`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    Merge {
+        counter: u64,
+    },
+    Head {
+        counter: u64,
+    },
+    None {
+        counter: u64,
+    },
+    /// The handler threw; `data` is its `ConvexError`'s.
+    Rejected {
+        counter: u64,
+        data: Option<Value>,
+    },
+    Acked {
+        counter: u64,
+    },
+    OutOfOrder {
+        counter: u64,
+        ready_through: u64,
+    },
+    Clock {
+        counter: u64,
+        clock: u64,
+    },
+}
+
+const CHANGES: u64 = 12;
+const OPS: u64 = 11;
+const ANSWERS: u64 = 7;
+
+impl Step {
+    /// `path := step*`, `step := 0x00 lp(key) | 0x01 item` (§2.1), behind the step count.
+    pub fn write(path: &[Self], out: &mut Bytes) {
+        out.count(path.len());
+        for step in path {
+            match step {
+                Self::Key(key) => {
+                    out.byte(0);
+                    out.str(key);
+                }
+                Self::Item(id) => {
+                    out.byte(1);
+                    out.raw(&id.bytes());
+                }
+            }
+        }
+    }
+
+    pub fn read(reader: &mut Reader<'_>) -> Result<Path, Refusal> {
+        let count = reader.count()?;
+        let mut path = Vec::with_capacity(count);
+        for _ in 0..count {
+            path.push(match reader.tag(2)? {
+                0 => Self::Key(reader.str()?),
+                _ => Self::Item(read_id(reader)?),
+            });
+        }
+        Ok(path)
+    }
+
+    /// A path's bytes: the key every container and lane is held under.
+    #[must_use]
+    pub fn bytes(path: &[Self]) -> Vec<u8> {
+        let mut out = Bytes::new();
+        Self::write(path, &mut out);
+        out.finish()
+    }
+
+    /// `path` and then `step`.
+    #[must_use]
+    pub fn child(path: &[Self], step: Self) -> Path {
+        let mut out = path.to_vec();
+        out.push(step);
+        out
+    }
+}
+
+fn write_id(out: &mut Bytes, id: &Id) {
+    out.raw(&id.bytes());
+}
+
+fn read_id(reader: &mut Reader<'_>) -> Result<Id, Refusal> {
+    let at = reader.at();
+    let bytes = reader.take(ID)?;
+    Id::decode(bytes).ok_or_else(|| reader.refusal_at(at, "an id"))
+}
+
+fn write_parent(out: &mut Bytes, id: Option<&Id>) {
+    out.option(id, &mut |out, id| write_id(out, id));
+}
+
+fn read_parent(reader: &mut Reader<'_>) -> Result<Option<Id>, Refusal> {
+    reader.option(&mut |reader| read_id(reader))
+}
+
+fn write_value(out: &mut Bytes, value: Option<&Value>) {
+    out.option(value, &mut |out, value| value.write(out));
+}
+
+fn read_value(reader: &mut Reader<'_>) -> Result<Option<Value>, Refusal> {
+    reader.option(&mut |reader| Value::read(reader))
+}
+
+impl Edit {
+    /// The scalars and items the edit mints.
+    #[must_use]
+    pub fn minted(&self) -> u64 {
+        match &self.change {
+            Change::Insert { text, .. } => text.chars().count() as u64,
+            Change::Place { values, .. } => values.len() as u64,
+            _ => 0,
+        }
+    }
+
+    pub fn write(&self, out: &mut Bytes) {
+        Step::write(&self.path, out);
+        match &self.change {
+            Change::Insert { rank, text } => {
+                out.byte(0);
+                out.u32(*rank);
+                out.str(text);
+            }
+            Change::Delete { rank, len } => {
+                out.byte(1);
+                out.u32(*rank);
+                out.u32(*len);
+            }
+            Change::Mark {
+                from,
+                to,
+                key,
+                value,
+                covers,
+            } => {
+                out.byte(2);
+                out.u32(*from);
+                out.u32(*to);
+                out.str(key);
+                write_value(out, value.as_ref());
+                out.count(covers.len());
+                for (first, count) in covers {
+                    write_id(out, first);
+                    out.u32(*count);
+                }
+            }
+            Change::Place {
+                parent,
+                rank,
+                values,
+            } => {
+                out.byte(3);
+                write_parent(out, parent.as_ref());
+                out.u32(*rank);
+                out.count(values.len());
+                for value in values {
+                    value.write(out);
+                }
+            }
+            Change::Retract { parent, rank, id } => {
+                out.byte(4);
+                write_parent(out, parent.as_ref());
+                out.u32(*rank);
+                write_id(out, id);
+            }
+            Change::Move {
+                from,
+                at,
+                to,
+                rank,
+                id,
+            } => {
+                out.byte(5);
+                write_parent(out, from.as_ref());
+                out.u32(*at);
+                write_parent(out, to.as_ref());
+                out.u32(*rank);
+                write_id(out, id);
+            }
+            Change::Assign { key, value } => {
+                out.byte(6);
+                out.str(key);
+                value.write(out);
+            }
+            Change::Unset { key } => {
+                out.byte(7);
+                out.str(key);
+            }
+            Change::Add { value } => {
+                out.byte(8);
+                value.write(out);
+            }
+            Change::Remove { value } => {
+                out.byte(9);
+                value.write(out);
+            }
+            Change::Count { delta } => {
+                out.byte(10);
+                out.i64(*delta);
+            }
+            Change::Cell { value } => {
+                out.byte(11);
+                value.write(out);
+            }
+        }
+    }
+
+    pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let path = Step::read(reader)?;
+        let change = match reader.tag(CHANGES)? {
+            0 => Change::Insert {
+                rank: reader.u32()?,
+                text: reader.str()?,
+            },
+            1 => Change::Delete {
+                rank: reader.u32()?,
+                len: reader.u32()?,
+            },
+            2 => {
+                let from = reader.u32()?;
+                let to = reader.u32()?;
+                let key = reader.str()?;
+                let value = read_value(reader)?;
+                let count = reader.count()?;
+                let mut covers = Vec::with_capacity(count);
+                for _ in 0..count {
+                    covers.push((read_id(reader)?, reader.u32()?));
+                }
+                Change::Mark {
+                    from,
+                    to,
+                    key,
+                    value,
+                    covers,
+                }
+            }
+            3 => {
+                let parent = read_parent(reader)?;
+                let rank = reader.u32()?;
+                let count = reader.count()?;
+                let mut values = Vec::with_capacity(count);
+                for _ in 0..count {
+                    values.push(Value::read(reader)?);
+                }
+                Change::Place {
+                    parent,
+                    rank,
+                    values,
+                }
+            }
+            4 => Change::Retract {
+                parent: read_parent(reader)?,
+                rank: reader.u32()?,
+                id: read_id(reader)?,
+            },
+            5 => Change::Move {
+                from: read_parent(reader)?,
+                at: reader.u32()?,
+                to: read_parent(reader)?,
+                rank: reader.u32()?,
+                id: read_id(reader)?,
+            },
+            6 => Change::Assign {
+                key: reader.str()?,
+                value: Value::read(reader)?,
+            },
+            7 => Change::Unset { key: reader.str()? },
+            8 => Change::Add {
+                value: Value::read(reader)?,
+            },
+            9 => Change::Remove {
+                value: Value::read(reader)?,
+            },
+            10 => Change::Count {
+                delta: reader.i64()?,
+            },
+            _ => Change::Cell {
+                value: Value::read(reader)?,
+            },
+        };
+        Ok(Self { path, change })
+    }
+
+    pub fn write_all(edits: &[Self], out: &mut Bytes) {
+        out.count(edits.len());
+        for edit in edits {
+            edit.write(out);
+        }
+    }
+
+    pub fn read_all(reader: &mut Reader<'_>) -> Result<Vec<Self>, Refusal> {
+        let count = reader.count()?;
+        let mut edits = Vec::with_capacity(count);
+        for _ in 0..count {
+            edits.push(Self::read(reader)?);
+        }
+        Ok(edits)
+    }
+
+    /// The edits' bytes alone: what the deployment's compile must reproduce (model A), and what a
+    /// record's claim names its field's ops by.
+    #[must_use]
+    pub fn bytes(edits: &[Self]) -> Vec<u8> {
+        let mut out = Bytes::new();
+        Self::write_all(edits, &mut out);
+        out.finish()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Vec<Self>, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let edits = Self::read_all(&mut reader)?;
+        reader.finish()?;
+        Ok(edits)
+    }
+}
+
+impl Write {
+    /// The scalars and items the field's edits mint.
+    #[must_use]
+    pub fn minted(&self) -> u64 {
+        self.edits.iter().map(Edit::minted).sum()
+    }
+}
+
+impl Record {
+    /// The scalars and items the record mints, across its fields.
+    #[must_use]
+    pub fn minted(&self) -> u64 {
+        self.fields.iter().map(Write::minted).sum()
+    }
+
+    /// Each field's first clock: the record's, then past what the fields before it minted.
+    #[must_use]
+    pub fn clocks(&self) -> Vec<u64> {
+        let mut clock = self.clock;
+        self.fields
+            .iter()
+            .map(|write| {
+                let first = clock;
+                clock += write.minted();
+                first
+            })
+            .collect()
+    }
+
+    /// The edits across every field: what the record's bound on commands counts.
+    #[must_use]
+    pub fn commands(&self) -> usize {
+        self.fields.iter().map(|write| write.edits.len()).sum()
+    }
+
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Bytes::new();
+        out.u64(self.counter);
+        out.u64(self.clock);
+        out.count(self.fields.len());
+        for write in &self.fields {
+            out.bytes(&write.field);
+            out.u64(write.base);
+            out.option(write.cap.as_ref(), &mut |out, cap| out.raw(cap));
+            Edit::write_all(&write.edits, &mut out);
+            out.option(write.sig.as_ref(), &mut |out, sig| out.raw(sig));
+        }
+        out.finish()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let counter = reader.u64()?;
+        let clock = reader.u64()?;
+        let count = reader.count()?;
+        let mut fields = Vec::with_capacity(count);
+        for _ in 0..count {
+            fields.push(Write {
+                field: reader.bytes()?,
+                base: reader.u64()?,
+                cap: reader.option(&mut |reader| reader.array::<16>())?,
+                edits: Edit::read_all(&mut reader)?,
+                sig: reader.option(&mut |reader| reader.array::<64>())?,
+            });
+        }
+        reader.finish()?;
+        Ok(Self {
+            counter,
+            clock,
+            fields,
+        })
+    }
+}
+
+impl Canon {
+    pub fn write(&self, out: &mut Bytes) {
+        Step::write(&self.path, out);
+        out.byte(u8::from(self.fixup));
+        match &self.op {
+            Op::Insert {
+                rank,
+                left,
+                first,
+                text,
+            } => {
+                out.byte(0);
+                out.u32(*rank);
+                write_parent(out, left.as_ref());
+                write_id(out, first);
+                out.str(text);
+            }
+            Op::Delete { rank, len, first } => {
+                out.byte(1);
+                out.u32(*rank);
+                out.u32(*len);
+                write_id(out, first);
+            }
+            Op::Mark {
+                rank,
+                len,
+                key,
+                value,
+                first,
+                last,
+            } => {
+                out.byte(2);
+                out.u32(*rank);
+                out.u32(*len);
+                out.str(key);
+                write_value(out, value.as_ref());
+                write_id(out, first);
+                write_id(out, last);
+            }
+            Op::Place {
+                parent,
+                rank,
+                left,
+                items,
+            } => {
+                out.byte(3);
+                write_parent(out, parent.as_ref());
+                out.u32(*rank);
+                write_parent(out, left.as_ref());
+                out.count(items.len());
+                for (id, value) in items {
+                    write_id(out, id);
+                    write_value(out, value.as_ref());
+                }
+            }
+            Op::Unplace {
+                parent,
+                rank,
+                len,
+                first,
+                retract,
+            } => {
+                out.byte(4);
+                write_parent(out, parent.as_ref());
+                out.u32(*rank);
+                out.u32(*len);
+                write_id(out, first);
+                out.bool(*retract);
+            }
+            Op::Assign { key, value } => {
+                out.byte(5);
+                out.str(key);
+                value.write(out);
+            }
+            Op::Unset { key } => {
+                out.byte(6);
+                out.str(key);
+            }
+            Op::Add { value } => {
+                out.byte(7);
+                value.write(out);
+            }
+            Op::Remove { value } => {
+                out.byte(8);
+                value.write(out);
+            }
+            Op::Count { value } => {
+                out.byte(9);
+                out.f64(*value);
+            }
+            Op::Cell { value } => {
+                out.byte(10);
+                value.write(out);
+            }
+        }
+    }
+
+    pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let path = Step::read(reader)?;
+        let fixup = reader.bool()?;
+        let op = match reader.tag(OPS)? {
+            0 => Op::Insert {
+                rank: reader.u32()?,
+                left: read_parent(reader)?,
+                first: read_id(reader)?,
+                text: reader.str()?,
+            },
+            1 => Op::Delete {
+                rank: reader.u32()?,
+                len: reader.u32()?,
+                first: read_id(reader)?,
+            },
+            2 => Op::Mark {
+                rank: reader.u32()?,
+                len: reader.u32()?,
+                key: reader.str()?,
+                value: read_value(reader)?,
+                first: read_id(reader)?,
+                last: read_id(reader)?,
+            },
+            3 => {
+                let parent = read_parent(reader)?;
+                let rank = reader.u32()?;
+                let left = read_parent(reader)?;
+                let count = reader.count()?;
+                let mut items = Vec::with_capacity(count);
+                for _ in 0..count {
+                    items.push((read_id(reader)?, read_value(reader)?));
+                }
+                Op::Place {
+                    parent,
+                    rank,
+                    left,
+                    items,
+                }
+            }
+            4 => Op::Unplace {
+                parent: read_parent(reader)?,
+                rank: reader.u32()?,
+                len: reader.u32()?,
+                first: read_id(reader)?,
+                retract: reader.bool()?,
+            },
+            5 => Op::Assign {
+                key: reader.str()?,
+                value: Value::read(reader)?,
+            },
+            6 => Op::Unset { key: reader.str()? },
+            7 => Op::Add {
+                value: Value::read(reader)?,
+            },
+            8 => Op::Remove {
+                value: Value::read(reader)?,
+            },
+            9 => Op::Count {
+                value: reader.f64()?,
+            },
+            _ => Op::Cell {
+                value: Value::read(reader)?,
+            },
+        };
+        Ok(Self { path, op, fixup })
+    }
+}
+
 impl Entry {
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Bytes::default();
+        let mut out = Bytes::new();
         out.u64(self.seq);
         out.raw(&self.writer.0);
         out.u64(self.counter);
         out.raw(&self.root);
-        out.len(self.ops.len());
+        out.count(self.ops.len());
         for op in &self.ops {
-            op.encode(&mut out);
+            op.write(&mut out);
         }
-        out.0
+        out.finish()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let seq = reader.u64()?;
+        let writer = Writer(reader.array::<WRITER>()?);
+        let counter = reader.u64()?;
+        let root = reader.array::<32>()?;
+        let count = reader.count()?;
+        let mut ops = Vec::with_capacity(count);
+        for _ in 0..count {
+            ops.push(Canon::read(&mut reader)?);
+        }
+        reader.finish()?;
+        Ok(Self {
+            seq,
+            writer,
+            counter,
+            root,
+            ops,
+        })
+    }
+}
+
+impl Answer {
+    #[must_use]
+    pub const fn counter(&self) -> u64 {
+        match self {
+            Self::Merge { counter }
+            | Self::Head { counter }
+            | Self::None { counter }
+            | Self::Rejected { counter, .. }
+            | Self::Acked { counter }
+            | Self::OutOfOrder { counter, .. }
+            | Self::Clock { counter, .. } => *counter,
+        }
+    }
+
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Bytes::new();
+        match self {
+            Self::Merge { counter } => {
+                out.byte(0);
+                out.u64(*counter);
+            }
+            Self::Head { counter } => {
+                out.byte(1);
+                out.u64(*counter);
+            }
+            Self::None { counter } => {
+                out.byte(2);
+                out.u64(*counter);
+            }
+            Self::Rejected { counter, data } => {
+                out.byte(3);
+                out.u64(*counter);
+                write_value(&mut out, data.as_ref());
+            }
+            Self::Acked { counter } => {
+                out.byte(4);
+                out.u64(*counter);
+            }
+            Self::OutOfOrder {
+                counter,
+                ready_through,
+            } => {
+                out.byte(5);
+                out.u64(*counter);
+                out.u64(*ready_through);
+            }
+            Self::Clock { counter, clock } => {
+                out.byte(6);
+                out.u64(*counter);
+                out.u64(*clock);
+            }
+        }
+        out.finish()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let tag = reader.tag(ANSWERS)?;
+        let counter = reader.u64()?;
+        let answer = match tag {
+            0 => Self::Merge { counter },
+            1 => Self::Head { counter },
+            2 => Self::None { counter },
+            3 => Self::Rejected {
+                counter,
+                data: read_value(&mut reader)?,
+            },
+            4 => Self::Acked { counter },
+            5 => Self::OutOfOrder {
+                counter,
+                ready_through: reader.u64()?,
+            },
+            _ => Self::Clock {
+                counter,
+                clock: reader.u64()?,
+            },
+        };
+        reader.finish()?;
+        Ok(answer)
     }
 }

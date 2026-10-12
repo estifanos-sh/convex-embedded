@@ -8,7 +8,7 @@ from tool.core.table import Table
 class Kinds:
     """Model A's kinds ported twice, run over the same concurrent histories, line by line.
 
-    The ports are `crates/kinds/examples/kinds.rs` and `bench/walker.ts kinds`. Each prints one line
+    The ports are `crates/sequence/examples/kinds` and `bench/walker.ts kinds`. Each prints one line
     per event of a history (every record's and entry's bytes and every root a device or the
     deployment reached) and ends with whether every device converged. A history agrees when both
     ports printed the same lines and it converged.
@@ -25,6 +25,7 @@ class Kinds:
         "tree",
         "cycle",
         "doc",
+        "ids",
     )
     # Histories per schema: (seed, steps, writers), two to eight writers.
     HISTORIES: ClassVar[tuple[tuple[int, int, int], ...]] = tuple(

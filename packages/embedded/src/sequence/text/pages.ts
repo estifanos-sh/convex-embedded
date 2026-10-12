@@ -1,15 +1,20 @@
 /**
- * Protocol v19's `Pages` (§P3) as a text field's visible tree (§2.5): content-addressed pages,
+ * A text field's visible tree (§2.5, §P3): content-addressed pages,
  * each named by its visible digest (a text field keeps no sidecars, so the digest names the page's
  * whole content). A page closes after an item whose key's level exceeds the page's, so the tree's
  * shape is a function of the visible leaves alone, and an edit rewrites only the pages on its path
  * and the run of pages its boundaries moved: O(changed · log n) pages read, hashed and written.
- * `crates/proto/src/pages.rs` is the same, digest for digest and byte for byte.
+ * Pages are read and written through the store's port (`store.ts`).
+ * `crates/sequence/src/text/pages.rs` is the same, digest for digest and byte for byte.
  */
+import { Hex } from "../../lib/digest";
 import { EmbeddedInvariantError } from "../../lib/error";
-import { Bytes, Read } from "./codec";
-import { Scalar, Writer } from "./id";
-import { Digest, Run, Runs } from "./visible";
+import { Reader } from "../../lib/reader";
+import { Writer as Bytes } from "../../lib/writer";
+import { Digest } from "../digest";
+import { Id, WRITER, Writer } from "../id";
+import type { Pages, Scope } from "../store";
+import { Run, Runs } from "./visible";
 
 /** A page's reference to a child page: its digest, its visible scalars and its last key's level. */
 export interface Child {
@@ -22,16 +27,12 @@ export type Items =
   | { readonly kind: "leaves"; readonly leaves: Run[] }
   | { readonly kind: "children"; readonly children: Child[] };
 
-const hex = (id: Uint8Array): string =>
-  Array.from(id, (byte) => byte.toString(16).padStart(2, "0")).join("");
-
-const zigzag = (value: number): number => (value >= 0 ? value * 2 : -value * 2 - 1);
-const unzigzag = (value: number): number => (value % 2 === 0 ? value / 2 : -(value + 1) / 2);
+const hex = (id: Uint8Array): string => Hex.encode(id);
 
 function closed(level: number, items: Items): boolean {
   if (items.kind === "leaves") {
     const last = items.leaves.at(-1);
-    return last !== undefined && Digest.level(last.first.bytes) > level;
+    return last !== undefined && last.level > level;
   }
   const last = items.children.at(-1);
   return last !== undefined && last.lvl > level;
@@ -49,11 +50,10 @@ export class Page {
     if (items.kind === "leaves") {
       this.id = Digest.page(
         level,
-        items.leaves.map((leaf) => Digest.leaf(leaf)),
+        items.leaves.map((leaf) => leaf.digest),
       );
       this.count = items.leaves.reduce((sum, leaf) => sum + leaf.len, 0);
-      const last = items.leaves.at(-1);
-      this.lvl = last === undefined ? 0 : Digest.level(last.first.bytes);
+      this.lvl = items.leaves.at(-1)?.level ?? 0;
     } else {
       this.id = Digest.page(
         level,
@@ -77,64 +77,64 @@ export class Page {
    * from its writer's previous leaf in the page.
    */
   encode(): Uint8Array {
-    const out = new Bytes();
-    out.byte(this.level);
-    if (this.items.kind === "leaves") {
-      const writers: string[] = [];
-      const table: Uint8Array[] = [];
-      for (const leaf of this.items.leaves) {
-        const writer = new Writer(leaf.first.writer.bytes).hex;
-        if (!writers.includes(writer)) {
-          writers.push(writer);
-          table.push(leaf.first.writer.bytes);
+    return Bytes.encode((out) => {
+      out.byte(this.level);
+      if (this.items.kind === "leaves") {
+        const writers: string[] = [];
+        const table: Uint8Array[] = [];
+        for (const leaf of this.items.leaves) {
+          if (!writers.includes(leaf.first.writer.hex)) {
+            writers.push(leaf.first.writer.hex);
+            table.push(leaf.first.writer.bytes);
+          }
+        }
+        out.count(table.length);
+        for (const writer of table) out.raw(writer);
+        out.count(this.items.leaves.length);
+        const clocks = table.map(() => 0);
+        for (const leaf of this.items.leaves) {
+          const index = writers.indexOf(leaf.first.writer.hex);
+          out.u32(index);
+          out.i64(leaf.first.clock - (clocks[index] ?? 0));
+          clocks[index] = leaf.first.clock;
+          out.str(leaf.text);
+        }
+      } else {
+        out.count(this.items.children.length);
+        for (const child of this.items.children) {
+          out.raw(child.id);
+          out.u32(child.count);
+          out.byte(child.lvl);
         }
       }
-      out.u64(table.length);
-      for (const writer of table) out.bytes(writer);
-      out.u64(this.items.leaves.length);
-      const clocks = table.map(() => 0);
-      for (const leaf of this.items.leaves) {
-        const index = writers.indexOf(new Writer(leaf.first.writer.bytes).hex);
-        out.u64(index);
-        out.u64(zigzag(leaf.first.clock - (clocks[index] ?? 0)));
-        clocks[index] = leaf.first.clock;
-        out.str(leaf.text);
-      }
-    } else {
-      out.u64(this.items.children.length);
-      for (const child of this.items.children) {
-        out.bytes(child.id);
-        out.u64(child.count);
-        out.byte(child.lvl);
-      }
-    }
-    return out.finish();
+    });
   }
 
   static decode(bytes: Uint8Array): Page {
-    const read = new Read(bytes);
-    const level = read.byte();
+    const reader = new Reader(bytes);
+    const level = reader.byte();
     let page: Page;
     if (level === 0) {
       const writers: Writer[] = [];
-      for (let count = read.u64(), at = 0; at < count; at++) writers.push(new Writer(read.bytes()));
+      for (let count = reader.count(), at = 0; at < count; at++)
+        writers.push(new Writer(reader.take(WRITER).slice()));
       const leaves: Run[] = [];
       const clocks = writers.map(() => 0);
-      for (let count = read.u64(), at = 0; at < count; at++) {
-        const index = read.u64();
-        const writer = writers[index] ?? read.refuse("a writer index");
-        const clock = (clocks[index] ?? 0) + unzigzag(read.u64());
+      for (let count = reader.count(), at = 0; at < count; at++) {
+        const index = reader.u32();
+        const writer = writers[index] ?? reader.refuse("a writer index");
+        const clock = (clocks[index] ?? 0) + reader.i64();
         clocks[index] = clock;
-        leaves.push(new Run(new Scalar(writer, clock), read.str()));
+        leaves.push(new Run(new Id(writer, clock), reader.str()));
       }
       page = new Page(0, { kind: "leaves", leaves });
     } else {
       const children: Child[] = [];
-      for (let count = read.u64(), at = 0; at < count; at++)
-        children.push({ id: read.bytes(), count: read.u64(), lvl: read.byte() });
+      for (let count = reader.count(), at = 0; at < count; at++)
+        children.push({ id: reader.take(32).slice(), count: reader.u32(), lvl: reader.byte() });
       page = new Page(level, { kind: "children", children });
     }
-    read.finish();
+    reader.finish();
     return page;
   }
 
@@ -145,7 +145,7 @@ export class Page {
       let open: Run[] = [];
       for (const leaf of items.leaves) {
         open.push(leaf);
-        if (Digest.level(leaf.first.bytes) > level) {
+        if (leaf.level > level) {
           pages.push(new Page(level, { kind: "leaves", leaves: open }));
           open = [];
         }
@@ -164,20 +164,6 @@ export class Page {
     }
     return pages;
   }
-
-  /** Runs joined where id-consecutive and cut into leaves at offsets that are multiples of 256. */
-  static leaves(runs: readonly Run[]): Run[] {
-    const joined: Run[] = [];
-    for (const run of runs) {
-      if (run.text.length === 0) continue;
-      const last = joined.at(-1);
-      if (last !== undefined && last.joins(run)) last.text += run.text;
-      else joined.push(new Run(run.first, run.text));
-    }
-    const out: Run[] = [];
-    for (const run of joined) Digest.cut(run, out);
-    return out;
-  }
 }
 
 export interface Top {
@@ -187,7 +173,7 @@ export interface Top {
 
 /**
  * A text field's visible tree while it is edited: the pages read and written so far, and the
- * stored pages its edits superseded. It reads a page it does not hold through `load`.
+ * stored pages its edits superseded. It reads a page it does not hold through the store's port.
  */
 export class Tree {
   readonly #cache = new Map<string, Page>();
@@ -197,13 +183,25 @@ export class Tree {
   loaded = 0;
 
   constructor(
-    private readonly load: (id: Uint8Array) => Promise<Page>,
+    private readonly store: Pages,
+    private readonly scope: Scope,
     public top: Top | undefined,
     public count: number,
   ) {}
 
   get root(): Uint8Array {
-    return Digest.root(this.top);
+    return Digest.text(this.top);
+  }
+
+  /**
+   * Write the pages the tree reaches that its edits made, and delete the stored pages it no longer
+   * reaches.
+   */
+  async flush(pages: Pages): Promise<void> {
+    const { written, dropped } = this.changes();
+    for (const page of written)
+      await pages.write({ scope: this.scope, id: page.id }, page.encode());
+    for (const id of dropped) await pages.delete({ scope: this.scope, id });
   }
 
   /** The pages written that the tree still reaches, and the stored pages it no longer does. */
@@ -228,7 +226,9 @@ export class Tree {
     const key = hex(id);
     const held = this.#cache.get(key);
     if (held !== undefined) return held;
-    const page = await this.load(id);
+    const bytes = await this.store.read({ scope: this.scope, id });
+    if (bytes === undefined) throw new EmbeddedInvariantError("sequence: a page the tree names");
+    const page = Page.decode(bytes);
     this.loaded++;
     this.#cache.set(key, page);
     return page;
@@ -246,12 +246,13 @@ export class Tree {
 
   /** The page at `level` holding scalar `rank` (the last for `rank == count`) and its first rank. */
   async #at(level: number, rank: number): Promise<[Page, number]> {
-    if (this.top === undefined) throw new EmbeddedInvariantError("proto: a page of an empty tree");
+    if (this.top === undefined)
+      throw new EmbeddedInvariantError("sequence: a page of an empty tree");
     let page = await this.#page(this.top.id);
     let start = 0;
     while (page.level > level) {
       if (page.items.kind !== "children")
-        throw new EmbeddedInvariantError("proto: a leaf page above level 0");
+        throw new EmbeddedInvariantError("sequence: a leaf page above level 0");
       const children = page.items.children;
       let first = start;
       let chosen: Child | undefined;
@@ -263,7 +264,7 @@ export class Tree {
         }
         first += child.count;
       }
-      if (chosen === undefined) throw new EmbeddedInvariantError("proto: an empty page");
+      if (chosen === undefined) throw new EmbeddedInvariantError("sequence: an empty page");
       start = first;
       page = await this.#page(chosen.id);
     }
@@ -284,11 +285,11 @@ export class Tree {
   }
 
   /** The scalar at `rank`. */
-  async id(rank: number): Promise<Scalar | undefined> {
+  async id(rank: number): Promise<Id | undefined> {
     if (rank >= this.count) return undefined;
     const [page, start] = await this.#at(0, rank);
     if (page.items.kind !== "leaves")
-      throw new EmbeddedInvariantError("proto: a child page at level 0");
+      throw new EmbeddedInvariantError("sequence: a child page at level 0");
     return new Runs(page.items.leaves).id(rank - start);
   }
 
@@ -300,7 +301,7 @@ export class Tree {
     while (at < end) {
       const [page, start] = await this.#at(0, at);
       if (page.items.kind !== "leaves")
-        throw new EmbeddedInvariantError("proto: a child page at level 0");
+        throw new EmbeddedInvariantError("sequence: a child page at level 0");
       let first = start;
       for (const leaf of page.items.leaves) {
         const size = leaf.len;
@@ -344,7 +345,7 @@ export class Tree {
     const total = this.count;
     if (this.top === undefined) {
       this.count = inserted;
-      await this.#settle(0, Page.chunk(0, { kind: "leaves", leaves: Page.leaves(runs) }));
+      await this.#settle(0, Page.chunk(0, { kind: "leaves", leaves: Runs.leaves(runs) }));
       return;
     }
     const top = this.top.level;
@@ -362,7 +363,7 @@ export class Tree {
       region.insert(at, run.first, run.text);
       at += run.len;
     }
-    let items: Items = { kind: "leaves", leaves: Page.leaves(region.runs) };
+    let items: Items = { kind: "leaves", leaves: Runs.leaves(region.runs) };
     for (let level = 0; ; level++) {
       while (!closed(level, items) && b < total) {
         const [page] = await this.#at(level, b);
@@ -372,7 +373,7 @@ export class Tree {
           items.leaves.push(...page.items.leaves);
         else if (items.kind === "children" && page.items.kind === "children")
           items.children.push(...page.items.children);
-        else throw new EmbeddedInvariantError("proto: pages of two kinds at one level");
+        else throw new EmbeddedInvariantError("sequence: pages of two kinds at one level");
       }
       const fresh = Page.chunk(level, items);
       if (level === top) {
@@ -387,7 +388,7 @@ export class Tree {
       for (const parent of parents) {
         this.#supersede(parent);
         if (parent.items.kind !== "children")
-          throw new EmbeddedInvariantError("proto: a leaf page above level 0");
+          throw new EmbeddedInvariantError("sequence: a leaf page above level 0");
         for (const child of parent.items.children) {
           if (pos < a || pos >= b) children.push(child);
           else if (!placed) {

@@ -1,19 +1,65 @@
 /**
- * The TypeScript half of the kinds harness (`crates/sequence/examples/kinds.rs` is the Rust half):
+ * The TypeScript half of the kinds harness (`crates/sequence/examples/kinds` is the Rust half):
  * `run` replays a history the Rust half wrote through the deployment and its devices and prints
  * the same line per event, so the two ports' traces are compared line for line; `cost` measures
  * one writer's edits on a field of a given size, as JSON lines per edit kind.
  */
 import { readFileSync } from "node:fs";
 
+import type { Value } from "convex/values";
+
 import { EmbeddedInvariantError } from "../../src/lib/error";
-import { Writer } from "../../src/sequence/proto/id";
-import { Apps } from "../../src/sequence/kinds/apps";
-import { encodeEntry, encodeRecord, type Entry, type Record } from "../../src/sequence/kinds/op";
-import { Pager } from "../../src/sequence/kinds/pages";
-import { Schema } from "../../src/sequence/kinds/schema";
-import { Deployment, Device, type Outcome, short } from "../../src/sequence/kinds/sim";
-import { compareBytes, type Value, Values } from "../../src/sequence/kinds/value";
+import { Pager } from "../../src/sequence/digest";
+import { Writer } from "../../src/sequence/id";
+import { encodeEntry, encodeRecord, type Entry, type Record } from "../../src/sequence/op";
+import type { Kind } from "../../src/sequence/schema";
+import { Values } from "../../src/sequence/values";
+import { Apps } from "./apps";
+import { Deployment, Device, field, type Outcome, short } from "./sim";
+
+const compareBytes = Values.bytes;
+
+/** The schemas the harness drives, by name, as the Rust half names them. */
+function named(name: string): Kind | undefined {
+  const rich: Kind = { kind: "rich" };
+  switch (name) {
+    case "text":
+      return { kind: "text" };
+    case "rich":
+      return rich;
+    case "list":
+      return { kind: "list", item: { kind: "map", fields: [["n", { kind: "count" }]] } };
+    case "tree":
+    case "cycle":
+      return { kind: "tree", item: { kind: "map", fields: [] } };
+    case "map":
+      return {
+        kind: "map",
+        fields: [
+          ["tags", { kind: "set" }],
+          ["score", { kind: "count" }],
+        ],
+      };
+    case "set":
+      return { kind: "set" };
+    case "count":
+      return { kind: "count" };
+    case "cell":
+      return { kind: "cell" };
+    case "doc":
+      return {
+        kind: "map",
+        fields: [
+          ["title", rich],
+          ["blocks", { kind: "tree", item: { kind: "map", fields: [["content", rich]] } }],
+        ],
+      };
+    case "ids":
+      return { kind: "list", item: { kind: "value" } };
+    default:
+      return undefined;
+  }
+}
 
 type Params = readonly [number, number, number, number];
 
@@ -33,7 +79,7 @@ class Run {
     readonly kind: string,
     writers: number,
   ) {
-    const schema = Schema.named(kind);
+    const schema = named(kind);
     if (schema === undefined) throw new EmbeddedInvariantError(`no schema ${kind}`);
     this.deployment = new Deployment(schema);
     this.devices = Array.from({ length: writers }, (_, at) => new Device(schema, writer(at)));
@@ -50,7 +96,7 @@ class Run {
       return;
     }
     this.lines.push(
-      `edit d=${device} c=${record.counter} base=${record.base} record=${short(encodeRecord(record))}`,
+      `edit d=${device} c=${record.counter} base=${field(record).base} record=${short(encodeRecord(record))}`,
     );
     (this.#outbox[device] as [Record, Params, boolean][]).push([record, params, divergent]);
   }
@@ -105,7 +151,7 @@ class Run {
     for (let device = 0; device < this.devices.length; device++)
       this.deliver(device, (this.#inbox[device] as Message[]).length);
     const root = new Pager().root(this.deployment.head);
-    const rendered = Values.bytes(this.deployment.head.render([]));
+    const rendered = Values.encode(this.deployment.head.render([]));
     let converged = true;
     let pending = 0;
     for (const device of this.devices) {
@@ -115,7 +161,7 @@ class Run {
         device.seq === this.deployment.seq &&
         compareBytes(new Pager().root(device.canonical), root) === 0 &&
         compareBytes(new Pager().root(view), root) === 0 &&
-        compareBytes(Values.bytes(device.canonical.render([])), rendered) === 0;
+        compareBytes(Values.encode(device.canonical.render([])), rendered) === 0;
     }
     converged &&= pending === 0;
     const archived = this.devices.reduce((sum, device) => sum + device.archived, 0);
@@ -260,7 +306,7 @@ export function cost(
   edits: number,
   seed: number,
 ): { readonly [key: string]: unknown }[] {
-  const schema = Schema.named(kind);
+  const schema = named(kind);
   if (schema === undefined) throw new EmbeddedInvariantError(`no schema ${kind}`);
   const deployment = new Deployment(schema);
   const a = new Device(schema, writer(0));

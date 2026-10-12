@@ -1,14 +1,22 @@
 /**
  * The applications the harness drives: one mutation per schema, a function of the value it reads
  * and four numbers, as a replicated mutation's handler is a function of its base and arguments.
- * `crates/sequence/src/apps.rs` is the same.
+ * `crates/sequence/examples/kinds/apps.rs` is the same.
  */
-import { compareText, type Value, Values } from "./value";
+import type { Value } from "convex/values";
+
+import { Values } from "../../src/sequence/values";
+
+const compareText = Values.compare;
+
+function number(value: Value | undefined): number {
+  return typeof value === "number" ? value : 0;
+}
 
 const WORDS = ["a", "bc", "def", "x", "yz", "hello "] as const;
 
 type Params = readonly [number, number, number, number];
-type Fields = { [key: string]: Value };
+type Fields = { [key: string]: Value | undefined };
 type Marks = Map<string, Value>;
 
 const word = (at: number): string => WORDS[at % WORDS.length] as string;
@@ -49,11 +57,13 @@ export class Apps {
       case "set":
         return Apps.#toggle(value, params[1] % 20);
       case "count":
-        return Values.number(value) + (params[1] % 7) - 3;
+        return number(value) + (params[1] % 7) - 3;
       case "cell":
         return params[0] % 3 === 0 ? word(params[1]) : params[1] % 100;
       case "doc":
         return Apps.#doc(value, params);
+      case "ids":
+        return Apps.#ids(value, params);
       default:
         return value;
     }
@@ -82,8 +92,8 @@ export class Apps {
     const chars = Array.from(Values.text(Values.get(value, "text")));
     const marks: Marks[] = chars.map(() => new Map());
     for (const mark of Values.items(Values.get(value, "marks"))) {
-      const from = Math.round(Values.number(Values.get(mark, "from")));
-      const to = Math.min(Math.round(Values.number(Values.get(mark, "to"))), chars.length);
+      const from = Math.round(number(Values.get(mark, "from")));
+      const to = Math.min(Math.round(number(Values.get(mark, "to"))), chars.length);
       const key = Values.text(Values.get(mark, "key"));
       const held = Values.get(mark, "value") ?? null;
       for (let at = from; at < to; at++) (marks[at] as Marks).set(key, held);
@@ -157,7 +167,7 @@ export class Apps {
       items[at] = set(items[at] as Value, "v", params[1] % 100);
     } else if (op === 4) {
       const at = params[2] % len;
-      const held = Values.number(Values.get(items[at], "n"));
+      const held = number(Values.get(items[at], "n"));
       items[at] = set(items[at] as Value, "n", held + (params[1] % 5) - 2);
     } else items.splice(params[2] % (len + 1), 0, { n: 0, v: params[1] % 100 });
     return items;
@@ -202,6 +212,24 @@ export class Apps {
     return forest.write(forest.roots);
   }
 
+  /**
+   * A list of plain values, as `e.list(v.id(...))` holds a row order: a value inserted (often one
+   * the list already holds), dropped, moved, or replaced by another.
+   */
+  static #ids(value: Value, params: Params): Value {
+    const items = [...Values.items(value)];
+    const len = items.length;
+    const fresh = ["b0", "b1", "b2", "b3", "b4", "b5"][params[1] % 6] ?? "b0";
+    const op = len === 0 ? 0 : params[0] % 4;
+    if (op === 1) items.splice(params[2] % len, 1);
+    else if (op === 2) {
+      const [item] = items.splice(params[2] % len, 1);
+      items.splice(params[3] % len, 0, item ?? null);
+    } else if (op === 3) items[params[2] % len] = fresh;
+    else items.splice(params[2] % (len + 1), 0, fresh);
+    return items;
+  }
+
   static #toggle(value: Value, member: number): Value {
     const members = [...Values.items(value)];
     const at = members.findIndex((held) => held === member);
@@ -218,7 +246,7 @@ export class Apps {
     if (op === 0) fields[key] = params[2] % 100;
     else if (op === 1) delete fields[key];
     else if (op === 2) fields["tags"] = Apps.#toggle(fields["tags"] ?? [], params[2] % 10);
-    else fields["score"] = Values.number(fields["score"]) + (params[2] % 5) - 2;
+    else fields["score"] = number(fields["score"]) + (params[2] % 5) - 2;
     return fields;
   }
 
@@ -251,7 +279,7 @@ export class Apps {
       Apps.#tree(
         blocks,
         [3, params[1], params[2], params[3]],
-        () => null,
+        () => ({ content: empty(), type: "p" }),
         (node) => set(node, "content", Apps.#rich(Values.get(node, "content") ?? empty(), sub)),
       ),
     );

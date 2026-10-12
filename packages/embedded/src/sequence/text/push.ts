@@ -10,17 +10,79 @@
  * ops at the head with the ids they expect and mint, read from and applied to the visible tree
  * (`pages.ts`) at the cost of the pages they touch.
  */
-import { EmbeddedInvariantError } from "../../lib/error";
+import { EmbeddedInvariantError, EmbeddedInvalidArgumentError } from "../../lib/error";
+import { Diff } from "../diff";
 import { type Entries, type Entry as GraphEntry, History } from "../history";
+import { Id as Scalar, Writer } from "../id";
 import type { Edit, Run as LogRun } from "../log";
+import {
+  type Canon,
+  type Change as Edited,
+  decodeEdits,
+  decodeEntry,
+  decodeRecord,
+  editBytes,
+  type Entry,
+  encodeEntry,
+} from "../op";
 import type { Source } from "../source";
 import { type Out, Walker } from "../walker";
-import { Diff } from "./diff";
-import { Scalar, Writer } from "./id";
-import { type Change, Entry, type Op, Record } from "./op";
-import { Delta, scalars } from "./delta";
+import { Delta, scalars, type Text as Change } from "./delta";
 import type { Tree } from "./pages";
 import { Run } from "./visible";
+
+/**
+ * A text field's record as its push reads it: the record's counter and first clock, and its one
+ * field's base and changes at the field's root. Its bytes are the one record codec's (`op.ts`).
+ */
+export class Record {
+  constructor(
+    readonly counter: number,
+    readonly base: number,
+    /** The first clock the record's inserts mint, in order. */
+    readonly clock: number,
+    readonly changes: readonly Change[],
+  ) {}
+
+  /** The scalars `changes` insert: the clocks a record of them mints. */
+  static minted(changes: readonly Change[]): number {
+    let minted = 0;
+    for (const change of changes)
+      if (change.kind === "insert") for (const _ of change.text) minted++;
+    return minted;
+  }
+
+  /** The changes' bytes: the edits they are at the field's root, as model A compares them. */
+  static changes(changes: readonly Change[]): Uint8Array {
+    return editBytes(changes.map((change) => ({ path: [], change })));
+  }
+
+  /** The changes `Record.changes` wrote. */
+  static parse(bytes: Uint8Array): Change[] {
+    return Record.#text(decodeEdits(bytes).map((edit) => edit.change));
+  }
+
+  static decode(bytes: Uint8Array): Record {
+    const record = decodeRecord(bytes);
+    const [write, ...rest] = record.fields;
+    if (write === undefined || rest.length > 0)
+      throw new EmbeddedInvalidArgumentError("a text record writes one field");
+    return new Record(
+      record.counter,
+      write.base,
+      record.clock,
+      Record.#text(write.edits.map((edit) => edit.change)),
+    );
+  }
+
+  static #text(changes: readonly Edited[]): Change[] {
+    const out: Change[] = [];
+    for (const change of changes)
+      if (change.kind === "insert" || change.kind === "delete") out.push(change);
+      else throw new EmbeddedInvalidArgumentError("a text record holds insertions and deletions");
+    return out;
+  }
+}
 
 /** A scalar the walker places: its character and its id. */
 export interface Element {
@@ -186,13 +248,13 @@ export class Logs implements Source<Element>, Entries {
   #entry(logged: Logged): void {
     let last: number | undefined;
     if (new Writer(logged.writer).hex === this.writer) {
-      const ops = Entry.decode(logged.entry).ops;
+      const ops = decodeEntry(logged.entry).ops;
       const changes =
         logged.changes === undefined ? Push.changes(ops) : Record.parse(logged.changes);
       // A merged record's every inserted scalar is in its canonical ops, however the merge split
       // them, so the least of their clocks is the record's own.
       const clock = Math.min(
-        ...ops.flatMap((op) => (op.kind === "insert" ? [op.first.clock] : [])),
+        ...ops.flatMap(({ op }) => (op.kind === "insert" ? [op.first.clock] : [])),
       );
       last = this.add(
         this.version(logged.base),
@@ -204,8 +266,8 @@ export class Logs implements Source<Element>, Entries {
       );
       if (last !== undefined) this.#own.push([logged.seq, last]);
     } else {
-      const entry = Entry.decode(logged.entry);
-      const firsts = entry.ops.flatMap((op) => (op.kind === "insert" ? [op.first] : []));
+      const entry = decodeEntry(logged.entry);
+      const firsts = entry.ops.flatMap(({ op }) => (op.kind === "insert" ? [op.first] : []));
       const changes = Push.changes(entry.ops);
       last = this.add(
         this.#frontier,
@@ -286,11 +348,14 @@ export class Push {
     return floor + 1;
   }
 
-  static changes(ops: readonly Op[]): Change[] {
-    return ops.map((op) =>
+  /** A text entry's ops as the changes they make at the field's root. */
+  static changes(ops: readonly Canon[]): Change[] {
+    return ops.flatMap(({ op }): Change[] =>
       op.kind === "delete"
-        ? { kind: "delete", rank: op.rank, len: op.len }
-        : { kind: "insert", rank: op.rank, text: op.text },
+        ? [{ kind: "delete", rank: op.rank, len: op.len }]
+        : op.kind === "insert"
+          ? [{ kind: "insert", rank: op.rank, text: op.text }]
+          : [],
     );
   }
 
@@ -300,7 +365,7 @@ export class Push {
    * nothing when it writes `B` unchanged.
    */
   static compile(record: Record, base: string, written: string): Compiled | undefined {
-    const changes = Diff.changes(base, written);
+    const changes = Diff.textChanges(base, written);
     if (changes.length === 0) return undefined;
     return {
       merged: equal(Record.changes(changes), Record.changes(record.changes)),
@@ -336,16 +401,23 @@ export class Push {
       if (last !== undefined)
         Walker.merge(logs, logs.frontier, { root: this.#length }, [last], outs);
     }
-    const ops: Op[] = [];
+    const ops: Canon[] = [];
     let erased = "";
     let delta = new Delta();
     for (const out of outs) {
       const [op, text] = await this.#op(out);
-      ops.push(op);
+      ops.push({ path: [], op, fixup: false });
       erased += text;
-      delta = delta.compose(Delta.of(Push.changes([op])[0] as Change));
+      for (const change of Push.changes([{ path: [], op, fixup: false }]))
+        delta = delta.compose(Delta.of(change));
     }
-    const entry = new Entry(seq, writer, merged ? counter : seq, this.tree.root, ops);
+    const entry: Entry = {
+      seq,
+      writer,
+      counter: merged ? counter : seq,
+      root: this.tree.root,
+      ops,
+    };
     const exact = equal(Record.changes(Push.changes(ops)), bytes);
     return {
       merged,
@@ -359,7 +431,7 @@ export class Push {
         counter: merged ? counter : seq,
         changes: merged && !exact ? bytes : undefined,
         removed: merged && removed !== erased ? removed : undefined,
-        entry: entry.encode(),
+        entry: encodeEntry(entry),
         erased,
         length: this.tree.count,
       },
@@ -410,12 +482,12 @@ export class Push {
   }
 
   /** An output op at the head as a canonical op, its expected ids read before it applies. */
-  async #op(out: Out<Element>): Promise<[Op, string]> {
+  async #op(out: Out<Element>): Promise<[Canon["op"], string]> {
     const tree = this.tree;
     if (out.kind === "delete") {
       const first = await tree.id(out.pos);
       if (first === undefined || out.pos + out.len > tree.count)
-        throw new EmbeddedInvariantError("proto: a delete past the end");
+        throw new EmbeddedInvariantError("sequence: a delete past the end");
       const text = await tree.text(out.pos, out.len);
       await tree.replace(out.pos, out.pos + out.len, []);
       return [{ kind: "delete", rank: out.pos, len: out.len, first }, text];

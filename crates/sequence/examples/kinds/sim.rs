@@ -4,20 +4,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::id::{Hash, Writer};
-
-use crate::diff::Diff;
-use crate::lanes::{direct, Fix, Lanes, Own, Row};
-use crate::op::{Canon, Edit, Entry, Record};
-use crate::pages::Pager;
-use crate::schema::Kind;
-use crate::state::{State, VIEW};
-use crate::value::Value;
+use sequence::{
+    direct, Canon, Diff, Edit, Entry, Error, Fix, Kind, Lanes, Own, Pager, Record, Row, State,
+    Write, Writer, VIEW,
+};
+use value::{Domain, Value};
 
 /// How a push settled: its record's ops entered the log as authored, the run's own compile did
 /// (the device archives a `rejected` revision), or the run wrote nothing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Outcome {
+pub(crate) enum Outcome {
     Merge,
     Head,
     None,
@@ -25,7 +21,7 @@ pub enum Outcome {
 
 impl Outcome {
     #[must_use]
-    pub const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Merge => "merge",
             Self::Head => "head",
@@ -36,47 +32,43 @@ impl Outcome {
 
 /// What the deployment's pushes did over a run.
 #[derive(Clone, Debug, Default)]
-pub struct Tally {
+pub(crate) struct Tally {
     /// Pushes whose `B` was rebuilt from canonical(S) and the writer's records past S.
-    pub rebuilt: u64,
+    pub(crate) rebuilt: u64,
     /// The sequencer's repairs: placements taken out, and tree moves the cycle law reverted.
-    pub fixups: u64,
-    pub cycles: u64,
+    pub(crate) fixups: u64,
+    pub(crate) cycles: u64,
     /// The most entries a branch replayed.
-    pub depth: u64,
+    pub(crate) depth: u64,
 }
 
 /// What one push did, for the cost report.
 #[derive(Clone, Debug, Default)]
-pub struct Work {
+pub(crate) struct Work {
     /// Rows a branch read into its lanes, and events.
-    pub rows: u64,
-    pub events: u64,
-    /// Whether `B` was the head, read without a rebuild.
-    pub head: bool,
+    pub(crate) rows: u64,
+    pub(crate) events: u64,
 }
 
-pub struct Deployment {
-    pub kind: Kind,
-    pub rows: Vec<Row>,
-    pub head: State,
+pub(crate) struct Deployment {
+    pub(crate) rows: Vec<Row>,
+    pub(crate) head: State,
     checkpoints: BTreeMap<u64, State>,
     /// The deployment writer's next clock, which a Head outcome mints from.
     clock: u64,
-    pub work: Work,
-    pub tally: Tally,
+    pub(crate) work: Work,
+    pub(crate) tally: Tally,
 }
 
 const CHECKPOINT: u64 = 64;
 
 impl Deployment {
     #[must_use]
-    pub fn new(kind: Kind) -> Self {
-        let head = State::new(kind.clone());
+    pub(crate) fn new(kind: Kind) -> Self {
+        let head = State::new(kind);
         let mut checkpoints = BTreeMap::new();
         checkpoints.insert(0, head.clone());
         Self {
-            kind,
             rows: Vec::new(),
             head,
             checkpoints,
@@ -87,12 +79,12 @@ impl Deployment {
     }
 
     #[must_use]
-    pub fn seq(&self) -> u64 {
+    pub(crate) fn seq(&self) -> u64 {
         self.rows.len() as u64
     }
 
     /// `canonical(seq)`: the newest checkpoint at or below it and the entries past it.
-    pub fn canonical(&self, seq: u64) -> Result<State, String> {
+    pub(crate) fn canonical(&self, seq: u64) -> Result<State, Error> {
         if seq == self.seq() {
             return Ok(self.head.clone());
         }
@@ -100,7 +92,7 @@ impl Deployment {
             .checkpoints
             .range(..=seq)
             .next_back()
-            .ok_or("kinds: no checkpoint")?;
+            .ok_or_else(|| Error::mismatch("no checkpoint"))?;
         let mut state = state.clone();
         for row in &self.rows[index(*at)..index(seq)] {
             for (index, canon) in (0u32..).zip(&row.ops) {
@@ -113,13 +105,13 @@ impl Deployment {
     /// Sequence `record` from replica `writer`, whose handler `run` writes a value from the `B`
     /// it reads.
     #[expect(clippy::too_many_lines, reason = "a push, end to end")]
-    pub fn push(
+    pub(crate) fn push(
         &mut self,
         writer: Writer,
         record: &Record,
         run: &dyn Fn(&Value) -> Value,
-    ) -> Result<(Outcome, Option<Entry>), String> {
-        let base = record.base;
+    ) -> Result<(Outcome, Option<Entry>), Error> {
+        let base = field(record).base;
         let head = self.seq();
         let past: Vec<Own> = self.rows[index(base)..]
             .iter()
@@ -142,10 +134,7 @@ impl Deployment {
         let alone = self.rows[index(base)..]
             .iter()
             .all(|row| row.writer == writer && row.ops.iter().all(|canon| !canon.fixup));
-        self.work = Work {
-            head: alone,
-            ..Work::default()
-        };
+        self.work = Work::default();
         // `B`: the head itself when nothing but this writer's own entries stand past its base;
         // otherwise canonical(S) and its own records past S, folded as its device folded them.
         let mut fixes = Vec::new();
@@ -187,7 +176,7 @@ impl Deployment {
         if compiled.is_empty() {
             return Ok((Outcome::None, None));
         }
-        let merged = Edit::bytes(&compiled) == Edit::bytes(&record.edits);
+        let merged = Edit::bytes(&compiled) == Edit::bytes(&field(record).edits);
         let own = if merged {
             Own {
                 counter: record.counter,
@@ -234,7 +223,7 @@ impl Deployment {
         }
         for canon in ops.iter().filter(|canon| canon.fixup) {
             self.tally.fixups += 1;
-            self.tally.cycles += u64::from(matches!(canon.op, crate::op::Op::Place { .. }));
+            self.tally.cycles += u64::from(matches!(canon.op, sequence::Op::Place { .. }));
         }
         let seq = head + 1;
         let entry = Entry {
@@ -277,10 +266,10 @@ struct Pending {
     deps: Vec<u64>,
 }
 
-pub struct Device {
-    pub writer: Writer,
-    pub canonical: State,
-    pub seq: u64,
+pub(crate) struct Device {
+    pub(crate) writer: Writer,
+    pub(crate) canonical: State,
+    pub(crate) seq: u64,
     rows: Vec<Row>,
     pending: Vec<Pending>,
     /// Canonical states at the bases pending records stand on.
@@ -289,12 +278,12 @@ pub struct Device {
     clock: u64,
     /// Records that settled without merging.
     refused: BTreeSet<u64>,
-    pub archived: u64,
+    pub(crate) archived: u64,
 }
 
 impl Device {
     #[must_use]
-    pub fn new(kind: Kind, writer: Writer) -> Self {
+    pub(crate) fn new(kind: Kind, writer: Writer) -> Self {
         Self {
             writer,
             canonical: State::new(kind),
@@ -310,17 +299,17 @@ impl Device {
     }
 
     #[must_use]
-    pub fn pending(&self) -> usize {
+    pub(crate) fn pending(&self) -> usize {
         self.pending.len()
     }
 
     fn own(&self, pending: &Pending) -> Own {
         Own {
             counter: pending.record.counter,
-            base: pending.record.base,
+            base: field(&pending.record).base,
             clock: pending.record.clock,
             writer: self.writer,
-            edits: pending.record.edits.clone(),
+            edits: field(&pending.record).edits.clone(),
             fixes: pending.fixes.clone(),
         }
     }
@@ -345,7 +334,7 @@ impl Device {
     }
 
     fn chain(&self, pending: &[&Pending]) -> Option<u64> {
-        let mut chain = pending.iter().map(|held| held.record.base).min()?;
+        let mut chain = pending.iter().map(|held| field(&held.record).base).min()?;
         for row in self.rows.iter().rev() {
             if row.seq <= chain {
                 break;
@@ -357,11 +346,14 @@ impl Device {
         Some(chain)
     }
 
-    pub fn view(&self) -> Result<(State, Vec<Fix>), String> {
+    pub(crate) fn view(&self) -> Result<(State, Vec<Fix>), Error> {
         let Some(floor) = self.chain(&self.live()) else {
             return Ok((self.canonical.clone(), Vec::new()));
         };
-        let start = self.bases.get(&floor).ok_or("kinds: no pinned base")?;
+        let start = self
+            .bases
+            .get(&floor)
+            .ok_or_else(|| Error::mismatch("no pinned base"))?;
         let mut lanes = Lanes::new(start, self.writer);
         for row in &self.rows[index(floor)..index(self.seq)] {
             lanes.row(row);
@@ -384,7 +376,10 @@ impl Device {
     }
 
     /// Author a record: the handler `run` writes a value from the view it reads.
-    pub fn author(&mut self, run: &dyn Fn(&Value) -> Value) -> Result<Option<Record>, String> {
+    pub(crate) fn author(
+        &mut self,
+        run: &dyn Fn(&Value) -> Value,
+    ) -> Result<Option<Record>, Error> {
         let (view, fixes) = self.view()?;
         let deps = self.live().iter().map(|held| held.record.counter).collect();
         let written = run(&view.render(&[]));
@@ -395,9 +390,14 @@ impl Device {
         self.counter += 1;
         let record = Record {
             counter: self.counter,
-            base: self.seq,
             clock: self.clock,
-            edits,
+            fields: vec![Write {
+                field: b"field".to_vec(),
+                base: self.seq,
+                cap: None,
+                edits,
+                sig: None,
+            }],
         };
         self.clock += record.minted();
         self.bases
@@ -412,22 +412,28 @@ impl Device {
     }
 
     /// Apply a canonical entry by visible rank, its ids checked, and check its root.
-    pub fn receive(&mut self, entry: &Entry) -> Result<(), String> {
+    pub(crate) fn receive(&mut self, entry: &Entry) -> Result<(), Error> {
         if entry.seq != self.seq + 1 {
-            return Err(format!("kinds: entry {} after {}", entry.seq, self.seq));
+            return Err(Error::mismatch(format!(
+                "entry {} after {}",
+                entry.seq, self.seq
+            )));
         }
         for (index, canon) in (0u32..).zip(&entry.ops) {
             self.canonical.apply(canon, (entry.seq, index))?;
         }
         if Pager::default().root(&self.canonical) != entry.root {
-            return Err(format!("kinds: entry {} reached another root", entry.seq));
+            return Err(Error::mismatch(format!(
+                "entry {} reached another root",
+                entry.seq
+            )));
         }
         let own = if entry.writer == self.writer {
             let at = self
                 .pending
                 .iter()
                 .position(|held| held.record.counter == entry.counter)
-                .ok_or("kinds: an own entry no record is pending for")?;
+                .ok_or_else(|| Error::mismatch("an own entry no record is pending for"))?;
             let pending = self.pending.remove(at);
             Some(self.own(&pending))
         } else {
@@ -446,7 +452,7 @@ impl Device {
     }
 
     /// A settlement: a record that did not merge leaves the pending set, archived.
-    pub fn settle(&mut self, counter: u64, outcome: Outcome) {
+    pub(crate) fn settle(&mut self, counter: u64, outcome: Outcome) {
         if outcome != Outcome::Merge {
             if let Some(at) = self
                 .pending
@@ -473,7 +479,7 @@ impl Device {
 
     /// How far back the device's branch reaches: the entries it replays.
     #[must_use]
-    pub fn depth(&self) -> u64 {
+    pub(crate) fn depth(&self) -> u64 {
         self.chain(&self.live()).map_or(0, |floor| self.seq - floor)
     }
 }
@@ -485,12 +491,17 @@ fn index(seq: u64) -> usize {
 
 /// A short digest of some bytes, for a trace line.
 #[must_use]
-pub fn short(bytes: &[u8]) -> String {
-    let digest = Hash::of("trace", &[bytes]);
+pub(crate) fn short(bytes: &[u8]) -> String {
+    let digest = Domain::FILE.hash(bytes);
     let mut out = String::with_capacity(16);
     for byte in &digest[..8] {
         out.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
         out.push(char::from_digit(u32::from(byte & 15), 16).unwrap_or('0'));
     }
     out
+}
+
+/// The one field a harness record writes.
+pub(crate) fn field(record: &Record) -> &Write {
+    &record.fields[0]
 }

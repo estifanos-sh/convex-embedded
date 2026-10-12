@@ -2,13 +2,18 @@
  * A field's visible identity-bearing state (protocol R1): every container at its path, with the
  * ids of what renders, and the canonical ops applied to it by visible rank, each checked against
  * the ids it expects. Beside what renders it keeps only what the sequencer's laws read: which items
- * were retracted, and each placement's tag. A scalar an insert places takes, per key, the mark both
- * its own author's write gave it, and a mark covers exactly the scalars its author marked. `crates/sequence/src/state.rs` is the same.
+ * were retracted, and each placement's tag. A rich text's marks are kept per scalar as they render:
+ * a mark covers exactly the scalars its author marked, and a scalar an insert places carries no
+ * mark but those its own author's write gave it. `crates/sequence/src/state.rs` is the same.
  */
-import type { Scalar, Writer } from "../proto/id";
+import type { Value } from "convex/values";
+
+import { EmbeddedInvariantError } from "../lib/error";
+import { Id } from "./id";
+import { Key } from "./key";
 import { type Canon, child, type Path, pathKey } from "./op";
 import { type Kind, Schema } from "./schema";
-import { compareBytes, compareText, hex, invariant, type Value, Values } from "./value";
+import { Values } from "./values";
 
 /** The order a placement was made in: its entry's seq (or past every seq) and its op's index. */
 export type Tag = readonly [number, number];
@@ -16,42 +21,30 @@ export type Tag = readonly [number, number];
 /** Tags of a view's own records stand past every canonical seq. */
 export const VIEW = 2 ** 50;
 
-const writers = new WeakMap<Writer, string>();
-
-/** An id as a map key. */
-export function idKey(id: Scalar): string {
-  let writer = writers.get(id.writer);
-  if (writer === undefined) {
-    writer = hex(id.writer.bytes);
-    writers.set(id.writer, writer);
-  }
-  return `${writer}:${id.clock}`;
-}
-
 /** A list's parent as a map key: `""` for the list, or the root. */
-export function parentKey(parent: Scalar | undefined): string {
-  return parent === undefined ? "" : idKey(parent);
+export function parentKey(parent: Id | undefined): string {
+  return parent === undefined ? "" : parent.key;
 }
 
-export function sameId(a: Scalar | undefined, b: Scalar | undefined): boolean {
+export function sameId(a: Id | undefined, b: Id | undefined): boolean {
   if (a === undefined || b === undefined) return a === b;
-  return a.clock === b.clock && (a.writer === b.writer || idKey(a) === idKey(b));
+  return a.equals(b);
 }
 
-/** Order ids as Rust orders `Option<Scalar>`: none first, then by their bytes. */
-export function compareIds(a: Scalar | undefined, b: Scalar | undefined): number {
+/** Order ids as Rust orders `Option<Id>`: none first, then by their bytes. */
+export function compareIds(a: Id | undefined, b: Id | undefined): number {
   if (a === undefined || b === undefined)
     return (a === undefined ? 0 : 1) - (b === undefined ? 0 : 1);
-  return compareBytes(a.bytes, b.bytes);
+  return Id.compare(a, b);
 }
 
 export interface Atom {
-  readonly id: Scalar;
+  readonly id: Id;
   readonly tag: Tag;
 }
 
 export interface Char {
-  readonly id: Scalar;
+  readonly id: Id;
   readonly ch: string;
   readonly marks: Map<string, Value>;
 }
@@ -60,21 +53,23 @@ export interface Char {
 export class Seq {
   readonly lists = new Map<string, Atom[]>();
   /** Each placed item's lists, one per visible placement. */
-  readonly at = new Map<string, (Scalar | undefined)[]>();
+  readonly at = new Map<string, (Id | undefined)[]>();
+  /** A plain-value list's values, by item. */
+  readonly values = new Map<string, Value>();
 
-  list(parent: Scalar | undefined): readonly Atom[] {
+  list(parent: Id | undefined): readonly Atom[] {
     return this.lists.get(parentKey(parent)) ?? [];
   }
 
   /** Every visible placement of `id`: its list and index. */
-  places(id: Scalar): [Scalar | undefined, number][] {
+  places(id: Id): [Id | undefined, number][] {
     // `sort` puts `undefined` (the root) last without asking the comparator; Rust orders it first.
-    const parents = (this.at.get(idKey(id)) ?? [])
+    const parents = (this.at.get(id.key) ?? [])
       .map((parent) => ({ parent }))
       .sort((a, b) => compareIds(a.parent, b.parent))
       .map(({ parent }) => parent);
-    const out: [Scalar | undefined, number][] = [];
-    let last: Scalar | undefined | null = null;
+    const out: [Id | undefined, number][] = [];
+    let last: Id | undefined | null = null;
     for (const parent of parents) {
       if (last !== null && compareIds(last, parent) === 0) continue;
       last = parent;
@@ -86,8 +81,8 @@ export class Seq {
   }
 
   /** The parent a node is placed under, when it is placed once. */
-  parent(id: Scalar): { readonly parent: Scalar | undefined } | undefined {
-    const parents = this.at.get(idKey(id));
+  parent(id: Id): { readonly parent: Id | undefined } | undefined {
+    const parents = this.at.get(id.key);
     return parents?.length === 1 ? { parent: parents[0] } : undefined;
   }
 
@@ -95,19 +90,26 @@ export class Seq {
     const out = new Seq();
     for (const [key, list] of this.lists) out.lists.set(key, [...list]);
     for (const [key, parents] of this.at) out.at.set(key, [...parents]);
+    for (const [key, value] of this.values) out.values.set(key, value);
     return out;
   }
+}
+
+/** A set's member: its Convex index key, which orders and identifies it, and its value. */
+export interface Member {
+  readonly key: Uint8Array;
+  readonly value: Value;
 }
 
 export type Container =
   | { readonly kind: "text"; chars: Char[] }
   | { readonly kind: "seq"; readonly seq: Seq }
   | { readonly kind: "map"; readonly fields: Map<string, Value> }
-  | { readonly kind: "set"; readonly members: Map<string, { bytes: Uint8Array; value: Value }> }
+  | { readonly kind: "set"; readonly members: Map<string, Member> }
   | { readonly kind: "count"; value: number }
   | { readonly kind: "cell"; value: Value };
 
-function fresh(kind: Kind): Container {
+function fresh(kind: Kind): Container | undefined {
   switch (kind.kind) {
     case "text":
     case "rich":
@@ -123,6 +125,8 @@ function fresh(kind: Kind): Container {
       return { kind: "count", value: 0 };
     case "cell":
       return { kind: "cell", value: null };
+    case "value":
+      return undefined;
   }
 }
 
@@ -143,8 +147,11 @@ function copy(container: Container): Container {
   }
 }
 
-const mismatch = (what: string): never =>
-  invariant(`kinds: an op's expected id does not hold (${what})`);
+const mismatch = (what: string, path: Path): never => {
+  throw new EmbeddedInvariantError(
+    `sequence: an op's expected id does not hold (${what} at ${pathKey(path)})`,
+  );
+};
 
 export class State {
   readonly boxes = new Map<string, Container>();
@@ -165,13 +172,23 @@ export class State {
   }
 
   #create(path: Path, kind: Kind): void {
-    this.boxes.set(pathKey(path), fresh(kind));
+    const container = fresh(kind);
+    if (container === undefined) return;
+    this.boxes.set(pathKey(path), container);
     if (kind.kind === "map")
       for (const [key, nested] of kind.fields) this.#create(child(path, { key }), nested);
   }
 
   get(path: Path): Container | undefined {
     return this.boxes.get(pathKey(path));
+  }
+
+  /** A plain-value list item's value, its path the list's then the item's. */
+  plain(path: Path): Value | undefined {
+    const last = path.at(-1);
+    if (last === undefined || "key" in last) return undefined;
+    const container = this.get(path.slice(0, -1));
+    return container?.kind === "seq" ? container.seq.values.get(last.item.key) : undefined;
   }
 
   text(path: Path): readonly Char[] {
@@ -185,7 +202,7 @@ export class State {
   }
 
   /** The visible length of a text, or of one list of a list or tree. */
-  len(path: Path, parent: Scalar | undefined): number {
+  len(path: Path, parent: Id | undefined): number {
     const container = this.get(path);
     if (container?.kind === "text") return container.chars.length;
     if (container?.kind === "seq") return container.seq.list(parent).length;
@@ -193,7 +210,7 @@ export class State {
   }
 
   /** The id at visible rank `rank` of a text or of one list. */
-  id(path: Path, parent: Scalar | undefined, rank: number): Scalar | undefined {
+  id(path: Path, parent: Id | undefined, rank: number): Id | undefined {
     const container = this.get(path);
     if (container?.kind === "text") return container.chars[rank]?.id;
     if (container?.kind === "seq") return container.seq.list(parent)[rank]?.id;
@@ -201,7 +218,7 @@ export class State {
   }
 
   /** The id left of rank `rank`, as an insert there expects it. */
-  left(path: Path, parent: Scalar | undefined, rank: number): Scalar | undefined {
+  left(path: Path, parent: Id | undefined, rank: number): Id | undefined {
     return rank === 0 ? undefined : this.id(path, parent, rank - 1);
   }
 
@@ -209,16 +226,19 @@ export class State {
   apply(canon: Canon, tag: Tag): void {
     const path = canon.path;
     const container = this.boxes.get(pathKey(path));
-    if (container === undefined) return invariant(`kinds: no container at ${pathKey(path)}`);
-    const tree = Schema.at(this.kind, path)?.kind === "tree";
+    if (container === undefined)
+      throw new EmbeddedInvariantError(`sequence: no container at ${pathKey(path)}`);
+    const kind = Schema.at(this.kind, path);
+    const tree = kind?.kind === "tree";
+    const plain = Schema.plain(kind);
     const op = canon.op;
-    const created: [Scalar, Value][] = [];
-    const retract: Scalar[] = [];
+    const created: [Id, Value][] = [];
+    const retract: Id[] = [];
     if (op.kind === "insert" && container.kind === "text") {
       const chars = container.chars;
       const at = op.rank;
       if (at > chars.length || !sameId(op.left, at === 0 ? undefined : chars[at - 1]?.id))
-        return mismatch("insert");
+        return mismatch("insert", path);
       const added: Char[] = Array.from(op.text, (ch, offset) => ({
         id: op.first.add(offset),
         ch,
@@ -227,22 +247,27 @@ export class State {
       container.chars = [...chars.slice(0, at), ...added, ...chars.slice(at)];
     } else if (op.kind === "delete" && container.kind === "text") {
       const chars = container.chars;
-      if (op.rank + op.len > chars.length || !sameId(chars[op.rank]?.id, op.first))
-        return mismatch("delete");
+      if (op.len === 0 || op.rank + op.len > chars.length || !sameId(chars[op.rank]?.id, op.first))
+        return mismatch("delete", path);
       chars.splice(op.rank, op.len);
     } else if (op.kind === "mark" && container.kind === "text") {
       const chars = container.chars;
       const end = op.rank + op.len;
+      const first = chars[op.rank];
+      const last = chars[end - 1];
       if (
         op.len === 0 ||
         end > chars.length ||
-        !sameId(chars[op.rank]?.id, op.first) ||
-        !sameId(chars[end - 1]?.id, op.last)
+        first === undefined ||
+        last === undefined ||
+        !sameId(first.id, op.first) ||
+        !sameId(last.id, op.last)
       )
-        return mismatch("mark");
+        return mismatch("mark", path);
       // A clone shares its chars; a mark writes fresh ones.
       for (let at = op.rank; at < end; at++) {
-        const held = chars[at] as Char;
+        const held = chars[at];
+        if (held === undefined) continue;
         const marks = new Map(held.marks);
         if (op.value === undefined) marks.delete(op.key);
         else marks.set(op.key, op.value);
@@ -251,36 +276,37 @@ export class State {
     } else if (op.kind === "place" && container.kind === "seq") {
       const seq = container.seq;
       const key = parentKey(op.parent);
-      let list = seq.lists.get(key);
-      if (list === undefined) seq.lists.set(key, (list = []));
+      const list = seq.lists.get(key) ?? [];
       const at = op.rank;
       if (at > list.length || !sameId(op.left, at === 0 ? undefined : list[at - 1]?.id))
-        return mismatch("place");
+        return mismatch("place", path);
       seq.lists.set(key, [
         ...list.slice(0, at),
         ...op.items.map(([id]): Atom => ({ id, tag })),
         ...list.slice(at),
       ]);
       for (const [id, value] of op.items) {
-        const held = seq.at.get(idKey(id));
-        if (held === undefined) seq.at.set(idKey(id), [op.parent]);
+        const held = seq.at.get(id.key);
+        if (held === undefined) seq.at.set(id.key, [op.parent]);
         else held.push(op.parent);
-        if (value !== undefined) created.push([id, value]);
+        if (value === undefined) continue;
+        if (plain) seq.values.set(id.key, value);
+        else created.push([id, value]);
       }
     } else if (op.kind === "unplace" && container.kind === "seq") {
       const seq = container.seq;
       const key = parentKey(op.parent);
-      let list = seq.lists.get(key);
-      if (list === undefined) seq.lists.set(key, (list = []));
-      if (op.rank + op.len > list.length || !sameId(list[op.rank]?.id, op.first))
-        return mismatch("unplace");
+      const list = seq.lists.get(key) ?? [];
+      seq.lists.set(key, list);
+      if (op.len === 0 || op.rank + op.len > list.length || !sameId(list[op.rank]?.id, op.first))
+        return mismatch("unplace", path);
       const gone = list.splice(op.rank, op.len).map((atom) => atom.id);
       for (const id of gone) {
-        const parents = seq.at.get(idKey(id));
+        const parents = seq.at.get(id.key);
         if (parents !== undefined) {
           const index = parents.findIndex((held) => sameId(held, op.parent));
           if (index >= 0) parents.splice(index, 1);
-          if (parents.length === 0) seq.at.delete(idKey(id));
+          if (parents.length === 0) seq.at.delete(id.key);
         }
         if (op.retract) retract.push(id);
       }
@@ -292,26 +318,27 @@ export class State {
     } else if (op.kind === "unset" && container.kind === "map") {
       container.fields.delete(op.key);
     } else if (op.kind === "add" && container.kind === "set") {
-      const bytes = Values.bytes(op.value);
-      container.members.set(hex(bytes), { bytes, value: op.value });
+      const key = Key.of(op.value);
+      container.members.set(Key.text(op.value), { key, value: op.value });
     } else if (op.kind === "remove" && container.kind === "set") {
-      container.members.delete(hex(Values.bytes(op.value)));
+      container.members.delete(Key.text(op.value));
     } else if (op.kind === "count" && container.kind === "count") {
       container.value = op.value;
     } else if (op.kind === "cell" && container.kind === "cell") {
       container.value = op.value;
-    } else return invariant(`kinds: an op of another kind at ${pathKey(path)}`);
-    for (const id of retract) this.retracted.add(idKey(id));
+    } else throw new EmbeddedInvariantError(`sequence: an op of another kind at ${pathKey(path)}`);
+    for (const id of retract) this.retracted.add(id.key);
     if (created.length > 0) {
-      const item = Schema.item(Schema.at(this.kind, path) ?? { kind: "cell" });
-      if (item === undefined) return invariant("kinds: items placed outside a list");
+      const item = kind === undefined ? undefined : Schema.item(kind);
+      if (item === undefined)
+        throw new EmbeddedInvariantError("sequence: items placed outside a list");
       for (const [id, value] of created) {
         const at = child(path, { item: id });
         this.#create(at, item);
         const fields = this.get(at);
-        const plain = Values.object(value);
-        if (fields?.kind === "map" && plain !== undefined)
-          for (const [key, held] of Object.entries(plain)) fields.fields.set(key, held);
+        const plainFields = Values.object(value);
+        if (fields?.kind === "map" && plainFields !== undefined)
+          for (const [key, held] of Values.entries(plainFields)) fields.fields.set(key, held);
       }
     }
   }
@@ -326,16 +353,18 @@ export class State {
       if (kind.kind === "text") return text;
       const marks: Value[] = markRuns(container.chars).map(([from, to, key, value]) => ({
         from,
-        to,
         key,
+        to,
         value,
       }));
       return { marks, text };
     }
     if (container.kind === "seq") {
-      if (kind.kind === "list")
-        return container.seq.list(undefined).map((atom) => this.#item(path, atom.id));
-      return this.#nodes(path, container.seq, undefined, new Set());
+      const seq = container.seq;
+      if (Schema.plain(kind))
+        return seq.list(undefined).map((atom) => seq.values.get(atom.id.key) ?? null);
+      if (kind.kind === "list") return seq.list(undefined).map((atom) => this.#item(path, atom.id));
+      return this.#nodes(path, seq, undefined, new Set());
     }
     if (container.kind === "map" && kind.kind === "map") {
       const out: { [key: string]: Value } = {};
@@ -345,24 +374,23 @@ export class State {
     }
     if (container.kind === "set")
       return [...container.members.values()]
-        .sort((a, b) => compareBytes(a.bytes, b.bytes))
+        .sort((a, b) => Values.bytes(a.key, b.key))
         .map((member) => member.value);
     if (container.kind === "count") return container.value;
     if (container.kind === "cell") return container.value;
     return null;
   }
 
-  #item(path: Path, id: Scalar): Value {
+  #item(path: Path, id: Id): Value {
     const value = this.render(child(path, { item: id }));
-    return { ...Values.object(value), _id: hex(id.bytes) };
+    return { ...Values.object(value), _id: id.text };
   }
 
-  #nodes(path: Path, seq: Seq, parent: Scalar | undefined, seen: Set<string>): Value[] {
+  #nodes(path: Path, seq: Seq, parent: Id | undefined, seen: Set<string>): Value[] {
     const out: Value[] = [];
     for (const atom of seq.list(parent)) {
-      const key = idKey(atom.id);
-      if (seen.has(key)) continue;
-      seen.add(key);
+      if (seen.has(atom.id.key)) continue;
+      seen.add(atom.id.key);
       const node = this.#item(path, atom.id);
       out.push({ ...Values.object(node), children: this.#nodes(path, seq, atom.id, seen) });
     }
@@ -378,17 +406,17 @@ export function markRuns(chars: readonly Char[]): [number, number, string, Value
   const keys = new Set<string>();
   for (const char of chars) for (const key of char.marks.keys()) keys.add(key);
   const runs: [number, number, string, Value][] = [];
-  for (const key of [...keys].sort(compareText)) {
-    let open: [number, Value] | undefined;
+  for (const key of [...keys].sort(Values.compare)) {
+    let open: { readonly from: number; readonly value: Value } | undefined;
     chars.forEach((char, at) => {
       const here = char.marks.get(key);
-      if (open !== undefined && here !== undefined && Values.equal(open[1], here)) return;
-      if (open !== undefined) runs.push([open[0], at, key, open[1]]);
-      open = here === undefined ? undefined : [at, here];
+      if (open !== undefined && here !== undefined && Values.equal(open.value, here)) return;
+      if (open !== undefined) runs.push([open.from, at, key, open.value]);
+      open = here === undefined ? undefined : { from: at, value: here };
     });
-    if (open !== undefined)
-      runs.push([(open as [number, Value])[0], chars.length, key, (open as [number, Value])[1]]);
+    const last: { readonly from: number; readonly value: Value } | undefined = open;
+    if (last !== undefined) runs.push([last.from, chars.length, key, last.value]);
   }
-  runs.sort((a, b) => a[0] - b[0] || compareText(a[2], b[2]));
+  runs.sort((a, b) => a[0] - b[0] || Values.compare(a[2], b[2]));
   return runs;
 }

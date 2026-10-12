@@ -1,25 +1,36 @@
 //! The applications the harness drives: one mutation per schema, a function of the value it reads
 //! and four numbers, as a replicated mutation's handler is a function of its base and arguments.
 //! The device runs it on its view and the deployment on `B`, so they write the same value exactly
-//! when they read the same one. `sequence/kinds/apps.ts` is the same.
+//! when they read the same one. `bench/walker/apps.ts` is the same.
 
 use std::collections::BTreeMap;
 
-use crate::value::Value;
+use sequence::Values;
+use value::Value;
 
 const WORDS: [&str; 6] = ["a", "bc", "def", "x", "yz", "hello "];
 
 fn num(value: u32) -> Value {
-    Value::Num(f64::from(value))
+    Value::Float64(f64::from(value))
 }
 
 fn obj(fields: Vec<(&str, Value)>) -> Value {
-    Value::Obj(
-        fields
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value))
-            .collect(),
-    )
+    Value::Object(fields.into_iter().collect())
+}
+
+fn get<'v>(value: &'v Value, key: &str) -> Option<&'v Value> {
+    Values::get(value, key)
+}
+
+fn number(value: &Value) -> f64 {
+    match value {
+        Value::Float64(number) => *number,
+        _ => 0.0,
+    }
+}
+
+fn string(text: &str) -> Value {
+    Value::String(text.to_owned())
 }
 
 fn usize_of(value: f64) -> usize {
@@ -28,7 +39,7 @@ fn usize_of(value: f64) -> usize {
 
 /// Apply schema `kind`'s mutation `params` to `value`.
 #[must_use]
-pub fn mutate(kind: &str, value: &Value, params: [u32; 4]) -> Value {
+pub(crate) fn mutate(kind: &str, value: &Value, params: [u32; 4]) -> Value {
     match kind {
         "text" => text(value, params),
         "rich" => rich(value, params),
@@ -56,15 +67,16 @@ pub fn mutate(kind: &str, value: &Value, params: [u32; 4]) -> Value {
         }
         "map" => map(value, params),
         "set" => toggle(value, params[1] % 20),
-        "count" => Value::Num(value.number() + f64::from(params[1] % 7) - 3.0),
+        "count" => Value::Float64(number(value) + f64::from(params[1] % 7) - 3.0),
         "cell" => {
             if params[0].is_multiple_of(3) {
-                Value::Str(WORDS[params[1] as usize % WORDS.len()].to_owned())
+                Value::String(WORDS[params[1] as usize % WORDS.len()].to_owned())
             } else {
                 num(params[1] % 100)
             }
         }
         "doc" => doc(value, params),
+        "ids" => ids(value, params),
         _ => value.clone(),
     }
 }
@@ -72,7 +84,7 @@ pub fn mutate(kind: &str, value: &Value, params: [u32; 4]) -> Value {
 /// The handler a divergent push runs on the deployment: the same mutation with other arguments,
 /// so its write differs from the device's and the record settles as Head.
 #[must_use]
-pub const fn diverge(params: [u32; 4]) -> [u32; 4] {
+pub(crate) const fn diverge(params: [u32; 4]) -> [u32; 4] {
     [
         params[0],
         params[1] ^ 1,
@@ -83,14 +95,14 @@ pub const fn diverge(params: [u32; 4]) -> [u32; 4] {
 
 fn set(value: &Value, key: &str, to: Value) -> Value {
     let mut out = value.clone();
-    if let Value::Obj(fields) = &mut out {
-        fields.insert(key.to_owned(), to);
+    if let Value::Object(fields) = &mut out {
+        fields.insert(key, to);
     }
     out
 }
 
 fn text(value: &Value, params: [u32; 4]) -> Value {
-    let mut chars: Vec<char> = value.text().chars().collect();
+    let mut chars: Vec<char> = Values::text(value).chars().collect();
     let len = chars.len();
     if params[0].is_multiple_of(2) || len == 0 {
         let at = params[2] as usize % (len + 1);
@@ -101,19 +113,22 @@ fn text(value: &Value, params: [u32; 4]) -> Value {
         let end = (at + 1 + params[3] as usize % 3).min(len);
         chars.drain(at..end);
     }
-    Value::Str(chars.into_iter().collect())
+    Value::String(chars.into_iter().collect())
 }
 
 type Marks = BTreeMap<String, Value>;
 
 fn rich(value: &Value, params: [u32; 4]) -> Value {
-    let mut chars: Vec<char> = value.get("text").map_or("", Value::text).chars().collect();
+    let mut chars: Vec<char> = get(value, "text")
+        .map_or("", Values::text)
+        .chars()
+        .collect();
     let mut marks: Vec<Marks> = vec![Marks::new(); chars.len()];
-    for mark in value.get("marks").map_or(&[][..], Value::items) {
-        let from = usize_of(mark.get("from").map_or(0.0, Value::number));
-        let to = usize_of(mark.get("to").map_or(0.0, Value::number)).min(chars.len());
-        let key = mark.get("key").map_or("", Value::text).to_owned();
-        let held = mark.get("value").cloned().unwrap_or(Value::Null);
+    for mark in get(value, "marks").map_or(&[][..], Values::items) {
+        let from = usize_of(get(mark, "from").map_or(0.0, number));
+        let to = usize_of(get(mark, "to").map_or(0.0, number)).min(chars.len());
+        let key = get(mark, "key").map_or("", Values::text).to_owned();
+        let held = get(mark, "value").cloned().unwrap_or(Value::Null);
         for marked in marks.iter_mut().take(to).skip(from) {
             marked.insert(key.clone(), held.clone());
         }
@@ -127,9 +142,9 @@ fn rich(value: &Value, params: [u32; 4]) -> Value {
             let to = (from + 1 + params[3] as usize % 6).min(len);
             let clear = (params[1] / 3).is_multiple_of(3);
             let held = if key == "c" {
-                Value::str(["red", "blue"][(params[1] / 9) as usize % 2])
+                string(["red", "blue"][(params[1] / 9) as usize % 2])
             } else {
-                Value::Bool(true)
+                Value::Boolean(true)
             };
             for marked in &mut marks[from..to] {
                 if clear {
@@ -194,25 +209,25 @@ fn rich_value(chars: &[char], marks: &[Marks]) -> Value {
             obj(vec![
                 (
                     "from",
-                    Value::Num(f64::from(u32::try_from(from).unwrap_or(u32::MAX))),
+                    Value::Float64(f64::from(u32::try_from(from).unwrap_or(u32::MAX))),
                 ),
-                ("key", Value::Str(key)),
+                ("key", Value::String(key)),
                 (
                     "to",
-                    Value::Num(f64::from(u32::try_from(to).unwrap_or(u32::MAX))),
+                    Value::Float64(f64::from(u32::try_from(to).unwrap_or(u32::MAX))),
                 ),
                 ("value", held),
             ])
         })
         .collect();
     obj(vec![
-        ("marks", Value::Arr(marks)),
-        ("text", Value::Str(chars.iter().collect())),
+        ("marks", Value::Array(marks)),
+        ("text", Value::String(chars.iter().collect())),
     ])
 }
 
 fn list(value: &Value, params: [u32; 4]) -> Value {
-    let mut items = value.items().to_vec();
+    let mut items = Values::items(value).to_vec();
     let len = items.len();
     let op = if len == 0 { 0 } else { params[0] % 5 };
     match op {
@@ -229,22 +244,25 @@ fn list(value: &Value, params: [u32; 4]) -> Value {
         }
         4 => {
             let at = params[2] as usize % len;
-            let held = items[at].get("n").map_or(0.0, Value::number);
+            let held = get(&items[at], "n").map_or(0.0, number);
             items[at] = set(
                 &items[at],
                 "n",
-                Value::Num(held + f64::from(params[1] % 5) - 2.0),
+                Value::Float64(held + f64::from(params[1] % 5) - 2.0),
             );
         }
         _ => {
             let at = params[2] as usize % (len + 1);
             items.insert(
                 at,
-                obj(vec![("n", Value::Num(0.0)), ("v", num(params[1] % 100))]),
+                obj(vec![
+                    ("n", Value::Float64(0.0)),
+                    ("v", num(params[1] % 100)),
+                ]),
             );
         }
     }
-    Value::Arr(items)
+    Value::Array(items)
 }
 
 /// A tree as nodes in pre-order, each with its fields and its children's indices.
@@ -259,7 +277,7 @@ impl Forest {
             nodes: Vec::new(),
             roots: Vec::new(),
         };
-        for node in value.items() {
+        for node in Values::items(value) {
             let at = forest.add(node);
             forest.roots.push(at);
         }
@@ -269,11 +287,11 @@ impl Forest {
     fn add(&mut self, node: &Value) -> usize {
         let at = self.nodes.len();
         let mut fields = node.clone();
-        if let Value::Obj(held) = &mut fields {
+        if let Value::Object(held) = &mut fields {
             held.remove("children");
         }
         self.nodes.push((fields, Vec::new()));
-        for child in node.get("children").map_or(&[][..], Value::items) {
+        for child in get(node, "children").map_or(&[][..], Values::items) {
             let index = self.add(child);
             self.nodes[at].1.push(index);
         }
@@ -281,7 +299,7 @@ impl Forest {
     }
 
     fn write(&self, list: &[usize]) -> Value {
-        Value::Arr(
+        Value::Array(
             list.iter()
                 .map(|at| {
                     let (fields, children) = &self.nodes[*at];
@@ -370,42 +388,42 @@ fn tree(value: &Value, params: [u32; 4], fresh: Fresh<'_>, edit: Edit<'_>) -> Va
 }
 
 fn toggle(value: &Value, member: u32) -> Value {
-    let mut members = value.items().to_vec();
+    let mut members = Values::items(value).to_vec();
     let member = num(member);
     if let Some(at) = members.iter().position(|held| *held == member) {
         members.remove(at);
     } else {
         members.push(member);
     }
-    Value::Arr(members)
+    Value::Array(members)
 }
 
 fn map(value: &Value, params: [u32; 4]) -> Value {
     let keys = ["a", "b", "c", "d", "e"];
     let key = keys[params[1] as usize % keys.len()];
     let mut out = value.clone();
-    let Value::Obj(fields) = &mut out else {
+    let Value::Object(fields) = &mut out else {
         return out;
     };
     match params[0] % 4 {
         0 => {
-            fields.insert(key.to_owned(), num(params[2] % 100));
+            fields.insert(key, num(params[2] % 100));
         }
         1 => {
             fields.remove(key);
         }
         2 => {
             let tags = toggle(
-                fields.get("tags").unwrap_or(&Value::Arr(Vec::new())),
+                fields.get("tags").unwrap_or(&Value::Array(Vec::new())),
                 params[2] % 10,
             );
-            fields.insert("tags".to_owned(), tags);
+            fields.insert("tags", tags);
         }
         _ => {
-            let held = fields.get("score").map_or(0.0, Value::number);
+            let held = fields.get("score").map_or(0.0, number);
             fields.insert(
-                "score".to_owned(),
-                Value::Num(held + f64::from(params[2] % 5) - 2.0),
+                "score",
+                Value::Float64(held + f64::from(params[2] % 5) - 2.0),
             );
         }
     }
@@ -416,7 +434,7 @@ fn doc(value: &Value, params: [u32; 4]) -> Value {
     let blocks = value
         .get("blocks")
         .cloned()
-        .unwrap_or(Value::Arr(Vec::new()));
+        .unwrap_or(Value::Array(Vec::new()));
     let op = params[0] % 8;
     let sub = [params[3] % 3, params[1], params[2] / 7, params[3] / 3];
     match op {
@@ -424,17 +442,14 @@ fn doc(value: &Value, params: [u32; 4]) -> Value {
             let fresh = |params: [u32; 4]| {
                 obj(vec![
                     ("content", rich_value(&[], &[])),
-                    (
-                        "type",
-                        Value::str(["p", "h1", "li"][params[1] as usize % 3]),
-                    ),
+                    ("type", string(["p", "h1", "li"][params[1] as usize % 3])),
                 ])
             };
             let edit = |node: &Value, params: [u32; 4]| {
                 set(
                     node,
                     "type",
-                    Value::str(["p", "h1", "li"][params[1] as usize % 3]),
+                    string(["p", "h1", "li"][params[1] as usize % 3]),
                 )
             };
             let tree = tree(
@@ -460,9 +475,34 @@ fn doc(value: &Value, params: [u32; 4]) -> Value {
                     .unwrap_or_else(|| rich_value(&[], &[]));
                 set(node, "content", rich(&content, sub))
             };
-            let fresh = |_: [u32; 4]| Value::Null;
+            let fresh = |_: [u32; 4]| {
+                obj(vec![
+                    ("content", rich_value(&[], &[])),
+                    ("type", string("p")),
+                ])
+            };
             let tree = tree(&blocks, [3, params[1], params[2], params[3]], &fresh, &edit);
             set(value, "blocks", tree)
         }
     }
+}
+
+/// A list of plain values, as `e.list(v.id(...))` holds a row order: a value inserted (often one
+/// the list already holds), dropped, moved, or replaced by another.
+fn ids(value: &Value, params: [u32; 4]) -> Value {
+    let mut items = Values::items(value).to_vec();
+    let len = items.len();
+    let fresh = string(["b0", "b1", "b2", "b3", "b4", "b5"][params[1] as usize % 6]);
+    match if len == 0 { 0 } else { params[0] % 4 } {
+        1 => {
+            items.remove(params[2] as usize % len);
+        }
+        2 => {
+            let item = items.remove(params[2] as usize % len);
+            items.insert(params[3] as usize % len, item);
+        }
+        3 => items[params[2] as usize % len] = fresh,
+        _ => items.insert(params[2] as usize % (len + 1), fresh),
+    }
+    Value::Array(items)
 }

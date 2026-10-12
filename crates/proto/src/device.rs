@@ -13,13 +13,12 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use lsm::{Batch, Engine, FsIo, Next, Options, Order, Wake};
-use sequence::text::diff::Diff;
-use sequence::text::op::{Change, Entry, Op, Record};
-use sequence::text::pages::{Builder, Id, Items, Load, Page, Tree};
-use sequence::text::visible::{Digest, Run};
+use sequence::text::pages::{Builder, Id, Items, Page, Tree};
+use sequence::text::visible::Run;
 use sequence::{
-    Branch, Entries, Event as Edit, GraphEntry, Hash, History, Length, Lv, Run as LogRun, Sequence,
-    Source, Walker, Writer,
+    Branch, Canon, Change, Diff, Digest, Edit as Written, Entries, Entry, Event as Edit,
+    GraphEntry, History, Length, Lv, Op, Pages, Record, Run as LogRun, Scope, Sequence, Source,
+    StoreKey, Walker, Write, Writer,
 };
 use value::{Reader, Refusal, Writer as Bytes};
 
@@ -38,6 +37,7 @@ pub enum Error {
     },
     /// An op's expected id, or the root after the page, is not what this device holds.
     Mismatch(&'static str),
+    Engine(sequence::Error),
 }
 
 impl From<lsm::Error> for Error {
@@ -48,11 +48,7 @@ impl From<lsm::Error> for Error {
 
 impl From<sequence::Error> for Error {
     fn from(error: sequence::Error) -> Self {
-        match error {
-            sequence::Error::Decode(refusal) => Self::Decode(refusal),
-            sequence::Error::Mismatch(what) => Self::Mismatch(what),
-            sequence::Error::Store(_) => Self::Mismatch("a page the store could not read"),
-        }
+        Self::Engine(error)
     }
 }
 
@@ -387,21 +383,51 @@ impl Source<char> for Ranked<'_> {
     }
 }
 
-/// The field's pages in the store.
+/// The field's pages in the store, read under its generation.
 struct Stored<'a> {
     engine: &'a Engine,
     prefix: &'a [u8],
     generation: u32,
 }
 
-impl Load for Stored<'_> {
-    fn load(&self, id: &Id) -> Result<Page, sequence::Error> {
-        let bytes = self
-            .engine
-            .read(&page(self.prefix, self.generation, id))
-            .map_err(|error| sequence::Error::Store(format!("{error:?}")))?
-            .ok_or(sequence::Error::Mismatch("a page the tree names"))?;
-        Ok(Page::decode(&bytes)?)
+impl Pages for Stored<'_> {
+    fn read(&self, key: &StoreKey) -> Result<Option<Vec<u8>>, sequence::Error> {
+        self.engine
+            .read(&page(self.prefix, self.generation, &key.id))
+            .map_err(|error| sequence::Error::Store(format!("{error:?}")))
+    }
+
+    fn write(&mut self, _: StoreKey, _: Vec<u8>) -> Result<(), sequence::Error> {
+        Err(sequence::Error::mismatch("a page written through a read"))
+    }
+
+    fn delete(&mut self, _: &StoreKey) -> Result<(), sequence::Error> {
+        Err(sequence::Error::mismatch("a page deleted through a read"))
+    }
+}
+
+/// The field's page writes, gathered into the transaction that commits them.
+struct Batched<'a> {
+    batch: &'a mut Batch,
+    prefix: &'a [u8],
+    generation: u32,
+}
+
+impl Pages for Batched<'_> {
+    fn read(&self, _: &StoreKey) -> Result<Option<Vec<u8>>, sequence::Error> {
+        Ok(None)
+    }
+
+    fn write(&mut self, key: StoreKey, bytes: Vec<u8>) -> Result<(), sequence::Error> {
+        self.batch
+            .write(page(self.prefix, self.generation, &key.id), bytes);
+        Ok(())
+    }
+
+    fn delete(&mut self, key: &StoreKey) -> Result<(), sequence::Error> {
+        self.batch
+            .delete(page(self.prefix, self.generation, &key.id));
+        Ok(())
     }
 }
 
@@ -461,6 +487,7 @@ impl Field {
                     pos: *rank,
                     content: text.chars().collect(),
                 },
+                _ => continue,
             };
             let start = self.meta.next;
             let len = edit.len();
@@ -544,7 +571,8 @@ impl Device {
     fn field(&mut self, name: &str) -> Result<&mut Field, Error> {
         if !self.fields.contains_key(name) {
             let mut prefix = b"f".to_vec();
-            prefix.extend_from_slice(&Hash::lp(name.as_bytes()));
+            prefix.extend_from_slice(&u32::try_from(name.len()).unwrap_or(u32::MAX).to_be_bytes());
+            prefix.extend_from_slice(name.as_bytes());
             let meta = match self.engine.read(&key(&prefix, b'm', &[]))? {
                 Some(bytes) => Meta::decode(&bytes)?,
                 None => Meta::default(),
@@ -630,18 +658,30 @@ impl Device {
         let to = view.byte(pos + (remove as usize).min(view.chars - pos));
         let base = view.text.as_str();
         let written = [&base[..from], text, &base[to..]].concat();
-        let changes = Diff::changes(base, &written);
+        let changes = Diff::text_changes(base, &written);
         let removed = Diff::removed(base, &changes);
         let record = Record {
             counter,
-            base: field.meta.seq,
             clock,
-            changes,
+            fields: vec![Write {
+                field: name.as_bytes().to_vec(),
+                base: field.meta.seq,
+                cap: None,
+                edits: changes
+                    .into_iter()
+                    .map(|change| Written {
+                        path: Vec::new(),
+                        change,
+                    })
+                    .collect(),
+                sig: None,
+            }],
         };
+        let changes = Self::changes(&record);
         let mut batch = Batch::new();
         let parents = field.view.version.clone();
         let first = field.meta.next;
-        if let Some(last) = field.append(&mut batch, &parents, &record.changes, &removed) {
+        if let Some(last) = field.append(&mut batch, &parents, &changes, &removed) {
             field.meta.pending.insert(record.counter, last);
             field.meta.own.insert(first, (last, Lv::MAX));
             batch.write(
@@ -766,7 +806,8 @@ impl Device {
             prefix: &prefix,
             generation,
         };
-        let mut tree = Tree::new(&stored, field.meta.top, field.meta.count);
+        let scope = Scope::Field(name.as_bytes().to_vec());
+        let mut tree = Tree::new(&stored, scope, field.meta.top, field.meta.count);
         let result = (|| {
             for entry in entries {
                 if entry.seq <= field.meta.seq {
@@ -829,13 +870,11 @@ impl Device {
             field.copy.restore(chunks);
             return Err(Error::Mismatch("the visible root"));
         }
-        let (written, dropped) = tree.changes();
-        for written in written {
-            batch.write(page(&prefix, generation, &written.id), written.encode());
-        }
-        for id in dropped {
-            batch.delete(page(&prefix, generation, &id));
-        }
+        tree.flush(&mut Batched {
+            batch: &mut batch,
+            prefix: &prefix,
+            generation,
+        })?;
         field.copy.flush(&mut batch);
         field.meta.top = tree.top();
         field.meta.count = tree.count();
@@ -858,8 +897,11 @@ impl Device {
 
     /// Apply one canonical op through the tree, checking the ids it expects; answers it as a
     /// change, and adds what a delete removed to `removed`.
-    fn apply(tree: &mut Tree<'_>, op: &Op, removed: &mut String) -> Result<Change, Error> {
-        match op {
+    fn apply(tree: &mut Tree<'_>, canon: &Canon, removed: &mut String) -> Result<Change, Error> {
+        if !canon.path.is_empty() || canon.fixup {
+            return Err(Error::Mismatch("an op a text field does not hold"));
+        }
+        match &canon.op {
             Op::Insert {
                 rank,
                 left,
@@ -894,7 +936,17 @@ impl Device {
                     len: *len,
                 })
             }
+            _ => Err(Error::Mismatch("an op a text field does not hold")),
         }
+    }
+
+    /// A text record's changes: its one field's edits, at the field's root.
+    fn changes(record: &Record) -> Vec<Change> {
+        record
+            .fields
+            .iter()
+            .flat_map(|write| write.edits.iter().map(|edit| edit.change.clone()))
+            .collect()
     }
 
     /// Stage one answer page of a snapshot at `seq` (§3.4, §4.1), its leaf pages in visible
@@ -948,7 +1000,7 @@ impl Device {
             ..
         } = field.stage.take().ok_or(Error::Mismatch("a stage"))?;
         let (top, count, built) = builder.finish();
-        if Digest::root(top) != root {
+        if Digest::text(top) != root {
             let mut clear = Batch::new();
             Field::clear(&field.prefix, next, &mut clear);
             Self::commit(&field.events.engine, clear)?;
@@ -1008,9 +1060,9 @@ impl Device {
                 .engine
                 .read(&record_key)?
                 .ok_or(Error::Mismatch("a pending record's changes"))?;
-            let record = Record::decode(&bytes)?;
-            let removed = Diff::removed(&overlay.text, &record.changes);
-            for change in &record.changes {
+            let changes = Self::changes(&Record::decode(&bytes)?);
+            let removed = Diff::removed(&overlay.text, &changes);
+            for change in &changes {
                 match change {
                     Change::Delete { rank, len } => {
                         let at = (*rank as usize).min(overlay.chars);
@@ -1021,10 +1073,11 @@ impl Device {
                         let at = (*rank as usize).min(overlay.chars);
                         overlay.insert(at, &text.chars().collect::<Vec<_>>());
                     }
+                    _ => {}
                 }
             }
             let first = field.meta.next;
-            if let Some(last) = field.append(batch, &parents, &record.changes, &removed) {
+            if let Some(last) = field.append(batch, &parents, &changes, &removed) {
                 field.meta.pending.insert(counter, last);
                 field.meta.own.insert(first, (last, Lv::MAX));
                 field.reauthored.insert(counter);
@@ -1056,7 +1109,7 @@ impl Device {
         Ok(State {
             text: field.view.content.text.clone(),
             canonical,
-            root: Digest::root(field.meta.top),
+            root: Digest::text(field.meta.top),
             seq: field.meta.seq,
             pending: field.meta.pending.len(),
             divergences: field.divergences,

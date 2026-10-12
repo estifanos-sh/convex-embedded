@@ -6,10 +6,13 @@
  * `integrate` folds a record into a state through those lanes, by visible rank, and applies the
  * laws a position cannot. `crates/sequence/src/lanes.rs` is the same, step for step.
  */
-import { Scalar, type Writer } from "../proto/id";
-import { type Edit as Event, editLength, Log } from "../log";
-import { Events } from "../source";
-import { type Out, Walker } from "../walker";
+import type { Value } from "convex/values";
+
+import { EmbeddedInvariantError } from "../lib/error";
+import { Id, type Writer } from "./id";
+import { type Edit as Event, editLength, Log } from "./log";
+import { Events } from "./source";
+import { type Out, Walker } from "./walker";
 import {
   type Canon,
   type Change,
@@ -21,12 +24,15 @@ import {
   pathKey,
 } from "./op";
 import { Schema } from "./schema";
-import { idKey, parentKey, sameId, type State, type Tag } from "./state";
-import { invariant, type Value } from "./value";
+import { parentKey, sameId, type State, type Tag } from "./state";
+
+const invariant = (message: string): never => {
+  throw new EmbeddedInvariantError(`sequence: ${message}`);
+};
 
 /** What a lane's event inserts: a scalar and its character, or a placement of an item. */
 export interface Atom {
-  readonly id: Scalar;
+  readonly id: Id;
   readonly ch: string;
 }
 
@@ -34,7 +40,7 @@ export interface Atom {
 export interface Fix {
   readonly after: number;
   readonly path: Path;
-  readonly parent: Scalar | undefined;
+  readonly parent: Id | undefined;
   readonly pos: number;
   readonly retract: boolean;
 }
@@ -116,8 +122,8 @@ function events(
   edit: Edit,
   clock: { at: number },
   writer: Writer,
-): [Scalar | undefined, Event<Atom>][] {
-  const mint = (): Scalar => new Scalar(writer, clock.at++);
+): [Id | undefined, Event<Atom>][] {
+  const mint = (): Id => new Id(writer, clock.at++);
   const change = edit.change;
   switch (change.kind) {
     case "insert":
@@ -157,7 +163,7 @@ function events(
 }
 
 /** A canonical op's lane event, when it is one. */
-function eventOf(canon: Canon): [Scalar | undefined, Event<Atom>] | undefined {
+function eventOf(canon: Canon): [Id | undefined, Event<Atom>] | undefined {
   const op = canon.op;
   switch (op.kind) {
     case "insert":
@@ -185,13 +191,9 @@ function eventOf(canon: Canon): [Scalar | undefined, Event<Atom>] | undefined {
 
 /** What a record's moves and retractions leave for the sequencer to settle. */
 interface Settle {
-  readonly moved: [
-    Path,
-    Scalar,
-    { parent: Scalar | undefined; before: Scalar | undefined } | undefined,
-  ][];
-  readonly placed: [Path, Scalar][];
-  readonly retracted: [Path, Scalar][];
+  readonly moved: [Path, Id, { parent: Id | undefined; before: Id | undefined } | undefined][];
+  readonly placed: [Path, Id][];
+  readonly retracted: [Path, Id][];
 }
 
 export class Lanes {
@@ -205,11 +207,11 @@ export class Lanes {
     private readonly writer: Writer,
   ) {}
 
-  #key(path: Path, parent: Scalar | undefined): string {
+  #key(path: Path, parent: Id | undefined): string {
     return `${pathKey(path)}/${parentKey(parent)}`;
   }
 
-  #lane(path: Path, parent: Scalar | undefined): [Lane, string] {
+  #lane(path: Path, parent: Id | undefined): [Lane, string] {
     const key = this.#key(path, parent);
     let lane = this.#lanes.get(key);
     if (lane === undefined) this.#lanes.set(key, (lane = new Lane(this.pinned.len(path, parent))));
@@ -266,7 +268,7 @@ export class Lanes {
   #editEvent(
     cursor: Cursor,
     path: Path,
-    parent: Scalar | undefined,
+    parent: Id | undefined,
     event: Event<Atom>,
   ): [string, number] {
     this.events++;
@@ -342,18 +344,18 @@ export class Lanes {
     const settle: Settle = { moved: [], placed: [], retracted: [] };
     for (const edit of own.edits) {
       const path = edit.path;
-      if (!holds(z, edit)) invariant("kinds: an edit names what the state does not hold");
+      if (!holds(z, edit)) invariant("an edit names what the state does not hold");
       const change = edit.change;
       if (change.kind === "place")
         change.values.forEach((value, offset) => {
-          const id = new Scalar(own.writer, clock.at + offset);
-          fresh.set(idKey(id), value);
+          const id = new Id(own.writer, clock.at + offset);
+          fresh.set(id.key, value);
           settle.placed.push([path, id]);
         });
       else if (change.kind === "move") {
         const seq = z.seq(path);
         const placed = seq?.parent(change.id);
-        let held: { parent: Scalar | undefined; before: Scalar | undefined } | undefined;
+        let held: { parent: Id | undefined; before: Id | undefined } | undefined;
         if (seq !== undefined && placed !== undefined) {
           const list = seq.list(placed.parent);
           const at = list.findIndex((atom) => sameId(atom.id, change.id));
@@ -373,12 +375,12 @@ export class Lanes {
       }
       this.#settleChange(z, path, change, put);
     }
-    const take = (path: Path, id: Scalar, retract: boolean, keep: boolean): Op | undefined => {
+    const take = (path: Path, id: Id, retract: boolean, keep: boolean): Op | undefined => {
       const seq = z.seq(path);
       if (seq === undefined) return undefined;
       let places = seq.places(id);
       if (keep) {
-        let newest: [Scalar | undefined, number] | undefined;
+        let newest: [Id | undefined, number] | undefined;
         let best: Tag | undefined;
         for (const place of places) {
           const tag = (seq.list(place[0])[place[1]] as { tag: Tag }).tag;
@@ -393,9 +395,9 @@ export class Lanes {
       if (first === undefined) return undefined;
       return { kind: "unplace", parent: first[0], rank: first[1], len: 1, first: id, retract };
     };
-    const wanted: [Path, Scalar, boolean, boolean][] = [];
+    const wanted: [Path, Id, boolean, boolean][] = [];
     for (const [path, id] of settle.placed)
-      if (z.retracted.has(idKey(id))) wanted.push([path, id, true, false]);
+      if (z.retracted.has(id.key)) wanted.push([path, id, true, false]);
     for (const [path, id] of settle.retracted) wanted.push([path, id, true, false]);
     for (const [path, id] of settle.moved) wanted.push([path, id, false, true]);
     for (const [path, id, retract, keep] of wanted)
@@ -463,8 +465,7 @@ export class Lanes {
         for (const [start, end] of covered(z, path, change.covers)) {
           const first = z.id(path, undefined, start);
           const last = z.id(path, undefined, end - 1);
-          if (first === undefined || last === undefined)
-            return invariant("kinds: a mark past the end");
+          if (first === undefined || last === undefined) return invariant("a mark past the end");
           put(
             canon({
               kind: "mark",
@@ -511,7 +512,7 @@ export class Lanes {
   ): void {
     const canon: Canon = { path, op, fixup: true };
     const made = eventOf(canon);
-    if (made === undefined) return invariant("kinds: a repair that is no placement");
+    if (made === undefined) return invariant("a repair that is no placement");
     if (op.kind === "unplace" && view)
       fixes.push({ after: counter, path, parent: made[0], pos: op.rank, retract: op.retract });
     put(canon);
@@ -530,14 +531,14 @@ export class Lanes {
 function covered(
   z: State,
   path: Path,
-  covers: readonly (readonly [Scalar, number])[],
+  covers: readonly (readonly [Id, number])[],
 ): [number, number][] {
   const named = new Set<string>();
   for (const [first, count] of covers)
-    for (let offset = 0; offset < count; offset++) named.add(idKey(first.add(offset)));
+    for (let offset = 0; offset < count; offset++) named.add(first.add(offset).key);
   const out: [number, number][] = [];
   z.text(path).forEach((char, at) => {
-    if (!named.has(idKey(char.id))) return;
+    if (!named.has(char.id.key)) return;
     const last = out.at(-1);
     if (last !== undefined && last[1] === at) last[1]++;
     else out.push([at, at + 1]);
@@ -549,7 +550,7 @@ function covered(
 function outcome(
   z: State,
   path: Path,
-  parent: Scalar | undefined,
+  parent: Id | undefined,
   out: Out<Atom>,
   retract: boolean,
   fresh: ReadonlyMap<string, Value>,
@@ -558,7 +559,7 @@ function outcome(
   let op: Op;
   if (out.kind === "insert") {
     const first = out.content[0]?.id;
-    if (first === undefined) return invariant("kinds: an empty insert");
+    if (first === undefined) return invariant("an empty insert");
     op = text
       ? {
           kind: "insert",
@@ -572,11 +573,11 @@ function outcome(
           parent,
           rank: out.pos,
           left: z.left(path, parent, out.pos),
-          items: out.content.map((atom) => [atom.id, fresh.get(idKey(atom.id))] as const),
+          items: out.content.map((atom) => [atom.id, fresh.get(atom.id.key)] as const),
         };
   } else {
     const first = z.id(path, parent, out.pos);
-    if (first === undefined) return invariant("kinds: a delete past the end");
+    if (first === undefined) return invariant("a delete past the end");
     op = text
       ? { kind: "delete", rank: out.pos, len: out.len, first }
       : { kind: "unplace", parent, rank: out.pos, len: out.len, first, retract };
@@ -596,7 +597,9 @@ function holds(z: State, edit: Edit): boolean {
         : [];
   return (
     z.get(edit.path) !== undefined &&
-    (named === undefined || z.get(child(edit.path, { item: named })) !== undefined) &&
+    (named === undefined ||
+      z.get(child(edit.path, { item: named })) !== undefined ||
+      z.plain(child(edit.path, { item: named })) !== undefined) &&
     parents.every(
       (parent) => parent === undefined || z.get(child(edit.path, { item: parent })) !== undefined,
     )
@@ -604,10 +607,10 @@ function holds(z: State, edit: Edit): boolean {
 }
 
 /** Whether `node` is under `ancestor` in the tree at `path`. */
-function under(z: State, path: Path, node: Scalar, ancestor: Scalar): boolean {
+function under(z: State, path: Path, node: Id, ancestor: Id): boolean {
   const seq = z.seq(path);
   if (seq === undefined) return false;
-  let at: Scalar | undefined = node;
+  let at: Id | undefined = node;
   let steps = 0;
   while (at !== undefined) {
     if (sameId(at, ancestor)) return true;
@@ -619,7 +622,7 @@ function under(z: State, path: Path, node: Scalar, ancestor: Scalar): boolean {
 }
 
 /** Whether `node`'s parent is the node itself or under it: the cycle its move closed. */
-function cycles(z: State, path: Path, node: Scalar): boolean {
+function cycles(z: State, path: Path, node: Id): boolean {
   const parent = z.seq(path)?.parent(node)?.parent;
   return parent !== undefined && under(z, path, parent, node);
 }
@@ -637,14 +640,14 @@ export function direct(z: State, own: Own, order: number, emit: Canon[]): void {
     index++;
     emit.push(canon);
   };
-  const id = (path: Path, parent: Scalar | undefined, rank: number): Scalar =>
-    z.id(path, parent, rank) ?? invariant("kinds: an edit past the end");
+  const id = (path: Path, parent: Id | undefined, rank: number): Id =>
+    z.id(path, parent, rank) ?? invariant("an edit past the end");
   for (const edit of own.edits) {
     const path = edit.path;
     const change = edit.change;
     switch (change.kind) {
       case "insert": {
-        const first = new Scalar(own.writer, clock.at);
+        const first = new Id(own.writer, clock.at);
         clock.at += minted(edit);
         apply(path, {
           kind: "insert",
@@ -675,7 +678,7 @@ export function direct(z: State, own: Own, order: number, emit: Canon[]): void {
         });
         break;
       case "place": {
-        const first = new Scalar(own.writer, clock.at);
+        const first = new Id(own.writer, clock.at);
         clock.at += minted(edit);
         apply(path, {
           kind: "place",
