@@ -532,15 +532,18 @@ fn cost(kind: &str, size: usize, edits: u64, seed: u64) -> Result<Vec<Json>, Str
     Ok(out)
 }
 
-/// A writer that keeps `lag` records in flight (it hears its entries `lag` pushes late) beside a
-/// writer that hears every entry at once: how far back each of the first writer's pushes replays,
-/// and what it costs, as history grows.
+/// A writer whose own entries reach it `lag` pushes late, beside a writer that hears every entry
+/// at once: how far back each of the first writer's pushes replays, and what it costs, as history
+/// grows. Eager (`batch` false), each mutation is authored and sent at once, on a view holding the
+/// records still in flight. Batched, mutations queue while any of its records is in flight, and
+/// once the feed has brought every one back, all that queued are authored on the view then and sent
+/// together: no record stands on one from an earlier batch.
 fn pipeline(
     kind: &str,
     size: usize,
     edits: u64,
     lag: usize,
-    drain: usize,
+    batch: bool,
 ) -> Result<Vec<Json>, String> {
     let schema = Kind::named(kind).ok_or("no such schema")?;
     let mut deployment = Deployment::new(schema.clone());
@@ -554,28 +557,41 @@ fn pipeline(
     b.receive(&entry)?;
     let mut random = Random(11);
     let mut late: VecDeque<(Entry, u64, Outcome)> = VecDeque::new();
+    let mut queued: Vec<[u32; 4]> = Vec::new();
     let mut out = Vec::new();
+    let (mut pushes, mut rows, mut most, mut sizes) = (0u64, 0u64, 0u64, Vec::new());
+    let mut heads = 0u64;
     for step in 0..edits {
-        let params = random.params();
-        if let Some(record) = a.author(&|value: &Value| mutate(kind, value, params))? {
-            let start = Instant::now();
-            let (outcome, entry) = deployment.push(a.writer, &record, &|value: &Value| {
-                mutate(kind, value, params)
-            })?;
-            let push_us = micros(start);
-            if step % 25 == 0 || step + 1 == edits {
-                out.push(json!({
-                    "kind": kind, "size": size, "lag": lag, "drain": drain, "push": step,
-                    "rows": deployment.work.rows, "events": deployment.work.events,
-                    "pushUs": push_us, "depth": a.depth(),
-                }));
-            }
-            match entry {
-                Some(entry) => {
-                    b.receive(&entry)?;
-                    late.push_back((entry, record.counter, outcome));
+        queued.push(random.params());
+        if !batch || a.pending() == 0 {
+            sizes.push(queued.len());
+            for params in std::mem::take(&mut queued) {
+                let Some(record) = a.author(&|value: &Value| mutate(kind, value, params))? else {
+                    continue;
+                };
+                let start = Instant::now();
+                let (outcome, entry) = deployment.push(a.writer, &record, &|value: &Value| {
+                    mutate(kind, value, params)
+                })?;
+                let push_us = micros(start);
+                pushes += 1;
+                heads += u64::from(outcome != Outcome::Merge);
+                rows += deployment.work.rows;
+                most = most.max(deployment.work.rows);
+                if step % 50 == 0 || step + 1 == edits {
+                    out.push(json!({
+                        "kind": kind, "size": size, "lag": lag, "batch": batch, "step": step,
+                        "rows": deployment.work.rows, "events": deployment.work.events,
+                        "pushUs": push_us, "depth": a.depth(),
+                    }));
                 }
-                None => a.settle(record.counter, outcome),
+                match entry {
+                    Some(entry) => {
+                        b.receive(&entry)?;
+                        late.push_back((entry, record.counter, outcome));
+                    }
+                    None => a.settle(record.counter, outcome),
+                }
             }
         }
         let params = random.params();
@@ -590,15 +606,7 @@ fn pipeline(
                 b.settle(record.counter, outcome);
             }
         }
-        // Draining: once `drain` of its records are in flight, the writer waits for the feed to
-        // bring every one back before it authors again, which ends its chain.
-        let flight = late.iter().filter(|(_, counter, _)| *counter > 0).count();
-        let keep = if drain > 0 && flight >= drain {
-            0
-        } else {
-            lag * 2
-        };
-        while late.len() > keep {
+        while late.len() > lag * 2 {
             let Some((entry, counter, outcome)) = late.pop_front() else {
                 break;
             };
@@ -608,6 +616,13 @@ fn pipeline(
             }
         }
     }
+    let largest = sizes.iter().max().copied().unwrap_or(0);
+    out.push(json!({
+        "kind": kind, "lag": lag, "batch": batch, "summary": true, "pushes": pushes,
+        "meanRows": rows as f64 / pushes.max(1) as f64, "maxRows": most,
+        "batches": sizes.len(), "largestBatch": largest, "notMerged": heads,
+        "converged": Pager::default().root(&deployment.head) == Pager::default().root(&b.canonical),
+    }));
     Ok(out)
 }
 
@@ -819,8 +834,7 @@ fn main() -> ExitCode {
         Some("pipeline") if args.len() == 6 => {
             let size = usize::try_from(number(2)).unwrap_or(0);
             let lag = usize::try_from(number(4)).unwrap_or(1);
-            let drain = usize::try_from(number(5)).unwrap_or(0);
-            match pipeline(&args[1], size, number(3), lag, drain) {
+            match pipeline(&args[1], size, number(3), lag, number(5) == 1) {
                 Ok(lines) => {
                     for line in lines {
                         println!("{line}");
