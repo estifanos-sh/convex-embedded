@@ -33,7 +33,10 @@ class Batch:
 
 
 class Land(Command):
-    """`tool land`: stack lanes onto main, validate what they can break, and move main."""
+    """`tool land`: stack lanes onto main, validate what they can break, and move main.
+
+    `--into <bookmark>` lands onto an integration line's bookmark exactly as onto main.
+    """
 
     name = "land"
     # The fates of a landing's stack whose originals it accounts for: moved into main, copied
@@ -42,12 +45,15 @@ class Land(Command):
     # When the landing's own change was made: what the integration checkout wrote since is carried
     # across an update when a lane's operation leaves it stale.
     began = 0.0
+    # The bookmark the lanes land onto.
+    into = "main"
     # What the integration checkout's working copy held when `began` was taken.
     summary = "Land lanes: stack, validate what they affect, move main."
     panel = "Integrate"
     examples = (
         ("tool land toolux", "one lane, validated by what it touches"),
         ("tool land a b c", "three lanes; ones that stack cleanly validate as one"),
+        ("tool land engine --into rift/rebuild", "a lane onto an integration line"),
     )
 
     @Command.line
@@ -60,6 +66,10 @@ class Land(Command):
                 help="In landing order: a lane (its `rift/<lane>` bookmark) or a revision.",
             ),
         ],
+        into: Annotated[
+            str,
+            typer.Option(help="The bookmark to land onto and move, main unless named."),
+        ] = "main",
     ) -> None:
         """Land each batch in turn, carrying on past a lane that cannot land, then say each fate.
 
@@ -67,8 +77,9 @@ class Land(Command):
         reported failed; a lane that conflicts with main by hand is refused for a rebase.
         """
         fates: dict[str, str] = {}
+        self.into = into
         with self.hold(" ".join(lanes)):
-            self.start()
+            self.start(lanes)
             remaining = list(lanes)
             for lane in [lane for lane in remaining if self.held(lane)]:
                 fates[lane] = "already landed"
@@ -79,7 +90,7 @@ class Land(Command):
                 except ConflictError as conflict:
                     if conflict.lane not in remaining:
                         raise
-                    fates[conflict.lane] = f"refused, needs a rebase onto main: {conflict}"
+                    fates[conflict.lane] = f"refused, needs a rebase onto {self.into}: {conflict}"
                     remaining.remove(conflict.lane)
                     continue
                 for lane in batch.lanes:
@@ -88,7 +99,7 @@ class Land(Command):
             self.prune()
         for lane in lanes:
             self.output.result(f"{lane}: {fates[lane]}")
-        self.output.result(f"main is {self.one('main', 'change_id')}")
+        self.output.result(f"{self.into} is {self.one(self.into, 'change_id')}")
         unlanded = [lane for lane in lanes if fates[lane] not in {"landed", "already landed"}]
         if unlanded:
             raise FailureError(
@@ -133,14 +144,14 @@ class Land(Command):
         held = Screen.span(time.time() - holder.since) if holder.since else "?"
         return f"the landing of {holder.lane} `{holder.command}` (pid {holder.pid}, held {held})"
 
-    def start(self) -> None:
+    def start(self, lanes: list[str]) -> None:
         """Take an empty change on main in the integration checkout, refusing over any work.
 
         A lane that rebased what the checkout's working copy sat on leaves it stale, so it is
         brought up to date first.
         """
         self.shell.run("jj", "workspace", "update-stale", "--quiet", check=False)
-        self.refuse()
+        self.refuse(lanes)
         held = self.paths("@-", "@")
         if held:
             raise RefusalError(
@@ -148,12 +159,31 @@ class Land(Command):
                 reason=f"the working copy holds changes to {' '.join(held)}",
                 fix="commit them (`jj commit`) or move them aside first",
             )
-        if self.one("@-", "commit_id") != self.one("main", "commit_id"):
-            self.shell.run("jj", "new", "--quiet", "main")
+        if self.one("@-", "commit_id") != self.one(self.into, "commit_id"):
+            self.shell.run("jj", "new", "--quiet", self.into)
 
-    def refuse(self) -> None:
-        """Land only from the integration checkout."""
+    def refuse(self, lanes: list[str]) -> None:
+        """Land onto main only from the integration checkout, and onto a line from any but a lane's.
+
+        A line has no checkout of its own to keep; a landed lane's workspace is forgotten, so the
+        landing cannot run in it.
+        """
+        if not self.one(f'present(bookmarks(exact:"{self.into}"))', "change_id"):
+            raise RefusalError(
+                action=f"land into {self.into}",
+                reason="it names no bookmark",
+                fix="name the bookmark of the line to land onto",
+            )
         copies = self.one("@", "working_copies")
+        if self.into != "main":
+            ours = {f"{lane}@" for lane in lanes} & set(copies.split())
+            if ours:
+                raise RefusalError(
+                    action="land from this workspace",
+                    reason=f"it is {' '.join(sorted(ours))}, a lane this landing releases",
+                    fix="run it from a workspace that is not one of the lanes",
+                )
+            return
         if "default@" not in copies.split():
             raise RefusalError(
                 action="land from this workspace",
@@ -172,7 +202,8 @@ class Land(Command):
             return False
         workspaces = self.shell.read("jj", "workspace", "list", "-T", 'name ++ "\\n"').split()
         return lane in workspaces and bool(
-            stack.listed(f"{lane}@ & empty() & (::main)+") or stack.listed(f"{lane}@ & ::main"),
+            stack.listed(f"{lane}@ & empty() & (::{self.into})+")
+            or stack.listed(f"{lane}@ & ::{self.into}"),
         )
 
     def batch(self, lanes: list[str]) -> Batch:
@@ -269,16 +300,16 @@ class Land(Command):
             self.output.warning(f"land: the rollback failed; revert its operations since {start}")
             raise
         self.output.warning(
-            f"land: reverted its {len(ours)} operations since {start[:12]}; main stays at "
-            f"{self.one('main', 'change_id')}",
+            f"land: reverted its {len(ours)} operations since {start[:12]}; {self.into} stays at "
+            f"{self.one(self.into, 'change_id')}",
         )
 
     def land(self, batch: list[str]) -> Stack:
         """Stack, validate and move main to `batch`."""
         stack = Stack(self.workspace, self.shell, self.output)
-        base = self.one("main", "commit_id")
+        base = self.one(self.into, "commit_id")
         own = self.touched([stack.revset(lane) for lane in batch], base)
-        top = stack.stack(batch, "main")
+        top = stack.stack(batch, self.into)
         self.confined(own, base, top)
         self.shell.run("jj", "new", "--quiet", top)
         self.began = time.time()
@@ -299,9 +330,9 @@ class Land(Command):
                 f"land: regenerate for {' '.join(batch)}",
             )
         self.claim(base)
-        self.shell.run("jj", "bookmark", "set", "--quiet", "main", "-r", landed)
+        self.shell.run("jj", "bookmark", "set", "--quiet", self.into, "-r", landed)
         if landed == "@":
-            self.shell.run("jj", "new", "--quiet", "main")
+            self.shell.run("jj", "new", "--quiet", self.into)
         return stack
 
     def touched(self, revisions: list[str], base: str) -> set[str]:
@@ -339,7 +370,7 @@ class Land(Command):
             raise RefusalError(
                 action="land the stack",
                 reason=f"its diff touches paths no lane commit changed: {', '.join(foreign)}",
-                fix="rebase the lane onto main in its own workspace, then land again",
+                fix=f"rebase the lane onto {self.into} in its own workspace, then land again",
             )
 
     def claim(self, base: str) -> None:
@@ -347,12 +378,12 @@ class Land(Command):
 
         Moving a main that moved meanwhile would drop whatever moved it.
         """
-        now = self.one("main", "commit_id")
+        now = self.one(self.into, "commit_id")
         if now != base:
             raise RefusalError(
-                action="move main",
-                reason=f"main moved from {base[:12]} to {now[:12]} while the landing ran",
-                fix="land again: it stacks onto main as it is now",
+                action=f"move {self.into}",
+                reason=f"{self.into} moved from {base[:12]} to {now[:12]} while the landing ran",
+                fix=f"land again: it stacks onto {self.into} as it is now",
             )
 
     def settle(self, batch: list[str], stack: Stack) -> None:
@@ -371,10 +402,10 @@ class Land(Command):
 
     def validate(self, batch: list[str]) -> None:
         """Run the stacked tree's validate over what `batch` can break, as a child process."""
-        chosen = ("--landing", "main")
+        chosen = ("--landing", self.into)
         plan = json.loads(self.shell.read("uv", "run", "tool", "validate", *chosen, "--plan"))
         steps = [str(step) for step in plan["steps"]]
-        paths = self.paths("main", "@")
+        paths = self.paths(self.into, "@")
         self.output.progress(
             f"{len(paths)} paths changed; validating {', '.join(steps) or 'nothing'}",
         )
@@ -395,6 +426,9 @@ class Land(Command):
         A lane landed by copy (its working copy built on its work) or by another landing keeps its
         bookmark on the original; once main holds every commit of it, the bookmark is spent.
         """
+        # A line holds the lanes it integrated, and lines of its own, on purpose.
+        if self.into != "main":
+            return
         stack = Stack(self.workspace, self.shell, self.output)
         named = self.shell.read(
             "jj",
@@ -407,9 +441,9 @@ class Land(Command):
         spent = []
         for bookmark in named:
             revision = stack.commit(f'bookmarks(exact:"{bookmark}")')
-            nodes = stack.nodes(revision, "main")
-            stacked = stack.stacked(nodes, revision, "main")
-            if len(stacked) == len(nodes) and set(stacked.values()) <= {"main"}:
+            nodes = stack.nodes(revision, self.into)
+            stacked = stack.stacked(nodes, revision, self.into)
+            if len(stacked) == len(nodes) and set(stacked.values()) <= {self.into}:
                 spent.append(bookmark.removeprefix("rift/"))
         for lane in spent:
             for bookmark in (f"rift/{lane}", Lane.bookmark(lane)):
@@ -417,7 +451,7 @@ class Land(Command):
                     self.shell.run("jj", "bookmark", "delete", "--quiet", f"exact:{bookmark}")
         if spent:
             self.output.progress(
-                f"deleted the bookmarks of lanes main already holds: {' '.join(spent)}",
+                f"deleted the bookmarks of lanes {self.into} already holds: {' '.join(spent)}",
             )
 
     def release(self, lane: str, stacked: set[str]) -> None:
@@ -444,7 +478,7 @@ class Land(Command):
             "log",
             "--no-graph",
             "-r",
-            f"::{lane}@ ~ ::main ~ empty()",
+            f"::{lane}@ ~ ::{self.into} ~ empty()",
             "-T",
             'change_id ++ " " ++ change_id.short(8) ++ " " ++ description.first_line() ++ "\\n"',
         )
@@ -455,7 +489,7 @@ class Land(Command):
         ]
         if unlanded:
             self.output.warning(
-                f"land: {lane}@ stands on work main lacks; keeping its workspace: "
+                f"land: {lane}@ stands on work {self.into} lacks; keeping its workspace: "
                 + "; ".join(unlanded),
             )
             return
@@ -465,7 +499,7 @@ class Land(Command):
             "jj",
             "abandon",
             "--quiet",
-            f"present({copy}) & empty() ~ ::main",
+            f"present({copy}) & empty() ~ ::{self.into}",
             check=False,
         )
         home = Lane(self.workspace, self.shell, self.output).home.resolve()
