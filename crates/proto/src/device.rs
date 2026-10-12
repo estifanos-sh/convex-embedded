@@ -421,6 +421,9 @@ pub struct Device {
     engine: Arc<Engine>,
     writer: Writer,
     counter: u64,
+    /// The writer's next clock: one sequence across the replica's fields, as its counter is, so the
+    /// deployment checks it on the replica's row (§2.1).
+    clock: u64,
     fields: HashMap<String, Field>,
 }
 
@@ -435,19 +438,21 @@ impl Device {
             ..Options::default()
         };
         let engine = Arc::new(Engine::open_with(io, "proto", options)?);
-        let counter = match engine.read(REPLICA)? {
+        let (counter, clock) = match engine.read(REPLICA)? {
             Some(bytes) => {
                 let mut reader = Reader::new(&bytes);
                 let counter = reader.u64()?;
+                let clock = reader.u64()?;
                 reader.finish()?;
-                counter
+                (counter, clock)
             }
-            None => 0,
+            None => (0, 0),
         };
         Ok(Self {
             engine,
             writer: Writer::replica(deployment, replica),
             counter,
+            clock,
             fields: HashMap::new(),
         })
     }
@@ -535,6 +540,7 @@ impl Device {
     /// records, numbered by the replica's one counter.
     pub fn edit(&mut self, name: &str, pos: u32, remove: u32, text: &str) -> Result<Record, Error> {
         let counter = self.counter;
+        let clock = self.clock;
         let engine = Arc::clone(&self.engine);
         let field = self.field(name)?;
         let base = field.view.content.text.clone();
@@ -547,6 +553,7 @@ impl Device {
         let record = Record {
             counter,
             base: field.meta.seq,
+            clock,
             changes,
         };
         let mut batch = Batch::new();
@@ -559,14 +566,17 @@ impl Device {
             );
         }
         batch.write(field.meta_key(), field.meta.encode());
+        let minted = record.minted();
         let mut replica = Bytes::new();
         replica.u64(counter + 1);
+        replica.u64(clock + minted);
         batch.write(REPLICA.to_vec(), replica.finish());
         Self::commit(&engine, batch)?;
         if let Some(last) = field.meta.pending.get(&record.counter).copied() {
             field.view.merge(&field.events, &[last]);
         }
         self.counter = counter + 1;
+        self.clock = clock + minted;
         Ok(record)
     }
 

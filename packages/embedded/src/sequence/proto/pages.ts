@@ -72,7 +72,10 @@ export class Page {
     return { id: this.id, count: this.count, lvl: this.lvl };
   }
 
-  /** The page's stored bytes: a leaf page's ids delta-coded against a per-page writer table. */
+  /**
+   * The page's stored bytes: a leaf page's ids against a per-page writer table, each clock a delta
+   * from its writer's previous leaf in the page.
+   */
   encode(): Uint8Array {
     const out = new Bytes();
     out.byte(this.level);
@@ -89,13 +92,12 @@ export class Page {
       out.u64(table.length);
       for (const writer of table) out.bytes(writer);
       out.u64(this.items.leaves.length);
-      let counter = 0;
+      const clocks = table.map(() => 0);
       for (const leaf of this.items.leaves) {
-        out.u64(writers.indexOf(new Writer(leaf.first.writer.bytes).hex));
-        out.u64(zigzag(leaf.first.counter - counter));
-        counter = leaf.first.counter;
-        out.u64(leaf.first.ordinal);
-        out.u64(leaf.first.offset);
+        const index = writers.indexOf(new Writer(leaf.first.writer.bytes).hex);
+        out.u64(index);
+        out.u64(zigzag(leaf.first.clock - (clocks[index] ?? 0)));
+        clocks[index] = leaf.first.clock;
         out.str(leaf.text);
       }
     } else {
@@ -117,13 +119,13 @@ export class Page {
       const writers: Writer[] = [];
       for (let count = read.u64(), at = 0; at < count; at++) writers.push(new Writer(read.bytes()));
       const leaves: Run[] = [];
-      let counter = 0;
+      const clocks = writers.map(() => 0);
       for (let count = read.u64(), at = 0; at < count; at++) {
-        const writer = writers[read.u64()] ?? read.refuse("a writer index");
-        counter += unzigzag(read.u64());
-        const ordinal = read.u64();
-        const offset = read.u64();
-        leaves.push(new Run(new Scalar(writer, counter, ordinal, offset), read.str()));
+        const index = read.u64();
+        const writer = writers[index] ?? read.refuse("a writer index");
+        const clock = (clocks[index] ?? 0) + unzigzag(read.u64());
+        clocks[index] = clock;
+        leaves.push(new Run(new Scalar(writer, clock), read.str()));
       }
       page = new Page(0, { kind: "leaves", leaves });
     } else {

@@ -355,14 +355,17 @@ export const create = mutation({
       checkpoints: [],
       since: 0,
       floor: 0,
+      clock: 0,
     });
     return null;
   },
 });
 
 /**
- * Append `chars` characters to a field no entry has written yet, in runs of `run` scalars, each
- * run its own group of a seed writer, as a document typed a run at a time would hold them.
+ * Append `chars` characters to a field no entry has written yet, in runs of `run` scalars of one
+ * seed writer, a clock left unused between runs so no two runs join: a run of 1 makes every
+ * character its own leaf, as one record a keystroke minted them before clock ids, and a run past
+ * the field's size is a document its writer typed in order.
  */
 export const seed = mutation({
   args: { field: v.string(), chars: v.number(), run: v.number() },
@@ -377,11 +380,10 @@ export const seed = mutation({
     let text = "";
     for (let at = 0; at < chars; at += run) {
       const start = (doc.count + at) % SAMPLE.length;
-      const piece = SAMPLE.repeat(Math.ceil(run / SAMPLE.length) + 1).slice(
-        start,
-        start + Math.min(run, chars - at),
-      );
-      runs.push(new Run(new Scalar(writer, doc.count + at, 0, 0), piece));
+      const len = Math.min(run, chars - at);
+      const piece = SAMPLE.repeat(Math.ceil(len / SAMPLE.length) + 1).slice(start, start + len);
+      const at0 = doc.count + at;
+      runs.push(new Run(new Scalar(writer, at0 + Math.floor(at0 / run)), piece));
       text += piece;
     }
     const tree = writes.tree(doc.field, doc.top, doc.count);
@@ -465,6 +467,8 @@ export const commit = mutation({
       };
     if (record.counter !== readyThrough + 1)
       return { outcome: "out-of-order", seq: 0, readyThrough };
+    // A record minting below its replica's clock would reuse an id an earlier record minted.
+    if (record.clock < (replica?.clock ?? 0)) return { outcome: "clock", seq: 0, readyThrough };
     const writes = new Writes(ctx.db);
     const doc = await writes.row(args.field);
     if (doc === null) return { outcome: "missing", seq: 0, readyThrough };
@@ -473,7 +477,7 @@ export const commit = mutation({
       throw new EmbeddedInvariantError("proto: a commit's base is not the one prepare handed over");
     const tree = writes.tree(doc.field, doc.top, doc.count);
     const branch = handed === undefined ? undefined : Handoff.decode(handed);
-    const committed = await new Push(tree, doc.seq, writer, branch).commit(
+    const committed = await new Push(tree, doc.seq, writer, branch, doc.clock).commit(
       record,
       args.base,
       args.written,
@@ -508,6 +512,7 @@ export const commit = mutation({
         seq,
         last: { writer: author, seq },
         prior: last === undefined || last.writer === author ? doc.prior : last.seq,
+        clock: doc.clock + committed.minted,
       });
     }
     await ctx.db.insert("protoLedger", {
@@ -518,9 +523,10 @@ export const commit = mutation({
       outcome,
       seq,
     });
+    const clock = record.clock + Record.minted(record.changes);
     if (replica === null)
-      await ctx.db.insert("protoReplicas", { writer: hex, readyThrough: record.counter });
-    else await ctx.db.patch(replica._id, { readyThrough: record.counter });
+      await ctx.db.insert("protoReplicas", { writer: hex, readyThrough: record.counter, clock });
+    else await ctx.db.patch(replica._id, { readyThrough: record.counter, clock });
     return { outcome, seq, readyThrough: record.counter };
   },
 });

@@ -56,6 +56,8 @@ export interface Logged {
 /** What a commit writes: its outcome, the log row, and its change to the head's text. */
 export interface Committed {
   readonly merged: boolean;
+  /** The deployment writer's clocks a Head outcome minted. */
+  readonly minted: number;
   readonly entry: Entry;
   readonly logged: Logged;
   readonly delta: Delta;
@@ -133,7 +135,19 @@ export class Handoff {
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-const unknown = new Scalar(new Writer(new Uint8Array(17)), 0, 0, 0);
+const unknown = new Scalar(new Writer(new Uint8Array(17)), 0);
+
+/** Each insert's first scalar when `changes` mint their writer's clock from `first`, in order. */
+function minting(first: Scalar, changes: readonly Change[]): (insert: number) => Scalar {
+  const firsts: Scalar[] = [];
+  let next = first;
+  for (const change of changes)
+    if (change.kind === "insert") {
+      firsts.push(next);
+      next = next.add(scalars(change.text));
+    }
+  return (insert) => firsts[insert] ?? unknown;
+}
 
 /** Changes as the walker's edits, each insert's scalars from `ids`, each delete's from `removed`. */
 function edits(
@@ -213,17 +227,20 @@ export class Logs implements Source<Element>, Entries {
   #entry(logged: Logged): void {
     let last: number | undefined;
     if (new Writer(logged.writer).hex === this.writer) {
-      const writer = new Writer(logged.writer);
+      const ops = Entry.decode(logged.entry).ops;
       const changes =
-        logged.changes === undefined
-          ? Push.changes(Entry.decode(logged.entry).ops)
-          : Record.parse(logged.changes);
+        logged.changes === undefined ? Push.changes(ops) : Record.parse(logged.changes);
+      // A merged record's every inserted scalar is in its canonical ops, however the merge split
+      // them, so the least of their clocks is the record's own.
+      const clock = Math.min(
+        ...ops.flatMap((op) => (op.kind === "insert" ? [op.first.clock] : [])),
+      );
       last = this.add(
         this.version(logged.base),
         edits(
           changes,
           logged.removed ?? logged.erased,
-          (ordinal) => new Scalar(writer, logged.counter, ordinal, 0),
+          minting(new Scalar(new Writer(logged.writer), clock), changes),
         ),
       );
       if (last !== undefined) this.#own.push([logged.seq, last]);
@@ -291,6 +308,8 @@ export class Push {
     readonly seq: number,
     readonly writer: Uint8Array,
     branch: Branch | undefined,
+    /** The deployment writer's next clock in this field, which a Head outcome mints from. */
+    readonly clock = 0,
   ) {
     this.#logs =
       branch === undefined
@@ -354,7 +373,8 @@ export class Push {
     const counter = merged ? record.counter : seq;
     const writer = new Writer(author);
     const removed = Diff.removed(base, compiled);
-    const authored = edits(compiled, removed, (ordinal) => new Scalar(writer, counter, ordinal, 0));
+    const first = new Scalar(writer, merged ? record.clock : this.clock);
+    const authored = edits(compiled, removed, minting(first, compiled));
     let outs: Out<Element>[];
     const logs = this.#logs;
     if (logs === undefined) outs = authored.map((edit) => Push.#out(edit));
@@ -377,6 +397,7 @@ export class Push {
     const exact = equal(Record.changes(Push.changes(ops)), bytes);
     return {
       merged,
+      minted: merged ? 0 : Record.minted(compiled),
       entry,
       delta,
       logged: {

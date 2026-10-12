@@ -1,10 +1,10 @@
 //! The visible identity-bearing state of a text field and its digest's primitives (protocol
-//! §2.5): runs of id-consecutive scalars, cut into leaves of at most 256 at every offset that is a
+//! §2.5): runs of id-consecutive scalars, cut into leaves of at most 256 at every clock that is a
 //! multiple of 256, which `pages` groups into content-defined pages hashed to one root.
 
 use value::{Reader, Refusal, Writer as Bytes};
 
-use crate::id::{Hash, Scalar};
+use crate::id::{Hash, Scalar, SCALAR};
 
 const LEAF: u32 = 256;
 const LEVEL_CAP: u8 = 51;
@@ -195,7 +195,7 @@ impl Digest {
 
     /// `⌊clz256(H(level, key))/5⌋`, capped at 51: the content-defined boundary a key makes.
     #[must_use]
-    pub fn level(key: &[u8; 29]) -> u8 {
+    pub fn level(key: &[u8; SCALAR]) -> u8 {
         let hash = Hash::of("level", &[key]);
         let mut zeros = 0u32;
         for byte in hash {
@@ -236,7 +236,7 @@ impl Digest {
         Hash::of("root", &[&[TEXT], &tree])
     }
 
-    /// Cut a maximal run into leaves at offsets that are multiples of 256.
+    /// Cut a maximal run into leaves at clocks that are multiples of 256.
     pub fn cut(run: &Run, out: &mut Vec<Run>) {
         let bounds: Vec<usize> = run
             .text
@@ -247,8 +247,9 @@ impl Digest {
         let len = u32::try_from(bounds.len() - 1).unwrap_or(u32::MAX);
         let mut at = 0u32;
         while at < len {
-            let offset = u32::from(run.first.offset) + at;
-            let take = (LEAF - offset % LEAF).min(len - at);
+            let offset =
+                u32::try_from((run.first.clock + u64::from(at)) % u64::from(LEAF)).unwrap_or(0);
+            let take = (LEAF - offset).min(len - at);
             out.push(Run {
                 first: run.first.add(at),
                 text: run.text[bounds[at as usize]..bounds[(at + take) as usize]].to_owned(),

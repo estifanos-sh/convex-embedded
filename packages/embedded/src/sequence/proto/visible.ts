@@ -129,11 +129,11 @@ export class Digest {
   /** A leaf's digest: `H(leaf, 0x01 ‖ scalar(first) ‖ u16be(n) ‖ lp(utf8))`. */
   static leaf(run: Run): Uint8Array {
     const utf8 = encoder.encode(run.text);
-    const leaf = new Uint8Array(1 + 29 + 2 + 4 + utf8.length);
+    const leaf = new Uint8Array(1 + 25 + 2 + 4 + utf8.length);
     leaf[0] = TEXT;
     leaf.set(run.first.bytes, 1);
-    new DataView(leaf.buffer).setUint16(30, run.len);
-    leaf.set(Hash.lp(utf8), 32);
+    new DataView(leaf.buffer).setUint16(26, run.len);
+    leaf.set(Hash.lp(utf8), 28);
     return Hash.of("leaf", leaf);
   }
 
@@ -168,12 +168,12 @@ export class Digest {
     return Hash.of("root", new Uint8Array([TEXT]), tree);
   }
 
-  /** Cut a maximal run into leaves at offsets that are multiples of 256. */
+  /** Cut a maximal run into leaves at clocks that are multiples of 256. */
   static cut(run: Run, out: Run[]): void {
     const chars = Array.from(run.text);
     let at = 0;
     while (at < chars.length) {
-      const offset = run.first.offset + at;
+      const offset = run.first.clock + at;
       const take = Math.min(LEAF - (offset % LEAF), chars.length - at);
       out.push(new Run(run.first.add(at), chars.slice(at, at + take).join("")));
       at += take;

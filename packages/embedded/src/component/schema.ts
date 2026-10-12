@@ -52,6 +52,8 @@ export default defineSchema({
     checkpoints: v.array(v.number()),
     since: v.number(),
     floor: v.number(),
+    /** The deployment writer's next clock in this field, which Head outcomes mint from. */
+    clock: v.number(),
   }).index("by_field", ["field"]),
   /** Pages superseded while a snapshot held the tree, collected once no hold remains. */
   protoGarbage: defineTable({
@@ -97,6 +99,8 @@ export default defineSchema({
   protoReplicas: defineTable({
     writer: v.string(),
     readyThrough: v.number(),
+    /** The least clock the replica's next record may mint from: its ids are never reused. */
+    clock: v.number(),
   }).index("by_writer", ["writer"]),
   protoLedger: defineTable({
     writer: v.string(),

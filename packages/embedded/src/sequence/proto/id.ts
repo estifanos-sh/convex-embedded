@@ -1,7 +1,6 @@
 /**
  * Identities (protocol §2.1): a writer is a namespace byte and a 16-byte author id; a scalar is
- * its group (writer, counter), its item's ordinal and its offset. `crates/proto/src/id.rs` is the
- * same.
+ * its writer and the writer's clock. `crates/proto/src/id.rs` is the same.
  */
 import { Sha256 } from "../../lib/sha";
 
@@ -57,56 +56,41 @@ export class Writer {
   }
 }
 
+/**
+ * An element: `writer ‖ u64be(clock)`, the clock its writer's replica advances by one for each
+ * scalar it inserts, across its records and fields (§2.1, finding 12).
+ */
 export class Scalar {
   constructor(
     readonly writer: Writer,
-    readonly counter: number,
-    readonly ordinal: number,
-    readonly offset: number,
+    readonly clock: number,
   ) {}
 
   get bytes(): Uint8Array {
-    const out = new Uint8Array(29);
+    const out = new Uint8Array(25);
     out.set(this.writer.bytes, 0);
-    const view = new DataView(out.buffer);
-    view.setBigUint64(17, BigInt(this.counter));
-    view.setUint16(25, this.ordinal);
-    view.setUint16(27, this.offset);
+    new DataView(out.buffer).setBigUint64(17, BigInt(this.clock));
     return out;
   }
 
   static decode(bytes: Uint8Array): Scalar | undefined {
-    if (bytes.length !== 29) return undefined;
+    if (bytes.length !== 25) return undefined;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    return new Scalar(
-      new Writer(bytes.slice(0, 17)),
-      Number(view.getBigUint64(17)),
-      view.getUint16(25),
-      view.getUint16(27),
-    );
+    return new Scalar(new Writer(bytes.slice(0, 17)), Number(view.getBigUint64(17)));
   }
 
   add(by: number): Scalar {
-    return new Scalar(this.writer, this.counter, this.ordinal, this.offset + by);
+    return new Scalar(this.writer, this.clock + by);
   }
 
   equals(other: Scalar | undefined): boolean {
     return (
-      other !== undefined &&
-      this.counter === other.counter &&
-      this.ordinal === other.ordinal &&
-      this.offset === other.offset &&
-      this.writer.hex === other.writer.hex
+      other !== undefined && this.clock === other.clock && this.writer.hex === other.writer.hex
     );
   }
 
-  /** Whether `next` is the scalar right after this one in its item. */
+  /** Whether `next` is the scalar right after this one in its writer's clock. */
   precedes(next: Scalar): boolean {
-    return (
-      this.counter === next.counter &&
-      this.ordinal === next.ordinal &&
-      this.offset + 1 === next.offset &&
-      this.writer.hex === next.writer.hex
-    );
+    return this.clock + 1 === next.clock && this.writer.hex === next.writer.hex;
   }
 }

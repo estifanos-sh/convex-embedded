@@ -6,21 +6,22 @@ use value::{Reader, Refusal, Writer as Bytes};
 
 use crate::id::{Scalar, Writer, WRITER};
 
-/// One change of a record, in scalars, against the state the changes before it left. An insert
-/// mints its scalars as `(writer, counter, ordinal, 0..)`, its ordinal counting the record's
-/// inserts.
+/// One change of a record, in scalars, against the state the changes before it left. The
+/// record's inserts mint its writer's clock from the record's `clock`, in order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Change {
     Delete { rank: u32, len: u32 },
     Insert { rank: u32, text: String },
 }
 
-/// A device's write of one text field: its counter, the canonical seq `S` it stands on, and the
-/// changes its handler's write compiles to against that base and the device's earlier records.
+/// A device's write of one text field: its counter, the canonical seq `S` it stands on, the
+/// first clock its inserts mint, and the changes its handler's write compiles to against that base
+/// and the device's earlier records.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Record {
     pub counter: u64,
     pub base: u64,
+    pub clock: u64,
     pub changes: Vec<Change>,
 }
 
@@ -97,11 +98,24 @@ impl Change {
 }
 
 impl Record {
+    /// The scalars the record's inserts mint.
+    #[must_use]
+    pub fn minted(&self) -> u64 {
+        self.changes
+            .iter()
+            .map(|change| match change {
+                Change::Insert { text, .. } => text.chars().count() as u64,
+                Change::Delete { .. } => 0,
+            })
+            .sum()
+    }
+
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();
         out.u64(self.counter);
         out.u64(self.base);
+        out.u64(self.clock);
         Change::write(&self.changes, &mut out);
         out.finish()
     }
@@ -111,6 +125,7 @@ impl Record {
         let record = Self {
             counter: reader.u64()?,
             base: reader.u64()?,
+            clock: reader.u64()?,
             changes: Change::read(&mut reader)?,
         };
         reader.finish()?;

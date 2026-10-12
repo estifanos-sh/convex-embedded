@@ -1,10 +1,10 @@
 //! Identities (protocol §2.1): a writer is a namespace byte and a 16-byte author id, and a scalar
-//! is its group (writer, counter), the item's ordinal in the group and the scalar's offset in it.
+//! is its writer and the writer's clock.
 
 use sha2::{Digest as _, Sha256};
 
 pub const WRITER: usize = 17;
-pub const SCALAR: usize = 29;
+pub const SCALAR: usize = 25;
 
 /// `H(domain, parts)`: SHA-256 over the length-prefixed domain name, then the parts as framed by
 /// the caller (protocol §P1).
@@ -61,12 +61,13 @@ impl Writer {
     }
 }
 
+/// An element: `writer ‖ u64be(clock)`, the clock the writer's replica advances by one for each
+/// scalar it inserts, across its records and fields (§2.1, finding 12). Consecutive keystrokes of
+/// one writer are id-consecutive, so a typed run is one leaf.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Scalar {
     pub writer: Writer,
-    pub counter: u64,
-    pub ordinal: u16,
-    pub offset: u16,
+    pub clock: u64,
 }
 
 impl Scalar {
@@ -74,9 +75,7 @@ impl Scalar {
     pub fn bytes(&self) -> [u8; SCALAR] {
         let mut out = [0u8; SCALAR];
         out[..WRITER].copy_from_slice(&self.writer.0);
-        out[WRITER..25].copy_from_slice(&self.counter.to_be_bytes());
-        out[25..27].copy_from_slice(&self.ordinal.to_be_bytes());
-        out[27..].copy_from_slice(&self.offset.to_be_bytes());
+        out[WRITER..].copy_from_slice(&self.clock.to_be_bytes());
         out
     }
 
@@ -89,27 +88,22 @@ impl Scalar {
         writer.copy_from_slice(&bytes[..WRITER]);
         Some(Self {
             writer: Writer(writer),
-            counter: u64::from_be_bytes(bytes[WRITER..25].try_into().ok()?),
-            ordinal: u16::from_be_bytes(bytes[25..27].try_into().ok()?),
-            offset: u16::from_be_bytes(bytes[27..].try_into().ok()?),
+            clock: u64::from_be_bytes(bytes[WRITER..].try_into().ok()?),
         })
     }
 
-    /// The scalar `by` places past this one in its item.
+    /// The scalar `by` clock ticks past this one.
     #[must_use]
     pub fn add(&self, by: u32) -> Self {
         Self {
-            offset: u16::try_from(u32::from(self.offset) + by).unwrap_or(u16::MAX),
-            ..*self
+            writer: self.writer,
+            clock: self.clock + u64::from(by),
         }
     }
 
-    /// Whether `next` is the scalar right after this one in its item.
+    /// Whether `next` is the scalar right after this one in its writer's clock.
     #[must_use]
     pub fn precedes(&self, next: &Self) -> bool {
-        self.writer == next.writer
-            && self.counter == next.counter
-            && self.ordinal == next.ordinal
-            && u32::from(self.offset) + 1 == u32::from(next.offset)
+        self.writer == next.writer && self.clock + 1 == next.clock
     }
 }

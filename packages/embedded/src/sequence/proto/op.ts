@@ -26,8 +26,18 @@ export class Record {
   constructor(
     readonly counter: number,
     readonly base: number,
+    /** The first clock the record's inserts mint, in order. */
+    readonly clock: number,
     readonly changes: readonly Change[],
   ) {}
+
+  /** The scalars `changes` insert: the clocks a record of them mints. */
+  static minted(changes: readonly Change[]): number {
+    let minted = 0;
+    for (const change of changes)
+      if (change.kind === "insert") for (const _ of change.text) minted++;
+    return minted;
+  }
 
   static changes(changes: readonly Change[], out: Bytes = new Bytes()): Uint8Array {
     out.u64(changes.length);
@@ -64,9 +74,10 @@ export class Record {
     const read = new Read(bytes);
     const counter = read.u64();
     const base = read.u64();
+    const clock = read.u64();
     const changes = Record.#read(read);
     read.finish();
-    return new Record(counter, base, changes);
+    return new Record(counter, base, clock, changes);
   }
 }
 

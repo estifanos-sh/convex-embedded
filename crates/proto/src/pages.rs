@@ -94,8 +94,9 @@ impl Page {
         }
     }
 
-    /// The page's stored bytes: a leaf page's ids delta-coded against a per-page writer table, so
-    /// a typed run of one scalar costs a few bytes beside its text.
+    /// The page's stored bytes: a leaf page's ids against a per-page writer table, each clock a
+    /// delta from its writer's previous leaf in the page, so a leaf costs a few bytes beside its
+    /// text.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();
@@ -113,20 +114,15 @@ impl Page {
                     out.bytes(&writer.0);
                 }
                 out.count(leaves.len());
-                let mut counter = 0u64;
+                let mut clocks = vec![0u64; writers.len()];
                 for leaf in leaves {
                     let index = writers
                         .iter()
                         .position(|writer| *writer == leaf.first.writer)
                         .unwrap_or(0);
                     out.u32(u32::try_from(index).unwrap_or(u32::MAX));
-                    out.i64(
-                        i64::try_from(leaf.first.counter).unwrap_or(i64::MAX)
-                            - i64::try_from(counter).unwrap_or(i64::MAX),
-                    );
-                    counter = leaf.first.counter;
-                    out.u32(u32::from(leaf.first.ordinal));
-                    out.u32(u32::from(leaf.first.offset));
+                    out.i64(leaf.first.clock.wrapping_sub(clocks[index]).cast_signed());
+                    clocks[index] = leaf.first.clock;
                     out.str(&leaf.text);
                 }
             }
@@ -157,26 +153,17 @@ impl Page {
             }
             let count = reader.count()?;
             let mut leaves = Vec::with_capacity(count.min(1024));
-            let mut counter = 0i64;
+            let mut clocks = vec![0u64; writers.len()];
             for _ in 0..count {
                 let at = reader.at();
+                let index = reader.u32()? as usize;
                 let writer = *writers
-                    .get(reader.u32()? as usize)
+                    .get(index)
                     .ok_or_else(|| reader.refusal_at(at, "a writer index"))?;
-                counter += reader.i64()?;
-                let at = reader.at();
-                let ordinal = u16::try_from(reader.u32()?)
-                    .map_err(|_| reader.refusal_at(at, "an ordinal"))?;
-                let at = reader.at();
-                let offset =
-                    u16::try_from(reader.u32()?).map_err(|_| reader.refusal_at(at, "an offset"))?;
+                let clock = clocks[index].wrapping_add(reader.i64()?.cast_unsigned());
+                clocks[index] = clock;
                 leaves.push(Run {
-                    first: Scalar {
-                        writer,
-                        counter: u64::try_from(counter).unwrap_or(0),
-                        ordinal,
-                        offset,
-                    },
+                    first: Scalar { writer, clock },
                     text: reader.str()?,
                 });
             }
