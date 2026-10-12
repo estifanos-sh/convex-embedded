@@ -39,6 +39,8 @@ import { Wire } from "./linear/wire";
  *   now and then jumps, an occasional backspace. A keystroke is authored when it arrives, whatever
  *   is still in flight, and its latency runs from its arrival until its push settles. As
  *   `proto-converge`, every device must end equal to the deployment.
+ * - `proto-install`: `proto-typists-3`, the first typist installing the head again every 25
+ *   keystrokes while its records are in flight, so `open` answers pending records under lag.
  *
  * Every keystroke goes through the sequenced push (finding 30): its push decides the outcome
  * against `B` from the immutable copy and queues the record, and the field's sequencer chain, an
@@ -62,7 +64,7 @@ const operations = Number(env.EMBEDDED_LINEAR_OPERATIONS ?? 200);
 const run = Number(env.EMBEDDED_PROTO_RUN ?? 1);
 const out = env.EMBEDDED_LINEAR_OUT;
 const spread = /^proto-typists-(\d+)(?:-fields-(\d+))?$/.exec(workload ?? "");
-const typists = spread?.[1];
+const typists = spread?.[1] ?? (workload === "proto-install" ? "3" : undefined);
 const stores = env.EMBEDDED_LINEAR_STORES ?? join(process.cwd(), "node_modules/.cache/replication");
 const binary = env.EMBEDDED_PROTO_DEVICE;
 if (url === undefined || workload === undefined || binary === undefined)
@@ -125,6 +127,18 @@ interface Settled {
   readonly seq: number;
 }
 
+/** A keystroke the device holds unsent while its last batch is in flight (finding 47). */
+interface Unsent {
+  readonly field: string;
+  readonly pos: number;
+  readonly remove: number;
+  readonly text: string;
+  readonly handler: typeof type;
+  readonly arrived: number;
+  readonly resolve: (settled: Settled) => void;
+  readonly reject: (error: unknown) => void;
+}
+
 /** One field a device holds: its seq, its length, its feed and who waits on it. */
 class Held {
   seq = 0;
@@ -149,6 +163,14 @@ class Device {
   readonly images = new Map<string, (string | undefined)[]>();
   /** When each record's keystroke arrived, until its own entry reaches the device. */
   readonly #born = new Map<number, number>();
+  /**
+   * Records sent and not yet back: a merged one until the feed brings its entry, any other until
+   * its push answers. While any is, keystrokes wait in `#unsent` (author on send, finding 47).
+   */
+  readonly #flying = new Set<number>();
+  readonly #unsent: Unsent[] = [];
+  #sending = false;
+  #installing = false;
   readonly #drained: (() => void)[] = [];
   /** The newest counter whose push answered: the receipts through it retire. */
   #acked = -1;
@@ -162,6 +184,12 @@ class Device {
   opened = 0;
   /** Snapshot answer pages read. */
   reads = 0;
+  /** Records pending when a snapshot opened, and of them those it held (`open` by counters). */
+  pendingAtOpen = 0;
+  heldAtOpen = 0;
+  /** Batches sent, and from each record's send until its push answered. */
+  batches = 0;
+  readonly sent: number[] = [];
   #writer = new ArrayBuffer(0);
   #process: Process | undefined;
   #client: ConvexClient | undefined;
@@ -183,8 +211,17 @@ class Device {
     return this.#fields.has(field);
   }
 
+  /** The field's length as its typist sees it: the view, with the keystrokes not yet sent. */
   len(field: string): number {
-    return this.#fields.get(field)?.len ?? 0;
+    let len = this.#fields.get(field)?.len ?? 0;
+    for (const unsent of this.#unsent)
+      if (unsent.field === field) len += Array.from(unsent.text).length - unsent.remove;
+    return Math.max(0, len);
+  }
+
+  /** Whether any record this device sent is still in flight. */
+  get flying(): boolean {
+    return this.#flying.size > 0;
   }
 
   async open(fields: readonly string[]): Promise<void> {
@@ -277,6 +314,26 @@ class Device {
    * close the hold and follow the feed from its seq.
    */
   async install(field: string): Promise<void> {
+    this.#installing = true;
+    try {
+      await this.#install(field);
+    } finally {
+      this.#installing = false;
+      this.#flush();
+    }
+  }
+
+  /**
+   * Install the head again while records are in flight, in turn with the feed's answers, as a
+   * device that fell behind the log's floor would (§2.7).
+   */
+  reinstall(field: string): Promise<void> {
+    const next = this.#applying.then(() => this.install(field));
+    this.#applying = next;
+    return next;
+  }
+
+  async #install(field: string): Promise<void> {
     const held = this.#fields.get(field)!;
     // Every pending record's push was sent before the open, on the same socket, so the open answers
     // each one as placed or not.
@@ -314,6 +371,8 @@ class Device {
     await this.#client!.mutation(close, { hold: opened.hold });
     this.#own(installed.own as number[]);
     this.snapshots += 1;
+    this.pendingAtOpen += pending.length;
+    this.heldAtOpen += opened.held.length;
     held.seq = opened.seq;
     held.len = Number(installed.len);
     this.#subscribe(held);
@@ -326,8 +385,11 @@ class Device {
       const born = this.#born.get(counter);
       if (born !== undefined) canonical.push(now - born);
       this.#born.delete(counter);
+      this.#flying.delete(counter);
     }
-    if (this.#born.size === 0) for (const resolve of this.#drained.splice(0)) resolve();
+    if (this.#born.size === 0 && this.#unsent.length === 0)
+      for (const resolve of this.#drained.splice(0)) resolve();
+    this.#flush();
   }
 
   /**
@@ -335,7 +397,7 @@ class Device {
    * push answers before the sequencer places it, so the head's seq at that moment is no target.
    */
   drained(): Promise<void> {
-    if (this.#born.size === 0) return Promise.resolve();
+    if (this.#born.size === 0 && this.#unsent.length === 0) return Promise.resolve();
     return new Promise((resolve) => this.#drained.push(resolve));
   }
 
@@ -347,10 +409,11 @@ class Device {
   }
 
   /**
-   * The handler's keystroke: author the record, push it through `handler`, and settle it by the
-   * deployment's answer.
+   * The handler's keystroke: held until nothing this device sent is in flight, then authored on
+   * the view at that moment with every keystroke held beside it, each pushed through its `handler`
+   * and settled by the deployment's answer (author on send, finding 47).
    */
-  async type(
+  type(
     field: string,
     pos: number,
     remove: number,
@@ -358,47 +421,98 @@ class Device {
     handler = type,
     arrived = performance.now(),
   ): Promise<Settled> {
+    return new Promise((resolve, reject) => {
+      this.#unsent.push({ field, pos, remove, text, handler, arrived, resolve, reject });
+      this.#flush();
+    });
+  }
+
+  /** Send every held keystroke as one batch once nothing is in flight. */
+  #flush(): void {
+    if (this.#sending || this.#installing || this.#flying.size > 0 || this.#unsent.length === 0)
+      return;
+    this.#sending = true;
+    const batch = this.#unsent.splice(0);
+    this.batches += 1;
+    void (async () => {
+      try {
+        // Each record is authored, then its push sent, before the next is authored, so the pushes
+        // leave on the socket in counter order.
+        for (const [at, unsent] of batch.entries()) {
+          try {
+            const { settled } = await this.#send(unsent);
+            settled.then(unsent.resolve, unsent.reject);
+          } catch (error) {
+            for (const failed of batch.slice(at)) failed.reject(error);
+            return;
+          }
+        }
+      } finally {
+        this.#sending = false;
+        this.#flush();
+      }
+    })();
+  }
+
+  /** Author `unsent` and send its push; answers once it is sent, with its settlement to come. */
+  async #send(unsent: Unsent): Promise<{ settled: Promise<Settled> }> {
+    const { field, remove, text, handler, arrived } = unsent;
     const held = this.#fields.get(field)!;
+    const pos = Math.min(unsent.pos, held.len);
     // The after-image an archive must match, read where the workload can refuse a record.
     const image =
       workload === "proto-head" || workload === "proto-converge" || typists !== undefined;
-    const authored = await this.#device.ask({ op: "edit", field, pos, remove, text, image });
+    const authored = await this.#device.ask({
+      op: "edit",
+      field,
+      pos,
+      remove: Math.min(remove, held.len - pos),
+      text,
+      image,
+    });
     const counter = Number(authored.counter);
     this.#born.set(counter, arrived);
+    this.#flying.add(counter);
     held.len = Number(authored.len);
-    const settled = (await this.#client!.mutation(handler, {
-      field,
-      writer: this.#writer,
-      base: Number(authored.base),
-      record: buffer(String(authored.record)),
-      pos,
-      remove,
-      text,
-      acked: this.#acked,
-      pending: authored.pending,
-    })) as Settled;
-    this.#acked = Math.max(this.#acked, counter);
-    if (settled.outcome !== "merge") {
-      this.#born.delete(counter);
-      this.#own([]);
-    }
-    this.outcomes.set(settled.outcome, (this.outcomes.get(settled.outcome) ?? 0) + 1);
-    // Only a merge makes the record canonical: Head, and a run that wrote nothing (`none`), leave
-    // the run's write standing, and a record that changed something is archived. A record whose
-    // write changed nothing on the device authored nothing to archive.
-    const merged = settled.outcome === "merge";
-    const answered = await this.#device.ask({ op: "settle", field, counter, merged });
-    // The device archives a refused record as it renders it at settlement, which for a record a
-    // snapshot re-authored meanwhile is the write as re-authored, not as first shown.
-    const reauthored = answered.reauthored === true;
-    if (reauthored) this.reauthored += 1;
-    if (!merged && Number(authored.changes) > 0)
-      this.images.set(field, [
-        ...(this.images.get(field) ?? []),
-        reauthored ? undefined : String(authored.text),
-      ]);
-    held.len = Number(answered.len);
-    return settled;
+    const sent = performance.now();
+    const settled = (async () => {
+      const settled = (await this.#client!.mutation(handler, {
+        field,
+        writer: this.#writer,
+        base: Number(authored.base),
+        record: buffer(String(authored.record)),
+        pos,
+        remove,
+        text,
+        acked: this.#acked,
+        pending: authored.pending,
+      })) as Settled;
+      this.sent.push(performance.now() - sent);
+      this.#acked = Math.max(this.#acked, counter);
+      this.outcomes.set(settled.outcome, (this.outcomes.get(settled.outcome) ?? 0) + 1);
+      // Only a merge makes the record canonical: Head, and a run that wrote nothing (`none`), leave
+      // the run's write standing, and a record that changed something is archived. A record whose
+      // write changed nothing on the device authored nothing to archive.
+      const merged = settled.outcome === "merge";
+      const answered = await this.#device.ask({ op: "settle", field, counter, merged });
+      // The device archives a refused record as it renders it at settlement, which for a record a
+      // snapshot re-authored meanwhile is the write as re-authored, not as first shown.
+      const reauthored = answered.reauthored === true;
+      if (reauthored) this.reauthored += 1;
+      if (!merged && Number(authored.changes) > 0)
+        this.images.set(field, [
+          ...(this.images.get(field) ?? []),
+          reauthored ? undefined : String(authored.text),
+        ]);
+      held.len = Number(answered.len);
+      if (!merged) {
+        this.#born.delete(counter);
+        this.#flying.delete(counter);
+        this.#own([]);
+      }
+      return settled;
+    })();
+    return { settled };
   }
 
   state(field: string): Promise<Answer> {
@@ -554,6 +668,8 @@ if (workload === "proto-keystrokes") {
         cursor = Math.min(cursor, len);
         const back = cursor > 0 && pick(9) === 0;
         const arrived = performance.now();
+        if (workload === "proto-install" && index === 0 && at % 25 === 24 && device.flying)
+          typed.push(device.reinstall(x));
         typed.push(
           device
             .type(x, back ? cursor - 1 : cursor, back ? 1 : 0, back ? "" : text, type, arrived)
@@ -700,6 +816,12 @@ const report = {
   ...(canonical.length === 0 ? {} : { canonical: quantiles(canonical) }),
   closes: devices.reduce((sum, device) => sum + device.closes, 0),
   conflicts: devices.reduce((sum, device) => sum + device.conflicts, 0),
+  sent: quantiles(devices.flatMap((device) => device.sent)),
+  batches: devices.reduce((sum, device) => sum + device.batches, 0),
+  pendingAtOpen: devices.reduce((sum, device) => sum + device.pendingAtOpen, 0),
+  heldAtOpen: devices.reduce((sum, device) => sum + device.heldAtOpen, 0),
+  reauthored: devices.reduce((sum, device) => sum + device.reauthored, 0),
+  snapshots: devices.reduce((sum, device) => sum + device.snapshots, 0),
   outcomes,
   devices: checks,
   pages,
