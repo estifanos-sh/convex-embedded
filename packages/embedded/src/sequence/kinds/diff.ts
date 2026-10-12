@@ -1,7 +1,7 @@
 /**
  * The write law (AGENTS.md, "Fields"): the edits a written value authors against its base, per
  * kind, for the device's record and the deployment's compile alike, so model A compares bytes.
- * `crates/kinds/src/diff.rs` is the same law, step for step.
+ * `crates/sequence/src/diff.rs` is the same law, step for step.
  */
 import { Scalar, type Writer } from "../proto/id";
 import { type Change, child, type Edit, minted, type Path } from "./op";

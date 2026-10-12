@@ -1,7 +1,7 @@
 /**
  * The values a collaborative field holds where they are plain, and the one byte form the digest,
  * a set's member key and every wire message write them in: fixed-width big-endian integers,
- * `lp(x) = u32be(len) ‖ x`, and a tag before each value. `crates/kinds/src/value.rs` writes the
+ * `lp(x) = u32be(len) ‖ x`, and a tag before each value. `crates/sequence/src/value.rs` writes the
  * same bytes.
  */
 import { EmbeddedInvariantError } from "../../lib/error";

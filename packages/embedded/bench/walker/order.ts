@@ -1,5 +1,5 @@
 /**
- * The walker's order-independence probe in TypeScript, as `crates/walker/examples/order.rs` is in
+ * The walker's order-independence probe in TypeScript, as `crates/sequence/examples/order.rs` is in
  * Rust: a merge is a function of the event set, so every path that reaches one version shows one
  * content, whatever order its replica learned the events in. Over generated histories (writers
  * often typing into one gap, deleting, replacing, and merging each other's branches or everything

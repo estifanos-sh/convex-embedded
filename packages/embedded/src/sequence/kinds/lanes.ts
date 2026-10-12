@@ -4,7 +4,7 @@
  * canonical ops, in seq order on the prefix before it; the writer's own entry is its record as
  * authored, at the base it stood on, then the sequencer's fixups at the merged frontier.
  * `integrate` folds a record into a state through those lanes, by visible rank, and applies the
- * laws a position cannot. `crates/kinds/src/lanes.rs` is the same, step for step.
+ * laws a position cannot. `crates/sequence/src/lanes.rs` is the same, step for step.
  */
 import { Scalar, type Writer } from "../proto/id";
 import { type Edit as Event, editLength, Log } from "../log";

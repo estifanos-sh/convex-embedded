@@ -23,7 +23,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::process::ExitCode;
 
-use walker::{Branch, Edit, Entries, Length, Log, Lv, Out, Run, Source, Walker};
+use sequence::{Branch, Entries, Event as Edit, Length, Log, Lv, Out, Run, Source, Walker};
 
 struct Random(u64);
 

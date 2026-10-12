@@ -21,9 +21,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use kinds::apps::{diverge, mutate};
-use kinds::{short, Deployment, Device, Entry, Kind, Outcome, Pager, Record, Value};
-use proto::Writer;
+use sequence::apps::{diverge, mutate};
+use sequence::Writer;
+use sequence::{short, Deployment, Device, Entry, Kind, Outcome, Pager, Record, Value};
 use serde_json::{json, Value as Json};
 
 /// xorshift64*, the script's one source of randomness.

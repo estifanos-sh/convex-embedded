@@ -392,12 +392,12 @@ class Build(Command):
         return self.workspace.target_dir / "release/examples/race"
 
     def walker(self) -> Path:
-        """Build the walker's Rust parity harness (`crates/walker/examples/parity.rs`)."""
+        """Build the walker's Rust parity harness (`crates/sequence/examples/parity.rs`)."""
         self.shell.run(
             "cargo",
             "build",
             "-p",
-            "walker",
+            "sequence",
             "--release",
             "--example",
             "parity",
@@ -406,12 +406,12 @@ class Build(Command):
         return self.workspace.target_dir / "release/examples/parity"
 
     def kinds(self) -> Path:
-        """Build model A's kinds harness (`crates/kinds/examples/kinds.rs`)."""
+        """Build model A's kinds harness (`crates/sequence/examples/kinds.rs`)."""
         self.shell.run(
             "cargo",
             "build",
             "-p",
-            "kinds",
+            "sequence",
             "--release",
             "--example",
             "kinds",
@@ -439,7 +439,7 @@ class Build(Command):
             "cargo",
             "build",
             "-p",
-            "walker",
+            "sequence",
             "--release",
             "--example",
             "parity",

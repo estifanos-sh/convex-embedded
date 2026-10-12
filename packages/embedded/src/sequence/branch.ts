@@ -1,6 +1,6 @@
 /**
  * A document at a version: what a replica holds, and what a replay's output is applied to.
- * `crates/walker/src/branch.rs` is the same branch.
+ * `crates/sequence/src/branch.rs` is the same branch.
  */
 import { Chunks } from "./chunks";
 import type { Edit } from "./log";

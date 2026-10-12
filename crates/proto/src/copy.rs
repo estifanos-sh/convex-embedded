@@ -10,7 +10,7 @@ use std::sync::Arc;
 use lsm::{Batch, Engine, Order};
 
 use crate::device::Error;
-use crate::op::Change;
+use sequence::text::op::Change;
 
 /// A chunk's bytes once it splits, and the size the copy is written in.
 const MAX: usize = 8 * 1024;

@@ -16,7 +16,7 @@ doctest = false
 lsm = { workspace = true }
 sha2 = { workspace = true }
 value = { workspace = true }
-walker = { workspace = true }
+sequence = { workspace = true }
 
 [dev-dependencies]
 base64 = { workspace = true }

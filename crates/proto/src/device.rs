@@ -13,18 +13,17 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use lsm::{Batch, Engine, FsIo, Next, Options, Order, Wake};
-use value::{Reader, Refusal, Writer as Bytes};
-use walker::{
-    Branch, Edit, Entries, Entry as GraphEntry, History, Length, Lv, Run as LogRun, Sequence,
-    Source, Walker,
+use sequence::text::diff::Diff;
+use sequence::text::op::{Change, Entry, Op, Record};
+use sequence::text::pages::{Builder, Id, Items, Load, Page, Tree};
+use sequence::text::visible::{Digest, Run};
+use sequence::{
+    Branch, Entries, Event as Edit, GraphEntry, Hash, History, Length, Lv, Run as LogRun, Sequence,
+    Source, Walker, Writer,
 };
+use value::{Reader, Refusal, Writer as Bytes};
 
 use crate::copy::Copy;
-use crate::diff::Diff;
-use crate::id::{Hash, Writer};
-use crate::op::{Change, Entry, Op, Record};
-use crate::pages::{Builder, Id, Items, Load, Page, Tree};
-use crate::visible::{Digest, Run};
 
 const REPLICA: &[u8] = b"r";
 
@@ -44,6 +43,16 @@ pub enum Error {
 impl From<lsm::Error> for Error {
     fn from(error: lsm::Error) -> Self {
         Self::Store(error)
+    }
+}
+
+impl From<sequence::Error> for Error {
+    fn from(error: sequence::Error) -> Self {
+        match error {
+            sequence::Error::Decode(refusal) => Self::Decode(refusal),
+            sequence::Error::Mismatch(what) => Self::Mismatch(what),
+            sequence::Error::Store(_) => Self::Mismatch("a page the store could not read"),
+        }
     }
 }
 
@@ -386,11 +395,12 @@ struct Stored<'a> {
 }
 
 impl Load for Stored<'_> {
-    fn load(&self, id: &Id) -> Result<Page, Error> {
+    fn load(&self, id: &Id) -> Result<Page, sequence::Error> {
         let bytes = self
             .engine
-            .read(&page(self.prefix, self.generation, id))?
-            .ok_or(Error::Mismatch("a page the tree names"))?;
+            .read(&page(self.prefix, self.generation, id))
+            .map_err(|error| sequence::Error::Store(format!("{error:?}")))?
+            .ok_or(sequence::Error::Mismatch("a page the tree names"))?;
         Ok(Page::decode(&bytes)?)
     }
 }

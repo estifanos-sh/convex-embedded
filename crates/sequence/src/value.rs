@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use proto::{Hash, Scalar, SCALAR};
+use crate::id::{Hash, Scalar, SCALAR};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {

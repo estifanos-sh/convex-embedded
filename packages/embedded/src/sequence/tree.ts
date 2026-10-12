@@ -5,7 +5,7 @@
  * some number of times) and whether it is deleted at the end (`end`). A run is items
  * `id..id + len` inserted together, each the left origin of the next, sharing one right parent and
  * one state. Nodes count their subtree's items, the items known at the current version, the items
- * inserted there, and the items visible at the end. `crates/walker/src/tree.rs` is the same tree.
+ * inserted there, and the items visible at the end. `crates/sequence/src/tree.rs` is the same tree.
  */
 import { Starts } from "./starts";
 

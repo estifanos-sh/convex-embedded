@@ -2,7 +2,7 @@
  * The visible digest (protocol §2.5) of every kind: each container's leaves, keyed and ordered by
  * its kind's rule, grouped into content-defined pages hashed to one tree, and the container's root
  * over its tree (or its slot). A nested container is its parent's slot by its root, so a field has
- * one root. `crates/kinds/src/pages.rs` computes the same bytes.
+ * one root. `crates/sequence/src/pages.rs` computes the same bytes.
  */
 import { Hash, type Scalar } from "../proto/id";
 import { Digest, Run } from "../proto/visible";

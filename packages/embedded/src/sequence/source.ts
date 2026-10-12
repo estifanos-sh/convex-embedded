@@ -1,7 +1,7 @@
 /**
  * Where a walker reads a field's events: the causal graph's entries and each run's operation, by
  * version. `Log` holds them in memory; a device reads them from its store, so only a replay's
- * transient state is resident. `crates/walker/src/source.rs` is the same source.
+ * transient state is resident. `crates/sequence/src/source.rs` is the same source.
  */
 import { type Entries, History } from "./history";
 import { editLength, type Run } from "./log";

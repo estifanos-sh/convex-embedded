@@ -11,9 +11,8 @@ members = [
   "crates/value",
   "crates/heap",
   "crates/race",
-  "crates/walker",
+  "crates/sequence",
   "crates/proto",
-  "crates/kinds",
 ]
 
 [workspace.package]
@@ -60,8 +59,7 @@ base64 = "0.23"
 binding = { path = "crates/binding" }
 diamond-types = "1"
 value = { path = "crates/value" }
-walker = { path = "crates/walker" }
-proto = { path = "crates/proto" }
+sequence = { path = "crates/sequence" }
 futures-channel = "0.3"
 futures-util = "0.3"
 getrandom04 = { version = "0.4", package = "getrandom" }

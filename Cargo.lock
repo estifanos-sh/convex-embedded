@@ -972,15 +972,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kinds"
-version = "0.0.0"
-dependencies = [
- "proto",
- "serde_json",
- "walker",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1577,10 +1568,10 @@ dependencies = [
  "base64",
  "heap",
  "lsm",
+ "sequence",
  "serde_json",
  "sha2",
  "value",
- "walker",
 ]
 
 [[package]]
@@ -1636,10 +1627,10 @@ dependencies = [
  "loro",
  "lsm",
  "merge",
+ "sequence",
  "serde_json",
  "thiserror 2.0.21",
  "value",
- "walker",
  "yrs",
 ]
 
@@ -1818,6 +1809,16 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+
+[[package]]
+name = "sequence"
+version = "0.0.0"
+dependencies = [
+ "jumprope",
+ "serde_json",
+ "sha2",
+ "value",
+]
 
 [[package]]
 name = "serde"
@@ -2309,14 +2310,6 @@ checksum = "29790946404f91d9c5d06f9874efddea1dc06c5efe94541a7d6863108e3a5e4b"
 dependencies = [
  "same-file",
  "winapi-util",
-]
-
-[[package]]
-name = "walker"
-version = "0.0.0"
-dependencies = [
- "jumprope",
- "serde_json",
 ]
 
 [[package]]

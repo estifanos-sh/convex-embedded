@@ -2,7 +2,7 @@
 //! the window between is one delete and one insert. Today's law diffs the window further (Myers,
 //! `DIFF_HUNKS`); a typed keystroke is one hunk either way, which is all slice 1 writes.
 
-use crate::op::Change;
+use crate::text::op::Change;
 
 pub struct Diff;
 

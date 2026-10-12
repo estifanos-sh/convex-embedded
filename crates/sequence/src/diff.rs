@@ -16,11 +16,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::id::Writer;
 use crate::op::{Change, Edit, Id, Step};
 use crate::schema::Kind;
 use crate::state::{child, kind_at, Char, Container, Seq, State};
 use crate::value::{unhex, Value};
-use proto::Writer;
 
 pub struct Diff<'a> {
     state: &'a State,

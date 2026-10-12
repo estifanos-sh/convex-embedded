@@ -3,7 +3,7 @@
  * ids of what renders, and the canonical ops applied to it by visible rank, each checked against
  * the ids it expects. Beside what renders it keeps only what the sequencer's laws read: which items
  * were retracted, and each placement's tag. A scalar an insert places takes, per key, the mark both
- * its own author's write gave it, and a mark covers exactly the scalars its author marked. `crates/kinds/src/state.rs` is the same.
+ * its own author's write gave it, and a mark covers exactly the scalars its author marked. `crates/sequence/src/state.rs` is the same.
  */
 import type { Scalar, Writer } from "../proto/id";
 import { type Canon, child, type Path, pathKey } from "./op";

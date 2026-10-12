@@ -7,7 +7,8 @@ use std::io::{BufRead, Write};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use proto::{Device, Entry};
+use proto::Device;
+use sequence::text::op::Entry;
 use serde_json::{json, Value as Json};
 
 #[global_allocator]

@@ -1,6 +1,6 @@
 /**
  * What a field declares: its root kind and, inside a map (a `doc`, a list item, a tree node), the
- * keys that hold nested kinds. Every other key of a map is plain. `crates/kinds/src/schema.rs` is
+ * keys that hold nested kinds. Every other key of a map is plain. `crates/sequence/src/schema.rs` is
  * the same.
  */
 import type { Step } from "./op";

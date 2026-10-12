@@ -1,7 +1,7 @@
 /**
  * The causal graph held in memory: every event's parents, stored as runs of events each standing
  * on the one before it. `History` walks it, or any other `Entries`, such as a store's.
- * `crates/walker/src/graph.rs` is the same graph.
+ * `crates/sequence/src/graph.rs` is the same graph.
  */
 import type { Entries, Entry } from "./history";
 

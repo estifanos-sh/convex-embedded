@@ -3,7 +3,7 @@
 //! entry's ops, positional at the canonical state before each, carrying the ids they expect.
 //! A path names a nested container for its life: a map key, or a list item or tree node.
 
-use proto::{Scalar, Writer};
+use crate::id::{Scalar, Writer};
 
 use crate::value::{Bytes, Value};
 

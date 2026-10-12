@@ -1,5 +1,5 @@
 /**
- * The TypeScript half of the kinds harness (`crates/kinds/examples/kinds.rs` is the Rust half):
+ * The TypeScript half of the kinds harness (`crates/sequence/examples/kinds.rs` is the Rust half):
  * `run` replays a history the Rust half wrote through the deployment and its devices and prints
  * the same line per event, so the two ports' traces are compared line for line; `cost` measures
  * one writer's edits on a field of a given size, as JSON lines per edit kind.

@@ -110,16 +110,16 @@ struct Resident {
 
 /// A walker's field: its log, the branch merges keep, and the heap each holds.
 struct Field {
-    log: walker::Log<char>,
-    branch: walker::Branch<jumprope::JumpRope>,
+    log: sequence::Log<char>,
+    branch: sequence::Branch<jumprope::JumpRope>,
     resident: Resident,
 }
 
 impl Field {
     fn new(content: jumprope::JumpRope) -> Self {
         Self {
-            log: walker::Log::new(),
-            branch: walker::Branch::new(content, Vec::new()),
+            log: sequence::Log::new(),
+            branch: sequence::Branch::new(content, Vec::new()),
             resident: Resident::default(),
         }
     }
@@ -127,9 +127,9 @@ impl Field {
     /// Append the edit `edit` builds on `parents`; answers its last event.
     fn push(
         &mut self,
-        parents: &[walker::Lv],
-        edit: impl FnOnce() -> walker::Edit<char>,
-    ) -> walker::Lv {
+        parents: &[sequence::Lv],
+        edit: impl FnOnce() -> sequence::Event<char>,
+    ) -> sequence::Lv {
         let (usage, last) = HEAP.measure(|| {
             let edit = edit();
             let len = edit.len();
@@ -139,7 +139,7 @@ impl Field {
         last
     }
 
-    fn merge(&mut self, version: &[walker::Lv]) {
+    fn merge(&mut self, version: &[sequence::Lv]) {
         let (usage, ()) = HEAP.measure(|| {
             self.branch.merge(&self.log, version);
         });
@@ -778,7 +778,7 @@ impl Subject for Sequenced {
     }
 }
 
-/// The sequenced protocol's merge (`crates/walker`): each patch an event standing on the one
+/// The sequenced protocol's merge (`crates/sequence`): each patch an event standing on the one
 /// before, merged into the field's branch by Eg-walker's partial replay, as the deployment
 /// sequences a record against the head. Its update is the feed entry (`Sequenced::entry`).
 struct Walking {
@@ -792,7 +792,7 @@ impl Walking {
         let field = &mut self.field;
         let mut parents = field.branch.version.clone();
         if patch.remove > 0 {
-            let deleted = || walker::Edit::Delete {
+            let deleted = || sequence::Event::Delete {
                 pos: at(patch.index),
                 len: at(patch.remove),
                 forward: true,
@@ -801,7 +801,7 @@ impl Walking {
             parents = vec![field.push(&parents, deleted)];
         }
         if !patch.insert.is_empty() {
-            let inserted = || walker::Edit::Insert {
+            let inserted = || sequence::Event::Insert {
                 pos: at(patch.index),
                 content: patch.insert.chars().collect(),
             };
@@ -905,11 +905,11 @@ impl Concurrent {
         let started = Instant::now();
         let (usage, (field, apply, events)) = HEAP.measure(|| {
             let mut field = Field::new(jumprope::JumpRope::new());
-            let mut lasts: Vec<Vec<walker::Lv>> = Vec::new();
+            let mut lasts: Vec<Vec<sequence::Lv>> = Vec::new();
             let at = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
             let started = Instant::now();
             for (named, patches) in &self.txns {
-                let union: Vec<walker::Lv> = named
+                let union: Vec<sequence::Lv> = named
                     .iter()
                     .filter_map(|parent| lasts.get(*parent))
                     .flatten()
@@ -922,7 +922,7 @@ impl Concurrent {
                 };
                 for patch in patches {
                     if patch.remove > 0 {
-                        let deleted = || walker::Edit::Delete {
+                        let deleted = || sequence::Event::Delete {
                             pos: at(patch.index),
                             len: at(patch.remove),
                             forward: true,
@@ -931,7 +931,7 @@ impl Concurrent {
                         parents = vec![field.push(&parents, deleted)];
                     }
                     if !patch.insert.is_empty() {
-                        let inserted = || walker::Edit::Insert {
+                        let inserted = || sequence::Event::Insert {
                             pos: at(patch.index),
                             content: patch.insert.chars().collect(),
                         };
@@ -946,7 +946,7 @@ impl Concurrent {
         });
         let loading = Instant::now();
         let mut outs = Vec::new();
-        let loaded = walker::Branch::checkout(&field.log, jumprope::JumpRope::new(), &mut outs);
+        let loaded = sequence::Branch::checkout(&field.log, jumprope::JumpRope::new(), &mut outs);
         let load = milliseconds(loading);
         let text = field.branch.content.to_string();
         let row = json!({

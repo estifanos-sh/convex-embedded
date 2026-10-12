@@ -16,8 +16,8 @@
 use std::process::ExitCode;
 use std::time::Instant;
 
+use sequence::{Branch, Event as Edit, Length, Log, Lv, Out, Sequence, Walker};
 use serde_json::{json, Value as Json};
-use walker::{Branch, Edit, Length, Log, Lv, Out, Sequence, Walker};
 
 /// FNV-1a over 32 bits, as the TypeScript half computes it.
 struct Digest(u32);

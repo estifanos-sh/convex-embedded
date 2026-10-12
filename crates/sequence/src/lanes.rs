@@ -14,8 +14,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use proto::Writer;
-use walker::{Edit as Event, Length, Log, Lv, Out, Walker};
+use crate::graph::Lv;
+use crate::id::Writer;
+use crate::log::{Edit as Event, Log};
+use crate::walker::{Length, Out, Walker};
 
 use crate::op::{path_bytes, Canon, Change, Edit, Id, Op, Path, Step};
 use crate::schema::Kind;

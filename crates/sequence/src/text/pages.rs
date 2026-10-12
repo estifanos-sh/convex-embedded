@@ -10,9 +10,9 @@ use std::rc::Rc;
 
 use value::{Reader, Refusal, Writer as Bytes};
 
-use crate::device::Error;
 use crate::id::{Scalar, Writer, WRITER};
-use crate::visible::{Digest, Run, Runs};
+use crate::text::visible::{Digest, Run, Runs};
+use crate::Error;
 
 pub type Id = [u8; 32];
 

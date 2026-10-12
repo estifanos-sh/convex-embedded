@@ -9,7 +9,9 @@
 
 use std::collections::HashSet;
 
-use proto::{leaves, Hash, Run};
+use crate::id::Hash;
+use crate::text::pages::leaves;
+use crate::text::visible::Run;
 
 use crate::op::{Id, Step};
 use crate::schema::Kind;

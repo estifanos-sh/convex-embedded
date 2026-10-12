@@ -5,7 +5,7 @@
  * `josephg/eg-walker-reference` (`src/index.ts`, BSD-2-Clause) item for item. Siblings under one
  * left origin and right parent are indexed by rank, so an insertion into a gap many concurrent
  * insertions share starts its scan past the last that ranks before it, never at the first.
- * `crates/walker/src/walker.rs` is the same walker: the device runs that one, the deployment
+ * `crates/sequence/src/walker.rs` is the same walker: the device runs that one, the deployment
  * this, and `tool bench --race merge` holds them to one output.
  */
 import { Side } from "./history";

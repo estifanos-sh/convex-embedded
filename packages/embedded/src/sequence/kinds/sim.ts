@@ -1,7 +1,7 @@
 /**
  * Model A end to end, in one process: a deployment that sequences every record (protocol §2.2,
  * §4.2, §4.4) and devices that author against their view, apply the feed by visible rank and check
- * every root (§2.6, §4.1). `crates/kinds/src/sim.rs` is the same.
+ * every root (§2.6, §4.1). `crates/sequence/src/sim.rs` is the same.
  */
 import { Hash, Writer } from "../proto/id";
 import { Diff } from "./diff";

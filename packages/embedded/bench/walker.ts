@@ -3,7 +3,7 @@
  * `tool bench --race merge` (`bench/walker.config.ts` bundles it):
  *
  * - `replay [--list] <trace.json>...` replays each editing trace from nothing and prints one JSON
- *   line per trace, as `crates/walker/examples/parity.rs replay` does: every digest must match.
+ *   line per trace, as `crates/sequence/examples/parity.rs replay` does: every digest must match.
  *   `--list` replays it as a list whose items' values are the trace's characters;
  * - `cost <out.json>` measures the deployment's replay of one record against an older base, and
  *   writes the measurements and the worst-case cost function fitted to them;

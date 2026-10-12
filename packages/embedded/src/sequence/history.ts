@@ -2,7 +2,7 @@
  * Walks over a causal graph's entries: its diff and conflict walks are those of Eg-walker's
  * reference implementation (`josephg/eg-walker-reference`, `src/causal-graph.ts`, BSD-2-Clause).
  * The entries are read through `Entries`, so they may live in memory (`Graph`) or in a store.
- * `crates/walker/src/history.rs` is the same walk.
+ * `crates/sequence/src/history.rs` is the same walk.
  */
 import { Heap } from "./heap";
 

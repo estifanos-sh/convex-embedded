@@ -3,7 +3,7 @@
  * container's path, positional against the state the edits before it left; and a canonical
  * entry's ops, positional at the canonical state before each, carrying the ids they expect. A
  * path names a nested container for its life: a map key, or a list item or tree node.
- * `crates/kinds/src/op.rs` writes the same bytes.
+ * `crates/sequence/src/op.rs` writes the same bytes.
  */
 import type { Scalar, Writer } from "../proto/id";
 import { idKey } from "./state";

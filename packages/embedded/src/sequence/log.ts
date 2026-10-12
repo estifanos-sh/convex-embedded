@@ -4,7 +4,7 @@
  * elements at consecutive positions, or deletions at one position (forward) or at falling ones
  * (backspace). A deletion keeps what it removed, so a version's content can be rendered from a
  * later one. `Log` holds them in memory, the `Source` the race and the deployment read.
- * `crates/walker/src/log.rs` is the same log.
+ * `crates/sequence/src/log.rs` is the same log.
  */
 import { Graph } from "./graph";
 import { History } from "./history";

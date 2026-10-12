@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use proto::{Hash, Writer};
+use crate::id::{Hash, Writer};
 
 use crate::diff::Diff;
 use crate::lanes::{direct, Fix, Lanes, Own, Row};
