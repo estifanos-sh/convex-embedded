@@ -1,16 +1,20 @@
 //! Named files over a fixed pool of raw files. A browser worker can open OPFS sync access handles
 //! only asynchronously, so the worker opens the whole pool before the engine runs and the engine
 //! names, creates, and deletes files inside it synchronously. A slot's header names the file it
-//! holds: `[magic u32][name length u32][name]`, made durable by the file's own first sync. A
-//! delete truncates the slot to nothing and syncs that; a retire truncates it alone. A slot whose
-//! header is zeros or torn, even inside its magic, is free; one that starts with another format's
-//! magic was written by something else, and the pool refuses to open over it.
+//! holds: `[magic u32][name length u32][name][checksum u32]`, the checksum over what precedes it,
+//! made durable by the file's own first sync. A delete truncates the slot to nothing and syncs
+//! that; a retire truncates it alone. A slot whose header is zeros, torn or fails its checksum is
+//! free; one that starts with another format's magic was written by something else, and the pool
+//! refuses to open over it, as it refuses two slots naming one file.
 //!
-//! Neither a new file's header nor a retired file's truncation needs a sync of its own. The engine
-//! syncs every file before a manifest names it, which makes its header and the truncation of
-//! whatever the slot held before durable with it, and it retires only files no manifest names any
-//! more. A crash before that sync leaves a slot that is free or names a file no manifest names, an
-//! old one or the new one, and the next open deletes every such file, durably, before it creates
+//! Neither a new file's header nor a retired file's truncation needs a sync of its own. A power
+//! cut keeps any subset of a file's unsynced writes, so a reused slot can hold its old header, its
+//! new one, or a mixture of the two and of the bytes it held before; the checksum turns every
+//! mixture into a free slot, so a slot names only a file some header wholly named. The engine syncs
+//! every file before a manifest names it, which makes its header and the truncation of whatever
+//! the slot held before durable with it, and it retires only files no manifest names any more. A
+//! crash before that sync leaves a slot that is free or names a file no manifest names, an old one
+//! or the new one, and the next open deletes every such file, durably, before it opens or creates
 //! one. The engine deletes durably a name it may create again, so no two slots name one file.
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,7 +23,7 @@ use crate::frame::{length, take};
 use crate::{Error, File, Io};
 
 const HEADER: u64 = 4096;
-const MAGIC: u32 = 0x504f_4f4c;
+const MAGIC: u32 = 0x324c_4f50;
 
 pub struct PoolIo {
     slots: Vec<Arc<dyn File>>,
@@ -55,10 +59,31 @@ impl PoolIo {
                 Ok(Self::named(header))
             })
             .collect::<Result<Vec<_>, Error>>()?;
+        let mut held: Vec<&str> = names.iter().flatten().map(String::as_str).collect();
+        held.sort_unstable();
+        if let Some(twice) = held
+            .windows(2)
+            .find_map(|pair| (pair[0] == pair[1]).then_some(pair[0]))
+        {
+            return Err(Error::corrupt(
+                "pool slot",
+                format!("two slots name {twice}"),
+            ));
+        }
         Ok(Self {
             slots,
             names: Mutex::new(names),
         })
+    }
+
+    /// The header naming `name`.
+    fn header(name: &str) -> Vec<u8> {
+        let mut header = MAGIC.to_le_bytes().to_vec();
+        header.extend_from_slice(&length(name.len()).to_le_bytes());
+        header.extend_from_slice(name.as_bytes());
+        let checksum = crate::checksum::of(&header);
+        header.extend_from_slice(&checksum.to_le_bytes());
+        header
     }
 
     fn named(header: &[u8]) -> Option<String> {
@@ -66,7 +91,12 @@ impl PoolIo {
         if magic != MAGIC {
             return None;
         }
-        let (name, _) = take(&header[4..]).ok()?;
+        let (name, rest) = take(&header[4..]).ok()?;
+        let end = header.len() - rest.len();
+        let checksum = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?);
+        if crate::checksum::of(&header[..end]) != checksum {
+            return None;
+        }
         String::from_utf8(name.to_vec()).ok()
     }
 }
@@ -100,12 +130,9 @@ impl Io for PoolIo {
                     file: name.to_owned(),
                     detail: "the file pool is full".to_owned(),
                 })?;
-            let mut header = MAGIC.to_le_bytes().to_vec();
-            header.extend_from_slice(&length(name.len()).to_le_bytes());
-            header.extend_from_slice(name.as_bytes());
             let file = &self.slots[free];
             file.truncate(0)?;
-            file.write(0, &header)?;
+            file.write(0, &Self::header(name))?;
             names[free] = Some(name.to_owned());
             free
         };
