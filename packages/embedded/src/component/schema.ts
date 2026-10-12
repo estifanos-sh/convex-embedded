@@ -92,7 +92,8 @@ export default defineSchema({
     needs: v.number(),
   })
     .index("by_field", ["field"])
-    .index("by_field_and_needs", ["field", "needs"]),
+    .index("by_field_and_needs", ["field", "needs"])
+    .index("by_record", ["record"]),
   /**
    * The text copy as immutable documents keyed by unit: a level-0 unit is a sequencer batch's
    * composed change, a level-L unit the composition of 16 consecutive level L−1 units. A unit's
@@ -139,20 +140,29 @@ export default defineSchema({
     id: v.bytes(),
     data: v.bytes(),
   }).index("by_field_and_id", ["field", "id"]),
-  protoLog: defineTable({
+  /**
+   * The log as immutable pages, one a sequencer batch: the entries it placed, seqs `first` through
+   * `last`. The page holding seq s is the first with `last ≥ s`, so a reader's range ends at a page
+   * that exists, and an append never lands inside it.
+   */
+  protoLogPages: defineTable({
     field: v.string(),
-    seq: v.number(),
-    base: v.number(),
-    writer: v.bytes(),
-    counter: v.number(),
-    changes: v.optional(v.bytes()),
-    removed: v.optional(v.string()),
-    entry: v.bytes(),
-    erased: v.string(),
-    length: v.number(),
-  })
-    .index("by_field_and_seq", ["field", "seq"])
-    .index("by_field_and_writer_and_seq", ["field", "writer", "seq"]),
+    first: v.number(),
+    last: v.number(),
+    rows: v.array(
+      v.object({
+        seq: v.number(),
+        base: v.number(),
+        writer: v.bytes(),
+        counter: v.number(),
+        changes: v.optional(v.bytes()),
+        removed: v.optional(v.string()),
+        entry: v.bytes(),
+        erased: v.string(),
+        length: v.number(),
+      }),
+    ),
+  }).index("by_field_and_last", ["field", "last"]),
   protoReplicas: defineTable({
     writer: v.string(),
     readyThrough: v.number(),

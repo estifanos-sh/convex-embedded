@@ -272,11 +272,18 @@ class Device {
    */
   async install(field: string): Promise<void> {
     const held = this.#fields.get(field)!;
-    const opened = (await this.#client!.mutation(open, { field, writer: this.#writer })) as {
+    // Every pending record's push was sent before the open, on the same socket, so the open answers
+    // each one as placed or not.
+    const pending = (await this.#device.ask({ op: "pending", field })).pending as number[];
+    const opened = (await this.#client!.mutation(open, {
+      field,
+      writer: this.#writer,
+      pending,
+    })) as {
       hold: string;
       seq: number;
       root: ArrayBuffer;
-      through: number;
+      held: number[];
     };
     // Each answer page is staged as it arrives, in a transaction of its own (§4.1); the last
     // carries the root, which the device checks before it switches to the snapshot.
@@ -295,7 +302,7 @@ class Device {
         field,
         seq: opened.seq,
         pages: page.pages.map(base64),
-        ...(done ? { root: base64(opened.root), through: opened.through } : {}),
+        ...(done ? { root: base64(opened.root), held: opened.held } : {}),
       });
     }
     await this.#client!.mutation(close, { hold: opened.hold });

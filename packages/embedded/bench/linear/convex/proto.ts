@@ -98,7 +98,7 @@ export const feed = queryGeneric({
 });
 
 export const open = mutationGeneric({
-  args: { field: v.string(), writer: v.bytes() },
+  args: { field: v.string(), writer: v.bytes(), pending: v.array(v.number()) },
   handler: (ctx, args) => ctx.runMutation(components.embedded.proto.open, args),
 });
 

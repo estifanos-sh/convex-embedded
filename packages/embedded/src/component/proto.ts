@@ -2,7 +2,6 @@ import { v } from "convex/values";
 
 import { EmbeddedInvariantError } from "../lib/error";
 import { sha256Bytes } from "../lib/sha";
-import { getWallTime, wait as delay } from "../lib/time";
 import { Delta, scalars } from "../sequence/proto/delta";
 import { Scalar, Writer } from "../sequence/proto/id";
 import { Entry, Record } from "../sequence/proto/op";
@@ -14,6 +13,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import {
   internalAction,
   internalMutation,
+  internalQuery,
   type MutationCtx,
   mutation,
   query,
@@ -24,7 +24,8 @@ import {
 // A record's handler runs in the application, between `ahead`, which answers the base `B` it
 // reads, and `enqueue`, which compiles its write against that same `B` (model A), decides merge,
 // Head or none, and queues it; a field's sequencer chain places the queue at the head in batches.
-// A push reads only rows no other transaction writes, so pushes never conflict (finding 30).
+// A push reads only rows no other transaction writes, so pushes never conflict (finding 30). The
+// log is one immutable page a batch, so a read of it costs the batches it spans, not the entries.
 
 const buffer = (bytes: Uint8Array): ArrayBuffer => bytes.slice().buffer;
 const bytes = (value: ArrayBuffer): Uint8Array => new Uint8Array(value);
@@ -35,6 +36,7 @@ const REBASE = 4096;
 const PART = 1 << 18;
 
 type Field = Doc<"protoFields">;
+type Row = Doc<"protoLogPages">["rows"][number];
 
 function equal(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((byte, at) => byte === b[at]);
@@ -45,7 +47,7 @@ function handoff(text: string, needs: number): string {
   return sha256Bytes(new TextEncoder().encode(`${needs}:${text}`));
 }
 
-/** Log rows a batch drops below the floor for each record it places: the dead log drains. */
+/** Log pages a batch drops below the floor: one a batch writes, so the dead log drains. */
 const PAY = 2;
 /** Leaf pages a snapshot answer page carries, and the bytes past which it carries no more. */
 const SNAPSHOT_PAGES = 256;
@@ -94,7 +96,7 @@ class Fields {
     );
   }
 
-  static logged(row: Doc<"protoLog">): Logged {
+  static logged(row: Row): Logged {
     return {
       seq: row.seq,
       base: row.base,
@@ -106,6 +108,46 @@ class Fields {
       erased: row.erased,
       length: row.length,
     };
+  }
+}
+
+/** The log's pages: each holds one sequencer batch's entries, in seq order. */
+class Log {
+  constructor(
+    private readonly db: QueryCtx["db"],
+    private readonly field: string,
+  ) {}
+
+  /** The pages past seq `after`, oldest first. */
+  #pages(after: number) {
+    return this.db
+      .query("protoLogPages")
+      .withIndex("by_field_and_last", (q) => q.eq("field", this.field).gt("last", after));
+  }
+
+  /**
+   * The entries `(after, through]`: the pages past `after` through the first reaching `through`,
+   * which exists before the read, so a page appended meanwhile is never in the range.
+   */
+  async range(after: number, through: number): Promise<Logged[]> {
+    const out: Logged[] = [];
+    if (through <= after) return out;
+    for await (const page of this.#pages(after)) {
+      for (const row of page.rows)
+        if (row.seq > after && row.seq <= through) out.push(Fields.logged(row));
+      if (page.last >= through) break;
+    }
+    return out;
+  }
+
+  /** The entries past `after`, at most `limit`, as the feed answers them. */
+  async after(after: number, limit: number): Promise<Row[]> {
+    const out: Row[] = [];
+    for await (const page of this.#pages(after)) {
+      for (const row of page.rows) if (row.seq > after && out.length < limit) out.push(row);
+      if (out.length >= limit) break;
+    }
+    return out;
   }
 }
 
@@ -205,14 +247,18 @@ class Writes extends Fields {
       await this.db.delete(row._id);
   }
 
-  /** Raise the log's floor to `floor` and drop at most `limit` rows below it. */
+  /** Raise the log's floor to `floor` and drop at most `limit` pages wholly below it. */
   async drop(doc: Field, floor: number, limit: number): Promise<Partial<Field>> {
     const dead = await this.db
-      .query("protoLog")
-      .withIndex("by_field_and_seq", (q) => q.eq("field", doc.field).lt("seq", floor))
+      .query("protoLogPages")
+      .withIndex("by_field_and_last", (q) => q.eq("field", doc.field).lt("last", floor))
       .take(limit);
-    for (const row of dead) await this.db.delete(row._id);
-    return { floor, dropped: doc.dropped + dead.length };
+    let rows = 0;
+    for (const page of dead) {
+      rows += page.rows.length;
+      await this.db.delete(page._id);
+    }
+    return { floor, dropped: doc.dropped + rows };
   }
 
   /** Delete up to `COLLECT` queued garbage pages; answers whether any remain. */
@@ -247,14 +293,6 @@ const SPAN = 16;
  * of reads (finding 33).
  */
 const BATCH = 16;
-/**
- * How long before its run began a record must have been queued for the run to take it. A queued
- * record's `_creationTime` is its push's begin time, so a push still committing can queue below
- * a run's bound; past this age none is, and the run's read of the queue conflicts with no push.
- * It decides only which batch places a record, never its outcome.
- */
-const SETTLE = 40;
-
 /** Spans and bases a batch collects below the oldest base it keeps, at most. */
 const SWEEP = 8;
 
@@ -354,14 +392,10 @@ class Copy {
         delta = delta.compose(Delta.decode(bytes(unit)));
       }
     });
+    // The batch holding `seq` is one log page.
     if (holding.to !== seq)
-      for (const row of await this.db
-        .query("protoLog")
-        .withIndex("by_field_and_seq", (q) =>
-          q.eq("field", this.field).gt("seq", holding.from).lte("seq", seq),
-        )
-        .collect())
-        for (const change of Push.changes(Entry.decode(bytes(row.entry)).ops))
+      for (const row of await new Log(this.db, this.field).range(holding.from, seq))
+        for (const change of Push.changes(Entry.decode(row.entry).ops))
           delta = delta.compose(Delta.of(change));
     return delta.apply(base.text);
   }
@@ -462,8 +496,8 @@ class Spans extends Copy {
 }
 
 /**
- * The log rows one sequencer batch reads, contiguous from the lowest seq a record's branch needed
- * through the head, with the rows the batch appends.
+ * The log rows a push or a sequencer batch reads, contiguous from the lowest seq a record's branch
+ * needed through `head`, with the rows a batch appends.
  */
 class Rows {
   #rows: Logged[] = [];
@@ -479,14 +513,7 @@ class Rows {
 
   async #load(from: number): Promise<void> {
     if (from >= this.#start) return;
-    const earlier = (
-      await this.db
-        .query("protoLog")
-        .withIndex("by_field_and_seq", (q) =>
-          q.eq("field", this.field).gte("seq", from).lt("seq", this.#start),
-        )
-        .collect()
-    ).map((row) => Fields.logged(row));
+    const earlier = await new Log(this.db, this.field).range(from - 1, this.#start - 1);
     this.#rows = [...earlier, ...this.#rows];
     this.#start = from;
   }
@@ -696,33 +723,14 @@ export const ahead = query({
     }
     if (records.length === 0) return { text, digest: handoff(text, base), needs: base };
     const from = Math.min(...records.map((record) => record.base));
-    const rows = (
-      await ctx.db
-        .query("protoLog")
-        .withIndex("by_field_and_seq", (q) => q.eq("field", field).gt("seq", from).lte("seq", base))
-        .collect()
-    ).map((row) => Fields.logged(row));
-    const floor = Push.floor(bytes(writer), from, rows);
-    const below =
-      floor - 1 === base
-        ? []
-        : (
-            await ctx.db
-              .query("protoLog")
-              .withIndex("by_field_and_seq", (q) =>
-                q
-                  .eq("field", field)
-                  .gte("seq", floor - 1)
-                  .lte("seq", from),
-              )
-              .collect()
-          ).map((row) => Fields.logged(row));
+    const rows = new Rows(ctx.db, field, base);
+    const floor = Push.floor(bytes(writer), from, await rows.since(from));
     let length: number | undefined;
     if (floor - 1 === base) length = scalars(text);
-    else if (below[0]?.seq === floor - 1) length = below[0].length;
     else if (floor - 1 === 0) length = scalars((await new Copy(ctx.db, field).text(0)) ?? "");
+    else length = (await rows.at(floor - 1))?.length;
     if (length === undefined) throw new EmbeddedInvariantError("proto: a branch below the log");
-    const logged = [...below.filter((row) => row.seq >= floor), ...rows];
+    const logged = await rows.since(floor - 1);
     const ahead = Push.ahead(bytes(writer), base, text, { length, logged, floor }, records);
     // The sequencer places this record on its writer's branch from the oldest of these bases: the
     // log must keep it until then.
@@ -810,11 +818,14 @@ export const wake = internalMutation({
 const DRIVE = 2000;
 
 /**
- * A field's sequencer chain: one batch after another, each its own transaction, waiting between
- * them for the oldest queued record to settle, until a batch finds the queue empty and stops the
- * chain. An action drives it rather than mutations rescheduling themselves: a scheduled mutation
- * due a few milliseconds ahead can leave the scheduler idle for five seconds (finding 30), and a
- * batch's optimistic concurrency retries run in the action's own call, not through the scheduler.
+ * A field's sequencer chain: one batch after another, each its own transaction, until the queue is
+ * empty. Each turn lists the queued records in a query, which reads at a snapshot and so conflicts
+ * with nothing, and hands their ids to the batch, which reads them by id: a record a push commits
+ * after the list joins the next batch, so no wait decides which batch takes it. Only the stop meets
+ * pushes, by reading the queue's range. An action drives it rather than mutations rescheduling
+ * themselves: a scheduled mutation due a few milliseconds ahead can leave the scheduler idle for
+ * five seconds (finding 30), and a batch's optimistic concurrency retries run in the action's own
+ * call, not through the scheduler.
  */
 export const drive = internalAction({
   args: { field: v.string() },
@@ -822,24 +833,22 @@ export const drive = internalAction({
   handler: async (ctx, { field }) => {
     let limit = BATCH;
     for (let at = 0; at < DRIVE; at++) {
-      let wait: number | null = 0;
       try {
-        wait = await ctx.runMutation(internal.proto.sequence, { field, limit });
+        const ids = await ctx.runQuery(internal.proto.queued, { field, limit });
+        if (ids.length === 0) {
+          if (await ctx.runMutation(internal.proto.stop, { field })) return null;
+          continue;
+        }
+        await ctx.runMutation(internal.proto.sequence, { field, ids });
         limit = Math.min(BATCH, limit * 2);
       } catch (error) {
-        // A batch that failed placed nothing: it lost its optimistic concurrency retries (its
-        // read of the queue at an idle turn, against pushes), or it ran past Convex's time limit
-        // (records whose branches read much of the log). It runs again, half as large, so a
-        // batch that cannot fit shrinks to one record. Dying here would leave the field's chain
-        // marked running with nothing driving it.
+        // A turn that failed placed nothing: its batch lost its optimistic concurrency retries, or
+        // ran past Convex's time limit. It runs again, half as large, so a batch that cannot fit
+        // shrinks to one record. Dying here would leave the field's chain marked running with
+        // nothing driving it.
         console.error("proto: a sequencer batch failed; running a smaller one", error);
         limit = Math.max(1, Math.floor(limit / 2));
       }
-      if (wait === null) return null;
-      if (wait > 0)
-        await new Promise<void>((resolve) => {
-          delay(wait, resolve);
-        });
     }
     await ctx.runMutation(internal.proto.relay, { field });
     return null;
@@ -862,41 +871,67 @@ export const relay = internalMutation({
   },
 });
 
-/** One batch of a field's sequencer chain, for its `drive` action (`place`). */
-export const sequence = internalMutation({
+/** The oldest `limit` queued records of a field, in arrival order: the next batch. */
+export const queued = internalQuery({
   args: { field: v.string(), limit: v.number() },
-  returns: v.union(v.number(), v.null()),
-  handler: async (ctx, { field, limit }) => await place(ctx, field, limit),
+  returns: v.array(v.id("protoQueue")),
+  handler: async (ctx, { field, limit }) =>
+    (
+      await ctx.db
+        .query("protoQueue")
+        .withIndex("by_field", (q) => q.eq("field", field))
+        .take(limit)
+    ).map((entry) => entry._id),
 });
 
 /**
- * One batch of a field's sequencer chain: place the records queued at least `SETTLE` before it
- * began at the head, in arrival order, each merged on its writer's branch, one tree, one log
- * append each, then the pages, the copy's span and the field row written once for the batch.
- * Answers how long the chain waits before its next batch, or `null` once it found the queue empty
- * and stopped the chain. A batch that finds nothing settled reads past its bound once, to wait for
- * the oldest record left or to stop; only that read reaches records still being pushed, so the
- * chain meets pushes only when it turns idle.
+ * Stop a field's chain once its queue is empty, answering whether it stopped. The read of the
+ * queue's range conflicts with a push that queues meanwhile, so either this stop sees its record
+ * and the chain goes on, or the push's wake finds the chain stopped and starts another.
  */
-async function place(ctx: MutationCtx, field: string, limit: number): Promise<number | null> {
-  const now = getWallTime();
-  const waiting = await ctx.db
-    .query("protoQueue")
-    .withIndex("by_field", (q) => q.eq("field", field).lte("_creationTime", now - SETTLE))
-    .take(limit);
-  if (waiting.length === 0) {
+export const stop = internalMutation({
+  args: { field: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, { field }) => {
     const next = await ctx.db
       .query("protoQueue")
       .withIndex("by_field", (q) => q.eq("field", field))
       .first();
-    if (next !== null) return Math.max(1, next._creationTime + SETTLE - now);
+    if (next !== null) return false;
     const sequencer = await ctx.db
       .query("protoSequencers")
       .withIndex("by_field", (q) => q.eq("field", field))
       .unique();
     if (sequencer !== null) await ctx.db.patch(sequencer._id, { running: false });
+    return true;
+  },
+});
+
+/** One batch of a field's sequencer chain, for its `drive` action (`place`). */
+export const sequence = internalMutation({
+  args: { field: v.string(), ids: v.array(v.id("protoQueue")) },
+  returns: v.null(),
+  handler: async (ctx, { field, ids }) => {
+    await place(ctx, field, ids);
     return null;
-  }
+  },
+});
+
+/**
+ * One batch of a field's sequencer chain: place the queued records `ids` at the head, in arrival
+ * order, each merged on its writer's branch, one tree, then the pages, one log page, the copy's
+ * span and the field row written once for the batch. It reads the queue only by those ids, so it
+ * meets no push. A record an earlier attempt already placed has left the queue and is skipped.
+ */
+async function place(
+  ctx: MutationCtx,
+  field: string,
+  ids: readonly Id<"protoQueue">[],
+): Promise<void> {
+  const waiting = (await Promise.all(ids.map((id) => ctx.db.get(id)))).filter(
+    (entry): entry is Doc<"protoQueue"> => entry !== null,
+  );
+  if (waiting.length === 0) return;
   const writes = new Writes(ctx.db);
   const doc = await writes.row(field);
   if (doc === null || doc.spans === undefined)
@@ -905,6 +940,7 @@ async function place(ctx: MutationCtx, field: string, limit: number): Promise<nu
   const rows = new Rows(ctx.db, field, doc.seq);
   let { seq, last, prior, clock } = doc;
   let delta = new Delta();
+  const appended: Row[] = [];
   const records = await Promise.all(waiting.map((entry) => ctx.db.get(entry.record)));
   for (const [at, entry] of waiting.entries()) {
     const record = records[at];
@@ -934,8 +970,7 @@ async function place(ctx: MutationCtx, field: string, limit: number): Promise<nu
       },
     );
     const { logged } = committed;
-    await ctx.db.insert("protoLog", {
-      field,
+    appended.push({
       seq: logged.seq,
       base: logged.base,
       writer: buffer(logged.writer),
@@ -955,8 +990,7 @@ async function place(ctx: MutationCtx, field: string, limit: number): Promise<nu
     delta = delta.compose(committed.delta);
     await ctx.db.delete(entry._id);
   }
-  const wait = waiting.length === limit ? 0 : SETTLE;
-  if (seq === doc.seq) return wait;
+  await ctx.db.insert("protoLogPages", { field, first: doc.seq + 1, last: seq, rows: appended });
   const pages = await writes.pages(doc, tree);
   const spans = new Spans(ctx.db, field);
   const state = doc.spans;
@@ -982,7 +1016,7 @@ async function place(ctx: MutationCtx, field: string, limit: number): Promise<nu
       .first();
     if (needed !== null) floor = Math.max(doc.floor, needed.needs);
   }
-  const log = await writes.drop(doc, floor, PAY * waiting.length);
+  const log = await writes.drop(doc, floor, PAY);
   await ctx.db.patch(doc._id, {
     ...pages,
     ...log,
@@ -996,7 +1030,6 @@ async function place(ctx: MutationCtx, field: string, limit: number): Promise<nu
       bases,
     },
   });
-  return wait;
 }
 
 /** The canonical entries past `after`, at most `limit` of them: one answer page of the feed. */
@@ -1004,28 +1037,26 @@ export const feed = query({
   args: { field: v.string(), after: v.number(), limit: v.number() },
   returns: v.object({ entries: v.array(v.bytes()), seq: v.number() }),
   handler: async (ctx, { field, after, limit }) => {
-    const docs = await ctx.db
-      .query("protoLog")
-      .withIndex("by_field_and_seq", (q) => q.eq("field", field).gt("seq", after))
-      .take(limit);
-    return { entries: docs.map((doc) => doc.entry), seq: docs.at(-1)?.seq ?? after };
+    const rows = await new Log(ctx.db, field).after(after, limit);
+    return { entries: rows.map((row) => row.entry), seq: rows.at(-1)?.seq ?? after };
   },
 });
 
 /**
  * Open a snapshot (§3.4): pin the head's tree under a hold, so collection keeps its pages and the
- * log from its seq, until the device closes it. Answers the hold, its seq and its root.
+ * log from its seq, until the device closes it. Answers the hold, its seq, its root, and which of
+ * the opener's `pending` records it holds.
  */
 export const open = mutation({
-  args: { field: v.string(), writer: v.bytes() },
+  args: { field: v.string(), writer: v.bytes(), pending: v.array(v.number()) },
   returns: v.object({
     hold: v.string(),
     seq: v.number(),
     root: v.bytes(),
     count: v.number(),
-    through: v.number(),
+    held: v.array(v.number()),
   }),
-  handler: async (ctx, { field, writer }) => {
+  handler: async (ctx, { field, writer, pending }) => {
     const doc = await new Fields(ctx.db).row(field);
     if (doc === null) throw new EmbeddedInvariantError("proto: a snapshot of no field");
     const hold = await ctx.db.insert("protoHolds", {
@@ -1040,22 +1071,24 @@ export const open = mutation({
       pinned: Math.min(doc.pinned ?? doc.seq, doc.seq),
     });
     const top = doc.top === undefined ? undefined : { id: bytes(doc.top.id), level: doc.top.level };
-    // The opening writer's newest entry at or below the snapshot: its records through that counter
-    // are in it, and every later one it holds pending is authored again on it (§2.7).
-    const own = await ctx.db
-      .query("protoLog")
-      .withIndex("by_field_and_writer_and_seq", (q) =>
-        q.eq("field", field).eq("writer", writer).lte("seq", doc.seq),
-      )
-      .order("desc")
-      .first();
-    return {
-      hold,
-      seq: doc.seq,
-      root: buffer(Digest.root(top)),
-      count: doc.count,
-      through: own?.counter ?? -1,
-    };
+    // A merged record that has left the queue was placed by a batch this transaction reads past,
+    // so the snapshot holds it; every other one the device holds pending is authored again on it
+    // (§2.7). The device's pushes run in order before this, so each of `pending` has been pushed.
+    const hex = new Writer(bytes(writer)).hex;
+    const held: number[] = [];
+    for (const counter of pending) {
+      const record = await ctx.db
+        .query("protoRecords")
+        .withIndex("by_hex_and_counter", (q) => q.eq("hex", hex).eq("counter", counter))
+        .unique();
+      if (record === null || record.field !== field || !record.merged) continue;
+      const queued = await ctx.db
+        .query("protoQueue")
+        .withIndex("by_record", (q) => q.eq("record", record._id))
+        .first();
+      if (queued === null) held.push(counter);
+    }
+    return { hold, seq: doc.seq, root: buffer(Digest.root(top)), count: doc.count, held };
   },
 });
 

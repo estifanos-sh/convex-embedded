@@ -837,15 +837,15 @@ impl Device {
     /// generation, and only the tree's open pages and the text stay in memory. The last page
     /// (`root` given) finishes the tree, checks `root`, and in one transaction writes the text
     /// copy, switches the field to the new generation, drops the old one and carries the pending
-    /// records over; the feed then continues from `seq`. `through` is this writer's newest record
-    /// the snapshot holds, if any. Answers, on the last page, the records it holds.
+    /// records over; the feed then continues from `seq`. `held` are the pending records the
+    /// snapshot holds, as its open answered. Answers, on the last page, the records it holds.
     pub fn stage(
         &mut self,
         name: &str,
         seq: u64,
         pages: &[Vec<u8>],
         root: Option<[u8; 32]>,
-        through: Option<u64>,
+        held: &[u64],
     ) -> Result<Option<Vec<u64>>, Error> {
         let field = self.field(name)?;
         let next = field.meta.generation.wrapping_add(1);
@@ -903,7 +903,7 @@ impl Device {
         field.meta.seq = seq;
         field.meta.frontier = Vec::new();
         field.meta.root = count;
-        let (overlay, last, held) = Self::reauthor(field, &mut batch, through, &whole)?;
+        let (overlay, last, held) = Self::reauthor(field, &mut batch, held, &whole)?;
         field.meta.dirty = last.is_some();
         batch.write(field.meta_key(), field.meta.encode());
         Self::commit(&field.events.engine, batch)?;
@@ -915,16 +915,15 @@ impl Device {
         Ok(Some(held))
     }
 
-    /// Carry the pending records over a snapshot (§2.7): a record at or below `through`, this
-    /// writer's newest the snapshot holds, is in it and leaves (a replica's records are placed in
-    /// counter order); every other one is authored again, in order, as fresh events standing on
-    /// the snapshot, its changes as written. That overlay is a prediction: the deployment's record
+    /// Carry the pending records over a snapshot (§2.7): a record in `placed` is in it and
+    /// leaves; every other one is authored again, in order, as fresh events standing on the
+    /// snapshot, its changes as written. That overlay is a prediction: the deployment's record
     /// is unchanged, and the drain's repair replaces any part it got wrong (§2.8). Answers the
     /// overlay's text, its last event, and the counters the snapshot holds.
     fn reauthor(
         field: &mut Field,
         batch: &mut Batch,
-        through: Option<u64>,
+        placed: &[u64],
         text: &str,
     ) -> Result<(String, Option<Lv>, Vec<u64>), Error> {
         let mut overlay = Text::new(text.to_owned());
@@ -933,7 +932,7 @@ impl Device {
         let counters: Vec<u64> = field.meta.pending.keys().copied().collect();
         for counter in counters {
             let record_key = key(&field.prefix, b'r', &counter.to_be_bytes());
-            if through.is_some_and(|through| counter <= through) {
+            if placed.contains(&counter) {
                 field.meta.pending.remove(&counter);
                 batch.delete(record_key);
                 held.push(counter);

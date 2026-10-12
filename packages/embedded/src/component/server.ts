@@ -11,6 +11,7 @@ import type {
 import {
   internalActionGeneric,
   internalMutationGeneric,
+  internalQueryGeneric,
   mutationGeneric,
   queryGeneric,
 } from "convex/server";
@@ -25,5 +26,6 @@ export type Id<Table extends TableNamesInDataModel<DataModel>> = Doc<Table>["_id
 
 export const query: QueryBuilder<DataModel, "public"> = queryGeneric;
 export const mutation: MutationBuilder<DataModel, "public"> = mutationGeneric;
+export const internalQuery: QueryBuilder<DataModel, "internal"> = internalQueryGeneric;
 export const internalMutation: MutationBuilder<DataModel, "internal"> = internalMutationGeneric;
 export const internalAction: ActionBuilder<DataModel, "internal"> = internalActionGeneric;

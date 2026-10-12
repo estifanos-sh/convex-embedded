@@ -91,7 +91,9 @@ fn stage(device: &mut Device, field: &str, command: &Json) -> Result<Json, Strin
             command["seq"].as_u64().unwrap_or(0),
             &pages,
             root,
-            command["through"].as_u64(),
+            &command["held"]
+                .as_array()
+                .map_or_default(|held| held.iter().filter_map(Json::as_u64).collect::<Vec<_>>()),
         )
         .map_err(failed)?;
     Ok(json!({
@@ -118,6 +120,7 @@ fn handle(device: &mut Option<Device>, command: &Json) -> Result<Json, String> {
     let device = device.as_mut().ok_or("not open")?;
     let field = command["field"].as_str().unwrap_or("");
     match op {
+        "pending" => Ok(json!({ "ok": true, "pending": device.pending(field).map_err(failed)? })),
         "seq" => Ok(json!({
             "ok": true,
             "seq": device.seq(field).map_err(failed)?,

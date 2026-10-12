@@ -76,13 +76,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       open: FunctionReference<
         "mutation",
         "internal",
-        { field: string; writer: ArrayBuffer },
+        { field: string; pending: Array<number>; writer: ArrayBuffer },
         {
           count: number;
+          held: Array<number>;
           hold: string;
           root: ArrayBuffer;
           seq: number;
-          through: number;
         },
         Name
       >;
