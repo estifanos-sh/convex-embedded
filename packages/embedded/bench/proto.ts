@@ -224,6 +224,13 @@ class Device {
   #key = "";
   #process: Process | undefined;
   #client: ConvexClient | undefined;
+  /**
+   * The session that follows the field's previews, apart from the one that pushes: Convex answers
+   * a mutation only with the transition that reflects its writes, and every push writes the queue
+   * a preview reads, so on one session each push would wait for the preview to run again
+   * (finding 68).
+   */
+  #watcher: ConvexClient | undefined;
   #applying = Promise.resolve();
   readonly #fields = new Map<string, Held>();
 
@@ -270,6 +277,9 @@ class Device {
     this.#client = new ConvexClient(url!, {
       webSocketConstructor: this.wire.socket((event) => this.#closed(event)),
     });
+    this.#watcher = new ConvexClient(url!, {
+      webSocketConstructor: this.wire.socket(() => undefined),
+    });
     for (const name of fields) {
       const held = this.#fields.get(name) ?? new Held(name);
       this.#fields.set(name, held);
@@ -310,7 +320,7 @@ class Device {
    */
   #subscribe(held: Held): void {
     held.stop?.();
-    held.stop = this.#client!.onUpdate(
+    held.stop = this.#watcher!.onUpdate(
       preview,
       { field: held.name, after: held.seq, limit: FEED_PAGE },
       (answer) => {
@@ -662,6 +672,7 @@ class Device {
     await this.#applying;
     for (const held of this.#fields.values()) held.stop?.();
     await this.#client?.close();
+    await this.#watcher?.close();
     this.#process?.close();
     this.#process = undefined;
   }
