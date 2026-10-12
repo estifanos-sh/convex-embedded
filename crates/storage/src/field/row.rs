@@ -9,10 +9,8 @@
 //! Collaborative values live only in their field causal log (`merge/field.rs`). The row snapshot
 //! retains ordinary fields; read/restore overlays merge values at its boundary.
 
-use sha2::{Digest, Sha256};
 use value::Value;
 
-use super::state::hex;
 use crate::data::Fields;
 use crate::error::StorageError;
 use crate::types::{RevLifecycle, RevState, RowKey, TableDef};
@@ -50,7 +48,11 @@ pub(crate) fn projection_to_state(
     }
     let snapshot = Value::Object(root).encode();
     Ok(RevState {
-        frontier: sha256_prefixed([snapshot.as_slice()]).into_bytes(),
+        frontier: format!(
+            "sha256:{}",
+            value::Hex::encode(&value::Domain::SNAPSHOT.hash(&snapshot))
+        )
+        .into_bytes(),
         key: crate::types::RevKey {
             rev_id: "main".to_owned(),
             row: row.clone(),
@@ -153,30 +155,27 @@ pub(crate) fn rev_doc_read(
     Ok(Some(Value::Object(row)))
 }
 
-/// A stable, content-addressed rev id (`<prefix>:<hash>`). Re-deriving from the same state yields
-/// the same id (idempotent); distinct states get distinct ids.
-fn content_rev_id(prefix: &str, frontier: &[u8]) -> String {
-    let digest = sha256_prefixed([frontier]);
-    format!("{prefix}:{}", &digest[7..23])
-}
-
-/// Rev id for an archived copy of a rev's state (a reset loser).
+/// Rev id for an archived copy of a rev's state (a reset loser): content-addressed, so re-deriving
+/// from the same state yields the same id and distinct states get distinct ids.
 pub(crate) fn archive_rev_id(frontier: &[u8]) -> String {
-    content_rev_id("archive", frontier)
+    let mut hasher = value::Hasher::new(value::Domain::ARCHIVE);
+    hasher.bytes(frontier);
+    archived(&hasher.finish())
 }
 
 /// Rev id for the version a refused write kept of one row: named by the write and the row, never
 /// by the content, since two refused writes can leave rows that differ only in a collaborative
 /// field, which a row's frontier does not cover.
 pub(crate) fn refused_rev_id(mutation_id: &str, table: &str, document_id: &str) -> String {
-    let key = [mutation_id, table, document_id].join("\u{0}");
-    content_rev_id("archive", key.as_bytes())
+    let mut hasher = value::Hasher::new(value::Domain::REFUSED);
+    hasher
+        .bytes(mutation_id.as_bytes())
+        .bytes(table.as_bytes())
+        .bytes(document_id.as_bytes());
+    archived(&hasher.finish())
 }
 
-pub(crate) fn sha256_prefixed<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
-    let mut hash = Sha256::new();
-    for part in parts {
-        hash.update(part);
-    }
-    format!("sha256:{}", hex(&hash.finalize()))
+/// An archive id: `archive:` and the digest's first 128 bits.
+fn archived(digest: &value::Digest) -> String {
+    format!("archive:{}", value::Hex::encode(&digest[..16]))
 }

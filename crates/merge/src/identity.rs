@@ -1,8 +1,6 @@
 use std::fmt;
 
-use sha2::{Digest, Sha256};
-
-use crate::hashing::domain;
+use value::{Domain, Hasher};
 
 const ACTOR_BYTES: usize = 16;
 const GROUP_BYTES: usize = 24;
@@ -263,14 +261,14 @@ impl GroupId {
 /// A group's bytes in hex: the name an observation spells it by, which orders as the bytes do.
 impl fmt::Display for GroupId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&crate::bytes::hex(&self.0))
+        formatter.write_str(&value::Hex::encode(&self.0))
     }
 }
 
 /// An operation's bytes in hex, its group's name extended by its ordinal.
 impl fmt::Display for OperationId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&crate::bytes::hex(&self.0))
+        formatter.write_str(&value::Hex::encode(&self.0))
     }
 }
 
@@ -371,25 +369,21 @@ fn invalid_length(message: &'static str) -> IdentityError {
     IdentityError::new(IdentityErrorCode::InvalidLength, message)
 }
 
-/// `value` framed by its length, so no part of a derivation can borrow its neighbour's bytes.
-fn framed(value: &str) -> Result<(u32, &[u8]), IdentityError> {
-    let bytes = value.as_bytes();
-    let length =
-        u32::try_from(bytes.len()).map_err(|_| invalid_length("text length does not fit u32"))?;
-    Ok((length, bytes))
+/// `value`'s bytes, refused when its length does not fit the `u32` that frames it.
+fn framed(value: &str) -> Result<&[u8], IdentityError> {
+    u32::try_from(value.len()).map_err(|_| invalid_length("text length does not fit u32"))?;
+    Ok(value.as_bytes())
 }
 
 pub(crate) fn derive_identity_key(token_identifier: &str) -> Result<IdentityKey, IdentityError> {
-    let (token_identifier_length, token_identifier) = framed(token_identifier)?;
-    let mut hasher = Sha256::new();
-    hasher.update(domain::AUTHENTICATED_IDENTITY);
-    hasher.update(token_identifier_length.to_be_bytes());
-    hasher.update(token_identifier);
-    Ok(IdentityKey(hasher.finalize().into()))
+    let token_identifier = framed(token_identifier)?;
+    let mut hasher = Hasher::new(Domain::AUTHENTICATED_IDENTITY);
+    hasher.bytes(token_identifier);
+    Ok(IdentityKey(hasher.finish()))
 }
 
 pub(crate) fn derive_unauthenticated_identity_key() -> IdentityKey {
-    IdentityKey(crate::hashing::sha256(&[domain::UNAUTHENTICATED_IDENTITY]))
+    IdentityKey(Hasher::new(Domain::UNAUTHENTICATED_IDENTITY).finish())
 }
 
 pub(crate) fn derive_provisional_field_lineage(
@@ -405,21 +399,14 @@ pub(crate) fn derive_provisional_field_lineage(
             "insert ordinal does not fit u32",
         )
     })?;
-    let (mutation_id_length, mutation_id) = framed(mutation_id)?;
-    let (table_length, table) = framed(table)?;
-    let (field_length, field) = framed(field)?;
-
-    let mut hasher = Sha256::new();
-    hasher.update(domain::PROVISIONAL_FIELD_LINEAGE);
-    hasher.update(identity_key.as_bytes());
-    hasher.update(mutation_id_length.to_be_bytes());
-    hasher.update(mutation_id);
-    hasher.update(insert_ordinal.to_be_bytes());
-    hasher.update(table_length.to_be_bytes());
-    hasher.update(table);
-    hasher.update(field_length.to_be_bytes());
-    hasher.update(field);
-    Ok(hasher.finalize().into())
+    let mut hasher = Hasher::new(Domain::PROVISIONAL_FIELD_LINEAGE);
+    hasher
+        .fixed(identity_key.as_bytes())
+        .bytes(framed(mutation_id)?)
+        .fixed(&insert_ordinal.to_be_bytes())
+        .bytes(framed(table)?)
+        .bytes(framed(field)?);
+    Ok(hasher.finish())
 }
 
 impl TryFrom<&[u8]> for OperationId {

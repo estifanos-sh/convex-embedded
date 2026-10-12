@@ -5,8 +5,6 @@
 //! - results: `[Results][identity][key]` → a retained query result, with
 //!   `[ResultsByMember][identity][table][server id][key]` → empty for each row it discloses.
 
-use sha2::{Digest as _, Sha256};
-
 use super::documents::{id_field, read_id};
 use super::key::Key;
 use super::record::{Record, Values};
@@ -301,7 +299,7 @@ impl Keys<'_> {
         known: Option<&[u8]>,
     ) -> Result<Option<ResultSince>, StorageError> {
         let prefix = self.keyed(Table::ResultDigests, identity, &[key])?;
-        let mut hash = Sha256::new();
+        let mut hash = value::Hasher::new(value::Domain::RESULT_PARTS);
         let mut held = false;
         self.range(
             &prefix,
@@ -310,13 +308,7 @@ impl Keys<'_> {
             usize::MAX,
             &mut |mut fields, digest| {
                 let position = fields.text()?;
-                hash.update(
-                    u64::try_from(position.len())
-                        .unwrap_or(u64::MAX)
-                        .to_le_bytes(),
-                );
-                hash.update(position.as_bytes());
-                hash.update(digest);
+                hash.bytes(position.as_bytes()).fixed(digest);
                 held = true;
                 Ok(true)
             },
@@ -324,7 +316,7 @@ impl Keys<'_> {
         if !held {
             return Ok(None);
         }
-        let digest: [u8; 32] = hash.finalize().into();
+        let digest = hash.finish();
         if known == Some(digest.as_slice()) {
             return Ok(Some(ResultSince {
                 digest,

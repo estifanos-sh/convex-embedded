@@ -1,6 +1,6 @@
 use crate::keyspace::replicas::ReplicaRecord;
 
-use super::{hex, FieldAt, MergeWriterReservation, MergeWriterState, StorageError, Txn};
+use super::{FieldAt, MergeWriterReservation, MergeWriterState, StorageError, Txn};
 
 impl Txn<'_> {
     pub(super) fn merge_writer_state_read(
@@ -117,7 +117,7 @@ impl Txn<'_> {
         let bindings = MergeWriterState::bindings(&identity_key);
         drop(identity_key);
         for actor in actors {
-            let binding = format!("{bindings}{}", hex(&actor));
+            let binding = format!("{bindings}{}", value::Hex::encode(&actor));
             match self.bootstrap_read(&binding)? {
                 Some(bound) if bound != key => {
                     return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));

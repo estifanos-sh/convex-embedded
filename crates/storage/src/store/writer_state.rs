@@ -1,6 +1,4 @@
-use sha2::{Digest, Sha256};
-
-use super::{hex, FieldAt, StorageError};
+use super::{FieldAt, StorageError};
 
 pub(super) const RECORD_BYTES: usize = 25;
 const STORED_BYTES: usize = RECORD_BYTES + 4;
@@ -17,30 +15,30 @@ impl MergeWriterState {
     /// The digest that names a field's writer state in the bootstrap table
     /// ([`crate::keyspace::Keys::writer_read`]).
     pub(super) fn key(identity_key: &str, at: &FieldAt<'_>) -> [u8; 32] {
-        let mut hasher = Sha256::new();
-        for part in [
-            identity_key.as_bytes(),
-            at.table.as_bytes(),
-            at.row_id.as_bytes(),
-            at.field.as_bytes(),
-        ] {
-            hasher.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_be_bytes());
-            hasher.update(part);
-        }
-        hasher.finalize().into()
+        let mut hasher = value::Hasher::new(value::Domain::WRITER);
+        hasher
+            .bytes(identity_key.as_bytes())
+            .bytes(at.table.as_bytes())
+            .bytes(at.row_id.as_bytes())
+            .bytes(at.field.as_bytes());
+        hasher.finish()
     }
 
     /// The bootstrap key that names the one field an actor writes in an identity partition. Each
     /// partition holds its own copy of a field, so an actor is bound per partition.
     pub(super) fn binding(identity_key: &str, actor: &[u8; 16]) -> String {
-        format!("{}{}", Self::bindings(identity_key), hex(actor))
+        format!(
+            "{}{}",
+            Self::bindings(identity_key),
+            value::Hex::encode(actor)
+        )
     }
 
     /// The prefix every actor binding of an identity partition shares.
     pub(super) fn bindings(identity_key: &str) -> String {
         format!(
             "merge_actor:{}:",
-            hex(&Sha256::digest(identity_key.as_bytes()))
+            value::Hex::encode(&value::Domain::ACTOR_BINDINGS.hash(identity_key.as_bytes()))
         )
     }
 

@@ -506,8 +506,8 @@ impl Txn<'_> {
         metadata: &FileMetadata,
         deleted: bool,
     ) -> Result<(), StorageError> {
-        let sha256 = crate::store::content::sha256_hex_decode(&metadata.sha256)
-            .ok_or_else(|| json_decode("blob digest"))?;
+        let sha256 =
+            value::Hex::array::<32>(&metadata.sha256).ok_or_else(|| json_decode("blob digest"))?;
         self.file_hold(
             self.driver.generation(),
             &record.identity_key,

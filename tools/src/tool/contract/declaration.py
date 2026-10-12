@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from tool.contract.binding import Binding
 from tool.contract.canonical import Canonical
+from tool.contract.digests import Digests
 from tool.core.error import InvalidError
 
 if TYPE_CHECKING:
@@ -21,12 +22,12 @@ type Json = dict[str, Any]
 
 @dataclass(frozen=True, slots=True)
 class Declaration:
-    """`WIRE_DECLARATION`, `BINDING_DECLARATION`, `PLAN_DECLARATION` and `LIMITS_DECLARATION`.
+    """The contract declarations: `WIRE_`, `BINDING_`, `PLAN_`, `LIMITS_` and `DIGEST_DECLARATION`.
 
     That is the transport surface, its bounds, the storage binding's call table, the codec of an
-    edit's plan, and every bound both languages enforce, as one JSON value. The surface's
-    `validators` are not declared: each is the digest of what an endpoint defined from the
-    package's source exports as its argument or return validator.
+    edit's plan, every bound both languages enforce, and every hash domain, as one JSON value. The
+    surface's `validators` are not declared: each is the digest of what an endpoint defined from
+    the package's source exports as its argument or return validator.
     """
 
     PATH: ClassVar[str] = "packages/embedded/src/contract/declaration.ts"
@@ -70,6 +71,7 @@ class Declaration:
                 and cls.bounds(data["checkpoint"])
                 and cls.requests(data["requests"])
                 and cls.limits(data["limits"])
+                and Digests.decode(data["digest"]) is not None
                 and Binding.decode(data["binding"]) is not None
                 and all(cls.codec(data[name]) is not None for name in cls.RECORDS)
             )
@@ -172,6 +174,13 @@ class Declaration:
                 raise InvalidError(what=str(self.PATH), expected=f"a valid {name} declaration")
             records[name] = (binding, str(self.data[name]["root"]))
         return records
+
+    @property
+    def digests(self) -> Digests:
+        digests = Digests.decode(self.data["digest"])
+        if digests is None:
+            raise InvalidError(what=str(self.PATH), expected="a valid digest declaration")
+        return digests
 
     @property
     def binding(self) -> Binding:

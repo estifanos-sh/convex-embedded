@@ -1,7 +1,7 @@
 use super::{
-    hex, origin_key, ArchivedRev, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
-    Digest, DocWrite, FxHashMap, FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey,
-    Sha256, StorageError, Txn, WriteBatch,
+    origin_key, ArchivedRev, AuthoritativeRow, CommitOptions, CommitResult, CommitSource, DocWrite,
+    FxHashMap, FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey, StorageError, Txn,
+    WriteBatch,
 };
 use crate::data::Fields;
 use crate::push::{Image, Push};
@@ -72,7 +72,7 @@ impl Txn<'_> {
             || {
                 format!(
                     "{REVISIONS}|{}",
-                    &hex(&Sha256::digest(rev_id.as_bytes()))[..32]
+                    value::Hex::encode(&value::Domain::REVISION_ROW.hash(rev_id.as_bytes())[..16])
                 )
             },
             |(hit, _)| hit.id().to_owned(),

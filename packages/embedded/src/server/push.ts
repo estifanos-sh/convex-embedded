@@ -2,7 +2,7 @@ import { Budget } from "./budget";
 import { ConvexError, v, type Infer } from "convex/values";
 import { hostedError, redacted } from "../lib/error";
 import { unbase64 } from "../lib/base64";
-import { hex } from "../merge/identity";
+import { Hex } from "../lib/digest";
 import {
   makeFunctionReference,
   mutationGeneric,
@@ -149,7 +149,7 @@ export class Push {
           ...key,
           storageId: stored._id,
           // A `_storage` document carries its digest base64; a reservation keeps it hex.
-          sha256: hex(unbase64(stored.sha256)),
+          sha256: Hex.encode(unbase64(stored.sha256)),
           size: stored.size,
           creationTime: stored._creationTime,
         },
@@ -234,7 +234,7 @@ export class Push {
         ctx,
         failure.code === "EMBEDDED_REBASE" ? uniqueTargets(failure.targets) : [],
       );
-      const { fingerprint, logicalFingerprint, tokenHash } = await replayHashes(
+      const { fingerprint, logicalFingerprint, tokenHash } = replayHashes(
         requestId,
         functionName,
         authoredArgs,

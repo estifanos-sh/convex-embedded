@@ -48,8 +48,6 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
       );
     }
     ExpoCrypto.open(globalThis, {
-      digest: async (_algorithm, data) =>
-        await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, data),
       getRandomValues: (value) => Crypto.getRandomValues(value),
       randomUUID: () => Crypto.randomUUID(),
     });

@@ -4,7 +4,6 @@ use std::sync::{Arc, LazyLock, Weak};
 
 use crate::field::MergeField;
 use rustc_hash::{FxHashMap, FxHashSet};
-use sha2::{Digest, Sha256};
 
 use crate::clock::{millis, wall_ms, wall_ns, Clock};
 use crate::driver::Driver;
@@ -239,4 +238,3 @@ use writer_state::MergeWriterState;
 
 use crate::types::Ident;
 use core::commit_seq_key;
-use merge::bytes::hex;

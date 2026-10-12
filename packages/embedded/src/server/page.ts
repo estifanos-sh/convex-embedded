@@ -13,9 +13,10 @@ import { Pages, boundaryValidator, pageInputValidator, type PageInput } from "..
 import { currentRuntime } from "../contract/wire";
 import { WIRE_PAGE_BATCH, WIRE_PAGE_ROWS } from "../contract/generated";
 import { hashDocument, hashValue } from "../lib/hash";
+import { Domain } from "../lib/domain";
 import { record } from "../lib/record";
 import { unbase64 } from "../lib/base64";
-import { hex } from "../merge/identity";
+import { Hex } from "../lib/digest";
 import { memberKey } from "./capture";
 import type { Installation } from "./installation";
 import {
@@ -415,7 +416,7 @@ export class Page {
         pages.push(...(await this.answers(ctx, request.runtime, pieces, [], prior, removed)));
       }
     }
-    const digest = await hashValue({ scope, groups });
+    const digest = hashValue(Domain.VALUE, { scope, groups });
     const grant = (await ctx.runQuery(rows.sign, { ...scope, digest })) ?? "";
     return { pages, registration: { scope, grant, groups } };
   }
@@ -438,7 +439,7 @@ export class Page {
     }
     const { rows } = this.installation.component;
     const held: Held[] = [];
-    const digest = await hashValue({ scope: read, groups: registration.groups });
+    const digest = hashValue(Domain.VALUE, { scope: read, groups: registration.groups });
     if (!(await ctx.runMutation(rows.redeem, { ...scope, digest, grant: registration.grant }))) {
       // An ungranted registration writes nothing: each page it names answers closed, and a page it
       // re-ran is closed here too, so the replica opens its entries again and reads them granted.
@@ -973,7 +974,7 @@ export class Page {
             ? null
             : {
                 // A `_storage` document carries its digest base64; the device keeps it hex.
-                sha256: hex(unbase64(stored.sha256)),
+                sha256: Hex.encode(unbase64(stored.sha256)),
                 size: stored.size,
                 ...(stored.contentType === undefined ? {} : { contentType: stored.contentType }),
                 creationTime: Math.floor(stored._creationTime),
@@ -989,7 +990,7 @@ export class Page {
       rows.map(async (row) => ({
         table: row.table,
         id: row.rowId,
-        hash: await hashDocument(row.fields, row.mergeFields),
+        hash: hashDocument(row.fields, row.mergeFields),
       })),
     );
   }

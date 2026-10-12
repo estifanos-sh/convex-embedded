@@ -2,8 +2,6 @@ use super::{OriginKind, Txn};
 
 use rustc_hash::FxHashSet;
 
-use sha2::{Digest as _, Sha256};
-
 use crate::error::StorageError;
 use crate::keyspace::record::Record;
 use crate::types::{RemoteMember, ResultEntry, ResultSince};
@@ -44,7 +42,7 @@ impl Txn<'_> {
     pub(crate) fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         let record = entry.record(Record::default()).into_bytes();
-        let digest: [u8; 32] = Sha256::digest(&record).into();
+        let digest = value::Domain::RESULT.hash(&record);
         let held = self
             .driver
             .keys(&mut |keys| keys.result_part_digest(&identity, &entry.key, &entry.position))?;

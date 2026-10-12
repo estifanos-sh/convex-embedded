@@ -3,7 +3,8 @@
 
 use std::fmt;
 
-use crate::hashing::{domain, sha256};
+use value::{Domain, Hasher};
+
 use crate::identity::{
     derive_identity_key, derive_provisional_field_lineage, derive_unauthenticated_identity_key,
     IdentityKey,
@@ -146,14 +147,9 @@ impl FieldLineage {
                 1
             }
         };
-        sha256(&[
-            domain::FIELD_LINEAGE_KEY,
-            &[kind],
-            &u32::try_from(body.len())
-                .expect("bounded body")
-                .to_be_bytes(),
-            &body,
-        ])
+        let mut hasher = Hasher::new(Domain::FIELD_LINEAGE_KEY);
+        hasher.fixed(&[kind]).bytes(&body);
+        hasher.finish()
     }
 }
 
@@ -219,19 +215,22 @@ pub(crate) fn actor_bit(actor: &[u8; 16], depth: usize) -> u8 {
 
 /// The root of a clock with no leaves.
 pub(crate) fn empty_clock() -> [u8; 32] {
-    sha256(&[&[0x12]])
+    let mut hasher = Hasher::new(Domain::CLOCK);
+    hasher.fixed(&[0x12]);
+    hasher.finish()
 }
 
 /// One leaf's hash. It is the hash of any subtree holding that leaf alone, at whatever depth: the
 /// trie is path-compressed, so a branch exists only at a bit where both sides hold leaves, and the
 /// leaf's full actor bytes bind the prefix a compressed path skips.
 pub(crate) fn leaf_hash(leaf: &ActorClockLeaf) -> [u8; 32] {
-    sha256(&[
-        &[0x10],
-        &leaf.actor,
-        &leaf.through_counter.to_be_bytes(),
-        &leaf.terminal_height.to_be_bytes(),
-    ])
+    let mut hasher = Hasher::new(Domain::CLOCK);
+    hasher
+        .fixed(&[0x10])
+        .fixed(&leaf.actor)
+        .fixed(&leaf.through_counter.to_be_bytes())
+        .fixed(&leaf.terminal_height.to_be_bytes());
+    hasher.finish()
 }
 
 /// A branch at actor bit `depth` over two nonempty subtrees.
@@ -241,22 +240,22 @@ pub(crate) fn branch_hash(
     right: &[u8; 32],
     maximum: u64,
 ) -> [u8; 32] {
-    sha256(&[
-        &[0x11, u8::try_from(depth).unwrap_or(u8::MAX)],
-        left,
-        right,
-        &maximum.to_be_bytes(),
-    ])
+    let mut hasher = Hasher::new(Domain::CLOCK);
+    hasher
+        .fixed(&[0x11, u8::try_from(depth).unwrap_or(u8::MAX)])
+        .fixed(left)
+        .fixed(right)
+        .fixed(&maximum.to_be_bytes());
+    hasher.finish()
 }
 
 /// The scope-bound context digest over one clock root.
 #[must_use]
 pub fn context_digest(scope: &CausalScope, clock: &ClockRoot) -> [u8; 32] {
-    sha256(&[
-        &[3],
-        domain::CONTEXT,
-        &scope.encode(),
-        &clock.hash,
-        &clock.maximum_height.to_be_bytes(),
-    ])
+    let mut hasher = Hasher::new(Domain::CONTEXT);
+    hasher
+        .fixed(&scope.encode())
+        .fixed(&clock.hash)
+        .fixed(&clock.maximum_height.to_be_bytes());
+    hasher.finish()
 }

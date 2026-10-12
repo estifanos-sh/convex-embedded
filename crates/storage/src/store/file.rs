@@ -247,7 +247,7 @@ impl Txn<'_> {
         };
         let sha256 = match stage {
             Some(stage) => self.stage_publish(stage)?.0,
-            None => crate::store::content::sha256_hex_decode(sha256).ok_or_else(|| {
+            None => value::Hex::array::<32>(sha256).ok_or_else(|| {
                 StorageError::Unsatisfiable("a hosted file's digest is not sha256 hex".to_owned())
             })?,
         };

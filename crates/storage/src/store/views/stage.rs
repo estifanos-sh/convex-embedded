@@ -29,7 +29,7 @@ impl Stage<'_> {
     pub fn digest(&self, stage: u64) -> Result<(String, u64), StorageError> {
         self.store.read(|txn| {
             let (sha256, size) = txn.stage_digest(stage)?;
-            Ok((crate::store::content::sha256_hex(&sha256), size))
+            Ok((value::Hex::encode(&sha256), size))
         })
     }
 

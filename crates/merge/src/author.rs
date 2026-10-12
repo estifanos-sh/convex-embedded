@@ -5,7 +5,6 @@ use crate::author_order::AuthorOrder;
 use crate::author_sequence::AuthorSequence;
 use crate::author_text::AuthorText;
 use crate::author_tree::AuthorTree;
-use crate::bytes::decode_hex_array;
 use crate::encode::{encode_group, AuthoredOperation, EncodeError, GroupHeader};
 use crate::identity::{ActorId, EncodedScalarId};
 use crate::protocol::{Address, CanonicalValue, ContainerKind, TextMarkAffinity};
@@ -1016,7 +1015,7 @@ fn sorted_scalars(scalars: &[ScalarId]) -> Vec<[u8; 28]> {
 /// The raw operation identity a position or node names in text form, if well formed.
 #[must_use]
 pub fn raw_position(value: &str) -> Option<RawPosition> {
-    let raw = decode_hex_array::<26>(value).ok()?;
+    let raw = value::Hex::array::<26>(value)?;
     let operation = OperationId::decode(&raw).ok()?;
     (operation.to_string() == value).then_some(raw)
 }

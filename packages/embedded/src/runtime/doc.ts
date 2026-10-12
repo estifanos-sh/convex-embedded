@@ -12,8 +12,8 @@ import {
 import { commitTsPlaceholder } from "../lib/commit";
 import { Value, type RowData } from "./value";
 import type { StoreBinding } from "../storage/binding";
-import { sha256Digest } from "../lib/sha";
-import { hex } from "../merge/identity";
+import { Hasher, Hex } from "../lib/digest";
+import { Domain } from "../lib/domain";
 import { TableNumber } from "../lib/table";
 
 const ID_SEP = "|";
@@ -52,10 +52,8 @@ export function hosted(id: string): string | undefined {
  * `remote_doc_id_encode`).
  */
 export function alias(table: string, convexId: string): string {
-  const digest = sha256Digest(
-    new TextEncoder().encode(`embedded:projection-local-id\u0000${table}\u0000${convexId}`),
-  );
-  return `${table}${ID_SEP}${hex(digest.slice(0, 16))}`;
+  const digest = new Hasher(Domain.PROJECTION_LOCAL_ID).text(table).text(convexId).finish();
+  return `${table}${ID_SEP}${Hex.encode(digest.slice(0, 16))}`;
 }
 
 /**

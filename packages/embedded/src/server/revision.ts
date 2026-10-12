@@ -212,7 +212,7 @@ export class RevisionCapture {
    */
   private async addressed(row: RevisionRow): Promise<string> {
     const named = await this.capture.lineages.row(row.table, row.rowId, row.value);
-    return await revisionAddress({
+    return revisionAddress({
       table: row.table,
       lineage: named.id,
       deleted: row.deleted,

@@ -604,7 +604,7 @@ export async function completeQueryRows(
     (await Promise.all(
       rows.map(async (row) => ({
         row,
-        plainHash: await hashDocument(row.fields, row.mergeFields),
+        plainHash: hashDocument(row.fields, row.mergeFields),
       })),
     ));
   return {

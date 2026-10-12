@@ -231,15 +231,16 @@ impl MarkTree {
     /// The mark's priority hashed under the seed: a heap order no delivery order can skew and
     /// no peer can predict.
     fn weight(seed: &[u8; 16], mark: &Priority) -> u64 {
-        let digest = crate::hashing::sha256(&[
-            seed,
-            &mark.height.to_le_bytes(),
-            mark.group.as_bytes(),
-            &mark.ordinal.to_le_bytes(),
-        ]);
+        let mut hasher = value::Hasher::new(value::Domain::MARK_WEIGHT);
+        hasher
+            .fixed(seed)
+            .fixed(&mark.height.to_be_bytes())
+            .fixed(mark.group.as_bytes())
+            .fixed(&mark.ordinal.to_be_bytes());
+        let digest = hasher.finish();
         let mut weight = [0; 8];
         weight.copy_from_slice(&digest[..8]);
-        u64::from_le_bytes(weight)
+        u64::from_be_bytes(weight)
     }
 }
 

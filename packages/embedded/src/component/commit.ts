@@ -7,6 +7,7 @@ import { Nested } from "../merge/nested";
 import { Structure } from "../merge/structure";
 import { Arena } from "./merge/arena";
 import { bytesHash } from "../lib/hash";
+import { Domain } from "../lib/domain";
 import { Addresses } from "../lib/address";
 import { Fan } from "./fan";
 import { Ledger } from "./ledger";
@@ -185,7 +186,10 @@ export class Commit {
           throw inadmissible("actorMismatch");
         }
         // Empty bytes are refused `truncated` by `#write`, as every other ingest path answers.
-        if (effect.payload.byteLength > 0 && !sameBytes(effect.hash, bytesHash(effect.payload))) {
+        if (
+          effect.payload.byteLength > 0 &&
+          !sameBytes(effect.hash, bytesHash(Domain.PAYLOAD, effect.payload))
+        ) {
           throw hostedError(
             "EMBEDDED_INVALID_ARGUMENT",
             "merge effect hash does not match its causal bytes.",
@@ -253,7 +257,7 @@ export class Commit {
         field: request.field,
         kind: request.kind,
         payload,
-        hash: bytesHash(payload),
+        hash: bytesHash(Domain.PAYLOAD, payload),
         intent: { op: "merge" },
       },
       [frame],

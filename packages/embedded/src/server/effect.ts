@@ -4,6 +4,7 @@ import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
 import type { cutValidator, mergeEffectValidator } from "../component/model";
 import { bytesHash } from "../lib/hash";
+import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
 import { Addresses } from "../lib/address";
 import { Value as RuntimeValue } from "../runtime/value";
@@ -208,7 +209,7 @@ export class EffectCursor {
       if (
         effect.effectId.byteLength === 0 ||
         effect.payload.byteLength === 0 ||
-        !sameBytes(effect.hash, bytesHash(effect.payload))
+        !sameBytes(effect.hash, bytesHash(Domain.PAYLOAD, effect.payload))
       ) {
         throw refused("merge effect identity or causal bytes are invalid.");
       }

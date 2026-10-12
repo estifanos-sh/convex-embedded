@@ -11,6 +11,7 @@ import type {
 
 import type { ChangedRow } from "../component/fan";
 import { hashDocument, hashValue } from "../lib/hash";
+import { Domain } from "../lib/domain";
 import { Value as RuntimeValue } from "../runtime/value";
 import { record } from "../lib/record";
 import { assertReplicatedTable, projectWireDoc } from "../schema/define";
@@ -711,9 +712,10 @@ export async function wireChange(
   rowId: string,
   row: GenericDocument | null,
 ) {
-  if (row === null) return { op: "del" as const, table, rowId, plainHash: await hashValue(null) };
+  if (row === null)
+    return { op: "del" as const, table, rowId, plainHash: hashValue(Domain.PLAIN, null) };
   const fields = projectWireDoc(placements, table, row);
-  const plainHash = await hashDocument(fields, mergeFields.get(table)?.keys());
+  const plainHash = hashDocument(fields, mergeFields.get(table)?.keys());
   return { op: "put" as const, table, rowId, fields, plainHash };
 }
 

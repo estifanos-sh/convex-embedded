@@ -1,7 +1,8 @@
 import { WIRE_BLOB_CHUNK_BYTES } from "../../contract/generated";
 import { hostedError } from "../../lib/error";
 import { Reference } from "../../lib/reference";
-import { Sha256 } from "../../lib/sha";
+import { Hasher } from "../../lib/digest";
+import { Domain } from "../../lib/domain";
 import { ClockTrie, type ContextLeaf } from "../../merge/clock";
 import { binary, buffer, groupAt, unbinary, unbuffer } from "../../merge/identity";
 import type { internal } from "../_generated/api";
@@ -73,7 +74,7 @@ export class Images {
       phase: "clock",
       // The head first, then the clock from its root.
       stack: ["r", "h"].map(buffer),
-      digest: new Sha256().state.slice().buffer,
+      digest: new Hasher(Domain.IMAGE).state.slice().buffer,
       chunks: 0,
       tail: new ArrayBuffer(0),
       drop: false,
@@ -327,15 +328,19 @@ export class Images {
   async #append(
     build: Build,
     out: readonly Uint8Array[],
-  ): Promise<{ hash: Sha256; chunks: number; tail: Uint8Array }> {
+  ): Promise<{ hash: Hasher; chunks: number; tail: Uint8Array }> {
     const bytes = Image.join([new Uint8Array(build.tail), ...out]);
-    const hash = Sha256.resume(new Uint8Array(build.digest), build.chunks * WIRE_BLOB_CHUNK_BYTES);
+    const hash = Hasher.resume(
+      Domain.IMAGE,
+      new Uint8Array(build.digest),
+      build.chunks * WIRE_BLOB_CHUNK_BYTES,
+    );
     const blobs = new Blobs(this.ctx);
     let { chunks } = build;
     let at = 0;
     for (; bytes.length - at >= WIRE_BLOB_CHUNK_BYTES; at += WIRE_BLOB_CHUNK_BYTES) {
       const chunk = bytes.slice(at, at + WIRE_BLOB_CHUNK_BYTES);
-      hash.absorb(chunk);
+      hash.fixed(chunk);
       await blobs.write(build.blobId, chunks, chunk.buffer);
       chunks += 1;
     }
@@ -352,12 +357,12 @@ export class Images {
     build: Build,
     checkpoint: Checkpoint,
     through: bigint,
-    written: { hash: Sha256; chunks: number; tail: Uint8Array },
+    written: { hash: Hasher; chunks: number; tail: Uint8Array },
   ): Promise<void> {
     const blobs = new Blobs(this.ctx);
     let { chunks } = written;
     const bytes = chunks * WIRE_BLOB_CHUNK_BYTES + written.tail.length;
-    const hash = written.hash.finish(written.tail).slice().buffer;
+    const hash = written.hash.fixed(written.tail).finish().slice().buffer;
     if (written.tail.length > 0) {
       await blobs.write(build.blobId, chunks, written.tail.slice().buffer);
       chunks += 1;

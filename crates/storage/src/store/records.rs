@@ -9,8 +9,8 @@
 use super::views::id::HOSTED_TABLE_META;
 use std::iter::successors;
 
-use merge::bytes::hex;
 use merge::checkpoint::CausalScope;
+use value::Hex;
 
 use super::lineage::{InsertProvenance, LineageRecord};
 use super::migration::copy::CandidateMergeCursor;
@@ -1088,7 +1088,9 @@ impl Samples {
         }
         let lines: Vec<String> = entries
             .iter()
-            .map(|(label, key, value)| format!("{label} {} {}", hex(key), hex(value)))
+            .map(|(label, key, value)| {
+                format!("{label} {} {}", Hex::encode(key), Hex::encode(value))
+            })
             .collect();
         Ok(lines.join("\n"))
     }

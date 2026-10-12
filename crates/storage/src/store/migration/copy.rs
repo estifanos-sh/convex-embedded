@@ -219,10 +219,9 @@ impl Txn<'_> {
         let Origin::Blob { metadata, .. } = Origin::decode(record.kind, &record.payload)? else {
             return Ok(());
         };
-        let sha256 =
-            crate::store::content::sha256_hex_decode(&metadata.sha256).ok_or_else(|| {
-                StorageError::IncompatibleStore("a copied file names no digest".to_owned())
-            })?;
+        let sha256 = value::Hex::array::<32>(&metadata.sha256).ok_or_else(|| {
+            StorageError::IncompatibleStore("a copied file names no digest".to_owned())
+        })?;
         self.file_hold(
             candidate_generation,
             &record.identity_key,

@@ -81,6 +81,7 @@ sha2 = "0.11"
 storage = { path = "crates/storage" }
 thiserror = "2"
 uuid = "1.26"
+xxhash-rust = { version = "0.8", default-features = false, features = ["xxh3"] }
 yrs = "0.28"
 
 [profile.release]
@@ -115,6 +116,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.release-wasm.package.sha2]
+opt-level = 3
+
+[profile.release-wasm.package.xxhash-rust]
 opt-level = 3
 
 # The browser module with function names kept, for size attribution; its own profile so it

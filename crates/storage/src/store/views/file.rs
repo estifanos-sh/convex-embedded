@@ -49,7 +49,7 @@ impl File<'_> {
     /// The bytes the hex digest `sha256` names: their content id, size, and the bytes a chunk
     /// holds; `None` when the store holds none.
     pub fn body(&self, sha256: &str) -> Result<Option<FileBody>, StorageError> {
-        let Some(sha256) = crate::store::content::sha256_hex_decode(sha256) else {
+        let Some(sha256) = value::Hex::array::<32>(sha256) else {
             return Ok(None);
         };
         self.store.read(|txn| {
@@ -103,7 +103,7 @@ impl File<'_> {
             } = input;
             let metadata = FileMetadata {
                 storage_id,
-                sha256: crate::store::content::sha256_hex(&sha256),
+                sha256: value::Hex::encode(&sha256),
                 size,
                 content_type,
                 source,

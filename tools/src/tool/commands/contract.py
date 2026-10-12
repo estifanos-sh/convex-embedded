@@ -54,7 +54,7 @@ class Contracts(Command):
         staged = [] if check else Contract.stage(self.workspace, self.shell)
         [contract] = Contract.open(self.workspace, self.shell)
         if check:
-            contract.check(self.workspace)
+            contract.check(self.workspace, self.shell)
             rewritten: list[Path] = []
         else:
             rewritten = sorted({*staged, *contract.write(self.workspace, self.shell)})

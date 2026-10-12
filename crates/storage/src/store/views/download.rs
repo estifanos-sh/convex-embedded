@@ -28,7 +28,7 @@ impl Download<'_> {
     ) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             let now = millis(wall_ms()?);
-            let expected = crate::store::content::sha256_hex_decode(&download.file.sha256);
+            let expected = value::Hex::array::<32>(&download.file.sha256);
             let Some(stage) = stage else {
                 let Some(sha256) = &expected else {
                     return Ok(false);

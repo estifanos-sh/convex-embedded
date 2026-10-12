@@ -457,7 +457,7 @@ class Build(Command):
     def package(self) -> None:
         """Build everything `npm pack` ships: checked contracts, the TS build, every artifact."""
         [contract] = Contract.open(self.workspace, self.shell)
-        contract.check(self.workspace)
+        contract.check(self.workspace, self.shell)
         self.shell.run(self.workspace.vp, "pack", cwd=self.workspace.package)
         self.wasm()
         self.native()

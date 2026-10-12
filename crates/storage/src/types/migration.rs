@@ -1,7 +1,6 @@
 use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::keyspace::record::{Record, Values};
-use sha2::{Digest, Sha256};
 
 /// Permanent numeric identities for originated semantic records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,5 +266,5 @@ fn manifest_hash(entries: &[String]) -> String {
     for entry in entries {
         record = record.text(entry);
     }
-    merge::bytes::hex(&Sha256::digest(record.into_bytes()))
+    value::Hex::encode(&value::Domain::LAYOUT.hash(&record.into_bytes()))
 }

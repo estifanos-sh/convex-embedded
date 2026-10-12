@@ -1,9 +1,8 @@
 use merge::checkpoint::{CausalScope, FieldLineage};
 
 use rustc_hash::FxHashSet;
-use sha2::{Digest, Sha256};
 
-use super::{hex, origin_key, EmbeddedStore, FieldAt, Txn, IDENTITY_STATE_META};
+use super::{origin_key, EmbeddedStore, FieldAt, Txn, IDENTITY_STATE_META};
 use crate::keyspace::record::{Record, Values};
 use crate::types::IdentityState;
 use crate::{CommitOptions, StorageError, WriteBatch};
@@ -77,7 +76,10 @@ impl EmbeddedStore {
             at.row_id.as_bytes(),
             at.field.as_bytes(),
         ]);
-        format!("{prefix}{}", hex(&Sha256::digest(key)))
+        format!(
+            "{prefix}{}",
+            value::Hex::encode(&value::Domain::LINEAGE.hash(&key))
+        )
     }
 }
 

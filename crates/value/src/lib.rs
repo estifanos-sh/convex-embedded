@@ -4,6 +4,8 @@
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+mod digest;
+mod domain;
 mod lax;
 mod limits;
 mod object;
@@ -15,6 +17,7 @@ mod writer;
 
 use std::fmt;
 
+pub use digest::{Digest, Domain, Hasher, Hex, Keyed, Local};
 pub use lax::Lax;
 pub use limits::Limits;
 pub use object::Object;

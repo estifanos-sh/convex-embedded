@@ -1,7 +1,6 @@
 use super::{
-    ColValue, CommitMutation, CommitOptions, Digest, FieldAt, MergeOperation, OriginKind,
-    OriginRecord, Sha256, StorageError, WriteBatch, ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED,
-    ORIGIN_FLAG_QUARANTINED,
+    ColValue, CommitMutation, CommitOptions, FieldAt, MergeOperation, OriginKind, OriginRecord,
+    StorageError, WriteBatch, ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 use crate::types::{Origin, OriginDisposition};
 
@@ -95,18 +94,13 @@ pub(super) fn origin_hash(
     flags: i64,
     payload: &[u8],
 ) -> Vec<u8> {
-    let mut hash = Sha256::new();
-    for bytes in [
-        identity_key.as_bytes(),
-        &kind.to_be_bytes(),
-        record_key,
-        &flags.to_be_bytes(),
-        payload,
-    ] {
-        hash.update((bytes.len() as u64).to_be_bytes());
-        hash.update(bytes);
-    }
-    hash.finalize().to_vec()
+    let mut hash = value::Hasher::new(value::Domain::ORIGIN);
+    hash.bytes(identity_key.as_bytes())
+        .fixed(&kind.to_be_bytes())
+        .bytes(record_key)
+        .fixed(&flags.to_be_bytes())
+        .bytes(payload);
+    hash.finish().to_vec()
 }
 
 /// The record as a candidate copies it: its checksum and every payload it holds are checked, so
@@ -155,20 +149,15 @@ pub(super) fn merge_effect_id(
     at: &FieldAt<'_>,
     group_hash: &crate::types::Digest,
 ) -> crate::types::EffectId {
-    let mut digest = Sha256::new();
-    digest.update(b"convex-embedded-merge-effect\0");
-    digest.update(commit_seq.to_be_bytes());
-    digest.update((ordinal as u64).to_be_bytes());
-    for value in [
-        at.table.as_bytes(),
-        at.row_id.as_bytes(),
-        at.field.as_bytes(),
-        group_hash,
-    ] {
-        digest.update((value.len() as u64).to_be_bytes());
-        digest.update(value);
-    }
-    digest.finalize().into()
+    let mut digest = value::Hasher::new(value::Domain::EFFECT);
+    digest
+        .fixed(&commit_seq.to_be_bytes())
+        .fixed(&(ordinal as u64).to_be_bytes())
+        .bytes(at.table.as_bytes())
+        .bytes(at.row_id.as_bytes())
+        .bytes(at.field.as_bytes())
+        .fixed(group_hash);
+    digest.finish()
 }
 
 pub(super) fn merge_wire_op(

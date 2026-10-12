@@ -11,7 +11,6 @@ use std::io::Write as _;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use merge::bytes::hex;
 use merge::protocol::{
     CanonicalValue, ContainerKind, MarkBoundaryAffinity, ObjectEntry, TextMarkAffinity,
 };
@@ -19,6 +18,7 @@ use merge::token::PositionAffinity;
 use merge::{
     decode_group, Author, AuthorHistory, ContainerId, Engine, GroupHeader, GroupPosition, NodeId,
 };
+use value::Hex;
 
 const ACTORS: [[u8; 16]; 3] = [[0xaa; 16], [0x99; 16], [0x55; 16]];
 const LINEAGE: [u8; 32] = [0x3c; 32];
@@ -208,7 +208,7 @@ impl Field {
     fn line(&self) -> String {
         self.frames
             .iter()
-            .map(|frame| hex(frame))
+            .map(|frame| Hex::encode(frame))
             .collect::<Vec<_>>()
             .join(" ")
     }

@@ -1,5 +1,6 @@
 import { framed, u64be, u8, vu32, type ByteReader } from "./bytes.js";
-import { compareBytes, concat, hex } from "./identity.js";
+import { compareBytes, concat } from "./identity.js";
+import { Hex } from "../lib/digest";
 import { record } from "../lib/record";
 import { refuse } from "./refusal.js";
 import { compareText } from "./priority.js";
@@ -232,7 +233,7 @@ const UINT64_MASK = (1n << 64n) - 1n;
  * compares the values and are equal exactly when the values are. `crates/merge/src/protocol.rs`
  * `CanonicalValue::key` writes the same bytes.
  */
-export const valueKey = (value: MergeValue): string => hex(valueKeyBytes(value));
+export const valueKey = (value: MergeValue): string => Hex.encode(valueKeyBytes(value));
 
 /** {@link valueKey}'s bytes. */
 export const valueKeyBytes = (value: MergeValue): Uint8Array => {

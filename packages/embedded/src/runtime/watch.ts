@@ -4,6 +4,7 @@ import { randomId } from "../lib/random";
 import { record } from "../lib/record";
 import { Signal } from "../lib/signal";
 import { canonicalJson, hashValue } from "../lib/hash";
+import { Domain } from "../lib/domain";
 import { EmbeddedError, errorMessage, fieldPending } from "../lib/error";
 import type { RemoteQueryRefusal, RemoteSubscription, ResultEntry } from "../storage/types";
 import { ReadAuthority, Retained, UnattributableIdError } from "./cache";
@@ -705,7 +706,7 @@ export class Watch {
           : {
               fn,
               ...subscription,
-              resultCacheKey: await hashValue({
+              resultCacheKey: hashValue(Domain.VALUE, {
                 functionPath: fn,
                 args: subscription.args,
                 // A page past the first is sent with its cursor nulled in `args`; its start keeps

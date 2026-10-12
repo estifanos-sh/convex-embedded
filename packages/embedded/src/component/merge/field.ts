@@ -382,7 +382,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   /** The field's lineage row, keyed by its final identity; `null` for a field never seen. */
   async #lineage(at: Address) {
     const { table, rowId, field } = at;
-    const finalKey = await lineageKey({ kind: "final", table, rowId, field });
+    const finalKey = lineageKey({ kind: "final", table, rowId, field });
     const prior = await this.ctx.db
       .query("lineages")
       .withIndex("by_finalkey", (q) => q.eq("finalKey", buffer(finalKey)))
@@ -578,14 +578,14 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       .withIndex("by_table_and_rowid", (q) => q.eq("table", at.table).eq("rowId", at.rowId))
       .unique();
     if (insertion === null) return undefined;
-    const provisional = await provisionalKey(
+    const provisional = provisionalKey(
       unhex(insertion.identityKey),
       insertion.mutationId,
       insertion.ordinal,
       at.table,
       at.field,
     );
-    return await lineageKey({ kind: "provisional", digest: unhex(provisional.slice(3)) });
+    return lineageKey({ kind: "provisional", digest: unhex(provisional.slice(3)) });
   }
 
   /**

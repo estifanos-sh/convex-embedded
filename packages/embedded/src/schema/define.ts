@@ -36,8 +36,9 @@ import type {
 } from "convex/values";
 import componentSchema from "../component/schema";
 import { Annotated, fieldMeta, validatorJson, type EmbeddedMergeValidator } from "./meta";
-import { sha256Text } from "../lib/sha";
-import { omitFields, sortJson } from "../lib/hash";
+import { Hasher, Hex } from "../lib/digest";
+import { Domain } from "../lib/domain";
+import { canonicalText, omitFields } from "../lib/hash";
 import type { StoreSchema, TableDef } from "../storage/types";
 
 /** Placement assigned to a table materialized by an embedded client. */
@@ -593,7 +594,7 @@ function exportDefinition<Shape>(definition: object): Shape {
 }
 
 function schemaFingerprint(schema: unknown): string {
-  return sha256Text(JSON.stringify(sortJson(schema)));
+  return Hex.encode(new Hasher(Domain.SCHEMA).text(canonicalText(schema)).finish());
 }
 
 /** The device store's layout of one table: its indexed columns and the indexes over them. */

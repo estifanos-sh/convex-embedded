@@ -1,6 +1,7 @@
 import type { Context, Paths } from "../../merge/clock.js";
 import type { Frame } from "../../merge/frame.js";
-import { sha256Sync } from "../../merge/hash.js";
+import { Hasher } from "../../lib/digest";
+import { Domain } from "../../lib/domain";
 import { binary, buffer, unbuffer } from "../../merge/identity.js";
 import type { ContainerKind, Operation } from "../../merge/model.js";
 import { CONTAINER_KINDS, OPERATION_TYPES } from "../../merge/operation.js";
@@ -105,7 +106,7 @@ export function knownOf(frame: Frame, depths: ReadonlyMap<string, number> = new 
       const depth = depths.get(operation.id);
       return depth === undefined ? fact : { ...fact, depth };
     }),
-    digest: binary(sha256Sync(frame.identity)),
+    digest: binary(new Hasher(Domain.FRAME_IDENTITY).fixed(frame.identity).finish()),
   };
 }
 

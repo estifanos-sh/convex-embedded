@@ -1,8 +1,6 @@
 //! A file's bytes: streamed into a stage a chunk per commit, published by one small commit, and
 //! held per generation and partition until the last hold lets go of them.
 
-use sha2::{Digest as _, Sha256};
-
 use super::{StorageError, Txn};
 use crate::keyspace::content::Content;
 
@@ -10,7 +8,7 @@ use crate::keyspace::content::Content;
 /// committed, and the bytes of the chunk not yet whole. It lives in the store instance that
 /// opened it; an instance that ends leaves only its marker, which the next open collects.
 pub(super) struct Stage {
-    hash: Sha256,
+    hash: value::Hasher,
     size: u64,
     next: u32,
     tail: Vec<u8>,
@@ -31,7 +29,7 @@ impl Txn<'_> {
         self.store().stages.lock().insert(
             content,
             Stage {
-                hash: Sha256::new(),
+                hash: value::Hasher::new(value::Domain::FILE),
                 size: 0,
                 next: 0,
                 tail: Vec::with_capacity(chunk),
@@ -45,7 +43,7 @@ impl Txn<'_> {
         let chunk = Self::chunk_bytes();
         let mut stages = self.store().stages.lock();
         let stage = stages.get_mut(&content).ok_or(StorageError::Ended)?;
-        stage.hash.update(piece);
+        stage.hash.fixed(piece);
         stage.size += piece.len() as u64;
         while !piece.is_empty() {
             let taken = (chunk - stage.tail.len()).min(piece.len());
@@ -87,7 +85,7 @@ impl Txn<'_> {
     pub(crate) fn stage_digest(&self, content: u64) -> Result<([u8; 32], u64), StorageError> {
         let stages = self.store().stages.lock();
         let stage = stages.get(&content).ok_or(StorageError::Ended)?;
-        Ok((stage.hash.clone().finalize().into(), stage.size))
+        Ok((stage.hash.clone().finish(), stage.size))
     }
 
     /// Publishes the stage `content` inside the caller's commit: its last chunk written and its
@@ -98,7 +96,7 @@ impl Txn<'_> {
     pub(crate) fn stage_publish(&self, content: u64) -> Result<([u8; 32], u64), StorageError> {
         let stages = self.store().stages.lock();
         let stage = stages.get(&content).ok_or(StorageError::Ended)?;
-        let sha256: [u8; 32] = stage.hash.clone().finalize().into();
+        let sha256 = stage.hash.clone().finish();
         let size = stage.size;
         self.driver.keys(&mut |keys| {
             if keys.content_read(&sha256)?.is_some() {
@@ -248,33 +246,4 @@ impl Txn<'_> {
         }
         Ok(())
     }
-}
-
-/// A digest as the lowercase hex a file's metadata names it by.
-pub(crate) fn sha256_hex(sha256: &[u8; 32]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
-    for byte in sha256 {
-        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        out.push(char::from(DIGITS[usize::from(byte & 0xf)]));
-    }
-    out
-}
-
-/// A lowercase hex digest as its 32 bytes.
-pub(crate) fn sha256_hex_decode(hex: &str) -> Option<[u8; 32]> {
-    let bytes = hex.as_bytes();
-    if bytes.len() != 64 {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (at, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
-        let digit = |byte: u8| match byte {
-            b'0'..=b'9' => Some(byte - b'0'),
-            b'a'..=b'f' => Some(byte - b'a' + 10),
-            _ => None,
-        };
-        out[at] = (digit(pair[0])? << 4) | digit(pair[1])?;
-    }
-    Some(out)
 }

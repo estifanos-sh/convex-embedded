@@ -1,6 +1,7 @@
 import { ByteReader, u16be, u32be } from "./bytes.js";
 import { type ContextLeaf, Witness } from "./clock.js";
-import { binary, concat, hex, unbinary } from "./identity.js";
+import { binary, concat, unbinary } from "./identity.js";
+import { Hex } from "../lib/digest";
 import type { ContainerKind, Group, MergeScalar, Operation, OwnerPath } from "./model.js";
 import {
   CONTAINER_KINDS,
@@ -185,7 +186,7 @@ export function decodeScalarText(id: string): Uint8Array | undefined {
 }
 
 /** An id's hex, for a message or a party outside the system that needs text. */
-export const idText = (id: string): string => hex(unbinary(id));
+export const idText = (id: string): string => Hex.encode(unbinary(id));
 
 const address = (container: Uint8Array | null): string =>
   container === null ? ROOT : operationText(container);

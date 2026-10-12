@@ -1,6 +1,5 @@
 use crate::keyspace::record::{Record, Values};
 use crate::StorageError;
-use sha2::{Digest as _, Sha256};
 use std::cmp::Ordering;
 
 use super::mutation::{CommitResult, Digest};
@@ -143,12 +142,12 @@ impl ResultEntry {
             first.position = String::new();
             return Some(first);
         };
-        let mut hash = Sha256::new();
-        hash.update(first.skeleton_hash);
+        let mut hash = value::Hasher::new(value::Domain::SKELETON_JOIN);
+        hash.fixed(&first.skeleton_hash);
         let mut members = std::mem::take(&mut first.members);
         let mut last: Option<value::Value> = None;
         for mut part in parts {
-            hash.update(part.skeleton_hash);
+            hash.fixed(&part.skeleton_hash);
             members.append(&mut part.members);
             let Some(value::Value::Array(more)) = part.skeleton.get_mut("page") else {
                 continue;
@@ -181,7 +180,7 @@ impl ResultEntry {
             skeleton: first.skeleton,
             rows: first.rows,
             members,
-            skeleton_hash: hash.finalize().into(),
+            skeleton_hash: hash.finish(),
         })
     }
 

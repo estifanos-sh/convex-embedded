@@ -1,3 +1,4 @@
+import { Hex } from "./digest";
 export function randomId(prefix: string): string {
   const crypto = globalThis.crypto;
   const uuid = crypto?.randomUUID?.();
@@ -5,7 +6,7 @@ export function randomId(prefix: string): string {
   const bytes = new Uint8Array(16);
   crypto?.getRandomValues?.(bytes);
   const random = bytes.some((byte) => byte !== 0)
-    ? [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")
+    ? Hex.encode(bytes)
     : `${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
   return `${prefix}:${random}`;
 }

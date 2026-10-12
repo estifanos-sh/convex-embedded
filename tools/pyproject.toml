@@ -3,7 +3,7 @@ name = "tool"
 version = "0.0.0"
 description = "Orchestration for convex-embedded: builds, checks, validation and integration."
 requires-python = ">=3.14,<3.15"
-dependencies = ["rich>=15.0.0", "textual>=8.2.8", "typer>=0.27.2"]
+dependencies = ["rich>=15.0.0", "textual>=8.2.8", "typer>=0.27.2", "xxhash>=4.0.1"]
 
 [project.scripts]
 tool = "tool.cli:main"

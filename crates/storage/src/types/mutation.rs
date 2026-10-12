@@ -1,5 +1,3 @@
-use sha2::{Digest as _, Sha256};
-
 use super::doc::{MergeFieldKind, MergeOperation, RowChange};
 use crate::store::FieldAt;
 use crate::StorageError;
@@ -590,7 +588,7 @@ pub enum Disposition {
 }
 
 /// A SHA-256 digest: of a merge payload or checkpoint, as its record names it.
-pub type Digest = [u8; 32];
+pub type Digest = value::Digest;
 
 /// A merge effect's identity: the digest a device derives from its commit, or the deployment
 /// from the group a hosted writer authored.
@@ -598,7 +596,7 @@ pub type EffectId = [u8; 32];
 
 /// The SHA-256 of a merge payload or checkpoint.
 pub(crate) fn payload_digest(bytes: &[u8]) -> Digest {
-    Sha256::digest(bytes).into()
+    value::Domain::PAYLOAD.hash(bytes)
 }
 
 impl MergeFieldManifest {

@@ -1,6 +1,7 @@
 import type { WithoutSystemFields } from "convex/server";
 
-import { sha256Text } from "../lib/sha";
+import { Hasher, Hex } from "../lib/digest";
+import { Domain } from "../lib/domain";
 import { IndexKey } from "../server/key";
 import { Allowance } from "./allowance";
 import { Pass } from "./pass";
@@ -220,13 +221,12 @@ export class Holders {
 
   /** The digest of a page's read, which its page's next run finds it by. */
   static digest(held: Held): string {
-    return sha256Text(Holders.key(held));
+    return Hex.encode(new Hasher(Domain.HOLDER).text(Holders.key(held)).finish());
   }
 
   /** The identity of a page's read: its topic, table and range. */
   static key(held: Held): string {
-    const hex = (bytes: ArrayBuffer) =>
-      Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
-    return `${hex(held.topic)}:${hex(held.lo)}:${hex(held.hi)}:${held.table}`;
+    const { encode } = Hex;
+    return `${encode(held.topic)}:${encode(held.lo)}:${encode(held.hi)}:${held.table}`;
   }
 }

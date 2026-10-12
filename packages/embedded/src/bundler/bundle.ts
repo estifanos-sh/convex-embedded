@@ -8,8 +8,9 @@
  *
  * @packageDocumentation
  */
+import { Hasher, Hex } from "../lib/digest";
+import { Domain } from "../lib/domain";
 import { EmbeddedDefinitionError, EmbeddedInvariantError } from "../lib/error";
-import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 
@@ -295,7 +296,10 @@ async function localModulesUnder(
 }
 
 function hashBytes(bytes: string | Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
+  const hasher = new Hasher(Domain.ASSET);
+  return Hex.encode(
+    (typeof bytes === "string" ? hasher.text(bytes) : hasher.bytes(bytes)).finish(),
+  );
 }
 
 function hashJson(value: unknown): string {

@@ -130,7 +130,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         });
       assertWireAfterImages(replay.afterImages, placements);
       const runtime = currentRuntime(replay.runtime);
-      const { fingerprint, logicalFingerprint, tokenHash } = await replayHashes(
+      const { fingerprint, logicalFingerprint, tokenHash } = replayHashes(
         requestMetadata.requestId,
         functionName,
         authoredArgs,

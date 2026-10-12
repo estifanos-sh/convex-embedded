@@ -10,7 +10,6 @@
  * proves — without walking the leaves.
  */
 
-import * as domain from "./domain.js";
 import { ByteReader, u64be, vu32, vu64 } from "./bytes.js";
 import {
   ACTOR_BYTES,
@@ -18,11 +17,11 @@ import {
   concat,
   binary,
   groupAt,
-  hex,
   IdentityError,
   unbinary,
 } from "./identity.js";
-import { sha256Sync } from "./hash.js";
+import { Hasher, Hex } from "../lib/digest";
+import { Domain } from "../lib/domain";
 import { refuse } from "./refusal.js";
 import { EmbeddedInvariantError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
@@ -68,7 +67,7 @@ export class MissingNode extends Error {
   readonly keys: readonly string[];
 
   constructor(keys: readonly string[]) {
-    super(`clock nodes ${keys.map((key) => hex(unbinary(key))).join(", ")} are not loaded`);
+    super(`clock nodes ${keys.map((key) => Hex.encode(unbinary(key))).join(", ")} are not loaded`);
     this.keys = keys;
   }
 }
@@ -93,7 +92,7 @@ const split = (left: Uint8Array, right: Uint8Array): number => {
 };
 
 /** The root of a clock with no leaves. */
-const EMPTY = sha256Sync(Uint8Array.of(0x12));
+const EMPTY = new Hasher(Domain.CLOCK).fixed(Uint8Array.of(0x12)).finish();
 
 /**
  * A branch exists only at a bit where both sides hold leaves: the trie is path-compressed, and a
@@ -102,7 +101,12 @@ const EMPTY = sha256Sync(Uint8Array.of(0x12));
  */
 const branch = (at: number, left: Node, right: Node): Node => {
   const max = left.max > right.max ? left.max : right.max;
-  const hash = sha256Sync(concat(Uint8Array.of(0x11, at), left.hash, right.hash, u64be(max)));
+  const hash = new Hasher(Domain.CLOCK)
+    .fixed(Uint8Array.of(0x11, at))
+    .fixed(left.hash)
+    .fixed(right.hash)
+    .fixed(u64be(max))
+    .finish();
   const count = left.count + right.count;
   const total = left.total + right.total;
   return {
@@ -120,9 +124,12 @@ const branch = (at: number, left: Node, right: Node): Node => {
 };
 
 const leafNode = (leaf: ContextLeaf): Node => ({
-  hash: sha256Sync(
-    concat(Uint8Array.of(0x10), leaf.actor, u64be(leaf.counter), u64be(leaf.height)),
-  ),
+  hash: new Hasher(Domain.CLOCK)
+    .fixed(Uint8Array.of(0x10))
+    .fixed(leaf.actor)
+    .fixed(u64be(leaf.counter))
+    .fixed(u64be(leaf.height))
+    .finish(),
   max: leaf.height,
   count: 1,
   total: leaf.counter,
@@ -258,7 +265,7 @@ export class Paths {
       const held = binary(node.hash);
       if (index === 0 && held !== key)
         throw new EmbeddedInvariantError(
-          `stored clock page ${hex(unbinary(key))} does not digest to its key`,
+          `stored clock page ${Hex.encode(unbinary(key))} does not digest to its key`,
         );
       this.#bodies.set(held, node);
     }
@@ -690,7 +697,7 @@ export class ClockTrie {
   root(lineageKey: Uint8Array): string {
     const hash = this.#root?.hash ?? EMPTY;
     return binary(
-      sha256Sync(concat(Uint8Array.of(3), domain.CONTEXT, lineageKey, hash, u64be(this.max))),
+      new Hasher(Domain.CONTEXT).fixed(lineageKey).fixed(hash).fixed(u64be(this.max)).finish(),
     );
   }
 }

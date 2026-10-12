@@ -7,6 +7,7 @@ const { BINDING_DECLARATION } = await import(new URL("./binding.ts", declaration
 const { PLAN_DECLARATION } = await import(new URL("./plan.ts", declaration).href);
 const { PUSH_DECLARATION } = await import(new URL("./push.ts", declaration).href);
 const { LIMITS_DECLARATION } = await import(new URL("./limits.ts", declaration).href);
+const { DIGEST_DECLARATION } = await import(new URL("./digest.ts", declaration).href);
 process.stdout.write(
   JSON.stringify({
     ...WIRE_DECLARATION,
@@ -14,5 +15,6 @@ process.stdout.write(
     plan: PLAN_DECLARATION,
     push: PUSH_DECLARATION,
     limits: LIMITS_DECLARATION,
+    digest: DIGEST_DECLARATION,
   }),
 );

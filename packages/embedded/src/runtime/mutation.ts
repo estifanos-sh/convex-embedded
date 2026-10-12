@@ -558,7 +558,7 @@ async function revisionAddressed(core: Core, row: RevisionRestore): Promise<stri
       if (table !== undefined && tables.includes(table))
         value = Pointer.write(value, path, await lineage(core.store, table, id));
     }
-  return await revisionAddress({
+  return revisionAddress({
     table: row.table,
     lineage: await lineage(core.store, row.table, row.rowId),
     deleted: row.deleted,

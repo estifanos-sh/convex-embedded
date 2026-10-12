@@ -272,7 +272,7 @@ export class Writer {
       );
     }
     if (found?.detached) throw inadmissible("targetNotLive");
-    const actor = unbinary(await hostedWriter(at));
+    const actor = unbinary(hostedWriter(at));
     const lineage = unbinary(await this.#fields.canonical(found ?? at));
     const tail = found === null ? undefined : await this.#fields.tail(found);
     const clock =

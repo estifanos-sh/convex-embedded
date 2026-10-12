@@ -13,7 +13,6 @@ use super::{
     PROGRESS_IDLE_MS, REPLAY_INFLIGHT_LIMIT,
 };
 use crate::{
-    codec,
     config::RemoteFunction,
     protocol,
     push::{PushEnvelope, PushOutcome, PushResponse, RejectionCode},
@@ -601,7 +600,7 @@ fn bind_envelope(store: &EmbeddedStore, mut envelope: PushEnvelope) -> RemoteRes
     let mut refused = false;
     for effect in &mut envelope.merge {
         let local_id = local_id_of(store, &effect.table, &effect.row_id)?;
-        if codec::sha256(&effect.payload) != effect.hash {
+        if value::Domain::PAYLOAD.hash(&effect.payload) != effect.hash {
             return Err(RemoteError::protocol(
                 "queued merge effect payload hash does not match its reference",
             ));

@@ -282,9 +282,8 @@ pub(crate) fn read_id(fields: &mut Fields<'_>, table: &str) -> Result<String, St
             let mut id = String::with_capacity(table.len() + 33);
             id.push_str(table);
             id.push('|');
-            for byte in bytes {
-                id.push(char::from(b"0123456789abcdef"[usize::from(byte >> 4)]));
-                id.push(char::from(b"0123456789abcdef"[usize::from(byte & 0xF)]));
+            for &byte in bytes {
+                value::Hex::push(&mut id, byte);
             }
             Ok(id)
         }

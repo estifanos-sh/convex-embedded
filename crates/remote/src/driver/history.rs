@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use sha2::{Digest, Sha256};
 use storage::{WIRE_ENDPOINT_PULL, WIRE_HISTORY_FIELDS};
 
 use super::{
@@ -12,7 +11,7 @@ use super::{
     MAX_CHECKPOINT_CHUNK_BYTES,
 };
 use crate::{
-    codec, protocol, pull,
+    protocol, pull,
     sync::{FunctionResult, SubscriberId},
     RemoteError, RemoteResult,
 };
@@ -57,7 +56,7 @@ pub(super) struct MergeFetch {
 pub(super) struct Staged {
     pub image: Option<StagedImage>,
     pub size: usize,
-    pub hash: Sha256,
+    pub hash: value::Hasher,
 }
 
 impl Staged {
@@ -65,7 +64,7 @@ impl Staged {
         Self {
             image: None,
             size: 0,
-            hash: Sha256::new(),
+            hash: value::Hasher::new(value::Domain::IMAGE),
         }
     }
 }
@@ -583,7 +582,7 @@ pub(super) fn apply_checkpoint_page(
                 "completed checkpoint pull returned a continuation cursor",
             ));
         }
-        let hash: storage::Digest = staged.hash.clone().finalize().into();
+        let hash: storage::Digest = staged.hash.clone().finish();
         if staged.size != checkpoint.bytes || hash != checkpoint.hash {
             return Err(RemoteError::protocol(
                 "assembled checkpoint does not match its manifest",
@@ -698,12 +697,12 @@ pub(super) fn append_checkpoint_chunks(
                 "checkpoint pull returned unexpected or excessive chunks",
             ));
         }
-        if chunk.ordinal != *ordinal || codec::sha256(&chunk.bytes) != chunk.hash {
+        if chunk.ordinal != *ordinal || value::Domain::IMAGE.hash(&chunk.bytes) != chunk.hash {
             return Err(RemoteError::protocol(
                 "checkpoint chunk failed sequence or hash verification",
             ));
         }
-        staged.hash.update(&chunk.bytes);
+        staged.hash.fixed(&chunk.bytes);
         staged.size += chunk.bytes.len();
         let id = staged
             .image
@@ -726,7 +725,7 @@ pub(super) fn append_causal_effects(
     ids: &mut BTreeSet<storage::EffectId>,
 ) -> RemoteResult<()> {
     for effect in incoming {
-        if codec::sha256(&effect.bytes) != effect.hash
+        if value::Domain::PAYLOAD.hash(&effect.bytes) != effect.hash
             || effects
                 .last()
                 .is_some_and(|last| effect.cursor < last.cursor)

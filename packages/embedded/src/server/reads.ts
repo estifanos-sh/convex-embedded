@@ -1,3 +1,4 @@
+import { Hex } from "../lib/digest";
 import type { Infer } from "convex/values";
 import { hostedError } from "../lib/error";
 
@@ -83,15 +84,12 @@ export class Reads {
   }
 
   #add(read: Read): void {
-    const key = `${hex(read.topic)}:${hex(read.lo)}:${hex(read.hi)}${read.page ? ":page" : ""}`;
+    const { encode } = Hex;
+    const key = `${encode(read.topic)}:${encode(read.lo)}:${encode(read.hi)}${read.page ? ":page" : ""}`;
     if (!this.#reads.has(key)) this.#reads.set(key, read);
   }
 }
 
 function bytes(key: Uint8Array): ArrayBuffer {
   return key.slice().buffer;
-}
-
-function hex(buffer: ArrayBuffer): string {
-  return Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }

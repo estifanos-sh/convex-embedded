@@ -25,8 +25,6 @@ use crate::keyspace::search::TERM_BYTES;
 use merge::engine::{MaterializedTextScalar, TextProjectionChanges};
 use merge::protocol::CanonicalValue;
 
-use sha2::{Digest, Sha256};
-
 use crate::error::StorageError;
 
 /// The mean and the most scalars per leaf page, the mean items per node page, the most one holds,
@@ -202,11 +200,7 @@ pub(crate) struct TextRoot {
 }
 
 fn digest(bytes: &[u8]) -> PageDigest {
-    Sha256::new()
-        .chain_update(b"text-projection/page")
-        .chain_update(bytes)
-        .finalize()
-        .into()
+    value::Domain::TEXT_PAGE.hash(bytes)
 }
 
 /// The text a chunk page's leaves hold; a window's kept text between stretches names none.
@@ -609,19 +603,18 @@ fn corrupt(reason: &str) -> StorageError {
 /// scalar's identity, not its position or order label, so neither an edit elsewhere nor a relabel
 /// moves any other group, and each level draws apart from the one below.
 fn boundary(level: usize, first: &First) -> bool {
-    let hash = Sha256::new()
-        .chain_update(b"text-projection/node")
-        .chain_update(u64::try_from(level).unwrap_or(u64::MAX).to_le_bytes())
-        .chain_update(first)
-        .finalize();
-    u128::from(hash[0]) < 256 / FANOUT
+    let mut drawn = [0; 8 + merge::SCALAR_BYTES];
+    drawn[..8].copy_from_slice(&u64::try_from(level).unwrap_or(u64::MAX).to_be_bytes());
+    drawn[8..].copy_from_slice(first);
+    u128::from(value::Local::TEXT_NODE.fixed(&drawn) >> 56) < 256 / FANOUT
 }
 
 /// Whether a leaf ends after the scalar `id`: drawn from the identity alone, so an insertion
 /// inside a chunk rewrites the leaf it lands in and the leaves after it keep their digests.
 fn leaf_boundary(id: &merge::ScalarId) -> bool {
-    let hash = Sha256::digest(first_of(id));
-    u64::from_be_bytes(hash[..8].try_into().unwrap_or_default()) % LEAF == 0
+    value::Local::TEXT_LEAF
+        .fixed(&first_of(id))
+        .is_multiple_of(LEAF)
 }
 
 /// Pages written while building, and the digests a build must not count as new.
@@ -736,12 +729,12 @@ impl TextRoot {
         out.count(self.length);
         out.count(self.height);
         out.0.extend(encode(&self.nodes));
-        merge::bytes::hex(&out.0)
+        value::Hex::encode(&out.0)
     }
 
     /// The root a row stores, or `None` for text no root encodes.
     pub(crate) fn decode(text: &str) -> Option<Self> {
-        let bytes = merge::bytes::decode_hex(text).ok()?;
+        let bytes = value::Hex::decode(text)?;
         let mut input = In(&bytes);
         let length = input.count()?;
         let height = input.count()?;

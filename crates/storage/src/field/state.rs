@@ -10,7 +10,6 @@
 
 use merge::hash::{HashMap, HashSet};
 use std::cell::{Cell, Ref, RefCell};
-use std::fmt::Write as _;
 use std::sync::Arc;
 
 use imbl::{
@@ -1049,14 +1048,6 @@ pub(crate) fn empty_shaped(kind: MergeFieldKind, shape: Option<&value::Value>) -
         MergeFieldKind::Set => Value::Array(Vec::new()),
         MergeFieldKind::Doc => Value::Object(::value::Object::new()),
     }
-}
-
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(out, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    out
 }
 
 /// A fresh random key for an engine's peer-proof balancing; it shapes memory alone.

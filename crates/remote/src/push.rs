@@ -2,7 +2,7 @@ use storage::push::Image;
 use storage::{MergeEffectRecord, MergeFieldKind, QueuedPush};
 
 use crate::{
-    codec::{self, Number, Object},
+    codec::{Number, Object},
     fields::Fields,
     json::Json,
     sync::{SerializedArgs, Value},
@@ -19,7 +19,7 @@ impl ReplicaId {
         bytes
             .iter()
             .any(|byte| *byte != 0)
-            .then(|| Self(codec::hex(&bytes)))
+            .then(|| Self(value::Hex::encode(&bytes)))
     }
 
     #[must_use]
@@ -106,7 +106,7 @@ impl PushEnvelope {
         if push.merge.len() != effects.len()
             || push.merge.iter().zip(&effects).any(|(reference, effect)| {
                 reference.effect_id != effect.effect_id
-                    || codec::sha256(&effect.payload) != effect.hash
+                    || value::Domain::PAYLOAD.hash(&effect.payload) != effect.hash
             })
         {
             return Err(RemoteError::protocol(

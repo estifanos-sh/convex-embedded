@@ -1,5 +1,6 @@
-import { sha256Digest } from "../../lib/sha";
-import { binary, concat, IdentityError, unbinary } from "../../merge/identity";
+import { Hasher } from "../../lib/digest";
+import { Domain } from "../../lib/domain";
+import { binary, IdentityError, unbinary } from "../../merge/identity";
 import type { MergeScalar, Operation, Priority } from "../../merge/model";
 import { ByteReader } from "../../merge/bytes";
 import { Refusal } from "../../merge/refusal";
@@ -27,8 +28,6 @@ import { groupActor, groupAt, groupCounter } from "../../merge/identity.js";
 import { Packer } from "./packer";
 import { Unpacker } from "./unpacker";
 
-const encoder = new TextEncoder();
-
 /**
  * Bits of a key's hash per level: a key's level is its hash's leading zero bits over this, so one
  * key in `2 ** FANOUT` starts a page at each level and a page holds that many entries on average.
@@ -52,7 +51,6 @@ const INLINE = 512;
 /** Bytes of an operation's id and a scalar's id. */
 const OPERATION = 26;
 const SCALAR = 28;
-const ORDER = encoder.encode("order\0");
 /** The sides a mark is bounded at an anchor by: starting beside it, at it, or ending through it. */
 const SIDES = ["s", "a", "e"] as const;
 type Side = (typeof SIDES)[number];
@@ -454,7 +452,7 @@ export class Order {
   #name(id: string): { level: number; name: string } {
     const held = this.#names.get(id);
     if (held !== undefined) return held;
-    const digest = sha256Digest(concat(ORDER, unbinary(id)));
+    const digest = new Hasher(Domain.ORDER).fixed(unbinary(id)).finish();
     let zeros = 0;
     for (const byte of digest) {
       zeros += byte === 0 ? 8 : Math.clz32(byte) - 24;

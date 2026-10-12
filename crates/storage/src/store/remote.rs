@@ -1,11 +1,10 @@
 use super::{
-    hex, origin_key, push_decode, push_encode, ArchivedRev, AuthoritativeApplyResult,
-    AuthoritativeRow, CommitOptions, CommitResult, CommitSource, DeleteIn, Digest, DocWrite,
-    EmbeddedStore, FieldAt, FxHashSet, IdMapping, IdMappingContent, Ident, OriginKind,
-    ProjectionRemoteIdMapping, RemoteMember, RemotePageWrite, RemotePageWriteResult,
-    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
-    RowChangeOp, RowHead, Sha256, StorageError, TableDef, Txn, WriteBatch,
-    REMOTE_PUSH_ENVELOPE_PREFIX,
+    origin_key, push_decode, push_encode, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow,
+    CommitOptions, CommitResult, CommitSource, DeleteIn, DocWrite, EmbeddedStore, FieldAt,
+    FxHashSet, IdMapping, IdMappingContent, Ident, OriginKind, ProjectionRemoteIdMapping,
+    RemoteMember, RemotePageWrite, RemotePageWriteResult, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, RowChangeOp, RowHead,
+    StorageError, TableDef, Txn, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::keyspace::memberships::Range;
 use crate::keyspace::remote::Watermark;
@@ -545,19 +544,13 @@ impl Txn<'_> {
         // The staged chunks are read a chunk at a time into the image they spell and hashed as
         // they are read; nothing is admitted until the hash names exactly those bytes, and a
         // failure rolls the page write back. The checkpoint names the chunks where they lie.
-        let mut hash = <sha2::Sha256 as sha2::Digest>::new();
+        let mut hash = value::Hasher::new(value::Domain::IMAGE);
         let mut size = 0usize;
         let image = self.merge_image_read(&pulled.staged, &mut |chunk| {
-            sha2::Digest::update(&mut hash, chunk);
+            hash.fixed(chunk);
             size += chunk.len();
         })?;
-        let image = pull_image_check(
-            change,
-            pulled,
-            size,
-            sha2::Digest::finalize(hash).into(),
-            image,
-        )?;
+        let image = pull_image_check(change, pulled, size, hash.finish(), image)?;
         materialized.admit_image(manifest.kind, image)?;
         let written = self.merge_checkpoint_write(
             &FieldAt::new(&change.table, local_id, &change.field),
@@ -708,7 +701,8 @@ impl Txn<'_> {
         record.replay_id.clear();
         record.logical_fingerprint.clear();
         let after_images = std::mem::take(&mut record.after_images);
-        record.logical_fingerprint = hex(&Sha256::digest(push_encode(&record)));
+        record.logical_fingerprint =
+            value::Hex::encode(&value::Domain::FINGERPRINT.hash(&push_encode(&record)));
         record.after_images = after_images;
         record.replay_id.clone_from(&mutation_id);
         let mutation_id = mutation_id.as_str();
@@ -2360,14 +2354,10 @@ impl Txn<'_> {
 }
 
 pub(super) fn remote_doc_id_encode(table: &str, server_document_id: &str) -> String {
-    let mut hash = Sha256::new();
-    hash.update(b"embedded:projection-local-id");
-    hash.update([0]);
-    hash.update(table.as_bytes());
-    hash.update([0]);
-    hash.update(server_document_id.as_bytes());
-    let digest = hash.finalize();
-    format!("{table}|{}", hex(&digest[..16]))
+    let mut hash = value::Hasher::new(value::Domain::PROJECTION_LOCAL_ID);
+    hash.bytes(table.as_bytes())
+        .bytes(server_document_id.as_bytes());
+    format!("{table}|{}", value::Hex::encode(&hash.finish()[..16]))
 }
 
 impl Txn<'_> {

@@ -16,7 +16,6 @@ pub mod checkpoint;
 mod encode;
 pub mod engine;
 pub mod hash;
-pub mod hashing;
 mod identity;
 pub mod image;
 pub mod integer;

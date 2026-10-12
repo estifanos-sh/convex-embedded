@@ -44,8 +44,6 @@ pub enum ClientMessage {
     },
 }
 
-const HEX: &[u8; 16] = b"0123456789abcdef";
-
 impl ClientMessage {
     /// The JSON text frame the deployment's sync endpoint reads.
     #[must_use]
@@ -182,8 +180,7 @@ impl ClientMessage {
                 '\t' => out.push_str("\\t"),
                 c if u32::from(c) < 0x20 => {
                     out.push_str("\\u00");
-                    out.push(char::from(HEX[usize::from(c as u8 >> 4)]));
-                    out.push(char::from(HEX[usize::from(c as u8 & 0xf)]));
+                    value::Hex::push(out, c as u8);
                 }
                 c => out.push(c),
             }

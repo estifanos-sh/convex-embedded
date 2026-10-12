@@ -13,7 +13,6 @@ use crate::push::PushResponse;
 use crate::{
     codec,
     push::{PushEnvelope, PushOutcome},
-    sync::Value,
     RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
     RemoteResult, RemoteTick,
 };
@@ -379,7 +378,7 @@ pub(super) fn authoritative_projections(
             local_document_id: Some(local_id),
             plain_hash: plain_hash.clone(),
             server_document_id: server_id.clone(),
-            projection_hash: codec::sha256(&fields.unwrap_or(&Value::Null).encode()),
+            projection_hash: codec::projection_hash(table, server_id, fields),
             current_root_id: None,
             current_node_id: None,
             row,

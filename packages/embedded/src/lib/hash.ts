@@ -1,14 +1,15 @@
 import { record } from "./record";
 import { Value } from "../runtime/value";
 
-import { sha256Bytes, sha256Digest } from "./sha";
+import { Hasher, Hex } from "./digest";
+import { Domain } from "./domain";
 import { Writer } from "./writer";
 
-/** The SHA-256 of a Convex value's one encoding, the bytes `crates/value` `Value::encode` writes. */
-export async function hashValue(value: unknown): Promise<string> {
+/** The digest of a Convex value's one encoding, the bytes `crates/value` `Value::encode` writes. */
+export function hashValue(domain: Domain, value: unknown): string {
   const out = new Writer();
   out.value(value);
-  return sha256Bytes(out.finish());
+  return Hex.encode(new Hasher(domain).fixed(out.finish()).finish());
 }
 
 /**
@@ -16,37 +17,37 @@ export async function hashValue(value: unknown): Promise<string> {
  * row and each id inside its values by lineage id, so one state of one row has one id on the
  * device and the deployment alike.
  */
-export async function revisionAddress(row: {
+export function revisionAddress(row: {
   table: string;
   lineage: string;
   deleted: boolean;
   value?: unknown;
-}): Promise<string> {
+}): string {
   const value = row.deleted ? null : (row.value ?? null);
-  return (
-    await hashValue({ table: row.table, row: row.lineage, deleted: row.deleted, value })
-  ).slice(0, 32);
+  return hashValue(Domain.REVISION, {
+    table: row.table,
+    row: row.lineage,
+    deleted: row.deleted,
+    value,
+  }).slice(0, 32);
 }
 
-/** The SHA-256 of bytes, as a Convex `v.bytes()` value holds it. */
-export function bytesHash(bytes: BufferSource): ArrayBuffer {
-  return sha256Digest(
-    ArrayBuffer.isView(bytes)
-      ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-      : new Uint8Array(bytes),
-  ).slice().buffer;
+/** The content address of raw bytes under a content domain, as a Convex `v.bytes()` holds it. */
+export function bytesHash(domain: Domain, bytes: BufferSource): ArrayBuffer {
+  const view = ArrayBuffer.isView(bytes)
+    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    : new Uint8Array(bytes);
+  return new Hasher(domain).fixed(view).finish().slice().buffer;
 }
 
-export async function hashDocument(
-  value: unknown,
-  omittedFields: Iterable<string> = [],
-): Promise<string> {
+/** The digest of a row's plain fields: its system fields and `omittedFields`' paths left out. */
+export function hashDocument(value: unknown, omittedFields: Iterable<string> = []): string {
   const fields = record(value);
-  if (fields === undefined) return hashValue(value);
+  if (fields === undefined) return hashValue(Domain.PLAIN, value);
   const { _id: _localOrHostedId, _creationTime: _localOrHostedCreationTime, ...rest } = fields;
   const omitted = [...omittedFields];
-  if (omitted.length === 0) return hashValue(rest);
-  return hashValue(omitFields(rest, omitted));
+  if (omitted.length === 0) return hashValue(Domain.PLAIN, rest);
+  return hashValue(Domain.PLAIN, omitFields(rest, omitted));
 }
 
 /** `document` without `omitted`'s dotted paths: only the objects along a path are copied. */
@@ -77,7 +78,7 @@ export function canonicalJson(value: unknown): string {
   // Callers hand over arguments and rows already validated as Convex values; the conversion throws
   // on anything else, so the claim is checked at runtime. It keeps every key as data, so a
   // document's `__proto__` field is hashed rather than dropped.
-  return canonical(Value.convexJson(value));
+  return canonicalText(Value.convexJson(value));
 }
 
 /** Code-point order, which is the byte order of the keys' UTF-8: what `crates/remote` sorts by. */
@@ -96,23 +97,12 @@ const byCodePoint = (left: string, right: string): number => {
  * (written out, since an object would put integer-like keys first), numbers as ECMAScript prints
  * them, strings as `JSON.stringify` escapes them.
  */
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+export function canonicalText(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalText).join(",")}]`;
   const fields = record(value);
   if (fields !== undefined) {
     const keys = Object.keys(fields).sort(byCodePoint);
-    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonical(fields[key])}`).join(",")}}`;
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalText(fields[key])}`).join(",")}}`;
   }
   return JSON.stringify(value) ?? "null";
-}
-
-export function sortJson(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortJson);
-  const fields = record(value);
-  if (fields === undefined) return value;
-  return Object.fromEntries(
-    Object.entries(fields)
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-      .map(([key, child]) => [key, sortJson(child)]),
-  );
 }

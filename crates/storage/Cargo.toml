@@ -17,7 +17,6 @@ lsm = { workspace = true }
 merge = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
-sha2 = { workspace = true }
 thiserror = { workspace = true }
 value = { workspace = true }
 rustc-hash = { workspace = true }

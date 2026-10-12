@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use sha2::{Digest, Sha256};
 use storage::AuthoritativeRow;
 
 use super::{
@@ -83,7 +82,9 @@ impl WriteQueue {
     #[must_use]
     pub(crate) fn receipt() -> storage::RemotePageReceipt {
         storage::RemotePageReceipt {
-            page_id: codec::sha256_hex(uuid::Uuid::new_v4().as_bytes()),
+            page_id: value::Hex::encode(
+                &value::Domain::PAGE_ID.hash(uuid::Uuid::new_v4().as_bytes()),
+            ),
         }
     }
 
@@ -171,7 +172,11 @@ impl PullLane {
             .changes
             .into_iter()
             .map(|change| AuthoritativeRow {
-                projection_hash: pull_change_hash(&change.row),
+                projection_hash: codec::projection_hash(
+                    &change.row.table,
+                    &change.row.id,
+                    change.row.row.as_ref(),
+                ),
                 table: change.row.table,
                 server_document_id: change.row.id,
                 plain_hash: change.plain_hash,
@@ -216,8 +221,8 @@ impl PullLane {
         payload: pull::PullResult,
         mut members: Vec<storage::RemoteMember>,
     ) -> storage::ResultEntry {
-        let mut hash = Sha256::new();
-        hash.update(payload.skeleton.encode());
+        let mut hash = value::Hasher::new(value::Domain::SKELETON);
+        hash.bytes(&payload.skeleton.encode());
         let addresses = Value::Array(
             payload
                 .rows
@@ -231,7 +236,7 @@ impl PullLane {
                 })
                 .collect(),
         );
-        hash.update(addresses.encode());
+        hash.bytes(&addresses.encode());
         drop(addresses);
         let rows = payload
             .rows
@@ -249,7 +254,7 @@ impl PullLane {
             skeleton: payload.skeleton,
             rows,
             members,
-            skeleton_hash: hash.finalize().into(),
+            skeleton_hash: hash.finish(),
         }
     }
 
@@ -381,20 +386,4 @@ impl PullLane {
         }
         Ok(tick)
     }
-}
-
-/// Content identity for a pull change's projection record: the LWW `server_base` stored after
-/// adoption. Ordering is by pull `seq` (`logical_clock`), so this only distinguishes equal-seq
-/// re-delivery; a stable hash of `(table, id, row)` suffices.
-fn pull_change_hash(change: &storage::RowChange) -> storage::Digest {
-    let mut hash = Sha256::new();
-    hash.update(change.table.as_bytes());
-    hash.update([0u8]);
-    hash.update(change.id.as_bytes());
-    hash.update([0u8]);
-    match &change.row {
-        Some(row) => hash.update(row.encode()),
-        None => hash.update(b"__deleted__"),
-    }
-    hash.finalize().into()
 }

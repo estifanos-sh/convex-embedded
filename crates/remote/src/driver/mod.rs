@@ -116,7 +116,7 @@ fn remote_subscription_key(subscription: &RemoteSubscription) -> String {
             cursor.boundary.clone(),
         ])
     });
-    crate::codec::hex(
+    value::Hex::encode(
         &Value::Array(vec![
             Value::String(subscription.pull_fn.clone()),
             subscription.pull_args.clone(),

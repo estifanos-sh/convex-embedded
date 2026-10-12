@@ -18,7 +18,6 @@ import {
   currentRuntime,
   selectWireContractId,
 } from "../contract/wire";
-import { hashValue } from "../lib/hash";
 import { hostedError } from "../lib/error";
 import { WIRE_HISTORY_FIELDS } from "../contract/generated";
 import type { Installation } from "./installation";
@@ -32,6 +31,7 @@ import {
   watchedValidator,
 } from "./page";
 import { identityAttribute, runtimeRequestValidator } from "./replay";
+import { identityKey } from "../merge/identity";
 import { memberKey } from "./capture";
 
 const pullRequestValidator = v.union(
@@ -179,7 +179,7 @@ export class Pull {
       const identity = await ctx.auth.getUserIdentity();
       return {
         identity,
-        ...(identity ? { identityKey: await hashValue(identity.tokenIdentifier) } : {}),
+        ...(identity ? { identityKey: identityKey(identity.tokenIdentifier) } : {}),
         contractId,
       };
     }

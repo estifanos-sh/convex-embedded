@@ -1,6 +1,7 @@
 import type { ContainerRef, ScalarSelector } from "./binding";
 import { itemId, ROOT } from "./frame";
-import { binary, hex, unbinary, unhex } from "./identity";
+import { binary, unbinary, unhex } from "./identity";
+import { Hex } from "../lib/digest";
 import type { TreeNode } from "./materialize";
 import type { MergeScalar } from "./model";
 import type { Base, BaseElement, BaseNode } from "./nested";
@@ -36,7 +37,7 @@ export class Structure implements Base {
     placements: Readonly<Record<string, string>>,
     carried: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>>,
   ): { table: Json; placements: Json; carried: Json } {
-    const id = (named: string): string => hex(unbinary(named));
+    const id = (named: string): string => Hex.encode(unbinary(named));
     const value = (scalar: MergeScalar): MergeScalar => {
       switch (scalar.type) {
         case "container":
@@ -245,5 +246,5 @@ function raw(id: string): Uint8Array {
 /** The hex id a token's operation is keyed by on the wire. */
 function text(token: { readonly bytes: ArrayBuffer; readonly key: string }): string {
   const named = Token.decode(token);
-  return named === undefined ? "" : hex(named.raw);
+  return named === undefined ? "" : Hex.encode(named.raw);
 }

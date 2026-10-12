@@ -108,7 +108,7 @@ class Check(Command):
 
     def contract(self) -> None:
         [generated] = Contract.derive(self.workspace, self.shell, None)
-        generated.check(self.workspace)
+        generated.check(self.workspace, self.shell)
 
     def shape(self) -> None:
         self.shell.run(self.workspace.vp, "run", "shape")

@@ -18,7 +18,6 @@ use super::{
     RemoteSubscription,
 };
 use crate::{
-    codec,
     page::{Answered, Inbox, PageAnswer, PageRead, PageRequest, Watch, Watched, PAGE_BATCH},
     protocol, pull,
     push::ReplicaId,
@@ -1252,7 +1251,7 @@ impl RowsLane {
         subscription
             .end
             .as_ref()
-            .map_or_else(String::new, |end| codec::hex(&end.encode()))
+            .map_or_else(String::new, |end| value::Hex::encode(&end.encode()))
     }
 
     /// Whether the entry's pages end where `pin` puts its end: past the pin's row while not done,

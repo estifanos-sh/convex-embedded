@@ -1,7 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use sha2::{Digest, Sha256};
-
 use super::{
     value::{ConvexError, Value},
     wire::QueryId,
@@ -44,24 +42,16 @@ impl SubscriberId {
 impl FunctionResult {
     /// A digest of the result: two results with one digest are one result.
     fn digest(&self) -> [u8; 32] {
-        let mut hash = Sha256::new();
+        let mut hash = value::Hasher::new(value::Domain::FUNCTION_RESULT);
         match self {
-            Self::Value(value) => {
-                hash.update([0]);
-                hash.update(value.encode());
-            }
-            Self::ErrorMessage(message) => {
-                hash.update([1]);
-                hash.update(message.as_bytes());
-            }
-            Self::ConvexError(error) => {
-                hash.update([2]);
-                hash.update(error.message.len().to_le_bytes());
-                hash.update(error.message.as_bytes());
-                hash.update(error.data.encode());
-            }
-        }
-        hash.finalize().into()
+            Self::Value(value) => hash.fixed(&[0]).fixed(&value.encode()),
+            Self::ErrorMessage(message) => hash.fixed(&[1]).fixed(message.as_bytes()),
+            Self::ConvexError(error) => hash
+                .fixed(&[2])
+                .bytes(error.message.as_bytes())
+                .fixed(&error.data.encode()),
+        };
+        hash.finish()
     }
 }
 

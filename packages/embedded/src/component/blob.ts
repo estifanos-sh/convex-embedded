@@ -1,5 +1,6 @@
 import { WIRE_BLOB_CHUNK_BYTES } from "../contract/generated";
 import { bytesHash } from "../lib/hash";
+import { Domain } from "../lib/domain";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { read as readTime } from "./time";
 
@@ -43,7 +44,12 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
     ordinal: number,
     bytes: ArrayBuffer,
   ): Promise<void> {
-    await this.ctx.db.insert("chunks", { blobId, ordinal, bytes, hash: bytesHash(bytes) });
+    await this.ctx.db.insert("chunks", {
+      blobId,
+      ordinal,
+      bytes,
+      hash: bytesHash(Domain.IMAGE, bytes),
+    });
   }
 
   /**

@@ -1,7 +1,8 @@
 import { v, type Infer } from "convex/values";
 
 import { hostedError } from "../lib/error";
-import { sha256Text } from "../lib/sha";
+import { Hasher, Hex } from "../lib/digest";
+import { Domain } from "../lib/domain";
 import { Allowance } from "./allowance";
 import { Flags, type Building } from "./flags";
 import { Holders } from "./holders";
@@ -279,7 +280,9 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       );
       // A page that never filed a holder has none to keep.
       const fresh = flag.generation < 0 && flag.building === undefined;
-      const set = sha256Text(reads.map(([digest]) => digest).join(","));
+      const hasher = new Hasher(Domain.HOLDERS);
+      for (const [digest] of reads) hasher.text(digest);
+      const set = Hex.encode(hasher.finish());
       const building =
         flag.building?.set === set
           ? flag.building

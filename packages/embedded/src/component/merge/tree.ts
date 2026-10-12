@@ -1,4 +1,5 @@
-import { sha256Digest } from "../../lib/sha";
+import { Hasher } from "../../lib/digest";
+import { Domain } from "../../lib/domain";
 import { vu32 } from "../../merge/bytes";
 import { binary, unbinary } from "../../merge/identity";
 import { Key } from "./key";
@@ -26,7 +27,6 @@ const STRIDE = 6;
 export const RANGES = 256;
 /** A directory node's page sits at this mark and its position, before every leaf. */
 export const NODE = "/";
-const encoder = new TextEncoder();
 
 /**
  * One entry of a directory node: a leaf, or a child node standing for its subtree, with the
@@ -66,12 +66,8 @@ export type Changes = ReadonlyMap<string, (held: Uint8Array | undefined) => Uint
 /** An arena that disagrees with the history it names; never thrown past the fold that finds it. */
 export class Finding extends Error {}
 
-const digestOf = (bytes: Uint8Array): string => {
-  const out = new Uint8Array(bytes.length + 11);
-  out.set(encoder.encode("arena/page\0"));
-  out.set(bytes, 11);
-  return binary(sha256Digest(out));
-};
+const digestOf = (bytes: Uint8Array): string =>
+  binary(new Hasher(Domain.ARENA_PAGE).fixed(bytes).finish());
 
 /**
  * Leading bits of a scoped key's position that its scope's hash decides, so every key of one scope
@@ -80,7 +76,9 @@ const digestOf = (bytes: Uint8Array): string => {
 const SCOPE = 2 * STRIDE;
 
 const hashed = (key: string): string =>
-  Array.from(sha256Digest(unbinary(key)), (byte) => byte.toString(2).padStart(8, "0")).join("");
+  Array.from(new Hasher(Domain.ARENA_POSITION).fixed(unbinary(key)).finish(), (byte) =>
+    byte.toString(2).padStart(8, "0"),
+  ).join("");
 
 /**
  * A key's position bits, a leaf's position being a prefix of every key it holds: its hash, led by

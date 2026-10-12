@@ -1,5 +1,5 @@
-import { sha256, sha256Sync } from "./hash";
-import * as domain from "./domain";
+import { Hasher, Hex } from "../lib/digest";
+import { Domain } from "../lib/domain";
 
 export const ACTOR_BYTES = 16;
 
@@ -18,14 +18,8 @@ const fail = (code: IdentityRejection): never => {
   throw new IdentityError(code);
 };
 
-export const hex = (bytes: Uint8Array): string =>
-  Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-
-export const unhex = (text: string): Uint8Array => {
-  // Lowercase only: two spellings of one identity would be two index keys for one thing.
-  if (!/^(?:[0-9a-f]{2})*$/.test(text)) fail("nonCanonicalText");
-  return Uint8Array.from(text.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
-};
+/** Lowercase hex only: two spellings of one identity would be two index keys for one thing. */
+export const unhex = (text: string): Uint8Array => Hex.decode(text) ?? fail("nonCanonicalText");
 
 /**
  * Bytes as a byte string, each character one byte: how an id or digest is held inside the system,
@@ -74,63 +68,72 @@ export const compareBytes = (left: Uint8Array, right: Uint8Array): number => {
   return left.length - right.length;
 };
 
+/** `value`'s UTF-8, refused when it is not well-formed text. */
 const framedText = (value: string): Uint8Array => {
   if (typeof value !== "string") fail("invalidLength");
   const bytes = new TextEncoder().encode(value);
   if (new TextDecoder().decode(bytes) !== value) fail("invalidLength");
-  const length = new Uint8Array(4);
-  new DataView(length.buffer).setUint32(0, bytes.length);
-  return concat(length, bytes);
+  return bytes;
 };
 
 /** The keys that scope a field's history: who authored it and which row it belongs to. */
-export async function identityKey(tokenIdentifier: string): Promise<string> {
-  return `ik_${hex(await sha256(concat(domain.AUTHENTICATED_IDENTITY, framedText(tokenIdentifier))))}`;
+export function identityKey(tokenIdentifier: string): string {
+  const hasher = new Hasher(Domain.AUTHENTICATED_IDENTITY).bytes(framedText(tokenIdentifier));
+  return `ik_${Hex.encode(hasher.finish())}`;
 }
 
-export async function identityKeyOf(identity: { tokenIdentifier: string } | null): Promise<string> {
+export function identityKeyOf(identity: { tokenIdentifier: string } | null): string {
   return identity === null
-    ? `ik_${hex(await sha256(domain.UNAUTHENTICATED_IDENTITY))}`
+    ? `ik_${Hex.encode(new Hasher(Domain.UNAUTHENTICATED_IDENTITY).finish())}`
     : identityKey(identity.tokenIdentifier);
 }
 
-export async function provisionalKey(
+export function provisionalKey(
   identityKeyRaw: Uint8Array,
   mutationId: string,
   insertOrdinal: number,
   table: string,
   field: string,
-): Promise<string> {
+): string {
   if (identityKeyRaw.length !== 32) fail("invalidLength");
   if (!Number.isInteger(insertOrdinal) || insertOrdinal < 0 || insertOrdinal > 0xffffffff)
     fail("outOfRange");
   const ordinal = new Uint8Array(4);
   new DataView(ordinal.buffer).setUint32(0, insertOrdinal);
-  return `pf_${hex(await sha256(concat(domain.PROVISIONAL_FIELD_LINEAGE, identityKeyRaw, framedText(mutationId), ordinal, framedText(table), framedText(field))))}`;
+  const hasher = new Hasher(Domain.PROVISIONAL_FIELD_LINEAGE)
+    .fixed(identityKeyRaw)
+    .bytes(framedText(mutationId))
+    .fixed(ordinal)
+    .bytes(framedText(table))
+    .bytes(framedText(field));
+  return `pf_${Hex.encode(hasher.finish())}`;
 }
 
-export async function lineageKeyBytes(kind: number, body: Uint8Array): Promise<Uint8Array> {
+export function lineageKeyBytes(kind: number, body: Uint8Array): Uint8Array {
   if (kind !== 0 && kind !== 1) fail("outOfRange");
-  const length = new Uint8Array(4);
-  new DataView(length.buffer).setUint32(0, body.length);
-  return await sha256(concat(domain.FIELD_LINEAGE_KEY, Uint8Array.of(kind), length, body));
+  return new Hasher(Domain.FIELD_LINEAGE_KEY).fixed(Uint8Array.of(kind)).bytes(body).finish();
 }
+
+/** A text part of a lineage body: its length as a big-endian u32, then its UTF-8. */
+const framed = (value: string): Uint8Array => {
+  const bytes = framedText(value);
+  const length = new Uint8Array(4);
+  new DataView(length.buffer).setUint32(0, bytes.length);
+  return concat(length, bytes);
+};
 
 /** A field's lineage key, as a byte string. */
-export async function lineageKey(
+export function lineageKey(
   lineage:
     | { kind: "final"; table: string; rowId: string; field: string }
     | { kind: "provisional"; digest: Uint8Array },
-): Promise<string> {
+): string {
   if (lineage.kind === "provisional") {
     if (lineage.digest.length !== 32) fail("invalidLength");
-    return binary(await lineageKeyBytes(1, lineage.digest));
+    return binary(lineageKeyBytes(1, lineage.digest));
   }
   return binary(
-    await lineageKeyBytes(
-      0,
-      concat(framedText(lineage.table), framedText(lineage.rowId), framedText(lineage.field)),
-    ),
+    lineageKeyBytes(0, concat(framed(lineage.table), framed(lineage.rowId), framed(lineage.field))),
   );
 }
 
@@ -151,14 +154,12 @@ const HOSTED_ACTOR_PREFIX = "host";
  * leaf. Its first four bytes spell `host` and its UUID version nibble is zero, so no UUIDv4 a
  * device draws is ever a hosted writer.
  */
-export async function hostedWriter(at: {
-  table: string;
-  rowId: string;
-  field: string;
-}): Promise<string> {
-  const digest = await sha256(
-    concat(domain.HOSTED_WRITER, framedText(at.table), framedText(at.rowId), framedText(at.field)),
-  );
+export function hostedWriter(at: { table: string; rowId: string; field: string }): string {
+  const digest = new Hasher(Domain.HOSTED_WRITER)
+    .bytes(framedText(at.table))
+    .bytes(framedText(at.rowId))
+    .bytes(framedText(at.field))
+    .finish();
   const actor = concat(unbinary(HOSTED_ACTOR_PREFIX), digest.subarray(0, ACTOR_BYTES - 4));
   actor[6] = 0;
   return binary(actor);
@@ -169,7 +170,7 @@ export async function hostedWriter(at: {
  * as wide as a device's effect id, which digests the device's commit under another.
  */
 export const hostedEffect = (group: string): ArrayBuffer =>
-  sha256Sync(concat(domain.HOSTED_EFFECT, unbinary(group))).slice().buffer;
+  new Hasher(Domain.HOSTED_EFFECT).fixed(unbinary(group)).finish().slice().buffer;
 
 /** The actor when it lies in the hosted writer namespace, else `undefined`. */
 export function hostedActor(actorId: string): string | undefined {

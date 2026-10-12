@@ -1,5 +1,3 @@
-use sha2::{Digest, Sha256};
-
 use crate::{sync::Value, ConvexArgs};
 
 /// A wire number: JSON and JavaScript carry every number as a double.
@@ -69,22 +67,15 @@ impl Object {
     }
 }
 
+/// A hosted row's projection as the device adopts it, by a pull or a settlement alike: its table,
+/// its hosted id, and the row, absent once deleted.
 #[must_use]
-pub(crate) fn sha256(bytes: &[u8]) -> storage::Digest {
-    Sha256::digest(bytes).into()
-}
-
-#[must_use]
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
-
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
+pub(crate) fn projection_hash(table: &str, id: &str, row: Option<&Value>) -> storage::Digest {
+    let mut hasher = value::Hasher::new(value::Domain::PROJECTION);
+    hasher.bytes(table.as_bytes()).bytes(id.as_bytes());
+    match row {
+        Some(row) => hasher.fixed(&[1]).fixed(&row.encode()),
+        None => hasher.fixed(&[0]),
+    };
+    hasher.finish()
 }

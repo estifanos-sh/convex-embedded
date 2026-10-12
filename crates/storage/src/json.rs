@@ -282,7 +282,6 @@ fn tagged(out: &mut String, tag: &str, bytes: &[u8]) {
 
 /// A JSON string literal, escaped as `serde_json` escapes it.
 fn string(out: &mut String, text: &str) {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     out.push('"');
     let mut start = 0;
     for (at, byte) in text.bytes().enumerate() {
@@ -300,8 +299,7 @@ fn string(out: &mut String, text: &str) {
         out.push_str(&text[start..at]);
         if escape.is_empty() {
             out.push_str("\\u00");
-            out.push(char::from(HEX[usize::from(byte >> 4)]));
-            out.push(char::from(HEX[usize::from(byte & 0xf)]));
+            value::Hex::push(out, byte);
         } else {
             out.push_str(escape);
         }

@@ -807,20 +807,9 @@ impl From<storage::ResultEntry> for ResultEntry {
                     row_id: member.server_document_id,
                 })
                 .collect(),
-            skeleton_hash: hex(&entry.skeleton_hash),
+            skeleton_hash: value::Hex::encode(&entry.skeleton_hash),
         }
     }
-}
-
-/// A digest as the lowercase hex the binding carries it in.
-fn hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        out.push(char::from(HEX[usize::from(byte >> 4)]));
-        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    out
 }
 
 impl TryFrom<storage::MutationRecord> for MutationRecord {

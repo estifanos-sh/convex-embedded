@@ -8,8 +8,9 @@ import {
 } from "../component/model";
 import { ADMISSION_CODES, type AdmissionCode } from "../merge/refusal";
 import { hashValue } from "../lib/hash";
+import { Domain } from "../lib/domain";
 import { record } from "../lib/record";
-import { unbuffer } from "../merge/identity";
+import { identityKey, unbuffer } from "../merge/identity";
 import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
 import { readWitnessValidator } from "./witness";
 import { revisionValidator } from "../contract/revision";
@@ -266,7 +267,7 @@ export async function identityAttribute(
   ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth">,
 ): Promise<string | null> {
   const identity = await ctx.auth.getUserIdentity();
-  return identity ? await hashValue(identity.tokenIdentifier) : null;
+  return identity ? identityKey(identity.tokenIdentifier) : null;
 }
 
 export function replayFailure(
@@ -334,14 +335,14 @@ export function replayedSettlement(value: unknown): Settlement | undefined {
  * logical one, and the token that ties it to this hosted request. A replicated mutation and the
  * push that forwards to it share the request, so both derive the same token.
  */
-export async function replayHashes(
+export function replayHashes(
   requestId: string,
   functionName: string,
   args: Record<string, unknown>,
   replay: ReplayRequest,
-): Promise<{ fingerprint: string; logicalFingerprint: string; tokenHash: string }> {
-  const [fingerprint, logicalFingerprint, tokenHash] = await Promise.all([
-    hashValue({
+): { fingerprint: string; logicalFingerprint: string; tokenHash: string } {
+  return {
+    fingerprint: hashValue(Domain.VALUE, {
       functionName,
       args,
       inserts: replay.inserts,
@@ -354,8 +355,7 @@ export async function replayHashes(
       revisionCheckpoints: replay.revisionCheckpoints,
       afterImages: replay.afterImages,
     }),
-    hashValue({ functionName, args }),
-    hashValue({ requestId, functionName }),
-  ]);
-  return { fingerprint, logicalFingerprint, tokenHash };
+    logicalFingerprint: hashValue(Domain.VALUE, { functionName, args }),
+    tokenHash: hashValue(Domain.VALUE, { requestId, functionName }),
+  };
 }

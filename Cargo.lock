@@ -1221,7 +1221,6 @@ version = "0.0.0"
 dependencies = [
  "base64",
  "imbl",
- "sha2",
  "value",
 ]
 
@@ -1725,7 +1724,6 @@ dependencies = [
  "base64",
  "futures-channel",
  "futures-util",
- "sha2",
  "storage",
  "thiserror 2.0.21",
  "uuid",
@@ -2010,7 +2008,6 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
- "sha2",
  "thiserror 2.0.21",
  "uuid",
  "value",
@@ -2270,6 +2267,10 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 [[package]]
 name = "value"
 version = "0.0.0"
+dependencies = [
+ "sha2",
+ "xxhash-rust",
+]
 
 [[package]]
 name = "version_check"

@@ -1,6 +1,7 @@
 import { v, type Infer } from "convex/values";
 
-import { sha256Digest } from "../lib/sha";
+import { Hasher } from "../lib/digest";
+import { Domain } from "../lib/domain";
 import { IndexKey } from "../server/key";
 import { internal } from "./_generated/api";
 import { Allowance } from "./allowance";
@@ -304,9 +305,14 @@ export class Fan {
       if (key === undefined) return undefined;
       parts.push(new Uint8Array(key));
     }
-    const topic = sha256Digest(
-      IndexKey.join([IndexKey.encode([shape.table, shape.index]), ...parts.slice(0, shape.length)]),
-    );
+    const topic = new Hasher(Domain.INDEX_TOPIC)
+      .fixed(
+        IndexKey.join([
+          IndexKey.encode([shape.table, shape.index]),
+          ...parts.slice(0, shape.length),
+        ]),
+      )
+      .finish();
     return {
       topic: topic.slice().buffer,
       key: IndexKey.join(parts.slice(shape.length)).slice().buffer,

@@ -4,7 +4,8 @@ import { Value } from "../runtime/value";
 import { base64url, unbase64url } from "./base64";
 import { EmbeddedInvalidArgumentError } from "./error";
 import { record } from "./record";
-import { sha256Text } from "./sha";
+import { Hasher, Hex } from "./digest";
+import { Domain } from "./domain";
 
 /** What a cursor pages: a kind of read, so a cursor of one kind never names a place in another. */
 export type CursorKind = "query" | "revisions" | "devtools";
@@ -32,7 +33,7 @@ export class Cursor {
 
   /** The scope of a read of `kind` described by `read`, as every cursor of that read carries it. */
   static scope(kind: CursorKind, read: string): string {
-    return sha256Text(`${kind}\0${read}`).slice(0, 32);
+    return Hex.encode(new Hasher(Domain.CURSOR_SCOPE).text(kind).text(read).finish()).slice(0, 32);
   }
 
   static at(scope: string, position: readonly CursorEntry[]): Cursor {

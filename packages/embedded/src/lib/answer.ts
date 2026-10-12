@@ -4,7 +4,8 @@ import { Scan } from "../runtime/scan";
 import { Meter } from "../runtime/meter";
 import { Cursor, type CursorEntry } from "./cursor";
 import { EmbeddedInvalidArgumentError } from "./error";
-import { sha256Text } from "./sha";
+import { Hasher, Hex } from "./digest";
+import { Domain } from "./domain";
 
 /** One page a read walked: its rows, whether its range ran out, where it ends and splits. */
 export interface Walk<Row> {
@@ -70,7 +71,7 @@ export class Answer {
 
   /** The name a paginated read's end is pinned under, wherever a cursor names it. */
   static pin(key: string): string {
-    return sha256Text(key);
+    return Hex.encode(new Hasher(Domain.QUERY_KEY).text(key).finish());
   }
 
   /** The end of the done page `key` of a read of `scope` reads, wherever that page first pins. */

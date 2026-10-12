@@ -1,9 +1,10 @@
-import { createHash } from "node:crypto";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { UnpluginOptions } from "unplugin";
 
 import { Shell } from "../browser/shell";
+import { Hasher, Hex } from "../lib/digest";
+import { Domain } from "../lib/domain";
 
 /** One file a build wrote, named by its path under the output directory. */
 export interface ShellFile {
@@ -59,13 +60,13 @@ export class ShellWorker {
       .map((file) => ({ bytes: file.bytes, path: file.path.split("\\").join("/") }))
       .filter((file) => ShellWorker.cached(file.path))
       .sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
-    const version = createHash("sha256");
-    for (const file of kept) {
-      const bytes = typeof file.bytes === "string" ? Buffer.from(file.bytes) : file.bytes;
-      version.update(`${file.path}\0${bytes.byteLength}\n`).update(bytes);
-    }
+    const version = new Hasher(Domain.SHELL);
+    for (const file of kept)
+      version
+        .text(file.path)
+        .bytes(typeof file.bytes === "string" ? new TextEncoder().encode(file.bytes) : file.bytes);
     return worker(
-      version.digest("hex"),
+      Hex.encode(version.finish()),
       kept.map((file) => file.path),
     );
   }
