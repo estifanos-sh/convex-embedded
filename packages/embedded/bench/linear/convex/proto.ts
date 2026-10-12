@@ -73,6 +73,33 @@ export const shout = mutationGeneric({
   },
 });
 
+/**
+ * The keystroke through the sequencer (the spike): the handler reads `B` from the copy at its
+ * base, with the device's merged records still `pending` on top, and the component queues the
+ * compiled write for the sequencer, which places it in a batch of its own transaction.
+ */
+export const enqueue = mutationGeneric({
+  args: { ...keystroke, pending: v.array(v.number()) },
+  handler: async (ctx, { field, writer, base, record, pos, remove, text, pending }) => {
+    const read = await ctx.runQuery(components.embedded.proto.ahead, {
+      field,
+      writer,
+      base,
+      pending,
+    });
+    const chars = Array.from(read.text);
+    chars.splice(Math.min(pos, chars.length), remove, text);
+    return ctx.runMutation(components.embedded.proto.enqueue, {
+      field,
+      writer,
+      record,
+      base: read.text,
+      digest: read.digest,
+      written: chars.join(""),
+    });
+  },
+});
+
 export const stats = queryGeneric({
   args: { field: v.string() },
   handler: (ctx, args) => ctx.runQuery(components.embedded.proto.stats, args),
@@ -84,7 +111,7 @@ export const feed = queryGeneric({
 });
 
 export const open = mutationGeneric({
-  args: { field: v.string() },
+  args: { field: v.string(), writer: v.bytes() },
   handler: (ctx, args) => ctx.runMutation(components.embedded.proto.open, args),
 });
 

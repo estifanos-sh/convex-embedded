@@ -39,6 +39,11 @@ import { Wire } from "./linear/wire";
  *   is still in flight, and its latency runs from its arrival until its push settles. As
  *   `proto-converge`, every device must end equal to the deployment.
  *
+ * With `EMBEDDED_PROTO_SEQUENCER=1` every keystroke goes through the sequencer spike instead
+ * (`proto:enqueue`): its push decides the outcome against `B` from the immutable copy and queues
+ * the record, and a scheduled batch places it. Beside each push's latency the report then gives
+ * each keystroke's canonical latency, until its own entry reached its device through the feed.
+ *
  * A socket the deployment closes because a push lost its optimistic concurrency retries (1013,
  * `OptimisticConcurrencyControlFailure`) is opened again at once, not after the client's
  * reconnect backoff: the push is sent again on the new socket, and its receipt keeps that
@@ -56,6 +61,7 @@ const operations = Number(env.EMBEDDED_LINEAR_OPERATIONS ?? 200);
 const run = Number(env.EMBEDDED_PROTO_RUN ?? 1);
 const out = env.EMBEDDED_LINEAR_OUT;
 const typists = /^proto-typists-(\d+)$/.exec(workload ?? "")?.[1];
+const sequencer = env.EMBEDDED_PROTO_SEQUENCER === "1";
 const stores = env.EMBEDDED_LINEAR_STORES ?? join(process.cwd(), "node_modules/.cache/replication");
 const binary = env.EMBEDDED_PROTO_DEVICE;
 if (url === undefined || workload === undefined || binary === undefined)
@@ -67,6 +73,7 @@ const create = makeFunctionReference<"mutation">("proto:create");
 const seed = makeFunctionReference<"mutation">("proto:seed");
 const type = makeFunctionReference<"mutation">("proto:type");
 const shout = makeFunctionReference<"mutation">("proto:shout");
+const enqueue = makeFunctionReference<"mutation">("proto:enqueue");
 const feed = makeFunctionReference<"query">("proto:feed");
 const open = makeFunctionReference<"mutation">("proto:open");
 const read = makeFunctionReference<"query">("proto:read");
@@ -140,6 +147,9 @@ class Device {
    * write as re-authored.
    */
   readonly images = new Map<string, (string | undefined)[]>();
+  /** When each record's keystroke arrived, until its own entry reaches the device. */
+  readonly #born = new Map<number, number>();
+  readonly #drained: (() => void)[] = [];
   /** Records authored and not yet settled, and those a snapshot re-authored meanwhile. */
   readonly #flight = new Set<number>();
   readonly #reauthored = new Set<number>();
@@ -230,6 +240,7 @@ class Device {
       entries: entries.map(base64),
     });
     if (answered.ok === true) {
+      this.#own(answered.own as number[]);
       const seq = Number(answered.seq);
       if (seq > held.seq) {
         held.seq = seq;
@@ -253,10 +264,11 @@ class Device {
    */
   async install(field: string): Promise<void> {
     const held = this.#fields.get(field)!;
-    const opened = (await this.#client!.mutation(open, { field })) as {
+    const opened = (await this.#client!.mutation(open, { field, writer: this.#writer })) as {
       hold: string;
       seq: number;
       root: ArrayBuffer;
+      through: number;
     };
     const pages: string[] = [];
     for (let after = 0, done = false; !done;) {
@@ -276,13 +288,35 @@ class Device {
       seq: opened.seq,
       pages,
       root: base64(opened.root),
+      through: opened.through,
     });
     await this.#client!.mutation(close, { hold: opened.hold });
+    this.#own(installed.own as number[]);
     for (const counter of this.#flight) this.#reauthored.add(counter);
     this.snapshots += 1;
     held.seq = opened.seq;
     held.len = Number(installed.len);
     this.#subscribe(held);
+  }
+
+  /** Records whose own entries reached the device: their canonical latency ends. */
+  #own(counters: readonly number[]): void {
+    const now = performance.now();
+    for (const counter of counters) {
+      const born = this.#born.get(counter);
+      if (born !== undefined) canonical.push(now - born);
+      this.#born.delete(counter);
+    }
+    if (this.#born.size === 0) for (const resolve of this.#drained.splice(0)) resolve();
+  }
+
+  /**
+   * Resolves once every merged record this device wrote is canonical on it: a queued record's
+   * push answers before the sequencer places it, so the head's seq at that moment is no target.
+   */
+  drained(): Promise<void> {
+    if (this.#born.size === 0) return Promise.resolve();
+    return new Promise((resolve) => this.#drained.push(resolve));
   }
 
   /** Resolves once the feed has brought `field` to `seq`. */
@@ -302,6 +336,7 @@ class Device {
     remove: number,
     text: string,
     handler = type,
+    arrived = performance.now(),
   ): Promise<Settled> {
     const held = this.#fields.get(field)!;
     // The after-image an archive must match, read where the workload can refuse a record.
@@ -310,8 +345,9 @@ class Device {
     const authored = await this.#device.ask({ op: "edit", field, pos, remove, text, image });
     const counter = Number(authored.counter);
     this.#flight.add(counter);
+    this.#born.set(counter, arrived);
     held.len = Number(authored.len);
-    const settled = (await this.#client!.mutation(handler, {
+    const settled = (await this.#client!.mutation(sequencer ? enqueue : handler, {
       field,
       writer: this.#writer,
       base: Number(authored.base),
@@ -319,7 +355,12 @@ class Device {
       pos,
       remove,
       text,
+      ...(sequencer ? { pending: authored.pending } : {}),
     })) as Settled;
+    if (settled.outcome !== "merge") {
+      this.#born.delete(counter);
+      this.#own([]);
+    }
     this.outcomes.set(settled.outcome, (this.outcomes.get(settled.outcome) ?? 0) + 1);
     // Only a merge makes the record canonical: Head, and a run that wrote nothing (`none`), leave
     // the run's write standing, and a record that changed something is archived. A record whose
@@ -337,7 +378,6 @@ class Device {
       field,
       counter,
       merged,
-      seq: settled.seq,
     });
     this.#flight.delete(counter);
     held.len = Number(answered.len);
@@ -388,6 +428,7 @@ async function field(suffix: string): Promise<string> {
 
 const wire = new Wire();
 const latencies: number[] = [];
+const canonical: number[] = [];
 const extra: Record<string, unknown> = {};
 let started = 0;
 let expected = operations;
@@ -417,6 +458,7 @@ if (workload === "proto-keystrokes") {
     await device.type(x, device.len(x), 0, "d");
     latencies.push(performance.now() - sent);
   }
+  await device.drained();
   await device.reach(x, (await head(x)).seq);
 } else if (workload === "proto-catch-up") {
   const x = await field("x");
@@ -428,6 +470,7 @@ if (workload === "proto-keystrokes") {
   await reader.open([x]);
   await reader.close();
   for (let at = 0; at < operations; at += 1) await writer.type(x, writer.len(x), 0, "d");
+  await Promise.all(devices.map((device) => device.drained()));
   const target = (await head(x)).seq;
   begin();
   await reader.open([x]);
@@ -462,6 +505,7 @@ if (workload === "proto-keystrokes") {
       }
     }),
   );
+  await Promise.all(devices.map((device) => device.drained()));
   const target = (await head(x)).seq;
   await Promise.all(devices.map((device) => device.reach(x, target)));
   expected = operations * devices.length;
@@ -492,9 +536,11 @@ if (workload === "proto-keystrokes") {
         const back = cursor > 0 && pick(9) === 0;
         const arrived = performance.now();
         typed.push(
-          device.type(x, back ? cursor - 1 : cursor, back ? 1 : 0, back ? "" : text).then(() => {
-            latencies.push(performance.now() - arrived);
-          }),
+          device
+            .type(x, back ? cursor - 1 : cursor, back ? 1 : 0, back ? "" : text, type, arrived)
+            .then(() => {
+              latencies.push(performance.now() - arrived);
+            }),
         );
         cursor += back ? -1 : 1;
       }
@@ -502,6 +548,7 @@ if (workload === "proto-keystrokes") {
     }),
   );
   const typed = performance.now();
+  await Promise.all(devices.map((device) => device.drained()));
   const target = (await head(x)).seq;
   await Promise.all(devices.map((device) => device.reach(x, target)));
   extra.convergeMs = performance.now() - typed;
@@ -527,6 +574,7 @@ if (workload === "proto-keystrokes") {
       for (let at = 0; at < operations; at += 1) await b.type(x, pick(b.len(x)), 0, "b");
     })(),
   ]);
+  await Promise.all(devices.map((device) => device.drained()));
   for (const into of [x, y]) {
     const target = (await head(into)).seq;
     await a.reach(into, target);
@@ -601,16 +649,19 @@ const row: Row = {
   io: undefined,
   memory: { process: Footprint.read() },
 };
-const sorted = [...latencies].sort((a, b) => a - b);
-const quantile = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
+const quantiles = (values: readonly number[]) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
+  return { p50: at(0.5), p90: at(0.9), p99: at(0.99) };
+};
 const report = {
   browser: "node",
   rows: [row],
   timed: [epoch(started), epoch(ended)],
   wire: { sent: wire.sent, received: wire.received },
-  ...(sorted.length === 0
-    ? {}
-    : { latency: { p50: quantile(0.5), p90: quantile(0.9), p99: quantile(0.99) } }),
+  sequencer,
+  ...(latencies.length === 0 ? {} : { latency: quantiles(latencies) }),
+  ...(canonical.length === 0 ? {} : { canonical: quantiles(canonical) }),
   closes: devices.reduce((sum, device) => sum + device.closes, 0),
   conflicts: devices.reduce((sum, device) => sum + device.conflicts, 0),
   outcomes,
@@ -624,7 +675,7 @@ if (out !== undefined) {
   await writeFile(path, JSON.stringify(report, null, 2));
 }
 console.info(
-  `proto bench ${workload}: ${ms.toFixed(1)} ms over ${expected} edits ${JSON.stringify({ outcomes, latency: report.latency, closes: report.closes, conflicts: report.conflicts, checks, pages })}`,
+  `proto bench ${workload}: ${ms.toFixed(1)} ms over ${expected} edits ${JSON.stringify({ outcomes, latency: report.latency, canonical: report.canonical, closes: report.closes, conflicts: report.conflicts, checks, pages })}`,
 );
 const converged = checks.every(
   (check) =>

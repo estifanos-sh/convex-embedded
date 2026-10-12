@@ -54,7 +54,70 @@ export default defineSchema({
     floor: v.number(),
     /** The deployment writer's next clock in this field, which Head outcomes mint from. */
     clock: v.number(),
+    /**
+     * The sequencer's copy of the text: batches sequenced, span bytes since the newest base, and
+     * the bases kept, oldest first (`protoSpans`, `protoBases`).
+     */
+    spans: v.optional(
+      v.object({
+        batches: v.number(),
+        weight: v.number(),
+        bases: v.array(v.object({ seq: v.number(), batch: v.number() })),
+      }),
+    ),
   }).index("by_field", ["field"]),
+  /**
+   * A record a push compiled and the sequencer has yet to place, or has placed: immutable, so a
+   * later push of its replica reads it without conflicting with anything (the sequencer spike).
+   */
+  protoRecords: defineTable({
+    field: v.string(),
+    writer: v.bytes(),
+    hex: v.string(),
+    counter: v.number(),
+    base: v.number(),
+    clock: v.number(),
+    merged: v.boolean(),
+    changes: v.bytes(),
+    removed: v.string(),
+  }).index("by_hex_and_counter", ["hex", "counter"]),
+  /**
+   * Whether a field's sequencer chain is running: one run at a time, so runs never conflict with
+   * each other. Only a wake reads it, never a push, and a wake that finds it running writes
+   * nothing.
+   */
+  protoSequencers: defineTable({
+    field: v.string(),
+    running: v.boolean(),
+  }).index("by_field", ["field"]),
+  /** Records waiting for the sequencer, in arrival order. */
+  protoQueue: defineTable({
+    field: v.string(),
+    record: v.id("protoRecords"),
+  }).index("by_field", ["field"]),
+  /**
+   * The text copy as immutable documents keyed by batch: level 0 a sequencer batch's composed
+   * change, level L the composition of 16 consecutive level L−1 spans; `from` and `to` are the
+   * seqs before and after it.
+   */
+  protoSpans: defineTable({
+    field: v.string(),
+    level: v.number(),
+    index: v.number(),
+    from: v.number(),
+    to: v.number(),
+    delta: v.bytes(),
+  })
+    .index("by_field_and_level_and_index", ["field", "level", "index"])
+    .index("by_field_and_level_and_to", ["field", "level", "to"]),
+  /** The whole text after `batch` batches (at `seq`), in parts. */
+  protoBases: defineTable({
+    field: v.string(),
+    seq: v.number(),
+    batch: v.number(),
+    part: v.number(),
+    text: v.string(),
+  }).index("by_field_and_seq_and_part", ["field", "seq", "part"]),
   /** Pages superseded while a snapshot held the tree, collected once no hold remains. */
   protoGarbage: defineTable({
     field: v.string(),
@@ -95,7 +158,9 @@ export default defineSchema({
     entry: v.bytes(),
     erased: v.string(),
     length: v.number(),
-  }).index("by_field_and_seq", ["field", "seq"]),
+  })
+    .index("by_field_and_seq", ["field", "seq"])
+    .index("by_field_and_writer_and_seq", ["field", "writer", "seq"]),
   protoReplicas: defineTable({
     writer: v.string(),
     readyThrough: v.number(),

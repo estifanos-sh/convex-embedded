@@ -26,6 +26,79 @@ fn number(value: &Json) -> u32 {
         .unwrap_or(0)
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "it maps `Result` errors, which `map_err` hands over by value"
+)]
+fn failed(error: proto::Error) -> String {
+    format!("{error:?}")
+}
+
+fn edit(device: &mut Device, field: &str, command: &Json) -> Result<Json, String> {
+    let record = device
+        .edit(
+            field,
+            number(&command["pos"]),
+            number(&command["remove"]),
+            command["text"].as_str().unwrap_or(""),
+        )
+        .map_err(failed)?;
+    let image = command["image"]
+        .as_bool()
+        .unwrap_or(false)
+        .then(|| device.text(field));
+    let mut pending = device.pending(field).map_err(failed)?;
+    pending.retain(|counter| *counter != record.counter);
+    Ok(json!({
+        "counter": record.counter,
+        "base": record.base,
+        "pending": pending,
+        "record": STANDARD.encode(record.encode()),
+        "len": device.len(field),
+        "changes": record.changes.len(),
+        "text": image,
+    }))
+}
+
+fn answer(device: &mut Device, field: &str, command: &Json) -> Result<Json, String> {
+    let mut entries = Vec::new();
+    for entry in command["entries"].as_array().ok_or("no entries")? {
+        entries.push(Entry::decode(&bytes(entry)?).map_err(|error| format!("{error:?}"))?);
+    }
+    match device.answer(field, &entries) {
+        Ok(own) => Ok(json!({ "ok": true, "seq": device.seq(field).map_err(failed)?, "own": own })),
+        Err(proto::Error::Gap { holds, answer }) => {
+            Ok(json!({ "ok": false, "gap": true, "holds": holds, "answer": answer }))
+        }
+        Err(error) => Ok(json!({ "ok": false, "error": format!("{error:?}") })),
+    }
+}
+
+fn snapshot(device: &mut Device, field: &str, command: &Json) -> Result<Json, String> {
+    let mut pages = Vec::new();
+    for page in command["pages"].as_array().ok_or("no pages")? {
+        pages.push(bytes(page)?);
+    }
+    let root: [u8; 32] = bytes(&command["root"])?
+        .try_into()
+        .map_err(|_| "a root is 32 bytes")?;
+    let held = device
+        .snapshot(
+            field,
+            command["seq"].as_u64().unwrap_or(0),
+            &pages,
+            root,
+            command["through"].as_u64(),
+        )
+        .map_err(failed)?;
+    Ok(json!({
+        "ok": true,
+        "seq": device.seq(field).map_err(failed)?,
+        "len": device.len(field),
+        "own": held,
+    }))
+}
+
 fn handle(device: &mut Option<Device>, command: &Json) -> Result<Json, String> {
     let op = command["op"].as_str().unwrap_or("");
     if op == "open" {
@@ -41,66 +114,17 @@ fn handle(device: &mut Option<Device>, command: &Json) -> Result<Json, String> {
     }
     let device = device.as_mut().ok_or("not open")?;
     let field = command["field"].as_str().unwrap_or("");
-    let failed = |error: proto::Error| format!("{error:?}");
     match op {
         "seq" => Ok(json!({ "ok": true, "seq": device.seq(field).map_err(failed)? })),
-        "edit" => {
-            let record = device
-                .edit(
-                    field,
-                    number(&command["pos"]),
-                    number(&command["remove"]),
-                    command["text"].as_str().unwrap_or(""),
-                )
-                .map_err(failed)?;
-            let image = command["image"]
-                .as_bool()
-                .unwrap_or(false)
-                .then(|| device.text(field));
-            Ok(json!({
-                "counter": record.counter,
-                "base": record.base,
-                "record": STANDARD.encode(record.encode()),
-                "len": device.len(field),
-                "changes": record.changes.len(),
-                "text": image,
-            }))
-        }
-        "answer" => {
-            let mut entries = Vec::new();
-            for entry in command["entries"].as_array().ok_or("no entries")? {
-                entries.push(Entry::decode(&bytes(entry)?).map_err(|error| format!("{error:?}"))?);
-            }
-            match device.answer(field, &entries) {
-                Ok(()) => Ok(json!({ "ok": true, "seq": device.seq(field).map_err(failed)? })),
-                Err(proto::Error::Gap { holds, answer }) => {
-                    Ok(json!({ "ok": false, "gap": true, "holds": holds, "answer": answer }))
-                }
-                Err(error) => Ok(json!({ "ok": false, "error": format!("{error:?}") })),
-            }
-        }
-        "snapshot" => {
-            let mut pages = Vec::new();
-            for page in command["pages"].as_array().ok_or("no pages")? {
-                pages.push(bytes(page)?);
-            }
-            let root: [u8; 32] = bytes(&command["root"])?
-                .try_into()
-                .map_err(|_| "a root is 32 bytes")?;
-            device
-                .snapshot(field, command["seq"].as_u64().unwrap_or(0), &pages, root)
-                .map_err(failed)?;
-            Ok(
-                json!({ "ok": true, "seq": device.seq(field).map_err(failed)?, "len": device.len(field) }),
-            )
-        }
+        "edit" => edit(device, field, command),
+        "answer" => answer(device, field, command),
+        "snapshot" => snapshot(device, field, command),
         "settle" => {
             device
                 .settle(
                     field,
                     command["counter"].as_u64().unwrap_or(0),
                     command["merged"].as_bool().unwrap_or(true),
-                    command["seq"].as_u64().unwrap_or(0),
                 )
                 .map_err(failed)?;
             Ok(json!({ "ok": true, "len": device.len(field) }))

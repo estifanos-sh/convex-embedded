@@ -53,6 +53,21 @@ export interface Logged {
   readonly length: number;
 }
 
+/** A record's write as the push compiled it against `B`: what its sequencing applies. */
+export interface Compiled {
+  readonly merged: boolean;
+  /** The record's changes when merged, else the run's own (`compile(B, W)`). */
+  readonly changes: readonly Change[];
+  /** The text `changes`' deletes take from `B`. */
+  readonly removed: string;
+}
+
+/** A merged record of the pushing writer the canonical state at its record's base lacks. */
+export interface Pending extends Compiled {
+  readonly base: number;
+  readonly clock: number;
+}
+
 /** What a commit writes: its outcome, the log row, and its change to the head's text. */
 export interface Committed {
   readonly merged: boolean;
@@ -214,6 +229,16 @@ export class Logs implements Source<Element>, Entries {
     return this.#frontier;
   }
 
+  /**
+   * A merged record of this writer that no loaded entry holds yet, authored at `base`: past every
+   * canonical seq, so every version from here on carries it.
+   */
+  pending(base: number, edits: readonly Edit<Element>[]): number | undefined {
+    const last = this.add(this.version(base), edits);
+    if (last !== undefined) this.#own.push([Number.POSITIVE_INFINITY, last]);
+    return last;
+  }
+
   /** canonical(seq) and this writer's own entries past it. */
   version(seq: number): readonly number[] {
     const own = this.#own.filter(([at]) => at > seq).map(([, last]) => last);
@@ -362,25 +387,53 @@ export class Push {
     return rendered.map((element) => element.ch).join("");
   }
 
+  /**
+   * The handler's write `written` against `base`, the `B` it read, compiled: merged when it
+   * reproduces the record's changes byte for byte, a Head of the run's own changes otherwise, and
+   * nothing when it writes `B` unchanged.
+   */
+  static compile(record: Record, base: string, written: string): Compiled | undefined {
+    const changes = Diff.changes(base, written);
+    if (changes.length === 0) return undefined;
+    return {
+      merged: equal(Record.changes(changes), Record.changes(record.changes)),
+      changes,
+      removed: Diff.removed(base, changes),
+    };
+  }
+
   /** Commit `record`, whose handler wrote `written` against `base`, the `B` it read. */
   async commit(record: Record, base: string, written: string): Promise<Committed | undefined> {
-    const compiled = Diff.changes(base, written);
-    if (compiled.length === 0) return undefined;
-    const bytes = Record.changes(compiled);
-    const merged = equal(bytes, Record.changes(record.changes));
+    const compiled = Push.compile(record, base, written);
+    return compiled === undefined
+      ? undefined
+      : await this.sequence(record.counter, record.base, record.clock, compiled);
+  }
+
+  /**
+   * Sequence a compiled record at the head: its changes, or for a Head the run's, merged with every
+   * other writer's entry since its base on this writer's branch, emitted as the next canonical
+   * entry with the ids its ops expect and mint.
+   */
+  async sequence(
+    counter: number,
+    base: number,
+    clock: number,
+    compiled: Compiled,
+  ): Promise<Committed> {
+    const { merged, changes, removed } = compiled;
+    const bytes = Record.changes(changes);
     const seq = this.seq + 1;
     const author = merged ? this.writer : Writer.deployment().bytes;
-    const counter = merged ? record.counter : seq;
     const writer = new Writer(author);
-    const removed = Diff.removed(base, compiled);
-    const first = new Scalar(writer, merged ? record.clock : this.clock);
-    const authored = edits(compiled, removed, minting(first, compiled));
+    const first = new Scalar(writer, merged ? clock : this.clock);
+    const authored = edits(changes, removed, minting(first, changes));
     let outs: Out<Element>[];
     const logs = this.#logs;
     if (logs === undefined) outs = authored.map((edit) => Push.#out(edit));
     else {
       outs = [];
-      const last = logs.add(logs.version(record.base), authored);
+      const last = logs.add(logs.version(base), authored);
       if (last !== undefined)
         Walker.merge(logs, logs.frontier, { root: this.#length }, [last], outs);
     }
@@ -393,18 +446,18 @@ export class Push {
       erased += text;
       delta = delta.compose(Delta.of(Push.changes([op])[0] as Change));
     }
-    const entry = new Entry(seq, writer, counter, this.tree.root, ops);
+    const entry = new Entry(seq, writer, merged ? counter : seq, this.tree.root, ops);
     const exact = equal(Record.changes(Push.changes(ops)), bytes);
     return {
       merged,
-      minted: merged ? 0 : Record.minted(compiled),
+      minted: merged ? 0 : Record.minted(changes),
       entry,
       delta,
       logged: {
         seq,
-        base: record.base,
+        base,
         writer: author,
-        counter,
+        counter: merged ? counter : seq,
         changes: merged && !exact ? bytes : undefined,
         removed: merged && removed !== erased ? removed : undefined,
         entry: entry.encode(),
@@ -412,6 +465,43 @@ export class Push {
         length: this.tree.count,
       },
     };
+  }
+
+  /**
+   * `B` for a record on `base` whose writer has merged records the canonical state at `base`
+   * does not hold yet (`pending`, in counter order, queued or sequenced past it): canonical(base)
+   * is `text`, and `branch` holds the log through `base` from the oldest base in play.
+   */
+  static ahead(
+    writer: Uint8Array,
+    base: number,
+    text: string,
+    branch: Branch,
+    pending: readonly Pending[],
+  ): string {
+    const logs = new Logs(new Writer(writer).hex, branch.floor, branch.logged);
+    let last: number | undefined;
+    for (const record of pending)
+      last =
+        logs.pending(
+          record.base,
+          edits(
+            record.changes,
+            record.removed,
+            minting(new Scalar(new Writer(writer), record.clock), record.changes),
+          ),
+        ) ?? last;
+    if (last === undefined) return text;
+    // The pending records are the only events past the canonical frontier, so the merge replays
+    // the canonical ones over the placeholder and emits these as ops on canonical(base)'s text.
+    const outs: Out<Element>[] = [];
+    Walker.merge(logs, logs.frontier, { root: branch.length }, [last], outs);
+    const chars = Array.from(text);
+    for (const out of outs)
+      if (out.kind === "insert")
+        chars.splice(out.pos, 0, ...out.content.map((element) => element.ch));
+      else chars.splice(out.pos, out.len);
+    return chars.join("");
   }
 
   static #out(edit: Edit<Element>): Out<Element> {

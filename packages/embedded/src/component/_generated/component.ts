@@ -24,6 +24,18 @@ import type { FunctionReference } from "convex/server";
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
     proto: {
+      ahead: FunctionReference<
+        "query",
+        "internal",
+        {
+          base: number;
+          field: string;
+          pending: Array<number>;
+          writer: ArrayBuffer;
+        },
+        { digest: string; text: string },
+        Name
+      >;
       close: FunctionReference<
         "mutation",
         "internal",
@@ -54,6 +66,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null,
         Name
       >;
+      enqueue: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          base: string;
+          digest: string;
+          field: string;
+          record: ArrayBuffer;
+          writer: ArrayBuffer;
+          written: string;
+        },
+        { outcome: string; readyThrough: number; seq: number },
+        Name
+      >;
       feed: FunctionReference<
         "query",
         "internal",
@@ -64,8 +90,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       open: FunctionReference<
         "mutation",
         "internal",
-        { field: string },
-        { count: number; hold: string; root: ArrayBuffer; seq: number },
+        { field: string; writer: ArrayBuffer },
+        {
+          count: number;
+          hold: string;
+          root: ArrayBuffer;
+          seq: number;
+          through: number;
+        },
         Name
       >;
       prepare: FunctionReference<

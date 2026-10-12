@@ -58,6 +58,11 @@ export const embeddedManifest = {
       placement: "remote",
       visibility: "public",
     },
+    enqueue: {
+      kind: "mutation",
+      placement: "remote",
+      visibility: "public",
+    },
     feed: {
       kind: "query",
       placement: "remote",

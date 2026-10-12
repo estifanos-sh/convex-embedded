@@ -2,15 +2,23 @@ import { v } from "convex/values";
 
 import { EmbeddedInvariantError } from "../lib/error";
 import { sha256Bytes } from "../lib/sha";
-import { Delta } from "../sequence/proto/delta";
+import { getWallTime, wait as delay } from "../lib/time";
+import { Delta, scalars } from "../sequence/proto/delta";
 import { Scalar, Writer } from "../sequence/proto/id";
-import { Record } from "../sequence/proto/op";
+import { Entry, Record } from "../sequence/proto/op";
 import { Page, Tree } from "../sequence/proto/pages";
-import { type Branch, Handoff, type Logged, Push } from "../sequence/proto/push";
+import { type Branch, Handoff, type Logged, type Pending, Push } from "../sequence/proto/push";
 import { Digest, Run } from "../sequence/proto/visible";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalMutation, type MutationCtx, mutation, query, type QueryCtx } from "./server";
+import {
+  internalAction,
+  internalMutation,
+  type MutationCtx,
+  mutation,
+  query,
+  type QueryCtx,
+} from "./server";
 
 // Protocol v19's prototype push, feed and snapshot for text fields (`sequence/proto`). A record's
 // handler runs in the application, between `prepare`, which answers the base `B` it reads, and
@@ -108,7 +116,7 @@ class Fields {
         .query("protoLog")
         .withIndex("by_field_and_seq", (q) => q.eq("field", field).gt("seq", base))
         .collect()
-    ).map((row) => Fields.#logged(row));
+    ).map((row) => Fields.logged(row));
     const floor = Push.floor(writer, base, past);
     // A base whose log is collected cannot be rendered: the handler reads the head (§4.4 row 9).
     if (floor - 1 < doc.floor) return undefined;
@@ -125,13 +133,13 @@ class Fields {
             .lte("seq", base),
         )
         .collect()
-    ).map((row) => Fields.#logged(row));
+    ).map((row) => Fields.logged(row));
     const length =
       below[0]?.seq === floor - 1 ? below[0].length : floor - 1 === 0 ? doc.initial : 0;
     return { length, logged: [...below.filter((entry) => entry.seq >= floor), ...past], floor };
   }
 
-  static #logged(row: Doc<"protoLog">): Logged {
+  static logged(row: Doc<"protoLog">): Logged {
     return {
       seq: row.seq,
       base: row.base,
@@ -226,12 +234,17 @@ class Writes extends Fields {
       doc.floor,
       Math.min(checkpoints.length === 2 ? (checkpoints[0] ?? 0) : 0, doc.pinned ?? Infinity),
     );
+    return { since, checkpoints, ...(await this.drop(doc, floor, PAY)) };
+  }
+
+  /** Raise the log's floor to `floor` and drop at most `limit` rows below it. */
+  async drop(doc: Field, floor: number, limit: number): Promise<Partial<Field>> {
     const dead = await this.db
       .query("protoLog")
       .withIndex("by_field_and_seq", (q) => q.eq("field", doc.field).lt("seq", floor))
-      .take(PAY);
+      .take(limit);
     for (const row of dead) await this.db.delete(row._id);
-    return { since, checkpoints, floor, dropped: doc.dropped + dead.length };
+    return { floor, dropped: doc.dropped + dead.length };
   }
 
   /** Delete up to `COLLECT` queued garbage pages; answers whether any remain. */
@@ -330,6 +343,255 @@ class Writes extends Fields {
   }
 }
 
+/** Spans of one level that compose into one of the next. */
+const SPAN = 16;
+/** Queued records one sequencer batch places at most. */
+const BATCH = 64;
+/**
+ * How long before its run began a record must have been queued for the run to take it. A queued
+ * record's `_creationTime` is its push's begin time, so a push still committing can queue below
+ * a run's bound; past this age none is, and the run's read of the queue conflicts with no push.
+ * It decides only which batch places a record, never its outcome.
+ */
+const SETTLE = 40;
+
+/** Spans and bases a batch collects below the oldest base it keeps, at most. */
+const SWEEP = 8;
+
+/**
+ * The sequencer's copy of a field's text, as immutable documents a push reads without conflicting
+ * with the sequencer that writes past them: bases (the whole text after a batch), level-0 spans
+ * (one batch's composed change, keyed by its index and the seqs it runs between), and level-L
+ * spans composing 16 consecutive level L−1 spans. canonical(S) is the newest base at or below
+ * S, the cover of the whole batches past it (at most 15 spans a level), and the log rows of the
+ * batch S falls inside. Every range a push reads ends at a document that exists before it.
+ */
+class Copy {
+  constructor(
+    protected readonly db: QueryCtx["db"],
+    protected readonly field: string,
+  ) {}
+
+  /** The batches `[from, to)` as the fewest aligned spans, in order: `[level, index]`. */
+  static cover(from: number, to: number): [number, number][] {
+    const out: [number, number][] = [];
+    let at = from;
+    while (at < to) {
+      let size = 1;
+      let level = 0;
+      while (at % (size * SPAN) === 0 && at + size * SPAN <= to) {
+        size *= SPAN;
+        level++;
+      }
+      out.push([level, at / size]);
+      at += size;
+    }
+    return out;
+  }
+
+  async #base(seq: number): Promise<{ seq: number; batch: number; text: string } | undefined> {
+    const newest = await this.db
+      .query("protoBases")
+      .withIndex("by_field_and_seq_and_part", (q) => q.eq("field", this.field).lte("seq", seq))
+      .order("desc")
+      .first();
+    if (newest === null) return undefined;
+    const parts = await this.db
+      .query("protoBases")
+      .withIndex("by_field_and_seq_and_part", (q) =>
+        q.eq("field", this.field).eq("seq", newest.seq),
+      )
+      .collect();
+    return { seq: newest.seq, batch: newest.batch, text: parts.map((part) => part.text).join("") };
+  }
+
+  async #span(level: number, index: number): Promise<Doc<"protoSpans">> {
+    const span = await this.db
+      .query("protoSpans")
+      .withIndex("by_field_and_level_and_index", (q) =>
+        q.eq("field", this.field).eq("level", level).eq("index", index),
+      )
+      .unique();
+    if (span === null) throw new EmbeddedInvariantError("proto: a span the cover names");
+    return span;
+  }
+
+  /** canonical(seq), or nothing once the bases at or below it are collected. */
+  async text(seq: number): Promise<string | undefined> {
+    const base = await this.#base(seq);
+    if (base === undefined) return undefined;
+    if (base.seq === seq) return base.text;
+    const holding = await this.db
+      .query("protoSpans")
+      .withIndex("by_field_and_level_and_to", (q) =>
+        q.eq("field", this.field).eq("level", 0).gte("to", seq),
+      )
+      .first();
+    if (holding === null) throw new EmbeddedInvariantError("proto: a seq past every batch");
+    const end = holding.to === seq ? holding.index + 1 : holding.index;
+    const spans = await Promise.all(
+      Copy.cover(base.batch, end).map(([level, index]) => this.#span(level, index)),
+    );
+    let delta = new Delta();
+    for (const span of spans) delta = delta.compose(Delta.decode(bytes(span.delta)));
+    if (holding.to !== seq)
+      for (const row of await this.db
+        .query("protoLog")
+        .withIndex("by_field_and_seq", (q) =>
+          q.eq("field", this.field).gt("seq", holding.from).lte("seq", seq),
+        )
+        .collect())
+        for (const change of Push.changes(Entry.decode(bytes(row.entry)).ops))
+          delta = delta.compose(Delta.of(change));
+    return delta.apply(base.text);
+  }
+}
+
+/** The copy as the sequencer and the seed write it. */
+class Spans extends Copy {
+  constructor(
+    protected override readonly db: MutationCtx["db"],
+    field: string,
+  ) {
+    super(db, field);
+  }
+
+  /** Write `text` as the base after `batch` batches, at `seq`. */
+  async base(seq: number, batch: number, text: string): Promise<void> {
+    const db = this.db;
+    let at = 0;
+    for (let part = 0; part === 0 || at < text.length; part++) {
+      let end = Math.min(at + PART, text.length);
+      const code = text.charCodeAt(end - 1);
+      if (end < text.length && code >= 0xd800 && code < 0xdc00) end--;
+      await db.insert("protoBases", {
+        field: this.field,
+        seq,
+        batch,
+        part,
+        text: text.slice(at, end),
+      });
+      at = end;
+    }
+  }
+
+  /**
+   * Append batch `index`, from seq `from` to `to`, and compose every level it completes. Answers
+   * the bytes of its level-0 span.
+   */
+  async append(index: number, from: number, to: number, delta: Delta): Promise<number> {
+    const db = this.db;
+    const encoded = delta.encode();
+    await db.insert("protoSpans", {
+      field: this.field,
+      level: 0,
+      index,
+      from,
+      to,
+      delta: buffer(encoded),
+    });
+    for (let level = 1, size = SPAN; (index + 1) % size === 0; level++, size *= SPAN) {
+      const lower = (index + 1) / (size / SPAN);
+      const parts = await db
+        .query("protoSpans")
+        .withIndex("by_field_and_level_and_index", (q) =>
+          q
+            .eq("field", this.field)
+            .eq("level", level - 1)
+            .gte("index", lower - SPAN)
+            .lt("index", lower),
+        )
+        .collect();
+      let composed = new Delta();
+      for (const part of parts) composed = composed.compose(Delta.decode(bytes(part.delta)));
+      await db.insert("protoSpans", {
+        field: this.field,
+        level,
+        index: (index + 1) / size - 1,
+        from: parts[0]?.from ?? from,
+        to,
+        delta: buffer(composed.encode()),
+      });
+    }
+    return encoded.length;
+  }
+
+  /** Delete up to `SWEEP` spans and base parts no kept base reaches: those below `batch`. */
+  async sweep(batch: number, seq: number): Promise<number> {
+    const db = this.db;
+    let left = SWEEP;
+    for (let level = 0, size = 1; left > 0 && size <= batch; level++, size *= SPAN) {
+      const dead = await db
+        .query("protoSpans")
+        .withIndex("by_field_and_level_and_index", (q) =>
+          q
+            .eq("field", this.field)
+            .eq("level", level)
+            .lt("index", Math.floor(batch / size)),
+        )
+        .take(left);
+      for (const span of dead) await db.delete(span._id);
+      left -= dead.length;
+    }
+    if (left > 0)
+      for (const part of await db
+        .query("protoBases")
+        .withIndex("by_field_and_seq_and_part", (q) => q.eq("field", this.field).lt("seq", seq))
+        .take(left)) {
+        await db.delete(part._id);
+        left--;
+      }
+    return SWEEP - left;
+  }
+}
+
+/**
+ * The log rows one sequencer batch reads, contiguous from the lowest seq a record's branch needed
+ * through the head, with the rows the batch appends.
+ */
+class Rows {
+  #rows: Logged[] = [];
+  #start: number;
+
+  constructor(
+    private readonly db: QueryCtx["db"],
+    private readonly field: string,
+    head: number,
+  ) {
+    this.#start = head + 1;
+  }
+
+  async #load(from: number): Promise<void> {
+    if (from >= this.#start) return;
+    const earlier = (
+      await this.db
+        .query("protoLog")
+        .withIndex("by_field_and_seq", (q) =>
+          q.eq("field", this.field).gte("seq", from).lt("seq", this.#start),
+        )
+        .collect()
+    ).map((row) => Fields.logged(row));
+    this.#rows = [...earlier, ...this.#rows];
+    this.#start = from;
+  }
+
+  /** The rows past `seq`. */
+  async since(seq: number): Promise<Logged[]> {
+    await this.#load(seq + 1);
+    return this.#rows.filter((row) => row.seq > seq);
+  }
+
+  /** The row at `seq`, when the log keeps it. */
+  async at(seq: number): Promise<Logged | undefined> {
+    await this.#load(seq);
+    return this.#rows.find((row) => row.seq === seq);
+  }
+
+  append(row: Logged): void {
+    this.#rows.push(row);
+  }
+}
+
 const SAMPLE = "abcdefghijklmnopqrstuvwxyz ";
 
 export const create = mutation({
@@ -356,7 +618,10 @@ export const create = mutation({
       since: 0,
       floor: 0,
       clock: 0,
+      spans: { batches: 0, weight: 0, bases: [{ seq: 0, batch: 0 }] },
     });
+    await new Spans(ctx.db, field).base(0, 0, "");
+    await ctx.db.insert("protoSequencers", { field, running: false });
     return null;
   },
 });
@@ -389,7 +654,14 @@ export const seed = mutation({
     const tree = writes.tree(doc.field, doc.top, doc.count);
     await tree.replace(doc.count, doc.count, runs);
     const patch = await writes.pages(doc, tree);
-    const copy = await writes.rebase(field, (await writes.text(doc)) + text);
+    const whole = (await writes.text(doc)) + text;
+    const copy = await writes.rebase(field, whole);
+    for (const part of await ctx.db
+      .query("protoBases")
+      .withIndex("by_field_and_seq_and_part", (q) => q.eq("field", field).eq("seq", 0))
+      .collect())
+      await ctx.db.delete(part._id);
+    await new Spans(ctx.db, field).base(0, 0, whole);
     await ctx.db.patch(doc._id, { ...patch, ...copy, initial: tree.count });
     return { count: tree.count, pages: patch.pages ?? 0 };
   },
@@ -531,6 +803,316 @@ export const commit = mutation({
   },
 });
 
+/**
+ * `B` for a record queued for the sequencer (the spike): canonical(base) from the immutable copy,
+ * and the writer's `pending` records (its merged records canonical(base) lacks, by counter) on
+ * top, so the read conflicts with no other push and with no sequencer batch.
+ */
+export const ahead = query({
+  args: { field: v.string(), writer: v.bytes(), base: v.number(), pending: v.array(v.number()) },
+  returns: v.object({ text: v.string(), digest: v.string() }),
+  handler: async (ctx, { field, writer, base, pending }) => {
+    const text = await new Copy(ctx.db, field).text(base);
+    if (text === undefined)
+      throw new EmbeddedInvariantError("proto: a base below the copy's oldest");
+    const hex = new Writer(bytes(writer)).hex;
+    const records: Pending[] = [];
+    for (const counter of pending) {
+      const record = await ctx.db
+        .query("protoRecords")
+        .withIndex("by_hex_and_counter", (q) => q.eq("hex", hex).eq("counter", counter))
+        .unique();
+      if (record !== null && record.field === field && record.merged)
+        records.push({
+          merged: true,
+          base: record.base,
+          clock: record.clock,
+          changes: Record.parse(bytes(record.changes)),
+          removed: record.removed,
+        });
+    }
+    if (records.length === 0) return { text, digest: handoff(text, undefined) };
+    const from = Math.min(...records.map((record) => record.base));
+    const rows = (
+      await ctx.db
+        .query("protoLog")
+        .withIndex("by_field_and_seq", (q) => q.eq("field", field).gt("seq", from).lte("seq", base))
+        .collect()
+    ).map((row) => Fields.logged(row));
+    const floor = Push.floor(bytes(writer), from, rows);
+    const below =
+      floor - 1 === base
+        ? []
+        : (
+            await ctx.db
+              .query("protoLog")
+              .withIndex("by_field_and_seq", (q) =>
+                q
+                  .eq("field", field)
+                  .gte("seq", floor - 1)
+                  .lte("seq", from),
+              )
+              .collect()
+          ).map((row) => Fields.logged(row));
+    let length: number | undefined;
+    if (floor - 1 === base) length = scalars(text);
+    else if (below[0]?.seq === floor - 1) length = below[0].length;
+    else if (floor - 1 === 0) length = scalars((await new Copy(ctx.db, field).text(0)) ?? "");
+    if (length === undefined) throw new EmbeddedInvariantError("proto: a branch below the log");
+    const logged = [...below.filter((row) => row.seq >= floor), ...rows];
+    const ahead = Push.ahead(bytes(writer), base, text, { length, logged, floor }, records);
+    return { text: ahead, digest: handoff(ahead, undefined) };
+  },
+});
+
+/**
+ * The push of a queued record (the spike): admission as `commit`'s, the handler's write compiled
+ * against the `B` `ahead` handed over, and the record queued for the sequencer. It writes only
+ * the replica's own rows and reads nothing another replica's push or a sequencer batch writes, so
+ * pushes do not conflict; its outcome is decided here, and its seq when the sequencer places it.
+ */
+export const enqueue = mutation({
+  args: {
+    field: v.string(),
+    writer: v.bytes(),
+    record: v.bytes(),
+    base: v.string(),
+    digest: v.string(),
+    written: v.string(),
+  },
+  returns: v.object({ outcome: v.string(), seq: v.number(), readyThrough: v.number() }),
+  handler: async (ctx, args) => {
+    const writer = bytes(args.writer);
+    const hex = new Writer(writer).hex;
+    const record = Record.decode(bytes(args.record));
+    const claim = sha256Bytes(
+      new Uint8Array([...new TextEncoder().encode(args.field), 0, ...bytes(args.record)]),
+    );
+    const receipt = await ctx.db
+      .query("protoLedger")
+      .withIndex("by_writer_and_counter", (q) => q.eq("writer", hex).eq("counter", record.counter))
+      .unique();
+    const replica = await ctx.db
+      .query("protoReplicas")
+      .withIndex("by_writer", (q) => q.eq("writer", hex))
+      .unique();
+    const readyThrough = replica?.readyThrough ?? -1;
+    if (receipt !== null)
+      return {
+        outcome: receipt.claim === claim ? receipt.outcome : "reclaimed",
+        seq: receipt.seq,
+        readyThrough,
+      };
+    if (record.counter !== readyThrough + 1)
+      return { outcome: "out-of-order", seq: 0, readyThrough };
+    if (record.clock < (replica?.clock ?? 0)) return { outcome: "clock", seq: 0, readyThrough };
+    if (handoff(args.base, undefined) !== args.digest)
+      throw new EmbeddedInvariantError("proto: an enqueue's base is not the one ahead handed over");
+    const compiled = Push.compile(record, args.base, args.written);
+    let outcome = "none";
+    if (compiled !== undefined) {
+      outcome = compiled.merged ? "merge" : "head";
+      const queued = await ctx.db.insert("protoRecords", {
+        field: args.field,
+        writer: args.writer,
+        hex,
+        counter: record.counter,
+        base: record.base,
+        clock: record.clock,
+        merged: compiled.merged,
+        changes: buffer(Record.changes(compiled.changes)),
+        removed: compiled.removed,
+      });
+      await ctx.db.insert("protoQueue", { field: args.field, record: queued });
+      await ctx.scheduler.runAfter(0, internal.proto.wake, { field: args.field });
+    }
+    await ctx.db.insert("protoLedger", {
+      writer: hex,
+      counter: record.counter,
+      field: args.field,
+      claim,
+      outcome,
+      seq: -1,
+    });
+    const clock = record.clock + Record.minted(record.changes);
+    if (replica === null)
+      await ctx.db.insert("protoReplicas", { writer: hex, readyThrough: record.counter, clock });
+    else await ctx.db.patch(replica._id, { readyThrough: record.counter, clock });
+    return { outcome, seq: -1, readyThrough: record.counter };
+  },
+});
+
+/**
+ * A push's wake: start the field's sequencer chain unless it runs. A wake that finds it running
+ * writes nothing, so it conflicts with nothing; the chain reads the queue before it stops, so a
+ * record queued while it ran is placed by it.
+ */
+export const wake = internalMutation({
+  args: { field: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { field }) => {
+    const sequencer = await ctx.db
+      .query("protoSequencers")
+      .withIndex("by_field", (q) => q.eq("field", field))
+      .unique();
+    if (sequencer === null || sequencer.running) return null;
+    await ctx.db.patch(sequencer._id, { running: true });
+    await ctx.scheduler.runAfter(0, internal.proto.drive, { field });
+    return null;
+  },
+});
+
+/** Batches one `drive` runs before it hands the chain to a fresh one, within an action's life. */
+const DRIVE = 2000;
+
+/**
+ * A field's sequencer chain: one batch after another, each its own transaction, waiting between
+ * them for the oldest queued record to settle, until a batch finds the queue empty and stops the
+ * chain. An action drives it rather than mutations rescheduling themselves: a scheduled mutation
+ * due a few milliseconds ahead can leave the scheduler idle for five seconds (finding 30), and a
+ * batch's optimistic concurrency retries run in the action's own call, not through the scheduler.
+ */
+export const drive = internalAction({
+  args: { field: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { field }) => {
+    for (let at = 0; at < DRIVE; at++) {
+      const wait: number | null = await ctx.runMutation(internal.proto.sequence, { field });
+      if (wait === null) return null;
+      if (wait > 0)
+        await new Promise<void>((resolve) => {
+          delay(wait, resolve);
+        });
+    }
+    await ctx.scheduler.runAfter(0, internal.proto.drive, { field });
+    return null;
+  },
+});
+
+/**
+ * One batch of a field's sequencer chain: place the records queued at least `SETTLE` before it
+ * began at the head, in arrival order, each merged on its writer's branch as `commit` merges it,
+ * one tree, one log append each, then the pages, the copy's span and the field row written once
+ * for the batch. Answers how long the chain waits before its next batch, or `null` once it found
+ * the queue empty and stopped the chain. A batch that finds nothing settled reads past its bound
+ * once, to wait for the oldest record left or to stop; only that read reaches records still being
+ * pushed, so the chain meets pushes only when it turns idle.
+ */
+export const sequence = internalMutation({
+  args: { field: v.string() },
+  returns: v.union(v.number(), v.null()),
+  handler: async (ctx, { field }) => {
+    const now = getWallTime();
+    const waiting = await ctx.db
+      .query("protoQueue")
+      .withIndex("by_field", (q) => q.eq("field", field).lte("_creationTime", now - SETTLE))
+      .take(BATCH);
+    if (waiting.length === 0) {
+      const next = await ctx.db
+        .query("protoQueue")
+        .withIndex("by_field", (q) => q.eq("field", field))
+        .first();
+      if (next !== null) return Math.max(1, next._creationTime + SETTLE - now);
+      const sequencer = await ctx.db
+        .query("protoSequencers")
+        .withIndex("by_field", (q) => q.eq("field", field))
+        .unique();
+      if (sequencer !== null) await ctx.db.patch(sequencer._id, { running: false });
+      return null;
+    }
+    const writes = new Writes(ctx.db);
+    const doc = await writes.row(field);
+    if (doc === null || doc.spans === undefined)
+      throw new EmbeddedInvariantError("proto: a queue for no field");
+    const tree = writes.tree(doc.field, doc.top, doc.count);
+    const rows = new Rows(ctx.db, field, doc.seq);
+    let { seq, last, prior, clock } = doc;
+    let delta = new Delta();
+    let appended = 0;
+    for (const entry of waiting) {
+      const record = await ctx.db.get(entry.record);
+      if (record === null) throw new EmbeddedInvariantError("proto: a queued record");
+      const writer = bytes(record.writer);
+      const foreign = last === undefined ? 0 : last.writer === record.hex ? prior : last.seq;
+      let branch: Branch | undefined;
+      if (foreign > record.base) {
+        const past = await rows.since(record.base);
+        const floor = Push.floor(writer, record.base, past);
+        if (floor - 1 < doc.floor)
+          throw new EmbeddedInvariantError("proto: a queued record's branch below the log");
+        const before = await rows.at(floor - 1);
+        const length = before?.length ?? (floor - 1 === 0 ? doc.initial : undefined);
+        if (length === undefined) throw new EmbeddedInvariantError("proto: a branch's length");
+        branch = { length, logged: await rows.since(floor - 1), floor };
+      }
+      const committed = await new Push(tree, seq, writer, branch, clock).sequence(
+        record.counter,
+        record.base,
+        record.clock,
+        {
+          merged: record.merged,
+          changes: Record.parse(bytes(record.changes)),
+          removed: record.removed,
+        },
+      );
+      const { logged } = committed;
+      await ctx.db.insert("protoLog", {
+        field,
+        seq: logged.seq,
+        base: logged.base,
+        writer: buffer(logged.writer),
+        counter: logged.counter,
+        ...(logged.changes === undefined ? {} : { changes: buffer(logged.changes) }),
+        ...(logged.removed === undefined ? {} : { removed: logged.removed }),
+        entry: buffer(logged.entry),
+        erased: logged.erased,
+        length: logged.length,
+      });
+      rows.append(logged);
+      const author = new Writer(logged.writer).hex;
+      prior = last === undefined || last.writer === author ? prior : last.seq;
+      last = { writer: author, seq: logged.seq };
+      seq = logged.seq;
+      clock += committed.minted;
+      delta = delta.compose(committed.delta);
+      appended += logged.entry.length + logged.erased.length;
+      await ctx.db.delete(entry._id);
+    }
+    const wait = waiting.length === BATCH ? 0 : SETTLE;
+    if (seq === doc.seq) return wait;
+    const pages = await writes.pages(doc, tree);
+    const spans = new Spans(ctx.db, field);
+    const state = doc.spans;
+    const weight = state.weight + (await spans.append(state.batches, doc.seq, seq, delta));
+    let bases = state.bases;
+    if (weight >= Math.max(tree.count, REBASE)) {
+      const text = await spans.text(seq);
+      if (text === undefined) throw new EmbeddedInvariantError("proto: the head's text");
+      await spans.base(seq, state.batches + 1, text);
+      bases = [...bases, { seq, batch: state.batches + 1 }].slice(-2);
+    }
+    const oldest = bases[0] ?? { seq: 0, batch: 0 };
+    await spans.sweep(oldest.batch, oldest.seq);
+    const floor = Math.max(doc.floor, Math.min(oldest.seq, doc.pinned ?? Infinity));
+    const log = await writes.drop(doc, floor, PAY * waiting.length);
+    await ctx.db.patch(doc._id, {
+      ...pages,
+      ...log,
+      seq,
+      last,
+      prior,
+      clock,
+      since: doc.since + appended,
+      spans: {
+        batches: state.batches + 1,
+        weight: bases === state.bases ? weight : 0,
+        bases,
+      },
+    });
+    return wait;
+  },
+});
+
 /** The canonical entries past `after`, at most `limit` of them: one answer page of the feed. */
 export const feed = query({
   args: { field: v.string(), after: v.number(), limit: v.number() },
@@ -549,9 +1131,15 @@ export const feed = query({
  * log from its seq, until the device closes it. Answers the hold, its seq and its root.
  */
 export const open = mutation({
-  args: { field: v.string() },
-  returns: v.object({ hold: v.string(), seq: v.number(), root: v.bytes(), count: v.number() }),
-  handler: async (ctx, { field }) => {
+  args: { field: v.string(), writer: v.bytes() },
+  returns: v.object({
+    hold: v.string(),
+    seq: v.number(),
+    root: v.bytes(),
+    count: v.number(),
+    through: v.number(),
+  }),
+  handler: async (ctx, { field, writer }) => {
     const doc = await new Fields(ctx.db).row(field);
     if (doc === null) throw new EmbeddedInvariantError("proto: a snapshot of no field");
     const hold = await ctx.db.insert("protoHolds", {
@@ -565,7 +1153,22 @@ export const open = mutation({
       pinned: Math.min(doc.pinned ?? doc.seq, doc.seq),
     });
     const top = doc.top === undefined ? undefined : { id: bytes(doc.top.id), level: doc.top.level };
-    return { hold, seq: doc.seq, root: buffer(Digest.root(top)), count: doc.count };
+    // The opening writer's newest entry at or below the snapshot: its records through that counter
+    // are in it, and every later one it holds pending is authored again on it (§2.7).
+    const own = await ctx.db
+      .query("protoLog")
+      .withIndex("by_field_and_writer_and_seq", (q) =>
+        q.eq("field", field).eq("writer", writer).lte("seq", doc.seq),
+      )
+      .order("desc")
+      .first();
+    return {
+      hold,
+      seq: doc.seq,
+      root: buffer(Digest.root(top)),
+      count: doc.count,
+      through: own?.counter ?? -1,
+    };
   },
 });
 

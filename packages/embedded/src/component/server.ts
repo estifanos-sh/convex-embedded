@@ -1,4 +1,5 @@
 import type {
+  ActionBuilder,
   DataModelFromSchemaDefinition,
   DocumentByName,
   GenericMutationCtx,
@@ -7,7 +8,12 @@ import type {
   QueryBuilder,
   TableNamesInDataModel,
 } from "convex/server";
-import { internalMutationGeneric, mutationGeneric, queryGeneric } from "convex/server";
+import {
+  internalActionGeneric,
+  internalMutationGeneric,
+  mutationGeneric,
+  queryGeneric,
+} from "convex/server";
 
 import schema from "./schema";
 
@@ -20,3 +26,4 @@ export type Id<Table extends TableNamesInDataModel<DataModel>> = Doc<Table>["_id
 export const query: QueryBuilder<DataModel, "public"> = queryGeneric;
 export const mutation: MutationBuilder<DataModel, "public"> = mutationGeneric;
 export const internalMutation: MutationBuilder<DataModel, "internal"> = internalMutationGeneric;
+export const internalAction: ActionBuilder<DataModel, "internal"> = internalActionGeneric;
