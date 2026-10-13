@@ -36,6 +36,7 @@ export default defineConfig({
         replication: fileURLToPath(new URL("./replication.ts", import.meta.url)),
         proto: fileURLToPath(new URL("./proto.ts", import.meta.url)),
         checks: fileURLToPath(new URL("./checks.ts", import.meta.url)),
+        revisions: fileURLToPath(new URL("./revisions.ts", import.meta.url)),
       },
       output: { entryFileNames: "[name].mjs" },
     },

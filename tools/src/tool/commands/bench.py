@@ -146,6 +146,7 @@ class Bench(Command):
         "drain",
         "hosted",
         "kinds",
+        "revisions",
         "typists-2",
         "typists-10",
         "typists-10-fields-5",
@@ -874,6 +875,8 @@ class Bench(Command):
                 runner = build / (
                     "proto.mjs"
                     if workload.startswith("proto-")
+                    else "revisions.mjs"
+                    if workload == "revisions"
                     else "checks.mjs"
                     if check
                     else "replication.mjs"

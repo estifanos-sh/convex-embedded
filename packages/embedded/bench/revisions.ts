@@ -1,0 +1,518 @@
+import { fork } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+import type { GenericId } from "convex/values";
+
+import { Footprint } from "./linear/footprint";
+import type { Row } from "./linear/measure";
+import { Replica } from "./linear/replica";
+
+/**
+ * The `revisions` product check: AGENTS.md's recovery laws ("Settlement and durability") on three
+ * devices, each a process of its own on the addon, against the private backend `tool bench
+ * --venue backend` deployed the bench's application to. One note holds a text as long as the
+ * scale names and a list of five items (`linear/convex/history.ts`).
+ *
+ * 1. `save`: the first device saves the note; every replica lists the savepoint under one `revId`.
+ * 2. `edit`: every device types `operations` keystrokes, every fifth of the first's through a
+ *    handler that throws on the deployment (refused, so its device archives a `rejected`
+ *    revision); the second drops the list's first item and appends another.
+ * 3. `restore`: the first restores the savepoint while the second types and appends beside it.
+ *    The text is the saved one plus the second's concurrent keystrokes, the list the saved items
+ *    plus its concurrent one, the dropped item back under a fresh `_id`, and the note as it stood
+ *    before is kept as a `displaced` revision.
+ * 4. `refused`: the first restores the newest refused write it archived; the note is that write's
+ *    after-image, and the deployment holds no `rejected` revision.
+ *
+ * After each step every device's note equals the deployment's, `_id`s included, and at the end
+ * every device lists the deployment's revisions (`revId`, origin, status and value), the first
+ * device its own refused ones beside them. Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS`
+ * and the run by `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.revisions.json` and
+ * exits 1 when red.
+ */
+const env = process.env;
+const url = env.EMBEDDED_BENCH_URL;
+const scale = Number(env.EMBEDDED_LINEAR_SCALES ?? 1000);
+const operations = Number(env.EMBEDDED_LINEAR_OPERATIONS ?? 200);
+const out = env.EMBEDDED_LINEAR_OUT;
+const stores = env.EMBEDDED_LINEAR_STORES ?? join(process.cwd(), "node_modules/.cache/replication");
+const settleMs = Number(env.EMBEDDED_CHECKS_SETTLE_MS ?? 60_000);
+const guardMs = Number(env.EMBEDDED_BENCH_GUARD_MS ?? 1_200_000);
+if (url === undefined) throw new Error("the revisions check needs EMBEDDED_BENCH_URL");
+
+const seed = makeFunctionReference<"mutation">("notes:seed");
+const type = makeFunctionReference<"mutation">("notes:type");
+const append = makeFunctionReference<"mutation">("notes:append");
+const flag = makeFunctionReference<"mutation">("notes:flag");
+const edit = makeFunctionReference<"mutation">("notes:edit");
+const list = makeFunctionReference<"query">("notes:list");
+const save = makeFunctionReference<"mutation">("history:save");
+const restore = makeFunctionReference<"mutation">("history:restore");
+const drop = makeFunctionReference<"mutation">("history:drop");
+const get = makeFunctionReference<"query">("history:get");
+const revisions = makeFunctionReference<"query">("history:list");
+
+const DEVICES = 3;
+/** The first marker; device d's keystroke k of step s types `MARKS + (s * DEVICES + d) * operations + k`. */
+const MARKS = 0x4e00;
+if (2 * DEVICES * operations > 0x9fff - MARKS)
+  throw new Error("the revisions check's markers cover 20,991 keystrokes");
+
+interface Item {
+  _id: string;
+  n: number;
+}
+interface Note {
+  text: string;
+  items: Item[];
+}
+interface Listed {
+  revId: string;
+  origin: string;
+  status: string;
+  deleted: boolean;
+  text: string | null;
+  items: Item[] | null;
+}
+
+type Order =
+  | { go: "save" }
+  | { go: "type"; step: number; count: number; fail: boolean; back: boolean }
+  | { go: "drop" }
+  | { go: "append"; n: number }
+  | { go: "restore"; revId: string }
+  | { go: "refused" }
+  | { go: "settle" }
+  | { go: "read" }
+  | { go: "close" };
+type Report =
+  | { done: "ready" }
+  | { done: "saved"; revId: string; note: Note }
+  | { done: "typed"; typed: number[]; failed: number[]; errors: string[] }
+  | { done: "dropped"; errors: string[] }
+  | { done: "appended"; errors: string[] }
+  | { done: "restored"; revId: string; note: Note | null; errors: string[] }
+  | { done: "settled"; idle: boolean }
+  | { done: "read"; note: Note | null; revisions: Listed[]; errors: string[] }
+  | { done: "closed" };
+
+const now = () => performance.timeOrigin + performance.now();
+const sorted = (_: string, held: unknown): unknown =>
+  held !== null && typeof held === "object" && !Array.isArray(held)
+    ? Object.fromEntries(Object.entries(held).sort(([a], [b]) => (a < b ? -1 : 1)))
+    : held;
+const same = (a: unknown, b: unknown) => JSON.stringify(a, sorted) === JSON.stringify(b, sorted);
+const marker = (ch: string) => ch.codePointAt(0)! - MARKS;
+
+const role = env.EMBEDDED_CHECKS_DEVICE;
+if (role === undefined) await parent();
+else await device(Number(role));
+
+/** One device: holds the run's note and its revisions, and answers each order. */
+async function device(index: number): Promise<void> {
+  process.on("disconnect", () => process.exit(1));
+  const run = env.EMBEDDED_CHECKS_RUN!;
+  const replica = new Replica(join(stores, `revisions-${run}-d${index}`, "store.db"), url!);
+  const send = (report: Report) => process.send!(report);
+  await replica.open(true);
+  const held = await replica.until<{ page: { _id: GenericId<"notes"> }[] }>(
+    list,
+    { run, paginationOpts: { numItems: 1, cursor: null } },
+    (answer) => answer.page.length === 1,
+  );
+  const id = held.page[0]!._id;
+  let shown = "";
+  replica.watch<Note | null>(get, { id }, (note) => (shown = note?.text ?? ""));
+  // The device holds the note's revisions as it holds its rows: through a page that reads them.
+  replica.watch<Listed[]>(revisions, { id }, () => {});
+  await replica.until<Note | null>(
+    get,
+    { id },
+    (note) => note !== null && Array.from(note.text).length >= scale,
+  );
+  let random = 7 + index * 7919;
+  const pick = (bound: number) => {
+    random = (random * 1103515245 + 12345) % 2147483648;
+    return bound <= 0 ? 0 : random % (bound + 1);
+  };
+  const typeAll = async (step: number, count: number, fail: boolean, back: boolean) => {
+    const typed: number[] = [];
+    const failed: number[] = [];
+    const errors: string[] = [];
+    const pending: Promise<void>[] = [];
+    let cursor = pick(Array.from(shown).length);
+    for (let at = 0; at < count; at += 1) {
+      await new Promise((resolve) => setTimeout(resolve, -Math.log(1 - pick(999) / 1000) * 160));
+      const length = Array.from(shown).length;
+      if (pick(19) === 0) cursor = pick(length);
+      cursor = Math.min(cursor, length);
+      const backspace = back && cursor > 0 && pick(9) === 0;
+      const code = (step * DEVICES + index) * operations + at;
+      const mode = fail && at % 5 === 4 && !backspace ? "fail" : "type";
+      if (!backspace) (mode === "fail" ? failed : typed).push(code);
+      pending.push(
+        replica
+          .mutation(edit, {
+            id,
+            pos: backspace ? cursor - 1 : cursor,
+            remove: backspace ? 1 : 0,
+            text: backspace ? "" : String.fromCodePoint(MARKS + code),
+            mode,
+          })
+          .then(
+            () => {},
+            (error: unknown) => void errors.push(String(error).slice(0, 200)),
+          ),
+      );
+      cursor += backspace ? -1 : 1;
+    }
+    await Promise.all(pending);
+    return { typed, failed, errors };
+  };
+  const attempt = async (call: () => Promise<unknown>) => {
+    try {
+      await call();
+      return [];
+    } catch (error) {
+      return [String(error).slice(0, 200)];
+    }
+  };
+  process.on("message", (order: Order) => {
+    void (async () => {
+      if (order.go === "save") {
+        const saved = (await replica.mutation(save, { id })) as Note & { revId: string };
+        send({ done: "saved", revId: saved.revId, note: { text: saved.text, items: saved.items } });
+      } else if (order.go === "type") {
+        send({
+          done: "typed",
+          ...(await typeAll(order.step, order.count, order.fail, order.back)),
+        });
+      } else if (order.go === "drop") {
+        send({
+          done: "dropped",
+          errors: await attempt(() => replica.mutation(drop, { id, at: 0 })),
+        });
+      } else if (order.go === "append") {
+        const errors = await attempt(() => replica.mutation(append, { id, n: order.n }));
+        send({ done: "appended", errors });
+      } else if (order.go === "restore" || order.go === "refused") {
+        let revId = order.go === "restore" ? order.revId : "";
+        if (order.go === "refused") {
+          const listed = (await replica.query(revisions, { id })) as Listed[];
+          revId = listed.find((revision) => revision.origin === "rejected")?.revId ?? "";
+        }
+        let note: Note | null = null;
+        const errors = await attempt(async () => {
+          note = (await replica.mutation(restore, { id, revId })) as Note | null;
+        });
+        send({ done: "restored", revId, note, errors });
+      } else if (order.go === "settle") {
+        const idle = await Promise.race([
+          replica.idle().then(() => true),
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs)),
+        ]);
+        send({ done: "settled", idle });
+      } else if (order.go === "read") {
+        let note: Note | null = null;
+        let listed: Listed[] = [];
+        const errors = await attempt(async () => {
+          note = (await replica.query(get, { id })) as Note | null;
+          listed = (await replica.query(revisions, { id })) as Listed[];
+        });
+        send({ done: "read", note, revisions: listed, errors });
+      } else if (order.go === "close") {
+        await replica.destroy();
+        send({ done: "closed" });
+        process.exit(0);
+      }
+    })();
+  });
+  send({ done: "ready" });
+}
+
+/** Seeds the note, drives the devices through the four steps, and checks each. */
+async function parent(): Promise<void> {
+  const began = now();
+  const stage = { at: "start" };
+  const step = (at: string) => {
+    stage.at = at;
+    console.error(`revisions: ${at} at ${Math.round(now() - began)} ms`);
+  };
+  const guard = setTimeout(() => {
+    console.error(`bench stalled past its guard at: ${stage.at}`);
+    process.exit(2);
+  }, guardMs);
+  const run = crypto.randomUUID().slice(0, 8);
+  const hosted = new ConvexHttpClient(url!);
+  step("seed");
+  const [id] = (await hosted.mutation(seed, { run, count: 1 })) as GenericId<"notes">[];
+  for (let at = 0; at < scale; at += 50_000)
+    await hosted.mutation(type, {
+      id: id!,
+      text: "abcdefghijklmnopqrstuvwxyz ".repeat(1852).slice(0, Math.min(50_000, scale - at)),
+    });
+  for (let n = 0; n < 5; n += 1) await hosted.mutation(append, { id: id!, n });
+  await hosted.mutation(flag, { run });
+
+  const script = fileURLToPath(import.meta.url);
+  const reports: Report[][] = [];
+  const children: ReturnType<typeof fork>[] = [];
+  const reap = () => {
+    for (const child of children) if (child.exitCode === null) child.kill();
+  };
+  process.on("exit", reap);
+  for (const signal of ["SIGTERM", "SIGINT"] as const)
+    process.on(signal, () => {
+      console.error(`stopped at: ${stage.at}`);
+      reap();
+      process.exit(1);
+    });
+  const listeners: ((index: number, report: Report) => void)[] = [];
+  for (let index = 0; index < DEVICES; index += 1) {
+    reports.push([]);
+    const child = fork(script, [], {
+      env: { ...env, EMBEDDED_CHECKS_DEVICE: String(index), EMBEDDED_CHECKS_RUN: run },
+    });
+    child.on("exit", (code) => {
+      if (code !== 0) {
+        console.error(`device ${index} exited ${code} at ${stage.at}`);
+        process.exit(1);
+      }
+    });
+    child.on("message", (report: Report) => {
+      reports[index]!.push(report);
+      for (const listener of listeners.slice()) listener(index, report);
+    });
+    children.push(child);
+  }
+  /** The next report of kind `done` from each of `from`, each taken once. */
+  const all = <K extends Report["done"]>(
+    done: K,
+    from: number[] = children.map((_, at) => at),
+  ): Promise<Extract<Report, { done: K }>[]> =>
+    new Promise((resolve) => {
+      const got = new Map<number, Extract<Report, { done: K }>>();
+      const take = (index: number, report: Report) => {
+        if (report.done !== done || got.has(index) || !from.includes(index)) return false;
+        got.set(index, report as Extract<Report, { done: K }>);
+        return true;
+      };
+      const listener = (index: number, report: Report) => {
+        if (take(index, report)) reports[index]!.splice(reports[index]!.indexOf(report), 1);
+        if (got.size === from.length) {
+          listeners.splice(listeners.indexOf(listener), 1);
+          resolve(from.map((at) => got.get(at)!));
+        }
+      };
+      listeners.push(listener);
+      for (const [index, held] of reports.entries())
+        for (const report of held.slice()) listener(index, report);
+    });
+  const ask = <K extends Report["done"]>(order: Order, done: K, to?: number[]) => {
+    const answered = all(done, to);
+    for (const at of to ?? children.map((_, at) => at)) children[at]!.send(order);
+    return answered;
+  };
+  const failures: string[] = [];
+  const errors = (step: string, held: { errors: string[] }[]) => {
+    for (const [index, report] of held.entries())
+      if (report.errors.length > 0)
+        failures.push(
+          `${step}: device ${index} failed ${report.errors.length} calls: ${report.errors[0]}`,
+        );
+  };
+  const deployed = async () => ({
+    note: (await hosted.query(get, { id: id! })) as Note | null,
+    revisions: (await hosted.query(revisions, { id: id! })) as Listed[],
+  });
+  const steps: Record<string, number> = {};
+  const busy = new Set<number>();
+  const apart = new Set<number>();
+  let lost = 0;
+  /**
+   * Settles every device, then reads each until its note and its non-refused revisions equal the
+   * deployment's, which is read again each round; answers what the deployment held when they did.
+   */
+  const agree = async (step: string) => {
+    const started = now();
+    const settled = await ask({ go: "settle" }, "settled");
+    for (const [index, held] of settled.entries())
+      if (!held.idle) {
+        busy.add(index);
+        failures.push(`${step}: device ${index} never went idle`);
+      }
+    let read: Extract<Report, { done: "read" }>[] = [];
+    let target = await deployed();
+    const shown = (listed: Listed[]) =>
+      listed.map(({ revId, origin, status }) => `${origin}:${status}:${revId.slice(0, 8)}`);
+    const parted = () =>
+      read.flatMap((held, index) => {
+        const listed = held.revisions.filter((revision) => revision.origin !== "rejected");
+        return [
+          ...(same(held.note, target.note) ? [] : [{ index, what: "note", detail: "" }]),
+          ...(same(listed, target.revisions)
+            ? []
+            : [
+                {
+                  index,
+                  what: "revisions",
+                  detail: `: ${JSON.stringify(shown(listed))} against ${JSON.stringify(shown(target.revisions))}`,
+                },
+              ]),
+        ];
+      });
+    while (now() - started < settleMs) {
+      read = await ask({ go: "read" }, "read");
+      target = await deployed();
+      if (parted().length === 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    errors(step, read);
+    for (const { index, what, detail } of parted()) {
+      apart.add(index);
+      failures.push(`${step}: device ${index}'s ${what} part from the deployment's${detail}`);
+    }
+    steps[step] = now() - started;
+    return { target, read };
+  };
+
+  step("open");
+  await all("ready");
+  const started = now();
+
+  step("save");
+  const [saved] = await ask({ go: "save" }, "saved", [0]);
+  let { target } = await agree("save");
+  const savepoint = target.revisions.find((revision) => revision.revId === saved!.revId);
+  if (savepoint?.origin !== "savepoint" || !same(savepoint.text, saved!.note.text))
+    failures.push("save: the deployment holds no savepoint of the note as the device saved it");
+
+  step("edit");
+  const typed = await Promise.all([
+    ask({ go: "type", step: 0, count: operations, fail: true, back: true }, "typed", [0]),
+    ask({ go: "type", step: 0, count: operations, fail: false, back: true }, "typed", [1]),
+    ask({ go: "type", step: 0, count: operations, fail: false, back: true }, "typed", [2]),
+  ]).then((held) => held.flat());
+  errors("edit", typed);
+  errors("edit", await ask({ go: "drop" }, "dropped", [1]));
+  errors("edit", await ask({ go: "append", n: 100 }, "appended", [1]));
+  ({ target } = await agree("edit"));
+  const failed = typed[0]!.failed;
+  const before = target.note;
+  for (const code of failed)
+    if (target.note?.text.includes(String.fromCodePoint(MARKS + code)))
+      failures.push(`edit: refused keystroke ${code} applied`);
+  const read = await ask({ go: "read" }, "read", [0]);
+  const archived = read[0]!.revisions.filter((revision) => revision.origin === "rejected");
+  if (archived.length !== failed.length)
+    failures.push(`edit: ${failed.length} keystrokes refused, ${archived.length} archived`);
+
+  step("restore");
+  const [restored, concurrent] = await Promise.all([
+    ask({ go: "restore", revId: saved!.revId }, "restored", [0]),
+    ask(
+      { go: "type", step: 1, count: Math.ceil(operations / 4), fail: false, back: false },
+      "typed",
+      [1],
+    ),
+  ]);
+  errors("restore", restored);
+  errors("restore", concurrent);
+  errors("restore", await ask({ go: "append", n: 101 }, "appended", [1]));
+  ({ target } = await agree("restore"));
+  const extra = new Set(concurrent[0]!.typed);
+  const kept = Array.from(target.note?.text ?? "")
+    .filter((ch) => !extra.has(marker(ch)))
+    .join("");
+  if (kept !== saved!.note.text)
+    failures.push("restore: the text without the concurrent keystrokes is not the saved text");
+  lost = [...extra].filter(
+    (code) => !target.note?.text.includes(String.fromCodePoint(MARKS + code)),
+  ).length;
+  if (lost > 0) failures.push(`restore: ${lost} concurrent keystrokes lost`);
+  const ns = (items: Item[] | null | undefined) =>
+    (items ?? []).map((item) => item.n).sort((a, b) => a - b);
+  if (!same(ns(target.note?.items), ns([...saved!.note.items, { _id: "", n: 101 }])))
+    failures.push(
+      `restore: items ${JSON.stringify(ns(target.note?.items))}, saved ${JSON.stringify(ns(saved!.note.items))} and 101 concurrent`,
+    );
+  const first = saved!.note.items.find((item) => item.n === 0);
+  const back = target.note?.items.find((item) => item.n === 0);
+  if (first !== undefined && back !== undefined && back._id === first._id)
+    failures.push("restore: the dropped item came back under its old `_id`");
+  const displaced = target.revisions.find((revision) => revision.origin === "displaced");
+  if (displaced === undefined || !same(displaced.text, before?.text))
+    failures.push("restore: the note as it stood before is not kept as a displaced revision");
+
+  step("refused");
+  const standing = target.note;
+  const [refused] = await ask({ go: "refused" }, "restored", [0]);
+  errors("refused", [refused!]);
+  const image = archived.find((revision) => revision.revId === refused!.revId);
+  const final = await agree("refused");
+  target = final.target;
+  if (image === undefined) failures.push("refused: no refused write to restore");
+  else {
+    if (target.note?.text !== image.text)
+      failures.push("refused: the note is not the refused write's after-image");
+    // A refused write's revision holds the collaborative fields it changed alone; a restore
+    // leaves every other as it stands.
+    if (
+      !same(
+        target.note?.items.map(({ n }) => n),
+        (image.items ?? standing?.items)?.map(({ n }) => n),
+      )
+    )
+      failures.push("refused: the items are not the refused write's");
+  }
+  if (target.revisions.some((revision) => revision.origin === "rejected"))
+    failures.push("refused: the deployment holds a rejected revision");
+  const ended = now();
+
+  step("close");
+  await ask({ go: "close" }, "closed");
+
+  const row: Row = {
+    browser: "node",
+    scale,
+    subject: "embedded",
+    workload: "revisions",
+    phase: "once",
+    ops: DEVICES * operations,
+    ms: ended - started,
+    io: undefined,
+    memory: { process: Footprint.read() },
+  };
+  const report = {
+    browser: "node",
+    rows: [row],
+    timed: [started / 1000, ended / 1000],
+    check: {
+      pass: failures.length === 0,
+      failures,
+      intended: { heads: 0, rejected: failed.length },
+      happened: { heads: 0, rejected: archived.length },
+      cascade: { count: 0, fraction: 0 },
+      lost,
+      devices: children.map((_, device) => ({
+        device,
+        idle: !busy.has(device),
+        valuesMatch: !apart.has(device),
+      })),
+      revisions: target.revisions.map(({ origin, status }) => `${origin}:${status}`),
+      steps,
+    },
+  };
+  if (out !== undefined) {
+    const path = `${out}.backend.${scale}.revisions.json`;
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify(report, null, 2));
+  }
+  console.info(`check revisions: ${JSON.stringify(report.check)}`);
+  clearTimeout(guard);
+  process.exit(failures.length === 0 ? 0 : 1);
+}

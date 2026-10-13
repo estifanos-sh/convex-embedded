@@ -14,10 +14,10 @@ pub(super) const REVISIONS: &str = "__e_revisions";
 const SETTLED: i64 = 0;
 
 impl Txn<'_> {
-    /// Lists every revision a refused push retained in the component's revisions table, in the
-    /// settlement's own transaction: the row's after-image from the push, and the bytes of each
-    /// group it authored there, under the deployment's revision id where it named one. A store
-    /// without that table (one no runtime set up) keeps the archive alone.
+    /// Lists every revision a push that did not merge retained (refused, or applied as a Head or
+    /// `none`) in the component's revisions table, in the settlement's own transaction: the row's
+    /// after-image from the push, under its archive id. A store without that table (one no runtime
+    /// set up) keeps the archive alone.
     #[cold]
     #[inline(never)]
     pub(super) fn rev_list_retained(

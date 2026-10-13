@@ -129,12 +129,8 @@ export class RevisionCapture {
         ...(replay ? { replay } : {}),
       });
     }
-    if (carried === undefined) return this.project(await this.invoked(ref, args));
-    // The device restored a refused write it holds: the deployment marks its own copy active
-    // when it keeps one, and a write it denied it never held.
-    if ((await this.inspect(this.installation.component.rev.get, args)) !== null)
-      await this.invoked(ref, args);
-    return this.project(carried);
+    // The device restored a refused write, which the deployment never holds.
+    return this.project(carried ?? (await this.invoked(ref, args)));
   });
 
   /**

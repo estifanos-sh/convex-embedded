@@ -102,11 +102,15 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return Revisions.#value(row);
   }
 
-  /** Make a retained revision the row's active one; the caller writes its value over the row. */
+  /**
+   * Make a retained revision the row's active one; the caller writes its value over the row. A
+   * refused write's revision is its device's alone, which no other replica holds, so restoring it
+   * changes no revision's status: every replica keeps the one the deployment keeps active.
+   */
   async restore(this: Revisions<MutationCtx>, table: string, rowId: string, revId: string) {
     const target = await this.#read(table, rowId, revId);
     if (!target) throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision not found.");
-    if (target.status === "active") return Revisions.#value(target);
+    if (target.status === "active" || target.origin === "rejected") return Revisions.#value(target);
     const active = await this.ctx.db
       .query("revisions")
       .withIndex("by_table_and_rowid_and_status", (q) =>

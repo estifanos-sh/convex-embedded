@@ -5,6 +5,33 @@ import { defineLocal } from "@estifanos-sh/convex-embedded/internal/local";
 import schema from "./schema.js";
 
 export const embeddedManifest = {
+  history: {
+    drop: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    get: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    list: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    restore: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    save: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+  },
   keystrokes: {
     create: {
       kind: "mutation",
