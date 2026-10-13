@@ -222,8 +222,8 @@ no existing one fits, a paid service or credential, or shared infrastructure goe
 2. One clean path. Each behaviour has one implementation and one rule. No arbitrary number, no
    threshold that switches algorithms, no fallback, no second read path. A bound exists only where
    something outside us imposes it (a Convex transaction or document limit, an approved protocol
-   law such as 256 commands a group or 65,536 scalars an insertion), and crossing it is a typed
-   refusal (`EMBEDDED_INADMISSIBLE` `limitExceeded`, naming the bound) that writes nothing. Code no
+   law such as 256 commands a record), and crossing it is a typed refusal
+   (`EMBEDDED_INADMISSIBLE` `limitExceeded`, naming the bound) that writes nothing. Code no
    product path reaches is deleted, not excused.
 3. Events, never elapsed time. An outcome is decided by causal facts, counts or explicit state:
    a store ends by a failure event, a request by its answer or its worker's end, a lease by its
@@ -236,8 +236,8 @@ no existing one fits, a paid service or credential, or shared infrastructure goe
    `EMBEDDED_FIELD_PENDING` offline, never read as empty.
 5. No write is lost. A write is applied, or refused with a typed code and kept on its device as a
    `rejected` revision; it never vanishes, never applies silently partial, and never retries
-   forever. A replay the deployment cannot run (a bound crossed, a group it cannot place) settles
-   with the deployment's own verdict.
+   forever. A record the deployment cannot run (a bound crossed) settles with the deployment's own
+   verdict.
 6. Authorization is the application's code. A query discloses exactly what its handler returns
    and a mutation checks access again; the device holds only what a held query disclosed, and a
    held query keeps its rows until the application drops it.
@@ -299,15 +299,15 @@ it, per kind:
 
 This diff law has two implementations, held to one output byte for byte: the device's, in Rust
 (`crates/sequence/src/diff.rs`), which the device's field store (`crates/storage/src/fields`) runs
-against the overlay it holds when a mutation authors its record, and the deployment's, in TypeScript (`packages/embedded/src/merge/nested.ts`, `diff.ts`, `myers.ts`,
-`patch.ts`), which compiles a replay to verify it (Exactness, below). A change to either is a change
-to both, and the generative write-parity harness kept beside the repository's audits compares them
-before it lands.
+against the overlay it holds when a mutation authors its record, and the deployment's, in TypeScript
+(`packages/embedded/src/sequence/diff.ts`), which compiles the run of a device's record against the
+same base (model A, below). A change to either is a change to both, and `tool bench --race merge`
+holds the two ports to one output, line for line, over every kind's generated histories.
 
 A list of plain values (`e.list(v.id("blocks"))`, a row order) is its own identity: a dropped
 value is retracted, a new one inserted after the value before it, and only values outside the
 longest run the base already orders move; a value held twice is told apart by its occurrence.
-An `_id` is opaque (`crates/merge/src/author.rs` `item_id`): an application reads and writes it
+An `_id` is opaque (`crates/sequence/src/id.rs` `Id::text`): an application reads and writes it
 back, never builds or parses it. An `_id` a list or tree value names that the base does not hold
 is `EMBEDDED_INVALID_ARGUMENT`;
 the engine assigns every `_id` when the mutation commits, and the next read of the row carries it.
@@ -317,74 +317,73 @@ the schema types as a kind is that container, and every other value is plain.
 
 Every kind above is written this way: `e.list`, `e.tree`, `e.cell` and `e.text({ marks: true })`
 declare nested kinds inside an `e.doc` projection (declaring one outside a document is
-`EMBEDDED_DEFINITION`), and `e.text`, `e.count` and `e.set` nest the same way. A mark a write
-assigns is fixed at both ends, so text inserted beside it later stays unmarked. A rich text renders
-by its field's shape in both projections, so a document holding one reads through the arena's
-view on the deployment, which holds its marks. `e.text({ marks: true })` is also a field of its
-own, read and written as `{ text, marks }`; its insert seeds its characters alone, so a rich text's
+`EMBEDDED_DEFINITION`), and `e.text`, `e.count` and `e.set` nest the same way. A mark covers exactly
+the characters its writer marked: a character any writer inserts beside it later stays unmarked
+unless its own writer marked it. `e.text({ marks: true })` is also a field of its own, read and written as `{ text, marks }`; its insert seeds its characters alone, so a rich text's
 initial value carries no marks (`EMBEDDED_INVALID_ARGUMENT` otherwise).
 
 There are no paged fields. A large document is normalized as Convex normalizes one: its blocks are
 rows of their own table, each with its own rich text, its order is an `e.list(v.id("blocks"))` on
 the parent row (and on each block for its children), and it is read with an ordinary paginated
-query over the blocks. A group holds at most 256 commands, so one write creates a bounded number of
+query over the blocks. A record holds at most 256 commands, so one write creates a bounded number of
 list items with nested containers; rows hold the rest.
 
-The base is the field as the mutation found it, read or not: a write with no read (a blind
-`patch`) diffs against the same base as a read-then-write, so both author the same group. On the
-device that is the field's value when the mutation commits, which is exactly the cut its group's
-context names. A mutation that writes a field more than once authors one group, from the base to
-the last value written, and a read of the row later in the same mutation returns the value written
-(Convex's read-your-writes, with no preview). A write that leaves the value equal to its base
-authors nothing. A field the device holds only as a manifest, which no held query discloses, has
-no base on the device, so a write to it is refused `EMBEDDED_FIELD_PENDING` ("Disclosure"): the
-query that reads it is what authorizes the device to hold it. A `replace` names every collaborative field (`EMBEDDED_INVALID_ARGUMENT`
-otherwise, as Convex refuses a missing field), so no field is dropped by a writer that never read
-it. A row's insert carries its initial values as its seed; a write in the mutation that inserts
-the row replaces the value it seeds. A group holds at most 256 commands on the device
-and the deployment alike (`EMBEDDED_INVALID_ARGUMENT` past that); a text window whose minimal
-diff needs more than `DIFF_HUNKS` hunks is one hunk. A mutation that throws authors nothing and
-spends no counter.
+The base `B` is the field as the mutation found it, read or not: a write with no read (a blind
+`patch`) compiles against the same `B` as a read-then-write. On the device it is the overlay the
+mutation runs on: canonical(S) and the replica's own pending records, ordered by the rank law. On
+the deployment it is canonical(S) read from the field's immutable copy (a plain text's) or bases
+(any other kind's), S the seq the device's run read the field at, with the replica's own merged
+records past it folded on by the walker on its branch (protocol §4.2, `component/sequenced/base.ts`,
+`view.ts`), handed to the compile sealed by the deployment's secret, so the compile stands on
+exactly what the handler read. A mutation that writes a field more than once authors one record of
+it, from the base to the last value written, and a read of the row later in the same mutation
+returns the value written (Convex's read-your-writes). A write that leaves the value equal to its
+base authors nothing. A field the device holds only as a manifest, which no held query discloses,
+has no base on the device, so a write to it is refused `EMBEDDED_FIELD_PENDING` ("Disclosure"): the
+query that reads it is what authorizes the device to hold it. A `replace` names every collaborative
+field (`EMBEDDED_INVALID_ARGUMENT` otherwise, as Convex refuses a missing field), so no field is
+dropped by a writer that never read it. A row's insert starts each field it names empty at seq 0
+under the row's lineage, the value it seeds being that field's first write. A record holds at most
+256 commands on the device and the deployment alike (`EMBEDDED_INADMISSIBLE` `limitExceeded` past
+that). A mutation that throws on the device authors nothing.
 
-The group is carried with the replayed mutation as an effect `{ op: "merge" }` keyed by its field,
-which names no actor: the group's own id does. The deployment admits it only as exactly the group the handler writes from the cut the
-device provably held:
+A device's record carries, for each field it writes, its `fieldRef`, the seq S its edits stand on
+and its edits; the batch it is pushed in (`embedded:push`) runs its replicated mutation once on the
+deployment, and the run decides it (model A, protocol §2.2):
 
-| Law       | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Base      | The replay's reads of a field its effect carries answer the field at the carried group's causal context — the cut its context names, which admission proves its author held (a root digests its leaves): the root the field published at the newest commit whose groups the context all holds, with the context's groups placed after that commit applied on top (`Arena.cut`). A context the field can no longer reach, because it names a group below the collection floor, so neither a kept root nor the kept log stands at its cut, is stale: those reads answer the field as it stands. Every other read, plain fields included, answers the deployment's state.                                                              |
-| Exactness | For a group whose context is not stale, the deployment diffs the value the handler writes against that base and compiles it, anchors and retractions read from the same cut; the carried group's operations must be the compiled ones byte for byte, in order, however many groups raced it. Nothing is taken as carried except the group's identity, counter and context: moves and marks compile from the plan like every other operation, so a device cannot carry a group its handler would not write. A stale group, and only one whose context reaches below the collection floor, is judged by the admission laws alone and merges as any group does: its collaborative content is not proven to be what its handler writes. |
-| Refusal   | A carried group that is not the compiled one is `EMBEDDED_MERGE_EFFECT` once the commit's witnesses hold; a field the handler writes that no effect carries and the deployment cannot seed is `EMBEDDED_MERGE_EFFECT`. A carried group whose field the run does not write is not admitted: the run wins, the settlement acknowledges every other effect and not it, and the device keeps it `Rejected` with its bytes and lists its row's after-image as a `rejected` revision.                                                                                                                                                                                                                                                     |
-| Merge     | A group from an older cut is never re-authored against the deployment's newer state: it merges with every concurrent group the deployment holds outside its context, so a blind `patch` carrying a whole string overwrites nothing it did not see. A collaborative field never conflicts and never rebases.                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Hosted    | A mutation no device ran (internal, scheduled, cron, `ctx.runMutation`) writes with the same `patch`; its base is the field as its transaction reads it, the group is `protocol.writer`'s next under the field's hosted writer, and `protocol.edit` authors the compiled diff in the mutation's own transaction; a document or rich text is diffed, authored, applied and read back for a searched text's copy by `protocol.write` in one call, which reads each arena page once. A replay never authors as it.                                                                                                                                                                                                                     |
+| Law     | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Base    | The run's reads of a collaborative field answer its `B` at the seq the device's run read it at: the record's for a field it writes, the push's for one it only read, and the head for one the device did not name. Plain reads answer the deployment's state.                                                                                                                                                        |
+| Merge   | When the run's compile of every field it writes against its `B` (the write law under the record's writer and clock) is the record's edits for that field byte for byte, and the run writes no field the record does not carry, the record's edits become canonical as authored: its field's sequencer places them on the record's writer's branch, merged with every other writer's entry since S.                   |
+| Head    | Otherwise the run's writes stand: each field's compile is placed under the deployment's writer on the record's branch, its ids minted from the deployment writer's clock on the field's head row, and the device archives the version it showed as a `rejected` revision. A run that writes nothing a field does not already hold is `none`: its plain writes apply, and the device archives the same way.           |
+| Refusal | A handler that throws settles its record `rejected`, and a run that crosses a Convex limit or a record bound alone `EMBEDDED_INADMISSIBLE` `limitExceeded`: either writes nothing but the receipt, spends the record's counter, and the device archives its version.                                                                                                                                                 |
+| Hosted  | A mutation no device ran (internal, scheduled, cron, a client's direct call) writes with the same `patch`: each field it writes is compiled against the head with its hosted writer's queued records on top (`sequencer.hosted`), and queued as a record of that writer (`0x02 ‖ H(author, lp("hosted") ‖ lp(field))`) in the mutation's own transaction (`sequencer.write`). A device's record never authors as it. |
 
-The rest of the hosted job laws hold unchanged:
+The hosted write laws:
 
-| Law         | Guarantee                                                                                                                                                            |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Identity    | A job authors as its field's hosted writer; it cannot name, and no device can claim, that actor (`actorMismatch`).                                                   |
-| Idempotency | A hosted mutation's idempotency is the mutation's own: Convex runs a scheduled mutation once.                                                                        |
-| Atomicity   | The group and the mutation's row writes commit or roll back together.                                                                                                |
-| Counter     | A refused or rolled-back authoring spends no counter.                                                                                                                |
-| Concurrency | Two jobs authoring one field serialize under OCC; a group derived from a stale snapshot is refused `duplicateIdentity` at placement, never forks the writer's chain. |
-| Convergence | A job's group merges with concurrent device groups exactly as a device's would.                                                                                      |
+| Law         | Guarantee                                                                                                 |
+| ----------- | --------------------------------------------------------------------------------------------------------- |
+| Identity    | A hosted write authors as its field's hosted writer, which no replica's writer derives.                   |
+| Idempotency | A hosted mutation's idempotency is the mutation's own: Convex runs a scheduled mutation once.             |
+| Atomicity   | The record and the mutation's row writes commit or roll back together.                                    |
+| Counter     | A refused or rolled-back write spends no counter: the writer's counter and clock are its admission row's. |
+| Concurrency | Two hosted writes of one field serialize on the writer's admission row under OCC.                         |
+| Convergence | A hosted record is placed by its field's sequencer exactly as a device's merged record is.                |
 
 A write's cost is linear in the value, never quadratic: the handler holds and writes the whole
-value, as Convex rewrites the whole row, so the prefix and suffix scan is `O(|base| + |value|)`
-comparisons, the window's diff `O(window × min(D, DIFF_HUNKS))`, and the engine work (locates,
-operations, bytes) is bounded by the scalars, members or keys that changed times a logarithmic
-factor. A keystroke in a large text is therefore one scan and one hunk. A replay whose group's context covers everything the
-field holds (the common case) reads its base from the projection at that cost; one racing
-concurrent groups reads the root its author's cut stands on, found by walking back the groups
-placed since that cut, with the groups its context holds past that root applied, and one whose
-context reaches below the collection floor is judged by its admission alone. No read or write
-folds the field's history.
+value, as Convex rewrites the whole row, so the compile scans the base and the value, and the
+engine work (ops, ids, bytes) is bounded by the scalars, members or keys that changed. A keystroke in
+a large plain text is one scan and one hunk. A push reads `B` from immutable documents: the newest
+base at or below S and the log past it (a plain text's copy composes a cover of its spans), and the
+replica's pending records replay only its batch-mates and the entries since S (author on send,
+protocol §4.4). A field of any kind but plain text is held whole on the deployment, within the
+inline bounds (`fits`), so its `B` and compile cost the value (finding 49).
 
 Authorization is ordinary code in the application's query and mutation handlers: a query returns
 the fields it may, and every write is the application's own mutation, which checks access again.
-The component's admission is the one judge of what a group contains; the hosted mutation alone
-holds the application schema, so a set member outside the declared member validator is refused
-there as `memberSchemaMismatch`, and the device store refuses it the same way.
+The run on the deployment is the one judge of what a record writes; the replicated mutation holds
+the application schema, so a value its field cannot hold (a set member outside the declared member
+validator, a text that is not a string) is `EMBEDDED_INVALID_ARGUMENT` there, as on the device.
 
 ### Conflicts
 
@@ -546,11 +545,8 @@ checked at runtime as well as by brand; one from another field, container, or ki
   in `crates/storage`); an update that would cross
   one is `limitExceeded` and lands nothing, on the deployment and in a device's local write alike.
   A projection that crosses one anyway (a device's pending groups merged with pulled ones) reads
-  and stages as `limitExceeded`, never as an untyped error. The deployment holds each field under
-  tallies its arena fold keeps (`Tallies`: a map's live keys, a list's rendered items, each
-  container's JSON bytes, exact but for a tree and a retired container, which are bounded from
-  above), so a push measures the projection only when what it adds could cross a bound, and
-  otherwise reads what it changes. A row is one Convex document, held to Convex's own document
+  and stages as `limitExceeded`, never as an untyped error. The deployment measures each value a
+  run writes as it compiles it (`sequence/fits.ts`). A row is one Convex document, held to Convex's own document
   limits measured Convex's way (`fits` is the projection's bound alone): its size by convex-js
   `getDocumentSize` and convex-backend `size.rs` (a scalar's marker, 9 bytes a number or int64,
   text and bytes their length plus 2, each field its UTF-8 name plus 1), with `_creationTime` and
@@ -599,53 +595,57 @@ checked at runtime as well as by brand; one from another field, container, or ki
 
 ### Admission laws
 
-A verdict is a function of a group's bytes and its causal past, never of delivery order or of the
-path it arrives by; every ingest path in both languages gives it the same code.
+A record's verdict is a function of its bytes, its replica's admission row and its handler's run on
+the deployment, never of delivery order or of the path it arrives by (`component/sequenced/replicas.ts`).
 
-- Identity: a refusal claims no identity. A refused frame leaves nothing held under its group id,
-  so a later frame with that id is judged on its own bytes.
-- Witness: a frame carries its context as a witness, never as the whole clock: a base (nothing, or
-  one group, which stands for everything that group saw and the group itself) and the actors past
-  it, each through a counter, strictly ascending and never below the base. It is not part of the
-  group's identity, and heights are derived, never carried. A witness names at most `MAX_CHANGES`
-  (1024) actors past its base, so a frame naming more is `limitExceeded` on every path. That is a
-  limit, not a fault to retry: a writer whose context holds more concurrent heads past every base
-  it can name (its own previous group, or the group placed highest) cannot author until a group
-  that saw them lands, and its edit is refused `limitExceeded` on a device and in a hosted edit
-  alike.
-- Precedence: a witness naming a frame later in the same update is `dependencyCycle`; else one
-  naming the group itself or a later group of its actor is `selfDependency`, whatever else it
-  names; else a gap in the actor's counters is `actorChain`.
-- Context: a root must digest the context its witness resolves to under its field's lineage. A group whose witness names a group not yet placed is withheld; once
-  every one is placed, its context resolves or the group is `contextMismatch`. A path that trusts
-  a checkpoint's placement still checks each root against its witness; hydration replays only
-  frames the store verified when it first held them and hashes nothing.
-- Empty: an update carries at least one frame; empty bytes are `truncated` on every path.
+- Writer: a push names its deployment and replica id, and admits only records of the writer they
+  derive (`Writer.replica`); another is `EMBEDDED_INVALID_ARGUMENT`.
+- Counter: a replica's records are admitted in its one counter's order, across its fields. The next
+  is `readyThrough + 1`; one past it is answered `out-of-order` with `readyThrough`, which writes
+  nothing and settles nothing, and its device resends from `readyThrough + 1`.
+- Clock: a record mints from at least its replica's clock, or is answered `clock` with that clock,
+  writing nothing; every settled record moves the clock past every id it minted, whatever its
+  outcome, so no id is minted twice.
+- Claim: a record's claim is `record-claim` (protocol §P6) over the record and its mutation's
+  envelope (function, arguments, time, seed, inserts, schedules, uploads, revisions). A resend of
+  a settled counter with the same claim is answered its receipt; with another, `reclaimed`
+  (`EMBEDDED_REPLAY_RECLAIMED`); at or below the counter its device acknowledged, `acked`.
+- Receipts: a replica's receipts live on its admission row (`admissions`) above the newest counter
+  its device acknowledged (`acked`), each with its outcome, what its run did besides (the rows its
+  inserts took, the functions it scheduled, the upload URLs and revisions it made) and a refused
+  record's error, so a resend is answered as the first send was.
+- Empty: a mutation that writes no collaborative field is a record of no field, admitted in the
+  same counter; one whose run writes nothing is `none`.
+- Verdict: `merge`, `head` or `none` apply the run's writes; `rejected` (its handler threw) and
+  `limitExceeded` (it crossed a Convex limit or a record bound alone) write nothing but the
+  receipt, and still spend the counter. Each is decided per record, a batch's records one after
+  another as if they ran back to back.
 
 ### App tables and the component
 
 An app row holds only the fields the application declared. Every piece of protocol state lives
-in the component, keyed by its table and row id: each collaborative field's history, arena and
-images, its lineage key and the commit of its newest group, the lineage id of a row a replica
-inserted offline, the ledger, pages and holders. Nothing is added to an app table's schema.
+in the component: each collaborative field's head, log and copy, keyed by its `fieldRef`; the
+lineage id of a row a replica inserted offline; each replica's admission row; pages and holders.
+Nothing is added to an app table's schema.
 
-- The component keeps a copy of each replicated row for hosted reads (`copies`, keyed by table
-  and row id): the row's lineage, and each collaborative field's lineage key, the commit of its
-  newest group and its rendered value. The transaction that lands a group rewrites the copy of
-  each field it moved (a replay's in its `replay.commit`, a hosted mutation's in one
-  `protocol.copy`), and a row's insert writes its first copy.
+- A collaborative field's head lives in the component (`heads`, `component/sequenced/fields.ts`):
+  its kind, its seq, its sequencer's state, and for a plain text its visible tree's top page. Its
+  log (`logPages`, one immutable page a sequencer batch), its immutable copy (a text's `bases` and
+  `spans`, any other kind's whole-state `states`) and a text's other pages (`treePages`) are
+  documents of their own. Only the sequencer batch that places a field's records writes its head
+  row; a push writes its own records and queue rows and its replica's admission row, and reads
+  only what no other push or batch writes.
 - A collaborative field's value lives in the component alone, except a text a `searchIndex`
-  names: its row also keeps the rendered text as a plain string, written in the same transaction,
-  because Convex's index reads only the row. A group of any other field writes nothing to the app
-  row, so it runs again no query that reads only the row.
-- A hosted read of replicated rows (a query, a page run, a mutation's handler) reads the rows'
-  copies from the component, one call a read batch and one point read a row, for every
-  collaborative field's rendered value and the rows' sync state. Only a replay's base and history
-  read the arena. A replay reads the copies of the rows its device wrote in its `replay.prepare`,
-  so its handler's reads of them make no call of their own.
-- A page answers each row's lineage and each field's lineage key and newest commit from that read,
-  and its watch runs again when a group lands in a field of its rows, since the copy it reads is
-  rewritten.
+  names: its row also keeps the rendered text as a plain string, written by the run that writes the
+  text, because Convex's index reads only the row. A record of any other field writes nothing to
+  the app row, so it runs again no query that reads only the row.
+- A hosted read of replicated rows (a query, a page run) reads every collaborative field of its
+  rows at its head, one call a read batch (`sequencer.render`): each row's lineage, and each
+  field's `fieldRef`, seq, value and the capability the page discloses. A mutation's reads answer
+  each field's `B` ("Fields"), read ahead for a batch's records in the call that admits them
+  (`sequencer.prepare`).
+- A page whose run read a field runs again whenever the field's sequencer moves it, since the
+  head row it read is rewritten.
 
 ### Search
 
@@ -761,21 +761,22 @@ once. On the device that read builds the field from the store on the calling thr
 in every row the store answered with it that holds it unread (a page's rows, a search's), so a
 page whose rows the handler reads costs one read of the store, not one a row; a row gone since the
 run read it reads as the run found it. On the deployment a row carries every field's
-rendered value read from the rows' copies in the component, one call a read batch, so a read builds
-nothing more and a handler may branch on a collaborative value
-before it paginates. A run goes again only where the store moved under a search's rows it had
+rendered value read from its head (a query's) or its `B` (a mutation's), one call a read batch, so a
+read builds nothing more and a handler may branch on a collaborative value before it paginates. A run goes again only where the store moved under a search's rows it had
 already handed out (`Disclosure.stale`, "Search"). Every page run
 builds the fields it reads; none counts rows with its fields read as empty. A field no run reads is never built and replicates as a lazy manifest, so its edits never
-re-run the query, and a list page's work does not grow with the fields it never reads. Disclosure is the field's authorization: a device reads a field's
-history only through a page whose run reads it, so a field the application's queries withhold
-never reaches a device. A device loads every field its pages disclose as the rows land, and holds
+re-run the query, and a list page's work does not grow with the fields it never reads. Disclosure is the field's authorization: a page discloses `{seq, cap}` for
+each field its run reads (`cap(I, F, s)`, the deployment's keyed seal of the caller's identity, the
+field and the seq), and a field's feed and snapshot answer only a caller showing a capability of
+that field at or past the log's floor, so a field the application's queries withhold never reaches
+a device. A device loads every field its pages disclose as the rows land, and holds
 a field no held page discloses only as its manifest, never as its empty value: a query or watch
 reading it loads while connected, its own page disclosing the field, and answers once it lands;
 offline it is refused `EMBEDDED_FIELD_PENDING`; and a mutation reading or writing it, a blind
 `patch` included, is refused `EMBEDDED_FIELD_PENDING` with nothing committed, online or offline,
 since no page authorizes its history and its group would stand on a state the device never held. A mutation cannot run twice without discarding its effects, so it
-builds every field of a row it reads (never of a row it only patches), and its merge read witnesses
-name only the collaborative fields its handler read without writing.
+builds every field of a row it reads (never of a row it only patches); a device's record names the
+seq it read each one at, which its run on the deployment reads as `B`.
 
 ### Read cost laws
 
@@ -849,7 +850,7 @@ and `EMBEDDED_REJECTED` (the application's own decision). A rejected group is a 
 write's `Disposition` is its durable lifecycle: `absent`, `failed`, `queued`, `committed`, or
 `rejected` with its `Rejection` code and, for `EMBEDDED_REJECTED`, the `ConvexError` data its
 handler threw ("Errors"), which a same-id retry answers as `EmbeddedError.data`. A rejection
-whose data would carry the deployment's stored ledger row, or the device's receipt, past Convex's
+whose data would carry the deployment's receipt, or the device's, past Convex's
 document bounds, 16 levels of nesting or 1 MiB (measured Convex's way, `Value.measure` and
 `storage::DocumentSize`, the
 ledger's `_id` read off its first row only when the bound depends on it, as a hosted insert reads
@@ -858,30 +859,28 @@ no data instead, so no commit fails untyped, and its device keeps the write as a
 revision as it does for any refusal.
 `docs/content/features/guarantees/+page.md` is the normative matrix.
 
-A device replays each write by calling its replicated mutation directly, the replay under the
-reserved argument `embeddedReplay`: the handler runs in that one context, beside two calls into
-the component, `replay.prepare` (the ledger's record of the replay and every carried group's cut,
-read before the handler) and `replay.commit` (admission, the arena, the ledger, the fan and what
-what a searched text's copy reads). A direct call lands only when it applies. Anything else (the handler
-throws, the commit refuses a group or answers a rebase, the run reads past what a refusal could
-still settle within, the ledger already holds the replay, or Convex fails the transaction) throws,
-and Convex rolls the whole call back, so it writes nothing. The device then settles that replay
-through `embedded:push`, which runs the same handler nested in a subtransaction under what the
-push has left less what settling it spends, and records the verdict whatever it is: the
-deployment's verdict at that moment, applied if the run applies there, since the run is the
-truth. `embedded:push` answers a replay the ledger holds with its settlement, so a replay settles
-once by either path. A direct call sent behind a replay still unanswered names it (`after`), and
-lands only once the ledger holds that one: a replay whose direct call did not land is settled
-before any replay behind it applies, so the deployment applies a device's writes in the order it
-committed them. A refusal costs the replays already sent behind it one more direct call each.
+A device pushes its writes in batches (protocol §4.4, D43): while any record it sent is in flight it
+holds the mutations it runs, and when the last comes back it authors every one held, in order, on
+its view at that moment (author on send), and sends them as one call of `embedded:push`. The call
+first admits every record ("Admission laws") and reads ahead the `B` of every field each reads, as
+it stands once the records before it merged as authored (one component call, `sequencer.prepare`,
+under half of what the call holds); then each admitted record runs its replicated mutation once,
+under the reserved argument `embeddedReplay`, in a nested `ctx.runMutation` of its own, under what
+the call has left less what settling a refusal spends (`Meter.SETTLE`). A record applies or is
+refused alone, and the batch commits as if its records ran back to back, in the order the device
+committed them. A handler that throws settles its record `rejected` (`sequencer.refuse`), which
+spends its counter so the records behind it are admitted; a record after the first that the call's
+budget cannot hold, or that crosses a Convex limit, ends the call, which answers the records it ran,
+and the device sends the rest in its next; the first record of a call that crosses a limit is
+refused `limitExceeded`, since no fresher call would hold it. Each answer carries the record's
+settlement and every row its run, or its device's run, wrote, as the deployment holds it. After a
+record that did not merge, or a snapshot install, the device's next batch waits for the feed.
 
 Plain fields are plain Convex. A device runs a mutation optimistically on what it holds, and its
 replay re-runs the same handler on what the deployment holds; that run is the truth, so for plain
 fields the later sync wins unless the handler reads and decides. No plain read is witnessed: a
 replay that reads a range the device never fully held runs over the deployment's whole range. A
-replay the application's handler throws on is `EMBEDDED_REJECTED`; a later offline write whose
-group descends from a group a refused write authored is `EMBEDDED_INADMISSIBLE` `contextMismatch`,
-since admission runs before the handler and the refused group is never placed. An applied settlement answers
+replay the application's handler throws on is `EMBEDDED_REJECTED`. An applied settlement answers
 every row the device's run wrote, and every row the deployment's run wrote that the device holds,
 as the deployment left it, and the device writes each over its optimistic write in the
 settlement's transaction, unless a later local write still stands on the row; a page that
@@ -893,12 +892,8 @@ seeded, else the next in order (with equal counts, strict order); the settlement
 ordinal, and the device binds those to their hosted ids and drops every row of its own the run did
 not make in the settling transaction; a row the run made beyond them is the deployment's, seeded
 by it as a hosted insert is, and reaches every device by sync. Collaborative fields merge and
-never conflict; a replay whose collaborative reads another replica's (or the deployment's) group
-moved is `EMBEDDED_REBASE` and is sent again once the device holds what the deployment does, as
-often as it is answered so; the replica's own groups past its read never move it, judged from each
-actor's newest cursor at a cost bounded by the replica's own writers of the field, never by the log. Only a replay carrying a group the device holds rejected (one standing
-on a group the deployment refused or reclaimed, which can never be placed) is retired on the device,
-unsent, with the verdict the deployment gives it: `EMBEDDED_INADMISSIBLE` `contextMismatch`.
+never conflict: a record whose run compiles what it carries merges with every other writer's entry
+since its base, and one whose run writes otherwise is Head ("Fields"); nothing is sent again.
 Mutations resolve locally;
 nothing waits on a verdict. When a write resolves, every subscribed watch it changed has already
 answered at or after it, and no answer read before it follows, on every runner: in process, and
@@ -1085,24 +1080,25 @@ transaction, so a reopened entry's result never shrinks before it grows. The pag
 only whether it answered and where a later page continues it, never a second copy of its part. A
 page that arrives costs that page, never the whole list; a read costs the result it returns.
 
-A page answers from its rows and their copies in the component ("App tables and the component"),
-read with the rows' collaborative values in one call a read batch: the lineage id of a row a replica inserted offline,
-and each collaborative field's lineage key and the commit of its newest group. Those reads are the
-page run's, so its watch runs again when a group lands in a field of its rows. A page's answer discloses
-exactly that: each row's lineage, and each field's kind, lineage and newest commit
-(`latestCursor`), as a lazy manifest for a field no run read. Opening a page reads its rows and
-their page membership whatever their fields hold, the edits they had and the rows beneath them. A device that accepted a field through that commit holds every group
-of it; the fields it is behind on are read together as soon as the page lands, in causal reads of
-up to `WIRE_HISTORY_FIELDS` fields each from the cursor each accepted through, so a page of N
-fields behind costs ceil(N / `WIRE_HISTORY_FIELDS`) history reads whatever its rows. A read names the page
-holding its rows, which the deployment runs again as its watch does, and answers each field it
-no longer holds for that reader `stale`; its fields share one read's
-budget of effects, each paged past its cursor. A field the device never held, or one whose log
-is collected below its cursor, installs the state image the answer offers instead
-(`checkpointReads`, up to `WIRE_HISTORY_FIELDS` images a read sharing its budget of chunks and
-effects, a page that ends an image carrying the tail past its cut), so the device catches up and
-converges
-(`a_device_behind_a_field_s_newest_commit_catches_up_and_converges`).
+A page answers from its rows and each collaborative field's head ("App tables and the component"),
+read with the rows' collaborative values in one call a read batch: the lineage id of a row a replica
+inserted offline, and each field's `fieldRef`, the seq its head stands at and, for a field the run
+read, the capability that discloses it (`{seq, cap}`, protocol §3.6). Those reads are the page run's,
+so its watch runs again when the sequencer moves a field of its rows. A page's answer discloses
+exactly that: each row's lineage, and each field's kind and `fieldRef` with its `{seq, cap}`, or as a
+lazy manifest (no seq, no capability) for a field no run read. Opening a page reads its rows and
+their page membership whatever their fields hold. A device follows each field a held page discloses
+through the field's feed (`embedded:pull` `feed`): the canonical entries past the seq it holds, one
+answer page at a time, under the newest capability a page or a feed answer handed it, each answer
+handing the capability of the seq it reaches. A feed or snapshot read under no capability, another
+caller's or field's, or one minted at a seq below the log's floor is `EMBEDDED_INVALID_ARGUMENT`
+(`capabilityMissing`, `capabilityForeign`, `capabilityStale`), and a fresh page answer discloses the
+field again. A field the device never held, or one whose log is collected past the seq it holds,
+installs a snapshot instead: `embedded:push` `open` pins the head under a hold (its seq and root,
+and which of the device's pending records it already holds), `embedded:pull` `snapshot` pages its
+visible state (a plain text's leaf pages, any other kind's state as the canonical ops that build it
+from an empty field), and `close` releases it once installed; the device then follows the feed from
+the hold's seq.
 
 A device keeps each page it holds current by watching it: `embedded:pull`'s `watch` of the page is
 a Convex query subscription, which Convex runs again at a snapshot whenever what it read changes,
@@ -1119,7 +1115,6 @@ fans to it. The fan and the inbox keep only the pages a device holds without wat
 | Catch-up | A page a device holds but does not watch (offline, reopened) is caught up by its watch once the device watches again, or by the inbox while it keeps holders.                                                                                                                                                                                                                                                                                                      |
 | Held     | A query's pages leave the device only when the app drops it: a scope written this session names it and a later one does not. A page the store held at open stays held, its rows kept and caught up by the inbox, whatever partial scopes the app writes while it subscribes again, online or offline, so nothing it served leaves under a mutation that reads it. The cost: a query the app never subscribes to again keeps its rows until the partition is reset. |
 | Taken    | A device takes up a watch's answer only once the answer's merge history is staged or refused; an answer whose history read the socket lost is taken up again on a later turn.                                                                                                                                                                                                                                                                                      |
-| Rebase   | A watching replica's rebased replay is sent again only after a re-read, issued after the verdict, of each held page holding a row it witnessed has landed, never on a page write prepared before the verdict; a replay whose rows no held page holds is sent again at once.                                                                                                                                                                                        |
 
 ### Files
 
@@ -1164,166 +1159,36 @@ apps and has no service worker.
 
 ### Retention and recovery
 
-A field's latest checkpoint is never collected, and a superseded one is collectable. The log's
-payloads below the cut of every state image a kept checkpoint names are collected, and a causal
-read from below that floor is answered `stale`, while each group's fact rows (group, context and
-clock nodes, about 710 bytes a group) are kept for admitting a stale author, and an actor's binding
-to its field is kept apart from the log. A `hold` names a field or one checkpoint for a `reason`
-(`export`, `read`) until its `expiresAt`. `protocol.collect(fieldId, limit)` and
-`protocol.orphans(cursor, limit)` each delete a bounded, resumable slice and never touch what an
-unexpired hold names; collection is scheduled by the component, never left to a caller. A slice
-reads and deletes at most `CHUNK_SLICE` blob chunks (half of a transaction's data read), and the
-orphan sweep never takes a blob an image is still being written to. A reader whose checkpoint was
-collected is answered `stale`.
+A collaborative field is sequenced (protocol §4.2): a push decides each record and queues it
+(`queue`, beside the immutable `records` row), and one driver action, started by a push's wake and
+running under a term (`Driver`, `component/sequenced/driver.ts`), places every field's queue in
+batches: a query lists every queue at once (a snapshot read that meets no push), each field with
+records and no batch running starts one, and each batch is one transaction that places its records
+at the head, each merged on its writer's branch, and writes one immutable log page, the field's own
+state and its head row once for the batch. The driver stops only by clearing its row under its
+term, then lists once more, and resumes for a record queued before its stop; a record queued after
+it wakes a fresh driver. No push reads anything a batch writes, so pushes conflict with nothing.
+The bounds the driver and its answers keep are declared protocol bounds (`LIMITS`:
+`sequencerBatch`, `sequencerListing`, `sequencerRelay`, `snapshotPages`, `snapshotBytes`,
+`copyRebase`, `copySpan`); everything else is metered against Convex's own limits (`Meter`).
 
-Every push applies the groups it places to the field's arena in its own transaction, once per
-field however many groups the commit carries, and publishes the root it reaches as the field's
-checkpoint: the checkpoint is always the field's whole state, nothing is left unapplied, and no
-scheduled pass, slice or backlog stands between a push and what every read answers. A push reads and
-writes the arena leaves its groups touch, never the whole field, and looks its keys up a directory
-stride a round, each round in at most `RANGES` index ranges joined across the lightest gaps. A field holding a fixed state writes bytes linear in its
-history over all its pushes; a sequence, text or tree field
-keeps every ordering operation, so its arena grows with its history by the merge law and a push's
-bytes plateau once each key it touches has a leaf of its own. Pushes to one field already serialize on
-the tally rows they write (a text field's own: 3, 21 and about 180 retries for 24, 48 and 96
-pushes from 2, 4 and 8 writers, every one applied), and the arena's directory shares that
-contention. The arena a checkpoint names is the field's state, and nothing else holds it: every push
-applies its groups to it, and it is never rebuilt from history. The arena is persistent: a push
-never rewrites a page, it writes a new version of each page it changes (since its commit) and
-supersedes the one it read (until its commit), and records the root it reached against its commit
-and the log it holds (`roots`), so every root a field keeps reads, through the versions live at its
-commit, exactly as the arena stood then, with the same code at the cost of a live read and the
-versions superseded since. Collection keeps the roots back to the newest one at or below the image floor, as the
-log is kept, and deletes the versions superseded at or before the oldest root it keeps, which no
-kept root reads, in the same bounded slices as the log. The field's clock (every actor's latest
-group and its height) is a trie stored as every context is, in `clockNodes` pages: a page holds a
-branch and the branches beneath it that split on the same four bits of actor, at most fifteen,
-filed under that branch's hash and checked node by node, so a walk loads a page where it would load
-a branch. A checkpoint keeps only the clock's summary, which the arena's causal page names, and a
-push places each group as its actor's leaf by rewriting the pages on that actor's path, so the
-clock it reads and writes grows with the field's writers by a log factor. A walk loads what it opens a level of pages at a time, never a branch a
-round: admission at the 1,024-change witness bound spends about 1.4 queries a change, and a device
-push and a hosted edit there each fit a transaction with half of every limit to spare. Its pages are keyed by tree position (a prefix of the key's hash bits),
-and a leaf splits while it holds more than `LEAF_ENTRIES` entries or `LEAF_BYTES` and merges into
-its parent once that fits, so the tree's shape and root are a function of the indexed set alone.
-Its directory is paged the same way: a node every `STRIDE` bits of position names the leaves and
-child nodes within its span by digest and subtree totals, and the root is the top node's digest,
-so no page grows with the tree and a slot read loads one node per stride and one leaf. A push
-reads the nodes and leaves its changed keys reach in at most `RANGES` index ranges a round and
-writes them by the ids it read. A page that does not digest to the name its node gives it is an
-`EMBEDDED_INVARIANT` that stops the push, which writes nothing.
+Each batch keeps what a later push needs to read its `B` from immutable documents: a plain text's
+copy (`bases` of its whole text, written once the spans since the newest weigh as much as the text,
+and level-L `spans` composing `copySpan` batches each), and any other kind's whole canonical state
+(`states`, written once the entries logged since the newest base weigh as much as it). Two bases are
+kept; the log is kept from the oldest, never past a queued record's `needs` (the oldest seq its
+placement reads) or an open snapshot's seq, and a batch collects the log pages, spans and bases below
+that floor as much as its meter leaves room for. A plain text's visible tree is content-addressed
+pages (`treePages`, its top page inline in the head row): a batch writes the pages its records
+dirty and deletes the ones it supersedes, or queues them as `garbage` while a snapshot holds the
+tree, collected once the last hold closes. A snapshot hold (`snapshots`) is ended by an event,
+never a timer: its device's `close`, its next `open`, or a reset.
 
-The arena's values index covers all seven kinds, and at every fold cut it reads as `State`
-materializes the history that cut folded: the same table, active containers only, whatever the
-delivery order or fold cadence. It holds one entry per slot a group can change: a cell,
-a map key, or a set member holds its live contributions (none a retraction or a later contribution
-to the slot saw); a count its sum; a container create and every sequence, text and tree operation
-its own entry, and a mark one in its text's scope (`mark` text mark) with its author's
-context root and its window frozen as its author held the text. An entry keeps the operation's wire bytes and
-height, and a read replays the entries through the one `State`, never a second fold. An
-operation's bytes past `INLINE` bytes are kept in pieces beside its entry, scoped under the
-operation (`piece` operation index), so an entry stays small however many contributions a slot holds
-or however large one is, and a contribution its slot drops takes its pieces with it. An ordering operation naming an item its container's order does not
-hold, which admitted history never carries, is an `EMBEDDED_INVARIANT` rather than a wrong index.
-
-Beside it, every sequence and text container keeps its walk order (`Order`): its placements and
-text runs in the order `State` walks them, in `order` pages that form a B-tree over rank. An item
-whose identity hashes to level `k` starts a page at every level below `k`, so a page holds about
-32 entries, neighbours in order share it, and the shape is a function of the item set alone. A
-page is keyed by the hash of the item that starts it and names its parent; an interior page keeps
-each child's digest, items, rendered items and lowest priority. The values entry of each
-operation that places an item keeps the leaf it was placed in, its home, written once (and an
-insert's, its element's winning placement once a move or retraction touches it). A split moves
-the items past its start to the page it starts: each keeps its leaf in a spot entry scoped under
-its home (`spot` container home item), and its page names its home beside it, so a split
-writes the spots of the items it moves, which share the homes they were placed in, and never
-reads or rewrites their own entries. Each container's top page is a `top` entry, so the values root names the
-order.
-
-A text run keeps the text of its rendered scalars and, for each retracted offset, the
-retractions that named it, and an insertion is cut into runs of at most `CHUNK` scalars at fixed
-offsets, so a leaf holds a bounded share of the text. A mark's window (`Window`) is frozen when
-the mark is folded, read off that order as `State` reads its run: a mark whose named run skips a
-scalar its author held covers nothing, one naming no scalar its author held only what it names,
-and any other what it names and, between its ends, every scalar whose insertion its author had
-not seen; a fixed end holds its furthest named scalar and an expanding one stops beside the
-scalar its author held next to it, so a later insertion there falls inside. Scalars never
-reorder, so the window holds as the text changes. The order is also the marks' interval index:
-a mark is held on each page or item its window holds whole whose parent it does not, an item
-boundary cut at each end, so a rendered scalar's candidate marks are those held on its path and
-a rich read reads the pages holding what renders and the marks over it, never marks or retracted
-history elsewhere. An insertion carries the marks at its place: the anchors a window starts
-beside or at, or ends through, record it, so a fold finds the windows its place moves and holds
-them again from their anchors, at a cost of the marks there and a logarithmic factor. A mark
-freezes where it is placed in the order, after what precedes it there; when its context is every
-group placed before it (it holds as many groups as were placed), its author held exactly what
-renders, so its run and its neighbours are read by rank, never walked across a retracted
-stretch. Only a mark authored beside concurrent work walks from its run to what its author held,
-as the device engine's does. That
-order is the
-text's projection (`Projection`): a hosted edit reads the scalars it anchors after or before and a
-hosted `locate` the scalar at an index from it, and a hosted value read reads the pages
-holding what renders, with whatever groups a replay's cut adds applied on top in memory; neither
-reads the field's history.
-
-Every key and entry of the arena is bytes (`Key`, `component/merge/key.ts`): a key is its tag
-byte and its parts, ids as their bytes, and an entry is written by the arena's `Packer`, an
-operation as its wire bytes; JSON is written only where Convex reads it. A key naming a slot of
-one scope (`map` container key, `set` container member) holds its scope as a prefix whose length
-its tag decides, and takes its position's first `SCOPE`
-(two strides of) bits from its scope's hash, so a container's keys and members share one subtree
-that `Tree.scan` reads alone. A sequence item carries its element's value when its JSON fits
-`INLINE` bytes: an insert its own, a move its element's while it renders it. The hosted value
-read of every other root kind is the arena's `View`: the values index and order the checkpoint
-names, with whatever groups a replay's cut adds applied in memory, walked from the root through what renders — a map or
-set its scope, a cell or count its entry, a sequence or text the rendered items of its order —
-so it costs what renders and a logarithmic factor. A tree keeps each operation in its
-container's scope (`tree` container operation), and the view lays the tree out from that
-scope alone by the cycle law `State` applies, so it costs the container's operations, never the
-field's history. A field the arena cannot render is an `EMBEDDED_INVARIANT`, never a rebuild.
-
-A replica that never held a field pulls its state image instead of its history. The image (`crates/merge/src/image.rs`,
-`component/merge/image.ts`) is what the arena's values index holds at a checkpoint, each operation
-at the height of the group that wrote it, each count's sum, and the clock: every actor's latest
-group with its height and the context it stood on, those tries whole, each context and trie page
-once. It is a stream of records the reader orders, so it is written off the push path as a
-sequence of bounded steps (`Images`, `component/merge/images.ts`, one build a field, its row the
-pass marker, each step scheduling the next with `ctx.scheduler`). A build pins the checkpoint a
-push just wrote: its commit, clock and values root, which persistent arena versions keep readable
-while pushes continue, each page read as the version live at that commit by one point read. Each
-step walks a slice of the clock a page at a time, filing each fact's context and that context's
-trie pages once (`imageMarks`), then a slice of the values index at the pinned root, resuming from
-the leaf and key it took last and, inside an entry, from the operation and piece it wrote last; it
-stops once it has encoded `IMAGE_SLICE_BYTES` or read `IMAGE_SLICE_PAGES` pages, passing them by
-at most one inline operation or one piece, so a step costs its slice, never the field, however
-many contributions one slot holds. It appends what it encoded to the image's blob in whole chunks, carrying the SHA-256 state
-over them and the bytes past the last, so the last step knows the digest, names the blob by it and
-publishes it onto the field's newest checkpoint in one commit: a replica paging it reads one image
-or is answered `stale`. A build whose pinned root was collected, whose field detached, or whose
-field already stands on an image at or past its commit is abandoned; an ended build clears its
-marks, and an abandoned one its chunks, a slice a step. Each push carries the newest image onto the
-checkpoint it writes, and a new one is due once the history applied since is at least the image's
-size and `IMAGE_FLOOR_BYTES`, so writing images costs the history once over and a cold pull reads
-the state and at most that much history past it, plus what lands while an image is written. A
-replica standing on an image knows
-each actor's latest group at its cut, and every group past it it placed; so a pulled effect carries
-(`learned`, each effect self-contained) only the facts and contexts of groups its witnesses name
-at or below the cut that their actor placed another after, which a stale author's witness names.
-The device learns it before admitting the effect and keeps what it learned beside the stored
-image, so a hydration learns it again. A device that holds the field
-when a newer image arrives rebases: it installs the image and admits each held group past its cut,
-having learned what that group's witness names from its own clock, at the cost of the image and
-those groups, never the history it held. A checkpoint holds no history: it is the arena, the clock,
-its cut in the log and how much log it has applied, beside the newest image. A field before its first
-image stands on the empty image, so a pull is always an image and the tail past it: a replica
-starts empty and reads the log, which is kept whole until an image stands on it. Its first push
-starts its first image like any other: a push already spends its share of the transaction, and one
-push can carry far more than the floor, so no image is written inside one. A device reads a
-field's history whole however long it grows: hydration reads its effects a bounded page at a
-time, and a pulled checkpoint arrives in hash-verified chunks up to the size it declares, so
-neither is refused for its length. An image has no ceiling of its own: Convex bounds a
-transaction, and an image is written and read across as many as it takes, so no write is refused
-for the image it would grow, and the wire contract declares a chunk's size, never an image's.
+The device holds one lineage per field: its canonical branch, verified per answer page (each op's
+expected ids, then the root), its own pending records, and for a plain text its copy; it installs a
+snapshot page by page under the field's next generation and swaps it in once the root checks,
+carrying its pending records over (the ones the open holds leave, the rest are authored again on
+the snapshot), and re-roots whenever nothing is pending (`crates/storage/src/fields`).
 
 A revision restore is a write, never a reinstated history: a revision holds values, a restore
 patches them over the row, and the field's history keeps every group that ever landed. Nothing a
@@ -1445,9 +1310,9 @@ sizes (history × marks, table × lookups, keys × pages), including the distinc
 as well as the history. A quadratic path found in existing code is a bug, never a slow path to
 live with.
 
-Each behaviour has one implementation. Applying a merge field's groups to its arena is the
-component's (`Fields.apply`, in the push that places them); the device engine installs images and
-replays tails, and never builds an arena. A second implementation standing beside the product
+Each behaviour has one implementation. Placing records is the sequencer's (`Sequencer`, `Placer`,
+in the batch that places them); the device applies canonical entries and snapshots and compiles
+nothing for any other writer. A second implementation standing beside the product
 one as a "reference" or "oracle" is dead code, and dead code is deleted.
 
 Where the specification is Convex's own algorithm, the device runs that algorithm as Convex does,
