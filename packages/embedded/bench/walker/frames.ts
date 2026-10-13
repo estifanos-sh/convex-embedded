@@ -1,0 +1,209 @@
+/**
+ * The sequenced protocol's wire fixtures in TypeScript (`crates/sequence/examples/frames.rs` is
+ * the Rust half): fixed messages of every form written by the shipped codec, and the digests both
+ * languages derive, one line each as `name hex`. The two halves print the same lines.
+ */
+import type { Value } from "convex/values";
+
+import { Hex } from "../../src/lib/digest";
+import { recordClaim } from "../../src/sequence/claim";
+import { Diff } from "../../src/sequence/diff";
+import { Digest, Pager } from "../../src/sequence/digest";
+import { Id, Writer } from "../../src/sequence/id";
+import { Key } from "../../src/sequence/key";
+import { direct } from "../../src/sequence/lanes";
+import {
+  type Answer,
+  type Canon,
+  type Edit,
+  editBytes,
+  encodeAnswer,
+  encodeEntry,
+  encodeRecord,
+  type Op,
+  type Record,
+} from "../../src/sequence/op";
+import type { Kind } from "../../src/sequence/schema";
+import { State } from "../../src/sequence/state";
+import { Values } from "../../src/sequence/values";
+
+const encoder = new TextEncoder();
+
+export function frames(): string[] {
+  const lines: string[] = [];
+  const line = (name: string, bytes: Uint8Array) => lines.push(`${name} ${Hex.encode(bytes)}`);
+  const writer = Writer.replica("deployment", "replica");
+  const id = (clock: number) => new Id(writer, clock);
+  const item = id(7);
+  const values: Value[] = [
+    null,
+    false,
+    true,
+    -129n,
+    70_000n,
+    -1.5,
+    0,
+    1e21,
+    "b\0c",
+    Uint8Array.of(0, 255).buffer,
+    [1n, "x"],
+    { "": null, z: 2 },
+  ];
+  const edits: Edit[] = [
+    { path: [], change: { kind: "insert", rank: 3, text: "héllo" } },
+    { path: [{ key: "title" }], change: { kind: "delete", rank: 1, len: 2 } },
+    {
+      path: [{ key: "title" }],
+      change: {
+        kind: "mark",
+        from: 0,
+        to: 4,
+        key: "b",
+        value: true,
+        covers: [
+          [id(1), 2],
+          [id(9), 2],
+        ],
+      },
+    },
+    {
+      path: [{ key: "blocks" }],
+      change: { kind: "place", parent: item, rank: 0, values: [{ type: "p" }] },
+    },
+    {
+      path: [{ key: "blocks" }, { item }],
+      change: { kind: "retract", parent: undefined, rank: 2, id: id(8) },
+    },
+    { path: [], change: { kind: "move", from: undefined, at: 1, to: item, rank: 0, id: id(5) } },
+    { path: [], change: { kind: "assign", key: "k", value: 1n } },
+    { path: [], change: { kind: "unset", key: "k" } },
+    { path: [], change: { kind: "add", value: "m" } },
+    { path: [], change: { kind: "remove", value: "m" } },
+    { path: [], change: { kind: "count", delta: -3 } },
+    { path: [], change: { kind: "cell", value: null } },
+  ];
+  const record: Record = {
+    counter: 42,
+    clock: 100,
+    fields: [
+      {
+        field: encoder.encode("notes:body"),
+        base: 9,
+        cap: new Uint8Array(16).fill(7),
+        edits,
+        sig: new Uint8Array(64).fill(3),
+      },
+      { field: encoder.encode("notes:alpha"), base: 0, edits: edits.slice(0, 1) },
+    ],
+  };
+  line("record", encodeRecord(record));
+  const ops: Op[] = [
+    { kind: "insert", rank: 0, left: undefined, first: id(1), text: "ab" },
+    { kind: "delete", rank: 1, len: 1, first: id(2) },
+    { kind: "mark", rank: 0, len: 1, key: "c", value: undefined, first: id(1), last: id(1) },
+    {
+      kind: "place",
+      parent: undefined,
+      rank: 0,
+      left: item,
+      items: [
+        [id(3), 4n],
+        [id(4), undefined],
+      ],
+    },
+    { kind: "unplace", parent: item, rank: 0, len: 2, first: id(3), retract: true },
+    { kind: "assign", key: "k", value: 0.5 },
+    { kind: "unset", key: "k" },
+    { kind: "add", value: Uint8Array.of(1).buffer },
+    { kind: "remove", value: Uint8Array.of(1).buffer },
+    { kind: "count", value: 12 },
+    { kind: "cell", value: "v" },
+  ];
+  line(
+    "entry",
+    encodeEntry({
+      seq: 77,
+      writer: Writer.deployment(),
+      counter: 77,
+      root: Digest.text(undefined),
+      ops: ops.map((op, at): Canon => ({ path: [{ key: "f" }], op, fixup: at % 2 === 1 })),
+    }),
+  );
+  const answers: Answer[] = [
+    { kind: "merge", counter: 1 },
+    { kind: "head", counter: 2 },
+    { kind: "none", counter: 3 },
+    { kind: "rejected", counter: 4, data: { code: "NOPE" } },
+    { kind: "rejected", counter: 5, data: undefined },
+    { kind: "acked", counter: 6 },
+    { kind: "outOfOrder", counter: 9, readyThrough: 7 },
+    { kind: "clock", counter: 10, clock: 2 ** 40 },
+  ];
+  answers.forEach((answer, at) => line(`answer.${at}`, encodeAnswer(answer)));
+  const empty = new Uint8Array();
+  line(
+    "claim",
+    recordClaim(
+      {
+        deployment: encoder.encode("deployment"),
+        replica: encoder.encode("replica"),
+        mutation: 42,
+        fingerprint: encoder.encode("fingerprint"),
+        runtime: encoder.encode("node"),
+        function: encoder.encode("notes:edit"),
+        args: Values.encode(["a"]),
+        idPaths: empty,
+        time: 1_700_000_000_000,
+        seed: encoder.encode("seed"),
+        schedules: empty,
+        uploads: empty,
+        revisions: empty,
+        inserts: empty,
+      },
+      record,
+    ),
+  );
+  line("writer", writer.bytes);
+  lines.push(`id ${item.text}`);
+  values.forEach((value, at) => line(`key.${at}`, Key.of(value)));
+  const cases: [string, Kind, Value][] = [
+    ["text", { kind: "text" }, "hello"],
+    [
+      "rich",
+      { kind: "rich" },
+      { marks: [{ from: 1, key: "b", to: 3, value: true }], text: "hello" },
+    ],
+    ["list", { kind: "list", item: { kind: "map", fields: [] } }, [{ v: 1n }]],
+    ["ids", { kind: "list", item: { kind: "value" } }, ["a", "b", "a"]],
+    ["tree", { kind: "tree", item: { kind: "map", fields: [] } }, [{ children: [{}] }]],
+    [
+      "map",
+      { kind: "map", fields: [["tags", { kind: "set" }]] },
+      { a: 1n, bb: null, tags: values },
+    ],
+    ["count", { kind: "count" }, 5],
+    ["cell", { kind: "cell" }, { x: null }],
+  ];
+  for (const [name, kind, written] of cases) {
+    const state = new State(kind);
+    let own;
+    try {
+      own = {
+        counter: 1,
+        base: 0,
+        clock: 1000,
+        writer,
+        edits: Diff.edits(state, written, writer, 1000),
+        fixes: [],
+      };
+      direct(state, own, 1, []);
+    } catch {
+      lines.push(`${name} refused`);
+      continue;
+    }
+    line(`edits.${name}`, editBytes(own.edits));
+    line(`root.${name}`, new Pager().root(state));
+    line(`render.${name}`, Values.encode(state.render([])));
+  }
+  return lines;
+}
