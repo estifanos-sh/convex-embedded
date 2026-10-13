@@ -1,9 +1,11 @@
 import contextlib
+from dataclasses import dataclass
 from enum import StrEnum
 import json
 import os
 from pathlib import Path
 import random
+import re
 import shutil
 import socket
 import time
@@ -12,6 +14,7 @@ import uuid
 
 import typer
 
+from tool.bench.checks import Checks
 from tool.bench.cost import Cost
 from tool.bench.functions import Functions
 from tool.bench.kinds import Kinds
@@ -82,6 +85,16 @@ class Browser(StrEnum):
     FIREFOX = "firefox"
 
 
+@dataclass(frozen=True, slots=True)
+class Replicated:
+    """What the backend venue's workloads left: reports, timed parts, revisions, red checks."""
+
+    written: list[Path]
+    windows: list[tuple[str, float, float]]
+    revisions: dict[str, dict[str, int]]
+    red: list[str]
+
+
 class Bench(Command):
     name = "bench"
     summary = "Race the embedded store on Linear data, or the merge engine on editing traces."
@@ -121,6 +134,22 @@ class Bench(Command):
         "items",
         "files",
     )
+    # The product checks (bench/checks.ts), each red until the rebuild's protocol carries it, and
+    # beside them any `typists-N` or `typists-N-fields-F`.
+    CHECKS: ClassVar[tuple[str, ...]] = (
+        "converge",
+        "head",
+        "refuse",
+        "split",
+        "install",
+        "fields",
+        "drain",
+        "kinds",
+        "typists-2",
+        "typists-10",
+        "typists-10-fields-5",
+    )
+    TYPISTS: ClassVar[re.Pattern[str]] = re.compile(r"typists-\d+(-fields-\d+)?")
     # The workloads of the backend venue, in the order it runs them (bench/replication.ts).
     REPLICATION: ClassVar[tuple[str, ...]] = (
         "remote-edits",
@@ -145,8 +174,7 @@ class Bench(Command):
         "proto-refuse",
         "proto-split",
         "proto-floor",
-        "typists-2",
-        "typists-10",
+        *CHECKS,
     )
     # The embedded-only field and file workloads, which a browser race runs once.
     FEATURES: ClassVar[frozenset[str]] = frozenset({"text", "items", "files"})
@@ -238,7 +266,9 @@ class Bench(Command):
                 help=(
                     "The workloads to measure after load: hydrate, list, filter, "
                     "point, detail, write, text, items, files; with --venue backend, "
-                    "remote-edits, remote-edits-hidden, catch-up, push and push-refused."
+                    "remote-edits, remote-edits-hidden, catch-up, push and push-refused, the "
+                    "product checks (converge, head, refuse, split, install, fields, drain, kinds, "
+                    "typists-N, typists-N-fields-F) and protocol v19's proto-*."
                 ),
                 show_default="all",
             ),
@@ -717,7 +747,11 @@ class Bench(Command):
         process of its own over notes of a run of its own.
         """
         names = workloads or list(self.REPLICATION)
-        unknown = [name for name in names if name not in self.REPLICATION]
+        unknown = [
+            name
+            for name in names
+            if name not in self.REPLICATION and not self.TYPISTS.fullmatch(name)
+        ]
         if unknown:
             raise FailureError(
                 what="tool bench --venue backend",
@@ -756,19 +790,32 @@ class Bench(Command):
                 "EMBEDDED_PROTO_DEVICE": str(device),
                 **({"EMBEDDED_LINEAR_HEAP": "1"} if heap else {}),
             }
-            written, windows, revisions = self.replicate(target, env, prefix, scales, names)
-        stats = Functions.open(functions, windows, revisions)
+            ran = self.replicate(target, env, prefix, scales, names)
+        shutil.rmtree(stores, ignore_errors=True)
+        checks = self.report(prefix, ran, functions)
+        self.quiet(before)
+        if ran.red:
+            raise FailureError(
+                what="the product checks",
+                detail=f"red: {', '.join(ran.red)}; " + "; ".join(checks.failures),
+            )
+
+    def report(self, prefix: Path, ran: Replicated, functions: Path) -> Checks:
+        """Write and show what the backend venue's workloads measured; return the checks."""
+        stats = Functions.open(functions, ran.windows, ran.revisions)
         prefix.with_name(f"{prefix.name}.backend.functions.json").write_text(
             json.dumps(stats.report(), indent=2),
         )
-        shutil.rmtree(stores, ignore_errors=True)
-        rows = [row for path in written for row in self.rows(path)]
+        rows = [row for path in ran.written for row in self.rows(path)]
         prefix.with_name(f"{prefix.name}.backend.json").write_text(
             json.dumps({"browser": "node", "rows": rows}, indent=2),
         )
         self.show(prefix, "backend")
         self.output.table(stats.table())
-        self.quiet(before)
+        checks = Checks.open(ran.written, stats)
+        if checks.rows:
+            self.output.table(checks.table())
+        return checks
 
     @contextlib.contextmanager
     def target(self, venue: Venue) -> Iterator[Target]:
@@ -806,10 +853,11 @@ class Bench(Command):
         prefix: Path,
         scales: list[int],
         names: list[str],
-    ) -> tuple[list[Path], list[tuple[str, float, float]], dict[str, dict[str, int]]]:
+    ) -> Replicated:
         """Run each workload at each scale; return their reports, timed parts and revisions."""
         workspace = self.workspace
         build = workspace.package / "node_modules/.cache/linear-node-build"
+        red: list[str] = []
         written: list[Path] = []
         windows: list[tuple[str, float, float]] = []
         revisions: dict[str, dict[str, int]] = {}
@@ -817,15 +865,18 @@ class Bench(Command):
             for workload in names:
                 counted = None if target.database is None else Revisions.read(target.database)
                 started = time.time()
-                # Protocol v19's prototype runs its own devices (`bench/proto.ts`).
+                # Protocol v19's prototype runs its own devices (`bench/proto.ts`), and so do the
+                # product checks (`bench/checks.ts`), whose red is a counted result: the next
+                # workload still runs, and the race fails once every one has.
+                check = workload in self.CHECKS or bool(self.TYPISTS.fullmatch(workload))
                 runner = build / (
                     "proto.mjs"
                     if workload.startswith("proto-")
-                    else "typists.mjs"
-                    if workload.startswith("typists-")
+                    else "checks.mjs"
+                    if check
                     else "replication.mjs"
                 )
-                self.shell.run(
+                code = self.shell.run(
                     "node",
                     str(runner),
                     cwd=workspace.package,
@@ -834,14 +885,17 @@ class Bench(Command):
                         "EMBEDDED_LINEAR_SCALES": str(scale),
                         "EMBEDDED_LINEAR_PHASE": workload,
                     },
+                    check=not check,
                 )
+                if code:
+                    red.append(f"{scale} {workload}")
                 name = f"{scale} {workload}"
                 report = prefix.with_name(f"{prefix.name}.backend.{scale}.{workload}.json")
                 windows.append((name, *self.timed(report, (started, time.time()))))
                 if target.database is not None and counted is not None:
                     revisions[name] = Revisions.read(target.database).since(counted)
                 written.append(report)
-        return written, windows, revisions
+        return Replicated(written, windows, revisions, red)
 
     @contextlib.contextmanager
     def logged(self, target: Target, project: Path, path: Path) -> Iterator[None]:
