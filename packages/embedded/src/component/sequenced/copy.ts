@@ -39,19 +39,19 @@ export class Copy {
     return out;
   }
 
+  /** The newest base at or below `seq`, its parts read in the one range that finds it. */
   async #base(seq: number): Promise<{ seq: number; batch: number; text: string } | undefined> {
-    const newest = await this.db
+    const parts: Doc<"bases">[] = [];
+    for await (const part of this.db
       .query("bases")
       .withIndex("by_field_and_seq_and_part", (q) => q.eq("field", this.field).lte("seq", seq))
-      .order("desc")
-      .first();
-    if (newest === null) return undefined;
-    const parts = await this.db
-      .query("bases")
-      .withIndex("by_field_and_seq_and_part", (q) =>
-        q.eq("field", this.field).eq("seq", newest.seq),
-      )
-      .collect();
+      .order("desc")) {
+      if (parts[0] !== undefined && part.seq !== parts[0].seq) break;
+      parts.push(part);
+    }
+    const [newest] = parts;
+    if (newest === undefined) return undefined;
+    parts.reverse();
     return { seq: newest.seq, batch: newest.batch, text: parts.map((part) => part.text).join("") };
   }
 
@@ -68,17 +68,15 @@ export class Copy {
 
   /** canonical(seq), or nothing once the bases at or below it are collected. */
   async text(seq: number): Promise<string | undefined> {
-    const [base, holding] = await Promise.all([
-      this.#base(seq),
-      this.db
-        .query("spans")
-        .withIndex("by_field_and_level_and_to", (q) =>
-          q.eq("field", this.field).eq("level", 0).gte("to", seq),
-        )
-        .first(),
-    ]);
+    const base = await this.#base(seq);
     if (base === undefined) return undefined;
     if (base.seq === seq) return base.text;
+    const holding = await this.db
+      .query("spans")
+      .withIndex("by_field_and_level_and_to", (q) =>
+        q.eq("field", this.field).eq("level", 0).gte("to", seq),
+      )
+      .first();
     if (holding === null) throw new EmbeddedInvariantError("sequencer: a seq past every batch");
     const end = holding.to === seq ? holding.index + 1 : holding.index;
     // A span holds its block's units from the block's start through its own, so a run of the

@@ -6,7 +6,7 @@ import { decodeEntry, type HeadOf } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { State } from "../../sequence/state";
 import type { Meter } from "../meter";
-import type { MutationCtx, QueryCtx } from "../server";
+import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import type { Row } from "./fields";
 import { Log } from "./log";
@@ -123,19 +123,19 @@ export class Versions {
     return newest?.seq;
   }
 
+  /** The newest base at or below `seq`, its parts read in the one range that finds it. */
   async #base(seq: number): Promise<{ seq: number; state: State } | undefined> {
-    const newest = await this.db
+    const parts: Doc<"states">[] = [];
+    for await (const part of this.db
       .query("states")
       .withIndex("by_field_and_seq_and_part", (q) => q.eq("field", this.field).lte("seq", seq))
-      .order("desc")
-      .first();
-    if (newest === null) return undefined;
-    const parts = await this.db
-      .query("states")
-      .withIndex("by_field_and_seq_and_part", (q) =>
-        q.eq("field", this.field).eq("seq", newest.seq),
-      )
-      .collect();
+      .order("desc")) {
+      if (parts[0] !== undefined && part.seq !== parts[0].seq) break;
+      parts.push(part);
+    }
+    const [newest] = parts;
+    if (newest === undefined) return undefined;
+    parts.reverse();
     const bytes = new Uint8Array(parts.reduce((sum, part) => sum + part.data.byteLength, 0));
     let at = 0;
     for (const part of parts) {
