@@ -100,7 +100,6 @@ impl EmbeddedStore {
             replica_id: Guarded::new(None),
             absent_mutations: Guarded::new(FxHashMap::default()),
             fields: Guarded::new(super::fields::Residents::default()),
-            origin: Guarded::new(None),
             gate: Guarded::new(super::views::gate::Held::default()),
             closed: super::AtomicBool::new(false),
             stages: Guarded::new(FxHashMap::default()),

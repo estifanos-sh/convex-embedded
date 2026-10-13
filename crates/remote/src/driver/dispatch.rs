@@ -250,7 +250,7 @@ impl PushLane {
             Err(error) => return Err(error),
         }
         let replica = session.replica()?;
-        let writer = Writer::replica(session.config.deployment_url.origin(), replica.as_str());
+        let writer = Writer::replica(replica.as_str());
         let remainder = self.remainder;
         let current = session.config.runtime.clone();
         let frame = Batch {

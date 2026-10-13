@@ -35,19 +35,14 @@ fn reference(table: &str, lineage: &str, field: &str) -> String {
 }
 
 impl Txn<'_> {
-    /// The writer this partition's records are named by, bound from the deployment's origin the
-    /// first time the partition authors.
-    pub(super) fn fields_writer(&self) -> Result<(), StorageError> {
+    /// The writer this partition's records are named by, bound from its replica id the first time
+    /// the partition authors: no deployment needs to be known for it.
+    fn fields_writer(&self) -> Result<(), StorageError> {
         if self.fields_replica()?.writer.is_some() {
             return Ok(());
         }
-        let origin = self.store().origin.lock().clone().ok_or_else(|| {
-            StorageError::Unsatisfiable(
-                "a collaborative write before the store learned its deployment".to_owned(),
-            )
-        })?;
         let replica = Hex::encode(&self.replica_id()?);
-        self.fields_bind(Writer::replica(&origin, &replica))
+        self.fields_bind(Writer::replica(&replica))
     }
 
     /// The record of the pushed mutation `mutation`: each row it inserted holds its collaborative

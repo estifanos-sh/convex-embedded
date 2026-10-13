@@ -271,7 +271,6 @@ export class Worker {
             manifest: bundle.manifest,
             remote,
             trace,
-            deployment: options.deployment,
           }),
         progress: () => progress({ name: "store-setup" }),
         remote: options.deployment !== "",

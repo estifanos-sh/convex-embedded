@@ -39,7 +39,7 @@ const encoder = new TextEncoder();
 export async function frames(): Promise<string[]> {
   const lines: string[] = [];
   const line = (name: string, bytes: Uint8Array) => lines.push(`${name} ${Hex.encode(bytes)}`);
-  const writer = Writer.replica("deployment", "replica");
+  const writer = Writer.replica("replica");
   const id = (clock: number) => new Id(writer, clock);
   const item = id(7);
   const values: Value[] = [

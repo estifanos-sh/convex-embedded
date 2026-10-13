@@ -369,7 +369,7 @@ class Kinded {
   readonly outcomes = new Map<string, number>();
 
   constructor(readonly replica: string) {
-    this.writer = Author.replica(url!, this.replicaId);
+    this.writer = Author.replica(this.replicaId);
   }
 
   get replicaId(): string {

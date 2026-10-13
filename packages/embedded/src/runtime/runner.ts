@@ -264,11 +264,6 @@ export class LocalRunner implements Runner {
   ) {
     const core = new Core(modules, store, storeSchema, options);
     this.core = core;
-    const { deployment } = options;
-    // Bound ahead of any job the runtime queues behind it, so its first mutation authors under
-    // it; a URL the store refuses fails the remote's start, which binds it again, and is told there.
-    if (deployment !== undefined)
-      void this.core.queue(() => store.replica.bind(deployment)).catch(() => undefined);
     this.local = core.registry.local;
     this.trace = core.trace;
     this.queries = new Queries(core);

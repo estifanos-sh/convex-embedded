@@ -150,7 +150,7 @@ export class Push {
     if (ReplicaId.decode(request.replicaId) === undefined) throw Push.#replicaIdRefused();
     const runtime = currentRuntime(request.runtime);
     const { deployment, replicaId, acked } = request;
-    const writer = Writer.replica(deployment, replicaId).bytes.slice().buffer;
+    const writer = Writer.replica(replicaId).bytes.slice().buffer;
     const envelopes = request.records.map((pushed) =>
       Envelopes.of(deployment, replicaId, runtime.contractId, pushed),
     );
@@ -401,7 +401,7 @@ export class Push {
     const identity = await Identities.of(ctx);
     return await ctx.runMutation(this.installation.component.sequencer.open, {
       field: request.field,
-      writer: Writer.replica(request.deployment, request.replicaId).bytes.slice().buffer,
+      writer: Writer.replica(request.replicaId).bytes.slice().buffer,
       pending: request.pending,
       seq: request.seq,
       ...(request.cap === undefined ? {} : { cap: request.cap }),

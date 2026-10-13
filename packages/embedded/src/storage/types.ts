@@ -463,14 +463,6 @@ export interface DocSurface {
   base: { read(table: string, id: string): Promise<StoredDoc | undefined> };
 }
 
-export interface ReplicaSurface {
-  /**
-   * The deployment the store replicates with, by its URL, whose origin names every writer; the
-   * empty URL for a store no deployment replicates.
-   */
-  bind(url: string): Promise<void>;
-}
-
 export interface ResultSurface {
   read(key: string): Promise<ResultEntry | undefined>;
   /**

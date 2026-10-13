@@ -54,7 +54,7 @@ impl Samples {
 
     fn id(clock: u64) -> Id {
         Id {
-            writer: Writer::replica("deployment", "replica"),
+            writer: Writer::replica("replica"),
             clock,
         }
     }
@@ -90,7 +90,7 @@ impl Samples {
             }
             Table::FieldState | Table::FieldRows | Table::FieldBases => Self::whole(keys, table),
             Table::FieldReplica => {
-                for writer in [Some(Writer::replica("deployment", "replica")), None] {
+                for writer in [Some(Writer::replica("replica")), None] {
                     keys.field_replica_write(
                         IDENTITY,
                         &Replica {
@@ -226,7 +226,7 @@ impl Samples {
             ("cell", Value::Int64(3)),
             ("plain", Value::Null),
         ]));
-        let writer = Writer::replica("deployment", "replica");
+        let writer = Writer::replica("replica");
         let mut state = State::new(kind);
         let edits = Diff::edits(&state, &written, writer, 1).map_err(engine)?;
         let own = Own {

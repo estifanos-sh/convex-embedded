@@ -144,6 +144,7 @@ class Bench(Command):
         "install",
         "fields",
         "drain",
+        "late",
         "hosted",
         "kinds",
         "revisions",
@@ -271,7 +272,7 @@ class Bench(Command):
                     "The workloads to measure after load: hydrate, list, filter, "
                     "point, detail, write, text, items, files; with --venue backend, "
                     "remote-edits, remote-edits-hidden, catch-up, push and push-refused, the "
-                    "product checks (converge, head, refuse, split, install, fields, drain, "
+                    "product checks (converge, head, refuse, split, install, fields, drain, late, "
                     "hosted, kinds, search, typists-N, typists-N-fields-F) and protocol v19's "
                     "proto-*."
                 ),

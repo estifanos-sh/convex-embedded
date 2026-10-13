@@ -20,9 +20,12 @@ export class Writer {
     this.hex = Hex.encode(bytes);
   }
 
-  /** A replica's writer: `0x01 ‖ H(author, lp(deployment) ‖ lp(replicaId))[..16]`. */
-  static replica(deployment: string, replica: string): Writer {
-    const digest = new Hasher(Domain.AUTHOR).text(deployment).text(replica).finish();
+  /**
+   * A replica's writer: `0x01 ‖ H(author, lp(replicaId))[..16]`. It names no deployment, so a
+   * store authors before it learns which one it replicates with.
+   */
+  static replica(replica: string): Writer {
+    const digest = new Hasher(Domain.AUTHOR).text(replica).finish();
     const bytes = new Uint8Array(WRITER);
     bytes[0] = 0x01;
     bytes.set(digest.subarray(0, 16), 1);

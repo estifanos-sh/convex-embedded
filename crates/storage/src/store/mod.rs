@@ -138,8 +138,6 @@ pub struct EmbeddedStore {
     absent_mutations: Guarded<FxHashMap<String, mutation::Accepted>>,
     /// The sequenced fields resident in this instance (`crate::fields`).
     fields: Guarded<fields::Residents>,
-    /// The deployment's origin, which names every partition's writer with its replica id.
-    origin: Guarded<Option<String>>,
     gate: Guarded<views::gate::Held>,
     closed: AtomicBool,
     /// The file bytes this instance is streaming in, by content id.

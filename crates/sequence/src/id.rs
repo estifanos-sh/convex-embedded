@@ -19,13 +19,12 @@ const TEXT: usize = 34;
 pub struct Writer(pub [u8; WRITER]);
 
 impl Writer {
-    /// A replica's writer: `0x01 ‖ H(author, lp(deployment) ‖ lp(replicaId))[..16]`.
+    /// A replica's writer: `0x01 ‖ H(author, lp(replicaId))[..16]`. It names no deployment, so a
+    /// store authors before it learns which one it replicates with.
     #[must_use]
-    pub fn replica(deployment: &str, replica: &str) -> Self {
+    pub fn replica(replica: &str) -> Self {
         let mut hasher = Hasher::new(Domain::AUTHOR);
-        hasher
-            .bytes(deployment.as_bytes())
-            .bytes(replica.as_bytes());
+        hasher.bytes(replica.as_bytes());
         let digest = hasher.finish();
         let mut bytes = [0u8; WRITER];
         bytes[0] = 0x01;

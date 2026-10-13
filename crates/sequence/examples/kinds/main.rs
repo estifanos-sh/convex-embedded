@@ -122,7 +122,7 @@ struct Run {
 }
 
 fn writer(index: usize) -> Writer {
-    Writer::replica("kinds", &format!("replica-{index}"))
+    Writer::replica(&format!("kinds replica-{index}"))
 }
 
 impl Run {

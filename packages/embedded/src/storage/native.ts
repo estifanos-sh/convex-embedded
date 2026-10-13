@@ -104,7 +104,6 @@ export class NativeStore implements StoreBinding {
   readonly origin: StoreBinding["origin"];
   readonly mutation: StoreBinding["mutation"];
   readonly doc: StoreBinding["doc"];
-  readonly replica: StoreBinding["replica"];
   readonly wal: StoreBinding["wal"];
   readonly gate: StoreBinding["gate"];
   readonly maintenance: StoreBinding["maintenance"];
@@ -141,7 +140,6 @@ export class NativeStore implements StoreBinding {
     const doc = native.doc();
     const shapes = new Shapes(decoder, doc);
     const filter = native.filter();
-    const replica = native.replica();
     const wal = native.wal();
     const maintenance = native.maintenance();
     const result = native.result();
@@ -237,7 +235,6 @@ export class NativeStore implements StoreBinding {
       wake: async (reason) => maintenance.wake(reason),
       step: async (frames) => maintenance.step(frames),
     };
-    this.replica = { bind: (url) => replica.bind(url) };
     this.result = {
       read: async (key) => maybe(await result.read(key)),
       since: async (key, known) => maybe(await result.since(key, known)),
@@ -314,7 +311,6 @@ export class NativeStore implements StoreBinding {
             : undefined;
         this.socket = socket;
         this.host.start({ ...options, transport: options.transport ?? socket });
-        await this.replica.bind(options.url);
         await remote.start({
           url: options.url,
           schemaHash: options.schemaHash,

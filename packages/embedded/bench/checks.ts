@@ -31,6 +31,8 @@ import { SearchCheck } from "./search";
  * - `typists-N`, `typists-N-fields-F`: N devices, typist i in note i mod F.
  * - `drain`: one device offline for `operations` writes while another types, then back online;
  *   timed from its return until every device agrees.
+ * - `late`: one device whose store first opens with no deployment URL: it inserts its note and
+ *   types into it offline, then starts replicating, and every keystroke reaches the deployment.
  * - `hosted`: two devices type while the deployment types too, through the same replicated
  *   mutation run by no device (the hosted writer), so its writes reach the devices by sync.
  * - `search`: three devices edit the words of titles a search index names, then search them from
@@ -87,6 +89,8 @@ interface Spec {
   readonly heavy?: boolean;
   readonly reopen?: number;
   readonly drain?: boolean;
+  /** The one device opens with no deployment, inserts the note and types before it replicates. */
+  readonly late?: boolean;
   readonly kinds?: boolean;
   /** The deployment types beside the devices, as writer `devices`. */
   readonly hosted?: boolean;
@@ -102,6 +106,7 @@ const SPECS: Record<string, Spec> = {
   install: { devices: 3, notes: 1, into: one, reopen: 25 },
   fields: { devices: 2, notes: 2, into: (device) => (device === 0 ? [0, 1] : [0]) },
   drain: { devices: 2, notes: 1, into: one, drain: true },
+  late: { devices: 1, notes: 1, into: one, late: true },
   hosted: { devices: 2, notes: 1, into: one, hosted: true },
   kinds: { devices: 3, notes: 6, into: one, kinds: true },
   // Its own devices and titles (`search.ts`): the rest of this file never reads it.
@@ -262,14 +267,17 @@ async function device(index: number): Promise<void> {
                   if (Math.floor((typed - MARKS) / operations) !== index) seen.set(typed, at);
                 }
                 if (showing) send({ done: "showing", shown, seen: [] });
-                if (Array.from(answer).length >= scale) ready();
+                if (Array.from(answer).length >= (spec!.late ? 0 : scale)) ready();
               }),
             );
           }),
       ),
     );
   };
-  await replica.open(true);
+  if (spec!.late) {
+    await replica.open(false);
+    await replica.mutation(seed, { run, count: spec!.notes });
+  } else await replica.open(true);
   await attach();
   let random = 7 + index * 7919;
   const pick = (bound: number) => {
@@ -498,7 +506,9 @@ async function parent(): Promise<void> {
   const run = crypto.randomUUID().slice(0, 8);
   const hosted = new ConvexHttpClient(url!);
   stage.at = "seed";
-  const hostedIds = (await hosted.mutation(seed, { run, count: notes })) as GenericId<"notes">[];
+  let hostedIds = spec!.late
+    ? []
+    : ((await hosted.mutation(seed, { run, count: notes })) as GenericId<"notes">[]);
   const prefill = spec!.kinds ? 0 : scale;
   for (const id of hostedIds)
     for (let at = 0; at < prefill; at += 50_000)
@@ -630,9 +640,11 @@ async function parent(): Promise<void> {
   stage.at = "open";
   await all("ready");
   const extra: Record<string, unknown> = {};
+  // The device that comes back: drain's second, which goes offline first, and late's only one.
+  const returning = spec!.late ? [0] : [1];
   if (spec!.drain) {
-    send({ go: "offline" }, [1]);
-    await all("offline", [1]);
+    send({ go: "offline" }, returning);
+    await all("offline", returning);
   }
   let started = now();
   stage.at = "type";
@@ -641,16 +653,23 @@ async function parent(): Promise<void> {
   const typed = await all("typed");
   const hostedTyped = await typedHosted;
   const finished = now();
-  if (spec!.drain) {
+  if (spec!.drain || spec!.late) {
     stage.at = "drain";
     started = now();
-    send({ go: "online" }, [1]);
-    await all("online", [1]);
+    send({ go: "online" }, returning);
+    await all("online", returning);
     extra.drainOnlineMs = now() - started;
   }
   stage.at = "settle";
   send({ go: "settle" });
   const settled = await all("settled");
+  if (spec!.late) {
+    const listed = (await hosted.query(list, {
+      run,
+      paginationOpts: { numItems: notes, cursor: null },
+    })) as { page: { _id: GenericId<"notes"> }[] };
+    hostedIds = listed.page.map((note) => note._id);
+  }
 
   stage.at = "agree";
   const deployed = async (): Promise<string[]> =>

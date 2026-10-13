@@ -49,7 +49,7 @@ struct Device {
 }
 
 impl Device {
-    fn open(dir: &str, deployment: &str, replica: &str) -> Result<Self, StorageError> {
+    fn open(dir: &str, replica: &str) -> Result<Self, StorageError> {
         std::fs::create_dir_all(dir).map_err(StorageError::Owner)?;
         let store = EmbeddedStore::open(&format!("{dir}/store"), "proto", "proto")?;
         store.setup(&StoreSchema {
@@ -72,10 +72,7 @@ impl Device {
             }],
         })?;
         let device = Self { store };
-        device
-            .store
-            .fields()
-            .bind(Writer::replica(deployment, replica))?;
+        device.store.fields().bind(Writer::replica(replica))?;
         device.maintain()?;
         Ok(device)
     }
@@ -260,7 +257,6 @@ fn handle(device: &mut Option<Device>, command: &Json) -> Result<Json, String> {
     if op == "open" {
         let opened = Device::open(
             command["dir"].as_str().unwrap_or("."),
-            command["deployment"].as_str().unwrap_or(""),
             command["replica"].as_str().unwrap_or(""),
         )
         .map_err(failed)?;

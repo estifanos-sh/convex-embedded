@@ -67,7 +67,7 @@ type Params = readonly [number, number, number, number];
 
 type Message = { readonly entry: Entry } | { readonly counter: number; readonly outcome: Outcome };
 
-const writer = (index: number): Writer => Writer.replica("kinds", `replica-${index}`);
+const writer = (index: number): Writer => Writer.replica(`kinds replica-${index}`);
 
 class Run {
   readonly lines: string[] = [];

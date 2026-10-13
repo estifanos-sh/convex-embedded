@@ -150,7 +150,7 @@ export class Mutation {
     const { component } = this.installation;
     const { pushed } = replay;
     const runtime = currentRuntime({ contractId: replay.contractId });
-    const writer = Writer.replica(replay.deployment, replay.replicaId).bytes.slice().buffer;
+    const writer = Writer.replica(replay.replicaId).bytes.slice().buffer;
     const counter = String(decodeRecord(new Uint8Array(pushed.record)).counter);
     const source = new Bases(
       this.installation,

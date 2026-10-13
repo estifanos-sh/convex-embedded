@@ -28,7 +28,7 @@ fn line(name: &str, bytes: &[u8]) {
     reason = "one fixture per message form, spelled out"
 )]
 fn main() {
-    let writer = Writer::replica("deployment", "replica");
+    let writer = Writer::replica("replica");
     let id = |clock: u64| Id { writer, clock };
     let item = id(7);
     let values = [

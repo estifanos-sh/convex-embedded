@@ -758,7 +758,7 @@ export const seed = mutation({
     const doc = await writes.row(field);
     if (doc === null || doc.seq !== 0)
       throw new EmbeddedInvariantError("sequencer: a seed of a written field");
-    const writer = Writer.replica("proto-seed", field);
+    const writer = Writer.replica(`proto-seed ${field}`);
     const runs: Run[] = [];
     let text = "";
     for (let at = 0; at < chars; at += run) {

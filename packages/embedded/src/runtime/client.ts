@@ -850,7 +850,6 @@ export class EmbeddedClient {
             manifest: source.manifest,
             moduleGraphHash,
             remote,
-            deployment: hosted?.url ?? "",
           });
           await candidateRunner.local.ready;
           return candidateRunner;
