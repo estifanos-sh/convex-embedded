@@ -24,9 +24,11 @@ class Copies:
     # Trees no edit of an agent's lives in, which a scan of a lane would otherwise read whole.
     SKIP = frozenset({".jj", ".git", "node_modules", "target", "dist", ".venv", ".convex"})
 
-    def __init__(self, shell: Shell, output: Output) -> None:
+    def __init__(self, shell: Shell, output: Output, line: str = "main") -> None:
         self.shell = shell
         self.output = output
+        # The line the operation lands onto: a carry never rewrites it, nor main.
+        self.line = line
 
     def roots(self) -> dict[str, Path]:
         """Every other workspace's root that is on disk, by name."""
@@ -86,7 +88,7 @@ class Copies:
         carried across the update, and a file the commit never held only when the update removed
         or changed it, so an ignored file, which no update touches, is never carried. Edits are
         carried onto a change of their own when the update leaves the workspace on a commit main
-        holds, so a carry never rewrites main.
+        or the line holds, so a carry never rewrites either.
         """
         if not self.shell.run("jj", "util", "snapshot", "--quiet", cwd=root, check=False):
             return
@@ -108,7 +110,7 @@ class Copies:
             "log",
             "--no-graph",
             "-r",
-            "@ & ::main",
+            f"@ & ::(main | {self.line})",
             "-T",
             "commit_id",
             cwd=root,

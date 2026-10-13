@@ -241,7 +241,7 @@ class Land(Command):
         # Every other workspace is snapshotted before anything is rewritten, and each one the
         # landing (or its rollback) leaves stale is updated with its edits kept.
         self.began = time.time()
-        copies = Copies(self.shell, self.output)
+        copies = Copies(self.shell, self.output, self.into)
         marks = copies.record()
         try:
             start = self.shell.read(
@@ -543,7 +543,7 @@ class Land(Command):
         carried across.
         """
         root = Path(self.shell.read("jj", "--ignore-working-copy", "workspace", "root").strip())
-        Copies(self.shell, self.output).carry(
+        Copies(self.shell, self.output, self.into).carry(
             "the integration checkout",
             root,
             self.began,
