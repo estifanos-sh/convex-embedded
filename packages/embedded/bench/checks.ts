@@ -712,6 +712,8 @@ async function parent(): Promise<void> {
     shout: { merge: 0, head: 0, removed: 0, archived: 0, gone: 0 },
     fail: { merge: 0, head: 0, removed: 0, archived: 0, gone: 0 },
   };
+  /** Each lost keystroke as `device:keystroke`, the deployment's own writer numbered last. */
+  const gone: string[] = [];
   for (const report of writes)
     for (const [typedMarker] of report.born) {
       const kind = shouted.has(typedMarker) ? "shout" : failed.has(typedMarker) ? "fail" : "typed";
@@ -725,6 +727,10 @@ async function parent(): Promise<void> {
               ? "archived"
               : "gone";
       outcomes[kind][outcome] += 1;
+      if (outcome === "gone") {
+        const typed = typedMarker - MARKS;
+        gone.push(`${Math.floor(typed / operations)}:${typed % operations}`);
+      }
     }
   const lost = outcomes.typed.gone + outcomes.shout.gone + outcomes.fail.gone;
   const happened = {
@@ -839,6 +845,7 @@ async function parent(): Promise<void> {
       root: "not exposed by the product",
       outcomes,
       lost,
+      ...(gone.length === 0 ? {} : { gone: gone.slice(0, 10) }),
       intended: { heads: shouted.size, rejected: failed.size },
       happened,
       cascade,
