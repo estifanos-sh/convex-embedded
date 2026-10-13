@@ -626,15 +626,11 @@ function watchKey(name: string, args: Record<string, unknown>): string {
   });
 }
 
-/**
- * Resolves `path` on the runner. A receiver reached through a method takes its address from the
- * front of the arguments: `merge.field.has` with `[at]` is `merge.field(at).has()`.
- */
+/** Calls the receiver `path` names on the runner. */
 function walk(root: unknown, path: RunnerPath, args: unknown[]): unknown {
   let receiver: unknown = root;
   let target: unknown = root;
   for (const segment of path.split(".")) {
-    if (typeof target === "function") target = Reflect.apply(target, receiver, args.splice(0, 1));
     receiver = target;
     target = record(receiver)?.[segment];
   }

@@ -39,7 +39,8 @@ export interface WorkerBundle {
 /** Where the runtime's store lives, what it runs on, and the page it reports to. */
 export interface WorkerStorage {
   page?: WorkerPage;
-  remote?: boolean;
+  /** The deployment's URL, the empty one when the page configured none. */
+  deployment: string;
   storageWaitNoticeMs?: number;
   storagePath: string;
   memoryStoragePath?: string;
@@ -138,7 +139,7 @@ export class Worker {
         cell: preload.cell,
         storagePath: request.storagePath,
         memoryStoragePath: `:memory:${request.storagePath}`,
-        remote: request.remote !== undefined,
+        deployment: request.remote?.url ?? "",
       },
       bundle,
     );
@@ -270,9 +271,10 @@ export class Worker {
             manifest: bundle.manifest,
             remote,
             trace,
+            deployment: options.deployment,
           }),
         progress: () => progress({ name: "store-setup" }),
-        remote: options.remote === true,
+        remote: options.deployment !== "",
         schema: bundle.storeSchema,
       }).open();
       clearTimeout(slowOpenTimer);
