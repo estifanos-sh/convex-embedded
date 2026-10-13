@@ -9,7 +9,7 @@ from tool.core.table import Table
 class Parity:
     """The walker's ports replaying the same traces, one JSON line per trace each.
 
-    The ports are Rust built natively and for `wasm32-wasip1` (`crates/walker/examples/parity.rs`,
+    The ports are Rust built natively and for `wasm32-wasip1` (`crates/sequence/examples/parity.rs`,
     the WebAssembly build run under Node's WASI) and TypeScript (`bench/walker.ts`).
 
     A trace agrees when every port emitted the same operations (count and digest), reached the

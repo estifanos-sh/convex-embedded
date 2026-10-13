@@ -47,7 +47,7 @@ export default defineEmbeddedSchema({
   flags: replicatedTable({ run: v.string() }).index("by_run", ["run"]),
   // Rows a keystroke's handler reads on the deployment, so a push of a few spends its read budget.
   pad: replicatedTable({ run: v.string(), n: v.number() }).index("by_run", ["run"]),
-  // One row holding every kind, which `kinds` edits as `crates/kinds/src/apps.rs` mixes them.
+  // One row holding every kind, which `kinds` edits as `crates/sequence/examples/kinds/apps.rs` mixes them.
   kinds: replicatedTable({
     run: v.string(),
     text: e.text(),
@@ -70,7 +70,7 @@ export default defineEmbeddedSchema({
         list: v.optional(e.list(v.object({ n: v.number(), v: v.number() }))),
         tree: v.optional(e.tree(v.object({ v: v.number() }))),
         cell: v.optional(e.cell(v.union(v.string(), v.number()))),
-        order: v.optional(e.list(v.id("notes"))),
+        ids: v.optional(e.list(v.id("notes"))),
       }),
     ),
     page: e.doc(

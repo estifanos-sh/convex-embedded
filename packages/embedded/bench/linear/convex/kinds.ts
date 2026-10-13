@@ -1,15 +1,14 @@
-import { v } from "convex/values";
+import { type GenericId, type Value, v } from "convex/values";
 
-import { Apps } from "../../../src/sequence/kinds/apps";
-import type { Value } from "../../../src/sequence/kinds/value";
+import { Apps } from "../../walker/apps";
 import { replicated, revisions } from "./embedded";
 
-// The `kinds` product check (`bench/checks.ts`): `crates/kinds/src/apps.rs`'s edit mix, each edit
+// The `kinds` product check (`bench/checks.ts`): `crates/sequence/examples/kinds/apps.rs`'s edit mix, each edit
 // a replicated mutation that reads one field of the run's row, applies the mix's mutation to it
 // and writes it back, as an application's handler is a function of its base and arguments.
 
 /** The fields of the nested document, each a kind declared inside it. */
-const NESTED = { list: "list", tree: "tree", cell: "cell", order: "order" } as const;
+const NESTED = { list: "list", tree: "tree", cell: "cell" } as const;
 
 const history = revisions("kinds");
 
@@ -40,9 +39,9 @@ export const get = replicated.query({
 });
 
 /**
- * One edit of `kind` with the mix's four numbers; answers the row as it wrote it. `order` is the plain-value list of the run's
- * note ids (`e.list(v.id("notes"))`), which the mix does not hold: an id inserted, removed or
- * moved.
+ * One edit of `kind` with the mix's four numbers; answers the row as it wrote it. `ids` is the
+ * plain-value list of the run's note ids (`e.list(v.id("notes"))`): the mix's values `b0`..`b5`
+ * name the run's notes in order.
  */
 export const edit = replicated.mutation({
   args: {
@@ -58,18 +57,17 @@ export const edit = replicated.mutation({
     if (row === null) throw new Error(`no kinds row for ${run}`);
     const [p0 = 0, p1 = 0, p2 = 0, p3 = 0] = params;
     const numbers = [p0, p1, p2, p3] as const;
-    if (kind === "order") {
-      const pool = await ctx.db
-        .query("notes")
-        .withIndex("by_run", (q) => q.eq("run", run))
-        .take(8);
-      const order = [...(row.nested.order ?? [])];
-      const op = order.length === 0 ? 0 : p0 % 3;
-      if (op === 0 && pool.length > 0)
-        order.splice(p2 % (order.length + 1), 0, pool[p1 % pool.length]!._id);
-      else if (op === 1) order.splice(p2 % order.length, 1);
-      else if (op === 2) order.splice(p3 % order.length, 0, ...order.splice(p2 % order.length, 1));
-      await ctx.db.patch(row._id, { nested: { ...row.nested, order } });
+    if (kind === "ids") {
+      const pool = (
+        await ctx.db
+          .query("notes")
+          .withIndex("by_run", (q) => q.eq("run", run))
+          .take(6)
+      ).map((note) => note._id);
+      const named = (row.nested.ids ?? []).map((id) => `b${pool.indexOf(id)}`);
+      const next = Apps.mutate(kind, named, numbers) as string[];
+      const ids = next.map((name) => pool[Number(name.slice(1))] as GenericId<"notes">);
+      await ctx.db.patch(row._id, { nested: { ...row.nested, ids } });
       return await ctx.db.get(row._id);
     }
     if (kind in NESTED) {
