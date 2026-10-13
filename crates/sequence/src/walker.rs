@@ -185,17 +185,21 @@ impl Walker {
     }
 
     /// Place `len` items from `id` at `pos` of the current version; answers their place at the
-    /// end version.
+    /// end version. A `pos` past the version's end places them at its end: an own record replays
+    /// on every own record sequenced past its base, which can hold deletions its author never saw
+    /// (a record its view left out as doomed that merged after all), as a deletion there drops
+    /// the items the version already deleted.
     fn insert<C: Clone>(&mut self, log: &dyn Source<C>, id: Lv, pos: u32, len: u32) -> u32 {
-        let (cursor, left) = if pos == 0 {
-            (self.tree.start(), NONE)
-        } else {
-            let before = self
-                .tree
-                .locate(Count::Cur, u64::from(pos - 1))
-                .unwrap_or_else(|| self.tree.start());
-            let span = self.tree.span(before);
-            (self.tree.after(before), span.id + before.item)
+        let pos = u32::try_from(self.tree.count(Count::Cur)).map_or(pos, |cur| pos.min(cur));
+        let before = pos
+            .checked_sub(1)
+            .and_then(|last| self.tree.locate(Count::Cur, u64::from(last)));
+        let (cursor, left) = match before {
+            Some(before) => {
+                let span = self.tree.span(before);
+                (self.tree.after(before), span.id + before.item)
+            }
+            None => (self.tree.start(), NONE),
         };
         let known = self.tree.before(Count::Known, cursor);
         let right = if known < self.tree.count(Count::Known) {

@@ -133,13 +133,20 @@ export class Walker {
     }
   }
 
-  /** Place `len` items from `id` at `pos` of the current version; answers their end place. */
+  /**
+   * Place `len` items from `id` at `pos` of the current version; answers their end place. A `pos`
+   * past the version's end places them at its end: an own record replays on every own record
+   * sequenced past its base, which can hold deletions its author never saw (a record its view left
+   * out as doomed that merged after all), as a deletion there drops the items the version already
+   * deleted.
+   */
   #insert<C>(log: Events<C>, id: number, pos: number, len: number): number {
     const tree = this.tree;
     let cursor = tree.start();
     let left = NONE;
-    if (pos > 0) {
-      const before = tree.locate("cur", pos - 1) ?? tree.start();
+    const at = Math.min(pos, tree.count("cur"));
+    const before = at > 0 ? tree.locate("cur", at - 1) : undefined;
+    if (before !== undefined) {
       cursor = tree.after(before);
       left = tree.span(before).id + before.at;
     }
