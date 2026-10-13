@@ -337,6 +337,22 @@ export class Push {
     this.#length = branch?.length ?? 0;
   }
 
+  /**
+   * A writer's own logged entry as the record it settled as, for a `B` past whose base it
+   * stands: merged as authored, or the Head the deployment wrote, as `Logs` replays it.
+   */
+  static settled(this: void, logged: Logged): Pending {
+    const ops = decodeEntry(logged.entry).ops;
+    const clocks = ops.flatMap(({ op }) => (op.kind === "insert" ? [op.first.clock] : []));
+    return {
+      merged: logged.head === undefined,
+      base: logged.base,
+      clock: clocks.length === 0 ? 0 : Math.min(...clocks),
+      changes: logged.changes === undefined ? Push.changes(ops) : Record.parse(logged.changes),
+      removed: logged.removed ?? logged.erased,
+    };
+  }
+
   /** Whether a logged entry is `writer`'s (in hex) record: merged, or the Head written for it. */
   static mine(this: void, logged: Logged, writer: string): boolean {
     return (

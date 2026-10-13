@@ -47,7 +47,8 @@ import { SearchCheck } from "./search";
  *   row ids, and a page of blocks.
  *
  * Every typist types at its own rate, drawn from 5–8 keystrokes a second with Poisson arrivals,
- * runs at a cursor that jumps with probability 1/20 and backspaces with probability 1/10. Each
+ * runs at a cursor that jumps with probability 1/20 and backspaces with probability 1/10, each
+ * draw from a generator seeded by `EMBEDDED_CHECKS_SEED` (7 by default) and the device. Each
  * typed scalar is a marker of its own (a CJK ideograph naming its device and keystroke), so every
  * other device's watch sees when it arrived (`visible`: keystroke → shown on another device), and
  * the deployment's final text and the devices' archives say what became of it: kept as typed
@@ -78,6 +79,7 @@ const operations = Number(env.EMBEDDED_LINEAR_OPERATIONS ?? 200);
 const out = env.EMBEDDED_LINEAR_OUT;
 const stores = env.EMBEDDED_LINEAR_STORES ?? join(process.cwd(), "node_modules/.cache/replication");
 const settleMs = Number(env.EMBEDDED_CHECKS_SETTLE_MS ?? 60_000);
+const drawSeed = Number(env.EMBEDDED_CHECKS_SEED ?? 7);
 const guardMs = Number(env.EMBEDDED_BENCH_GUARD_MS ?? 1_200_000);
 
 /** How each check's devices type. */
@@ -290,7 +292,7 @@ async function device(index: number): Promise<void> {
     await replica.mutation(seed, { run, count: spec!.notes });
   } else await replica.open(true);
   await attach();
-  let random = 7 + index * 7919;
+  let random = drawSeed + index * 7919;
   const pick = (bound: number) => {
     random = (random * 1103515245 + 12345) % 2147483648;
     return bound <= 0 ? 0 : random % (bound + 1);

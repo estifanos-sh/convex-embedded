@@ -12,9 +12,11 @@ import type { QueryCtx } from "../server";
 import type { Based } from "./answers";
 import { Bytes } from "./bytes";
 import { Copy } from "./copy";
+import { Log } from "./log";
 import { Owns } from "./owns";
 import { Rows } from "./rows";
 import { Secret } from "./secret";
+import { Placements } from "./placements";
 import { States } from "./states";
 import { Versions } from "./versions";
 import { View, type Viewed } from "./view";
@@ -45,13 +47,15 @@ type Fold = {
 /**
  * `B` for a record queued for the sequencer (protocol §4.2, §4.4): canonical at its authored base,
  * from the immutable copy (a text's) or bases (any other kind's), and its writer's earlier records
- * as they settled on top (`pending`, the records whose entries canonical(base) lacks, by counter):
- * a merged record as authored, a Head'ed one as the deployment wrote it, which is its Head entry,
- * queued or placed; a `none` or rejected record wrote no row and folds nothing. That is Convex's
- * in-order mutation semantics. The read conflicts with no other push and with no sequencer batch,
- * and costs the log between the branch's floor and the base and the writer's pending records,
- * never more. It is handed to the push that compiles against it sealed as a `base-token`, which
- * names the writer, the field, the base, the oldest seq its placement reads and what `B` holds.
+ * as they settled on top: a merged record as authored, a Head'ed one as the deployment wrote it,
+ * which is its Head entry; a `none` or rejected record wrote no row and folds nothing. That is
+ * Convex's in-order mutation semantics. Those records are the writer's entries the log holds past
+ * the base through its tail (`Placements`), which its device stops naming once the feed brings
+ * them, and then `pending`, the records it names whose entries no log row holds yet. The read
+ * conflicts with no other push and with no sequencer batch, and costs the log between the
+ * branch's floor and the writer's tail and its pending records, never more. It is handed to the push that compiles
+ * against it sealed as a `base-token`, which names the writer, the field, the base, the oldest
+ * seq its placement reads and what `B` holds.
  */
 export class Base {
   /** Each field's last fold, which a later batch-mate's read of the field carries on from. */
@@ -172,6 +176,25 @@ export class Base {
   }
 
   /**
+   * The seq of `writer`'s newest entry in `field` its device may have taken off its pending list:
+   * among its records below the lowest pending one that writes the field (`held`, by position in
+   * `pending`, or a batch-mate), whose entries reach the device in seq order.
+   */
+  async #tail(
+    field: string,
+    writer: Uint8Array,
+    pending: readonly number[],
+    held: readonly (unknown | undefined)[],
+    batch: ReadonlyMap<string, Batched>,
+  ): Promise<number> {
+    const writes = pending.filter(
+      (counter, at) => held[at] !== undefined || batch.has(batchedKey(counter, field)),
+    );
+    const below = writes.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...writes);
+    return await new Placements(this.db).tail(field, new Writer(writer).hex, below);
+  }
+
+  /**
    * The writer's write of `field` under `counter` as it settled, as a record row holds it: merged
    * as authored, or the Head the deployment wrote for it.
    */
@@ -212,16 +235,26 @@ export class Base {
     batch: ReadonlyMap<string, Batched>,
   ): Promise<Omit<Based, "token">> {
     const db = this.db;
+    const hex = new Writer(writer).hex;
     const [text, held] = await Promise.all([
       new Copy(db, field).text(base),
       this.#records(writer, field, pending, batch),
     ]);
+    const tail = await this.#tail(field, writer, pending, held, batch);
+    const past = tail > base ? await new Log(db, field).range(base, tail) : [];
     if (text === undefined)
       throw new EmbeddedInvariantError("sequencer: a base below the copy's oldest");
     const records: Pending[] = [];
+    const settled = new Set<number>();
+    for (const logged of past)
+      if (Push.mine(logged, hex)) {
+        records.push(Push.settled(logged));
+        settled.add(logged.head?.counter ?? logged.counter);
+      }
     for (const [at, counter] of pending.entries()) {
       const batched = batch.get(batchedKey(counter, field));
       const record = held[at];
+      if (settled.has(counter)) continue;
       if (batched !== undefined) {
         if (batched.kind === "text") records.push(batched.pending);
       } else if (record !== undefined)
@@ -290,7 +323,13 @@ export class Base {
           fixes: record.fixes === undefined ? [] : Owns.parse(Bytes.of(record.fixes)),
         });
     }
-    const viewed = await new View(new Versions(this.db, field, kind)).read(author, base, owns);
+    const tail = await this.#tail(field, writer, pending, rows, batch);
+    const viewed = await new View(new Versions(this.db, field, kind)).read(
+      author,
+      base,
+      tail,
+      owns,
+    );
     return this.#hold(field, pending, base, { pending, folded: 0, base, kind: "state", viewed });
   }
 }

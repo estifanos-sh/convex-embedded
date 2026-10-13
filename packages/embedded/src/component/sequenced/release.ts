@@ -1,5 +1,6 @@
 import type { Meter } from "../meter";
 import type { MutationCtx } from "../server";
+import { Placements } from "./placements";
 
 /**
  * The collection of a replica's record rows its pushes no longer read (protocol §4.2): those below
@@ -9,6 +10,7 @@ import type { MutationCtx } from "../server";
  * (a device that named its pending wrongly) stops the sweep, which never takes a record its
  * sequencer has yet to read. It runs as a job of its own, so a push writes nothing for it but its
  * release point, and it never meets a push, which reads only the records its device still names.
+ * Where each record it takes was placed goes with it, but the newest of each field below the point.
  */
 export class Release {
   constructor(private readonly db: MutationCtx["db"]) {}
@@ -30,7 +32,12 @@ export class Release {
     );
     const stop = queued.findIndex((entry) => entry !== null);
     const taken = stop < 0 ? dead : dead.slice(0, stop);
-    await Promise.all(taken.map((record) => this.db.delete(record._id)));
+    await Promise.all(
+      taken.map(async (record) => {
+        await Placements.release(this.db, record.field, hex, record.counter, released);
+        await this.db.delete(record._id);
+      }),
+    );
     return stop < 0 && room > 0 && dead.length === room;
   }
 }

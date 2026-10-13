@@ -215,6 +215,20 @@ export default defineSchema({
     ),
   }).index("by_field_and_last", ["field", "last"]),
   /**
+   * Where the sequencer placed each replica record's write of a field: its entry's seq, merged or
+   * the Head written for it. A push of the writer reads the newest below the lowest record its
+   * device still names pending in the field, for how far past a record's base the log holds the
+   * writer's entries its device already took off its pending list; the sequencer only inserts,
+   * and only records at or past that one, so the read meets no batch. `Release` collects them
+   * with their records' rows, keeping the newest of each field below its release point.
+   */
+  placements: defineTable({
+    field: v.string(),
+    hex: v.string(),
+    counter: v.number(),
+    seq: v.number(),
+  }).index("by_field_and_hex_and_counter", ["field", "hex", "counter"]),
+  /**
    * Each writer's admission (§P6): its cursor, its clock and the receipts above what its device
    * acknowledged. A replica's writer is its device's; a field's hosted writer has one too.
    */

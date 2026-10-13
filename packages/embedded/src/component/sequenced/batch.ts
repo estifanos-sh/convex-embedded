@@ -12,6 +12,7 @@ import { Placer } from "./placer";
 import { Search } from "./search";
 import { Sequencer } from "./sequencer";
 import { Spans } from "./spans";
+import { Placements } from "./placements";
 import { Bases } from "./versions";
 import { Writes } from "./writes";
 
@@ -98,7 +99,7 @@ export class Batch {
     }
   }
 
-  /** Place each record whose meter allows, deleting its queue entry. */
+  /** Place each record whose meter allows, deleting its queue entry, and record where it went. */
   async #each(
     waiting: readonly Doc<"queue">[],
     records: readonly (Doc<"records"> | null)[],
@@ -106,15 +107,21 @@ export class Batch {
     place: (record: Doc<"records">) => Promise<Row>,
   ): Promise<Row[]> {
     const appended: Row[] = [];
+    const placed: { hex: string; counter: number; seq: number }[] = [];
     for (const [at, entry] of waiting.entries()) {
       if (at > 0 && !(await meter.reserve(Meter.STEP))) break;
       const record = records[at];
       if (record === undefined || record === null)
         throw new EmbeddedInvariantError("sequencer: a queued record");
-      appended.push(await place(record));
+      const row = await place(record);
+      appended.push(row);
       await this.ctx.db.delete(entry._id);
-      if (!Batch.#pending(record)) await this.ctx.db.delete(record._id);
+      if (Batch.#pending(record))
+        placed.push({ hex: record.hex, counter: record.counter, seq: row.seq });
+      else await this.ctx.db.delete(record._id);
     }
+    const field = records[0]?.field;
+    if (field !== undefined) await Placements.write(this.ctx.db, field, placed);
     return appended;
   }
 
