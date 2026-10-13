@@ -54,16 +54,23 @@ export class Reads {
     private readonly pending: readonly number[],
     /** The records of the batch read before, as they merge when their pushes run. */
     private readonly batch: Map<string, Batched> = new Map(),
+    /** Each row's lineage id the batch read before, by table and row id. */
+    private readonly lineages: Map<string, string> = new Map(),
   ) {}
 
   /** The `B` of each field of `rows`; `named`, only of those the device's run read. */
   async read(rows: Rows, named = false): Promise<Read> {
-    const lineages = await new Lineage(this.db).of(
-      rows.map(({ table, rowId }) => ({ table, id: rowId })),
+    const key = (table: string, rowId: string) => `${table}\u0000${rowId}`;
+    const unread = rows.filter(({ table, rowId }) => !this.lineages.has(key(table, rowId)));
+    const found = await new Lineage(this.db).of(
+      unread.map(({ table, rowId }) => ({ table, id: rowId })),
+    );
+    unread.forEach(({ table, rowId }, at) =>
+      this.lineages.set(key(table, rowId), found[at] ?? rowId),
     );
     return await Promise.all(
-      rows.map(async ({ table, rowId, fields }, at) => {
-        const lineage = lineages[at] ?? rowId;
+      rows.map(async ({ table, rowId, fields }) => {
+        const lineage = this.lineages.get(key(table, rowId)) ?? rowId;
         const read = fields
           .map(({ field, kind }) => ({ field, kind, ref: Lineage.ref(table, lineage, field) }))
           .filter(({ ref }) => !named || this.bases.has(ref));

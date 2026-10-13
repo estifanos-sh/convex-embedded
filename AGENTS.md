@@ -636,8 +636,10 @@ Nothing is added to an app table's schema.
   row; a push writes its own records and queue rows and its replica's admission row, and reads
   only what no other push or batch writes. The batch that places a record deletes its row, but a
   replica's merged record, which that replica's later pushes fold on while its device names it
-  pending: a push of the replica deletes those below the lowest counter its device still names,
-  as far as its budget leaves room, from a cursor on the admission row.
+  pending: once a push moves the replica's release point (the lowest counter its device still
+  names, kept on the admission row), the push's wake (or, when the push wakes nothing, a job of
+  its own) deletes the merged records below it, a metered slice at a time, so a push spends
+  nothing on it but that point.
 - A snapshot hold (`snapshots`) is one a replica and field: a replica's open of a field replaces
   the hold its earlier open left, so a retried or abandoned open pins collection no further than
   the replica's newest.
@@ -881,7 +883,12 @@ committed them. A handler that throws settles its record `rejected` (`sequencer.
 spends its counter so the records behind it are admitted; a record after the first that the call's
 budget cannot hold, or that crosses a Convex limit, ends the call, which answers the records it ran,
 and the device sends the rest in its next; the first record of a call that crosses a limit is
-refused `limitExceeded`, since no fresher call would hold it. Each answer carries the record's
+refused `limitExceeded`, since no fresher call would hold it. A record whose push would cross
+Convex's limit on a function's arguments travels as a stub (its counter and clock, the mutation and
+the size) and is refused `limitExceeded` with Convex's text, which spends its counter so the records
+behind it run. A batch names its replica's pending records once: a record's are those and the
+batch's records before it, and each field's `B` folds on only the batch-mates since the record
+before it read the field. Each answer carries the record's
 settlement and every row the deployment's run of its handler wrote, as the deployment holds it:
 only that run authorizes disclosing a row, so a receipt or a refusal answers none.
 
@@ -1192,7 +1199,8 @@ apps and has no service worker.
 ### Retention and recovery
 
 A collaborative field is sequenced (protocol §4.2): a push decides each record and queues it
-(`queue`, beside the immutable `records` row), and one driver action, started by a push's wake and
+(`queue`, beside the immutable `records` row), and one driver action, started by a push's wake (one
+a call: its first record to queue a write schedules it for every record the call commits) and
 running under a term (`Driver`, `component/sequenced/driver.ts`), places every field's queue in
 batches: a query lists every queue at once (a snapshot read that meets no push), each field with
 records and no batch running starts one, and each batch is one transaction that places its records

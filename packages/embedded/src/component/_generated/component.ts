@@ -347,6 +347,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           bases: Array<{ base: number; ref: string }>;
+          counter: number;
+          first: number;
           pending: Array<number>;
           rows: Array<{
             fields: Array<{ field: string; kind?: any }>;
@@ -412,7 +414,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             ordinal: number;
             table: string;
           }>;
-          pending: Array<number>;
           push: {
             args: any;
             deployment: string;
@@ -430,6 +431,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             uploads: any;
           };
           record: ArrayBuffer;
+          released: number;
+          wake: boolean;
           writer: ArrayBuffer;
           writes: Array<{
             base?: {
@@ -561,9 +564,9 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
+          pending: Array<number>;
           records: Array<{
             bases: Array<{ base: number; ref: string }>;
-            pending: Array<number>;
             push: {
               args: any;
               deployment: string;

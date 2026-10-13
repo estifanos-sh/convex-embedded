@@ -68,15 +68,17 @@ export class Copy {
 
   /** canonical(seq), or nothing once the bases at or below it are collected. */
   async text(seq: number): Promise<string | undefined> {
-    const base = await this.#base(seq);
+    const [base, holding] = await Promise.all([
+      this.#base(seq),
+      this.db
+        .query("spans")
+        .withIndex("by_field_and_level_and_to", (q) =>
+          q.eq("field", this.field).eq("level", 0).gte("to", seq),
+        )
+        .first(),
+    ]);
     if (base === undefined) return undefined;
     if (base.seq === seq) return base.text;
-    const holding = await this.db
-      .query("spans")
-      .withIndex("by_field_and_level_and_to", (q) =>
-        q.eq("field", this.field).eq("level", 0).gte("to", seq),
-      )
-      .first();
     if (holding === null) throw new EmbeddedInvariantError("sequencer: a seq past every batch");
     const end = holding.to === seq ? holding.index + 1 : holding.index;
     // A span holds its block's units from the block's start through its own, so a run of the

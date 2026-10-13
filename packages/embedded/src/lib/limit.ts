@@ -88,6 +88,24 @@ export class Limit {
     }
   }
 
+  /**
+   * Convex's text refusing a call of `functionName` whose arguments measure `bytes`
+   * (convex-backend `udf/src/helpers.rs`, sizes as `humansize`'s `BINARY` writes them).
+   */
+  static arguments(functionName: string, bytes: number): string {
+    const sized = (size: number) => {
+      const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+      let unit = 0;
+      let scaled = size;
+      while (scaled >= 1024 && unit < units.length - 1) {
+        scaled /= 1024;
+        unit++;
+      }
+      return `${unit === 0 ? scaled : Number(scaled.toFixed(2))} ${units[unit] ?? "B"}`;
+    };
+    return `Arguments for ${functionName} are too large (actual: ${sized(bytes)}, limit: ${sized(LIMITS.functionArgumentBytes)})`;
+  }
+
   /** The metric a refusal's text names, by the phrase it opens with. */
   static named(message: string): Metric | undefined {
     return Limit.METRICS.find((metric) => message.includes(PHRASES[metric]));

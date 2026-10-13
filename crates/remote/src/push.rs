@@ -135,17 +135,17 @@ impl PushEnvelope {
     /// The record's entry in a batch: the mutation its device ran, its record's bytes, what its
     /// claim names, the replica's merged records still `pending` (what each field's `B` folds on),
     /// the rows its run read and wrote, by hosted id, and the seq each field it wrote stood on.
+    /// The answer carries only the rows the deployment's run wrote, so the entry names none.
     pub(crate) fn pushed<'a>(&'a self, record: &Record, pending: &[u64]) -> Json<'a> {
-        let written = self
-            .after_images
-            .iter()
-            .map(|image| (image.table.as_str(), image.row_id.as_str()))
-            .collect::<Vec<_>>();
         let read = self
             .reads
             .iter()
             .map(|(table, row_id)| (table.as_str(), row_id.as_str()))
-            .chain(written.iter().copied())
+            .chain(
+                self.after_images
+                    .iter()
+                    .map(|image| (image.table.as_str(), image.row_id.as_str())),
+            )
             .collect::<Vec<_>>();
         let bases = record
             .fields
@@ -192,7 +192,6 @@ impl PushEnvelope {
             ),
             ("reads", rows(read)),
             ("bases", Json::List(bases)),
-            ("written", rows(written)),
         ]);
         Json::Object(fields)
     }
@@ -223,7 +222,6 @@ impl PushEnvelope {
             ("revisionCheckpoints", Json::List(Vec::new())),
             ("reads", Json::List(Vec::new())),
             ("bases", Json::List(Vec::new())),
-            ("written", Json::List(Vec::new())),
             (
                 "oversize",
                 Json::Owned(count(u64::try_from(bytes).unwrap_or(u64::MAX))),

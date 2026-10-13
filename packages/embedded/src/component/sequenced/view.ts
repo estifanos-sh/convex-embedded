@@ -11,6 +11,8 @@ export interface Viewed {
   readonly fixes: readonly Fix[];
   /** The oldest seq the record's placement reads the log from. */
   readonly needs: number;
+  /** The writer's branch the pending records were folded on, and the oldest base it stands on. */
+  readonly lanes?: { readonly lanes: Lanes; readonly from: number };
 }
 
 /**
@@ -65,7 +67,28 @@ export class View {
     const fixes: Fix[] = [];
     for (const own of pending)
       lanes.integrate(state, own, VIEW + own.counter, true, { seq: undefined }, [], fixes);
-    return { state, fixes, needs: Math.min(base, floor - 1) };
+    return { state, fixes, needs: Math.min(base, floor - 1), lanes: { lanes, from } };
+  }
+
+  /**
+   * `viewed` with one more pending record folded on, on the same branch, as {@link read} folds
+   * it after the others: nothing when `viewed` folded none, or `own` stands below the branch's
+   * oldest base, which moves the branch's floor. `viewed`'s state is taken, not copied.
+   */
+  static more(this: void, viewed: Viewed, own: Own): Viewed | undefined {
+    const branch = viewed.lanes;
+    if (branch === undefined || own.base < branch.from) return undefined;
+    const fixes = [...viewed.fixes];
+    branch.lanes.integrate(
+      viewed.state,
+      own,
+      VIEW + own.counter,
+      true,
+      { seq: undefined },
+      [],
+      fixes,
+    );
+    return { state: viewed.state, fixes, needs: viewed.needs, lanes: branch };
   }
 
   static #below(this: void): EmbeddedInvariantError {

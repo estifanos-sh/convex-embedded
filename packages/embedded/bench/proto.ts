@@ -177,12 +177,15 @@ class Process {
 interface Settled {
   readonly outcome: string;
   readonly seq: number;
+  readonly error?: { readonly reason: string };
 }
 
 /** A held keystroke as authored: its record, and the arguments its push carries. */
 interface Authored {
   readonly unsent: Unsent;
   readonly counter: number;
+  /** The device's merged records pending when it authored this one. */
+  readonly pending: readonly number[];
   readonly changes: number;
   readonly text: string;
   readonly args: Record<string, unknown>;
@@ -437,11 +440,15 @@ class Kinded {
     return record;
   }
 
-  /** Push `batch` as one call, settling each record by its answer; the rest go in the next. */
+  /**
+   * Push `batch` as one call, settling each record by its answer; the rest go in the next. A
+   * record marked `oversize` goes as the stub a device sends for one past Convex's argument limit.
+   */
   async push(
     rowId: string,
-    batch: { record: Rec; field: string; args: Record<string, unknown> }[],
-  ) {
+    batch: { record: Rec; field: string; args: Record<string, unknown>; oversize?: number }[],
+  ): Promise<Settled[]> {
+    const settled: Settled[] = [];
     let left = batch;
     let acked = -1;
     while (left.length > 0) {
@@ -453,28 +460,47 @@ class Kinded {
           replicaId: this.replicaId,
           runtime,
           acked,
-          records: left.map(({ record, args }, at) => ({
-            functionName: "kinds:edit",
-            args,
-            record: encodeRecord(record).slice().buffer,
-            logicalFingerprint: "",
-            mutationTime: 0,
-            randomSeed: "",
-            inserts: [],
-            schedules: [],
-            uploads: [],
-            revisionCheckpoints: [],
-            pending: left.slice(0, at).map((earlier) => earlier.record.counter),
-            reads: [{ table: "kinds", rowId }],
-            bases: bases.map((held) => {
-              const write = record.fields.find(
-                (field) => new TextDecoder().decode(field.field) === held.ref,
-              );
-              return write === undefined ? held : { ref: held.ref, base: write.base };
-            }),
-          })),
+          pending: [],
+          records: left.map(({ record, args, oversize }) =>
+            oversize !== undefined
+              ? {
+                  functionName: "kinds:edit",
+                  args: {},
+                  record: encodeRecord(record).slice().buffer,
+                  logicalFingerprint: "",
+                  mutationTime: 0,
+                  randomSeed: "",
+                  inserts: [],
+                  schedules: [],
+                  uploads: [],
+                  revisionCheckpoints: [],
+                  reads: [],
+                  bases: [],
+                  oversize,
+                }
+              : {
+                  functionName: "kinds:edit",
+                  args,
+                  record: encodeRecord(record).slice().buffer,
+                  logicalFingerprint: "",
+                  mutationTime: 0,
+                  randomSeed: "",
+                  inserts: [],
+                  schedules: [],
+                  uploads: [],
+                  revisionCheckpoints: [],
+                  reads: [{ table: "kinds", rowId }],
+                  bases: bases.map((held) => {
+                    const write = record.fields.find(
+                      (field) => new TextDecoder().decode(field.field) === held.ref,
+                    );
+                    return write === undefined ? held : { ref: held.ref, base: write.base };
+                  }),
+                },
+          ),
         },
       })) as Settled[];
+      settled.push(...answers);
       for (const [at, answer] of answers.entries()) {
         const { record, field } = left[at]!;
         this.outcomes.set(answer.outcome, (this.outcomes.get(answer.outcome) ?? 0) + 1);
@@ -485,6 +511,34 @@ class Kinded {
       }
       left = left.slice(answers.length);
     }
+    return settled;
+  }
+
+  /**
+   * Push a stub of a record past Convex's argument limit, then a record after it: the stub is
+   * refused `limitExceeded` with Convex's text and spends its counter, and the record behind it
+   * runs.
+   */
+  async oversize(
+    rowId: string,
+    field: string,
+    args: Record<string, unknown>,
+    run: (value: Value) => Value,
+  ): Promise<void> {
+    const stub: Rec = { counter: this.counter++, clock: this.clock, fields: [] };
+    const next = this.author(field, run);
+    const answers = await this.push(rowId, [
+      { record: stub, field, args, oversize: 17 * 2 ** 20 },
+      ...(next === undefined ? [] : [{ record: next, field, args }]),
+    ]);
+    const [refused, after] = answers;
+    const text = "Arguments for embedded:push are too large (actual: 17 MiB, limit: 16 MiB)";
+    if (refused?.outcome !== "limitExceeded" || refused.error?.reason !== text)
+      throw new Error(`kinds replica: an oversized record answered ${JSON.stringify(refused)}`);
+    if (next !== undefined && (after === undefined || after.outcome === "limitExceeded"))
+      throw new Error(
+        `kinds replica: the record after an oversized one answered ${JSON.stringify(after)}`,
+      );
   }
 
   async close(): Promise<void> {
@@ -847,6 +901,9 @@ class Device {
                 replicaId: this.replicaId,
                 runtime,
                 acked: this.#acked,
+                // A record's device-named pending holds the batch's own before it: the batch
+                // names its first record's.
+                pending: authored[0]?.pending ?? [],
                 records: authored.map((record) => record.args),
               },
             },
@@ -893,6 +950,7 @@ class Device {
     return {
       unsent,
       counter,
+      pending: authored.pending as number[],
       changes: Number(authored.changes),
       text: String(authored.text),
       args: {
@@ -906,7 +964,6 @@ class Device {
         schedules: [],
         uploads: [],
         revisionCheckpoints: [],
-        pending: authored.pending,
         reads: [{ table: "proto", rowId: rows.get(field) }],
         bases: [{ ref: field, base: Number(authored.base) }],
       },
@@ -1263,6 +1320,13 @@ if (workload === "proto-keystrokes") {
       }
     }),
   );
+  const counted: Params = [pick(999), pick(999), pick(999), pick(999)];
+  await replicas[0]!.oversize(
+    row._id,
+    where("count").field,
+    { run: tag, kind: "count", params: [...counted] },
+    (value) => apply("count", undefined, value, counted),
+  );
   for (const [field, ref] of refs) {
     const target = (await head(ref)).seq;
     await Promise.all(
@@ -1507,12 +1571,19 @@ const converged = checks.every(
     check.pending === 0 &&
     check.archiveMatches === true,
 );
-const refused = Object.keys(outcomes).some(
-  (outcome) =>
-    !["merge", "head", "none", ...(workload === "proto-refuse" ? ["rejected"] : [])].includes(
-      outcome,
-    ),
-);
+// `proto-kinds` pushes one stub of a record past Convex's argument limit, refused alone.
+const refused =
+  Object.keys(outcomes).some(
+    (outcome) =>
+      ![
+        "merge",
+        "head",
+        "none",
+        ...(workload === "proto-refuse" ? ["rejected"] : []),
+        ...(workload === "proto-kinds" ? ["limitExceeded"] : []),
+      ].includes(outcome),
+  ) ||
+  (workload === "proto-kinds" && outcomes["limitExceeded"] !== 1);
 if (!converged || refused) {
   console.error(
     `proto bench ${workload}: devices parted from the deployment, or a push was refused`,

@@ -158,7 +158,9 @@ export class Mutation {
           writer,
           rows,
           bases: pushed.bases,
-          pending: pushed.pending,
+          pending: replay.pending,
+          first: replay.first,
+          counter: Number(counter),
         }),
       replay.ahead,
     );
@@ -216,7 +218,8 @@ export class Mutation {
         functionName,
       }),
       acked: replay.acked,
-      pending: pushed.pending,
+      released: Math.min(...replay.pending, replay.first),
+      wake: replay.wake,
       writes: Mutation.#queued(writes),
       effects: {
         inserts: inserts.taken.map(({ ordinal, table, id }) => ({ ordinal, table, id })),

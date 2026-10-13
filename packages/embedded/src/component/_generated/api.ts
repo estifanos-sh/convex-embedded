@@ -42,6 +42,7 @@ import type * as sequenced_owns from "../sequenced/owns.js";
 import type * as sequenced_pages from "../sequenced/pages.js";
 import type * as sequenced_placer from "../sequenced/placer.js";
 import type * as sequenced_reads from "../sequenced/reads.js";
+import type * as sequenced_release from "../sequenced/release.js";
 import type * as sequenced_remap from "../sequenced/remap.js";
 import type * as sequenced_render from "../sequenced/render.js";
 import type * as sequenced_replicas from "../sequenced/replicas.js";
@@ -103,6 +104,7 @@ const fullApi: ApiFromModules<{
   "sequenced/pages": typeof sequenced_pages;
   "sequenced/placer": typeof sequenced_placer;
   "sequenced/reads": typeof sequenced_reads;
+  "sequenced/release": typeof sequenced_release;
   "sequenced/remap": typeof sequenced_remap;
   "sequenced/render": typeof sequenced_render;
   "sequenced/replicas": typeof sequenced_replicas;

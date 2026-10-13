@@ -79,7 +79,7 @@ export default defineSchema({
    * later push of its replica reads it without conflicting with anything (the sequencer spike). The
    * batch that places it deletes it, but a replica's merged record, which the replica's later pushes
    * fold on while its device names it pending: that one goes once its device names no counter at or
-   * below it (`Replicas.collect`).
+   * below it (`Release`).
    */
   records: defineTable({
     field: v.string(),
@@ -210,8 +210,8 @@ export default defineSchema({
     clock: v.number(),
     /** The receipts its device has not acknowledged: the records in flight (§P6). */
     receipts: v.array(receiptValidator),
-    /** A replica's: every counter below it has had its record rows collected. */
-    collected: v.optional(v.number()),
+    /** A replica's release point: its record rows below it are collected (`Release`). */
+    released: v.optional(v.number()),
   }).index("by_writer", ["writer"]),
   /**
    * One run of a replicated query a replica holds: a `paginate` window pinned by `cursor` and

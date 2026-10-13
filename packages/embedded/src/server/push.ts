@@ -16,6 +16,7 @@ import { currentRuntime } from "../contract/wire";
 import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
 import { hostedError, redacted } from "../lib/error";
+import { Limit } from "../lib/limit";
 import { record as recordOf } from "../lib/record";
 import { Writer } from "../sequence/id";
 import {
@@ -86,6 +87,9 @@ const openedValidator = v.object({
 type Opened = Infer<typeof openedValidator>;
 
 type Request = Infer<typeof pushRequestValidator>;
+
+/** The endpoint as Convex names it in a refusal of its arguments. */
+const PUSH = "embedded:push";
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
 /**
@@ -152,8 +156,10 @@ export class Push {
     const answers: RecordAnswer[] = [];
     /** Whether the reads `prepare` read ahead hold: every record so far merged as authored. */
     let predicted = true;
+    const first = envelopes[0]?.mutationId ?? 0;
+    /** Whether a record of this call queued a write, whose wake starts the sequencer after it. */
+    let woken = false;
     for (const [at, pushed] of request.records.entries()) {
-      const { args, ...rest } = pushed;
       const push = envelopes[at];
       const answered = prepared.answers[at];
       if (push === undefined) break;
@@ -165,6 +171,24 @@ export class Push {
       const limits =
         at === 0 ? await meter.residual(Meter.SETTLE) : await meter.within(Meter.SETTLE);
       if (limits === undefined) break;
+      if (pushed.oversize !== undefined) {
+        predicted = false;
+        const refused = await ctx.runMutation(component.sequencer.refuse, {
+          writer,
+          record: pushed.record,
+          push,
+          acked,
+          outcome: "limitExceeded",
+          error: {
+            code: "EMBEDDED_INADMISSIBLE",
+            refusal: "limitExceeded",
+            reason: Push.#bounded(Limit.arguments(PUSH, pushed.oversize)),
+          },
+        });
+        answers.push({ ...refused, rows: [] });
+        continue;
+      }
+      const { args, ...rest } = pushed;
       const ahead = predicted ? prepared.reads[at] : undefined;
       try {
         assertReplicated(manifest, pushed.functionName, "mutation");
@@ -187,6 +211,9 @@ export class Push {
                 contractId: runtime.contractId,
                 acked,
                 pushed: rest,
+                pending: request.pending,
+                first,
+                wake: !woken,
                 ...(ahead === undefined ? {} : { ahead }),
               },
             },
@@ -194,6 +221,7 @@ export class Push {
           ),
         );
         predicted &&= answer.outcome === "merge";
+        woken ||= answer.outcome === "merge" || answer.outcome === "head";
         answers.push(answer);
       } catch (error) {
         predicted = false;
@@ -228,7 +256,6 @@ export class Push {
     const records = request.records.map((pushed, at) => ({
       record: pushed.record,
       push: envelopes[at] as ReturnType<typeof Envelopes.of>,
-      pending: pushed.pending,
       rows: pushed.reads.flatMap(({ table, rowId }) =>
         Heads.rows(this.installation, table, [rowId]),
       ),
@@ -241,12 +268,13 @@ export class Push {
     try {
       return await ctx.runQuery(
         component.sequencer.prepare,
-        { writer, records },
+        { writer, pending: request.pending, records },
         { transactionLimits: half },
       );
     } catch {
       return await ctx.runQuery(component.sequencer.prepare, {
         writer,
+        pending: request.pending,
         records: records.map((record) => ({ ...record, rows: [] })),
       });
     }

@@ -26,6 +26,7 @@ import { Fields } from "./sequenced/fields";
 import { Hosted } from "./sequenced/hosted";
 import { Insertions, Lineage } from "./sequenced/lineage";
 import { Log } from "./sequenced/log";
+import { Release } from "./sequenced/release";
 import { Render } from "./sequenced/render";
 import { basesValidator, type Read, readValidator, Reads, rowsValidator } from "./sequenced/reads";
 import { Replicas } from "./sequenced/replicas";
@@ -60,11 +61,12 @@ import { internalAction, internalMutation, internalQuery, mutation, query } from
 export const prepare = query({
   args: {
     writer: v.bytes(),
+    /** The replica's merged records pending before the batch. */
+    pending: v.array(v.number()),
     records: v.array(
       v.object({
         record: v.bytes(),
         push: envelopeValidator,
-        pending: v.array(v.number()),
         rows: rowsValidator,
         bases: basesValidator,
       }),
@@ -74,7 +76,7 @@ export const prepare = query({
     answers: v.array(v.union(v.null(), answerValidator)),
     reads: v.array(readValidator),
   }),
-  handler: async (ctx, { writer, records }) => {
+  handler: async (ctx, { writer, pending: before, records }) => {
     const claimed = records.map((pushed) => Replicas.claim(writer, pushed));
     const replicaId = records[0]?.push.replicaId ?? "";
     // Before any field or receipt exists there is no secret, and nothing to seal or hand out.
@@ -93,14 +95,19 @@ export const prepare = query({
     const meter = new Meter(ctx);
     const batch = new Map<string, Batched>();
     const reads: Read[] = [];
-    for (const [at, { pending, rows, bases }] of records.entries()) {
+    // One list for the batch, grown by each record once read: a record's pending are the batch's
+    // and the records before it, and a field's `B` folds on only the batch-mates since its last.
+    const pending = [...before];
+    const lineages = new Map<string, string>();
+    for (const [at, { rows, bases }] of records.entries()) {
       const record = claimed[at]?.record;
       if (answers[at] !== null || record === undefined || (await meter.spent())) break;
       const bound = new Map(bases.map(({ ref, base: seq }) => [ref, seq]));
-      const reader = new Reads(ctx.db, base, author, bound, pending, batch);
+      const reader = new Reads(ctx.db, base, author, bound, pending, batch, lineages);
       const read = await reader.read(rows, true);
       reads.push(read);
       reader.merged(record, read);
+      pending.push(record.counter);
     }
     return { answers, reads };
   },
@@ -112,13 +119,20 @@ export const ahead = query({
     writer: v.bytes(),
     rows: rowsValidator,
     bases: basesValidator,
+    /** The batch's pending records, its first record's counter, and this record's. */
     pending: v.array(v.number()),
+    first: v.number(),
+    counter: v.number(),
   },
   returns: readValidator,
-  handler: async (ctx, { writer, rows, bases, pending }) => {
+  handler: async (ctx, { writer, rows, bases, pending, first, counter }) => {
     const bound = new Map(bases.map(({ ref, base }) => [ref, base]));
     const author = new Writer(Bytes.of(writer));
-    return await new Reads(ctx.db, await Base.open(ctx.db), author, bound, pending).read(rows);
+    const mates = Array.from({ length: Math.max(0, counter - first) }, (_, at) => first + at);
+    return await new Reads(ctx.db, await Base.open(ctx.db), author, bound, [
+      ...pending,
+      ...mates,
+    ]).read(rows);
   },
 });
 
@@ -135,8 +149,13 @@ export const enqueue = mutation({
     record: v.bytes(),
     push: envelopeValidator,
     acked: v.number(),
-    /** The replica's merged records its device still names pending (§4.2). */
-    pending: v.array(v.number()),
+    /** The lowest counter the replica's device still names pending, or the batch's first. */
+    released: v.number(),
+    /**
+     * Whether to wake the sequencer: a call's first record to queue a write wakes it for every
+     * record of the call, which commits with it.
+     */
+    wake: v.boolean(),
     writes: v.array(
       v.object({
         field: v.string(),
@@ -175,8 +194,7 @@ export const enqueue = mutation({
     }
     const compiled = Compile.of(replicas.record, new Writer(writer), writes);
     const merged = compiled.outcome === "merge";
-    // The writes are independent: each field's record and queue row, the wake, and the replica's
-    // collection of record rows below its own counter.
+    // The writes are independent: each field's record and queue row, and the job after them.
     const queue = compiled.queued.map(async (queued) => {
       const record = await ctx.db.insert("records", {
         field: queued.field,
@@ -192,13 +210,22 @@ export const enqueue = mutation({
       });
       await ctx.db.insert("queue", { field: queued.field, record, needs: queued.needs });
     });
-    const wake =
-      compiled.queued.length > 0 ? [ctx.scheduler.runAfter(0, internal.sequencer.wake, {})] : [];
-    await Promise.all([
-      ...queue,
-      ...wake,
-      replicas.collect(Math.min(...args.pending, replicas.record.counter), new Meter(ctx)),
-    ]);
+    // A moved release point hands the record rows below it to a job: the call's wake, when this
+    // record wakes the sequencer, so a push schedules one job for both.
+    const release = replicas.releases(args.released) ? { hex, released: args.released } : undefined;
+    const jobs =
+      args.wake && compiled.queued.length > 0
+        ? [
+            ctx.scheduler.runAfter(
+              0,
+              internal.sequencer.wake,
+              release === undefined ? {} : { release },
+            ),
+          ]
+        : release === undefined
+          ? []
+          : [ctx.scheduler.runAfter(0, internal.sequencer.release, release)];
+    await Promise.all([...queue, ...jobs]);
     return await replicas.settle(compiled.outcome, args.effects);
   },
 });
@@ -285,6 +312,17 @@ export const write = mutation({
   },
 });
 
+/** Collect a replica's merged record rows below `released`, a slice the meter allows at a time. */
+export const release = internalMutation({
+  args: { hex: v.string(), released: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { hex, released }) => {
+    if (await new Release(ctx.db).run(hex, released, new Meter(ctx)))
+      await ctx.scheduler.runAfter(0, internal.sequencer.release, { hex, released });
+    return null;
+  },
+});
+
 /** Each row's lineage id, which names it inside collaborative values and names its fields. */
 export const lineages = query({
   args: { rows: v.array(v.object({ table: v.string(), id: v.string() })) },
@@ -303,14 +341,20 @@ export const named = query({
 // batches, started by a push's wake and stopped, resumed and relayed under a term.
 
 /**
- * A push's wake: start the sequencer driver unless it runs. A wake that finds it running writes
- * nothing, so it conflicts with nothing; the driver reads every queue before it stops, so a record
- * queued while it ran is placed by it.
+ * A push's wake: start the sequencer driver unless it runs, and collect the record rows below a
+ * release point the push moved (`Release`), which nothing else reads. A wake that finds the driver
+ * running writes nothing else, so it conflicts with nothing; the driver reads every queue before
+ * it stops, so a record queued while it ran is placed by it.
  */
 export const wake = internalMutation({
-  args: {},
+  args: { release: v.optional(v.object({ hex: v.string(), released: v.number() })) },
   returns: v.null(),
-  handler: async (ctx) => {
+  handler: async (ctx, { release }) => {
+    if (
+      release !== undefined &&
+      (await new Release(ctx.db).run(release.hex, release.released, new Meter(ctx)))
+    )
+      await ctx.scheduler.runAfter(0, internal.sequencer.release, release);
     const driver = await ctx.db.query("sequencers").first();
     if (driver === null) return null;
     if (driver.running) {

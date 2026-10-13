@@ -58,10 +58,15 @@ export const pushedValidator = v.object({
       }),
     ),
   ),
-  /** The replica's merged records still pending: what each field's `B` folds on. */
-  pending: v.array(v.number()),
   /** The rows whose collaborative fields its run read or wrote, by hosted id. */
   reads: v.array(v.object({ table: v.string(), rowId: v.string() })),
+  /**
+   * Set on a record whose entry would put its call past Convex's bound on a function's arguments
+   * (`functionArgumentBytes`): what Convex measures a call carrying the entry alone at. It travels
+   * as a stub (its record's counter and first clock, no field, no arguments or effects) and is
+   * refused `limitExceeded`, which spends its counter so the records behind it run.
+   */
+  oversize: v.optional(v.number()),
   /**
    * The seq each collaborative field its run read or wrote stood at, by `fieldRef`: every field of
    * each row its run read, as a mutation builds them all, and each field it wrote blindly. The
@@ -79,6 +84,11 @@ export const batchValidator = v.object({
   replicaId: v.string(),
   runtime: runtimeRequestValidator,
   acked: v.number(),
+  /**
+   * The replica's merged records still pending before this batch: what each field's `B` folds
+   * on, with the batch's records before each record's own.
+   */
+  pending: v.array(v.number()),
   records: v.array(pushedValidator),
 });
 export type Batch = Infer<typeof batchValidator>;
@@ -98,6 +108,14 @@ export const replayValidator = v.object({
   acked: v.number(),
   /** The record as its device pushed it, but its arguments, which the call itself carries. */
   pushed: pushedValidator.omit("args"),
+  /**
+   * The batch's pending records and its first record's counter: the record's own pending are
+   * those and every counter of the batch before its own.
+   */
+  pending: v.array(v.number()),
+  first: v.number(),
+  /** Whether the record wakes the sequencer: no record before it in the call queued a write. */
+  wake: v.boolean(),
   /** Each read row's `B`, as the batch's prepare read it ahead, while it holds. */
   ahead: v.optional(readValidator),
 });

@@ -6,7 +6,7 @@ import type { Own } from "../../sequence/lanes";
 import { decodeEdits } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { State } from "../../sequence/state";
-import { scalars } from "../../sequence/text/delta";
+import { Delta, scalars } from "../../sequence/text/delta";
 import { type Pending, Push, Record } from "../../sequence/text/push";
 import type { QueryCtx } from "../server";
 import type { Based } from "./answers";
@@ -17,7 +17,7 @@ import { Rows } from "./rows";
 import { Secret } from "./secret";
 import { States } from "./states";
 import { Versions } from "./versions";
-import { View } from "./view";
+import { View, type Viewed } from "./view";
 
 /** A record of the batch whose `B` is read, as it merges when its push runs, by field. */
 export type Batched =
@@ -37,7 +37,23 @@ export function batchedKey(counter: number, field: string): string {
  * `base-token`, which names the writer, the field, the base, the oldest seq its placement reads
  * and what `B` holds.
  */
+/**
+ * A field's `B` as the last read of it in a batch's prepare folded it: the pending list it read
+ * (one list, grown by each batch-mate), how much of it was folded, the base, and the fold.
+ */
+type Fold = {
+  readonly pending: readonly number[];
+  readonly folded: number;
+  readonly base: number;
+} & (
+  | { readonly kind: "text"; readonly text: string; readonly needs: number }
+  | { readonly kind: "state"; readonly viewed: Viewed }
+);
+
 export class Base {
+  /** Each field's last fold, which a later batch-mate's read of the field carries on from. */
+  readonly #folds = new Map<string, Fold>();
+
   constructor(
     private readonly db: QueryCtx["db"],
     /** None before any field exists: no head stands to seal a `B` of. */
@@ -76,7 +92,9 @@ export class Base {
 
   /**
    * `B` of `field` (of `kind`, a text when absent) at `base`; a pending record of the same batch
-   * is taken from `batch` as it will merge, not read.
+   * is taken from `batch` as it will merge, not read. A batch's prepare hands every record one
+   * pending list that grows by each batch-mate, so a read of a field the batch read before folds
+   * on only the batch-mates since, each as its device authored it on the `B` before it.
    */
   async read(
     field: string,
@@ -87,10 +105,51 @@ export class Base {
     batch: ReadonlyMap<string, Batched>,
   ): Promise<Based> {
     const unsealed =
-      kind === undefined || kind.kind === "text"
+      this.#more(field, base, pending, batch) ??
+      (kind === undefined || kind.kind === "text"
         ? await this.#text(field, writer, base, pending, batch)
-        : await this.#state(field, kind, writer, base, pending, batch);
+        : await this.#state(field, kind, writer, base, pending, batch));
     return { ...unsealed, token: this.seal(writer, field, unsealed) };
+  }
+
+  /** The last fold of `field` carried on over the batch-mates `pending` gained since. */
+  #more(
+    field: string,
+    base: number,
+    pending: readonly number[],
+    batch: ReadonlyMap<string, Batched>,
+  ): Omit<Based, "token"> | undefined {
+    const held = this.#folds.get(field);
+    if (held === undefined || held.pending !== pending || held.base !== base) return undefined;
+    let fold: Fold = held;
+    for (const counter of pending.slice(held.folded)) {
+      const mate = batch.get(batchedKey(counter, field));
+      if (mate === undefined) continue;
+      if (mate.kind === "text" && fold.kind === "text" && mate.pending.base === base) {
+        const delta = mate.pending.changes.reduce(
+          (sum, change) => sum.compose(Delta.of(change)),
+          new Delta(),
+        );
+        fold = { ...fold, text: delta.apply(fold.text) };
+      } else if (mate.kind === "state" && fold.kind === "state") {
+        const viewed = View.more(fold.viewed, mate.own);
+        if (viewed === undefined) return undefined;
+        fold = { ...fold, viewed };
+      } else return undefined;
+    }
+    return this.#hold(field, pending, base, fold);
+  }
+
+  /** Keep `fold` as `field`'s last, and answer its `B`. */
+  #hold(field: string, pending: readonly number[], base: number, fold: Fold): Omit<Based, "token"> {
+    this.#folds.set(field, { ...fold, pending, folded: pending.length, base });
+    if (fold.kind === "text") return { base, text: fold.text, needs: fold.needs };
+    return {
+      base,
+      state: Bytes.buffer(States.encode(fold.viewed.state)),
+      fixes: Bytes.buffer(Owns.fixes(fold.viewed.fixes)),
+      needs: fold.viewed.needs,
+    };
   }
 
   /**
@@ -120,6 +179,25 @@ export class Base {
     return record !== null && record.merged ? record : undefined;
   }
 
+  /**
+   * The writer's merged writes of `field` under each of `pending` the batch does not hold, read
+   * at once, by position.
+   */
+  async #records(
+    writer: Uint8Array,
+    field: string,
+    pending: readonly number[],
+    batch: ReadonlyMap<string, Batched>,
+  ) {
+    return await Promise.all(
+      pending.map(async (counter) =>
+        batch.has(batchedKey(counter, field))
+          ? undefined
+          : await this.#record(writer, counter, field),
+      ),
+    );
+  }
+
   async #text(
     field: string,
     writer: Uint8Array,
@@ -128,18 +206,19 @@ export class Base {
     batch: ReadonlyMap<string, Batched>,
   ): Promise<Omit<Based, "token">> {
     const db = this.db;
-    const text = await new Copy(db, field).text(base);
+    const [text, held] = await Promise.all([
+      new Copy(db, field).text(base),
+      this.#records(writer, field, pending, batch),
+    ]);
     if (text === undefined)
       throw new EmbeddedInvariantError("sequencer: a base below the copy's oldest");
     const records: Pending[] = [];
-    for (const counter of pending) {
-      const held = batch.get(batchedKey(counter, field));
-      if (held !== undefined) {
-        if (held.kind === "text") records.push(held.pending);
-        continue;
-      }
-      const record = await this.#record(writer, counter, field);
-      if (record !== undefined)
+    for (const [at, counter] of pending.entries()) {
+      const batched = batch.get(batchedKey(counter, field));
+      const record = held[at];
+      if (batched !== undefined) {
+        if (batched.kind === "text") records.push(batched.pending);
+      } else if (record !== undefined)
         records.push({
           merged: true,
           base: record.base,
@@ -148,7 +227,15 @@ export class Base {
           removed: record.removed,
         });
     }
-    if (records.length === 0) return { base, text, needs: base };
+    if (records.length === 0)
+      return this.#hold(field, pending, base, {
+        pending,
+        folded: 0,
+        base,
+        kind: "text",
+        text,
+        needs: base,
+      });
     const from = Math.min(...records.map((record) => record.base));
     const rows = new Rows(db, field, base);
     const floor = Push.floor(writer, from, await rows.since(from));
@@ -161,7 +248,14 @@ export class Base {
     const ahead = Push.ahead(writer, base, text, { length, logged, floor }, records);
     // The sequencer places this record on its writer's branch from the oldest of these bases: the
     // log must keep it until then.
-    return { base, text: ahead, needs: Math.min(base, floor - 1) };
+    return this.#hold(field, pending, base, {
+      pending,
+      folded: 0,
+      base,
+      kind: "text",
+      text: ahead,
+      needs: Math.min(base, floor - 1),
+    });
   }
 
   async #state(
@@ -173,15 +267,14 @@ export class Base {
     batch: ReadonlyMap<string, Batched>,
   ): Promise<Omit<Based, "token">> {
     const author = new Writer(writer);
+    const rows = await this.#records(writer, field, pending, batch);
     const owns: Own[] = [];
-    for (const counter of pending) {
+    for (const [at, counter] of pending.entries()) {
       const held = batch.get(batchedKey(counter, field));
+      const record = rows[at];
       if (held !== undefined) {
         if (held.kind === "state") owns.push(held.own);
-        continue;
-      }
-      const record = await this.#record(writer, counter, field);
-      if (record !== undefined)
+      } else if (record !== undefined)
         owns.push({
           counter,
           base: record.base,
@@ -192,11 +285,6 @@ export class Base {
         });
     }
     const viewed = await new View(new Versions(this.db, field, kind)).read(author, base, owns);
-    return {
-      base,
-      state: Bytes.buffer(States.encode(viewed.state)),
-      fixes: Bytes.buffer(Owns.fixes(viewed.fixes)),
-      needs: viewed.needs,
-    };
+    return this.#hold(field, pending, base, { pending, folded: 0, base, kind: "state", viewed });
   }
 }
