@@ -83,6 +83,11 @@ export class Replica {
     return this.opened().mutation(reference, args);
   }
 
+  /** Runs `reference` on the device: from its store alone while it is offline. */
+  query(reference: FunctionReference<"query">, args: Record<string, Value>): Promise<unknown> {
+    return this.opened().query(reference, args);
+  }
+
   /**
    * Watches `reference` until an answer satisfies `settled`, which it then returns: the device
    * holds what the query reads once it does.

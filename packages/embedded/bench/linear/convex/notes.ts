@@ -1,7 +1,13 @@
 import { paginationOptsValidator } from "convex/server";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 
-import { replicated } from "./embedded";
+import { replicated, revisions } from "./embedded";
+
+/** How far `shout` shifts a scalar on the deployment: past every marker a check types. */
+const SHIFT = 0x10000;
+/** The `pad` rows a `heavy` keystroke reads on the deployment. */
+const PAD = 4000;
+const history = revisions("notes");
 
 /** A note with an empty rich text and an empty list, which the field workloads then grow. */
 export const create = replicated.mutation({
@@ -20,16 +26,85 @@ export const type = replicated.mutation({
   },
 });
 
-/** One keystroke anywhere: `remove` scalars at `pos` replaced by `text` in the note's rich text. */
+/**
+ * One keystroke anywhere: `remove` scalars at `pos` replaced by `text` in the note's rich text.
+ * Answers the text it wrote and the scalars it removed, so a device knows what it showed.
+ *
+ * `mode` is how the product checks (`bench/checks.ts`) part the device's run from the
+ * deployment's: each other than `type` reads its run's flag, which only the deployment holds.
+ * Where it holds it, `shout` writes each typed scalar shifted by `SHIFT` (a value the device did
+ * not write, so the outcome is Head), `fail` throws, and `heavy` reads `pad` rows first.
+ */
 export const edit = replicated.mutation({
-  args: { id: v.id("notes"), pos: v.number(), remove: v.number(), text: v.string() },
-  handler: async (ctx, { id, pos, remove, text }) => {
+  args: {
+    id: v.id("notes"),
+    pos: v.number(),
+    remove: v.number(),
+    text: v.string(),
+    mode: v.optional(
+      v.union(v.literal("type"), v.literal("shout"), v.literal("fail"), v.literal("heavy")),
+    ),
+  },
+  handler: async (ctx, { id, pos, remove, text, mode }) => {
     const note = await ctx.db.get(id);
     if (note === null) throw new Error(`note ${id} not found`);
+    const flagged =
+      mode !== undefined &&
+      mode !== "type" &&
+      note.run !== undefined &&
+      (await ctx.db
+        .query("flags")
+        .withIndex("by_run", (q) => q.eq("run", note.run!))
+        .first()) !== null;
+    if (flagged && mode === "fail") throw new ConvexError({ refused: "fail" });
+    if (flagged && mode === "heavy")
+      await ctx.db
+        .query("pad")
+        .withIndex("by_run", (q) => q.eq("run", note.run!))
+        .take(PAD);
+    const written =
+      flagged && mode === "shout"
+        ? Array.from(text, (ch) => String.fromCodePoint(ch.codePointAt(0)! + SHIFT)).join("")
+        : text;
     const chars = Array.from(note.body.text);
-    chars.splice(Math.min(pos, chars.length), remove, ...Array.from(text));
-    await ctx.db.patch(id, { body: { text: chars.join(""), marks: note.body.marks } });
+    const removed = chars.splice(Math.min(pos, chars.length), remove, ...Array.from(written));
+    const after = chars.join("");
+    await ctx.db.patch(id, { body: { text: after, marks: note.body.marks } });
+    return { after, removed: removed.join("") };
+  },
+});
+
+/** The run's flag, which the deployment holds and no device reads. */
+export const flag = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    await ctx.db.insert("flags", { run });
     return null;
+  },
+});
+
+/** `count` rows of `pad` under `run`, from `from` on. */
+export const pad = replicated.mutation({
+  args: { run: v.string(), from: v.number(), count: v.number() },
+  handler: async (ctx, { run, from, count }) => {
+    for (let n = from; n < from + count; n += 1) await ctx.db.insert("pad", { run, n });
+    return null;
+  },
+});
+
+/** The text of each rejected revision of the note: the after-images its device archived. */
+export const archive = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const texts: string[] = [];
+    for (let cursor: string | null = null, done = false; !done;) {
+      const listed = await history.list(ctx, id, { numItems: 256, cursor });
+      for (const revision of listed.page)
+        if (revision.origin === "rejected") texts.push(revision.value?.body.text ?? "");
+      cursor = listed.continueCursor;
+      done = listed.isDone;
+    }
+    return texts;
   },
 });
 
