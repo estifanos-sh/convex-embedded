@@ -4,17 +4,16 @@
 //! fails or a page it answers does not hold, which drops it, so the next use reads it again from
 //! what the store committed.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
-use sequence::{Answer, Change, Edit, Entry, Kind, Record, Write, Writer};
+use sequence::{Answer, Change, Entry, Record, Write, Writer};
 use value::Value;
 
 use super::Txn;
 use crate::error::StorageError;
-use crate::fields::{
-    Fed, Field, Flight, Meta, Prefix, Replica, Shown, Stored, Text, Unsent, Writes,
-};
+use crate::fields::{Fed, Field, Flight, Held, Meta, Prefix, Replica, Shown, Unsent, Writes};
 use crate::keyspace::merge::Place;
 use crate::keyspace::Keys;
 
@@ -22,7 +21,10 @@ use crate::keyspace::Keys;
 pub(crate) type Resident = (Arc<str>, String, String, String);
 
 /// The fields resident in one store instance.
-pub(crate) type Residents = FxHashMap<Resident, Text>;
+pub(crate) type Residents = FxHashMap<Resident, Held>;
+
+/// A field's table, row and field, owned.
+type Owned = (String, String, String);
 
 #[cold]
 #[inline(never)]
@@ -35,29 +37,27 @@ fn pending(field: &Field<'_>) -> StorageError {
 
 #[cold]
 #[inline(never)]
-fn unsupported(kind: &Kind) -> StorageError {
-    StorageError::InvalidArgument(format!(
-        "a field of kind {kind:?} is not held by this store"
-    ))
+fn invalid(what: &str) -> StorageError {
+    StorageError::InvalidArgument(what.to_owned())
 }
 
 #[cold]
 #[inline(never)]
-fn invalid(what: &str) -> StorageError {
-    StorageError::InvalidArgument(what.to_owned())
+fn broken(what: &str) -> StorageError {
+    StorageError::Invariant(what.to_owned())
 }
 
 /// What one operation touched: the fields it took from the residents, put back once its
 /// transaction commits.
 #[derive(Default)]
-struct Touched(Vec<(Resident, Text)>);
+struct Touched(Vec<(Resident, Held)>);
 
 impl Touched {
-    fn held(&mut self, key: &Resident) -> Option<&mut Text> {
+    fn held(&mut self, key: &Resident) -> Option<&mut Held> {
         self.0
             .iter_mut()
             .find(|(held, _)| held == key)
-            .map(|(_, text)| text)
+            .map(|(_, field)| field)
     }
 }
 
@@ -93,12 +93,12 @@ impl Txn<'_> {
         identity: &Arc<str>,
         place: (&str, &str, &str),
         prefix: &Prefix,
-    ) -> Result<Option<&'t mut Text>, StorageError> {
+    ) -> Result<Option<&'t mut Held>, StorageError> {
         let key = Self::resident(identity, place);
         if touched.held(&key).is_none() {
             let held = self.store().fields.lock().remove(&key);
-            let text = if let Some(text) = held {
-                text
+            let field = if let Some(field) = held {
+                field
             } else {
                 let Some(bytes) = keys.read(&prefix.meta)? else {
                     return Ok(None);
@@ -108,9 +108,10 @@ impl Txn<'_> {
                     index: 0,
                     got: refusal.to_string(),
                 })?;
-                Text::open(keys, prefix, meta)?
+                let writer = keys.field_replica_read(identity)?.writer;
+                Held::open(keys, prefix, meta, writer)?
             };
-            touched.0.push((key.clone(), text));
+            touched.0.push((key.clone(), field));
         }
         Ok(touched.held(&key))
     }
@@ -124,8 +125,8 @@ impl Txn<'_> {
         let mut touched = Touched::default();
         let out = self.atomic(|| self.driver.keys(&mut |keys| work(self, keys, &mut touched)))?;
         let mut residents = self.store().fields.lock();
-        for (key, text) in touched.0 {
-            residents.insert(key, text);
+        for (key, field) in touched.0 {
+            residents.insert(key, field);
         }
         Ok(out)
     }
@@ -136,6 +137,10 @@ impl Txn<'_> {
 
     fn place<'f>(field: &Field<'f>) -> (&'f str, &'f str, &'f str) {
         (field.at.table, field.at.row_id, field.at.field)
+    }
+
+    fn borrowed(place: &Owned) -> (&str, &str, &str) {
+        (place.0.as_str(), place.1.as_str(), place.2.as_str())
     }
 
     pub(crate) fn fields_bind(&self, writer: Writer) -> Result<(), StorageError> {
@@ -165,41 +170,34 @@ impl Txn<'_> {
         seq: u64,
         cap: Option<[u8; 16]>,
     ) -> Result<u64, StorageError> {
-        Self::kind(field.kind)?;
         let identity = self.identity();
         let place = Self::place(field);
         self.fields_run(&mut |txn, keys, touched| {
             let prefix = Self::prefix(keys, &identity, place)?;
-            let mut writes = Writes::default();
+            let mut staged = Writes::default();
             let key = Self::resident(&identity, place);
             if txn
                 .take(keys, touched, &identity, place, &prefix)?
                 .is_none()
             {
                 let meta = Meta::new(field.kind.clone(), field.name.to_vec());
+                let writer = keys.field_replica_read(&identity)?.writer;
                 touched
                     .0
-                    .push((key.clone(), Text::open(keys, &prefix, meta)?));
+                    .push((key.clone(), Held::open(keys, &prefix, meta, writer)?));
             }
             let held = touched
                 .held(&key)
-                .ok_or_else(|| StorageError::Invariant("a field just opened".to_owned()))?;
-            held.meta.cap = cap.or(held.meta.cap);
-            held.meta.due = held.meta.due.max(seq);
-            held.meta.ready |= held.meta.seq >= held.meta.due;
-            let at = held.meta.seq;
-            held.finish(&prefix, &mut writes);
-            writes.apply(keys);
+                .ok_or_else(|| broken("a field just opened"))?;
+            let meta = held.meta_mut();
+            meta.cap = cap.or(meta.cap);
+            meta.due = meta.due.max(seq);
+            meta.ready |= meta.seq >= meta.due;
+            let at = meta.seq;
+            held.finish(&prefix, &mut staged);
+            staged.apply(keys);
             Ok(at)
         })
-    }
-
-    /// The kinds this store holds.
-    fn kind(kind: &Kind) -> Result<(), StorageError> {
-        match kind {
-            Kind::Text => Ok(()),
-            other => Err(unsupported(other)),
-        }
     }
 
     pub(crate) fn fields_read(&self, field: &Field<'_>) -> Result<Value, StorageError> {
@@ -207,11 +205,11 @@ impl Txn<'_> {
         let place = Self::place(field);
         self.fields_run(&mut |txn, keys, touched| {
             let prefix = Self::prefix(keys, &identity, place)?;
-            let text = txn
+            let held = txn
                 .take(keys, touched, &identity, place, &prefix)?
-                .filter(|text| text.meta.ready)
+                .filter(|held| held.meta().ready)
                 .ok_or_else(|| pending(field))?;
-            Ok(Value::String(text.overlay().to_owned()))
+            Ok(held.overlay())
         })
     }
 
@@ -222,7 +220,7 @@ impl Txn<'_> {
             let prefix = Self::prefix(keys, &identity, place)?;
             Ok(txn
                 .take(keys, touched, &identity, place, &prefix)?
-                .map_or(0, |text| text.meta.seq))
+                .map_or(0, |held| held.meta().seq))
         })
     }
 
@@ -233,8 +231,20 @@ impl Txn<'_> {
             let prefix = Self::prefix(keys, &identity, place)?;
             Ok(txn
                 .take(keys, touched, &identity, place, &prefix)?
-                .map_or_else(Vec::new, |text| text.meta.pending.keys().copied().collect()))
+                .map_or_else(Vec::new, |held| {
+                    held.meta().pending.keys().copied().collect()
+                }))
         })
+    }
+
+    /// The fields the replica's unsent records write.
+    fn unsent(keys: &Keys<'_>, identity: &str) -> Result<BTreeSet<Owned>, StorageError> {
+        Ok(keys
+            .field_records(identity)?
+            .into_iter()
+            .filter(|unsent| !unsent.sent)
+            .flat_map(|unsent| unsent.places)
+            .collect())
     }
 
     /// A mutation's writes to collaborative fields, each diffed against the field's overlay: one
@@ -250,40 +260,52 @@ impl Txn<'_> {
             if counter < replica.next {
                 return Err(invalid("a record's counter below one the replica authored"));
             }
+            let writer = replica
+                .writer
+                .ok_or_else(|| StorageError::Unsatisfiable("the replica has no writer".into()))?;
+            let unsent = Self::unsent(keys, &identity)?;
             let mut record = Record {
                 counter,
                 clock: replica.clock,
                 fields: Vec::new(),
             };
+            let mut clock = replica.clock;
             let mut places = Vec::new();
-            let mut writes = Writes::default();
+            let mut staged = Writes::default();
             for (field, value) in written {
-                Self::kind(field.kind)?;
                 let place = Self::place(field);
+                let owned = (place.0.to_owned(), place.1.to_owned(), place.2.to_owned());
                 let prefix = Self::prefix(keys, &identity, place)?;
-                let text = txn
+                let held = txn
                     .take(keys, touched, &identity, place, &prefix)?
-                    .filter(|text| text.meta.ready)
+                    .filter(|held| held.meta().ready)
                     .ok_or_else(|| pending(field))?;
-                let Value::String(value) = value else {
-                    return Err(invalid("a text field's value is a string"));
-                };
-                let Some(changes) = text.edit(keys, &prefix, &mut writes, counter, value) else {
+                // Only another writer's entry merged since an unsent record was authored moves
+                // that record: one authored with none unsent stands on the overlay as it is.
+                if !unsent.contains(&owned) {
+                    held.meta_mut().moved = false;
+                }
+                let Some(edits) =
+                    held.edit(keys, &prefix, &mut staged, counter, value, writer, clock)?
+                else {
                     continue;
                 };
-                record.fields.push(Write {
-                    field: text.meta.name.clone(),
-                    base: text.meta.seq,
-                    cap: text.meta.cap,
-                    edits: Self::edits(changes),
+                let meta = held.meta();
+                let write = Write {
+                    field: meta.name.clone(),
+                    base: meta.seq,
+                    cap: meta.cap,
+                    edits,
                     sig: None,
-                });
-                places.push((place.0.to_owned(), place.1.to_owned(), place.2.to_owned()));
-                text.finish(&prefix, &mut writes);
+                };
+                clock += write.minted();
+                record.fields.push(write);
+                places.push(owned);
+                held.finish(&prefix, &mut staged);
             }
             replica.next = counter + 1;
-            replica.clock += record.minted();
-            writes.apply(keys);
+            replica.clock = clock;
+            staged.apply(keys);
             keys.field_replica_write(&identity, &replica)?;
             if record.fields.is_empty() {
                 return Ok(None);
@@ -301,16 +323,6 @@ impl Txn<'_> {
         })
     }
 
-    fn edits(changes: Vec<Change>) -> Vec<Edit> {
-        changes
-            .into_iter()
-            .map(|change| Edit {
-                path: Vec::new(),
-                change,
-            })
-            .collect()
-    }
-
     pub(crate) fn fields_flight(&self) -> Result<Flight, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |_, keys, _| {
@@ -326,60 +338,83 @@ impl Txn<'_> {
         })
     }
 
-    /// Author on send (§4.4): every unsent record, oldest first, now sent. From the first one
-    /// whose field moved under it (another writer's entry merged since it was authored), each is
-    /// authored again on the overlay as it stands, its clocks minted again from that first one's.
-    /// Every record stands on the seq its fields hold now.
+    /// Author on send (§4.4): every unsent record, oldest first, now sent, standing on the seq
+    /// its fields hold now. A record whose field moved under it (another writer's entry merged
+    /// since it was authored) is authored again on the overlay as it stands, with every unsent
+    /// record after it, their clocks minted again in order from its own, when each of them
+    /// writes only plain texts, whose ids no handler reads; otherwise each keeps the seq it was
+    /// authored on, and the deployment rebuilds its base there.
     pub(crate) fn fields_batch(&self) -> Result<Vec<Record>, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |txn, keys, touched| {
             let mut replica = keys.field_replica_read(&identity)?;
-            let mut batch = Vec::new();
-            let mut again: Option<u64> = None;
-            let mut writes = Writes::default();
-            let mut moved = Vec::new();
-            for mut unsent in keys.field_records(&identity)? {
-                if unsent.sent {
-                    continue;
+            let unsent: Vec<Unsent> = keys
+                .field_records(&identity)?
+                .into_iter()
+                .filter(|unsent| !unsent.sent)
+                .collect();
+            let mut moved = Vec::with_capacity(unsent.len());
+            let mut texts = Vec::with_capacity(unsent.len());
+            for record in &unsent {
+                let (mut held_moved, mut text) = (false, true);
+                for place in &record.places {
+                    let prefix = Self::prefix(keys, &identity, Self::borrowed(place))?;
+                    let held = txn
+                        .take(keys, touched, &identity, Self::borrowed(place), &prefix)?
+                        .ok_or_else(|| broken("a record's field"))?;
+                    held_moved |= held.meta().moved;
+                    text &= matches!(held, Held::Text(_));
                 }
+                moved.push(held_moved);
+                texts.push(text);
+            }
+            let again = moved
+                .iter()
+                .position(|moved| *moved)
+                .filter(|first| texts[*first..].iter().all(|text| *text));
+            let mut clock = again.map(|first| unsent[first].record.clock);
+            let mut staged = Writes::default();
+            let mut fields = BTreeSet::new();
+            let mut batch = Vec::with_capacity(unsent.len());
+            for (at, mut unsent) in unsent.into_iter().enumerate() {
                 let counter = unsent.record.counter;
-                let clock = again.unwrap_or(unsent.record.clock);
-                for (write, (table, row, name)) in
-                    unsent.record.fields.iter_mut().zip(&unsent.places)
-                {
-                    let place = (table.as_str(), row.as_str(), name.as_str());
-                    let prefix = Self::prefix(keys, &identity, place)?;
-                    let text = txn
-                        .take(keys, touched, &identity, place, &prefix)?
-                        .ok_or_else(|| StorageError::Invariant("a record's field".to_owned()))?;
-                    if text.meta.moved && again.is_none() {
-                        again = Some(unsent.record.clock);
-                    }
-                    if again.is_some() {
-                        write.edits = Self::edits(text.rewrite(keys, &prefix, counter)?);
-                        moved.push((table.clone(), row.clone(), name.clone()));
-                    }
-                    write.base = text.meta.seq;
-                    write.cap = text.meta.cap;
+                let rewrite = again.is_some_and(|first| at >= first);
+                if let (true, Some(first)) = (rewrite, clock) {
+                    unsent.record.clock = first;
                 }
-                if again.is_some() {
-                    unsent.record.clock = clock;
-                    again = Some(clock + unsent.record.minted());
-                    replica.clock = replica.clock.max(clock + unsent.record.minted());
+                for (write, place) in unsent.record.fields.iter_mut().zip(&unsent.places) {
+                    let prefix = Self::prefix(keys, &identity, Self::borrowed(place))?;
+                    let held = txn
+                        .take(keys, touched, &identity, Self::borrowed(place), &prefix)?
+                        .ok_or_else(|| broken("a record's field"))?;
+                    if let (true, Held::Text(text)) = (rewrite, &mut *held) {
+                        write.edits = Held::edits(text.rewrite(keys, &prefix, counter)?);
+                    }
+                    if rewrite || !moved[at] {
+                        write.base = held.meta().seq;
+                    }
+                    write.cap = held.meta().cap;
+                    fields.insert(place.clone());
+                }
+                if rewrite {
+                    let end = unsent.record.clock + unsent.record.minted();
+                    clock = Some(end);
+                    replica.clock = replica.clock.max(end);
                 }
                 unsent.sent = true;
                 keys.field_record_write(&identity, &unsent)?;
                 batch.push(unsent.record);
             }
-            for (table, row, name) in &moved {
-                let place = (table.as_str(), row.as_str(), name.as_str());
-                let prefix = Self::prefix(keys, &identity, place)?;
-                if let Some(text) = txn.take(keys, touched, &identity, place, &prefix)? {
-                    text.meta.moved = false;
-                    text.finish(&prefix, &mut writes);
+            for place in &fields {
+                let prefix = Self::prefix(keys, &identity, Self::borrowed(place))?;
+                if let Some(held) =
+                    txn.take(keys, touched, &identity, Self::borrowed(place), &prefix)?
+                {
+                    held.meta_mut().moved = false;
+                    held.finish(&prefix, &mut staged);
                 }
             }
-            writes.apply(keys);
+            staged.apply(keys);
             keys.field_replica_write(&identity, &replica)?;
             Ok(batch)
         })
@@ -398,19 +433,20 @@ impl Txn<'_> {
         let fed = self.fields_run(&mut |txn, keys, touched| {
             let author = keys.field_replica_read(&identity)?.writer;
             let prefix = Self::prefix(keys, &identity, place)?;
-            let mut writes = Writes::default();
-            let text = txn
+            let mut staged = Writes::default();
+            let held = txn
                 .take(keys, touched, &identity, place, &prefix)?
                 .ok_or_else(|| pending(field))?;
-            let fed = text.answer(keys, &prefix, &mut writes, author, entries)?;
+            let fed = held.answer(keys, &prefix, &mut staged, author, entries)?;
             let Fed::Applied { own, .. } = &fed else {
                 touched.0.clear();
                 dropped = true;
                 return Ok(fed);
             };
-            text.meta.ready |= text.meta.seq >= text.meta.due;
-            text.finish(&prefix, &mut writes);
-            writes.apply(keys);
+            let meta = held.meta_mut();
+            meta.ready |= meta.seq >= meta.due;
+            held.finish(&prefix, &mut staged);
+            staged.apply(keys);
             for counter in own {
                 Self::resolve(keys, &identity, *counter)?;
             }
@@ -462,18 +498,20 @@ impl Txn<'_> {
                     Ok(false)
                 }
                 Answer::Head { .. } | Answer::None { .. } | Answer::Rejected { .. } => {
-                    let mut writes = Writes::default();
+                    let writer = keys.field_replica_read(&identity)?.writer;
+                    let mut staged = Writes::default();
                     let mut again = false;
-                    for (table, row, name) in &unsent.places {
-                        let place = (table.as_str(), row.as_str(), name.as_str());
-                        let prefix = Self::prefix(keys, &identity, place)?;
-                        if let Some(text) = txn.take(keys, touched, &identity, place, &prefix)? {
-                            again |= text.reauthored.contains(&counter);
-                            text.refuse(keys, &prefix, &mut writes, counter)?;
-                            text.finish(&prefix, &mut writes);
+                    for place in &unsent.places {
+                        let prefix = Self::prefix(keys, &identity, Self::borrowed(place))?;
+                        if let Some(held) =
+                            txn.take(keys, touched, &identity, Self::borrowed(place), &prefix)?
+                        {
+                            again |= held.reauthored(counter);
+                            held.refuse(keys, &prefix, &mut staged, writer, counter)?;
+                            held.finish(&prefix, &mut staged);
                         }
                     }
-                    writes.apply(keys);
+                    staged.apply(keys);
                     keys.field_record_delete(&identity, counter)?;
                     Ok(again)
                 }
@@ -483,7 +521,7 @@ impl Txn<'_> {
 
     /// One snapshot answer page for `field` (§3.4). Answers, on the last page, the records the
     /// snapshot holds; a root that does not check clears what was staged and drops the resident
-    /// field.
+    /// field. A snapshot's pages are a plain text's.
     pub(crate) fn fields_stage(
         &self,
         field: &Field<'_>,
@@ -497,10 +535,10 @@ impl Txn<'_> {
         let mut dropped = false;
         let staged = self.fields_run(&mut |txn, keys, touched| {
             let prefix = Self::prefix(keys, &identity, place)?;
-            let mut writes = Writes::default();
-            let text = txn
-                .take(keys, touched, &identity, place, &prefix)?
-                .ok_or_else(|| pending(field))?;
+            let mut staged = Writes::default();
+            let Some(Held::Text(text)) = txn.take(keys, touched, &identity, place, &prefix)? else {
+                return Err(invalid("a snapshot installs a text field"));
+            };
             let before: Vec<u64> = text.meta.pending.keys().copied().collect();
             let name = text.meta.name.clone();
             let records = |counter: u64| -> Result<Vec<Change>, StorageError> {
@@ -517,22 +555,22 @@ impl Txn<'_> {
                         write.edits.into_iter().map(|edit| edit.change).collect()
                     }))
             };
-            let staged = text.stage(&prefix, &mut writes, seq, pages, root, held, &records)?;
-            if staged.is_err() {
+            let answered = text.stage(&prefix, &mut staged, seq, pages, root, held, &records)?;
+            if answered.is_err() {
                 touched.0.clear();
                 dropped = true;
-                writes.apply(keys);
-                return Ok(staged);
+                staged.apply(keys);
+                return Ok(answered);
             }
             let mut left = before;
             left.retain(|counter| !text.meta.pending.contains_key(counter));
             text.meta.ready |= text.meta.seq >= text.meta.due;
-            text.finish(&prefix, &mut writes);
-            writes.apply(keys);
+            text.finish(&prefix, &mut staged);
+            staged.apply(keys);
             for counter in left {
                 Self::resolve(keys, &identity, counter)?;
             }
-            Ok(staged)
+            Ok(answered)
         })?;
         if dropped {
             self.store()
@@ -549,7 +587,7 @@ impl Txn<'_> {
         let place = Self::place(field);
         self.fields_run(&mut |txn, keys, touched| {
             let prefix = Self::prefix(keys, &identity, place)?;
-            let text = txn
+            let held = txn
                 .take(keys, touched, &identity, place, &prefix)?
                 .ok_or_else(|| pending(field))?;
             let mut archive = Vec::new();
@@ -561,27 +599,25 @@ impl Txn<'_> {
                 usize::MAX,
                 &mut |_, bytes| match Value::decode(bytes) {
                     Ok(value) => archive.push(value),
-                    Err(refusal) => {
-                        failed = Some(StorageError::Invariant(refusal.to_string()));
-                    }
+                    Err(refusal) => failed = Some(broken(&refusal.to_string())),
                 },
             )?;
             if let Some(failed) = failed {
                 return Err(failed);
             }
             Ok(Shown {
-                overlay: Value::String(text.overlay().to_owned()),
-                canonical: Value::String(text.canonical(keys)?),
-                root: text.root(),
-                seq: text.meta.seq,
-                pending: text.meta.pending.len(),
-                divergences: text.divergences,
+                overlay: held.overlay(),
+                canonical: held.canonical(keys)?,
+                root: held.root(),
+                seq: held.meta().seq,
+                pending: held.meta().pending.len(),
+                divergences: held.divergences(),
                 archive,
             })
         })
     }
 
-    /// The scalars a text field's overlay holds, when the store holds it.
+    /// The elements a field's overlay holds, when the store holds it.
     pub(crate) fn fields_len(&self, field: &Field<'_>) -> Result<usize, StorageError> {
         let identity = self.identity();
         let place = Self::place(field);
@@ -589,14 +625,14 @@ impl Txn<'_> {
             let prefix = Self::prefix(keys, &identity, place)?;
             Ok(txn
                 .take(keys, touched, &identity, place, &prefix)?
-                .map_or(0, |text| text.len()))
+                .map_or(0, |held| held.len()))
         })
     }
 }
 
 /// The replica as its stored record holds it.
-impl From<Stored> for Replica {
-    fn from(stored: Stored) -> Self {
+impl From<crate::fields::Stored> for Replica {
+    fn from(stored: crate::fields::Stored) -> Self {
         Self {
             writer: stored.writer,
             next: stored.next,

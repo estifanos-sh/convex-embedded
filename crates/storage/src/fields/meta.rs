@@ -1,16 +1,20 @@
 use std::collections::BTreeMap;
 
 use sequence::text::pages::Id as PageId;
-use sequence::{Fix, Id, Kind, Lv, Record, Step, Writer, ID, WRITER};
+use sequence::{Edit, Fix, Id, Kind, Lv, Record, Step, Writer, ID, WRITER};
 use value::{Reader, Refusal, Writer as Bytes};
 
 use super::kinds::Kinds;
 
 /// A pending record as one field it writes keeps it: a text field its last event; any other kind
-/// the repairs its view made when it was authored and the pending records that view folded.
+/// its write as authored (the seq it stands on, its first clock, its edits), the repairs its view
+/// made when it was authored, and the pending records that view folded.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Pending {
     pub(crate) last: Lv,
+    pub(crate) base: u64,
+    pub(crate) clock: u64,
+    pub(crate) edits: Vec<Edit>,
     pub(crate) fixes: Vec<Fix>,
     pub(crate) deps: Vec<u64>,
 }
@@ -35,6 +39,8 @@ pub(crate) struct Meta {
     pub(crate) generation: u32,
     /// Each pending record by its counter.
     pub(crate) pending: BTreeMap<u64, Pending>,
+    /// Refused records a pending record stands on, so it leaves the overlay (§2.8).
+    pub(crate) refused: Vec<u64>,
     /// The walker's next event and the canonical frontier among its events.
     pub(crate) next: Lv,
     pub(crate) frontier: Vec<Lv>,
@@ -64,6 +70,7 @@ impl Meta {
             archived: 0,
             generation: 0,
             pending: BTreeMap::new(),
+            refused: Vec::new(),
             next: 0,
             frontier: Vec::new(),
             top: None,
@@ -89,6 +96,9 @@ impl Meta {
         for (counter, pending) in &self.pending {
             out.u64(*counter);
             out.u32(pending.last);
+            out.u64(pending.base);
+            out.u64(pending.clock);
+            Edit::write_all(&pending.edits, &mut out);
             out.count(pending.fixes.len());
             for fix in &pending.fixes {
                 Self::fix(fix, &mut out);
@@ -97,6 +107,10 @@ impl Meta {
             for dep in &pending.deps {
                 out.u64(*dep);
             }
+        }
+        out.count(self.refused.len());
+        for counter in &self.refused {
+            out.u64(*counter);
         }
         out.u32(self.next);
         out.count(self.frontier.len());
@@ -134,6 +148,9 @@ impl Meta {
         for _ in 0..reader.count()? {
             let counter = reader.u64()?;
             let last = reader.u32()?;
+            let base = reader.u64()?;
+            let clock = reader.u64()?;
+            let edits = Edit::read_all(&mut reader)?;
             let mut fixes = Vec::new();
             for _ in 0..reader.count()? {
                 fixes.push(Self::read_fix(&mut reader)?);
@@ -142,7 +159,21 @@ impl Meta {
             for _ in 0..reader.count()? {
                 deps.push(reader.u64()?);
             }
-            pending.insert(counter, Pending { last, fixes, deps });
+            pending.insert(
+                counter,
+                Pending {
+                    last,
+                    base,
+                    clock,
+                    edits,
+                    fixes,
+                    deps,
+                },
+            );
+        }
+        let mut refused = Vec::new();
+        for _ in 0..reader.count()? {
+            refused.push(reader.u64()?);
         }
         let next = reader.u32()?;
         let mut frontier = Vec::new();
@@ -169,6 +200,7 @@ impl Meta {
             archived,
             generation,
             pending,
+            refused,
             next,
             frontier,
             top,
@@ -179,7 +211,7 @@ impl Meta {
         })
     }
 
-    fn fix(fix: &Fix, out: &mut Bytes) {
+    pub(crate) fn fix(fix: &Fix, out: &mut Bytes) {
         out.u64(fix.after);
         Step::write(&fix.path, out);
         out.option(fix.parent.as_ref(), &mut |out, id| out.raw(&id.bytes()));
@@ -187,7 +219,7 @@ impl Meta {
         out.bool(fix.retract);
     }
 
-    fn read_fix(reader: &mut Reader<'_>) -> Result<Fix, Refusal> {
+    pub(crate) fn read_fix(reader: &mut Reader<'_>) -> Result<Fix, Refusal> {
         Ok(Fix {
             after: reader.u64()?,
             path: Step::read(reader)?,

@@ -7,11 +7,14 @@
 //! by its push's answer (archived). `crates/sequence` is the engine; this module only keeps its
 //! state.
 
+mod codec;
 mod copy;
+mod held;
 mod kinds;
 mod meta;
 mod samples;
 mod text;
+mod whole;
 mod writes;
 
 use sequence::{Kind, Writer};
@@ -19,10 +22,11 @@ use value::Value;
 
 use crate::store::FieldAt;
 
+pub(crate) use held::Held;
 pub use kinds::Kinds;
 pub(crate) use meta::{Meta, Replica as Stored, Unsent};
 pub(crate) use samples::Samples;
-pub(crate) use text::{Prefix, Text};
+pub(crate) use text::Prefix;
 pub(crate) use writes::Writes;
 
 /// One collaborative field as the device addresses it: where the store files it, its name on the

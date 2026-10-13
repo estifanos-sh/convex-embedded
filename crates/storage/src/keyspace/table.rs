@@ -88,6 +88,9 @@ pub(crate) enum Table {
     FieldArchive = 72,
     FieldRecords = 73,
     FieldReplica = 74,
+    FieldState = 75,
+    FieldRows = 76,
+    FieldBases = 77,
 }
 
 impl Table {
@@ -102,7 +105,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 56] = [
+    pub(crate) const GENERATION: [Self; 59] = [
         Self::Meta,
         Self::MutationsByOwner,
         Self::Mutations,
@@ -159,6 +162,9 @@ impl Table {
         Self::FieldArchive,
         Self::FieldRecords,
         Self::FieldReplica,
+        Self::FieldState,
+        Self::FieldRows,
+        Self::FieldBases,
     ];
 
     /// Each of `tables` by name and tag, and the encodings every table shares.

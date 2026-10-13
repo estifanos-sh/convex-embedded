@@ -99,6 +99,9 @@ pub(crate) struct Prefix {
     pub(crate) copy: Vec<u8>,
     pub(crate) events: Vec<u8>,
     pub(crate) archive: Vec<u8>,
+    pub(crate) state: Vec<u8>,
+    pub(crate) rows: Vec<u8>,
+    pub(crate) bases: Vec<u8>,
 }
 
 impl Prefix {
@@ -128,8 +131,13 @@ impl Prefix {
     }
 
     pub(crate) fn archived(&self, counter: u64) -> Vec<u8> {
-        let mut key = self.archive.clone();
-        key.extend_from_slice(&counter.to_be_bytes());
+        Self::at(&self.archive, counter)
+    }
+
+    /// `prefix` extended by a seq or a counter.
+    pub(crate) fn at(prefix: &[u8], at: u64) -> Vec<u8> {
+        let mut key = prefix.to_vec();
+        key.extend_from_slice(&at.to_be_bytes());
         key
     }
 
@@ -146,11 +154,11 @@ impl Prefix {
     }
 
     /// Delete generation `generation`'s pages and text copy.
-    fn clear(&self, generation: u32, writes: &mut Writes) {
+    fn clear(&self, generation: u32, staged: &mut Writes) {
         let pages = self.pages_of(generation);
         let copy = self.copy_of(generation);
-        writes.range(pages.clone(), Self::end(&pages));
-        writes.range(copy.clone(), Self::end(&copy));
+        staged.range(pages.clone(), Self::end(&pages));
+        staged.range(copy.clone(), Self::end(&copy));
     }
 }
 
@@ -322,7 +330,7 @@ impl Pages for Stored<'_, '_> {
 
 /// The field's page writes, gathered into the operation's writes.
 struct Batched<'a> {
-    writes: &'a mut Writes,
+    staged: &'a mut Writes,
     prefix: &'a Prefix,
     generation: u32,
 }
@@ -333,13 +341,13 @@ impl Pages for Batched<'_> {
     }
 
     fn write(&mut self, key: StoreKey, bytes: Vec<u8>) -> Result<(), sequence::Error> {
-        self.writes
+        self.staged
             .put(self.prefix.page(self.generation, &key.id), bytes);
         Ok(())
     }
 
     fn delete(&mut self, key: &StoreKey) -> Result<(), sequence::Error> {
-        self.writes
+        self.staged
             .delete(self.prefix.page(self.generation, &key.id));
         Ok(())
     }
@@ -444,8 +452,8 @@ impl Text {
 
     /// The writes an operation leaves once it succeeds: its meta. The runs it appended are in the
     /// store from here on.
-    pub(crate) fn finish(&mut self, prefix: &Prefix, writes: &mut Writes) {
-        writes.put(prefix.meta.clone(), self.meta.encode());
+    pub(crate) fn finish(&mut self, prefix: &Prefix, staged: &mut Writes) {
+        staged.put(prefix.meta.clone(), self.meta.encode());
         self.fresh.clear();
     }
 
@@ -454,7 +462,7 @@ impl Text {
     fn append(
         &mut self,
         prefix: &Prefix,
-        writes: &mut Writes,
+        staged: &mut Writes,
         parents: &[Lv],
         changes: &[Change],
         removed: &str,
@@ -483,7 +491,7 @@ impl Text {
             }
             let run = LogRun { start, edit };
             let bytes = Events::encode(&run, &parents);
-            writes.put(prefix.event(start), bytes.clone());
+            staged.put(prefix.event(start), bytes.clone());
             self.fresh.insert(start, bytes);
             self.starts.push(start);
             self.meta.next = start + len;
@@ -500,7 +508,7 @@ impl Text {
         &mut self,
         keys: &Keys<'_>,
         prefix: &Prefix,
-        writes: &mut Writes,
+        staged: &mut Writes,
         counter: u64,
         written: &str,
     ) -> Option<Vec<Change>> {
@@ -512,7 +520,7 @@ impl Text {
         let removed = Diff::removed(base, &changes);
         let parents = self.view.version.clone();
         let first = self.meta.next;
-        let last = self.append(prefix, writes, &parents, &changes, &removed)?;
+        let last = self.append(prefix, staged, &parents, &changes, &removed)?;
         self.meta.pending.insert(
             counter,
             Pending {
@@ -598,7 +606,7 @@ impl Text {
         &mut self,
         keys: &Keys<'_>,
         prefix: &Prefix,
-        writes: &mut Writes,
+        staged: &mut Writes,
         counter: u64,
     ) -> Result<bool, StorageError> {
         self.reauthored.remove(&counter);
@@ -606,10 +614,10 @@ impl Text {
             return Ok(false);
         };
         self.meta.pending.remove(&counter);
-        writes.put(prefix.archived(counter), Value::String(image).encode());
+        staged.put(prefix.archived(counter), Value::String(image).encode());
         self.meta.archived += 1;
         self.meta.dirty = true;
-        self.repair(keys, prefix, writes)?;
+        self.repair(keys, prefix, staged)?;
         Ok(true)
     }
 
@@ -623,7 +631,7 @@ impl Text {
         &mut self,
         keys: &Keys<'_>,
         prefix: &Prefix,
-        writes: &mut Writes,
+        staged: &mut Writes,
     ) -> Result<(), StorageError> {
         if !self.meta.pending.is_empty() || (self.meta.next == 0 && !self.meta.dirty) {
             return Ok(());
@@ -637,7 +645,7 @@ impl Text {
         } else {
             std::mem::take(&mut self.view.content.text)
         };
-        writes.range(prefix.events.clone(), Prefix::end(&prefix.events));
+        staged.range(prefix.events.clone(), Prefix::end(&prefix.events));
         self.starts.clear();
         self.fresh.clear();
         self.meta.next = 0;
@@ -662,7 +670,7 @@ impl Text {
         &mut self,
         keys: &Keys<'_>,
         prefix: &Prefix,
-        writes: &mut Writes,
+        staged: &mut Writes,
         author: Option<Writer>,
         entries: &[Entry],
     ) -> Result<Fed, StorageError> {
@@ -737,7 +745,7 @@ impl Text {
             return Ok(Fed::Mismatch("the visible root".to_owned()));
         }
         tree.flush(&mut Batched {
-            writes: &mut page,
+            staged: &mut page,
             prefix,
             generation,
         })
@@ -745,14 +753,16 @@ impl Text {
         self.meta.top = tree.top();
         self.meta.count = tree.count();
         drop(tree);
-        self.copy.flush(&mut page);
-        page.append(writes);
         if !merged.is_empty() {
             let mut view = std::mem::replace(&mut self.view, Branch::new(Chars::default(), vec![]));
             view.merge(&self.ranked(keys, prefix), &merged);
             self.view = view;
         }
-        self.repair(keys, prefix, writes)?;
+        // The repair reads the canonical text through the copy's unwritten chunks, and drops the
+        // events after the page's own.
+        self.repair(keys, prefix, &mut page)?;
+        self.copy.flush(&mut page);
+        page.append(staged);
         Ok(Fed::Applied { seq, own })
     }
 
@@ -821,7 +831,7 @@ impl Text {
     pub(crate) fn stage(
         &mut self,
         prefix: &Prefix,
-        writes: &mut Writes,
+        staged: &mut Writes,
         seq: u64,
         pages: &[Vec<u8>],
         root: Option<[u8; 32]>,
@@ -831,7 +841,7 @@ impl Text {
         let next = self.meta.generation.wrapping_add(1);
         if self.stage.as_ref().is_none_or(|stage| stage.seq != seq) {
             // A new answer clears whatever an earlier one staged (P5).
-            prefix.clear(next, writes);
+            prefix.clear(next, staged);
             self.stage = Some(Stage {
                 seq,
                 builder: Builder::default(),
@@ -850,7 +860,7 @@ impl Text {
             stage.builder.feed(&leaves);
         }
         for built in std::mem::take(&mut stage.builder.pages) {
-            writes.put(prefix.page(next, &built.id), built.encode());
+            staged.put(prefix.page(next, &built.id), built.encode());
         }
         let Some(root) = root else {
             return Ok(Ok(None));
@@ -862,14 +872,14 @@ impl Text {
         } = self.stage.take().ok_or_else(|| broken("a stage"))?;
         let (top, count, built) = builder.finish();
         if Digest::text(top) != root {
-            prefix.clear(next, writes);
+            prefix.clear(next, staged);
             return Ok(Err("the snapshot's root".to_owned()));
         }
         for page in &built {
-            writes.put(prefix.page(next, &page.id), page.encode());
+            staged.put(prefix.page(next, &page.id), page.encode());
         }
-        prefix.clear(self.meta.generation, writes);
-        self.copy = Copy::write(prefix.copy_of(next), &whole, writes);
+        prefix.clear(self.meta.generation, staged);
+        self.copy = Copy::write(prefix.copy_of(next), &whole, staged);
         self.meta.generation = next;
         self.meta.top = top;
         self.meta.count = count;
@@ -877,12 +887,12 @@ impl Text {
         self.meta.frontier = Vec::new();
         self.meta.root = count;
         // The events stood on the generation this replaces.
-        writes.range(prefix.events.clone(), Prefix::end(&prefix.events));
+        staged.range(prefix.events.clone(), Prefix::end(&prefix.events));
         self.starts.clear();
         self.fresh.clear();
         self.meta.next = 0;
         self.meta.own.clear();
-        let (overlay, last, held) = self.reauthor(prefix, writes, held, &whole, records)?;
+        let (overlay, last, held) = self.reauthor(prefix, staged, held, &whole, records)?;
         self.meta.dirty = last.is_some();
         self.view = Branch::rooted(
             Chars::new(overlay),
@@ -900,7 +910,7 @@ impl Text {
     fn reauthor(
         &mut self,
         prefix: &Prefix,
-        writes: &mut Writes,
+        staged: &mut Writes,
         placed: &[u64],
         text: &str,
         records: &dyn Fn(u64) -> Result<Vec<Change>, StorageError>,
@@ -932,7 +942,7 @@ impl Text {
                 }
             }
             let first = self.meta.next;
-            if let Some(last) = self.append(prefix, writes, &parents, &changes, &removed) {
+            if let Some(last) = self.append(prefix, staged, &parents, &changes, &removed) {
                 self.meta.pending.insert(
                     counter,
                     Pending {

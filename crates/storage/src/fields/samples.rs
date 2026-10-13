@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 
 use sequence::text::pages::Builder;
 use sequence::text::visible::Run;
-use sequence::{Edit, Fix, Id, Kind, Record, Step, Writer};
-use value::Value;
+use sequence::{direct, Diff, Edit, Fix, Id, Kind, Own, Record, Row, State, Step, Writer};
+use value::{Object, Value};
 
+use super::codec::Codec;
 use super::copy::Copy;
 use super::meta::{Meta, Pending, Replica, Unsent};
-use super::text::{Prefix, Text};
+use super::text::{engine, Prefix, Text};
 use super::writes::Writes;
 use crate::error::StorageError;
 use crate::keyspace::merge::Place;
@@ -80,6 +81,7 @@ impl Samples {
                 Ok(())
             }
             Table::FieldRecords => Self::record(keys),
+            Table::FieldState | Table::FieldRows | Table::FieldBases => Self::whole(keys, table),
             Table::FieldReplica => {
                 for writer in [Some(Writer::replica("deployment", "replica")), None] {
                     keys.field_replica_write(
@@ -114,6 +116,16 @@ impl Samples {
                     5,
                     Pending {
                         last: 4,
+                        base: 6,
+                        clock: 11,
+                        edits: vec![Edit {
+                            path: vec![Step::Key("items".to_owned())],
+                            change: sequence::Change::Place {
+                                parent: None,
+                                rank: 0,
+                                values: vec![Value::Int64(1)],
+                            },
+                        }],
                         fixes: vec![Fix {
                             after: 4,
                             path: vec![Step::Key("items".to_owned()), Step::Item(Self::id(2))],
@@ -124,6 +136,7 @@ impl Samples {
                         deps: vec![4],
                     },
                 )]);
+                meta.refused = vec![2];
                 meta.next = 5;
                 meta.frontier = vec![2, 4];
                 meta.top = Some(([9; 32], 1));
@@ -143,19 +156,19 @@ impl Samples {
         let mut meta = Meta::new(Kind::Text, b"body".to_vec());
         meta.ready = true;
         let mut text = Text::open(keys, &prefix, meta)?;
-        let mut writes = Writes::default();
-        text.edit(keys, &prefix, &mut writes, 1, "héllo");
-        text.edit(keys, &prefix, &mut writes, 2, "hlo");
-        writes.apply(keys);
+        let mut staged = Writes::default();
+        text.edit(keys, &prefix, &mut staged, 1, "héllo");
+        text.edit(keys, &prefix, &mut staged, 2, "hlo");
+        staged.apply(keys);
         Ok(())
     }
 
     /// A text field's visible pages and its copy, as a snapshot's install writes them.
     fn pages(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         let prefix = Self::prefix(keys, "body")?;
-        let mut writes = Writes::default();
+        let mut staged = Writes::default();
         if table == Table::FieldCopy {
-            Copy::write(prefix.copy_of(1), "héllo", &mut writes);
+            Copy::write(prefix.copy_of(1), "héllo", &mut staged);
         } else {
             let mut builder = Builder::default();
             builder.feed(&[Run {
@@ -164,10 +177,102 @@ impl Samples {
             }]);
             let (_, _, pages) = builder.finish();
             for page in pages {
-                writes.put(prefix.page(1, &page.id), page.encode());
+                staged.put(prefix.page(1, &page.id), page.encode());
             }
         }
-        writes.apply(keys);
+        staged.apply(keys);
+        Ok(())
+    }
+
+    /// A document of every container kind, written once by the write law, as its canonical
+    /// state, its entry with the record it merged and without, and a base.
+    fn whole(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
+        let kind = Kind::Map(vec![
+            ("body".to_owned(), Kind::Rich),
+            (
+                "items".to_owned(),
+                Kind::List(Box::new(Kind::Map(vec![("n".to_owned(), Kind::Count)]))),
+            ),
+            ("ids".to_owned(), Kind::List(Box::new(Kind::Value))),
+            (
+                "tree".to_owned(),
+                Kind::Tree(Box::new(Kind::Map(Vec::new()))),
+            ),
+            ("tags".to_owned(), Kind::Set),
+            ("cell".to_owned(), Kind::Cell),
+        ]);
+        let mark = Value::Object(Object::from([
+            ("from", Value::Float64(0.0)),
+            ("key", Value::String("bold".to_owned())),
+            ("to", Value::Float64(1.0)),
+            ("value", Value::Boolean(true)),
+        ]));
+        let written = Value::Object(Object::from([
+            (
+                "body",
+                Value::Object(Object::from([
+                    ("marks", Value::Array(vec![mark])),
+                    ("text", Value::String("hé".to_owned())),
+                ])),
+            ),
+            (
+                "items",
+                Value::Array(vec![Value::Object(Object::from([
+                    ("n", Value::Float64(2.0)),
+                    ("title", Value::String("a".to_owned())),
+                ]))]),
+            ),
+            (
+                "ids",
+                Value::Array(vec![
+                    Value::String("a".to_owned()),
+                    Value::String("b".to_owned()),
+                ]),
+            ),
+            (
+                "tree",
+                Value::Array(vec![Value::Object(Object::from([(
+                    "children",
+                    Value::Array(vec![Value::Object(Object::from([(
+                        "children",
+                        Value::Array(Vec::new()),
+                    )]))]),
+                )]))]),
+            ),
+            ("tags", Value::Array(vec![Value::String("x".to_owned())])),
+            ("cell", Value::Int64(3)),
+            ("plain", Value::Null),
+        ]));
+        let writer = Writer::replica("deployment", "replica");
+        let mut state = State::new(kind);
+        let edits = Diff::edits(&state, &written, writer, 1).map_err(engine)?;
+        let own = Own {
+            counter: 1,
+            base: 0,
+            clock: 1,
+            writer,
+            edits,
+            fixes: Vec::new(),
+        };
+        let mut ops = Vec::new();
+        direct(&mut state, &own, 1, &mut ops).map_err(engine)?;
+        let prefix = Self::prefix(keys, "doc")?;
+        match table {
+            Table::FieldState => keys.write(prefix.state, Codec::state(&state)),
+            Table::FieldBases => keys.write(Prefix::at(&prefix.bases, 1), Codec::state(&state)),
+            _ => {
+                for (seq, own) in [(1, Some(own)), (2, None)] {
+                    let row = Row {
+                        seq,
+                        writer,
+                        counter: seq,
+                        ops: ops.clone(),
+                        own,
+                    };
+                    keys.write(Prefix::at(&prefix.rows, seq), Codec::row(&row));
+                }
+            }
+        }
         Ok(())
     }
 
