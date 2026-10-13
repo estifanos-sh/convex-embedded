@@ -5,6 +5,28 @@ import { defineLocal } from "@estifanos-sh/convex-embedded/internal/local";
 import schema from "./schema.js";
 
 export const embeddedManifest = {
+  keystrokes: {
+    create: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    fail: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    shout: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    type: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+  },
   kinds: {
     archive: {
       kind: "query",
@@ -95,27 +117,7 @@ export const embeddedManifest = {
     },
   },
   proto: {
-    close: {
-      kind: "mutation",
-      placement: "remote",
-      visibility: "public",
-    },
-    create: {
-      kind: "mutation",
-      placement: "remote",
-      visibility: "public",
-    },
     disclose: {
-      kind: "query",
-      placement: "remote",
-      visibility: "public",
-    },
-    fail: {
-      kind: "mutation",
-      placement: "remote",
-      visibility: "public",
-    },
-    feed: {
       kind: "query",
       placement: "remote",
       visibility: "public",
@@ -140,23 +142,8 @@ export const embeddedManifest = {
       placement: "remote",
       visibility: "public",
     },
-    open: {
-      kind: "mutation",
-      placement: "remote",
-      visibility: "public",
-    },
-    push: {
-      kind: "mutation",
-      placement: "remote",
-      visibility: "public",
-    },
     pushUnder: {
       kind: "mutation",
-      placement: "remote",
-      visibility: "public",
-    },
-    read: {
-      kind: "query",
       placement: "remote",
       visibility: "public",
     },
@@ -165,18 +152,8 @@ export const embeddedManifest = {
       placement: "remote",
       visibility: "public",
     },
-    shout: {
-      kind: "mutation",
-      placement: "remote",
-      visibility: "public",
-    },
     stats: {
       kind: "query",
-      placement: "remote",
-      visibility: "public",
-    },
-    type: {
-      kind: "mutation",
       placement: "remote",
       visibility: "public",
     },

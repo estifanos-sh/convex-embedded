@@ -40,6 +40,8 @@ export default defineEmbeddedSchema({
     doc: e.doc(v.object({ items: v.optional(e.list(v.object({ n: v.number() }))) })),
     run: v.optional(v.string()),
   }).index("by_run", ["run"]),
+  /** The proto harness's fields (`bench/proto.ts`): each one row of one text. */
+  proto: replicatedTable({ name: v.string(), body: e.text() }).index("by_name", ["name"]),
   /** Rows the platform-floor workload writes and watches (`proto-floor`): hosted only. */
   floor: defineTable({ n: v.number() }),
   // The product checks (`bench/checks.ts`). A flag a run's hosted seed writes and no device

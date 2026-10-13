@@ -1,11 +1,33 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
 import { ConvexClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
+import type { Value } from "convex/values";
 
+import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/wire";
+import { Lineage } from "../src/component/sequenced/lineage";
+import { Diff } from "../src/sequence/diff";
+import { Pager } from "../src/sequence/digest";
+import { Writer as Author } from "../src/sequence/id";
+import { type Fix, Lanes, type Own, type Row as Placed } from "../src/sequence/lanes";
+import {
+  decodeEntry,
+  type Edit,
+  encodeRecord,
+  type Entry,
+  type Record as Rec,
+  recordMinted,
+} from "../src/sequence/op";
+import type { Kind } from "../src/sequence/schema";
+import { State, VIEW } from "../src/sequence/state";
+import { Values } from "../src/sequence/values";
+import { Kinds } from "../src/server/kinds";
+import schema from "./linear/convex/schema";
+import { Apps } from "./walker/apps";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Wire } from "./linear/wire";
@@ -49,6 +71,12 @@ import { Wire } from "./linear/wire";
  *   handler that throws: that record settles rejected and the rest of its batch applies.
  * - `proto-split`: `proto-typists-3`, each batch pushed under a read budget of a few records, so
  *   a batch splits at a record boundary across calls.
+ * - `proto-kinds`: every kind but plain text under the sequenced push: three replicas apply the
+ *   kinds harness's edit mix (`walker/apps.ts`) to one row of the bench app's `kinds` table, each
+ *   edit a `kinds:edit` record in a batch of one to three, the device the kinds engine's state,
+ *   view and lanes in process; every seventh of the first replica's edits writes another value than
+ *   it sends, so its outcome is Head. Every replica's canonical value, view and root must equal the
+ *   deployment's.
  *
  * Every keystroke goes through the sequenced push (finding 30): its push decides the outcome
  * against `B` from the immutable copy and queues the record, and the field's sequencer chain, an
@@ -82,9 +110,10 @@ if (url === undefined || workload === undefined || binary === undefined)
     "the proto bench needs EMBEDDED_BENCH_URL, EMBEDDED_LINEAR_PHASE and EMBEDDED_PROTO_DEVICE",
   );
 
-const create = makeFunctionReference<"mutation">("proto:create");
+const create = makeFunctionReference<"mutation">("keystrokes:create");
 const seed = makeFunctionReference<"mutation">("proto:seed");
-const push = makeFunctionReference<"mutation">("proto:push");
+const push = makeFunctionReference<"mutation">("embedded:push");
+const pull = makeFunctionReference<"query">("embedded:pull");
 const pushUnder = makeFunctionReference<"mutation">("proto:pushUnder");
 const floorEmpty = makeFunctionReference<"mutation">("proto:floorEmpty");
 const floorNested = makeFunctionReference<"mutation">("proto:floorNested");
@@ -93,11 +122,16 @@ const floorLatest = makeFunctionReference<"query">("proto:floorLatest");
 
 /** The application's handler a record runs: as written, upper-cased (Head), or one that throws. */
 type Handler = "type" | "shout" | "fail";
-const feed = makeFunctionReference<"query">("proto:feed");
-const open = makeFunctionReference<"mutation">("proto:open");
-const read = makeFunctionReference<"query">("proto:read");
-const close = makeFunctionReference<"mutation">("proto:close");
 const stats = makeFunctionReference<"query">("proto:stats");
+const notesSeed = makeFunctionReference<"mutation">("notes:seed");
+const kindsSeed = makeFunctionReference<"mutation">("kinds:seed");
+const kindsGet = makeFunctionReference<"query">("kinds:get");
+const kindsEdit = makeFunctionReference<"mutation">("kinds:edit");
+type Params = [number, number, number, number];
+/** The runtime every request to the product's endpoints carries: its wire contract. */
+const runtime = { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID };
+/** Each field's row, by the `fieldRef` its devices name it by. */
+const rows = new Map<string, string>();
 const disclose = makeFunctionReference<"query">("proto:disclose");
 
 const FEED_PAGE = 256;
@@ -184,6 +218,282 @@ class Held {
   constructor(readonly name: string) {}
 }
 
+/** One field as a kinds device holds it: its canonical state, its rows, and its own records pending. */
+class Copy {
+  canonical: State;
+  seq = 0;
+  readonly rows: Placed[] = [];
+  pending: {
+    readonly counter: number;
+    readonly base: number;
+    readonly clock: number;
+    readonly edits: readonly Edit[];
+    readonly fixes: readonly Fix[];
+    readonly deps: readonly number[];
+  }[] = [];
+  readonly bases = new Map<number, State>();
+  readonly refused = new Set<number>();
+  /** Records that did not merge, which the device archives. */
+  archived = 0;
+  stop: (() => void) | undefined;
+  capability: Capability = { seq: 0 };
+  readonly #waiters: { counter: number; resolve: () => void }[] = [];
+
+  constructor(
+    readonly kind: Kind,
+    readonly ref: string,
+    readonly writer: Author,
+  ) {
+    this.canonical = new State(kind);
+  }
+
+  own(held: Copy["pending"][number]): Own {
+    const { counter, base, clock, edits, fixes } = held;
+    return { counter, base, clock, writer: this.writer, edits, fixes };
+  }
+
+  /** The pending records the view folds: all but those authored on a refused record's view. */
+  live(): Copy["pending"] {
+    const doomed = new Set(this.refused);
+    return this.pending.filter((held) => {
+      if (held.deps.some((dep) => doomed.has(dep))) {
+        doomed.add(held.counter);
+        return false;
+      }
+      return true;
+    });
+  }
+
+  #chain(pending: Copy["pending"]): number | undefined {
+    if (pending.length === 0) return undefined;
+    let chain = Math.min(...pending.map((held) => held.base));
+    for (let at = this.rows.length - 1; at >= 0; at--) {
+      const row = this.rows[at]!;
+      if (row.seq <= chain) break;
+      if (row.own !== undefined) chain = Math.min(chain, row.own.base);
+    }
+    return chain;
+  }
+
+  view(): [State, Fix[]] {
+    const live = this.live();
+    const floor = this.#chain(live);
+    if (floor === undefined) return [this.canonical.clone(), []];
+    const start = this.bases.get(floor);
+    if (start === undefined) throw new Error("kinds device: no pinned base");
+    const lanes = new Lanes(start, this.writer);
+    for (const row of this.rows) if (row.seq > floor && row.seq <= this.seq) lanes.row(row);
+    const state = this.canonical.clone();
+    const fixes: Fix[] = [];
+    for (const held of live)
+      lanes.integrate(
+        state,
+        this.own(held),
+        VIEW + held.counter,
+        true,
+        { seq: undefined },
+        [],
+        fixes,
+      );
+    return [state, fixes];
+  }
+
+  /** Apply a canonical entry by visible rank, its ids checked, and check its root. */
+  receive(entry: Entry): void {
+    if (entry.seq !== this.seq + 1)
+      throw new Error(`kinds device: entry ${entry.seq} after ${this.seq}`);
+    entry.ops.forEach((canon, index) => this.canonical.apply(canon, [entry.seq, index]));
+    if (Values.bytes(new Pager().root(this.canonical), entry.root) !== 0)
+      throw new Error(`kinds device: entry ${entry.seq} reached another root`);
+    let own: Own | undefined;
+    if (entry.writer.hex === this.writer.hex) {
+      const at = this.pending.findIndex((held) => held.counter === entry.counter);
+      if (at < 0) throw new Error("kinds device: an own entry no record is pending for");
+      const [held] = this.pending.splice(at, 1);
+      own = this.own(held!);
+    }
+    this.rows.push({
+      seq: entry.seq,
+      writer: entry.writer,
+      counter: entry.counter,
+      ops: entry.ops,
+      own,
+    });
+    this.seq = entry.seq;
+    this.#forget();
+  }
+
+  /** A settlement: a record that did not merge leaves the pending set, archived. */
+  settle(counter: number, merged: boolean): void {
+    if (merged) return;
+    const at = this.pending.findIndex((held) => held.counter === counter);
+    if (at >= 0) {
+      this.pending.splice(at, 1);
+      this.refused.add(counter);
+      this.archived++;
+    }
+    this.#forget();
+  }
+
+  /** Resolves once `counter` no longer stands pending: its entry came, or it settled otherwise. */
+  resolved(counter: number): Promise<void> {
+    if (!this.pending.some((held) => held.counter === counter)) return Promise.resolve();
+    return new Promise((resolve) => this.#waiters.push({ counter, resolve }));
+  }
+
+  #forget(): void {
+    const floor = this.#chain(this.pending);
+    if (floor === undefined) this.bases.clear();
+    else for (const base of this.bases.keys()) if (base < floor) this.bases.delete(base);
+    for (const waiter of this.#waiters.splice(0))
+      if (this.pending.some((held) => held.counter === waiter.counter)) this.#waiters.push(waiter);
+      else waiter.resolve();
+  }
+}
+
+/**
+ * A replica of every kind (`proto-kinds`): one counter and one clock across its fields, each
+ * field a `Copy` of the deployment's; its records authored on its view and pushed in batches
+ * through `embedded:push`, each record one `kinds:edit` of the bench app.
+ */
+class Kinded {
+  counter = 0;
+  clock = 0;
+  readonly copies = new Map<string, Copy>();
+  readonly writer: Author;
+  #client: ConvexClient | undefined;
+  readonly outcomes = new Map<string, number>();
+
+  constructor(readonly replica: string) {
+    this.writer = Author.replica(url!, this.replicaId);
+  }
+
+  get replicaId(): string {
+    return createHash("sha256").update(this.replica).digest("hex").slice(0, 32);
+  }
+
+  open(kinds: ReadonlyMap<string, Kind>, refs: ReadonlyMap<string, string>): Promise<void[]> {
+    this.#client = new ConvexClient(url!);
+    return Promise.all(
+      [...refs].map(async ([field, ref]) => {
+        const copy = new Copy(kinds.get(field)!, ref, this.writer);
+        this.copies.set(field, copy);
+        copy.capability = (await this.#client!.query(disclose, { field: ref })) as Capability;
+        this.#follow(copy);
+      }),
+    );
+  }
+
+  #follow(copy: Copy): void {
+    copy.stop?.();
+    copy.stop = this.#client!.onUpdate(
+      pull,
+      {
+        request: {
+          kind: "feed",
+          runtime,
+          field: copy.ref,
+          after: copy.seq,
+          limit: FEED_PAGE,
+          ...copy.capability,
+        },
+      },
+      (answer) => {
+        const page = answer as { entries: ArrayBuffer[]; capability: Capability };
+        if (page.capability.seq > copy.capability.seq) copy.capability = page.capability;
+        if (page.entries.length === 0) return;
+        for (const bytes of page.entries) {
+          const entry = decodeEntry(new Uint8Array(bytes));
+          if (entry.seq <= copy.seq) continue;
+          copy.receive(entry);
+        }
+        this.#follow(copy);
+      },
+    );
+  }
+
+  /** Author a record of `field` on the view, `run` its write: undefined when it writes nothing. */
+  author(field: string, run: (value: Value) => Value): Rec | undefined {
+    const copy = this.copies.get(field)!;
+    const [view, fixes] = copy.view();
+    const deps = copy.live().map((held) => held.counter);
+    const edits = Diff.edits(view, run(view.render([])), this.writer, this.clock);
+    if (edits.length === 0) return undefined;
+    const record: Rec = {
+      counter: this.counter++,
+      clock: this.clock,
+      fields: [{ field: new TextEncoder().encode(copy.ref), base: copy.seq, edits }],
+    };
+    this.clock += recordMinted(record);
+    if (!copy.bases.has(copy.seq)) copy.bases.set(copy.seq, copy.canonical.clone());
+    copy.pending.push({
+      counter: record.counter,
+      base: copy.seq,
+      clock: record.clock,
+      edits,
+      fixes,
+      deps,
+    });
+    return record;
+  }
+
+  /** Push `batch` as one call, settling each record by its answer; the rest go in the next. */
+  async push(
+    rowId: string,
+    batch: { record: Rec; field: string; args: Record<string, unknown> }[],
+  ) {
+    let left = batch;
+    let acked = -1;
+    while (left.length > 0) {
+      const bases = [...this.copies.values()].map((copy) => ({ ref: copy.ref, base: copy.seq }));
+      const answers = (await this.#client!.mutation(push, {
+        request: {
+          kind: "batch",
+          deployment: url!,
+          replicaId: this.replicaId,
+          runtime,
+          acked,
+          records: left.map(({ record, args }, at) => ({
+            functionName: "kinds:edit",
+            args,
+            record: encodeRecord(record).slice().buffer,
+            logicalFingerprint: "",
+            mutationTime: 0,
+            randomSeed: "",
+            inserts: [],
+            schedules: [],
+            uploads: [],
+            revisionCheckpoints: [],
+            pending: left.slice(0, at).map((earlier) => earlier.record.counter),
+            reads: [{ table: "kinds", rowId }],
+            bases: bases.map((held) => {
+              const write = record.fields.find(
+                (field) => new TextDecoder().decode(field.field) === held.ref,
+              );
+              return write === undefined ? held : { ref: held.ref, base: write.base };
+            }),
+            written: [{ table: "kinds", rowId }],
+          })),
+        },
+      })) as Settled[];
+      for (const [at, answer] of answers.entries()) {
+        const { record, field } = left[at]!;
+        this.outcomes.set(answer.outcome, (this.outcomes.get(answer.outcome) ?? 0) + 1);
+        acked = Math.max(acked, record.counter);
+        const copy = this.copies.get(field)!;
+        copy.settle(record.counter, answer.outcome === "merge");
+        await copy.resolved(record.counter);
+      }
+      left = left.slice(answers.length);
+    }
+  }
+
+  async close(): Promise<void> {
+    for (const copy of this.copies.values()) copy.stop?.();
+    await this.#client?.close();
+  }
+}
+
 /** A device online: its process, its Convex client, and a feed subscription per field it holds. */
 class Device {
   readonly outcomes = new Map<string, number>();
@@ -226,7 +536,6 @@ class Device {
   batches = 0;
   calls = 0;
   readonly sent: number[] = [];
-  #writer = new ArrayBuffer(0);
   /** The writer as the device's answers name it (base64). */
   #key = "";
   #process: Process | undefined;
@@ -239,6 +548,11 @@ class Device {
     readonly replica: string,
     readonly wire: Wire,
   ) {}
+
+  /** The replica id the product names it by: 32 lowercase hex digits of its name's digest. */
+  get replicaId(): string {
+    return createHash("sha256").update(this.replica).digest("hex").slice(0, 32);
+  }
 
   get #device(): Process {
     if (this.#process === undefined) throw new Error("proto device: not open");
@@ -270,9 +584,8 @@ class Device {
       op: "open",
       dir: this.dir,
       deployment: url,
-      replica: this.replica,
+      replica: this.replicaId,
     });
-    this.#writer = buffer(String(opened.writer));
     this.#key = String(opened.writer);
     this.#client = new ConvexClient(url!, {
       webSocketConstructor: this.wire.socket((event) => this.#closed(event)),
@@ -315,8 +628,17 @@ class Device {
   #subscribe(held: Held): void {
     held.stop?.();
     held.stop = this.#client!.onUpdate(
-      feed,
-      { field: held.name, after: held.seq, limit: FEED_PAGE, ...held.capability },
+      pull,
+      {
+        request: {
+          kind: "feed",
+          runtime,
+          field: held.name,
+          after: held.seq,
+          limit: FEED_PAGE,
+          ...held.capability,
+        },
+      },
       (answer) => {
         const page = answer as { entries: ArrayBuffer[]; seq: number; capability: Capability };
         if (page.capability.seq > held.capability.seq) held.capability = page.capability;
@@ -389,11 +711,16 @@ class Device {
     // A device that fell behind the log's floor holds a stale capability: its page discloses the
     // field again before it opens.
     held.capability = (await this.#client!.query(disclose, { field })) as Capability;
-    const opened = (await this.#client!.mutation(open, {
-      field,
-      writer: this.#writer,
-      pending,
-      ...held.capability,
+    const opened = (await this.#client!.mutation(push, {
+      request: {
+        kind: "open",
+        deployment: url!,
+        replicaId: this.replicaId,
+        runtime,
+        field,
+        pending,
+        ...held.capability,
+      },
     })) as {
       hold: string;
       seq: number;
@@ -406,7 +733,9 @@ class Device {
     // carries the root, which the device checks before it switches to the snapshot.
     let installed: Answer = {};
     for (let after = 0, done = false; !done;) {
-      const page = (await this.#client!.query(read, { hold: opened.hold, after, cap })) as {
+      const page = (await this.#client!.query(pull, {
+        request: { kind: "snapshot", runtime, hold: opened.hold, after, cap },
+      })) as {
         pages: ArrayBuffer[];
         next: number;
         done: boolean;
@@ -422,7 +751,9 @@ class Device {
         ...(done ? { root: base64(opened.root), held: opened.held } : {}),
       });
     }
-    await this.#client!.mutation(close, { hold: opened.hold, cap });
+    await this.#client!.mutation(push, {
+      request: { kind: "close", runtime, hold: opened.hold, cap },
+    });
     this.#own(installed.own as number[]);
     this.snapshots += 1;
     this.pendingAtOpen += pending.length;
@@ -511,7 +842,14 @@ class Device {
           const settled = (await this.#client!.mutation(
             workload === "proto-split" ? pushUnder : push,
             {
-              records: authored.map((record) => record.args),
+              request: {
+                kind: "batch",
+                deployment: url!,
+                replicaId: this.replicaId,
+                runtime,
+                acked: this.#acked,
+                records: authored.map((record) => record.args),
+              },
             },
           )) as Settled[];
           const at = performance.now() - sent;
@@ -559,18 +897,20 @@ class Device {
       changes: Number(authored.changes),
       text: String(authored.text),
       args: {
-        handler,
-        field,
-        writer: this.#writer,
-        deployment: url!,
-        replica: this.replica,
-        base: Number(authored.base),
+        functionName: `keystrokes:${handler}`,
+        args: { id: rows.get(field), pos, remove, text },
         record: buffer(String(authored.record)),
-        pos,
-        remove,
-        text,
-        acked: this.#acked,
+        logicalFingerprint: "",
+        mutationTime: 0,
+        randomSeed: "",
+        inserts: [],
+        schedules: [],
+        uploads: [],
+        revisionCheckpoints: [],
         pending: authored.pending,
+        reads: [{ table: "proto", rowId: rows.get(field) }],
+        bases: [{ ref: field, base: Number(authored.base) }],
+        written: [],
       },
     };
   }
@@ -638,13 +978,16 @@ const name = (suffix: string) => `proto-${workload}-${id}-${suffix}`;
 const head = async (field: string) =>
   (await admin.query(stats, { field })) as { seq: number; root: ArrayBuffer };
 
-/** A field seeded with `scale` characters. */
+/** A field seeded with `scale` characters: its `fieldRef`, which its devices name it by. */
 async function field(suffix: string): Promise<string> {
-  const field = name(suffix);
-  await admin.mutation(create, { field });
+  const { id, ref } = (await admin.mutation(create, { field: name(suffix) })) as {
+    id: string;
+    ref: string;
+  };
+  rows.set(ref, id);
   for (let at = 0; at < scale; at += SEED_BATCH)
-    await admin.mutation(seed, { field, chars: Math.min(SEED_BATCH, scale - at), run });
-  return field;
+    await admin.mutation(seed, { field: ref, chars: Math.min(SEED_BATCH, scale - at), run });
+  return ref;
 }
 
 const wire = new Wire();
@@ -667,6 +1010,9 @@ const begin = () => {
 };
 const epoch = (at: number) => (performance.timeOrigin + at) / 1000;
 const devices: Device[] = [];
+const checks: Answer[] = [];
+/** The outcomes `proto-kinds`'s replicas counted, which hold no proto device. */
+const kindsOutcomes: Record<string, number> = {};
 const fields: string[] = [];
 let random = 7;
 const pick = (bound: number) => {
@@ -839,6 +1185,182 @@ if (workload === "proto-keystrokes") {
   }
   extra.convergeMs = performance.now() - typed;
   expected = operations * devices.length;
+} else if (workload === "proto-kinds") {
+  // Every kind but plain text under the sequenced push: three replicas apply the kinds harness's
+  // edit mix (`walker/apps.ts`) to one row of the bench app's `kinds` table, each edit a
+  // `kinds:edit` record, every seventh of the first replica's diverging from what it sends (Head).
+  const tag = `kinds-${id}`;
+  const notes = (await admin.mutation(notesSeed, { run: tag, count: 6 })) as string[];
+  await admin.mutation(kindsSeed, { run: tag });
+  const row = (await admin.query(kindsGet, { run: tag })) as Record<string, Value> & {
+    _id: string;
+  };
+  const table = schema.analysis.storeSchema.tables.find((held) => held.name === "kinds");
+  const kinds = new Map(
+    (table?.mergeFields ?? []).map(
+      (definition) => [definition.field, Kinds.of(definition)] as const,
+    ),
+  );
+  const refs = new Map(
+    [...kinds.keys()].map((field) => [field, Lineage.ref("kinds", row._id, field)]),
+  );
+  fields.push(...refs.values());
+  const replicas = ["a", "b", "c"].map((name) => new Kinded(`${name}-${id}`));
+  await Promise.all(replicas.map((replica) => replica.open(kinds, refs)));
+  const MIX = [
+    "text",
+    "rich",
+    "count",
+    "set",
+    "map",
+    "doc",
+    "list",
+    "tree",
+    "cell",
+    "ids",
+  ] as const;
+  let hosted = 0;
+  const where = (kind: string) =>
+    ["list", "tree", "cell", "ids"].includes(kind)
+      ? { field: "nested", key: kind }
+      : { field: kind === "doc" ? "page" : kind, key: undefined };
+  const apply = (kind: string, key: string | undefined, value: Value, params: Params): Value => {
+    if (key === undefined) return Apps.mutate(kind, value, params);
+    const held = Values.get(value, key) ?? (key === "cell" ? null : []);
+    if (kind !== "ids") return { ...Values.object(value), [key]: Apps.mutate(kind, held, params) };
+    const named = Values.items(held).map((note) => `b${notes.indexOf(String(note))}`);
+    const next = Values.items(Apps.mutate(kind, named, params));
+    return {
+      ...Values.object(value),
+      [key]: next.map((name) => notes[Number(String(name).slice(1))]!),
+    };
+  };
+  begin();
+  await Promise.all(
+    replicas.map(async (replica, index) => {
+      for (let at = 0; at < operations;) {
+        stage.at = `kinds replica ${index} edit ${at}`;
+        const batch: { record: Rec; field: string; args: Record<string, unknown> }[] = [];
+        for (let size = 1 + pick(2); size > 0 && at < operations; size--, at++) {
+          const kind = MIX[Math.floor((pick(999_999) / 1_000_000) * MIX.length)]!;
+          const params: Params = [pick(999), pick(999), pick(999), pick(999)];
+          const { field, key } = where(kind);
+          const diverge = index === 0 && at % 7 === 6;
+          const local: Params = diverge
+            ? [params[0], params[1] + 1, params[2] + 1, params[3]]
+            : params;
+          const record = replica.author(field, (value) => apply(kind, key, value, local));
+          if (record !== undefined)
+            batch.push({ record, field, args: { run: tag, kind, params: [...params] } });
+        }
+        if (batch.length > 0) await replica.push(row._id, batch);
+        // The deployment edits too, through the same mutation run by no device: a hosted
+        // writer's record of the field, which every replica's feed brings like another writer's.
+        if (index === 0 && pick(4) === 0) {
+          const kind = MIX[Math.floor((pick(999_999) / 1_000_000) * MIX.length)]!;
+          const params: Params = [pick(999), pick(999), pick(999), pick(999)];
+          await admin.mutation(kindsEdit, { run: tag, kind, params });
+          hosted++;
+        }
+      }
+    }),
+  );
+  for (const [field, ref] of refs) {
+    const target = (await head(ref)).seq;
+    await Promise.all(
+      replicas.map(
+        (replica) =>
+          new Promise<void>((resolve) => {
+            const copy = replica.copies.get(field)!;
+            const wait = () => (copy.seq >= target ? resolve() : setTimeout(wait, 20));
+            wait();
+          }),
+      ),
+    );
+  }
+  const deployed = (await admin.query(kindsGet, { run: tag })) as Record<string, Value>;
+  /** A value as JSON with every object's keys in order, so two renders compare by content. */
+  const canonical = (value: Value | undefined): string =>
+    JSON.stringify(value ?? null, (_, held: unknown) =>
+      typeof held === "object" && held !== null && !Array.isArray(held)
+        ? Object.fromEntries(Object.entries(held).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+        : held,
+    );
+  // A replica that never held a field installs it from a snapshot: the canonical ops that build its
+  // visible state from an empty field, paged, whose root must be the head's.
+  const fresh = new ConvexClient(url!);
+  const freshId = createHash("sha256").update(`d-${id}`).digest("hex").slice(0, 32);
+  const installed = new Map<string, boolean>();
+  for (const [field, ref] of refs) {
+    const kind = kinds.get(field)!;
+    if (kind.kind === "text") continue;
+    const capability = (await fresh.query(disclose, { field: ref })) as Capability;
+    const opened = (await fresh.mutation(push, {
+      request: {
+        kind: "open",
+        deployment: url!,
+        replicaId: freshId,
+        runtime,
+        field: ref,
+        pending: [],
+        ...capability,
+      },
+    })) as { hold: string; seq: number; root: ArrayBuffer; capability: Capability };
+    const state = new State(kind);
+    for (let after = 0, done = false; !done;) {
+      const page = (await fresh.query(pull, {
+        request: {
+          kind: "snapshot",
+          runtime,
+          hold: opened.hold,
+          after,
+          cap: opened.capability.cap,
+        },
+      })) as { pages: ArrayBuffer[]; next: number; done: boolean };
+      for (const bytes of page.pages)
+        decodeEntry(new Uint8Array(bytes)).ops.forEach((canon, at) =>
+          state.apply(canon, [opened.seq, after + at]),
+        );
+      after = page.next;
+      done = page.done;
+    }
+    await fresh.mutation(push, {
+      request: { kind: "close", runtime, hold: opened.hold, cap: opened.capability.cap },
+    });
+    installed.set(
+      field,
+      Values.bytes(new Pager().root(state), new Uint8Array(opened.root)) === 0 &&
+        canonical(state.render([])) === canonical(deployed[field]),
+    );
+  }
+  await fresh.close();
+  for (const [field, ref] of refs) {
+    const root = Buffer.from((await head(ref)).root).toString("base64");
+    for (const replica of replicas) {
+      const copy = replica.copies.get(field)!;
+      const [view] = copy.view();
+      const shown = canonical(copy.canonical.render([]));
+      checks.push({
+        device: replica.replica,
+        field,
+        seq: copy.seq,
+        rootMatches: Buffer.from(new Pager().root(copy.canonical)).toString("base64") === root,
+        viewMatchesCanonical: canonical(view.render([])) === shown,
+        valueMatches: canonical(deployed[field]) === shown,
+        installed: installed.get(field) ?? true,
+        pending: copy.pending.length,
+        archived: copy.archived,
+        archiveMatches: true,
+      });
+    }
+  }
+  for (const replica of replicas) {
+    for (const [outcome, count] of replica.outcomes)
+      kindsOutcomes[outcome] = (kindsOutcomes[outcome] ?? 0) + count;
+    await replica.close();
+  }
+  expected = operations * replicas.length;
+  extra.hosted = hosted;
 } else if (workload === "proto-fields") {
   const x = await field("x");
   const y = await field("y");
@@ -875,7 +1397,6 @@ if (workload === "proto-keystrokes") {
 const ended = performance.now();
 const ms = ended - started;
 
-const checks: Answer[] = [];
 for (const into of fields) {
   const deployed = Buffer.from((await head(into)).root).toString("base64");
   for (const device of devices) {
@@ -930,7 +1451,7 @@ for (const into of fields) {
   }
 }
 const pages = await Promise.all(fields.map((into) => admin.query(stats, { field: into })));
-const outcomes: Record<string, number> = {};
+const outcomes: Record<string, number> = { ...kindsOutcomes };
 for (const device of devices)
   for (const [outcome, count] of device.outcomes)
     outcomes[outcome] = (outcomes[outcome] ?? 0) + count;
@@ -981,6 +1502,8 @@ console.info(
 );
 const converged = checks.every(
   (check) =>
+    check.installed !== false &&
+    check.valueMatches !== false &&
     check.rootMatches === true &&
     check.viewMatchesCanonical === true &&
     check.pending === 0 &&

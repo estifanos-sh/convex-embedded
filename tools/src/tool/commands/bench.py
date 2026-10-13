@@ -175,6 +175,7 @@ class Bench(Command):
         "proto-refuse",
         "proto-split",
         "proto-floor",
+        "proto-kinds",
         *CHECKS,
     )
     # The embedded-only field and file workloads, which a browser race runs once.
