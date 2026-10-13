@@ -23,67 +23,6 @@ import type { FunctionReference } from "convex/server";
  */
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
-    feed: {
-      disclose: FunctionReference<
-        "query",
-        "internal",
-        { field: string; identity?: string },
-        { cap: string; seq: number },
-        Name
-      >;
-      feed: FunctionReference<
-        "query",
-        "internal",
-        {
-          after: number;
-          cap?: string;
-          field: string;
-          identity?: string;
-          limit: number;
-          seq: number;
-        },
-        {
-          capability: { cap: string; seq: number };
-          entries: Array<ArrayBuffer>;
-          seq: number;
-        },
-        Name
-      >;
-    };
-    head: {
-      create: FunctionReference<
-        "mutation",
-        "internal",
-        { field: string },
-        null,
-        Name
-      >;
-      seed: FunctionReference<
-        "mutation",
-        "internal",
-        { chars: number; field: string; run: number },
-        { count: number; pages: number },
-        Name
-      >;
-      stats: FunctionReference<
-        "query",
-        "internal",
-        { field: string },
-        null | {
-          count: number;
-          dropped: number;
-          floor: number;
-          level: null | number;
-          pages: number;
-          reused: number;
-          root: ArrayBuffer;
-          seq: number;
-          stored: number;
-          written: number;
-        },
-        Name
-      >;
-    };
     protocol: {
       bind: FunctionReference<
         "mutation",
@@ -414,140 +353,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           table: string;
         },
         { group: ArrayBuffer; lineage: ArrayBuffer },
-        Name
-      >;
-    };
-    push: {
-      ahead: FunctionReference<
-        "query",
-        "internal",
-        {
-          base: number;
-          field: string;
-          pending: Array<number>;
-          writer: ArrayBuffer;
-        },
-        { needs: number; text: string; token: string },
-        Name
-      >;
-      aheads: FunctionReference<
-        "query",
-        "internal",
-        {
-          records: Array<{
-            base: number;
-            field: string;
-            pending: Array<number>;
-            record: ArrayBuffer;
-          }>;
-          writer: ArrayBuffer;
-        },
-        Array<{ needs: number; text: string; token: string }>,
-        Name
-      >;
-      enqueue: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          acked: number;
-          base: { needs: number; text: string; token: string };
-          field: string;
-          push: {
-            args: any;
-            deployment: string;
-            functionName: string;
-            idPaths: any;
-            inserts: any;
-            localSchedules: any;
-            logicalFingerprint: string;
-            mutationId: number;
-            mutationTime: number;
-            randomSeed: ArrayBuffer;
-            replicaId: string;
-            revisionCheckpoints: any;
-            runtime: string;
-            uploads: any;
-          };
-          record: ArrayBuffer;
-          writer: ArrayBuffer;
-          written: string;
-        },
-        {
-          handle?: string;
-          outcome:
-            | "merge"
-            | "head"
-            | "none"
-            | "rejected"
-            | "limitExceeded"
-            | "reclaimed"
-            | "acked"
-            | "out-of-order"
-            | "clock";
-          readyThrough: number;
-          seq: number;
-        },
-        Name
-      >;
-      hosted: FunctionReference<
-        "query",
-        "internal",
-        { field: string },
-        { needs: number; seq: number; text: string; token: string },
-        Name
-      >;
-      refuse: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          acked: number;
-          field: string;
-          outcome: "rejected" | "limitExceeded";
-          push: {
-            args: any;
-            deployment: string;
-            functionName: string;
-            idPaths: any;
-            inserts: any;
-            localSchedules: any;
-            logicalFingerprint: string;
-            mutationId: number;
-            mutationTime: number;
-            randomSeed: ArrayBuffer;
-            replicaId: string;
-            revisionCheckpoints: any;
-            runtime: string;
-            uploads: any;
-          };
-          record: ArrayBuffer;
-          writer: ArrayBuffer;
-        },
-        {
-          handle?: string;
-          outcome:
-            | "merge"
-            | "head"
-            | "none"
-            | "rejected"
-            | "limitExceeded"
-            | "reclaimed"
-            | "acked"
-            | "out-of-order"
-            | "clock";
-          readyThrough: number;
-          seq: number;
-        },
-        Name
-      >;
-      write: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          base: { needs: number; seq: number; text: string; token: string };
-          field: string;
-          written: string;
-        },
-        "merge" | "none",
         Name
       >;
     };
@@ -1227,12 +1032,122 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
-    snapshot: {
+    sequencer: {
+      ahead: FunctionReference<
+        "query",
+        "internal",
+        {
+          base: number;
+          field: string;
+          pending: Array<number>;
+          writer: ArrayBuffer;
+        },
+        { needs: number; text: string; token: string },
+        Name
+      >;
+      aheads: FunctionReference<
+        "query",
+        "internal",
+        {
+          records: Array<{
+            base: number;
+            field: string;
+            pending: Array<number>;
+            record: ArrayBuffer;
+          }>;
+          writer: ArrayBuffer;
+        },
+        Array<{ needs: number; text: string; token: string }>,
+        Name
+      >;
       close: FunctionReference<
         "mutation",
         "internal",
         { cap?: string; hold: string; identity?: string },
         null,
+        Name
+      >;
+      create: FunctionReference<
+        "mutation",
+        "internal",
+        { field: string },
+        null,
+        Name
+      >;
+      disclose: FunctionReference<
+        "query",
+        "internal",
+        { field: string; identity?: string },
+        { cap: string; seq: number },
+        Name
+      >;
+      enqueue: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          acked: number;
+          base: { needs: number; text: string; token: string };
+          field: string;
+          push: {
+            args: any;
+            deployment: string;
+            functionName: string;
+            idPaths: any;
+            inserts: any;
+            localSchedules: any;
+            logicalFingerprint: string;
+            mutationId: number;
+            mutationTime: number;
+            randomSeed: ArrayBuffer;
+            replicaId: string;
+            revisionCheckpoints: any;
+            runtime: string;
+            uploads: any;
+          };
+          record: ArrayBuffer;
+          writer: ArrayBuffer;
+          written: string;
+        },
+        {
+          handle?: string;
+          outcome:
+            | "merge"
+            | "head"
+            | "none"
+            | "rejected"
+            | "limitExceeded"
+            | "reclaimed"
+            | "acked"
+            | "out-of-order"
+            | "clock";
+          readyThrough: number;
+          seq: number;
+        },
+        Name
+      >;
+      feed: FunctionReference<
+        "query",
+        "internal",
+        {
+          after: number;
+          cap?: string;
+          field: string;
+          identity?: string;
+          limit: number;
+          seq: number;
+        },
+        {
+          capability: { cap: string; seq: number };
+          entries: Array<ArrayBuffer>;
+          seq: number;
+        },
+        Name
+      >;
+      hosted: FunctionReference<
+        "query",
+        "internal",
+        { field: string },
+        { needs: number; seq: number; text: string; token: string },
         Name
       >;
       open: FunctionReference<
@@ -1261,6 +1176,85 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { after: number; cap?: string; hold: string; identity?: string },
         { done: boolean; next: number; pages: Array<ArrayBuffer> },
+        Name
+      >;
+      refuse: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          acked: number;
+          field: string;
+          outcome: "rejected" | "limitExceeded";
+          push: {
+            args: any;
+            deployment: string;
+            functionName: string;
+            idPaths: any;
+            inserts: any;
+            localSchedules: any;
+            logicalFingerprint: string;
+            mutationId: number;
+            mutationTime: number;
+            randomSeed: ArrayBuffer;
+            replicaId: string;
+            revisionCheckpoints: any;
+            runtime: string;
+            uploads: any;
+          };
+          record: ArrayBuffer;
+          writer: ArrayBuffer;
+        },
+        {
+          handle?: string;
+          outcome:
+            | "merge"
+            | "head"
+            | "none"
+            | "rejected"
+            | "limitExceeded"
+            | "reclaimed"
+            | "acked"
+            | "out-of-order"
+            | "clock";
+          readyThrough: number;
+          seq: number;
+        },
+        Name
+      >;
+      seed: FunctionReference<
+        "mutation",
+        "internal",
+        { chars: number; field: string; run: number },
+        { count: number; pages: number },
+        Name
+      >;
+      stats: FunctionReference<
+        "query",
+        "internal",
+        { field: string },
+        null | {
+          count: number;
+          dropped: number;
+          floor: number;
+          level: null | number;
+          pages: number;
+          reused: number;
+          root: ArrayBuffer;
+          seq: number;
+          stored: number;
+          written: number;
+        },
+        Name
+      >;
+      write: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          base: { needs: number; seq: number; text: string; token: string };
+          field: string;
+          written: string;
+        },
+        "merge" | "none",
         Name
       >;
     };

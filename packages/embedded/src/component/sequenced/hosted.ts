@@ -95,7 +95,7 @@ export class Hosted {
     if (admission === null)
       await ctx.db.insert("admissions", { writer: this.writer.hex, ...fields });
     else await ctx.db.patch(admission._id, fields);
-    await ctx.scheduler.runAfter(0, internal.driver.wake, {});
+    await ctx.scheduler.runAfter(0, internal.sequencer.wake, {});
     return "merge";
   }
 }

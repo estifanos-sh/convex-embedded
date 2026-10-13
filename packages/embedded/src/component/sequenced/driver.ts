@@ -50,7 +50,7 @@ export class Driver {
     this.#placing.set(field, batch);
     this.#running.set(
       field,
-      this.ctx.runMutation(internal.driver.sequence, { field, ids: batch }).then(
+      this.ctx.runMutation(internal.sequencer.sequence, { field, ids: batch }).then(
         () => {
           this.#limits.set(field, Math.min(LIMITS.sequencerBatch, limit * 2));
           this.#running.delete(field);
@@ -73,7 +73,7 @@ export class Driver {
 
   async #list(): Promise<Listing> {
     try {
-      return await this.ctx.runQuery(internal.driver.queued, {
+      return await this.ctx.runQuery(internal.sequencer.queued, {
         limit: LIMITS.sequencerBatch,
         after: [...this.#placing.values()].flat(),
       });
@@ -103,20 +103,20 @@ export class Driver {
         if (!this.#running.has(field) && ids.length > 0) this.#start(field, ids);
       if (this.#running.size > 0) continue;
       try {
-        await ctx.runMutation(internal.driver.stop, { term });
+        await ctx.runMutation(internal.sequencer.stop, { term });
         // A record queued before the stop is in this list; one queued after it wakes a driver. A
         // list that failed may have missed one, so the driver resumes.
         const left = await ctx
-          .runQuery(internal.driver.queued, { limit: 1, after: [] })
+          .runQuery(internal.sequencer.queued, { limit: 1, after: [] })
           .catch(() => undefined);
         if (left?.length === 0) return;
-        if (!(await ctx.runMutation(internal.driver.resume, { term }))) return;
+        if (!(await ctx.runMutation(internal.sequencer.resume, { term }))) return;
         this.#known = [];
       } catch (error) {
         console.error("sequencer: stopping the driver failed", error);
       }
     }
     await Promise.all(this.#running.values());
-    await ctx.runMutation(internal.driver.relay, { term });
+    await ctx.runMutation(internal.sequencer.relay, { term });
   }
 }
