@@ -647,6 +647,10 @@ async function parent(): Promise<void> {
       ...(check.unmatched === 0
         ? []
         : [`device ${check.device} archived ${check.unmatched} images it never showed`]),
+      // Every kinds edit is meant to merge: its handler runs alike on both sides.
+      ...(spec!.kinds && check.archived > 0
+        ? [`device ${check.device} had ${check.archived} edits rejected`]
+        : []),
       ...(check.localErrors === 0
         ? []
         : [`device ${check.device}'s own run failed ${check.localErrors} keystrokes`]),
