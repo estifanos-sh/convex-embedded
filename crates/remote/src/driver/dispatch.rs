@@ -12,6 +12,7 @@ use value::Limits;
 
 use super::{
     feeds::Feeds,
+    retry::Retry,
     session::{function_result_error, Session},
     settle::Settlement,
 };
@@ -75,9 +76,17 @@ pub(crate) struct PushLane {
     /// answer refused or sequenced under the deployment's writer, or a snapshot installed, leaves
     /// the device's view behind what its next records would stand on until then.
     wait: Option<f64>,
+    /// Calls the deployment failed in a row without a typed answer, and when the next may go.
+    retry: Retry,
+    due: Option<u64>,
 }
 
 impl PushLane {
+    /// When a call the deployment failed untyped may go again.
+    pub(crate) const fn due(&self) -> Option<u64> {
+        self.due
+    }
+
     /// The records the call on the wire carries.
     pub(crate) fn inflight(&self) -> usize {
         self.call.as_ref().map_or(0, |call| call.sent.len())
@@ -95,28 +104,12 @@ impl PushLane {
     /// answered is never sent again for want of a local write.
     pub(crate) fn settle(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
+        if !self.receive(session)? {
+            return Ok(tick);
+        }
         let Some(call) = self.call.as_mut() else {
             return Ok(tick);
         };
-        if call.answers.is_none() {
-            let result = match call.result.try_recv() {
-                Ok(Some(result)) => result,
-                Ok(None) => return Ok(tick),
-                Err(oneshot::Canceled) => {
-                    return Err(RemoteError::protocol("push response channel closed"))
-                }
-            };
-            let FunctionResult::Value(value) = result else {
-                return Err(function_result_error(WIRE_ENDPOINT_PUSH, &result));
-            };
-            let answers = RecordAnswer::decode_batch(value)?;
-            if answers.len() > call.sent.len() {
-                return Err(RemoteError::protocol(
-                    "embedded:push answered more records than its batch carried",
-                ));
-            }
-            call.answers = Some(answers.into());
-        }
         let hosted_ms = session.clock.monotonic_ms().saturating_sub(call.sent_at);
         tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
         let committed_at = session.mutation_ts.get(&call.request_id).copied();
@@ -200,6 +193,53 @@ impl PushLane {
         Ok(tick)
     }
 
+    /// Takes up the call's result once it arrives: whether the call holds answers to settle.
+    fn receive(&mut self, session: &mut Session) -> RemoteResult<bool> {
+        let Some(call) = self.call.as_mut() else {
+            return Ok(false);
+        };
+        if call.answers.is_some() {
+            return Ok(true);
+        }
+        let result = match call.result.try_recv() {
+            Ok(Some(result)) => result,
+            Ok(None) => return Ok(false),
+            Err(oneshot::Canceled) => {
+                return Err(RemoteError::protocol("push response channel closed"))
+            }
+        };
+        let value = match result {
+            FunctionResult::Value(value) => value,
+            // Convex rolled the call back (an OCC conflict it could not retry past, a crash),
+            // writing nothing: its records go again as they stand once the wait passes, and the
+            // deployment answers any it settled meanwhile with its receipt. Only a typed answer
+            // settles a record.
+            FunctionResult::ErrorMessage(_) => {
+                session.mutation_ts.remove(&call.request_id);
+                self.call = None;
+                self.due = Some(
+                    session
+                        .clock
+                        .monotonic_ms()
+                        .saturating_add(self.retry.fail()),
+                );
+                return Ok(false);
+            }
+            result @ FunctionResult::ConvexError(_) => {
+                return Err(function_result_error(WIRE_ENDPOINT_PUSH, &result))
+            }
+        };
+        self.retry.reset();
+        let answers = RecordAnswer::decode_batch(value)?;
+        if answers.len() > call.sent.len() {
+            return Err(RemoteError::protocol(
+                "embedded:push answered more records than its batch carried",
+            ));
+        }
+        call.answers = Some(answers.into());
+        Ok(true)
+    }
+
     /// A transient failure leaves the turn to go on; any other ends the actor, and what settled
     /// before it is carried to the tick its host observes.
     fn failed(
@@ -214,6 +254,24 @@ impl PushLane {
         Err(error)
     }
 
+    /// Whether the next batch waits: a call is on the wire, a snapshot is being installed, a call
+    /// the deployment failed untyped waits out its backoff, or the feeds have not reached what the
+    /// last refusal or install waits for.
+    fn held(&mut self, session: &Session, feeds: &Feeds) -> bool {
+        if self.call.is_some() || feeds.installing() {
+            return true;
+        }
+        if self
+            .due
+            .is_some_and(|due| session.clock.monotonic_ms() < due)
+        {
+            return true;
+        }
+        self.due = None;
+        self.wait
+            .is_some_and(|wait| session.results_ts.is_none_or(|at| at < wait))
+    }
+
     /// Send the next batch: every queued mutation with its record, once no call is on the wire,
     /// no snapshot is being installed, the feeds have reached what the last refusal or install
     /// waits for, and nothing sent awaits its entries through the feed (author on send, §4.4),
@@ -224,13 +282,7 @@ impl PushLane {
         feeds: &Feeds,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        if self.call.is_some() || feeds.installing() {
-            return Ok(tick);
-        }
-        if self
-            .wait
-            .is_some_and(|wait| session.results_ts.is_none_or(|at| at < wait))
-        {
+        if self.held(session, feeds) {
             return Ok(tick);
         }
         if !self.remainder

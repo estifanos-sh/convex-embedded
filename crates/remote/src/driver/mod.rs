@@ -629,10 +629,14 @@ impl RemoteDriver {
     /// every wake.
     fn arm_wake(&mut self) {
         let due = if self.session.connected {
-            [self.rows.next_retry(), self.downloads.due()]
-                .into_iter()
-                .flatten()
-                .min()
+            [
+                self.rows.next_retry(),
+                self.downloads.due(),
+                self.pushes.due(),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
         } else {
             Some(self.session.reconnect_at)
         };
