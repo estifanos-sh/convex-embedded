@@ -11,7 +11,7 @@ import type { Row } from "./linear/measure";
 import { Wire } from "./linear/wire";
 
 /**
- * Protocol v19's prototype (`crates/proto`, `src/sequence/proto`) against the private backend
+ * Protocol v19's prototype (`crates/proto`, `src/sequence`) against the private backend
  * `tool bench --venue backend` deployed the bench's application to. Each device is a process of
  * the Rust device (`crates/proto/examples/device.rs`), its store on disk, driven here over a
  * Convex client whose socket bytes are counted. The scale is the field's size: each field is
@@ -729,9 +729,11 @@ if (workload === "proto-keystrokes") {
     devices.map(async (device, index) => {
       for (let at = 0; at < operations; at += 1) {
         const pos = pick(device.len(x));
-        const remove = at % 7 === 6 && pos < device.len(x) ? 1 : 0;
         const handler: Handler =
           workload === "proto-head" && index === 0 && at % 4 === 3 ? "shout" : "type";
+        // A shouted keystroke only types: one that also deletes can coincide with another
+        // device's delete of the same character, settle `none`, and miss its intended Head.
+        const remove = handler === "type" && at % 7 === 6 && pos < device.len(x) ? 1 : 0;
         await device.type(x, pos, remove, "abc"[index] ?? "x", handler);
       }
     }),
