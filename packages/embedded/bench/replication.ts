@@ -115,6 +115,7 @@ const held =
         (answer) => answer.page.length === (single ? 1 : notes),
       );
 const first = held.page[0]?._id;
+stage.at = workload ?? "";
 
 let expected = 0;
 let started = 0;
@@ -142,8 +143,12 @@ if (workload === "remote-edits") {
   }
   expected = notes * operations;
   begin();
+  stage.at = "catch-up: reopened";
   await replica.open(true);
-  await replica.until<Listed>(list, listArgs, (answer) => typed(answer) === expected);
+  await replica.until<Listed>(list, listArgs, (answer) => {
+    stage.at = `catch-up: ${typed(answer)} of ${expected} shown`;
+    return typed(answer) === expected;
+  });
 } else if (workload === "push") {
   const ids = held.page.map((note) => note._id);
   await replica.close();
