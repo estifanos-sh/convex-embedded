@@ -1044,6 +1044,13 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             }
         }
         Table::FileHolders => keys.file_holder_write(IDENTITY, "subscription", "hosted")?,
+        Table::FieldMeta
+        | Table::FieldPages
+        | Table::FieldCopy
+        | Table::FieldEvents
+        | Table::FieldArchive
+        | Table::FieldRecords
+        | Table::FieldReplica => crate::fields::Samples::write(keys, table)?,
         Table::FileHoldersByFile
         | Table::ResultDigests
         | Table::MutationsByOwner

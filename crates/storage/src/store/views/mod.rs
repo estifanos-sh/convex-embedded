@@ -4,6 +4,7 @@ pub(crate) mod clock;
 pub(crate) mod doc;
 pub(crate) mod download;
 pub(crate) mod fence;
+pub(crate) mod fields;
 pub(crate) mod file;
 pub(crate) mod gate;
 pub(crate) mod id;
@@ -81,6 +82,7 @@ receivers! {
     identity: identity::Identity,
     clock: clock::Clock,
     fence: fence::Fence,
+    fields: fields::Fields,
     gate: gate::Gate,
     wal: wal::Wal,
     maintenance: maintenance::Maintenance,

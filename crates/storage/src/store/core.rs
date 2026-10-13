@@ -101,6 +101,7 @@ impl EmbeddedStore {
             replica_id: Guarded::new(None),
             absent_mutations: Guarded::new(FxHashMap::default()),
             resident_fields: Guarded::new(crate::field::ResidentFields::default()),
+            fields: Guarded::new(super::fields::Residents::default()),
             merge_writer_reserved: Guarded::new(FxHashMap::default()),
             merge_writer_staged: Guarded::new(Vec::new()),
             hydrated_field_staged: Guarded::new(Vec::new()),
@@ -263,6 +264,7 @@ impl EmbeddedStore {
     pub(super) fn partition_forget(&self) {
         self.merge_writer_reserved.lock().clear();
         self.resident_fields.lock().clear();
+        self.fields.lock().clear();
         self.lease.write(*uuid::Uuid::new_v4().as_bytes());
     }
 

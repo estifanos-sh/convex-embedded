@@ -5,12 +5,18 @@
 
 use std::collections::HashMap;
 use std::ops::Bound;
-use std::sync::Arc;
 
-use lsm::{Batch, Engine, Order};
-
-use crate::device::Error;
 use sequence::Change;
+
+use super::writes::Writes;
+use crate::error::StorageError;
+use crate::keyspace::Keys;
+
+#[cold]
+#[inline(never)]
+fn broken(what: &str) -> StorageError {
+    StorageError::Invariant(format!("a text copy: {what}"))
+}
 
 /// A chunk's bytes once it splits, and the size the copy is written in.
 const MAX: usize = 8 * 1024;
@@ -36,24 +42,32 @@ impl Copy {
     }
 
     /// The copy under `prefix`, read in key order: answers it and its text.
-    pub(crate) fn open(engine: &Arc<Engine>, prefix: Vec<u8>) -> Result<(Self, String), Error> {
+    pub(crate) fn open(keys: &Keys<'_>, prefix: Vec<u8>) -> Result<(Self, String), StorageError> {
         let mut high = prefix.clone();
         high.push(0xFF);
         let mut text = String::new();
         let mut chunks = Vec::new();
-        for (key, value) in engine.transaction().scan(
+        let mut failed = None;
+        keys.visit(
             Bound::Included(prefix.as_slice()),
             Bound::Excluded(high.as_slice()),
-            Order::Asc,
+            lsm::Order::Asc,
             usize::MAX,
-        )? {
-            let at = key
-                .get(prefix.len()..)
-                .and_then(|rest| <[u8; 8]>::try_from(rest).ok())
-                .ok_or(Error::Mismatch("a text chunk's key"))?;
-            let chunk = String::from_utf8(value).map_err(|_| Error::Mismatch("a text chunk"))?;
-            chunks.push((u64::from_be_bytes(at), chunk.chars().count()));
-            text.push_str(&chunk);
+            &mut |key, value| {
+                let at = key
+                    .get(prefix.len()..)
+                    .and_then(|rest| <[u8; 8]>::try_from(rest).ok());
+                match (at, std::str::from_utf8(value)) {
+                    (Some(at), Ok(chunk)) => {
+                        chunks.push((u64::from_be_bytes(at), chunk.chars().count()));
+                        text.push_str(chunk);
+                    }
+                    _ => failed = Some(broken("a chunk")),
+                }
+            },
+        )?;
+        if let Some(failed) = failed {
+            return Err(failed);
         }
         Ok((
             Self {
@@ -67,7 +81,7 @@ impl Copy {
     }
 
     /// A copy of `text` under `prefix`, written in chunks in order into `batch`.
-    pub(crate) fn write(prefix: Vec<u8>, text: &str, batch: &mut Batch) -> Self {
+    pub(crate) fn write(prefix: Vec<u8>, text: &str, batch: &mut Writes) -> Self {
         let mut copy = Self {
             prefix,
             chunks: Vec::new(),
@@ -82,7 +96,7 @@ impl Copy {
             .chain(std::iter::once((text.len(), ' ')))
         {
             if byte - start >= CHUNK || (byte == text.len() && byte > start) {
-                batch.write(copy.key(at * GAP), text.as_bytes()[start..byte].to_vec());
+                batch.put(copy.key(at * GAP), text.as_bytes()[start..byte].to_vec());
                 copy.chunks.push((at * GAP, chars));
                 at += 1;
                 start = byte;
@@ -93,14 +107,14 @@ impl Copy {
         copy
     }
 
-    fn read(&self, engine: &Engine, key: u64) -> Result<String, Error> {
+    fn read(&self, keys: &Keys<'_>, key: u64) -> Result<String, StorageError> {
         if let Some(text) = self.dirty.get(&key) {
             return Ok(text.clone());
         }
-        let bytes = engine
+        let bytes = keys
             .read(&self.key(key))?
-            .ok_or(Error::Mismatch("a text chunk the copy names"))?;
-        String::from_utf8(bytes).map_err(|_| Error::Mismatch("a text chunk"))
+            .ok_or_else(|| broken("a chunk the copy names"))?;
+        String::from_utf8(bytes).map_err(|_| broken("a chunk"))
     }
 
     /// The chunk holding scalar `rank` (the last one for the end) and the rank of its first.
@@ -122,7 +136,7 @@ impl Copy {
     }
 
     /// Apply one canonical change.
-    pub(crate) fn apply(&mut self, engine: &Engine, change: &Change) -> Result<(), Error> {
+    pub(crate) fn apply(&mut self, keys: &Keys<'_>, change: &Change) -> Result<(), StorageError> {
         match change {
             Change::Insert { rank, text } => {
                 let rank = *rank as usize;
@@ -134,11 +148,11 @@ impl Copy {
                 }
                 let (index, start) = self.at(rank);
                 let (key, len) = self.chunks[index];
-                let mut chunk = self.read(engine, key)?;
+                let mut chunk = self.read(keys, key)?;
                 chunk.insert_str(Self::byte(&chunk, rank - start), text);
                 self.chunks[index].1 = len + text.chars().count();
                 if chunk.len() > MAX {
-                    self.split(engine, index, chunk)?;
+                    self.split(keys, index, chunk)?;
                 } else {
                     self.dirty.insert(key, chunk);
                 }
@@ -152,9 +166,9 @@ impl Copy {
                     let from = rank - start;
                     let take = left.min(size - from);
                     if take == 0 {
-                        return Err(Error::Mismatch("a delete past the copy's end"));
+                        return Err(broken("a delete past its end"));
                     }
-                    let mut chunk = self.read(engine, key)?;
+                    let mut chunk = self.read(keys, key)?;
                     chunk.replace_range(
                         Self::byte(&chunk, from)..Self::byte(&chunk, from + take),
                         "",
@@ -170,14 +184,14 @@ impl Copy {
                     }
                 }
             }
-            _ => return Err(Error::Mismatch("a change a text copy does not hold")),
+            _ => return Err(broken("a change it does not hold")),
         }
         Ok(())
     }
 
     /// Split chunk `index`, holding `chunk`, at its middle scalar; the second half takes a key
     /// between it and the next, every key spread again first when none is left.
-    fn split(&mut self, engine: &Engine, index: usize, chunk: String) -> Result<(), Error> {
+    fn split(&mut self, keys: &Keys<'_>, index: usize, chunk: String) -> Result<(), StorageError> {
         self.dirty.insert(self.chunks[index].0, chunk);
         let next = |copy: &Self| {
             copy.chunks
@@ -185,7 +199,7 @@ impl Copy {
                 .map_or(copy.chunks[index].0 + 2 * GAP, |(key, _)| *key)
         };
         if next(self) - self.chunks[index].0 < 2 {
-            self.spread(engine)?;
+            self.spread(keys)?;
         }
         let (key, len) = self.chunks[index];
         let middle = key + (next(self) - key) / 2;
@@ -201,11 +215,11 @@ impl Copy {
 
     /// Give every chunk a fresh key `GAP` apart, keeping its text: rare, after many splits
     /// between the same two keys.
-    fn spread(&mut self, engine: &Engine) -> Result<(), Error> {
+    fn spread(&mut self, keys: &Keys<'_>) -> Result<(), StorageError> {
         let mut moved = HashMap::new();
         for at in 0..self.chunks.len() {
             let key = self.chunks[at].0;
-            let text = self.read(engine, key)?;
+            let text = self.read(keys, key)?;
             self.gone.push(key);
             let fresh = (at as u64 + 1) * GAP;
             moved.insert(fresh, text);
@@ -216,35 +230,23 @@ impl Copy {
     }
 
     /// Write the chunks changed since the last flush, and delete the emptied ones.
-    pub(crate) fn flush(&mut self, batch: &mut Batch) {
+    pub(crate) fn flush(&mut self, batch: &mut Writes) {
         for key in std::mem::take(&mut self.gone) {
             if !self.dirty.contains_key(&key) {
                 batch.delete(self.key(key));
             }
         }
         for (key, text) in std::mem::take(&mut self.dirty) {
-            batch.write(self.key(key), text.into_bytes());
+            batch.put(self.key(key), text.into_bytes());
         }
     }
 
     /// The text, read in order.
-    pub(crate) fn text(&self, engine: &Engine) -> Result<String, Error> {
+    pub(crate) fn text(&self, keys: &Keys<'_>) -> Result<String, StorageError> {
         let mut out = String::new();
         for (key, _) in &self.chunks {
-            out.push_str(&self.read(engine, *key)?);
+            out.push_str(&self.read(keys, *key)?);
         }
         Ok(out)
-    }
-
-    /// Forget changes not flushed: the index as it stood, and no dirty chunks.
-    pub(crate) fn restore(&mut self, chunks: Vec<(u64, usize)>) {
-        self.chunks = chunks;
-        self.dirty.clear();
-        self.gone.clear();
-    }
-
-    #[must_use]
-    pub(crate) fn chunks(&self) -> Vec<(u64, usize)> {
-        self.chunks.clone()
     }
 }

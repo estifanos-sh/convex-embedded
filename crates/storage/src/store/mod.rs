@@ -35,6 +35,7 @@ mod core;
 mod dirty;
 mod documents;
 mod effects;
+mod fields;
 mod file;
 mod id;
 mod lease;
@@ -194,6 +195,8 @@ pub struct EmbeddedStore {
     replica_id: Guarded<Option<[u8; 16]>>,
     absent_mutations: Guarded<FxHashMap<String, mutation::Accepted>>,
     resident_fields: Guarded<crate::field::ResidentFields<MergeField>>,
+    /// The sequenced fields resident in this instance (`crate::fields`).
+    fields: Guarded<fields::Residents>,
     /// Writer states reserved ahead of the durable record, by writer key. Authoring a group
     /// advances a field's actor counter here and writes nothing; the counter becomes durable in
     /// the transaction that appends the first effect carrying it. A counter reserved for a group

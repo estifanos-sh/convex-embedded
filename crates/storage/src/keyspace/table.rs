@@ -81,6 +81,13 @@ pub(crate) enum Table {
     MergeImageStaging = 65,
     ResultsLeft = 66,
     ResultDigests = 67,
+    FieldMeta = 68,
+    FieldPages = 69,
+    FieldCopy = 70,
+    FieldEvents = 71,
+    FieldArchive = 72,
+    FieldRecords = 73,
+    FieldReplica = 74,
 }
 
 impl Table {
@@ -95,7 +102,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 49] = [
+    pub(crate) const GENERATION: [Self; 56] = [
         Self::Meta,
         Self::MutationsByOwner,
         Self::Mutations,
@@ -145,6 +152,13 @@ impl Table {
         Self::MergeImageStaging,
         Self::ResultsLeft,
         Self::ResultDigests,
+        Self::FieldMeta,
+        Self::FieldPages,
+        Self::FieldCopy,
+        Self::FieldEvents,
+        Self::FieldArchive,
+        Self::FieldRecords,
+        Self::FieldReplica,
     ];
 
     /// Each of `tables` by name and tag, and the encodings every table shares.

@@ -4,6 +4,7 @@ mod data;
 mod driver;
 mod error;
 mod field;
+mod fields;
 mod guarded;
 pub mod json;
 mod keyspace;
@@ -26,8 +27,10 @@ pub use field::{
     MergeAuthorPlan, MergeFieldAuthorRequest, MergeObjectEntry, MergeRead, MergeReadAnswer,
     MergeReadMethod, MergeReadScalarId, MergeReadTextScalar, MergeToken, MergeValue,
 };
+pub use fields::{Fed, Field, Flight, Kinds, Replica, Shown};
 pub use merge::protocol::ContainerKind;
 pub use merge::Refusal;
+pub use store::views::fields::Fields;
 pub use store::walk;
 pub use store::{
     EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, MergeWriter, Samples, StoreJob,

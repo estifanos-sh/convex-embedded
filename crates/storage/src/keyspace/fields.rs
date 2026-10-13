@@ -1,0 +1,121 @@
+//! The device's collaborative fields (`crate::fields`), each under `[identity][table][row][field]`:
+//!
+//! - meta: `[FieldMeta]…` → the field's meta;
+//! - pages: `[FieldPages]…[generation][page id]` → a visible tree page;
+//! - copy: `[FieldCopy]…[generation][chunk key]` → a chunk of the canonical text;
+//! - events: `[FieldEvents]…[event]` → a walker run, keyed by its first event;
+//! - archive: `[FieldArchive]…[counter]` → a refused record's after-image;
+//!
+//! and per identity, the replica's records not yet resolved, `[FieldRecords][counter]`, and the
+//! replica itself, `[FieldReplica]`.
+
+use super::merge::Place;
+use super::table::Table;
+use super::Keys;
+use crate::error::StorageError;
+use crate::fields::{Prefix, Stored, Unsent};
+
+#[cold]
+#[inline(never)]
+fn corrupt(what: &'static str, refusal: &value::Refusal) -> StorageError {
+    StorageError::Decode {
+        expected: what,
+        index: 0,
+        got: refusal.to_string(),
+    }
+}
+
+impl Keys<'_> {
+    pub(crate) fn field_prefix(&self, place: Place<'_>) -> Result<Prefix, StorageError> {
+        let at =
+            |table| -> Result<Vec<u8>, StorageError> { Ok(self.place(table, place)?.into_bytes()) };
+        Ok(Prefix {
+            meta: at(Table::FieldMeta)?,
+            pages: at(Table::FieldPages)?,
+            copy: at(Table::FieldCopy)?,
+            events: at(Table::FieldEvents)?,
+            archive: at(Table::FieldArchive)?,
+        })
+    }
+
+    fn field_record_key(&self, identity: &str, counter: u64) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .scoped(Table::FieldRecords, identity)?
+            .fixed(&counter.to_be_bytes())
+            .into_bytes())
+    }
+
+    pub(crate) fn field_record_read(
+        &self,
+        identity: &str,
+        counter: u64,
+    ) -> Result<Option<Unsent>, StorageError> {
+        let Some(bytes) = self.read(&self.field_record_key(identity, counter)?)? else {
+            return Ok(None);
+        };
+        Unsent::decode(&bytes)
+            .map(Some)
+            .map_err(|refusal| corrupt("a record", &refusal))
+    }
+
+    pub(crate) fn field_record_write(
+        &mut self,
+        identity: &str,
+        unsent: &Unsent,
+    ) -> Result<(), StorageError> {
+        let key = self.field_record_key(identity, unsent.record.counter)?;
+        self.write(key, unsent.encode());
+        Ok(())
+    }
+
+    pub(crate) fn field_record_delete(
+        &mut self,
+        identity: &str,
+        counter: u64,
+    ) -> Result<(), StorageError> {
+        let key = self.field_record_key(identity, counter)?;
+        self.delete(key);
+        Ok(())
+    }
+
+    /// Every record the replica holds unresolved, oldest first.
+    pub(crate) fn field_records(&self, identity: &str) -> Result<Vec<Unsent>, StorageError> {
+        let prefix = self.scoped(Table::FieldRecords, identity)?;
+        let mut records = Vec::new();
+        let mut failed = None;
+        self.visit(
+            std::ops::Bound::Included(prefix.as_bytes()),
+            std::ops::Bound::Excluded(prefix.end().as_slice()),
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |_, value| match Unsent::decode(value) {
+                Ok(unsent) => records.push(unsent),
+                Err(refusal) => failed = Some(corrupt("a record", &refusal)),
+            },
+        )?;
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(records),
+        }
+    }
+
+    pub(crate) fn field_replica_read(&self, identity: &str) -> Result<Stored, StorageError> {
+        let key = self.scoped(Table::FieldReplica, identity)?;
+        match self.read(key.as_bytes())? {
+            Some(bytes) => {
+                Stored::decode(&bytes).map_err(|refusal| corrupt("the replica", &refusal))
+            }
+            None => Ok(Stored::default()),
+        }
+    }
+
+    pub(crate) fn field_replica_write(
+        &mut self,
+        identity: &str,
+        replica: &Stored,
+    ) -> Result<(), StorageError> {
+        let key = self.scoped(Table::FieldReplica, identity)?.into_bytes();
+        self.write(key, replica.encode());
+        Ok(())
+    }
+}

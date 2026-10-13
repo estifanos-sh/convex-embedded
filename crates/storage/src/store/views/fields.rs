@@ -1,0 +1,115 @@
+use sequence::{Answer, Entry, Record, Writer};
+use value::Value;
+
+use super::scoped;
+use crate::fields::{Fed, Field, Flight, Replica, Shown};
+use crate::store::StorageError;
+
+scoped! {
+    /// The device's collaborative fields under the sequenced protocol (`crate::fields`): what a
+    /// mutation's handler reads and authors, and what the replica sends and applies. Each call is
+    /// one store transaction.
+    Fields
+}
+
+impl Fields<'_> {
+    /// The writer this partition's records are named by.
+    pub fn bind(&self, writer: Writer) -> Result<(), StorageError> {
+        self.store.lock().fields_bind(writer)
+    }
+
+    /// The replica: its writer, the counter its next record takes, and its clock.
+    pub fn replica(&self) -> Result<Replica, StorageError> {
+        self.store.lock().fields_replica()
+    }
+
+    /// A field a row this device inserts creates: held empty at seq 0.
+    pub fn create(&self, field: &Field<'_>) -> Result<(), StorageError> {
+        self.store.lock().fields_create(field)
+    }
+
+    /// A page disclosed the field at `seq`, minting `cap`: answers the seq the device holds it
+    /// at, which its feed follows from. The field reads once it holds `seq`.
+    pub fn hold(
+        &self,
+        field: &Field<'_>,
+        seq: u64,
+        cap: Option<[u8; 16]>,
+    ) -> Result<u64, StorageError> {
+        self.store.lock().fields_hold(field, seq, cap)
+    }
+
+    /// The overlay: canonical(S) and the pending records, by the rank law. `FieldPending` when the
+    /// device does not hold the field, or has not reached the seq its page disclosed.
+    pub fn read(&self, field: &Field<'_>) -> Result<Value, StorageError> {
+        self.store.lock().fields_read(field)
+    }
+
+    /// A mutation's writes to collaborative fields, each value diffed against its field's overlay
+    /// (model A's write law): one record under the mutation's `counter`, held unsent; none when
+    /// every value equals its base.
+    pub fn author(
+        &self,
+        counter: u64,
+        written: &[(Field<'_>, Value)],
+    ) -> Result<Option<Record>, StorageError> {
+        self.store.lock().fields_author(counter, written)
+    }
+
+    /// The records in flight: sent and unresolved, and held for the next batch.
+    pub fn flight(&self) -> Result<Flight, StorageError> {
+        self.store.lock().fields_flight()
+    }
+
+    /// Author on send (§4.4): every unsent record, oldest first, now sent.
+    pub fn batch(&self) -> Result<Vec<Record>, StorageError> {
+        self.store.lock().fields_batch()
+    }
+
+    /// A push's answer for one record: a merge waits for the feed; Head, `none` and a refusal
+    /// archive its after-image and take it out of the pending set; a clock answer has it authored
+    /// again at the next batch. Answers whether a snapshot had authored it again, so what it
+    /// archived is its write as re-authored.
+    pub fn settle(&self, answer: &Answer) -> Result<bool, StorageError> {
+        self.store.lock().fields_settle(answer)
+    }
+
+    pub fn seq(&self, field: &Field<'_>) -> Result<u64, StorageError> {
+        self.store.lock().fields_seq(field)
+    }
+
+    /// One feed answer page.
+    pub fn answer(&self, field: &Field<'_>, entries: &[Entry]) -> Result<Fed, StorageError> {
+        self.store.lock().fields_answer(field, entries)
+    }
+
+    /// The counters of the field's pending records, oldest first: what `snapshot.open` takes.
+    pub fn pending(&self, field: &Field<'_>) -> Result<Vec<u64>, StorageError> {
+        self.store.lock().fields_pending(field)
+    }
+
+    /// One snapshot answer page; the last (`root`) installs it. Answers, on the last page, the
+    /// records the snapshot holds, or `Err` naming a root that did not check.
+    pub fn stage(
+        &self,
+        field: &Field<'_>,
+        seq: u64,
+        pages: &[Vec<u8>],
+        root: Option<[u8; 32]>,
+        held: &[u64],
+    ) -> Result<Result<Option<Vec<u64>>, String>, StorageError> {
+        self.store
+            .lock()
+            .fields_stage(field, seq, pages, root, held)
+    }
+
+    /// The field as the device holds it, for a check against the deployment.
+    pub fn shown(&self, field: &Field<'_>) -> Result<Shown, StorageError> {
+        self.store.lock().fields_shown(field)
+    }
+
+    /// The elements a field's overlay holds.
+    pub fn len(&self, field: &Field<'_>) -> Result<usize, StorageError> {
+        self.store.lock().fields_len(field)
+    }
+}

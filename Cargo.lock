@@ -1567,10 +1567,9 @@ version = "0.0.0"
 dependencies = [
  "base64",
  "heap",
- "lsm",
  "sequence",
  "serde_json",
- "sha2",
+ "storage",
  "value",
 ]
 
@@ -2029,6 +2028,7 @@ dependencies = [
  "lsm",
  "merge",
  "rustc-hash",
+ "sequence",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

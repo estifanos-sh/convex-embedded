@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "Protocol v19's device for text fields, prototyped: author-assigned ids, records against a base, the visible digest, and a canonical branch in the store with a walker-rebased overlay"
+description = "The sequenced protocol's device harness: the product store's field store driven over stdin and stdout"
 
 [lints]
 workspace = true
@@ -12,13 +12,10 @@ workspace = true
 [lib]
 doctest = false
 
-[dependencies]
-lsm = { workspace = true }
-sha2 = { workspace = true }
-value = { workspace = true }
-sequence = { workspace = true }
-
 [dev-dependencies]
 base64 = { workspace = true }
 heap = { workspace = true }
+sequence = { workspace = true }
 serde_json = { workspace = true }
+storage = { workspace = true }
+value = { workspace = true }

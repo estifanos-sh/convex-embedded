@@ -1,0 +1,952 @@
+//! A text field on the device (protocol §4.1): its value resident as the overlay, its canonical
+//! branch as the visible tree's pages and a copy of its text in chunks, the walker's events, and
+//! its pending records, all in the store. A write appends its changes as events standing on the
+//! overlay's version; each feed answer page applies its canonical ops through the tree, checking
+//! every expected id, and checks the visible root (§2.6), at a cost of the pages its ops touch.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
+use std::ops::Bound;
+
+use sequence::text::pages::{Builder, Id as PageId, Items, Page, Tree};
+use sequence::text::visible::Run;
+use sequence::{
+    Branch, Canon, Change, Diff, Digest, Entries, Entry, Event, GraphEntry, History, Length, Lv,
+    Op, Pages, Run as LogRun, Scope, Sequence, Source, StoreKey, Walker, Writer,
+};
+use value::{Reader, Refusal, Value, Writer as Bytes};
+
+use super::copy::Copy;
+use super::meta::{Meta, Pending};
+use super::writes::Writes;
+use super::Fed;
+use crate::error::StorageError;
+use crate::keyspace::Keys;
+
+#[cold]
+#[inline(never)]
+fn broken(what: &str) -> StorageError {
+    StorageError::Invariant(format!("a text field: {what}"))
+}
+
+/// The engine's failure as the store answers it: a write the API refuses, a bound crossed, or a
+/// state that does not hold what the engine expected.
+#[cold]
+#[inline(never)]
+pub(crate) fn engine(error: sequence::Error) -> StorageError {
+    match error {
+        sequence::Error::Invalid(what) => StorageError::InvalidArgument(what),
+        sequence::Error::Limit(_) => StorageError::Inadmissible(merge::Refusal::LimitExceeded),
+        sequence::Error::Decode(refusal) => StorageError::Invariant(refusal.to_string()),
+        sequence::Error::Mismatch(what) | sequence::Error::Store(what) => {
+            StorageError::Invariant(what)
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn refused(refusal: &Refusal) -> StorageError {
+    StorageError::Invariant(format!("a text field's stored bytes: {refusal}"))
+}
+
+/// The overlay's content: the field's text, a scalar a character.
+#[derive(Default)]
+pub(crate) struct Chars {
+    text: String,
+    chars: usize,
+}
+
+impl Chars {
+    fn new(text: String) -> Self {
+        let chars = text.chars().count();
+        Self { text, chars }
+    }
+
+    fn byte(&self, pos: usize) -> usize {
+        self.text
+            .char_indices()
+            .nth(pos)
+            .map_or(self.text.len(), |(byte, _)| byte)
+    }
+}
+
+impl Sequence<char> for Chars {
+    fn insert(&mut self, pos: usize, content: &[char]) {
+        let byte = self.byte(pos);
+        let inserted: String = content.iter().collect();
+        self.text.insert_str(byte, &inserted);
+        self.chars += content.len();
+    }
+
+    fn remove(&mut self, pos: usize, len: usize) {
+        let start = self.byte(pos);
+        let end = self.byte(pos + len);
+        self.text.replace_range(start..end, "");
+        self.chars -= len;
+    }
+
+    fn len(&self) -> usize {
+        self.chars
+    }
+}
+
+/// Where a field's records live in the store: each key's prefix, which a generation, an event, or
+/// a counter extends.
+pub(crate) struct Prefix {
+    pub(crate) meta: Vec<u8>,
+    pub(crate) pages: Vec<u8>,
+    pub(crate) copy: Vec<u8>,
+    pub(crate) events: Vec<u8>,
+    pub(crate) archive: Vec<u8>,
+}
+
+impl Prefix {
+    pub(crate) fn page(&self, generation: u32, id: &PageId) -> Vec<u8> {
+        let mut key = self.pages.clone();
+        key.extend_from_slice(&generation.to_be_bytes());
+        key.extend_from_slice(id);
+        key
+    }
+
+    fn pages_of(&self, generation: u32) -> Vec<u8> {
+        let mut key = self.pages.clone();
+        key.extend_from_slice(&generation.to_be_bytes());
+        key
+    }
+
+    pub(crate) fn copy_of(&self, generation: u32) -> Vec<u8> {
+        let mut key = self.copy.clone();
+        key.extend_from_slice(&generation.to_be_bytes());
+        key
+    }
+
+    fn event(&self, lv: Lv) -> Vec<u8> {
+        let mut key = self.events.clone();
+        key.extend_from_slice(&lv.to_be_bytes());
+        key
+    }
+
+    pub(crate) fn archived(&self, counter: u64) -> Vec<u8> {
+        let mut key = self.archive.clone();
+        key.extend_from_slice(&counter.to_be_bytes());
+        key
+    }
+
+    /// The key past every key `prefix` starts.
+    pub(crate) fn end(prefix: &[u8]) -> Vec<u8> {
+        let mut out = prefix.to_vec();
+        while let Some(last) = out.pop() {
+            if last < 0xFF {
+                out.push(last + 1);
+                return out;
+            }
+        }
+        vec![0xFF; prefix.len() + 1]
+    }
+
+    /// Delete generation `generation`'s pages and text copy.
+    fn clear(&self, generation: u32, writes: &mut Writes) {
+        let pages = self.pages_of(generation);
+        let copy = self.copy_of(generation);
+        writes.range(pages.clone(), Self::end(&pages));
+        writes.range(copy.clone(), Self::end(&copy));
+    }
+}
+
+/// The walker's events, read from the store and from those this operation appended: one record a
+/// run, keyed by its first event.
+struct Events<'a, 'k> {
+    keys: &'a Keys<'k>,
+    prefix: &'a Prefix,
+    fresh: &'a BTreeMap<Lv, Vec<u8>>,
+    /// The first event of every stored run, ascending: the one index the store needs resident.
+    starts: &'a [Lv],
+    next: Lv,
+}
+
+impl Events<'_, '_> {
+    fn encode(run: &LogRun<char>, parents: &[Lv]) -> Vec<u8> {
+        let mut out = Bytes::new();
+        out.u32(run.start);
+        out.count(parents.len());
+        for parent in parents {
+            out.u32(*parent);
+        }
+        match &run.edit {
+            Event::Insert { pos, content } => {
+                out.byte(0);
+                out.u32(*pos);
+                out.str(&content.iter().collect::<String>());
+            }
+            Event::Delete {
+                pos, len, content, ..
+            } => {
+                out.byte(1);
+                out.u32(*pos);
+                out.u32(*len);
+                out.str(&content.iter().collect::<String>());
+            }
+        }
+        out.finish()
+    }
+
+    fn decode(bytes: &[u8]) -> Result<(GraphEntry, LogRun<char>), Refusal> {
+        let mut reader = Reader::new(bytes);
+        let start = reader.u32()?;
+        let mut parents = Vec::new();
+        for _ in 0..reader.count()? {
+            parents.push(reader.u32()?);
+        }
+        let edit = match reader.tag(2)? {
+            0 => Event::Insert {
+                pos: reader.u32()?,
+                content: reader.str()?.chars().collect(),
+            },
+            _ => Event::Delete {
+                pos: reader.u32()?,
+                len: reader.u32()?,
+                forward: true,
+                content: reader.str()?.chars().collect(),
+            },
+        };
+        reader.finish()?;
+        let end = start + edit.len();
+        Ok((
+            GraphEntry {
+                start,
+                end,
+                parents,
+            },
+            LogRun { start, edit },
+        ))
+    }
+
+    /// The run holding `version`. The walker's port cannot fail, so a run the store does not
+    /// hold reads as an empty deletion standing on nothing, which no merge places.
+    fn load(&self, version: Lv) -> (GraphEntry, LogRun<char>) {
+        let at = self.starts.partition_point(|start| *start <= version);
+        let start = self
+            .starts
+            .get(at.saturating_sub(1))
+            .copied()
+            .unwrap_or_default();
+        let bytes = match self.fresh.get(&start) {
+            Some(bytes) => Some(bytes.clone()),
+            None => self.keys.read(&self.prefix.event(start)).ok().flatten(),
+        };
+        bytes
+            .and_then(|bytes| Self::decode(&bytes).ok())
+            .unwrap_or_else(|| {
+                (
+                    GraphEntry {
+                        start,
+                        end: start + 1,
+                        parents: Vec::new(),
+                    },
+                    LogRun {
+                        start,
+                        edit: Event::Delete {
+                            pos: 0,
+                            len: 0,
+                            forward: true,
+                            content: Vec::new(),
+                        },
+                    },
+                )
+            })
+    }
+}
+
+impl Entries for Events<'_, '_> {
+    fn entry(&self, version: Lv) -> Cow<'_, GraphEntry> {
+        Cow::Owned(self.load(version).0)
+    }
+
+    fn next(&self) -> Lv {
+        self.next
+    }
+}
+
+/// The walker's events as the deployment's sequence ranks concurrent insertions into one gap
+/// (§2.8): another writer's event at its place in the log, where the feed appends entries in seq
+/// order; an own event of a pending record after every other; and an own event of a record the
+/// feed made canonical at the place the log stood at then.
+struct Ranked<'a, 'k> {
+    events: Events<'a, 'k>,
+    own: &'a BTreeMap<Lv, (Lv, Lv)>,
+}
+
+impl Source<char> for Ranked<'_, '_> {
+    fn entries(&self) -> &dyn Entries {
+        &self.events
+    }
+
+    fn run(&self, version: Lv) -> Cow<'_, LogRun<char>> {
+        Cow::Owned(self.events.load(version).1)
+    }
+
+    fn rank(&self, version: Lv) -> (u32, Lv) {
+        let place = self
+            .own
+            .range(..=version)
+            .next_back()
+            .filter(|(_, (last, _))| version <= *last)
+            .map_or(version, |(_, (_, place))| *place);
+        (place, version)
+    }
+}
+
+/// The field's pages in the store, read under its generation.
+struct Stored<'a, 'k> {
+    keys: &'a Keys<'k>,
+    prefix: &'a Prefix,
+    generation: u32,
+}
+
+impl Pages for Stored<'_, '_> {
+    fn read(&self, key: &StoreKey) -> Result<Option<Vec<u8>>, sequence::Error> {
+        self.keys
+            .read(&self.prefix.page(self.generation, &key.id))
+            .map_err(|error| sequence::Error::Store(error.to_string()))
+    }
+
+    fn write(&mut self, _: StoreKey, _: Vec<u8>) -> Result<(), sequence::Error> {
+        Err(sequence::Error::mismatch("a page written through a read"))
+    }
+
+    fn delete(&mut self, _: &StoreKey) -> Result<(), sequence::Error> {
+        Err(sequence::Error::mismatch("a page deleted through a read"))
+    }
+}
+
+/// The field's page writes, gathered into the operation's writes.
+struct Batched<'a> {
+    writes: &'a mut Writes,
+    prefix: &'a Prefix,
+    generation: u32,
+}
+
+impl Pages for Batched<'_> {
+    fn read(&self, _: &StoreKey) -> Result<Option<Vec<u8>>, sequence::Error> {
+        Ok(None)
+    }
+
+    fn write(&mut self, key: StoreKey, bytes: Vec<u8>) -> Result<(), sequence::Error> {
+        self.writes
+            .put(self.prefix.page(self.generation, &key.id), bytes);
+        Ok(())
+    }
+
+    fn delete(&mut self, key: &StoreKey) -> Result<(), sequence::Error> {
+        self.writes
+            .delete(self.prefix.page(self.generation, &key.id));
+        Ok(())
+    }
+}
+
+/// A snapshot being installed an answer page at a time: the tree built so far (its open pages
+/// only, each closed one written as it closes) and the text, which becomes the overlay.
+struct Stage {
+    seq: u64,
+    builder: Builder,
+    text: String,
+}
+
+/// A text field as the store holds it resident: its meta, the index of its events, the overlay,
+/// the copy's chunk index, and a snapshot being staged.
+pub(crate) struct Text {
+    pub(crate) meta: Meta,
+    starts: Vec<Lv>,
+    /// Runs appended by the operation in progress, until its writes reach the store.
+    fresh: BTreeMap<Lv, Vec<u8>>,
+    view: Branch<Chars>,
+    copy: Copy,
+    stage: Option<Stage>,
+    /// Pending records a snapshot authored again: what each archives is its write as re-authored.
+    pub(crate) reauthored: HashSet<u64>,
+    pub(crate) divergences: u64,
+}
+
+impl Text {
+    /// The field `meta` describes, read from the store.
+    pub(crate) fn open(keys: &Keys<'_>, prefix: &Prefix, meta: Meta) -> Result<Self, StorageError> {
+        let mut starts = Vec::new();
+        let low = prefix.events.clone();
+        let high = Prefix::end(&low);
+        keys.visit(
+            Bound::Included(low.as_slice()),
+            Bound::Excluded(high.as_slice()),
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |key, _| {
+                if let Some(bytes) = key.get(low.len()..low.len() + 4) {
+                    starts.push(u32::from_be_bytes(bytes.try_into().unwrap_or([0; 4])));
+                }
+            },
+        )?;
+        let (copy, text) = Copy::open(keys, prefix.copy_of(meta.generation))?;
+        let mut field = Self {
+            meta,
+            starts,
+            fresh: BTreeMap::new(),
+            view: Branch::new(Chars::default(), Vec::new()),
+            copy,
+            stage: None,
+            reauthored: HashSet::new(),
+            divergences: 0,
+        };
+        field.reset(keys, prefix, text);
+        Ok(field)
+    }
+
+    fn ranked<'a, 'k>(&'a self, keys: &'a Keys<'k>, prefix: &'a Prefix) -> Ranked<'a, 'k> {
+        Ranked {
+            events: Events {
+                keys,
+                prefix,
+                fresh: &self.fresh,
+                starts: &self.starts,
+                next: self.meta.next,
+            },
+            own: &self.meta.own,
+        }
+    }
+
+    fn reset(&mut self, keys: &Keys<'_>, prefix: &Prefix, text: String) {
+        self.view = Branch::rooted(Chars::new(text), self.meta.frontier.clone(), self.meta.root);
+        let pending: Vec<Lv> = self.meta.pending.values().map(|held| held.last).collect();
+        if !pending.is_empty() {
+            let mut view = std::mem::replace(&mut self.view, Branch::new(Chars::default(), vec![]));
+            view.merge(&self.ranked(keys, prefix), &pending);
+            self.view = view;
+        }
+    }
+
+    /// The overlay: what a handler reads.
+    pub(crate) fn overlay(&self) -> &str {
+        &self.view.content.text
+    }
+
+    /// The scalars the overlay holds.
+    pub(crate) fn len(&self) -> usize {
+        self.view.content.chars
+    }
+
+    /// The canonical text, read from its copy.
+    pub(crate) fn canonical(&self, keys: &Keys<'_>) -> Result<String, StorageError> {
+        self.copy.text(keys)
+    }
+
+    pub(crate) fn root(&self) -> [u8; 32] {
+        Digest::text(self.meta.top)
+    }
+
+    /// The writes an operation leaves once it succeeds: its meta. The runs it appended are in the
+    /// store from here on.
+    pub(crate) fn finish(&mut self, prefix: &Prefix, writes: &mut Writes) {
+        writes.put(prefix.meta.clone(), self.meta.encode());
+        self.fresh.clear();
+    }
+
+    /// Append `changes` as events, the first standing on `parents`, each delete keeping the text
+    /// it removed; answers the last event.
+    fn append(
+        &mut self,
+        prefix: &Prefix,
+        writes: &mut Writes,
+        parents: &[Lv],
+        changes: &[Change],
+        removed: &str,
+    ) -> Option<Lv> {
+        let mut parents = parents.to_vec();
+        let mut last = None;
+        let mut taken = removed.chars();
+        for change in changes {
+            let edit = match change {
+                Change::Delete { rank, len } => Event::Delete {
+                    pos: *rank,
+                    len: *len,
+                    forward: true,
+                    content: taken.by_ref().take(*len as usize).collect(),
+                },
+                Change::Insert { rank, text } => Event::Insert {
+                    pos: *rank,
+                    content: text.chars().collect(),
+                },
+                _ => continue,
+            };
+            let start = self.meta.next;
+            let len = edit.len();
+            if len == 0 {
+                continue;
+            }
+            let run = LogRun { start, edit };
+            let bytes = Events::encode(&run, &parents);
+            writes.put(prefix.event(start), bytes.clone());
+            self.fresh.insert(start, bytes);
+            self.starts.push(start);
+            self.meta.next = start + len;
+            parents = vec![start + len - 1];
+            last = Some(start + len - 1);
+        }
+        last
+    }
+
+    /// The handler's write on the device: the changes from the overlay to `written`, appended as
+    /// pending record `counter`'s events and merged into the overlay. Answers the changes, none
+    /// when `written` is the overlay.
+    pub(crate) fn edit(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        writes: &mut Writes,
+        counter: u64,
+        written: &str,
+    ) -> Option<Vec<Change>> {
+        let base = self.view.content.text.as_str();
+        let changes = Diff::text_changes(base, written);
+        if changes.is_empty() {
+            return None;
+        }
+        let removed = Diff::removed(base, &changes);
+        let parents = self.view.version.clone();
+        let first = self.meta.next;
+        let last = self.append(prefix, writes, &parents, &changes, &removed)?;
+        self.meta.pending.insert(
+            counter,
+            Pending {
+                last,
+                ..Pending::default()
+            },
+        );
+        self.meta.own.insert(first, (last, Lv::MAX));
+        let mut view = std::mem::replace(&mut self.view, Branch::new(Chars::default(), vec![]));
+        view.merge(&self.ranked(keys, prefix), &[last]);
+        self.view = view;
+        Some(changes)
+    }
+
+    /// The version holding the canonical frontier and the pending records `keep` admits.
+    fn version(&self, keys: &Keys<'_>, prefix: &Prefix, keep: impl Fn(u64) -> bool) -> Vec<Lv> {
+        let mut heads = self.meta.frontier.clone();
+        heads.extend(
+            self.meta
+                .pending
+                .iter()
+                .filter(|(counter, _)| keep(**counter))
+                .map(|(_, held)| held.last),
+        );
+        let ranked = self.ranked(keys, prefix);
+        History::new(&ranked.events).dominators(&heads)
+    }
+
+    fn render(&self, keys: &Keys<'_>, prefix: &Prefix, version: &[Lv]) -> Option<String> {
+        let content: Vec<char> = self.view.content.text.chars().collect();
+        let rendered = Walker::render(
+            &self.ranked(keys, prefix),
+            &self.view.version,
+            &content,
+            Length::Rooted {
+                shown: content.len(),
+                root: self.meta.root,
+            },
+            version,
+        )?;
+        Some(rendered.into_iter().collect())
+    }
+
+    /// Pending record `counter`'s write on the overlay as it stands now: the changes from the
+    /// overlay without it and every later pending record, to the overlay with it. What its handler
+    /// writes when the record is authored again on the view a moved field shows.
+    pub(crate) fn rewrite(
+        &self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        counter: u64,
+    ) -> Result<Vec<Change>, StorageError> {
+        let before = self.version(keys, prefix, |held| held < counter);
+        let after = self.version(keys, prefix, |held| held <= counter);
+        let before = self
+            .render(keys, prefix, &before)
+            .ok_or_else(|| broken("a pending record's base did not render"))?;
+        let after = self
+            .render(keys, prefix, &after)
+            .ok_or_else(|| broken("a pending record's write did not render"))?;
+        Ok(Diff::text_changes(&before, &after))
+    }
+
+    /// The field as the device rendered it right after pending record `counter`'s write.
+    pub(crate) fn image(
+        &self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        counter: u64,
+    ) -> Result<Option<String>, StorageError> {
+        let Some(held) = self.meta.pending.get(&counter) else {
+            return Ok(None);
+        };
+        self.render(keys, prefix, &[held.last])
+            .map(Some)
+            .ok_or_else(|| broken("a record's after-image"))
+    }
+
+    /// A record that settled without merging leaves the overlay, its after-image (the field as
+    /// the device rendered it after the write, §2.7) archived. Answers whether it was pending
+    /// here.
+    pub(crate) fn refuse(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        writes: &mut Writes,
+        counter: u64,
+    ) -> Result<bool, StorageError> {
+        self.reauthored.remove(&counter);
+        let Some(image) = self.image(keys, prefix, counter)? else {
+            return Ok(false);
+        };
+        self.meta.pending.remove(&counter);
+        writes.put(prefix.archived(counter), Value::String(image).encode());
+        self.meta.archived += 1;
+        self.meta.dirty = true;
+        self.repair(keys, prefix, writes)?;
+        Ok(true)
+    }
+
+    /// With nothing pending the overlay is the canonical state, and the events' only use,
+    /// rebasing pending records, is gone: the canonical text becomes the events' root, as a
+    /// snapshot is (§4.1), and the stored events are dropped. A prediction that parted from the
+    /// canonical state (law "Hidden", §2.8) is replaced first: only a drain after another
+    /// writer's entry merged over pending records, or a record answered Head, can part, so only
+    /// that reads the canonical text.
+    fn repair(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        writes: &mut Writes,
+    ) -> Result<(), StorageError> {
+        if !self.meta.pending.is_empty() || (self.meta.next == 0 && !self.meta.dirty) {
+            return Ok(());
+        }
+        let text = if self.meta.dirty {
+            let canonical = self.copy_text(keys)?;
+            if canonical != self.view.content.text {
+                self.divergences += 1;
+            }
+            canonical
+        } else {
+            std::mem::take(&mut self.view.content.text)
+        };
+        writes.range(prefix.events.clone(), Prefix::end(&prefix.events));
+        self.starts.clear();
+        self.fresh.clear();
+        self.meta.next = 0;
+        self.meta.frontier = Vec::new();
+        self.meta.own.clear();
+        self.meta.root = self.meta.count;
+        self.meta.dirty = false;
+        self.view = Branch::rooted(Chars::new(text), Vec::new(), self.meta.root);
+        Ok(())
+    }
+
+    /// The canonical text, with the copy's changes this operation has not written yet.
+    fn copy_text(&self, keys: &Keys<'_>) -> Result<String, StorageError> {
+        self.copy.text(keys)
+    }
+
+    /// Install one answer page of canonical entries (§4.1): apply each entry's ops through the
+    /// tree, checking expected ids; merge other writers' entries into the overlay; check the root
+    /// after the last entry. A page that does not continue the field, or whose ids or root do not
+    /// hold, writes nothing, and the caller drops this resident copy.
+    pub(crate) fn answer(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        writes: &mut Writes,
+        author: Option<Writer>,
+        entries: &[Entry],
+    ) -> Result<Fed, StorageError> {
+        let mut page = Writes::default();
+        let mut merged: Vec<Lv> = Vec::new();
+        let mut own = Vec::new();
+        let mut root = None;
+        let generation = self.meta.generation;
+        let stored = Stored {
+            keys,
+            prefix,
+            generation,
+        };
+        let scope = Scope::Field(self.meta.name.clone());
+        let mut tree = Tree::new(&stored, scope, self.meta.top, self.meta.count);
+        for entry in entries {
+            if entry.seq <= self.meta.seq {
+                continue;
+            }
+            if entry.seq != self.meta.seq + 1 {
+                return Ok(Fed::Gap {
+                    holds: self.meta.seq,
+                    answer: entry.seq,
+                });
+            }
+            let mut changes = Vec::with_capacity(entry.ops.len());
+            let mut removed = String::new();
+            for op in &entry.ops {
+                let change = match Self::apply(&mut tree, op, &mut removed) {
+                    Ok(change) => change,
+                    Err(sequence::Error::Mismatch(what)) => return Ok(Fed::Mismatch(what)),
+                    Err(error) => return Err(engine(error)),
+                };
+                self.copy.apply(keys, &change)?;
+                changes.push(change);
+            }
+            let mine =
+                author == Some(entry.writer) && self.meta.pending.contains_key(&entry.counter);
+            if mine {
+                own.push(entry.counter);
+                self.reauthored.remove(&entry.counter);
+                if let Some(held) = self.meta.pending.remove(&entry.counter) {
+                    let next = self.meta.next;
+                    if let Some((_, (_, place))) = self.meta.own.range_mut(..=held.last).next_back()
+                    {
+                        *place = next;
+                    }
+                    let mut both = self.meta.frontier.clone();
+                    both.push(held.last);
+                    let ranked = self.ranked(keys, prefix);
+                    self.meta.frontier = History::new(&ranked.events).dominators(&both);
+                }
+            } else {
+                if !self.meta.pending.is_empty() {
+                    self.meta.dirty = true;
+                    self.meta.moved = true;
+                }
+                let parents = self.meta.frontier.clone();
+                if let Some(last) = self.append(prefix, &mut page, &parents, &changes, &removed) {
+                    self.meta.frontier = vec![last];
+                    merged.push(last);
+                }
+            }
+            self.meta.seq = entry.seq;
+            root = Some(entry.root);
+        }
+        let seq = self.meta.seq;
+        let Some(root) = root else {
+            return Ok(Fed::Applied { seq, own });
+        };
+        if tree.root() != root {
+            return Ok(Fed::Mismatch("the visible root".to_owned()));
+        }
+        tree.flush(&mut Batched {
+            writes: &mut page,
+            prefix,
+            generation,
+        })
+        .map_err(engine)?;
+        self.meta.top = tree.top();
+        self.meta.count = tree.count();
+        drop(tree);
+        self.copy.flush(&mut page);
+        page.append(writes);
+        if !merged.is_empty() {
+            let mut view = std::mem::replace(&mut self.view, Branch::new(Chars::default(), vec![]));
+            view.merge(&self.ranked(keys, prefix), &merged);
+            self.view = view;
+        }
+        self.repair(keys, prefix, writes)?;
+        Ok(Fed::Applied { seq, own })
+    }
+
+    /// Apply one canonical op through the tree, checking the ids it expects; answers it as a
+    /// change, and adds what a delete removed to `removed`.
+    fn apply(
+        tree: &mut Tree<'_>,
+        canon: &Canon,
+        removed: &mut String,
+    ) -> Result<Change, sequence::Error> {
+        if !canon.path.is_empty() || canon.fixup {
+            return Err(sequence::Error::mismatch(
+                "an op a text field does not hold",
+            ));
+        }
+        match &canon.op {
+            Op::Insert {
+                rank,
+                left,
+                first,
+                text,
+            } => {
+                let held = if *rank == 0 { None } else { tree.id(rank - 1)? };
+                if held != *left || *rank > tree.count() {
+                    return Err(sequence::Error::mismatch("an insert's left id"));
+                }
+                tree.replace(
+                    *rank,
+                    *rank,
+                    &[Run {
+                        first: *first,
+                        text: text.clone(),
+                    }],
+                )?;
+                Ok(Change::Insert {
+                    rank: *rank,
+                    text: text.clone(),
+                })
+            }
+            Op::Delete { rank, len, first } => {
+                if tree.id(*rank)? != Some(*first) || rank + len > tree.count() {
+                    return Err(sequence::Error::mismatch("a delete's first id"));
+                }
+                removed.push_str(&tree.text(*rank, *len)?);
+                tree.replace(*rank, rank + len, &[])?;
+                Ok(Change::Delete {
+                    rank: *rank,
+                    len: *len,
+                })
+            }
+            _ => Err(sequence::Error::mismatch(
+                "an op a text field does not hold",
+            )),
+        }
+    }
+
+    /// Stage one answer page of a snapshot at `seq` (§3.4, §4.1), its leaf pages in visible
+    /// order: the pages it closes are written under the field's next generation, and only the
+    /// tree's open pages and the text stay in memory. The last page (`root` given) finishes the
+    /// tree, checks `root`, and writes the text copy, switches the field to the new generation,
+    /// drops the old one and carries the pending records over; the feed then continues from
+    /// `seq`. `held` are the pending records the snapshot holds, as its open answered. Answers,
+    /// on the last page, the records it holds, or `Err` with a root that did not check, the
+    /// staged generation cleared.
+    #[expect(clippy::too_many_arguments, reason = "an answer page's whole place")]
+    pub(crate) fn stage(
+        &mut self,
+        prefix: &Prefix,
+        writes: &mut Writes,
+        seq: u64,
+        pages: &[Vec<u8>],
+        root: Option<[u8; 32]>,
+        held: &[u64],
+        records: &dyn Fn(u64) -> Result<Vec<Change>, StorageError>,
+    ) -> Result<Result<Option<Vec<u64>>, String>, StorageError> {
+        let next = self.meta.generation.wrapping_add(1);
+        if self.stage.as_ref().is_none_or(|stage| stage.seq != seq) {
+            // A new answer clears whatever an earlier one staged (P5).
+            prefix.clear(next, writes);
+            self.stage = Some(Stage {
+                seq,
+                builder: Builder::default(),
+                text: String::new(),
+            });
+        }
+        let stage = self.stage.as_mut().ok_or_else(|| broken("a stage"))?;
+        for bytes in pages {
+            let decoded = Page::decode(bytes).map_err(|refusal| refused(&refusal))?;
+            let Items::Leaves(leaves) = decoded.items else {
+                return Err(broken("a snapshot page above level 0"));
+            };
+            for leaf in &leaves {
+                stage.text.push_str(&leaf.text);
+            }
+            stage.builder.feed(&leaves);
+        }
+        for built in std::mem::take(&mut stage.builder.pages) {
+            writes.put(prefix.page(next, &built.id), built.encode());
+        }
+        let Some(root) = root else {
+            return Ok(Ok(None));
+        };
+        let Stage {
+            builder,
+            text: whole,
+            ..
+        } = self.stage.take().ok_or_else(|| broken("a stage"))?;
+        let (top, count, built) = builder.finish();
+        if Digest::text(top) != root {
+            prefix.clear(next, writes);
+            return Ok(Err("the snapshot's root".to_owned()));
+        }
+        for page in &built {
+            writes.put(prefix.page(next, &page.id), page.encode());
+        }
+        prefix.clear(self.meta.generation, writes);
+        self.copy = Copy::write(prefix.copy_of(next), &whole, writes);
+        self.meta.generation = next;
+        self.meta.top = top;
+        self.meta.count = count;
+        self.meta.seq = seq;
+        self.meta.frontier = Vec::new();
+        self.meta.root = count;
+        // The events stood on the generation this replaces.
+        writes.range(prefix.events.clone(), Prefix::end(&prefix.events));
+        self.starts.clear();
+        self.fresh.clear();
+        self.meta.next = 0;
+        self.meta.own.clear();
+        let (overlay, last, held) = self.reauthor(prefix, writes, held, &whole, records)?;
+        self.meta.dirty = last.is_some();
+        self.view = Branch::rooted(
+            Chars::new(overlay),
+            last.into_iter().collect(),
+            self.meta.root,
+        );
+        Ok(Ok(Some(held)))
+    }
+
+    /// Carry the pending records over a snapshot (§2.7): a record in `placed` is in it and
+    /// leaves; every other one is authored again, in order, as fresh events standing on the
+    /// snapshot, its changes as written (`records` reads them). That overlay is a prediction: the
+    /// deployment's record is unchanged, and the drain's repair replaces any part it got wrong
+    /// (§2.8). Answers the overlay's text, its last event, and the counters the snapshot holds.
+    fn reauthor(
+        &mut self,
+        prefix: &Prefix,
+        writes: &mut Writes,
+        placed: &[u64],
+        text: &str,
+        records: &dyn Fn(u64) -> Result<Vec<Change>, StorageError>,
+    ) -> Result<(String, Option<Lv>, Vec<u64>), StorageError> {
+        let mut overlay = Chars::new(text.to_owned());
+        let mut parents: Vec<Lv> = Vec::new();
+        let mut held = Vec::new();
+        let counters: Vec<u64> = self.meta.pending.keys().copied().collect();
+        for counter in counters {
+            if placed.contains(&counter) {
+                self.meta.pending.remove(&counter);
+                held.push(counter);
+                continue;
+            }
+            let changes = records(counter)?;
+            let removed = Diff::removed(&overlay.text, &changes);
+            for change in &changes {
+                match change {
+                    Change::Delete { rank, len } => {
+                        let at = (*rank as usize).min(overlay.chars);
+                        let len = (*len as usize).min(overlay.chars - at);
+                        overlay.remove(at, len);
+                    }
+                    Change::Insert { rank, text } => {
+                        let at = (*rank as usize).min(overlay.chars);
+                        overlay.insert(at, &text.chars().collect::<Vec<_>>());
+                    }
+                    _ => {}
+                }
+            }
+            let first = self.meta.next;
+            if let Some(last) = self.append(prefix, writes, &parents, &changes, &removed) {
+                self.meta.pending.insert(
+                    counter,
+                    Pending {
+                        last,
+                        ..Pending::default()
+                    },
+                );
+                self.meta.own.insert(first, (last, Lv::MAX));
+                self.reauthored.insert(counter);
+                parents = vec![last];
+            } else {
+                self.meta.pending.remove(&counter);
+            }
+        }
+        Ok((overlay.text, parents.first().copied(), held))
+    }
+}

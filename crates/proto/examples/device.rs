@@ -1,18 +1,27 @@
 //! A device over stdin and stdout, for the Node harness that talks to the deployment
-//! (`packages/embedded/bench/proto`): one JSON command a line, one JSON answer a line. Byte
-//! fields travel base64; every command but `open` names its field. `state` reports the process's
-//! counted heap: the fields' resident memory.
+//! (`packages/embedded/bench/proto`): the product store's field store (`storage::Fields`), one
+//! JSON command a line, one JSON answer a line. Byte fields travel base64; every command but
+//! `open` names its field, a text field of the store's one table. Each command is the store's
+//! transaction, and the device, its store's host, takes the maintenance step the commit owes.
+//! `state` reports the process's counted heap.
 
 use std::io::{BufRead, Write};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use proto::Device;
-use sequence::Entry;
+use sequence::{Answer, Edit, Entry, Kind, Record, Writer};
 use serde_json::{json, Value as Json};
+use storage::{
+    EmbeddedStore, Fed, Field, FieldAt, MaintenanceWake, MergeFieldDef, MergeFieldKind,
+    StorageError, StoreSchema, TableDef, TablePlacement,
+};
+use value::Value;
 
 #[global_allocator]
 static HEAP: heap::Heap = heap::Heap::new();
+
+const TABLE: &str = "proto";
+const COLUMN: &str = "text";
 
 fn bytes(value: &Json) -> Result<Vec<u8>, String> {
     STANDARD
@@ -20,10 +29,10 @@ fn bytes(value: &Json) -> Result<Vec<u8>, String> {
         .map_err(|error| error.to_string())
 }
 
-fn number(value: &Json) -> u32 {
+fn number(value: &Json) -> usize {
     value
         .as_u64()
-        .and_then(|value| u32::try_from(value).ok())
+        .and_then(|value| usize::try_from(value).ok())
         .unwrap_or(0)
 }
 
@@ -31,93 +40,220 @@ fn number(value: &Json) -> u32 {
     clippy::needless_pass_by_value,
     reason = "it maps `Result` errors, which `map_err` hands over by value"
 )]
-fn failed(error: proto::Error) -> String {
+fn failed(error: StorageError) -> String {
     format!("{error:?}")
 }
 
-fn edit(device: &mut Device, field: &str, command: &Json) -> Result<Json, String> {
-    let record = device
-        .edit(
-            field,
-            number(&command["pos"]),
-            number(&command["remove"]),
-            command["text"].as_str().unwrap_or(""),
-        )
-        .map_err(failed)?;
-    let image = command["image"]
-        .as_bool()
-        .unwrap_or(false)
-        .then(|| device.text(field));
-    let mut pending = device.pending(field).map_err(failed)?;
-    pending.retain(|counter| *counter != record.counter);
-    Ok(json!({
-        "counter": record.counter,
-        "base": record.fields.first().map_or(0, |write| write.base),
-        "pending": pending,
-        "record": STANDARD.encode(record.encode()),
-        "len": device.len(field),
-        "changes": record.commands(),
-        "text": image,
-    }))
+struct Device {
+    store: EmbeddedStore,
 }
 
-fn answer(device: &mut Device, field: &str, command: &Json) -> Result<Json, String> {
-    let mut entries = Vec::new();
-    for entry in command["entries"].as_array().ok_or("no entries")? {
-        entries.push(Entry::decode(&bytes(entry)?).map_err(|error| format!("{error:?}"))?);
+impl Device {
+    fn open(dir: &str, deployment: &str, replica: &str) -> Result<Self, StorageError> {
+        std::fs::create_dir_all(dir).map_err(StorageError::Owner)?;
+        let store = EmbeddedStore::open(&format!("{dir}/store"), "proto", "proto")?;
+        store.setup(&StoreSchema {
+            hash: "0".repeat(64),
+            tables: vec![TableDef {
+                name: TABLE.to_owned(),
+                placement: TablePlacement::Replicated,
+                columns: Vec::new(),
+                merge_fields: vec![MergeFieldDef {
+                    field: COLUMN.to_owned(),
+                    kind: MergeFieldKind::Text,
+                    optional: false,
+                    projection: None,
+                    shape: None,
+                    member: None,
+                }],
+                document: None,
+                indexes: Vec::new(),
+                search_indexes: Vec::new(),
+            }],
+        })?;
+        let device = Self { store };
+        device
+            .store
+            .fields()
+            .bind(Writer::replica(deployment, replica))?;
+        device.maintain()?;
+        Ok(device)
     }
-    let before = device.seq(field).map_err(failed)?;
-    match device.answer(field, &entries) {
-        Ok(own) => {
-            // Every entry this answer applied, as `[writer, counter]`: when another device's
-            // keystroke became visible here.
-            let applied: Vec<Json> = entries
-                .iter()
-                .filter(|entry| entry.seq > before)
-                .map(|entry| json!([STANDARD.encode(entry.writer.0), entry.counter]))
-                .collect();
-            Ok(json!({
-                "ok": true,
-                "seq": device.seq(field).map_err(failed)?,
-                "own": own,
-                "applied": applied,
-            }))
-        }
-        Err(proto::Error::Gap { holds, answer }) => {
-            Ok(json!({ "ok": false, "gap": true, "holds": holds, "answer": answer }))
-        }
-        Err(error) => Ok(json!({ "ok": false, "error": format!("{error:?}") })),
-    }
-}
 
-fn stage(device: &mut Device, field: &str, command: &Json) -> Result<Json, String> {
-    let mut pages = Vec::new();
-    for page in command["pages"].as_array().ok_or("no pages")? {
-        pages.push(bytes(page)?);
+    fn writer(&self) -> Result<Writer, StorageError> {
+        self.store
+            .fields()
+            .replica()?
+            .writer
+            .ok_or_else(|| StorageError::Invariant("no writer".to_owned()))
     }
-    let root = match command.get("root") {
-        Some(root) if !root.is_null() => {
-            Some(<[u8; 32]>::try_from(bytes(root)?).map_err(|_| "a root is 32 bytes")?)
+
+    /// The engine's step the last commit owes: the device is its own store's host.
+    fn maintain(&self) -> Result<(), StorageError> {
+        let frames = self.store.maintenance().wake(MaintenanceWake::Commit)?;
+        if frames > 0 {
+            self.store.maintenance().step(frames)?;
         }
-        _ => None,
-    };
-    let held = device
-        .stage(
-            field,
-            command["seq"].as_u64().unwrap_or(0),
-            &pages,
-            root,
-            &command["held"]
-                .as_array()
-                .map_or_default(|held| held.iter().filter_map(Json::as_u64).collect::<Vec<_>>()),
-        )
-        .map_err(failed)?;
-    Ok(json!({
-        "ok": true,
-        "seq": device.seq(field).map_err(failed)?,
-        "len": device.len(field),
-        "own": held.unwrap_or_default(),
-    }))
+        Ok(())
+    }
+
+    fn field<'a>(name: &'a str, kind: &'a Kind) -> Field<'a> {
+        Field::new(FieldAt::new(TABLE, name, COLUMN), name.as_bytes(), kind)
+    }
+
+    /// The field's overlay, holding it first: the harness opens a field it has never held at
+    /// seq 0 and follows the feed from there.
+    fn text(&self, field: &Field<'_>) -> Result<String, StorageError> {
+        self.store.fields().hold(field, 0, None)?;
+        match self.store.fields().read(field)? {
+            Value::String(text) => Ok(text),
+            _ => Err(StorageError::Invariant("a text field's value".to_owned())),
+        }
+    }
+
+    /// The handler's write on the device: `remove` scalars at `pos` replaced by `text`, authored
+    /// against the overlay and sent at once.
+    fn edit(&self, field: &Field<'_>, command: &Json) -> Result<Json, StorageError> {
+        let base = self.text(field)?;
+        let chars: Vec<char> = base.chars().collect();
+        let pos = number(&command["pos"]).min(chars.len());
+        let remove = number(&command["remove"]).min(chars.len() - pos);
+        let mut written: String = chars[..pos].iter().collect();
+        written.push_str(command["text"].as_str().unwrap_or(""));
+        written.extend(&chars[pos + remove..]);
+        let fields = self.store.fields();
+        let replica = fields.replica()?;
+        let counter = replica.next;
+        let authored = fields.author(counter, &[(*field, Value::String(written))])?;
+        fields.batch()?;
+        self.maintain()?;
+        let record = match authored {
+            Some(record) => record,
+            None => Record {
+                counter,
+                clock: replica.clock,
+                fields: vec![sequence::Write {
+                    field: field.name.to_vec(),
+                    base: fields.seq(field)?,
+                    cap: None,
+                    edits: Vec::<Edit>::new(),
+                    sig: None,
+                }],
+            },
+        };
+        let image = command["image"]
+            .as_bool()
+            .unwrap_or(false)
+            .then(|| self.text(field))
+            .transpose()?;
+        let mut pending = fields.pending(field)?;
+        pending.retain(|held| *held != record.counter);
+        Ok(json!({
+            "counter": record.counter,
+            "base": record.fields.first().map_or(0, |write| write.base),
+            "pending": pending,
+            "record": STANDARD.encode(record.encode()),
+            "len": fields.len(field)?,
+            "changes": record.commands(),
+            "text": image,
+        }))
+    }
+
+    fn answer(&self, field: &Field<'_>, command: &Json) -> Result<Json, String> {
+        let mut entries = Vec::new();
+        for entry in command["entries"].as_array().ok_or("no entries")? {
+            entries.push(Entry::decode(&bytes(entry)?).map_err(|error| format!("{error:?}"))?);
+        }
+        let fields = self.store.fields();
+        let before = fields.hold(field, 0, None).map_err(failed)?;
+        let fed = fields.answer(field, &entries).map_err(failed)?;
+        self.maintain().map_err(failed)?;
+        Ok(match fed {
+            Fed::Applied { seq, own } => {
+                // Every entry this answer applied, as `[writer, counter]`: when another device's
+                // keystroke became visible here.
+                let applied: Vec<Json> = entries
+                    .iter()
+                    .filter(|entry| entry.seq > before)
+                    .map(|entry| json!([STANDARD.encode(entry.writer.0), entry.counter]))
+                    .collect();
+                json!({ "ok": true, "seq": seq, "own": own, "applied": applied })
+            }
+            Fed::Gap { holds, answer } => {
+                json!({ "ok": false, "gap": true, "holds": holds, "answer": answer })
+            }
+            Fed::Mismatch(what) => json!({ "ok": false, "error": what }),
+        })
+    }
+
+    fn stage(&self, field: &Field<'_>, command: &Json) -> Result<Json, String> {
+        let mut pages = Vec::new();
+        for page in command["pages"].as_array().ok_or("no pages")? {
+            pages.push(bytes(page)?);
+        }
+        let root = match command.get("root") {
+            Some(root) if !root.is_null() => {
+                Some(<[u8; 32]>::try_from(bytes(root)?).map_err(|_| "a root is 32 bytes")?)
+            }
+            _ => None,
+        };
+        let held: Vec<u64> = command["held"].as_array().map_or_else(Vec::new, |held| {
+            held.iter().filter_map(Json::as_u64).collect()
+        });
+        let fields = self.store.fields();
+        fields.hold(field, 0, None).map_err(failed)?;
+        let staged = fields
+            .stage(
+                field,
+                command["seq"].as_u64().unwrap_or(0),
+                &pages,
+                root,
+                &held,
+            )
+            .map_err(failed)?;
+        self.maintain().map_err(failed)?;
+        let held = staged?;
+        Ok(json!({
+            "ok": true,
+            "seq": fields.seq(field).map_err(failed)?,
+            "len": fields.len(field).map_err(failed)?,
+            "own": held.unwrap_or_default(),
+        }))
+    }
+
+    fn settle(&self, field: &Field<'_>, command: &Json) -> Result<Json, StorageError> {
+        let counter = command["counter"].as_u64().unwrap_or(0);
+        let answer = if command["merged"].as_bool().unwrap_or(true) {
+            Answer::Merge { counter }
+        } else {
+            Answer::Head { counter }
+        };
+        let fields = self.store.fields();
+        let reauthored = fields.settle(&answer)?;
+        self.maintain()?;
+        Ok(json!({ "ok": true, "len": fields.len(field)?, "reauthored": reauthored }))
+    }
+
+    fn state(&self, field: &Field<'_>) -> Result<Json, StorageError> {
+        let usage = HEAP.process();
+        self.store.fields().hold(field, 0, None)?;
+        let shown = self.store.fields().shown(field)?;
+        let text = |value: &Value| match value {
+            Value::String(text) => text.clone(),
+            _ => String::new(),
+        };
+        Ok(json!({
+            "text": text(&shown.overlay),
+            "canonical": text(&shown.canonical),
+            "seq": shown.seq,
+            "pending": shown.pending,
+            "divergences": shown.divergences,
+            "archive": shown.archive.iter().map(text).collect::<Vec<_>>(),
+            "root": STANDARD.encode(shown.root),
+            "live": usage.live,
+            "peak": usage.peak,
+        }))
+    }
 }
 
 fn handle(device: &mut Option<Device>, command: &Json) -> Result<Json, String> {
@@ -128,48 +264,31 @@ fn handle(device: &mut Option<Device>, command: &Json) -> Result<Json, String> {
             command["deployment"].as_str().unwrap_or(""),
             command["replica"].as_str().unwrap_or(""),
         )
-        .map_err(|error| format!("{error:?}"))?;
-        let writer = STANDARD.encode(opened.writer().0);
+        .map_err(failed)?;
+        let writer = STANDARD.encode(opened.writer().map_err(failed)?.0);
         *device = Some(opened);
         return Ok(json!({ "ok": true, "writer": writer }));
     }
-    let device = device.as_mut().ok_or("not open")?;
-    let field = command["field"].as_str().unwrap_or("");
+    let device = device.as_ref().ok_or("not open")?;
+    let name = command["field"].as_str().unwrap_or("");
+    let kind = Kind::Text;
+    let field = Device::field(name, &kind);
     match op {
-        "pending" => Ok(json!({ "ok": true, "pending": device.pending(field).map_err(failed)? })),
-        "seq" => Ok(json!({
-            "ok": true,
-            "seq": device.seq(field).map_err(failed)?,
-            "len": device.len(field),
-        })),
-        "edit" => edit(device, field, command),
-        "answer" => answer(device, field, command),
-        "stage" => stage(device, field, command),
-        "settle" => {
-            let reauthored = device
-                .settle(
-                    field,
-                    command["counter"].as_u64().unwrap_or(0),
-                    command["merged"].as_bool().unwrap_or(true),
-                )
-                .map_err(failed)?;
-            Ok(json!({ "ok": true, "len": device.len(field), "reauthored": reauthored }))
+        "pending" => {
+            let fields = device.store.fields();
+            fields.hold(&field, 0, None).map_err(failed)?;
+            Ok(json!({ "ok": true, "pending": fields.pending(&field).map_err(failed)? }))
         }
-        "state" => {
-            let usage = HEAP.process();
-            let state = device.state(field).map_err(failed)?;
-            Ok(json!({
-                "text": state.text,
-                "canonical": state.canonical,
-                "seq": state.seq,
-                "pending": state.pending,
-                "divergences": state.divergences,
-                "archive": state.archive,
-                "root": STANDARD.encode(state.root),
-                "live": usage.live,
-                "peak": usage.peak,
-            }))
+        "seq" => {
+            let fields = device.store.fields();
+            let seq = fields.hold(&field, 0, None).map_err(failed)?;
+            Ok(json!({ "ok": true, "seq": seq, "len": fields.len(&field).map_err(failed)? }))
         }
+        "edit" => device.edit(&field, command).map_err(failed),
+        "answer" => device.answer(&field, command),
+        "stage" => device.stage(&field, command),
+        "settle" => device.settle(&field, command).map_err(failed),
+        "state" => device.state(&field).map_err(failed),
         _ => Err(format!("unknown op {op}")),
     }
 }
@@ -191,6 +310,11 @@ fn main() {
             .is_err()
         {
             break;
+        }
+    }
+    if let Some(device) = device {
+        if let Err(error) = device.store.close() {
+            eprintln!("closing the store: {error}");
         }
     }
 }
