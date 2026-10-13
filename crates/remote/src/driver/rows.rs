@@ -323,6 +323,9 @@ pub(crate) struct RowsLane {
     answered_order: BTreeSet<(u64, String)>,
     /// Whether history that went stale dropped pages the turn must open again.
     reopening: bool,
+    /// Each page a re-run registered, with the newest commit the lane had observed then: its
+    /// watch's answers from before it are stale.
+    fences: BTreeMap<String, Option<Timestamp>>,
     /// Pages the observed inbox listed, or whose watch split, that no re-run has taken up yet.
     backlog: Backlog,
     /// Each held page's watch while the replica watches its pages, by page, and the page each
@@ -424,6 +427,7 @@ impl RowsLane {
     /// Drops a held page; an entry in the scope left with no page opens one again.
     fn forget(&mut self, page_id: &str) -> bool {
         self.landed.remove(page_id);
+        self.fences.remove(page_id);
         self.retried(Due::Page(page_id.to_owned()));
         if let Some(at) = self.answered.remove(page_id) {
             self.answered_order.remove(&(at, page_id.to_owned()));
@@ -949,6 +953,7 @@ impl RowsLane {
         self.untaken.clear();
         self.unwatched = self.pages.keys().cloned().collect();
         self.backlog.clear();
+        self.fences.clear();
     }
 
     /// The deployment time every held page has answered at or after, or `None` while one has not
@@ -1370,6 +1375,12 @@ impl RowsLane {
         let Some(watch) = self.watches.get_mut(page_id) else {
             return Ok(false);
         };
+        if let Some(fence) = self.fences.get(page_id) {
+            if fence.is_some_and(|fence| session.base.version().ts < fence) {
+                return Ok(true);
+            }
+            self.fences.remove(page_id);
+        }
         let results = session.base.latest_results();
         let Some(latest) = results
             .stamp(&watch.subscriber_id)
@@ -1878,6 +1889,15 @@ impl RowsLane {
                 .mutation_at(pushes, protocol::page_function()?, args)
                 .await?;
             tick.merge(held_tick);
+            // A re-run read each page as it stands now: an answer its watch gave from before the
+            // re-run's commit (a pending page's split, once the inbox listed it too) is acted on
+            // only once the results reach that commit, so no page is re-run twice for one split.
+            if let PageRequest::Rerun { page_ids } = &request {
+                let fence = session.base.max_observed_timestamp();
+                for page_id in page_ids {
+                    self.fences.insert(page_id.clone(), fence);
+                }
+            }
             if read.is_none() {
                 snapshot = committed;
             }
