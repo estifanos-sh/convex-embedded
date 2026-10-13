@@ -1054,7 +1054,8 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::FieldState
         | Table::FieldRows
         | Table::FieldBases
-        | Table::FieldPending => crate::fields::Samples::write(keys, table)?,
+        | Table::FieldPending
+        | Table::FieldAnchor => crate::fields::Samples::write(keys, table)?,
         Table::FileHoldersByFile
         | Table::ResultDigests
         | Table::MutationsByOwner
