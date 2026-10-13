@@ -609,9 +609,10 @@ export const open = mutation({
     const text = doc.kind === undefined || doc.kind.kind === "text";
     const top =
       doc.top === undefined ? undefined : { id: Bytes.of(doc.top.id), level: doc.top.level };
-    // A merged record that has left the queue was placed by a batch this transaction reads past,
-    // so the snapshot holds it; every other one the device holds pending is authored again on it
-    // (§2.7). The device's pushes run in order before this, so each of `pending` has been pushed.
+    // A record that has left the queue, merged or Head'ed, was placed by a batch this transaction
+    // reads past, so the snapshot holds its entry; every other one the device holds pending is
+    // authored again on it (§2.7). The device's pushes run in order before this, so each of
+    // `pending` has been pushed.
     const kept: number[] = [];
     for (const counter of pending) {
       const record = await ctx.db
@@ -620,7 +621,7 @@ export const open = mutation({
           q.eq("hex", hex).eq("counter", counter).eq("field", field),
         )
         .unique();
-      if (record === null || !record.merged) continue;
+      if (record === null) continue;
       const queued = await ctx.db
         .query("queue")
         .withIndex("by_record", (q) => q.eq("record", record._id))

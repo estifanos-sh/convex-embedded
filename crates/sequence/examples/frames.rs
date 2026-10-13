@@ -271,6 +271,7 @@ fn main() {
     };
     line("claim", &claim.digest(&record));
     line("writer", &writer.0);
+    line("writer.head", &Writer::head(writer, 5).0);
     println!("id {}", item.text());
     for (at, value) in values.iter().enumerate() {
         line(&format!("key.{at}"), &Key::of(value));

@@ -26,7 +26,10 @@ export default defineSchema({
     count: v.number(),
     /** The visible length at seq 0, which a seed sets. */
     initial: v.number(),
-    /** The writer of the newest entry, and the newest seq any other writer's entry holds. */
+    /**
+     * The writer of the newest entry (a Head's, the writer of the record it was written for), and
+     * the newest seq any other writer's entry holds.
+     */
     last: v.optional(v.object({ writer: v.string(), seq: v.number() })),
     prior: v.number(),
     /** Pages the tree reaches, page documents written, and writes a stored page answered. */
@@ -41,8 +44,6 @@ export default defineSchema({
     pinned: v.optional(v.number()),
     /** The log is kept from the floor: the oldest base the copy keeps, and below no held seq. */
     floor: v.number(),
-    /** The deployment writer's next clock in this field, which Head outcomes mint from. */
-    clock: v.number(),
     /**
      * The sequencer's copy of the text: batches sequenced, span bytes since the newest base, and
      * the bases kept, oldest first (`spans`, `bases`).
@@ -77,9 +78,9 @@ export default defineSchema({
   /**
    * A record a push compiled and the sequencer has yet to place, or has placed: immutable, so a
    * later push of its replica reads it without conflicting with anything (the sequencer spike). The
-   * batch that places it deletes it, but a replica's merged record, which the replica's later pushes
-   * fold on while its device names it pending: that one goes once its device names no counter at or
-   * below it (`Release`).
+   * batch that places a hosted writer's deletes it; a replica's, merged or Head, its replica's later
+   * pushes fold on while its device names it pending, so it goes once its device names no counter
+   * at or below it (`Release`).
    */
   records: defineTable({
     field: v.string(),
@@ -90,15 +91,17 @@ export default defineSchema({
     /** The first clock the field's edits mint: the record's own, or past its earlier fields'. */
     clock: v.number(),
     merged: v.boolean(),
-    /** The field's edits: the record's when merged, the run's compile otherwise. */
+    /**
+     * The field's edits: the record's when merged, the run's compile otherwise, minted under the
+     * record's Head writer (`Writer.head`) from clock 0; empty for a field the record wrote that
+     * its run left as `B` held it.
+     */
     changes: v.bytes(),
     /** A text's: what the changes' deletes take from `B`. */
     removed: v.string(),
     /** A kind other than text: the repairs its `B` made of its writer's earlier records (§3.3). */
     fixes: v.optional(v.bytes()),
-  })
-    .index("by_hex_and_counter_and_field", ["hex", "counter", "field"])
-    .index("by_hex_and_merged_and_counter", ["hex", "merged", "counter"]),
+  }).index("by_hex_and_counter_and_field", ["hex", "counter", "field"]),
   /**
    * Whether the sequencer driver is running: one action for every field's chain, one run at a
    * time. Only a wake reads it, never a push, and a wake that finds it running writes nothing.
@@ -189,12 +192,17 @@ export default defineSchema({
         base: v.number(),
         writer: v.bytes(),
         counter: v.number(),
+        /** A Head entry's: the record it was written for, which its writer's branch holds as its own. */
+        head: v.optional(v.object({ writer: v.bytes(), counter: v.number() })),
         changes: v.optional(v.bytes()),
         removed: v.optional(v.string()),
         entry: v.bytes(),
         erased: v.string(),
         length: v.number(),
-        /** A merged record of a kind other than text, as its writer's branch replays it. */
+        /**
+         * A record of a kind other than text as its writer's branch replays it: a merged one as
+         * authored, a Head as the deployment wrote it.
+         */
         own: v.optional(v.bytes()),
       }),
     ),

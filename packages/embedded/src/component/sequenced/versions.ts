@@ -2,7 +2,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { Writer } from "../../sequence/id";
 import type { Row as Placed } from "../../sequence/lanes";
-import { decodeEntry } from "../../sequence/op";
+import { decodeEntry, type HeadOf } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { State } from "../../sequence/state";
 import type { Meter } from "../meter";
@@ -33,18 +33,46 @@ export class Versions {
     readonly kind: Kind,
   ) {}
 
-  /** A log row as a writer's branch reads it: its ops, and a merged record's own edits. */
+  /**
+   * A log row as a writer's branch reads it: its ops, and its record's own edits, a merged
+   * record's under its writer and a Head's under the record's Head writer.
+   */
   static placed(this: void, row: Row): Placed {
     const writer = new Writer(Bytes.of(row.writer));
-    const entry = decodeEntry(Bytes.of(row.entry));
+    const headOf = Versions.of(row);
     return {
       seq: row.seq,
       writer,
       counter: row.counter,
-      headOf: entry.headOf,
-      ops: entry.ops,
-      own: row.own === undefined ? undefined : Owns.decode(writer, row.counter, Bytes.of(row.own)),
+      headOf,
+      ops: decodeEntry(Bytes.of(row.entry)).ops,
+      own:
+        row.own === undefined
+          ? undefined
+          : headOf === undefined
+            ? Owns.decode(writer, row.counter, Bytes.of(row.own))
+            : Owns.decode(
+                Writer.head(headOf.writer, headOf.counter),
+                headOf.counter,
+                Bytes.of(row.own),
+              ),
     };
+  }
+
+  /** The record a Head row was written for. */
+  static of(this: void, row: Row): HeadOf | undefined {
+    return row.head === undefined
+      ? undefined
+      : { writer: new Writer(Bytes.of(row.head.writer)), counter: row.head.counter };
+  }
+
+  /** Whether a log row is `writer`'s record on its branch: merged as authored, or its Head. */
+  static mine(this: void, row: Row, writer: Writer): boolean {
+    return (
+      row.own !== undefined &&
+      (new Writer(Bytes.of(row.writer)).equals(writer) ||
+        (Versions.of(row)?.writer.equals(writer) ?? false))
+    );
   }
 
   /** The log rows `(after, through]`. */

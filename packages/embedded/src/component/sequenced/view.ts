@@ -1,8 +1,7 @@
 import { EmbeddedInvariantError } from "../../lib/error";
-import { Writer } from "../../sequence/id";
+import type { Writer } from "../../sequence/id";
 import { type Fix, Lanes, type Own } from "../../sequence/lanes";
 import { type State, VIEW } from "../../sequence/state";
-import { Bytes } from "./bytes";
 import { Versions } from "./versions";
 
 /** `B` for a record of a kind other than text: the state, and the repairs it made. */
@@ -19,8 +18,9 @@ export interface Viewed {
 
 /**
  * `B` for a record of a kind other than text (protocol §4.2): canonical(base), and the writer's
- * pending records (its merged records canonical(base) lacks) folded on top by the walker on the
- * writer's branch, from the oldest base any of them, or any of its entries past it, stands on.
+ * pending records (its records canonical(base) lacks, merged as authored and Head'ed as the
+ * deployment wrote them) folded on top by the walker on the writer's branch, from the oldest base
+ * any of them, or any of its entries past it, stands on.
  * Every read is of immutable documents: the bases, and log pages that exist before the push.
  */
 export class View {
@@ -46,8 +46,7 @@ export class View {
       if (rows === undefined) return undefined;
       const low = floor;
       for (const row of rows)
-        if (row.own !== undefined && new Writer(Bytes.of(row.writer)).equals(writer))
-          floor = Math.max(kept, Math.min(floor, row.base));
+        if (Versions.mine(row, writer)) floor = Math.max(kept, Math.min(floor, row.base));
       if (floor >= low) return floor + 1;
       rows = await versions.held(floor, low);
     }

@@ -33,11 +33,28 @@ impl Writer {
         Self(bytes)
     }
 
-    /// The deployment's writer, under which Head outcomes and hosted writes are named.
+    /// The deployment's writer, under which Head entries are named.
     #[must_use]
     pub const fn deployment() -> Self {
         let mut bytes = [0u8; WRITER];
         bytes[0] = 0x02;
+        Self(bytes)
+    }
+
+    /// The writer a Head of `writer`'s record `counter` mints under, from clock 0:
+    /// `0x02 ‖ H(author, lp("head") ‖ lp(writer) ‖ u64be(counter))[..16]`. Its ids are fixed when
+    /// the push compiles it, before the sequencer places it.
+    #[must_use]
+    pub fn head(writer: Self, counter: u64) -> Self {
+        let mut hasher = Hasher::new(Domain::AUTHOR);
+        hasher
+            .bytes(b"head")
+            .bytes(&writer.0)
+            .fixed(&counter.to_be_bytes());
+        let digest = hasher.finish();
+        let mut bytes = [0u8; WRITER];
+        bytes[0] = 0x02;
+        bytes[1..].copy_from_slice(&digest[..16]);
         Self(bytes)
     }
 }

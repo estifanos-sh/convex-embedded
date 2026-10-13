@@ -3,10 +3,12 @@
  * sequenced push: the push compiles the handler's write `W` against the `B` it read (canonical(S)
  * from the immutable copy, with the writer's own merged records past S merged on top by the
  * walker), merging the record's changes when the compile reproduces them byte for byte and
- * authoring the run's compile under the deployment's writer otherwise (Head). The sequencer then
- * places it: merged with every other writer's entry since its base on its writer's branch (§4.4),
- * where every other writer's entry is its canonical ops in seq order and only this writer's own
- * entries keep the bases they were authored against, and emitted as the next canonical entry, its
+ * authoring the run's compile otherwise (Head), named by the deployment's writer, its scalars minted
+ * under the record's Head writer. The sequencer then places it: merged with every other writer's
+ * entry since its base on its writer's branch (§4.4), where every other writer's entry is its
+ * canonical ops in seq order and only this writer's own entries (its merged records, and the Heads
+ * written for its records) keep the bases they were authored against, and emitted as the next
+ * canonical entry, its
  * ops at the head with the ids they expect and mint, read from and applied to the visible tree
  * (`pages.ts`) at the cost of the pages they touch.
  */
@@ -43,14 +45,6 @@ export class Record {
     readonly clock: number,
     readonly changes: readonly Change[],
   ) {}
-
-  /** The scalars `changes` insert: the clocks a record of them mints. */
-  static minted(changes: readonly Change[]): number {
-    let minted = 0;
-    for (const change of changes)
-      if (change.kind === "insert") for (const _ of change.text) minted++;
-    return minted;
-  }
 
   /** The changes' bytes: the edits they are at the field's root, as model A compares them. */
   static changes(changes: readonly Change[]): Uint8Array {
@@ -97,9 +91,12 @@ export interface Logged {
   readonly base: number;
   readonly writer: Uint8Array;
   readonly counter: number;
+  /** A Head entry's: the record it was written for, which its writer's branch holds as its own. */
+  readonly head?: { readonly writer: Uint8Array; readonly counter: number } | undefined;
   /**
-   * The changes as authored, against canonical(base) and the writer's own entries past it, kept
-   * only where they are not the entry's ops: a record merged at the head authored exactly those.
+   * The changes as authored (a Head's as the deployment wrote them), against canonical(base) and
+   * the writer's own entries past it, kept only where they are not the entry's ops: a record
+   * placed at the head authored exactly those.
    */
   readonly changes?: Uint8Array | undefined;
   /** The text the authored changes' deletes removed, kept only where it is not `erased`. */
@@ -130,8 +127,6 @@ export interface Pending extends Compiled {
 /** What a commit writes: its outcome, the log row, and its change to the head's text. */
 export interface Committed {
   readonly merged: boolean;
-  /** The deployment writer's clocks a Head outcome minted. */
-  readonly minted: number;
   readonly entry: Entry;
   readonly logged: Logged;
   readonly delta: Delta;
@@ -247,21 +242,26 @@ export class Logs implements Source<Element>, Entries {
 
   #entry(logged: Logged): void {
     let last: number | undefined;
-    if (new Writer(logged.writer).hex === this.writer) {
+    const head = logged.head;
+    if (Push.mine(logged, this.writer)) {
       const ops = decodeEntry(logged.entry).ops;
       const changes =
         logged.changes === undefined ? Push.changes(ops) : Record.parse(logged.changes);
-      // A merged record's every inserted scalar is in its canonical ops, however the merge split
+      // A placed record's every inserted scalar is in its canonical ops, however the merge split
       // them, so the least of their clocks is the record's own.
       const clock = Math.min(
         ...ops.flatMap(({ op }) => (op.kind === "insert" ? [op.first.clock] : [])),
       );
+      const author =
+        head === undefined
+          ? new Writer(logged.writer)
+          : Writer.head(new Writer(head.writer), head.counter);
       last = this.add(
         this.version(logged.base),
         edits(
           changes,
           logged.removed ?? logged.erased,
-          minting(new Scalar(new Writer(logged.writer), clock), changes),
+          minting(new Scalar(author, clock), changes),
         ),
       );
       if (last !== undefined) this.#own.push([logged.seq, last]);
@@ -329,8 +329,6 @@ export class Push {
     readonly seq: number,
     readonly writer: Uint8Array,
     branch: Branch | undefined,
-    /** The deployment writer's next clock in this field, which a Head outcome mints from. */
-    readonly clock = 0,
   ) {
     this.#logs =
       branch === undefined
@@ -339,12 +337,19 @@ export class Push {
     this.#length = branch?.length ?? 0;
   }
 
+  /** Whether a logged entry is `writer`'s (in hex) record: merged, or the Head written for it. */
+  static mine(this: void, logged: Logged, writer: string): boolean {
+    return (
+      new Writer(logged.writer).hex === writer ||
+      (logged.head !== undefined && new Writer(logged.head.writer).hex === writer)
+    );
+  }
+
   /** The seq a push of a record on `base` loads from, given the entries past `base`. */
   static floor(writer: Uint8Array, base: number, past: readonly Logged[]): number {
     const hex = new Writer(writer).hex;
     let floor = base;
-    for (const entry of past)
-      if (new Writer(entry.writer).hex === hex) floor = Math.min(floor, entry.base);
+    for (const entry of past) if (Push.mine(entry, hex)) floor = Math.min(floor, entry.base);
     return floor + 1;
   }
 
@@ -390,7 +395,9 @@ export class Push {
     const seq = this.seq + 1;
     const author = merged ? this.writer : Writer.deployment().bytes;
     const writer = new Writer(author);
-    const first = new Scalar(writer, merged ? clock : this.clock);
+    const first = merged
+      ? new Scalar(writer, clock)
+      : new Scalar(Writer.head(new Writer(this.writer), counter), 0);
     const authored = edits(changes, removed, minting(first, changes));
     let outs: Out<Element>[];
     const logs = this.#logs;
@@ -422,7 +429,6 @@ export class Push {
     const exact = equal(Record.changes(Push.changes(ops)), bytes);
     return {
       merged,
-      minted: merged ? 0 : Record.minted(changes),
       entry,
       delta,
       logged: {
@@ -430,8 +436,9 @@ export class Push {
         base,
         writer: author,
         counter: merged ? counter : seq,
-        changes: merged && !exact ? bytes : undefined,
-        removed: merged && removed !== erased ? removed : undefined,
+        head: merged ? undefined : { writer: this.writer, counter },
+        changes: exact ? undefined : bytes,
+        removed: removed === erased ? undefined : removed,
         entry: encodeEntry(entry),
         erased,
         length: this.tree.count,

@@ -38,7 +38,6 @@ export class Writes extends Fields {
       dropped: 0,
       holds: 0,
       floor: 0,
-      clock: 0,
     };
     if (kind === undefined || kind.kind === "text") {
       await this.db.insert("heads", {

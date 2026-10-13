@@ -29,10 +29,25 @@ export class Writer {
     return new Writer(bytes);
   }
 
-  /** The deployment's writer, under which Head outcomes and hosted writes are named. */
+  /** The deployment's writer, under which Head entries are named. */
   static deployment(): Writer {
     const bytes = new Uint8Array(WRITER);
     bytes[0] = 0x02;
+    return new Writer(bytes);
+  }
+
+  /**
+   * The writer a Head of `writer`'s record `counter` mints under, from clock 0:
+   * `0x02 ‖ H(author, lp("head") ‖ lp(writer) ‖ u64be(counter))[..16]`. Its ids are fixed when
+   * the push compiles it, before the sequencer places it.
+   */
+  static head(writer: Writer, counter: number): Writer {
+    const at = new Uint8Array(8);
+    new DataView(at.buffer).setBigUint64(0, BigInt(counter));
+    const digest = new Hasher(Domain.AUTHOR).text("head").bytes(writer.bytes).fixed(at).finish();
+    const bytes = new Uint8Array(WRITER);
+    bytes[0] = 0x02;
+    bytes.set(digest.subarray(0, 16), 1);
     return new Writer(bytes);
   }
 

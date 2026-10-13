@@ -61,6 +61,10 @@ export class Fields {
       base: row.base,
       writer: Bytes.of(row.writer),
       counter: row.counter,
+      head:
+        row.head === undefined
+          ? undefined
+          : { writer: Bytes.of(row.head.writer), counter: row.head.counter },
       changes: row.changes === undefined ? undefined : Bytes.of(row.changes),
       removed: row.removed,
       entry: Bytes.of(row.entry),
@@ -75,6 +79,9 @@ export class Fields {
       base: logged.base,
       writer: Bytes.buffer(logged.writer),
       counter: logged.counter,
+      ...(logged.head === undefined
+        ? {}
+        : { head: { writer: Bytes.buffer(logged.head.writer), counter: logged.head.counter } }),
       ...(logged.changes === undefined ? {} : { changes: Bytes.buffer(logged.changes) }),
       ...(logged.removed === undefined ? {} : { removed: logged.removed }),
       entry: Bytes.buffer(logged.entry),

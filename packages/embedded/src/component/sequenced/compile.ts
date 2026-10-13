@@ -8,7 +8,6 @@ import type { Kind } from "../../sequence/schema";
 import { Record as TextRecord } from "../../sequence/text/push";
 import type { Based } from "./answers";
 import { Bytes } from "./bytes";
-import { Remap } from "./remap";
 import { States } from "./states";
 
 /** The run's write of one field, and the `B` it read there. */
@@ -24,7 +23,7 @@ export interface Written {
 export interface Queued {
   readonly field: string;
   readonly base: number;
-  /** The first clock a merged write mints. */
+  /** The first clock a merged write mints; a Head's mints its Head writer's from 0. */
   readonly clock: number;
   readonly changes: Uint8Array;
   /** A text's: what the changes' deletes take from `B`. */
@@ -43,15 +42,25 @@ export interface Compiled {
  * Model A (protocol §2.2): the run's write of each field compiled against the `B` it read. The
  * record merges when every field's compile reproduces the edits the record carries for it byte for
  * byte, and no field the record does not carry is written: its edits become canonical as authored.
- * Otherwise the run's writes stand (Head), each field's compile placed under the deployment's
- * writer. A run that writes nothing a field does not already hold authors nothing (`none`).
+ * Otherwise the run's writes stand (Head): each field's compile, minted under the record's Head
+ * writer from clock 0 (`Writer.head`), so its ids are fixed before the sequencer places it, and
+ * every field the record carries has a Head entry, an empty one where the run left it as `B` held
+ * it, which its device waits for. A run that writes nothing a field does not already hold authors
+ * nothing (`none`).
  */
 export class Compile {
   static of(this: void, record: Record, writer: Writer, writes: readonly Written[]): Compiled {
-    const carried = new Map<string, { readonly edits: readonly Edit[]; readonly clock: number }>();
+    const carried = new Map<
+      string,
+      { readonly edits: readonly Edit[]; readonly clock: number; readonly base: number }
+    >();
     let clock = record.clock;
     for (const write of record.fields) {
-      carried.set(new TextDecoder().decode(write.field), { edits: write.edits, clock });
+      carried.set(new TextDecoder().decode(write.field), {
+        edits: write.edits,
+        clock,
+        base: write.base,
+      });
       clock += writeMinted(write);
     }
     const compiled = writes.map((write) => {
@@ -67,20 +76,45 @@ export class Compile {
         const held = carried.get(write.field);
         return held !== undefined && Bytes.equal(editBytes(edits), editBytes(held.edits));
       });
-    const queued = authored.map(({ write, edits }): Queued => {
-      const text = write.base.text;
-      const own = merged ? edits : Compile.edits(write, Remap.PLACEHOLDER, 0);
+    if (merged)
       return {
-        field: write.field,
-        base: write.base.base,
-        clock: carried.get(write.field)?.clock ?? 0,
-        changes: editBytes(own),
-        removed: text === undefined ? "" : Diff.removed(text, TextRecord.parse(editBytes(own))),
-        fixes: write.base.fixes,
-        needs: write.base.needs,
+        outcome: "merge",
+        queued: authored.map(({ write, edits }) =>
+          Compile.#queued(write, carried.get(write.field)?.clock ?? 0, edits),
+        ),
       };
-    });
-    return { outcome: merged ? "merge" : "head", queued };
+    const head = Writer.head(writer, record.counter);
+    const queued = compiled
+      .filter(({ write, edits }) => edits.length > 0 || carried.has(write.field))
+      .map(({ write, edits }) =>
+        Compile.#queued(write, 0, edits.length === 0 ? [] : Compile.edits(write, head, 0)),
+      );
+    const run = new Set(writes.map((write) => write.field));
+    for (const [field, held] of carried)
+      if (!run.has(field))
+        queued.push({
+          field,
+          base: held.base,
+          clock: 0,
+          changes: editBytes([]),
+          removed: "",
+          needs: held.base,
+        });
+    return { outcome: "head", queued };
+  }
+
+  static #queued(this: void, write: Written, clock: number, edits: readonly Edit[]): Queued {
+    const text = write.base.text;
+    const changes = editBytes(edits);
+    return {
+      field: write.field,
+      base: write.base.base,
+      clock,
+      changes,
+      removed: text === undefined ? "" : Diff.removed(text, TextRecord.parse(changes)),
+      fixes: write.base.fixes,
+      needs: write.base.needs,
+    };
   }
 
   /**

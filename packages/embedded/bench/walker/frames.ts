@@ -189,6 +189,7 @@ export async function frames(): Promise<string[]> {
     ),
   );
   line("writer", writer.bytes);
+  line("writer.head", Writer.head(writer, 5).bytes);
   lines.push(`id ${item.text}`);
   values.forEach((value, at) => line(`key.${at}`, Key.of(value)));
   const cases: [string, Kind, Value][] = [

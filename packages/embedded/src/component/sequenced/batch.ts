@@ -1,5 +1,6 @@
 import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
+import { decodeEdits } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx } from "../server";
@@ -33,9 +34,11 @@ export class Batch {
     );
     if (waiting.length === 0) return;
     const writes = new Writes(ctx.db);
-    const doc = await writes.row(field);
-    if (doc === null) throw new EmbeddedInvariantError("sequencer: a queue for no field");
-    const records = await Promise.all(waiting.map((entry) => ctx.db.get(entry.record)));
+    const [doc, records] = await Promise.all([
+      writes.row(field),
+      Promise.all(waiting.map((entry) => ctx.db.get(entry.record))),
+    ]);
+    if (doc === null) return await this.#absent(waiting, records);
     const kind: Kind | undefined = doc.kind;
     const placed =
       kind === undefined || kind.kind === "text"
@@ -68,6 +71,25 @@ export class Batch {
     await ctx.db.patch(doc._id, { ...placed.patch, ...log });
   }
 
+  /**
+   * The queue of a field no head stands for: only a Head's empty entries, for a field its record
+   * wrote that its run neither started nor read, which no device can be fed, so they leave.
+   */
+  async #absent(
+    waiting: readonly Doc<"queue">[],
+    records: readonly (Doc<"records"> | null)[],
+  ): Promise<void> {
+    if (
+      records.some((record) => record === null || decodeEdits(Bytes.of(record.changes)).length > 0)
+    )
+      throw new EmbeddedInvariantError("sequencer: a queue for no field");
+    for (const [at, entry] of waiting.entries()) {
+      await this.ctx.db.delete(entry._id);
+      const record = records[at];
+      if (record !== null && record !== undefined) await this.ctx.db.delete(record._id);
+    }
+  }
+
   /** Place each record whose meter allows, deleting its queue entry. */
   async #each(
     waiting: readonly Doc<"queue">[],
@@ -89,12 +111,12 @@ export class Batch {
   }
 
   /**
-   * Whether a placed record is still read: only a replica's (namespace `0x01`, §2.1) merged record,
-   * which its replica's later pushes fold on until its device holds it canonical. A Head record and
-   * a hosted writer's are read only while queued.
+   * Whether a placed record is still read: only a replica's (namespace `0x01`, §2.1), merged or
+   * Head, which its replica's later pushes fold on until its device holds its entry canonical. A
+   * hosted writer's is read only while queued.
    */
   static #pending(this: void, record: Doc<"records">): boolean {
-    return record.merged && Bytes.of(record.writer)[0] === REPLICA;
+    return Bytes.of(record.writer)[0] === REPLICA;
   }
 
   async #text(
@@ -113,7 +135,7 @@ export class Batch {
     const appended = await this.#each(waiting, records, meter, async (record) =>
       Fields.row(await sequencer.place(record)),
     );
-    const { seq, last, prior, clock, delta } = sequencer;
+    const { seq, last, prior, delta } = sequencer;
     await ctx.db.insert("logPages", { field, first: doc.seq + 1, last: seq, rows: appended });
     const pages = await writes.pages(doc, tree);
     const spans = new Spans(ctx.db, field);
@@ -134,7 +156,6 @@ export class Batch {
         seq,
         last,
         prior,
-        clock,
         spans: {
           batches: state.batches + 1,
           weight: bases === state.bases ? weight : 0,
@@ -160,7 +181,7 @@ export class Batch {
     if (head === undefined) throw new EmbeddedInvariantError("sequencer: the head's state");
     const placer = new Placer(doc, bases, head);
     const appended = await this.#each(waiting, records, meter, (record) => placer.place(record));
-    const { seq, last, prior, clock, fixed } = placer;
+    const { seq, last, prior, fixed } = placer;
     await ctx.db.insert("logPages", { field, first: doc.seq + 1, last: seq, rows: appended });
     let weight = state.weight + placer.weight;
     let kept = state.bases;
@@ -170,7 +191,7 @@ export class Batch {
     }
     return {
       oldest: kept[0]?.seq ?? 0,
-      patch: { seq, last, prior, clock, state: { weight, bases: kept, fixed } },
+      patch: { seq, last, prior, state: { weight, bases: kept, fixed } },
     };
   }
 }

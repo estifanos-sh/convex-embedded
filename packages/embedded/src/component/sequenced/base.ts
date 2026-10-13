@@ -30,14 +30,6 @@ export function batchedKey(counter: number, field: string): string {
 }
 
 /**
- * `B` for a record queued for the sequencer (protocol §4.2): canonical(base) from the immutable
- * copy (a text's) or bases (any other kind's), and the writer's `pending` records (its merged
- * records canonical(base) lacks, by counter) on top, so the read conflicts with no other push and
- * with no sequencer batch. It is handed to the push that compiles against it sealed as a
- * `base-token`, which names the writer, the field, the base, the oldest seq its placement reads
- * and what `B` holds.
- */
-/**
  * A field's `B` as the last read of it in a batch's prepare folded it: the pending list it read
  * (one list, grown by each batch-mate), how much of it was folded, the base, and the fold.
  */
@@ -50,6 +42,17 @@ type Fold = {
   | { readonly kind: "state"; readonly viewed: Viewed }
 );
 
+/**
+ * `B` for a record queued for the sequencer (protocol §4.2, §4.4): canonical at its authored base,
+ * from the immutable copy (a text's) or bases (any other kind's), and its writer's earlier records
+ * as they settled on top (`pending`, the records whose entries canonical(base) lacks, by counter):
+ * a merged record as authored, a Head'ed one as the deployment wrote it, which is its Head entry,
+ * queued or placed; a `none` or rejected record wrote no row and folds nothing. That is Convex's
+ * in-order mutation semantics. The read conflicts with no other push and with no sequencer batch,
+ * and costs the log between the branch's floor and the base and the writer's pending records,
+ * never more. It is handed to the push that compiles against it sealed as a `base-token`, which
+ * names the writer, the field, the base, the oldest seq its placement reads and what `B` holds.
+ */
 export class Base {
   /** Each field's last fold, which a later batch-mate's read of the field carries on from. */
   readonly #folds = new Map<string, Fold>();
@@ -168,7 +171,10 @@ export class Base {
         };
   }
 
-  /** The writer's merged write of `field` under `counter`, as a record row holds it. */
+  /**
+   * The writer's write of `field` under `counter` as it settled, as a record row holds it: merged
+   * as authored, or the Head the deployment wrote for it.
+   */
   async #record(writer: Uint8Array, counter: number, field: string) {
     const record = await this.db
       .query("records")
@@ -176,11 +182,11 @@ export class Base {
         q.eq("hex", new Writer(writer).hex).eq("counter", counter).eq("field", field),
       )
       .unique();
-    return record !== null && record.merged ? record : undefined;
+    return record ?? undefined;
   }
 
   /**
-   * The writer's merged writes of `field` under each of `pending` the batch does not hold, read
+   * The writer's settled writes of `field` under each of `pending` the batch does not hold, read
    * at once, by position.
    */
   async #records(
@@ -220,7 +226,7 @@ export class Base {
         if (batched.kind === "text") records.push(batched.pending);
       } else if (record !== undefined)
         records.push({
-          merged: true,
+          merged: record.merged,
           base: record.base,
           clock: record.clock,
           changes: Record.parse(Bytes.of(record.changes)),
@@ -278,8 +284,8 @@ export class Base {
         owns.push({
           counter,
           base: record.base,
-          clock: record.clock,
-          writer: author,
+          clock: record.merged ? record.clock : 0,
+          writer: record.merged ? author : Writer.head(author, counter),
           edits: decodeEdits(Bytes.of(record.changes)),
           fixes: record.fixes === undefined ? [] : Owns.parse(Bytes.of(record.fixes)),
         });
