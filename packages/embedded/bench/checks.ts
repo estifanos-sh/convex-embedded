@@ -40,16 +40,25 @@ import { Replica } from "./linear/replica";
  * runs at a cursor that jumps with probability 1/20 and backspaces with probability 1/10. Each
  * typed scalar is a marker of its own (a CJK ideograph naming its device and keystroke), so every
  * other device's watch sees when it arrived (`visible`: keystroke → shown on another device), and
- * the deployment's final text says what became of it: kept as typed (merge), kept as the
- * deployment's handler wrote it (Head), or gone (rejected, or a write that was lost).
+ * the deployment's final text and the devices' archives say what became of it: kept as typed
+ * (merge), kept as the deployment's handler wrote it (Head), deleted by a backspace (removed),
+ * kept only in a rejected revision a device archived (archived), or lost.
+ *
+ * A record's base is its authored base plus its writer's earlier records as they settled, so
+ * where a device's view parts from it (concurrent positional edits, or records standing on a
+ * Head or a refusal) the deployment's run of a record whose positions mean something else there
+ * stands as a Head and the device archives its version. That is Convex's outcome, not a failure:
+ * those unintended Heads and rejections are reported as the cascade, a count and a share of the
+ * records, and never fail a check.
  *
  * A run ends in a counted verdict, never a hang: every wait on the product (a device going idle,
  * every device agreeing) is bounded by `EMBEDDED_CHECKS_SETTLE_MS`, and the whole run by
  * `EMBEDDED_BENCH_GUARD_MS`. It passes when every device's rendered value equals the
- * deployment's, every rejected revision a device archived equals an after-image it showed, the
- * Heads and rejections are exactly the intended ones, no other keystroke was lost, and every
- * device went idle. The field's root is not one the product exposes, so it is reported as such.
- * It writes `PREFIX.backend.SCALE.WORKLOAD.json` and exits 1 when red.
+ * deployment's, every rejected revision a device archived equals an after-image it showed, every
+ * intended Head and rejection happened (each record's after-image archived, and no refused
+ * keystroke applied), every typed keystroke is in the final value, deleted, or in an archived
+ * image, and every device went idle. The field's root is not one the product exposes, so it is
+ * reported as such. It writes `PREFIX.backend.SCALE.WORKLOAD.json` and exits 1 when red.
  */
 const env = process.env;
 const url = env.EMBEDDED_BENCH_URL;
@@ -189,6 +198,10 @@ type Report =
       /** The first archive that matched no image the device showed. */
       sample: string | undefined;
       bounded: number;
+      /** Each record whose after-image an archive matched: a Head or a rejection. */
+      struck: number[];
+      /** Every marker an archive that matched holds, as typed. */
+      kept: number[];
     }
   | { done: "closed" };
 
@@ -256,13 +269,15 @@ async function device(index: number): Promise<void> {
   };
   const uniform = () => pick(999_999) / 1_000_000;
   const len = (note: number) => Array.from(shown[note] ?? "").length;
-  /** Every after-image this device showed, as many times as it showed it. */
-  const images = new Map<string, number>();
+  /** Every after-image this device showed, with each record that showed it. */
+  const images = new Map<string, number[]>();
+  /** The records meant to settle as a Head or a rejection. */
+  const intended = new Set<number>();
   /**
    * Every row a `kinds` edit showed. A rejected revision holds the fields its write changed, so
    * it matches a row that holds each of them as it does.
    */
-  const rows: Record<string, unknown>[] = [];
+  const rows: { record: number; row: Record<string, unknown> }[] = [];
   /** Writes the device's own run refused as crossing a Convex bound, as the deployment would. */
   let bounded = 0;
   const typeAll = async (startedAt: number) => {
@@ -291,6 +306,7 @@ async function device(index: number): Promise<void> {
         reopened += 1;
       }
       const arrived = now();
+      const record = MARKS + index * operations + at;
       if (spec!.kinds) {
         const kind = KINDS[pick(KINDS.length - 1)]!;
         const params = [pick(999_999), pick(999_999), pick(999_999), pick(999_999)];
@@ -298,7 +314,7 @@ async function device(index: number): Promise<void> {
           replica.mutation(kindsEdit, { run, kind, params }).then(
             (row) => {
               local.push(now() - arrived);
-              rows.push(row as Record<string, unknown>);
+              rows.push({ record, row: row as Record<string, unknown> });
             },
             (error: unknown) => {
               // The mix nests a tree past Convex's 16 levels now and then: input the deployment
@@ -315,7 +331,6 @@ async function device(index: number): Promise<void> {
       if (pick(19) === 0) cursor = pick(len(note));
       cursor = Math.min(cursor, len(note));
       const back = cursor > 0 && pick(9) === 0;
-      const typedMarker = MARKS + index * operations + at;
       const first = index === 0;
       const mode =
         !back && first && spec!.shout !== undefined && at % spec!.shout === spec!.shout - 1
@@ -325,23 +340,26 @@ async function device(index: number): Promise<void> {
             : spec!.heavy
               ? "heavy"
               : "type";
-      if (!back) born.push([typedMarker, arrived]);
-      if (mode === "shout") shouted.push(typedMarker);
-      if (mode === "fail") failed.push(typedMarker);
+      if (!back) born.push([record, arrived]);
+      if (mode === "shout") shouted.push(record);
+      if (mode === "fail") failed.push(record);
+      if (mode === "shout" || mode === "fail") intended.add(record);
       typed.push(
         replica
           .mutation(edit, {
             id: ids[note]!,
             pos: back ? cursor - 1 : cursor,
             remove: back ? 1 : 0,
-            text: back ? "" : String.fromCodePoint(typedMarker),
+            text: back ? "" : String.fromCodePoint(record),
             mode,
           })
           .then(
             (answer) => {
               local.push(now() - arrived);
               const { after, removed: gone } = answer as { after: string; removed: string };
-              images.set(after, (images.get(after) ?? 0) + 1);
+              const held = images.get(after);
+              if (held === undefined) images.set(after, [record]);
+              else held.push(record);
               for (const ch of gone) {
                 const was = marker(ch);
                 if (was !== undefined) removed.push(was);
@@ -367,6 +385,8 @@ async function device(index: number): Promise<void> {
     let unmatched = 0;
     let sample: string | undefined;
     const archives: string[] = [];
+    const struck: number[] = [];
+    const kept = new Set<number>();
     try {
       if (spec!.kinds) {
         values.push(JSON.stringify(await replica.query(kindsGet, { run })));
@@ -376,10 +396,10 @@ async function device(index: number): Promise<void> {
         >[]) {
           archived += 1;
           const keys = Object.keys(value);
-          const at = rows.findIndex((row) =>
+          const at = rows.findIndex(({ row }) =>
             keys.every((key) => image(row[key]) === image(value[key])),
           );
-          if (at >= 0) rows.splice(at, 1);
+          if (at >= 0) struck.push(...rows.splice(at, 1).map(({ record }) => record));
           else {
             unmatched += 1;
             sample ??= image(value).slice(0, 300);
@@ -395,13 +415,32 @@ async function device(index: number): Promise<void> {
     }
     for (const archivedText of archives) {
       archived += 1;
-      const held = images.get(archivedText) ?? 0;
-      if (held === 0) {
+      const records = images.get(archivedText) ?? [];
+      if (records.length === 0) {
         unmatched += 1;
-        if (sample === undefined) sample = archivedText.slice(0, 300);
-      } else images.set(archivedText, held - 1);
+        sample ??= archivedText.slice(0, 300);
+        continue;
+      }
+      // Records that showed one image are told apart by nothing the archive holds: an intended
+      // one takes the match first, so the cascade counts only what no intended record explains.
+      const at = records.findIndex((record) => intended.has(record));
+      struck.push(...records.splice(Math.max(at, 0), 1));
+      for (const ch of archivedText) {
+        const typed = marker(ch);
+        if (typed !== undefined) kept.add(typed);
+      }
     }
-    send({ done: "shown", values, archived, unmatched, errors, sample, bounded });
+    send({
+      done: "shown",
+      values,
+      archived,
+      unmatched,
+      errors,
+      sample,
+      bounded,
+      struck,
+      kept: [...kept],
+    });
   };
   process.on("message", (order: Order) => {
     void (async () => {
@@ -647,17 +686,19 @@ async function parent(): Promise<void> {
   const shown = await closed;
   await all("closed");
 
-  // What became of each typed marker, read off the deployment's final text.
+  // What became of each typed marker, read off the deployment's final text and the archives.
   const finalCodes = new Set<number>();
   for (const held of final) for (const ch of held) finalCodes.add(ch.codePointAt(0)!);
   const writes = hostedTyped === undefined ? typed : [...typed, hostedTyped];
   const removed = new Set(writes.flatMap((report) => report.removed));
+  const kept = new Set(shown.flatMap((report) => report.kept));
+  const struck = new Set(shown.flatMap((report) => report.struck));
   const shouted = new Set(typed.flatMap((report) => report.shouted));
   const failed = new Set(typed.flatMap((report) => report.failed));
   const outcomes = {
-    typed: { merge: 0, head: 0, gone: 0, removed: 0 },
-    shout: { merge: 0, head: 0, gone: 0, removed: 0 },
-    fail: { merge: 0, head: 0, gone: 0, removed: 0 },
+    typed: { merge: 0, head: 0, removed: 0, archived: 0, gone: 0 },
+    shout: { merge: 0, head: 0, removed: 0, archived: 0, gone: 0 },
+    fail: { merge: 0, head: 0, removed: 0, archived: 0, gone: 0 },
   };
   for (const report of writes)
     for (const [typedMarker] of report.born) {
@@ -668,9 +709,25 @@ async function parent(): Promise<void> {
           ? "head"
           : removed.has(typedMarker)
             ? "removed"
-            : "gone";
+            : kept.has(typedMarker)
+              ? "archived"
+              : "gone";
       outcomes[kind][outcome] += 1;
     }
+  const lost = outcomes.typed.gone + outcomes.shout.gone + outcomes.fail.gone;
+  const happened = {
+    heads: [...shouted].filter((record) => struck.has(record)).length,
+    rejected: [...failed].filter((record) => struck.has(record)).length,
+  };
+  const records = typed.reduce((sum, report) => sum + report.local.length, 0);
+  const unintended = [...struck].filter(
+    (record) => !shouted.has(record) && !failed.has(record),
+  ).length;
+  const cascade = {
+    count: unintended,
+    records,
+    fraction: records === 0 ? 0 : unintended / records,
+  };
 
   const normalize = (value: string, ids: readonly string[]): string => {
     if (!spec!.kinds) return value;
@@ -705,8 +762,6 @@ async function parent(): Promise<void> {
       ...(settled[index]!.idle ? {} : { state: settled[index]!.state }),
     };
   });
-  const archived = checks.reduce((sum, check) => sum + check.archived, 0);
-  const heads = outcomes.typed.head + outcomes.fail.head + outcomes.shout.head;
   const failures = [
     ...checks.flatMap((check) => [
       ...(check.idle ? [] : [`device ${check.device} never went idle`]),
@@ -721,14 +776,17 @@ async function parent(): Promise<void> {
         ? []
         : [`device ${check.device}'s own run failed ${check.localErrors} keystrokes`]),
     ]),
-    ...(heads === outcomes.shout.head && heads === shouted.size - outcomes.shout.removed
+    // A Head and a rejection each archive the device's version: an intended one that archived
+    // nothing never happened.
+    ...(happened.heads === shouted.size
       ? []
-      : [`${heads} Heads, ${shouted.size - outcomes.shout.removed} intended`]),
-    // A Head and a rejection each archive the device's version, and nothing else does.
-    ...(archived === shouted.size + failed.size
+      : [`${shouted.size - happened.heads} of ${shouted.size} intended Heads never happened`]),
+    ...(happened.rejected === failed.size
       ? []
-      : [`${archived} rejected revisions, ${shouted.size + failed.size} intended`]),
-    ...(outcomes.typed.gone === 0 ? [] : [`${outcomes.typed.gone} keystrokes lost`]),
+      : [
+          `${failed.size - happened.rejected} of ${failed.size} intended rejections never happened`,
+        ]),
+    ...(lost === 0 ? [] : [`${lost} keystrokes lost`]),
     ...(outcomes.fail.merge + outcomes.fail.head === 0
       ? []
       : [`${outcomes.fail.merge + outcomes.fail.head} keystrokes meant to be refused applied`]),
@@ -768,10 +826,10 @@ async function parent(): Promise<void> {
       failures,
       root: "not exposed by the product",
       outcomes,
-      intended: {
-        heads: shouted.size - outcomes.shout.removed,
-        rejected: failed.size - outcomes.fail.removed,
-      },
+      lost,
+      intended: { heads: shouted.size, rejected: failed.size },
+      happened,
+      cascade,
       devices: checks,
     },
     visible: quantiles(visible),

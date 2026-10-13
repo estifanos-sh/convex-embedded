@@ -62,11 +62,12 @@ class Checks:
         return calls / keystrokes, documents / keystrokes
 
     def table(self) -> Table:
-        """Return a row per check: its verdict, delivery, outcomes and cost per keystroke."""
+        """Return a row per check: its verdict, delivery, outcomes, cascade and cost a keystroke."""
         rows = []
         for name, report in self.rows:
             check = report["check"]
-            outcomes = check["outcomes"]
+            happened = check["happened"]
+            cascade = check["cascade"]
             visible = report.get("visible") or {}
             calls, documents = self.cost(name, float(report["rows"][0]["ops"]))
             idle = sum(1 for device in check["devices"] if not device["idle"])
@@ -79,9 +80,10 @@ class Checks:
                     (self.ms(visible.get("p99")), "dim"),
                     (f"{calls:.1f}", ""),
                     (f"{documents:.1f}", ""),
-                    (f"{outcomes['shout']['head']}/{check['intended']['heads']}", ""),
-                    (f"{outcomes['fail']['gone']}/{check['intended']['rejected']}", ""),
-                    (str(outcomes["typed"]["gone"]), ""),
+                    (f"{happened['heads']}/{check['intended']['heads']}", ""),
+                    (f"{happened['rejected']}/{check['intended']['rejected']}", ""),
+                    (f"{cascade['count']} ({cascade['fraction']:.1%})", ""),
+                    (str(check["lost"]), ""),
                     (str(parted), ""),
                     (str(idle), ""),
                 ),
@@ -96,13 +98,17 @@ class Checks:
                 "docs/key",
                 "heads",
                 "rejected",
+                "cascade",
                 "lost",
                 "parted",
                 "busy",
             ),
             tuple(rows),
-            title="Product checks (heads and rejected: got/intended; parted and busy: devices)",
-            right=frozenset(range(2, 11)),
+            title=(
+                "Product checks (heads and rejected: happened/intended; cascade: unintended Heads"
+                " and rejections, and their share of records; parted and busy: devices)"
+            ),
+            right=frozenset(range(2, 12)),
         )
 
     @staticmethod
