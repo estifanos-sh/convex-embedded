@@ -4,7 +4,6 @@ import {
   HostCalls,
   type NativeClock,
   type NativeRemote,
-  type NativeMaintenance,
   type RemoteOptions,
   type Scope,
   type Transport,
@@ -46,8 +45,8 @@ class ExpoTransport implements Transport {
 /**
  * The call table over the mobile bridge. The bridge cannot call its host, so the remote receiver
  * polls for the host's calls while the client runs and answers each through `remote.answer`; the
- * clock reads the module's own synchronous export, and the mobile worker folds its own WAL after
- * idle, so no commit asks the runtime for a checkpoint.
+ * clock reads the module's own synchronous export, and the store thread runs maintenance between
+ * its jobs, so the runtime never steps it.
  */
 export class ExpoBinding extends CallBinding {
   private readonly bridge: ExpoTransport;
@@ -74,14 +73,6 @@ export class ExpoBinding extends CallBinding {
         this.bridge.open();
         return this.native.clockRead();
       },
-    };
-  }
-
-  override maintenance(): NativeMaintenance {
-    const maintenance = super.maintenance();
-    return {
-      wake: (reason) => maintenance.wake(reason),
-      step: (frames) => maintenance.step(frames),
     };
   }
 
