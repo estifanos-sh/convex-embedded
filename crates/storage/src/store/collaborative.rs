@@ -194,9 +194,10 @@ impl Txn<'_> {
     }
 
     /// A collaborative field of a stored row as the device holds it: `FieldPending` when no page
-    /// discloses it, or the device has not reached what its page disclosed. A pinned read opens
-    /// the field from the version it reads and keeps nothing, since the resident fields stand
-    /// at the store's newest commit, which a store job may be moving as it reads.
+    /// discloses it, or the device has not reached what its page disclosed. A pinned read takes
+    /// the resident field only when its meta is the one the pinned version holds, since the
+    /// residents stand at the store's newest commit, which a store job may be moving as it reads;
+    /// otherwise it opens the field from the version it reads and keeps nothing.
     pub(super) fn fields_render(
         &self,
         table: &str,
@@ -215,16 +216,31 @@ impl Txn<'_> {
                 row,
                 field,
             })?;
-            let meta = keys
+            let bytes = keys
                 .read(&prefix.meta)?
-                .map(|bytes| {
-                    Meta::decode(&bytes).map_err(|refusal| StorageError::Decode {
-                        expected: "a field's meta",
-                        index: 0,
-                        got: refusal.to_string(),
-                    })
+                .ok_or_else(|| pending(table, row, field))?;
+            let resident = (
+                std::sync::Arc::clone(&identity),
+                table.to_owned(),
+                row.to_owned(),
+                field.to_owned(),
+            );
+            if let Some(held) = self.store().fields.lock().get(&resident) {
+                if held.meta().encode() == bytes {
+                    return if held.meta().ready {
+                        Ok(held.overlay())
+                    } else {
+                        Err(pending(table, row, field))
+                    };
+                }
+            }
+            let meta = Meta::decode(&bytes)
+                .map_err(|refusal| StorageError::Decode {
+                    expected: "a field's meta",
+                    index: 0,
+                    got: refusal.to_string(),
                 })
-                .transpose()?
+                .map(Some)?
                 .filter(|meta| meta.ready)
                 .ok_or_else(|| pending(table, row, field))?;
             let writer = keys.field_replica_read(&identity)?.writer;
