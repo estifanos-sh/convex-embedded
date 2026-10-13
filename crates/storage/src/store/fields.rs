@@ -552,8 +552,10 @@ impl Txn<'_> {
             };
             match answer {
                 // A merged record leaves once every field it wrote has its entry: at once when
-                // the feed brought them first, or when it writes none.
-                Answer::Merge { .. } | Answer::Acked { .. } => {
+                // the feed brought them first, or when it writes none. One answered Head stays
+                // shown, as written, until the deployment's write for each field lands, and leaves
+                // then, archived (`fields_answer`).
+                Answer::Merge { .. } | Answer::Head { .. } | Answer::Acked { .. } => {
                     let mut unsent = unsent;
                     unsent.answered = true;
                     if unsent.left == 0 {
@@ -580,7 +582,7 @@ impl Txn<'_> {
                     Self::reclock(txn, keys, touched, &identity, counter, *clock)?;
                     Ok(false)
                 }
-                Answer::Head { .. } | Answer::None { .. } | Answer::Rejected { .. } => {
+                Answer::None { .. } | Answer::Rejected { .. } => {
                     let writer = keys.field_replica_read(&identity)?.writer;
                     let mut staged = Writes::default();
                     let mut again = false;

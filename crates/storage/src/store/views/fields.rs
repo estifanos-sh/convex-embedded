@@ -100,8 +100,10 @@ impl Fields<'_> {
         self.store.lock().fields_release(field)
     }
 
-    /// A push's answer for one record: a merge waits for the feed; Head, `none` and a refusal
-    /// archive its after-image and take it out of the pending set; `OutOfOrder` has every sent
+    /// A push's answer for one record: a merge waits for the feed; a Head stays shown as written
+    /// until the feed brings the deployment's write for it (`Entry::head_of`), and leaves then,
+    /// its after-image archived; `none` and a refusal archive its after-image and take it out of
+    /// the pending set; `OutOfOrder` has every sent
     /// record past `ready_through` sent again, as it stands, at the next batch; `Clock` has it
     /// and every record after it mint again past `clock`, and sends them again at the next
     /// batch. Answers whether a snapshot had authored it again, so what it

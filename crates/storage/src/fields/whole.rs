@@ -364,6 +364,24 @@ impl Whole {
             .render(&[]))
     }
 
+    /// Archives pending record `counter`'s after-image (§2.7). Answers whether it was pending
+    /// here.
+    fn archive(
+        &mut self,
+        prefix: &Prefix,
+        staged: &mut Writes,
+        writer: Option<Writer>,
+        counter: u64,
+    ) -> Result<bool, StorageError> {
+        if self.records.pending(counter).is_none() {
+            return Ok(false);
+        }
+        let image = self.image(writer, counter)?;
+        staged.put(prefix.archived(counter), image.encode());
+        self.meta.archived += 1;
+        Ok(true)
+    }
+
     /// A record that settled without merging: its after-image archived, and, when it stood in
     /// the overlay, every pending record authored after it doomed, since each stood on its
     /// prediction. Answers whether it was pending here.
@@ -588,6 +606,17 @@ impl Whole {
                     Err(error) => return Err(engine(error)),
                 }
             }
+            // The deployment's write for a record of this replica it answered Head: the record,
+            // shown as written until now, leaves for it.
+            if let (Some(writer), Some((of, counter))) = (author, entry.head_of) {
+                if of == writer && self.archive(prefix, staged, author, counter)? {
+                    own.push(counter);
+                    let tick = self.tick();
+                    self.records.update(prefix, staged, counter, &mut |held| {
+                        held.settled = Some(tick);
+                    });
+                }
+            }
             let mine = match author {
                 Some(writer) if writer == entry.writer => self
                     .records
@@ -607,7 +636,7 @@ impl Whole {
                 seq: entry.seq,
                 writer: entry.writer,
                 counter: entry.counter,
-                head_of: None,
+                head_of: entry.head_of,
                 ops: entry.ops.clone(),
                 own: mine,
             });

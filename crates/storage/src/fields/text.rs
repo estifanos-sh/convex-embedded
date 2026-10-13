@@ -682,16 +682,44 @@ impl Text {
         staged: &mut Writes,
         counter: u64,
     ) -> Result<bool, StorageError> {
+        if !self.archive(keys, prefix, staged, counter)? {
+            return Ok(false);
+        }
+        self.leave(keys, prefix, staged, counter)?;
+        self.repair(keys, prefix, staged)?;
+        Ok(true)
+    }
+
+    /// Archives pending record `counter`'s after-image, the field as the device rendered it right
+    /// after the write (§2.7). Answers whether it was pending here.
+    pub(crate) fn archive(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        staged: &mut Writes,
+        counter: u64,
+    ) -> Result<bool, StorageError> {
         let Some(image) = self.image(keys, prefix, counter)? else {
             return Ok(false);
         };
+        staged.put(prefix.archived(counter), Value::String(image).encode());
+        self.meta.archived += 1;
+        Ok(true)
+    }
+
+    /// Pending record `counter` leaves the overlay: it settled another way than as written.
+    fn leave(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        staged: &mut Writes,
+        counter: u64,
+    ) -> Result<(), StorageError> {
         let settled = self.meta.tick;
         self.meta.tick += 1;
         self.records.update(prefix, staged, counter, &mut |held| {
             held.settled = Some(settled);
         });
-        staged.put(prefix.archived(counter), Value::String(image).encode());
-        self.meta.archived += 1;
         self.meta.dirty = true;
         // A record pending past the refused one stood on it, and its own entry can bring the
         // refused events into the canonical frontier, whose text is then not the canonical copy.
@@ -701,8 +729,7 @@ impl Text {
             Copy::write(prefix.anchor.clone(), &text, staged);
             self.meta.anchor = Some(self.meta.frontier.clone());
         }
-        self.repair(keys, prefix, staged)?;
-        Ok(true)
+        Ok(())
     }
 
     /// With nothing pending the overlay is the canonical state, and the events' only use,
@@ -781,6 +808,14 @@ impl Text {
                     holds: self.meta.seq,
                     answer: entry.seq,
                 });
+            }
+            // The deployment's write for a record of this replica it answered Head: the record,
+            // shown as written until now, leaves for it.
+            if let (Some(writer), Some((of, counter))) = (author, entry.head_of) {
+                if of == writer && self.archive(keys, prefix, &mut page, counter)? {
+                    own.push(counter);
+                    self.leave(keys, prefix, &mut page, counter)?;
+                }
             }
             let mut changes = Vec::with_capacity(entry.ops.len());
             let mut removed = String::new();

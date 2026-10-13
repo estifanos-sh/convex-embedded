@@ -249,7 +249,7 @@ impl Samples {
                         seq,
                         writer,
                         counter: seq,
-                        head_of: None,
+                        head_of: (seq == 2).then_some((writer, 1)),
                         ops: ops.clone(),
                         own,
                     };

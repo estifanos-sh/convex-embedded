@@ -238,6 +238,10 @@ impl Codec {
         for canon in &row.ops {
             canon.write(&mut out);
         }
+        out.option(row.head_of.as_ref(), &mut |out, (writer, counter)| {
+            out.raw(&writer.0);
+            out.u64(*counter);
+        });
         out.option(row.own.as_ref(), &mut |out, own| Self::own(own, out));
         out.finish()
     }
@@ -252,13 +256,15 @@ impl Codec {
         for _ in 0..count {
             ops.push(Canon::read(&mut reader)?);
         }
+        let head_of =
+            reader.option(&mut |reader| Ok((Writer(reader.array::<WRITER>()?), reader.u64()?)))?;
         let own = reader.option(&mut Self::read_own)?;
         reader.finish()?;
         Ok(Row {
             seq,
             writer,
             counter,
-            head_of: None,
+            head_of,
             ops,
             own,
         })
