@@ -415,6 +415,7 @@ export class Mutations {
             localId: fresh.id,
           })),
           reads: reads.rows(),
+          bases: [],
           uploads: effects.uploads.length,
           afterImages: afterImages(
             batchInfo.rootBatch,

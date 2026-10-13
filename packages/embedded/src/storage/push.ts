@@ -17,6 +17,10 @@ export interface Read {
   table: string;
   rowId: string;
 }
+export interface Base {
+  ref: string;
+  seq: number;
+}
 export type Image =
   | {
       content: "value";
@@ -49,6 +53,7 @@ export interface Push {
   localSchedules: string[];
   inserts: Insert[];
   reads: Read[];
+  bases: Base[];
   uploads: number;
   afterImages: Image[];
   revisionCheckpoints: Checkpoint[];
@@ -88,6 +93,16 @@ function readRead(input: Reader): Read {
   const $table = input.str();
   const $rowId = input.str();
   const result: Read = { table: $table, rowId: $rowId };
+  return result;
+}
+function writeBase(out: Writer, value: Base): void {
+  out.str(value.ref);
+  out.i64(value.seq);
+}
+function readBase(input: Reader): Base {
+  const $ref = input.str();
+  const $seq = input.i64();
+  const result: Base = { ref: $ref, seq: $seq };
   return result;
 }
 function writeImage(out: Writer, value: Image): void {
@@ -203,6 +218,10 @@ function writePush(out: Writer, value: Push): void {
   for (const v0 of value.reads) {
     writeRead(out, v0);
   }
+  out.count(value.bases.length);
+  for (const v0 of value.bases) {
+    writeBase(out, v0);
+  }
   out.u32(value.uploads);
   out.count(value.afterImages.length);
   for (const v0 of value.afterImages) {
@@ -227,6 +246,7 @@ function readPush(input: Reader): Push {
   const $localSchedules = input.list(() => input.str());
   const $inserts = input.list(() => readInsert(input));
   const $reads = input.list(() => readRead(input));
+  const $bases = input.list(() => readBase(input));
   const $uploads = input.u32();
   const $afterImages = input.list(() => readImage(input));
   const $revisionCheckpoints = input.list(() => readCheckpoint(input));
@@ -244,6 +264,7 @@ function readPush(input: Reader): Push {
     localSchedules: $localSchedules,
     inserts: $inserts,
     reads: $reads,
+    bases: $bases,
     uploads: $uploads,
     afterImages: $afterImages,
     revisionCheckpoints: $revisionCheckpoints,

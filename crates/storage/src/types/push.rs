@@ -67,6 +67,26 @@ impl Read {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Base {
+    pub r#ref: String,
+    pub seq: i64,
+}
+
+impl Base {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.r#ref);
+        out.i64(self.seq);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            r#ref: input.str()?,
+            seq: input.i64()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Image {
     Value {
         table: String,
@@ -178,6 +198,7 @@ pub struct Push {
     pub local_schedules: Vec<String>,
     pub inserts: Vec<Insert>,
     pub reads: Vec<Read>,
+    pub bases: Vec<Base>,
     pub uploads: u32,
     pub after_images: Vec<Image>,
     pub revision_checkpoints: Vec<Checkpoint>,
@@ -206,6 +227,9 @@ impl Push {
         out.list(&self.reads, &mut |out, v0| {
             v0.encode(out);
         });
+        out.list(&self.bases, &mut |out, v0| {
+            v0.encode(out);
+        });
         out.u32(self.uploads);
         out.list(&self.after_images, &mut |out, v0| {
             v0.encode(out);
@@ -230,6 +254,7 @@ impl Push {
             local_schedules: input.list(&mut |input| input.str())?,
             inserts: input.list(&mut |input| Insert::decode(input))?,
             reads: input.list(&mut |input| Read::decode(input))?,
+            bases: input.list(&mut |input| Base::decode(input))?,
             uploads: input.u32()?,
             after_images: input.list(&mut |input| Image::decode(input))?,
             revision_checkpoints: input.list(&mut |input| Checkpoint::decode(input))?,

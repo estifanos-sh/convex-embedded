@@ -2,6 +2,8 @@
 //! and queues its push, and its rows' collaborative fields rendered from the device's field store
 //! (`crate::fields`).
 
+use std::collections::BTreeMap;
+
 use sequence::{Kind, Writer};
 use value::{Domain, Hasher, Hex, Value};
 
@@ -96,6 +98,79 @@ impl Txn<'_> {
         let counter = self.fields_replica()?.next;
         self.fields_author(counter, mutation, &written)?;
         Ok(())
+    }
+
+    /// The meta of the field at `table`, `row`, `field`, as the transaction stands.
+    fn fields_meta(
+        &self,
+        table: &str,
+        row: &str,
+        field: &str,
+    ) -> Result<Option<Meta>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            let prefix = keys.field_prefix(Place {
+                identity: &identity,
+                table,
+                row,
+                field,
+            })?;
+            keys.read(&prefix.meta)?
+                .map(|bytes| {
+                    Meta::decode(&bytes).map_err(|refusal| StorageError::Decode {
+                        expected: "a field's meta",
+                        index: 0,
+                        got: refusal.to_string(),
+                    })
+                })
+                .transpose()
+        })
+    }
+
+    /// The seq each collaborative field of the rows `reads` names, and each field `writes`
+    /// writes, stands at, by `fieldRef`: the bases the push's run reads its fields at. A field of a
+    /// row this commit inserts has none, since the deployment starts it.
+    pub(super) fn fields_bases(
+        &self,
+        reads: &[crate::push::Read],
+        fresh: &[RowKey],
+        writes: &[FieldWrite],
+    ) -> Result<Vec<crate::push::Base>, StorageError> {
+        let mut places = Vec::new();
+        for read in reads {
+            for field in &self.store().def(&read.table)?.merge_fields {
+                places.push((read.table.clone(), read.row_id.clone(), field.field.clone()));
+            }
+        }
+        places.extend(writes.iter().map(|write| {
+            (
+                write.row.table.clone(),
+                write.row.document_id.clone(),
+                write.field.clone(),
+            )
+        }));
+        let mut bases = BTreeMap::new();
+        for (table, row, field) in places {
+            if fresh
+                .iter()
+                .any(|fresh| fresh.table == table && fresh.document_id == row)
+            {
+                continue;
+            }
+            if let Some(meta) = self.fields_meta(&table, &row, &field)? {
+                bases.insert(
+                    String::from_utf8_lossy(&meta.name).into_owned(),
+                    i64::try_from(meta.seq).unwrap_or(i64::MAX),
+                );
+            }
+        }
+        Ok(bases
+            .into_iter()
+            .map(|(reference, seq)| crate::push::Base {
+                r#ref: reference,
+                seq,
+            })
+            .collect())
     }
 
     /// Whether the device holds the field at all: a row's optional collaborative field it holds

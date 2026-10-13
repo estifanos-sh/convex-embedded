@@ -6,7 +6,9 @@
  *
  * An insert's, schedule's, upload's and revision checkpoint's ordinal is its place in its list,
  * and each names the record's own mutation. A `create` or `retain` checkpoint names the revision
- * by the content address its device gave it, which the replay keeps.
+ * by the content address its device gave it, which the replay keeps. `bases` names, by `fieldRef`,
+ * the seq each collaborative field of a row the run read, and each field it wrote, stood on: the
+ * store fills it in the commit that queues the push, where it holds them.
  */
 export const PUSH_DECLARATION = {
   root: "Push",
@@ -14,6 +16,7 @@ export const PUSH_DECLARATION = {
     Runtime: { fields: { schemaHash: "str", moduleGraphHash: "str", contractId: "str" } },
     Insert: { fields: { table: "str", localId: "str" } },
     Read: { fields: { table: "str", rowId: "str" } },
+    Base: { fields: { ref: "str", seq: "i64" } },
     Image: {
       tag: "content",
       variants: {
@@ -52,6 +55,7 @@ export const PUSH_DECLARATION = {
         localSchedules: "str[]",
         inserts: "Insert[]",
         reads: "Read[]",
+        bases: "Base[]",
         uploads: "u32",
         afterImages: "Image[]",
         revisionCheckpoints: "Checkpoint[]",

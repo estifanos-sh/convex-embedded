@@ -592,14 +592,11 @@ impl Txn<'_> {
             None
         };
         let writes = std::mem::take(&mut batch.field_writes);
-        let fresh = if writes.is_empty() {
-            Vec::new()
-        } else {
-            batch.fresh_ids.clone()
-        };
+        let fresh = batch.fresh_ids.clone();
         let mut result = self.commit(batch, &options)?;
-        if let Some(push) = options.push.take() {
+        if let Some(mut push) = options.push.take() {
             let mutation = push.mutation_id.clone();
+            push.record.bases = self.fields_bases(&push.record.reads, &fresh, &writes)?;
             self.write_push_envelope(push, &result)?;
             self.fields_commit(&mutation, &fresh, &writes)?;
         } else if !writes.is_empty() {

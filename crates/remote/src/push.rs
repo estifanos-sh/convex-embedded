@@ -69,6 +69,9 @@ pub struct PushEnvelope {
     pub inserts: Vec<InsertRef>,
     /// Each row whose collaborative fields its run read without writing.
     pub reads: Vec<(String, String)>,
+    /// The seq each collaborative field of a row its run read, and each field it wrote, stood
+    /// on, by `fieldRef`, as its commit found them.
+    pub bases: Vec<(String, u64)>,
     pub uploads: usize,
     pub after_images: Vec<RevisionCandidate>,
     pub revision_checkpoints: Vec<RevisionCheckpoint>,
@@ -97,6 +100,11 @@ impl PushEnvelope {
                     table: insert.table,
                     local_id: insert.local_id,
                 })
+                .collect(),
+            bases: push
+                .bases
+                .into_iter()
+                .map(|base| (base.r#ref, u64::try_from(base.seq).unwrap_or(0)))
                 .collect(),
             reads: push
                 .reads
@@ -147,18 +155,20 @@ impl PushEnvelope {
                     .map(|image| (image.table.as_str(), image.row_id.as_str())),
             )
             .collect::<Vec<_>>();
-        let bases = record
-            .fields
-            .iter()
-            .map(|write| {
+        let mut named: std::collections::BTreeMap<String, u64> =
+            self.bases.iter().cloned().collect();
+        for write in &record.fields {
+            named.insert(
+                String::from_utf8_lossy(&write.field).into_owned(),
+                write.base,
+            );
+        }
+        let bases = named
+            .into_iter()
+            .map(|(reference, base)| {
                 Json::Object(vec![
-                    (
-                        "ref",
-                        Json::Owned(Value::String(
-                            String::from_utf8_lossy(&write.field).into_owned(),
-                        )),
-                    ),
-                    ("base", Json::Owned(count(write.base))),
+                    ("ref", Json::Owned(Value::String(reference))),
+                    ("base", Json::Owned(count(base))),
                 ])
             })
             .collect();
