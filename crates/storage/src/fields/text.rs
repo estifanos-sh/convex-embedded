@@ -5,7 +5,8 @@
 //! every expected id, and checks the visible root (§2.6), at a cost of the pages its ops touch.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
 use sequence::text::pages::{Builder, Id as PageId, Items, Page, Tree};
@@ -18,6 +19,7 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::copy::Copy;
 use super::meta::{Meta, Pending};
+use super::records::Records;
 use super::writes::Writes;
 use super::Fed;
 use crate::error::StorageError;
@@ -102,6 +104,7 @@ pub(crate) struct Prefix {
     pub(crate) state: Vec<u8>,
     pub(crate) rows: Vec<u8>,
     pub(crate) bases: Vec<u8>,
+    pub(crate) pending: Vec<u8>,
 }
 
 impl Prefix {
@@ -171,6 +174,10 @@ struct Events<'a, 'k> {
     /// The first event of every stored run, ascending: the one index the store needs resident.
     starts: &'a [Lv],
     next: Lv,
+    /// The first read or decode that failed. The walker's port cannot fail, so a run the store
+    /// could not answer reads as an empty deletion standing on nothing, which no merge places,
+    /// and the operation answers this error once the walker returns (`Ranked::check`).
+    failed: Cell<Option<StorageError>>,
 }
 
 impl Events<'_, '_> {
@@ -230,8 +237,8 @@ impl Events<'_, '_> {
         ))
     }
 
-    /// The run holding `version`. The walker's port cannot fail, so a run the store does not
-    /// hold reads as an empty deletion standing on nothing, which no merge places.
+    /// The run holding `version`, or, when the store cannot answer it, a run no merge places,
+    /// with the failure kept for `Ranked::check`.
     fn load(&self, version: Lv) -> (GraphEntry, LogRun<char>) {
         let at = self.starts.partition_point(|start| *start <= version);
         let start = self
@@ -239,30 +246,38 @@ impl Events<'_, '_> {
             .get(at.saturating_sub(1))
             .copied()
             .unwrap_or_default();
-        let bytes = match self.fresh.get(&start) {
-            Some(bytes) => Some(bytes.clone()),
-            None => self.keys.read(&self.prefix.event(start)).ok().flatten(),
+        let read = match self.fresh.get(&start) {
+            Some(bytes) => Ok(Some(Cow::Borrowed(bytes.as_slice()))),
+            None => self
+                .keys
+                .read(&self.prefix.event(start))
+                .map(|bytes| bytes.map(Cow::Owned)),
         };
-        bytes
-            .and_then(|bytes| Self::decode(&bytes).ok())
-            .unwrap_or_else(|| {
-                (
-                    GraphEntry {
-                        start,
-                        end: start + 1,
-                        parents: Vec::new(),
+        let decoded = match read {
+            Ok(Some(bytes)) => Self::decode(&bytes).map_err(|refusal| refused(&refusal)),
+            Ok(None) => Err(broken("an event the field's index names")),
+            Err(error) => Err(error),
+        };
+        decoded.unwrap_or_else(|error| {
+            let first = self.failed.take();
+            self.failed.set(Some(first.unwrap_or(error)));
+            (
+                GraphEntry {
+                    start,
+                    end: start + 1,
+                    parents: Vec::new(),
+                },
+                LogRun {
+                    start,
+                    edit: Event::Delete {
+                        pos: 0,
+                        len: 0,
+                        forward: true,
+                        content: Vec::new(),
                     },
-                    LogRun {
-                        start,
-                        edit: Event::Delete {
-                            pos: 0,
-                            len: 0,
-                            forward: true,
-                            content: Vec::new(),
-                        },
-                    },
-                )
-            })
+                },
+            )
+        })
     }
 }
 
@@ -283,6 +298,13 @@ impl Entries for Events<'_, '_> {
 struct Ranked<'a, 'k> {
     events: Events<'a, 'k>,
     own: &'a BTreeMap<Lv, (Lv, Lv)>,
+}
+
+impl Ranked<'_, '_> {
+    /// The first read the walker's reads hid, now that it has returned.
+    fn check(&self) -> Result<(), StorageError> {
+        self.events.failed.take().map_or(Ok(()), Err)
+    }
 }
 
 impl Source<char> for Ranked<'_, '_> {
@@ -356,6 +378,7 @@ impl Pages for Batched<'_> {
 /// A snapshot being installed an answer page at a time: the tree built so far (its open pages
 /// only, each closed one written as it closes) and the text, which becomes the overlay.
 struct Stage {
+    answer: Vec<u8>,
     seq: u64,
     builder: Builder,
     text: String,
@@ -371,8 +394,11 @@ pub(crate) struct Text {
     view: Branch<Chars>,
     copy: Copy,
     stage: Option<Stage>,
-    /// Pending records a snapshot authored again: what each archives is its write as re-authored.
-    pub(crate) reauthored: HashSet<u64>,
+    /// This writer's records whose events still stand, pending or settled.
+    pub(crate) records: Records,
+    /// Each of those records by its first event: its last, and the place it ranks at among
+    /// concurrent insertions (`Lv::MAX` while pending).
+    own: BTreeMap<Lv, (Lv, Lv)>,
     pub(crate) divergences: u64,
 }
 
@@ -394,6 +420,11 @@ impl Text {
             },
         )?;
         let (copy, text) = Copy::open(keys, prefix.copy_of(meta.generation))?;
+        let records = Records::open(keys, prefix)?;
+        let own = records
+            .all()
+            .map(|(_, held)| (held.first, (held.last, held.place)))
+            .collect();
         let mut field = Self {
             meta,
             starts,
@@ -401,10 +432,11 @@ impl Text {
             view: Branch::new(Chars::default(), Vec::new()),
             copy,
             stage: None,
-            reauthored: HashSet::new(),
+            records,
+            own,
             divergences: 0,
         };
-        field.reset(keys, prefix, text);
+        field.reset(keys, prefix, text)?;
         Ok(field)
     }
 
@@ -416,19 +448,48 @@ impl Text {
                 fresh: &self.fresh,
                 starts: &self.starts,
                 next: self.meta.next,
+                failed: Cell::new(None),
             },
-            own: &self.meta.own,
+            own: &self.own,
         }
     }
 
-    fn reset(&mut self, keys: &Keys<'_>, prefix: &Prefix, text: String) {
+    /// The pending records' last events.
+    fn lasts(&self) -> Vec<Lv> {
+        self.records
+            .all()
+            .filter(|(_, held)| held.pending())
+            .map(|(_, held)| held.last)
+            .collect()
+    }
+
+    /// Merges `heads` into the overlay.
+    fn merge(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        heads: &[Lv],
+    ) -> Result<(), StorageError> {
+        let mut view = std::mem::replace(&mut self.view, Branch::new(Chars::default(), vec![]));
+        let ranked = self.ranked(keys, prefix);
+        view.merge(&ranked, heads);
+        ranked.check()?;
+        self.view = view;
+        Ok(())
+    }
+
+    fn reset(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        text: String,
+    ) -> Result<(), StorageError> {
         self.view = Branch::rooted(Chars::new(text), self.meta.frontier.clone(), self.meta.root);
-        let pending: Vec<Lv> = self.meta.pending.values().map(|held| held.last).collect();
-        if !pending.is_empty() {
-            let mut view = std::mem::replace(&mut self.view, Branch::new(Chars::default(), vec![]));
-            view.merge(&self.ranked(keys, prefix), &pending);
-            self.view = view;
+        let pending = self.lasts();
+        if pending.is_empty() {
+            return Ok(());
         }
+        self.merge(keys, prefix, &pending)
     }
 
     /// The overlay: what a handler reads.
@@ -511,48 +572,81 @@ impl Text {
         staged: &mut Writes,
         counter: u64,
         written: &str,
-    ) -> Option<Vec<Change>> {
+    ) -> Result<Option<Vec<Change>>, StorageError> {
         let base = self.view.content.text.as_str();
         let changes = Diff::text_changes(base, written);
         if changes.is_empty() {
-            return None;
+            return Ok(None);
         }
         let removed = Diff::removed(base, &changes);
         let parents = self.view.version.clone();
         let first = self.meta.next;
-        let last = self.append(prefix, staged, &parents, &changes, &removed)?;
-        self.meta.pending.insert(
+        let Some(last) = self.append(prefix, staged, &parents, &changes, &removed) else {
+            return Ok(None);
+        };
+        self.hold(prefix, staged, counter, first, last, false);
+        self.merge(keys, prefix, &[last])?;
+        Ok(Some(changes))
+    }
+
+    /// Holds pending record `counter`, its events `first..=last`.
+    fn hold(
+        &mut self,
+        prefix: &Prefix,
+        staged: &mut Writes,
+        counter: u64,
+        first: Lv,
+        last: Lv,
+        reauthored: bool,
+    ) {
+        let authored = self.meta.tick;
+        self.meta.tick += 1;
+        self.records.put(
+            prefix,
+            staged,
             counter,
             Pending {
+                first,
                 last,
+                place: Lv::MAX,
+                reauthored,
+                authored,
                 ..Pending::default()
             },
         );
-        self.meta.own.insert(first, (last, Lv::MAX));
-        let mut view = std::mem::replace(&mut self.view, Branch::new(Chars::default(), vec![]));
-        view.merge(&self.ranked(keys, prefix), &[last]);
-        self.view = view;
-        Some(changes)
+        self.own.insert(first, (last, Lv::MAX));
     }
 
     /// The version holding the canonical frontier and the pending records `keep` admits.
-    fn version(&self, keys: &Keys<'_>, prefix: &Prefix, keep: impl Fn(u64) -> bool) -> Vec<Lv> {
+    fn version(
+        &self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        keep: impl Fn(u64) -> bool,
+    ) -> Result<Vec<Lv>, StorageError> {
         let mut heads = self.meta.frontier.clone();
         heads.extend(
-            self.meta
-                .pending
-                .iter()
-                .filter(|(counter, _)| keep(**counter))
+            self.records
+                .all()
+                .filter(|(counter, held)| held.pending() && keep(*counter))
                 .map(|(_, held)| held.last),
         );
         let ranked = self.ranked(keys, prefix);
-        History::new(&ranked.events).dominators(&heads)
+        let version = History::new(&ranked.events).dominators(&heads);
+        ranked.check()?;
+        Ok(version)
     }
 
-    fn render(&self, keys: &Keys<'_>, prefix: &Prefix, version: &[Lv]) -> Option<String> {
+    fn render(
+        &self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        version: &[Lv],
+    ) -> Result<Option<String>, StorageError> {
         let content: Vec<char> = self.view.content.text.chars().collect();
+        let ranked = self.ranked(keys, prefix);
         let rendered = Walker::render(
-            &self.ranked(keys, prefix),
+            &ranked,
             &self.view.version,
             &content,
             Length::Rooted {
@@ -560,8 +654,9 @@ impl Text {
                 root: self.meta.root,
             },
             version,
-        )?;
-        Some(rendered.into_iter().collect())
+        );
+        ranked.check()?;
+        Ok(rendered.map(|rendered| rendered.into_iter().collect()))
     }
 
     /// Pending record `counter`'s write on the overlay as it stands now: the changes from the
@@ -573,13 +668,13 @@ impl Text {
         prefix: &Prefix,
         counter: u64,
     ) -> Result<Vec<Change>, StorageError> {
-        let before = self.version(keys, prefix, |held| held < counter);
-        let after = self.version(keys, prefix, |held| held <= counter);
+        let before = self.version(keys, prefix, |held| held < counter)?;
+        let after = self.version(keys, prefix, |held| held <= counter)?;
         let before = self
-            .render(keys, prefix, &before)
+            .render(keys, prefix, &before)?
             .ok_or_else(|| broken("a pending record's base did not render"))?;
         let after = self
-            .render(keys, prefix, &after)
+            .render(keys, prefix, &after)?
             .ok_or_else(|| broken("a pending record's write did not render"))?;
         Ok(Diff::text_changes(&before, &after))
     }
@@ -591,10 +686,10 @@ impl Text {
         prefix: &Prefix,
         counter: u64,
     ) -> Result<Option<String>, StorageError> {
-        let Some(held) = self.meta.pending.get(&counter) else {
+        let Some(held) = self.records.pending(counter) else {
             return Ok(None);
         };
-        self.render(keys, prefix, &[held.last])
+        self.render(keys, prefix, &[held.last])?
             .map(Some)
             .ok_or_else(|| broken("a record's after-image"))
     }
@@ -609,40 +704,18 @@ impl Text {
         staged: &mut Writes,
         counter: u64,
     ) -> Result<bool, StorageError> {
-        self.reauthored.remove(&counter);
         let Some(image) = self.image(keys, prefix, counter)? else {
             return Ok(false);
         };
-        self.meta.pending.remove(&counter);
+        let settled = self.meta.tick;
+        self.meta.tick += 1;
+        self.records.update(prefix, staged, counter, &mut |held| {
+            held.settled = Some(settled);
+        });
         staged.put(prefix.archived(counter), Value::String(image).encode());
         self.meta.archived += 1;
         self.meta.dirty = true;
         self.repair(keys, prefix, staged)?;
-        Ok(true)
-    }
-
-    /// Pending record `counter`, never sent, leaves the overlay: the overlay is rebuilt from the
-    /// canonical text and the records still pending. Its events stay in the log, unreached,
-    /// until the next re-root drops them. Answers whether it was pending here.
-    pub(crate) fn withdraw(
-        &mut self,
-        keys: &Keys<'_>,
-        prefix: &Prefix,
-        staged: &mut Writes,
-        counter: u64,
-    ) -> Result<bool, StorageError> {
-        let Some(held) = self.meta.pending.remove(&counter) else {
-            return Ok(false);
-        };
-        self.meta.own.retain(|_, (last, _)| *last != held.last);
-        self.reauthored.remove(&counter);
-        self.meta.dirty = true;
-        if self.meta.pending.is_empty() {
-            self.repair(keys, prefix, staged)?;
-        } else {
-            let canonical = self.copy_text(keys)?;
-            self.reset(keys, prefix, canonical);
-        }
         Ok(true)
     }
 
@@ -658,7 +731,7 @@ impl Text {
         prefix: &Prefix,
         staged: &mut Writes,
     ) -> Result<(), StorageError> {
-        if !self.meta.pending.is_empty() || (self.meta.next == 0 && !self.meta.dirty) {
+        if self.records.count() > 0 || (self.meta.next == 0 && !self.meta.dirty) {
             return Ok(());
         }
         let text = if self.meta.dirty {
@@ -675,7 +748,8 @@ impl Text {
         self.fresh.clear();
         self.meta.next = 0;
         self.meta.frontier = Vec::new();
-        self.meta.own.clear();
+        self.records.clear(prefix, staged);
+        self.own.clear();
         self.meta.root = self.meta.count;
         self.meta.dirty = false;
         self.view = Branch::rooted(Chars::new(text), Vec::new(), self.meta.root);
@@ -732,24 +806,33 @@ impl Text {
                 self.copy.apply(keys, &change)?;
                 changes.push(change);
             }
-            let mine =
-                author == Some(entry.writer) && self.meta.pending.contains_key(&entry.counter);
-            if mine {
+            let mine = match author {
+                Some(writer) if writer == entry.writer => self
+                    .records
+                    .pending(entry.counter)
+                    .map(|held| (held.first, held.last)),
+                _ => None,
+            };
+            if let Some((first, last)) = mine {
                 own.push(entry.counter);
-                self.reauthored.remove(&entry.counter);
-                if let Some(held) = self.meta.pending.remove(&entry.counter) {
-                    let next = self.meta.next;
-                    if let Some((_, (_, place))) = self.meta.own.range_mut(..=held.last).next_back()
-                    {
-                        *place = next;
-                    }
-                    let mut both = self.meta.frontier.clone();
-                    both.push(held.last);
-                    let ranked = self.ranked(keys, prefix);
-                    self.meta.frontier = History::new(&ranked.events).dominators(&both);
+                let (next, settled) = (self.meta.next, self.meta.tick);
+                self.meta.tick += 1;
+                self.records
+                    .update(prefix, &mut page, entry.counter, &mut |held| {
+                        held.place = next;
+                        held.settled = Some(settled);
+                    });
+                if let Some((_, place)) = self.own.get_mut(&first) {
+                    *place = next;
                 }
+                let mut both = self.meta.frontier.clone();
+                both.push(last);
+                let ranked = self.ranked(keys, prefix);
+                let frontier = History::new(&ranked.events).dominators(&both);
+                ranked.check()?;
+                self.meta.frontier = frontier;
             } else {
-                if !self.meta.pending.is_empty() {
+                if self.records.count() > 0 {
                     self.meta.dirty = true;
                     self.meta.moved = true;
                 }
@@ -779,9 +862,7 @@ impl Text {
         self.meta.count = tree.count();
         drop(tree);
         if !merged.is_empty() {
-            let mut view = std::mem::replace(&mut self.view, Branch::new(Chars::default(), vec![]));
-            view.merge(&self.ranked(keys, prefix), &merged);
-            self.view = view;
+            self.merge(keys, prefix, &merged)?;
         }
         // The repair reads the canonical text through the copy's unwritten chunks, and drops the
         // events after the page's own.
@@ -844,19 +925,20 @@ impl Text {
         }
     }
 
-    /// Stage one answer page of a snapshot at `seq` (§3.4, §4.1), its leaf pages in visible
-    /// order: the pages it closes are written under the field's next generation, and only the
-    /// tree's open pages and the text stay in memory. The last page (`root` given) finishes the
-    /// tree, checks `root`, and writes the text copy, switches the field to the new generation,
-    /// drops the old one and carries the pending records over; the feed then continues from
-    /// `seq`. `held` are the pending records the snapshot holds, as its open answered. Answers,
-    /// on the last page, the records it holds, or `Err` with a root that did not check, the
-    /// staged generation cleared.
+    /// Stage one page of snapshot answer `answer` at `seq` (§3.4, §4.1), its leaf pages in
+    /// visible order: the pages it closes are written under the field's next generation, and
+    /// only the tree's open pages and the text stay in memory. The last page (`root` given)
+    /// finishes the tree, checks `root`, and writes the text copy, switches the field to the new
+    /// generation, drops the old one and carries the pending records over; the feed then
+    /// continues from `seq`. `held` are the pending records the snapshot holds, as its open
+    /// answered. Answers, on the last page, the records it holds, or `Err` with a root that did
+    /// not check, the staged generation cleared.
     #[expect(clippy::too_many_arguments, reason = "an answer page's whole place")]
     pub(crate) fn stage(
         &mut self,
         prefix: &Prefix,
         staged: &mut Writes,
+        answer: &[u8],
         seq: u64,
         pages: &[Vec<u8>],
         root: Option<[u8; 32]>,
@@ -864,10 +946,15 @@ impl Text {
         records: &dyn Fn(u64) -> Result<Vec<Change>, StorageError>,
     ) -> Result<Result<Option<Vec<u64>>, String>, StorageError> {
         let next = self.meta.generation.wrapping_add(1);
-        if self.stage.as_ref().is_none_or(|stage| stage.seq != seq) {
+        if self
+            .stage
+            .as_ref()
+            .is_none_or(|stage| stage.answer != answer || stage.seq != seq)
+        {
             // A new answer clears whatever an earlier one staged (P5).
             prefix.clear(next, staged);
             self.stage = Some(Stage {
+                answer: answer.to_vec(),
                 seq,
                 builder: Builder::default(),
                 text: String::new(),
@@ -916,7 +1003,6 @@ impl Text {
         self.starts.clear();
         self.fresh.clear();
         self.meta.next = 0;
-        self.meta.own.clear();
         let (overlay, last, held) = self.reauthor(prefix, staged, held, &whole, records)?;
         self.meta.dirty = last.is_some();
         self.view = Branch::rooted(
@@ -943,10 +1029,13 @@ impl Text {
         let mut overlay = Chars::new(text.to_owned());
         let mut parents: Vec<Lv> = Vec::new();
         let mut held = Vec::new();
-        let counters: Vec<u64> = self.meta.pending.keys().copied().collect();
+        let placed: BTreeSet<u64> = placed.iter().copied().collect();
+        let counters = self.records.counters();
+        // Every record's events stood on the generation this replaces.
+        self.records.clear(prefix, staged);
+        self.own.clear();
         for counter in counters {
             if placed.contains(&counter) {
-                self.meta.pending.remove(&counter);
                 held.push(counter);
                 continue;
             }
@@ -968,18 +1057,8 @@ impl Text {
             }
             let first = self.meta.next;
             if let Some(last) = self.append(prefix, staged, &parents, &changes, &removed) {
-                self.meta.pending.insert(
-                    counter,
-                    Pending {
-                        last,
-                        ..Pending::default()
-                    },
-                );
-                self.meta.own.insert(first, (last, Lv::MAX));
-                self.reauthored.insert(counter);
+                self.hold(prefix, staged, counter, first, last, true);
                 parents = vec![last];
-            } else {
-                self.meta.pending.remove(&counter);
             }
         }
         Ok((overlay.text, parents.first().copied(), held))

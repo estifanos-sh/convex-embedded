@@ -1,12 +1,13 @@
 //! A field of any kind but a plain text on the device (protocol §4.1, §4.4): its canonical state
 //! whole, as the inline bounds keep it (`fits`: 1 MiB, 8,192 items), the canonical entries since
-//! the oldest base a pending record stands on, and the canonical state at each such base. The
+//! the oldest base a record it keeps stands on, and the canonical state at each such base. The
 //! overlay is canonical(S) with the live pending records folded in through their lanes (§2.8): a
 //! record authored on a refused one's prediction is doomed and leaves the overlay, though it
 //! stays pending until it settles and its base stays pinned. Each answer page applies its ops by
 //! visible rank, every expected id checked, and checks the field's root once.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::ops::Bound;
 
 use sequence::{Diff, Edit, Entry, Fix, Lanes, Own, Pager, Row, State, Writer, VIEW};
@@ -14,6 +15,8 @@ use value::Value;
 
 use super::codec::Codec;
 use super::meta::{Meta, Pending};
+use super::records::Records;
+use super::renames::Renames;
 use super::text::{engine, Prefix};
 use super::writes::Writes;
 use super::Fed;
@@ -32,15 +35,28 @@ fn refused(refusal: &value::Refusal) -> StorageError {
     StorageError::Invariant(format!("a field's stored bytes: {refusal}"))
 }
 
-/// A field of a kind other than plain text, resident.
+/// A field of a kind other than plain text, resident: beside its canonical state, the records it
+/// keeps, and the overlay with the repairs its fold made, kept current as records are authored.
 pub(crate) struct Whole {
     pub(crate) meta: Meta,
     canonical: State,
-    /// The canonical entries past the oldest base a pending record stands on, in seq order.
+    /// The canonical entries past the oldest base a record it keeps stands on, in seq order.
     rows: Vec<Row>,
-    /// The canonical state at each base a pending record stands on.
+    /// The canonical state at each base a record it keeps stands on.
     bases: BTreeMap<u64, State>,
+    pub(crate) records: Records,
     view: State,
+    fixes: Vec<Fix>,
+    stage: Option<Stage>,
+}
+
+/// A snapshot being installed an answer page at a time (§3.4): the state its ops have built so
+/// far, which the field's inline bounds keep whole.
+struct Stage {
+    answer: Vec<u8>,
+    seq: u64,
+    state: State,
+    index: u32,
 }
 
 impl Whole {
@@ -87,9 +103,12 @@ impl Whole {
             canonical,
             rows,
             bases,
+            records: Records::open(keys, prefix)?,
             view,
+            fixes: Vec::new(),
+            stage: None,
         };
-        field.view = field.fold(writer, &|_| true)?.0;
+        field.refresh(writer)?;
         Ok(field)
     }
 
@@ -99,19 +118,24 @@ impl Whole {
         prefix: &[u8],
         visit: &mut dyn FnMut(u64, &[u8]),
     ) -> Result<(), StorageError> {
+        let mut malformed = false;
         keys.visit(
             Bound::Included(prefix),
             Bound::Excluded(Prefix::end(prefix).as_slice()),
             lsm::Order::Asc,
             usize::MAX,
-            &mut |key, bytes| {
-                let seq = key
-                    .get(prefix.len()..)
-                    .and_then(|rest| <[u8; 8]>::try_from(rest).ok())
-                    .map_or(0, u64::from_be_bytes);
-                visit(seq, bytes);
+            &mut |key, bytes| match key
+                .get(prefix.len()..)
+                .and_then(|rest| <[u8; 8]>::try_from(rest).ok())
+            {
+                Some(seq) => visit(u64::from_be_bytes(seq), bytes),
+                None => malformed = true,
             },
-        )
+        )?;
+        if malformed {
+            return Err(broken("a key past its seq"));
+        }
+        Ok(())
     }
 
     /// The overlay as a handler reads it.
@@ -127,25 +151,27 @@ impl Whole {
         Pager::default().root(&self.canonical)
     }
 
-    /// The pending records the overlay folds: every one but those authored, transitively, on a
-    /// refused record's prediction, whose ranks mean nothing without it (§2.8).
+    /// The field's next tick.
+    const fn tick(&mut self) -> u64 {
+        let tick = self.meta.tick;
+        self.meta.tick += 1;
+        tick
+    }
+
+    /// The pending records the overlay folds: every one but the doomed, those authored, directly
+    /// or through others, on a refused record's prediction, whose ranks mean nothing without it
+    /// (§2.8).
     fn live(&self) -> Vec<(u64, &Pending)> {
-        let mut doomed: BTreeSet<u64> = self.meta.refused.iter().copied().collect();
-        let mut live = Vec::new();
-        for (counter, pending) in &self.meta.pending {
-            if pending.deps.iter().any(|dep| doomed.contains(dep)) {
-                doomed.insert(*counter);
-            } else {
-                live.push((*counter, pending));
-            }
-        }
-        live
+        self.records
+            .all()
+            .filter(|(_, held)| held.pending() && held.doomed.is_none())
+            .collect()
     }
 
     /// The seq the branch starts past (§4.4's floor fixpoint): below every given record's base,
     /// and every base an own entry it replays as authored stood on.
-    fn chain<'p>(&self, pending: impl Iterator<Item = &'p Pending>) -> Option<u64> {
-        let mut chain = pending.map(|held| held.base).min()?;
+    fn chain<'p>(&self, records: impl Iterator<Item = &'p Pending>) -> Option<u64> {
+        let mut chain = records.map(|held| held.base).min()?;
         for row in self.rows.iter().rev() {
             if row.seq <= chain {
                 break;
@@ -168,19 +194,28 @@ impl Whole {
         }
     }
 
-    /// canonical(S) with the live pending records `keep` admits folded in, and the repairs the
-    /// fold made.
+    /// The overlay and its repairs, folded again from the canonical state.
+    fn refresh(&mut self, writer: Option<Writer>) -> Result<(), StorageError> {
+        let (view, fixes) = self.fold(writer, None, &self.live())?;
+        self.view = view;
+        self.fixes = fixes;
+        Ok(())
+    }
+
+    /// The canonical state at seq `at` (as it stands when `None`) with `records` folded in, and
+    /// the repairs the fold made.
     /// A record whose prediction names what the fold no longer holds (the record it stood on
-    /// went another way) leaves the overlay as a doomed one does, and the fold runs again
-    /// without it: at most once a pending record.
+    /// went another way) leaves the fold as a doomed one does, and the fold runs again without
+    /// it: at most once a record.
     fn fold(
         &self,
         writer: Option<Writer>,
-        keep: &dyn Fn(u64) -> bool,
+        at: Option<u64>,
+        records: &[(u64, &Pending)],
     ) -> Result<(State, Vec<Fix>), StorageError> {
         let mut skip = BTreeSet::new();
         loop {
-            match self.attempt(writer, keep, &skip)? {
+            match self.attempt(writer, at, records, &skip)? {
                 Ok(folded) => return Ok(folded),
                 Err(counter) => {
                     skip.insert(counter);
@@ -189,34 +224,47 @@ impl Whole {
         }
     }
 
-    /// One fold, or the pending record it could not place.
+    /// One fold, or the record it could not place.
     fn attempt(
         &self,
         writer: Option<Writer>,
-        keep: &dyn Fn(u64) -> bool,
+        at: Option<u64>,
+        records: &[(u64, &Pending)],
         skip: &BTreeSet<u64>,
     ) -> Result<Result<(State, Vec<Fix>), u64>, StorageError> {
-        let live: Vec<(u64, &Pending)> = self
-            .live()
-            .into_iter()
-            .filter(|(counter, _)| keep(*counter) && !skip.contains(counter))
+        let records: Vec<(u64, &Pending)> = records
+            .iter()
+            .filter(|(counter, _)| !skip.contains(counter))
+            .copied()
             .collect();
-        let (Some(writer), Some(floor)) = (writer, self.chain(live.iter().map(|(_, held)| *held)))
+        let mut state = match at {
+            Some(seq) => self
+                .bases
+                .get(&seq)
+                .ok_or_else(|| broken("no pinned base"))?
+                .clone(),
+            None => self.canonical.clone(),
+        };
+        let (Some(writer), Some(floor)) =
+            (writer, self.chain(records.iter().map(|(_, held)| *held)))
         else {
-            return Ok(Ok((self.canonical.clone(), Vec::new())));
+            return Ok(Ok((state, Vec::new())));
         };
         let start = self
             .bases
             .get(&floor)
             .ok_or_else(|| broken("no pinned base"))?;
         let mut lanes = Lanes::new(start, writer);
-        for row in self.rows.iter().filter(|row| row.seq > floor) {
+        for row in self
+            .rows
+            .iter()
+            .filter(|row| row.seq > floor && at.is_none_or(|at| row.seq <= at))
+        {
             lanes.row(row);
         }
-        let mut state = self.canonical.clone();
         let mut fixes = Vec::new();
         let mut scratch = Vec::new();
-        for (counter, pending) in live {
+        for (counter, pending) in records {
             let folded = lanes.integrate(
                 &mut state,
                 &Self::own(writer, counter, pending),
@@ -237,7 +285,9 @@ impl Whole {
 
     /// The handler's write on the device: the edits from the overlay to `written`, minting
     /// `writer`'s clock from `clock`, kept as pending record `counter`. Answers them, none when
-    /// `written` is the overlay.
+    /// `written` is the overlay. The record stands on the whole overlay, so it folds onto the
+    /// overlay alone: the authoring costs the value and the record, never the records pending
+    /// before it.
     pub(crate) fn edit(
         &mut self,
         prefix: &Prefix,
@@ -247,12 +297,10 @@ impl Whole {
         writer: Writer,
         clock: u64,
     ) -> Result<Option<Vec<Edit>>, StorageError> {
-        let (view, fixes) = self.fold(Some(writer), &|_| true)?;
-        let edits = Diff::edits(&view, written, writer, clock).map_err(engine)?;
+        let edits = Diff::edits(&self.view, written, writer, clock).map_err(engine)?;
         if edits.is_empty() {
             return Ok(None);
         }
-        let deps = self.live().iter().map(|(held, _)| *held).collect();
         let seq = self.meta.seq;
         if !self.bases.contains_key(&seq) {
             staged.put(
@@ -261,29 +309,64 @@ impl Whole {
             );
             self.bases.insert(seq, self.canonical.clone());
         }
-        self.meta.pending.insert(
-            counter,
-            Pending {
-                base: seq,
-                clock,
-                edits: edits.clone(),
-                fixes,
-                deps,
-                ..Pending::default()
-            },
-        );
-        self.view = self.fold(Some(writer), &|_| true)?.0;
+        let authored = self.tick();
+        let record = Pending {
+            base: seq,
+            clock,
+            edits: edits.clone(),
+            fixes: self.fixes.clone(),
+            authored,
+            ..Pending::default()
+        };
+        // Lanes pinned at the overlay hold it as their placeholders, so the record's ranks are
+        // theirs and it renders as written, and the sequencer's laws settle it as any fold does.
+        // Its stored repairs are already in the overlay, so this integration replays none.
+        let mut view = self.view.clone();
+        let mut fixes = Vec::new();
+        Lanes::new(&self.view, writer)
+            .integrate(
+                &mut view,
+                &Own {
+                    fixes: Vec::new(),
+                    ..Self::own(writer, counter, &record)
+                },
+                VIEW + counter,
+                true,
+                Some(None),
+                &mut Vec::new(),
+                &mut fixes,
+            )
+            .map_err(engine)?;
+        self.view = view;
+        self.fixes.extend(fixes);
+        self.records.put(prefix, staged, counter, record);
         Ok(Some(edits))
     }
 
-    /// The field as the device rendered it right after pending record `counter`'s write.
+    /// The field as the device rendered it right after record `counter`'s write: the canonical
+    /// state it was authored on, with every record that stood in the overlay then and its own
+    /// write folded in, whether or not those records have settled or been doomed since.
     fn image(&self, writer: Option<Writer>, counter: u64) -> Result<Value, StorageError> {
-        Ok(self.fold(writer, &|held| held <= counter)?.0.render(&[]))
+        let record = self
+            .records
+            .get(counter)
+            .ok_or_else(|| broken("a record's after-image"))?;
+        let mut records: Vec<(u64, &Pending)> = self
+            .records
+            .all()
+            .take_while(|(held, _)| *held < counter)
+            .filter(|(_, held)| held.stood(record.authored))
+            .collect();
+        records.push((counter, record));
+        Ok(self
+            .fold(writer, Some(record.base), &records)?
+            .0
+            .render(&[]))
     }
 
-    /// A record that settled without merging leaves the pending set, its after-image archived;
-    /// every pending record authored on its prediction leaves the overlay. Answers whether it
-    /// was pending here.
+    /// A record that settled without merging: its after-image archived, and, when it stood in
+    /// the overlay, every pending record authored after it doomed, since each stood on its
+    /// prediction. Answers whether it was pending here.
     pub(crate) fn refuse(
         &mut self,
         prefix: &Prefix,
@@ -291,55 +374,81 @@ impl Whole {
         writer: Option<Writer>,
         counter: u64,
     ) -> Result<bool, StorageError> {
-        if !self.meta.pending.contains_key(&counter) {
+        let Some(record) = self.records.pending(counter) else {
             return Ok(false);
-        }
+        };
+        let live = record.doomed.is_none();
         let image = self.image(writer, counter)?;
-        self.meta.pending.remove(&counter);
-        self.meta.refused.push(counter);
+        let tick = self.tick();
+        self.records.update(prefix, staged, counter, &mut |held| {
+            held.settled = Some(tick);
+        });
+        if live {
+            let doomed: Vec<u64> = self
+                .records
+                .after(counter)
+                .filter(|(_, held)| held.pending() && held.doomed.is_none())
+                .map(|(held, _)| held)
+                .collect();
+            for held in doomed {
+                self.records
+                    .update(prefix, staged, held, &mut |held| held.doomed = Some(tick));
+            }
+        }
         staged.put(prefix.archived(counter), image.encode());
         self.meta.archived += 1;
         self.forget(prefix, staged);
-        self.view = self.fold(writer, &|_| true)?.0;
+        self.refresh(writer)?;
         Ok(true)
     }
 
-    /// Pending record `counter`, never sent, leaves the pending set and the overlay. Answers
-    /// whether it was pending here.
-    pub(crate) fn withdraw(
+    /// Records `moved` (each counter with its write's first clock as authored again) take
+    /// their new clocks, and every id they minted is renamed in what they and the records after
+    /// them name; the overlay is folded again.
+    pub(crate) fn reclock(
         &mut self,
         prefix: &Prefix,
         staged: &mut Writes,
         writer: Option<Writer>,
-        counter: u64,
-    ) -> Result<bool, StorageError> {
-        if self.meta.pending.remove(&counter).is_none() {
-            return Ok(false);
+        moved: &[(u64, u64)],
+        renames: &Renames,
+    ) -> Result<(), StorageError> {
+        for (counter, clock) in moved {
+            self.records.update(prefix, staged, *counter, &mut |held| {
+                held.clock = *clock;
+                renames.edits(&mut held.edits);
+                renames.fixes(&mut held.fixes);
+            });
         }
-        self.forget(prefix, staged);
-        self.view = self.fold(writer, &|_| true)?.0;
-        Ok(true)
+        self.refresh(writer)
     }
 
-    /// Drops what no branch can start from again: the bases below the floor and the entries at
-    /// or below it, and the refusals no pending record stands on.
+    /// Drops what nothing replays again: the settled records no pending record's after-image
+    /// replays (each pending record authored after one and before it settled), the bases below
+    /// the floor of what is left, and the entries at or below it.
     fn forget(&mut self, prefix: &Prefix, staged: &mut Writes) {
-        let deps: BTreeSet<u64> = self
-            .meta
-            .pending
-            .values()
-            .flat_map(|held| held.deps.iter().copied())
-            .collect();
-        self.meta.refused.retain(|counter| deps.contains(counter));
+        let mut oldest: Option<u64> = None;
+        let mut gone = Vec::new();
+        for (counter, held) in self.records.all().rev() {
+            if held.pending() {
+                oldest = Some(oldest.map_or(held.authored, |tick| tick.min(held.authored)));
+            } else if oldest.is_none_or(|tick| held.settled.is_some_and(|settled| settled <= tick))
+            {
+                gone.push(counter);
+            }
+        }
+        for counter in gone {
+            self.records.remove(prefix, staged, counter);
+        }
         let floor = self
-            .chain(self.meta.pending.values())
+            .chain(self.records.all().map(|(_, held)| held))
             .unwrap_or(self.meta.seq);
-        let gone: Vec<u64> = self.bases.range(..floor).map(|(seq, _)| *seq).collect();
-        for seq in gone {
+        let below: Vec<u64> = self.bases.range(..floor).map(|(seq, _)| *seq).collect();
+        for seq in below {
             self.bases.remove(&seq);
             staged.delete(Prefix::at(&prefix.bases, seq));
         }
-        if self.meta.pending.is_empty() {
+        if self.records.all().next().is_none() {
             for seq in std::mem::take(&mut self.bases).into_keys() {
                 staged.delete(Prefix::at(&prefix.bases, seq));
             }
@@ -348,6 +457,104 @@ impl Whole {
         for row in self.rows.drain(..kept) {
             staged.delete(Prefix::at(&prefix.rows, row.seq));
         }
+    }
+
+    /// Stage one page of snapshot answer `answer` at `seq` (§3.4): each page an entry of the
+    /// ops that build the field's visible state from empty, applied in order to a state held
+    /// until the last page (`root` given), which checks `root` and installs it: the canonical
+    /// state, its entries and bases dropped, and the pending records carried over (§2.7), those
+    /// in `held` leaving and every other one authored again as written on the snapshot. Answers,
+    /// on the last page, the records it holds, or `Err` with what did not check, nothing staged.
+    #[expect(clippy::too_many_arguments, reason = "an answer page's whole place")]
+    pub(crate) fn stage(
+        &mut self,
+        prefix: &Prefix,
+        staged: &mut Writes,
+        writer: Option<Writer>,
+        answer: &[u8],
+        seq: u64,
+        pages: &[Vec<u8>],
+        root: Option<[u8; 32]>,
+        held: &[u64],
+    ) -> Result<Result<Option<Vec<u64>>, String>, StorageError> {
+        if self
+            .stage
+            .as_ref()
+            .is_none_or(|stage| stage.answer != answer || stage.seq != seq)
+        {
+            self.stage = Some(Stage {
+                answer: answer.to_vec(),
+                seq,
+                state: State::new(self.meta.kind.clone()),
+                index: 0,
+            });
+        }
+        let stage = self.stage.as_mut().ok_or_else(|| broken("a stage"))?;
+        for bytes in pages {
+            let entry = Entry::decode(bytes).map_err(|refusal| refused(&refusal))?;
+            for canon in &entry.ops {
+                match stage.state.apply(canon, (seq, stage.index)) {
+                    Ok(()) => stage.index += 1,
+                    Err(sequence::Error::Mismatch(what)) => {
+                        self.stage = None;
+                        return Ok(Err(what));
+                    }
+                    Err(error) => return Err(engine(error)),
+                }
+            }
+        }
+        let Some(root) = root else {
+            return Ok(Ok(None));
+        };
+        let Stage { state, .. } = self.stage.take().ok_or_else(|| broken("a stage"))?;
+        if Pager::default().root(&state) != root {
+            return Ok(Err("the snapshot's root".to_owned()));
+        }
+        staged.put(prefix.state.clone(), Codec::state(&state));
+        staged.range(prefix.rows.clone(), Prefix::end(&prefix.rows));
+        staged.range(prefix.bases.clone(), Prefix::end(&prefix.bases));
+        self.rows.clear();
+        self.bases.clear();
+        self.canonical = state;
+        self.meta.seq = seq;
+        let placed: BTreeSet<u64> = held.iter().copied().collect();
+        let pending: Vec<(u64, Pending)> = self
+            .records
+            .all()
+            .filter(|(_, record)| record.pending())
+            .map(|(counter, record)| (counter, record.clone()))
+            .collect();
+        self.records.clear(prefix, staged);
+        let mut held = Vec::new();
+        for (counter, record) in pending {
+            if placed.contains(&counter) {
+                held.push(counter);
+                continue;
+            }
+            let authored = self.tick();
+            self.records.put(
+                prefix,
+                staged,
+                counter,
+                Pending {
+                    base: seq,
+                    clock: record.clock,
+                    edits: record.edits,
+                    authored,
+                    reauthored: true,
+                    ..Pending::default()
+                },
+            );
+        }
+        if self.records.count() > 0 {
+            staged.put(
+                Prefix::at(&prefix.bases, seq),
+                Codec::state(&self.canonical),
+            );
+            self.bases.insert(seq, self.canonical.clone());
+        }
+        self.refresh(writer)?;
+        Ok(Ok(Some(held)))
     }
 
     /// Install one answer page of canonical entries (§4.1): apply each entry's ops by visible
@@ -383,15 +590,19 @@ impl Whole {
             }
             let mine = match author {
                 Some(writer) if writer == entry.writer => self
-                    .meta
-                    .pending
-                    .remove(&entry.counter)
-                    .map(|pending| Self::own(writer, entry.counter, &pending)),
+                    .records
+                    .pending(entry.counter)
+                    .map(|pending| Self::own(writer, entry.counter, pending)),
                 _ => None,
             };
             if mine.is_some() {
                 own.push(entry.counter);
-            } else if !self.meta.pending.is_empty() {
+                let tick = self.tick();
+                self.records
+                    .update(prefix, staged, entry.counter, &mut |held| {
+                        held.settled = Some(tick);
+                    });
+            } else if self.records.count() > 0 {
                 self.meta.moved = true;
             }
             rows.push(Row {
@@ -417,7 +628,7 @@ impl Whole {
             self.rows.push(row);
         }
         self.forget(prefix, staged);
-        self.view = self.fold(author, &|_| true)?.0;
+        self.refresh(author)?;
         Ok(Fed::Applied { seq, own })
     }
 }

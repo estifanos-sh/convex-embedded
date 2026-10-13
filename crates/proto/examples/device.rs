@@ -203,14 +203,11 @@ impl Device {
         });
         let fields = self.store.fields();
         fields.hold(field, 0, None).map_err(failed)?;
+        // The harness opens one snapshot of a field at a time and reads it through before the
+        // next, so the seq it pins names the answer.
+        let seq = command["seq"].as_u64().unwrap_or(0);
         let staged = fields
-            .stage(
-                field,
-                command["seq"].as_u64().unwrap_or(0),
-                &pages,
-                root,
-                &held,
-            )
+            .stage(field, &seq.to_be_bytes(), seq, &pages, root, &held)
             .map_err(failed)?;
         self.maintain().map_err(failed)?;
         let held = staged?;

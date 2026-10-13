@@ -8,6 +8,7 @@
 //! - state, rows and bases (every kind but a plain text): `[FieldState]…` → the canonical state
 //!   whole, `[FieldRows]…[seq]` → each canonical entry since the oldest base a pending record
 //!   stands on, `[FieldBases]…[seq]` → the canonical state at each such base;
+//! - records: `[FieldPending]…[counter]` → one of this replica's records as the field keeps it;
 //!
 //! and per identity, the replica's records not yet resolved, `[FieldRecords][counter]`, and the
 //! replica itself, `[FieldReplica]`.
@@ -41,6 +42,7 @@ impl Keys<'_> {
             state: at(Table::FieldState)?,
             rows: at(Table::FieldRows)?,
             bases: at(Table::FieldBases)?,
+            pending: at(Table::FieldPending)?,
         })
     }
 
@@ -84,13 +86,18 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Every record the replica holds unresolved, oldest first.
-    pub(crate) fn field_records(&self, identity: &str) -> Result<Vec<Unsent>, StorageError> {
+    /// Every record the replica holds unresolved from counter `from` on, oldest first.
+    pub(crate) fn field_records(
+        &self,
+        identity: &str,
+        from: u64,
+    ) -> Result<Vec<Unsent>, StorageError> {
         let prefix = self.scoped(Table::FieldRecords, identity)?;
+        let low = self.field_record_key(identity, from)?;
         let mut records = Vec::new();
         let mut failed = None;
         self.visit(
-            std::ops::Bound::Included(prefix.as_bytes()),
+            std::ops::Bound::Included(low.as_slice()),
             std::ops::Bound::Excluded(prefix.end().as_slice()),
             lsm::Order::Asc,
             usize::MAX,

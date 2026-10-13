@@ -2,6 +2,8 @@ use sequence::{Change, Edit, Entry, Kind, Writer};
 use value::Value;
 
 use super::meta::Meta;
+use super::records::Records;
+use super::renames::Renames;
 use super::text::{Prefix, Text};
 use super::whole::Whole;
 use super::writes::Writes;
@@ -46,6 +48,13 @@ impl Held {
         match self {
             Self::Text(text) => &mut text.meta,
             Self::Whole(whole) => &mut whole.meta,
+        }
+    }
+
+    pub(crate) fn records(&self) -> &Records {
+        match self {
+            Self::Text(text) => &text.records,
+            Self::Whole(whole) => &whole.records,
         }
     }
 
@@ -109,7 +118,7 @@ impl Held {
                     return Err(invalid("a text field's value is a string"));
                 };
                 Ok(text
-                    .edit(keys, prefix, staged, counter, written)
+                    .edit(keys, prefix, staged, counter, written)?
                     .map(Self::edits))
             }
             Self::Whole(whole) => whole.edit(prefix, staged, counter, written, writer, clock),
@@ -143,18 +152,20 @@ impl Held {
         }
     }
 
-    /// Pending record `counter`, never sent, leaves the overlay.
-    pub(crate) fn withdraw(
+    /// Records `moved` mint from new clocks (each counter with its write's first clock), the
+    /// ids they minted renamed by `renames`. A plain text's records name no id, so it keeps
+    /// nothing a clock moves.
+    pub(crate) fn reclock(
         &mut self,
-        keys: &Keys<'_>,
         prefix: &Prefix,
         staged: &mut Writes,
         writer: Option<Writer>,
-        counter: u64,
-    ) -> Result<bool, StorageError> {
+        moved: &[(u64, u64)],
+        renames: &Renames,
+    ) -> Result<(), StorageError> {
         match self {
-            Self::Text(text) => text.withdraw(keys, prefix, staged, counter),
-            Self::Whole(whole) => whole.withdraw(prefix, staged, writer, counter),
+            Self::Text(_) => Ok(()),
+            Self::Whole(whole) => whole.reclock(prefix, staged, writer, moved, renames),
         }
     }
 
@@ -175,10 +186,9 @@ impl Held {
 
     /// Whether a snapshot authored pending record `counter` again.
     pub(crate) fn reauthored(&self, counter: u64) -> bool {
-        match self {
-            Self::Text(text) => text.reauthored.contains(&counter),
-            Self::Whole(_) => false,
-        }
+        self.records()
+            .pending(counter)
+            .is_some_and(|held| held.reauthored)
     }
 
     pub(crate) fn divergences(&self) -> u64 {

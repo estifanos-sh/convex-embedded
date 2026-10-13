@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use sequence::text::pages::Builder;
 use sequence::text::visible::Run;
 use sequence::{direct, Diff, Edit, Fix, Id, Kind, Own, Record, Row, State, Step, Writer};
@@ -7,7 +5,8 @@ use value::{Object, Value};
 
 use super::codec::Codec;
 use super::copy::Copy;
-use super::meta::{Meta, Pending, Replica, Unsent};
+use super::meta::{Meta, Pending, Replica, Status, Unsent};
+use super::records::Records;
 use super::text::{engine, Prefix, Text};
 use super::writes::Writes;
 use crate::error::StorageError;
@@ -81,6 +80,7 @@ impl Samples {
                 Ok(())
             }
             Table::FieldRecords => Self::record(keys),
+            Table::FieldPending => Self::pending(keys),
             Table::FieldState | Table::FieldRows | Table::FieldBases => Self::whole(keys, table),
             Table::FieldReplica => {
                 for writer in [Some(Writer::replica("deployment", "replica")), None] {
@@ -112,36 +112,12 @@ impl Samples {
                 meta.moved = true;
                 meta.archived = 1;
                 meta.generation = 2;
-                meta.pending = BTreeMap::from([(
-                    5,
-                    Pending {
-                        last: 4,
-                        base: 6,
-                        clock: 11,
-                        edits: vec![Edit {
-                            path: vec![Step::Key("items".to_owned())],
-                            change: sequence::Change::Place {
-                                parent: None,
-                                rank: 0,
-                                values: vec![Value::Int64(1)],
-                            },
-                        }],
-                        fixes: vec![Fix {
-                            after: 4,
-                            path: vec![Step::Key("items".to_owned()), Step::Item(Self::id(2))],
-                            parent: Some(Self::id(1)),
-                            pos: 3,
-                            retract: true,
-                        }],
-                        deps: vec![4],
-                    },
-                )]);
-                meta.refused = vec![2];
+                meta.unsent = 2;
+                meta.tick = 8;
                 meta.next = 5;
                 meta.frontier = vec![2, 4];
                 meta.top = Some(([9; 32], 1));
                 meta.count = 12;
-                meta.own = BTreeMap::from([(3, (4, u32::MAX))]);
                 meta.dirty = true;
                 meta.root = 6;
             }
@@ -157,8 +133,8 @@ impl Samples {
         meta.ready = true;
         let mut text = Text::open(keys, &prefix, meta)?;
         let mut staged = Writes::default();
-        text.edit(keys, &prefix, &mut staged, 1, "héllo");
-        text.edit(keys, &prefix, &mut staged, 2, "hlo");
+        text.edit(keys, &prefix, &mut staged, 1, "héllo")?;
+        text.edit(keys, &prefix, &mut staged, 2, "hlo")?;
         staged.apply(keys);
         Ok(())
     }
@@ -276,9 +252,57 @@ impl Samples {
         Ok(())
     }
 
+    /// A field's records: a text's pending one and one the feed placed, and another kind's
+    /// pending, doomed and refused ones.
+    fn pending(keys: &mut Keys<'_>) -> Result<(), StorageError> {
+        let prefix = Self::prefix(keys, "draft")?;
+        let mut staged = Writes::default();
+        let mut records = Records::default();
+        let text = |settled: Option<u64>, place: u32| Pending {
+            first: 3,
+            last: 4,
+            place,
+            reauthored: settled.is_none(),
+            authored: 1,
+            settled,
+            ..Pending::default()
+        };
+        records.put(&prefix, &mut staged, 1, text(None, u32::MAX));
+        records.put(&prefix, &mut staged, 2, text(Some(5), 6));
+        let prefix = Self::prefix(keys, "doc")?;
+        let whole = |doomed: Option<u64>, settled: Option<u64>| Pending {
+            base: 6,
+            clock: 11,
+            edits: vec![Edit {
+                path: vec![Step::Key("items".to_owned())],
+                change: sequence::Change::Place {
+                    parent: None,
+                    rank: 0,
+                    values: vec![Value::Int64(1)],
+                },
+            }],
+            fixes: vec![Fix {
+                after: 4,
+                path: vec![Step::Key("items".to_owned()), Step::Item(Self::id(2))],
+                parent: Some(Self::id(1)),
+                pos: 3,
+                retract: true,
+            }],
+            authored: 2,
+            doomed,
+            settled,
+            ..Pending::default()
+        };
+        records.put(&prefix, &mut staged, 3, whole(None, None));
+        records.put(&prefix, &mut staged, 4, whole(Some(3), None));
+        records.put(&prefix, &mut staged, 5, whole(None, Some(3)));
+        staged.apply(keys);
+        Ok(())
+    }
+
     fn record(keys: &mut Keys<'_>) -> Result<(), StorageError> {
-        for sent in [true, false] {
-            let counter = u64::from(sent);
+        for (counter, status) in [(0, Status::Held), (1, Status::Sent), (2, Status::Again)] {
+            let sent = status != Status::Held;
             keys.field_record_write(
                 IDENTITY,
                 &Unsent {
@@ -300,7 +324,7 @@ impl Samples {
                         }],
                     },
                     mutation: "runner:1".to_owned(),
-                    sent,
+                    status,
                     answered: sent,
                     places: vec![(TABLE.to_owned(), ROW.to_owned(), "body".to_owned())],
                     left: 1,

@@ -1053,7 +1053,8 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::FieldReplica
         | Table::FieldState
         | Table::FieldRows
-        | Table::FieldBases => crate::fields::Samples::write(keys, table)?,
+        | Table::FieldBases
+        | Table::FieldPending => crate::fields::Samples::write(keys, table)?,
         Table::FileHoldersByFile
         | Table::ResultDigests
         | Table::MutationsByOwner

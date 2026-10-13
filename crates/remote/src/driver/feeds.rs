@@ -406,9 +406,11 @@ impl Feeds {
             } else {
                 Vec::new()
             };
+            let answer = opened.hold.as_bytes().to_vec();
             let staged = session.store.write(move |store| {
                 Ok(store.fields().stage(
                     &place.field(),
+                    &answer,
                     seq,
                     &pages,
                     done.then_some(root),

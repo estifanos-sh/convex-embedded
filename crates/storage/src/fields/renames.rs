@@ -1,0 +1,129 @@
+use sequence::{Change, Edit, Fix, Id, Step, Writer};
+
+/// The clocks a `Clock` answer moves (§2.1): each record of the retried suffix mints from a new
+/// first clock, and every id it minted moves with it. The old ranges are disjoint, so each id is
+/// renamed by one lookup.
+pub(crate) struct Renames {
+    writer: Writer,
+    /// Each moved range as its old first clock, its length and its new first clock, ascending.
+    moved: Vec<(u64, u64, u64)>,
+}
+
+impl Renames {
+    pub(crate) const fn new(writer: Writer) -> Self {
+        Self {
+            writer,
+            moved: Vec::new(),
+        }
+    }
+
+    /// The clocks `old..old + len` mint from `new` instead. Ranges are added in ascending order.
+    pub(crate) fn add(&mut self, old: u64, len: u64, new: u64) {
+        if len > 0 {
+            self.moved.push((old, len, new));
+        }
+    }
+
+    /// The clock `clock` of this writer's moves to, and how many clocks after it move with it.
+    fn at(&self, clock: u64) -> Option<(u64, u64)> {
+        let at = self.moved.partition_point(|(old, _, _)| *old <= clock);
+        let (old, len, new) = *self.moved.get(at.checked_sub(1)?)?;
+        (clock < old + len).then(|| (new + (clock - old), old + len - clock))
+    }
+
+    pub(crate) fn id(&self, id: &mut Id) {
+        if id.writer != self.writer {
+            return;
+        }
+        if let Some((clock, _)) = self.at(id.clock) {
+            id.clock = clock;
+        }
+    }
+
+    fn parent(&self, parent: &mut Option<Id>) {
+        if let Some(id) = parent {
+            self.id(id);
+        }
+    }
+
+    fn path(&self, path: &mut [Step]) {
+        for step in path {
+            if let Step::Item(id) = step {
+                self.id(id);
+            }
+        }
+    }
+
+    /// A mark's runs of consecutive ids, each split where its clocks moved apart and joined where
+    /// they now follow each other, as the write law spells them.
+    fn runs(&self, covers: &mut Vec<(Id, u32)>) {
+        let mut out: Vec<(Id, u32)> = Vec::with_capacity(covers.len());
+        for (first, count) in covers.drain(..) {
+            let mut clock = first.clock;
+            let mut left = u64::from(count);
+            while left > 0 {
+                let (to, span) = if first.writer == self.writer {
+                    self.at(clock).unwrap_or_else(|| {
+                        let next = self.moved.partition_point(|(old, _, _)| *old <= clock);
+                        let span = self.moved.get(next).map_or(left, |(old, _, _)| old - clock);
+                        (clock, span)
+                    })
+                } else {
+                    (clock, left)
+                };
+                let span = span.min(left);
+                let id = Id {
+                    writer: first.writer,
+                    clock: to,
+                };
+                let span32 = u32::try_from(span).unwrap_or(u32::MAX);
+                match out.last_mut() {
+                    Some((last, held))
+                        if last.writer == id.writer
+                            && last.clock + u64::from(*held) == id.clock =>
+                    {
+                        *held += span32;
+                    }
+                    _ => out.push((id, span32)),
+                }
+                clock += span;
+                left -= span;
+            }
+        }
+        *covers = out;
+    }
+
+    pub(crate) fn edits(&self, edits: &mut [Edit]) {
+        for edit in edits {
+            self.path(&mut edit.path);
+            match &mut edit.change {
+                Change::Mark { covers, .. } => self.runs(covers),
+                Change::Place { parent, .. } => self.parent(parent),
+                Change::Retract { parent, id, .. } => {
+                    self.parent(parent);
+                    self.id(id);
+                }
+                Change::Move { from, to, id, .. } => {
+                    self.parent(from);
+                    self.parent(to);
+                    self.id(id);
+                }
+                Change::Insert { .. }
+                | Change::Delete { .. }
+                | Change::Assign { .. }
+                | Change::Unset { .. }
+                | Change::Add { .. }
+                | Change::Remove { .. }
+                | Change::Count { .. }
+                | Change::Cell { .. } => {}
+            }
+        }
+    }
+
+    pub(crate) fn fixes(&self, fixes: &mut [Fix]) {
+        for fix in fixes {
+            self.path(&mut fix.path);
+            self.parent(&mut fix.parent);
+        }
+    }
+}

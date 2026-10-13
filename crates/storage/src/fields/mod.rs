@@ -12,6 +12,8 @@ mod copy;
 mod held;
 mod kinds;
 mod meta;
+mod records;
+mod renames;
 mod samples;
 mod text;
 mod whole;
@@ -24,7 +26,8 @@ use crate::store::FieldAt;
 
 pub(crate) use held::Held;
 pub use kinds::Kinds;
-pub(crate) use meta::{Meta, Replica as Stored, Unsent};
+pub(crate) use meta::{Meta, Replica as Stored, Status, Unsent};
+pub(crate) use renames::Renames;
 pub(crate) use samples::Samples;
 pub(crate) use text::Prefix;
 pub(crate) use writes::Writes;
@@ -58,15 +61,11 @@ pub enum Fed {
 }
 
 /// The replica's records in flight: sent and not yet resolved (a merged one until the feed
-/// brings its entry, any other until its answer settles it), and authored but held for the next
-/// batch, with the first of those whose field moved under it (another writer's entry merged
-/// since it was authored), from which a runtime that re-runs held handlers withdraws and authors
-/// again.
+/// brings its entry, any other until its answer settles it), and held for the next batch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Flight {
     pub sent: Vec<u64>,
     pub unsent: Vec<u64>,
-    pub moved: Option<u64>,
 }
 
 /// A record the replica holds unresolved: the mutation it is the record of, the record as it was

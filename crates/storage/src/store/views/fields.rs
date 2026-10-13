@@ -76,20 +76,16 @@ impl Fields<'_> {
         self.store.lock().fields_flight()
     }
 
-    /// Every unsent record from `from` on leaves the overlay, as though its mutation had not run,
-    /// so a runtime that re-runs held handlers at send authors each again in order.
-    pub fn withdraw(&self, from: u64) -> Result<(), StorageError> {
-        self.store.lock().fields_withdraw(from)
-    }
-
     /// Author on send (§4.4): every unsent record, oldest first, now sent.
     pub fn batch(&self) -> Result<Vec<Record>, StorageError> {
         self.store.lock().fields_batch()
     }
 
     /// A push's answer for one record: a merge waits for the feed; Head, `none` and a refusal
-    /// archive its after-image and take it out of the pending set; a clock answer has it authored
-    /// again at the next batch. Answers whether a snapshot had authored it again, so what it
+    /// archive its after-image and take it out of the pending set; `OutOfOrder` has every sent
+    /// record past `ready_through` sent again, as it stands, at the next batch; `Clock` has it
+    /// and every record after it mint again past `clock`, and sends them again at the next
+    /// batch. Answers whether a snapshot had authored it again, so what it
     /// archived is its write as re-authored.
     pub fn settle(&self, answer: &Answer) -> Result<bool, StorageError> {
         self.store.lock().fields_settle(answer)
@@ -109,11 +105,15 @@ impl Fields<'_> {
         self.store.lock().fields_pending(field)
     }
 
-    /// One snapshot answer page; the last (`root`) installs it. Answers, on the last page, the
-    /// records the snapshot holds, or `Err` naming a root that did not check.
+    /// One page of snapshot answer `answer` (the id its open answered): a plain text's pages
+    /// are `SnapshotPage`s, any other kind's entries of the ops that build its visible state from
+    /// empty. The last (`root`) installs it. A page of another answer than the one staged clears what that one staged
+    /// first. Answers, on the last page, the records the snapshot holds, or `Err` naming a root
+    /// that did not check.
     pub fn stage(
         &self,
         field: &Field<'_>,
+        answer: &[u8],
         seq: u64,
         pages: &[Vec<u8>],
         root: Option<[u8; 32]>,
@@ -121,7 +121,7 @@ impl Fields<'_> {
     ) -> Result<Result<Option<Vec<u64>>, String>, StorageError> {
         self.store
             .lock()
-            .fields_stage(field, seq, pages, root, held)
+            .fields_stage(field, answer, seq, pages, root, held)
     }
 
     /// The field as the device holds it, for a check against the deployment.

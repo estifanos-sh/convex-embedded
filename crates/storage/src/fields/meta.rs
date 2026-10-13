@@ -1,22 +1,95 @@
-use std::collections::BTreeMap;
-
 use sequence::text::pages::Id as PageId;
 use sequence::{Edit, Fix, Id, Kind, Lv, Record, Step, Writer, ID, WRITER};
 use value::{Reader, Refusal, Writer as Bytes};
 
 use super::kinds::Kinds;
 
-/// A pending record as one field it writes keeps it: a text field its last event; any other kind
-/// its write as authored (the seq it stands on, its first clock, its edits), the repairs its view
-/// made when it was authored, and the pending records that view folded.
+/// One of this replica's records as one field it writes keeps it, under its own key: a text
+/// field its events (the first and last, and where they rank once the feed placed them); any
+/// other kind its write as authored (the seq it stands on, its first clock, its edits) and the
+/// repairs its view made when it was authored. `authored`, `doomed` and `settled` are the field's
+/// ticks of those events: a record stood on every record before it that was neither settled nor
+/// doomed when it was authored (§2.8), which is what its after-image replays (§2.7).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Pending {
+    pub(crate) first: Lv,
     pub(crate) last: Lv,
+    pub(crate) place: Lv,
+    /// Whether a snapshot authored it again: what it archives is its write as re-authored.
+    pub(crate) reauthored: bool,
     pub(crate) base: u64,
     pub(crate) clock: u64,
     pub(crate) edits: Vec<Edit>,
     pub(crate) fixes: Vec<Fix>,
-    pub(crate) deps: Vec<u64>,
+    pub(crate) authored: u64,
+    /// When it left the overlay for standing on a refused record's prediction.
+    pub(crate) doomed: Option<u64>,
+    /// When the feed placed it or its push's answer refused it; kept past that only while a
+    /// pending record's after-image replays it, or, in a text, while its events stand.
+    pub(crate) settled: Option<u64>,
+}
+
+impl Pending {
+    pub(crate) const fn pending(&self) -> bool {
+        self.settled.is_none()
+    }
+
+    /// Whether the record stood in the overlay a record authored at `tick` read.
+    pub(crate) fn stood(&self, tick: u64) -> bool {
+        self.settled.is_none_or(|settled| settled > tick)
+            && self.doomed.is_none_or(|doomed| doomed > tick)
+    }
+
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut out = Bytes::new();
+        out.u32(self.first);
+        out.u32(self.last);
+        out.u32(self.place);
+        out.bool(self.reauthored);
+        out.u64(self.base);
+        out.u64(self.clock);
+        Edit::write_all(&self.edits, &mut out);
+        out.count(self.fixes.len());
+        for fix in &self.fixes {
+            Meta::fix(fix, &mut out);
+        }
+        out.u64(self.authored);
+        out.option(self.doomed.as_ref(), &mut |out, tick| out.u64(*tick));
+        out.option(self.settled.as_ref(), &mut |out, tick| out.u64(*tick));
+        out.finish()
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let first = reader.u32()?;
+        let last = reader.u32()?;
+        let place = reader.u32()?;
+        let reauthored = reader.bool()?;
+        let base = reader.u64()?;
+        let clock = reader.u64()?;
+        let edits = Edit::read_all(&mut reader)?;
+        let mut fixes = Vec::new();
+        for _ in 0..reader.count()? {
+            fixes.push(Meta::read_fix(&mut reader)?);
+        }
+        let authored = reader.u64()?;
+        let doomed = reader.option(&mut |reader| reader.u64())?;
+        let settled = reader.option(&mut |reader| reader.u64())?;
+        reader.finish()?;
+        Ok(Self {
+            first,
+            last,
+            place,
+            reauthored,
+            base,
+            clock,
+            edits,
+            fixes,
+            authored,
+            doomed,
+            settled,
+        })
+    }
 }
 
 /// What a field keeps beside its pages, copy and events: fixed size but for its pending records.
@@ -37,19 +110,17 @@ pub(crate) struct Meta {
     /// The generation of the field's pages and text copy: a snapshot is staged under the next,
     /// and its last answer page switches to it and drops the old in one transaction (§3.4).
     pub(crate) generation: u32,
-    /// Each pending record by its counter.
-    pub(crate) pending: BTreeMap<u64, Pending>,
-    /// Refused records a pending record stands on, so it leaves the overlay (§2.8).
-    pub(crate) refused: Vec<u64>,
+    /// This replica's records that write the field and were never sent.
+    pub(crate) unsent: u32,
+    /// The field's clock of its records' events: each authoring, doom and settlement takes the
+    /// next tick.
+    pub(crate) tick: u64,
     /// The walker's next event and the canonical frontier among its events.
     pub(crate) next: Lv,
     pub(crate) frontier: Vec<Lv>,
     /// The visible tree's top page and its level, and the scalars under it.
     pub(crate) top: Option<(PageId, u8)>,
     pub(crate) count: u32,
-    /// This writer's events since the field's events were last dropped, by their first: each
-    /// record's last event and the place it ranks at among concurrent insertions.
-    pub(crate) own: BTreeMap<Lv, (Lv, Lv)>,
     /// Whether another writer's entry merged into the overlay while records were pending, so a
     /// prediction may have parted from the canonical order (§2.8).
     pub(crate) dirty: bool,
@@ -69,13 +140,12 @@ impl Meta {
             moved: false,
             archived: 0,
             generation: 0,
-            pending: BTreeMap::new(),
-            refused: Vec::new(),
+            unsent: 0,
+            tick: 0,
             next: 0,
             frontier: Vec::new(),
             top: None,
             count: 0,
-            own: BTreeMap::new(),
             dirty: false,
             root: 0,
         }
@@ -92,26 +162,8 @@ impl Meta {
         out.bool(self.moved);
         out.u64(self.archived);
         out.u32(self.generation);
-        out.count(self.pending.len());
-        for (counter, pending) in &self.pending {
-            out.u64(*counter);
-            out.u32(pending.last);
-            out.u64(pending.base);
-            out.u64(pending.clock);
-            Edit::write_all(&pending.edits, &mut out);
-            out.count(pending.fixes.len());
-            for fix in &pending.fixes {
-                Self::fix(fix, &mut out);
-            }
-            out.count(pending.deps.len());
-            for dep in &pending.deps {
-                out.u64(*dep);
-            }
-        }
-        out.count(self.refused.len());
-        for counter in &self.refused {
-            out.u64(*counter);
-        }
+        out.u32(self.unsent);
+        out.u64(self.tick);
         out.u32(self.next);
         out.count(self.frontier.len());
         for lv in &self.frontier {
@@ -122,12 +174,6 @@ impl Meta {
             out.byte(*level);
         });
         out.u32(self.count);
-        out.count(self.own.len());
-        for (first, (last, place)) in &self.own {
-            out.u32(*first);
-            out.u32(*last);
-            out.u32(*place);
-        }
         out.bool(self.dirty);
         out.u32(self.root);
         out.finish()
@@ -144,37 +190,8 @@ impl Meta {
         let moved = reader.bool()?;
         let archived = reader.u64()?;
         let generation = reader.u32()?;
-        let mut pending = BTreeMap::new();
-        for _ in 0..reader.count()? {
-            let counter = reader.u64()?;
-            let last = reader.u32()?;
-            let base = reader.u64()?;
-            let clock = reader.u64()?;
-            let edits = Edit::read_all(&mut reader)?;
-            let mut fixes = Vec::new();
-            for _ in 0..reader.count()? {
-                fixes.push(Self::read_fix(&mut reader)?);
-            }
-            let mut deps = Vec::new();
-            for _ in 0..reader.count()? {
-                deps.push(reader.u64()?);
-            }
-            pending.insert(
-                counter,
-                Pending {
-                    last,
-                    base,
-                    clock,
-                    edits,
-                    fixes,
-                    deps,
-                },
-            );
-        }
-        let mut refused = Vec::new();
-        for _ in 0..reader.count()? {
-            refused.push(reader.u64()?);
-        }
+        let unsent = reader.u32()?;
+        let tick = reader.u64()?;
         let next = reader.u32()?;
         let mut frontier = Vec::new();
         for _ in 0..reader.count()? {
@@ -182,10 +199,6 @@ impl Meta {
         }
         let top = reader.option(&mut |reader| Ok((reader.array::<32>()?, reader.byte()?)))?;
         let count = reader.u32()?;
-        let mut own = BTreeMap::new();
-        for _ in 0..reader.count()? {
-            own.insert(reader.u32()?, (reader.u32()?, reader.u32()?));
-        }
         let dirty = reader.bool()?;
         let root = reader.u32()?;
         reader.finish()?;
@@ -199,13 +212,12 @@ impl Meta {
             moved,
             archived,
             generation,
-            pending,
-            refused,
+            unsent,
+            tick,
             next,
             frontier,
             top,
             count,
-            own,
             dirty,
             root,
         })
@@ -236,15 +248,28 @@ impl Meta {
     }
 }
 
+/// Where a record stands in its replica's pushes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Status {
+    /// Authored and never sent: the next batch sends it, authored again when its field moved.
+    Held,
+    /// Sent, and not yet answered or resolved.
+    Sent,
+    /// Sent, and answered `OutOfOrder` or `Clock` (§4.4 rows 7a and the clock check): the
+    /// deployment holds nothing of it, and the next batch sends it again as it stands.
+    Again,
+}
+
 /// A record the replica authored and has not seen resolved: the record, the mutation it is the
-/// record of, whether it was sent and whether its push answered it, the fields it writes, and how
-/// many of them still hold it pending. It leaves once answered and, merged, once every field it
-/// writes has its entry: until its answer the device may have to send it again, byte for byte.
+/// record of, where it stands in the pushes and whether its push answered it, the fields it
+/// writes, and how many of them still hold it pending. It leaves once answered and, merged, once
+/// every field it writes has its entry: until its answer the device may have to send it again,
+/// byte for byte.
 #[derive(Clone, Debug)]
 pub(crate) struct Unsent {
     pub(crate) record: Record,
     pub(crate) mutation: String,
-    pub(crate) sent: bool,
+    pub(crate) status: Status,
     pub(crate) answered: bool,
     pub(crate) places: Vec<(String, String, String)>,
     pub(crate) left: u32,
@@ -255,7 +280,11 @@ impl Unsent {
         let mut out = Bytes::new();
         out.bytes(&self.record.encode());
         out.str(&self.mutation);
-        out.bool(self.sent);
+        out.byte(match self.status {
+            Status::Held => 0,
+            Status::Sent => 1,
+            Status::Again => 2,
+        });
         out.bool(self.answered);
         out.count(self.places.len());
         for (table, row, field) in &self.places {
@@ -271,7 +300,11 @@ impl Unsent {
         let mut reader = Reader::new(bytes);
         let record = Record::decode(reader.slice()?)?;
         let mutation = reader.str()?;
-        let sent = reader.bool()?;
+        let status = match reader.tag(3)? {
+            0 => Status::Held,
+            1 => Status::Sent,
+            _ => Status::Again,
+        };
         let answered = reader.bool()?;
         let mut places = Vec::new();
         for _ in 0..reader.count()? {
@@ -282,7 +315,7 @@ impl Unsent {
         Ok(Self {
             record,
             mutation,
-            sent,
+            status,
             answered,
             places,
             left,
