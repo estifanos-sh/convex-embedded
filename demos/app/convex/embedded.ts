@@ -13,3 +13,7 @@ const embedded = defineEmbedded({
 export const { page, push, pull } = embedded;
 
 export const { replicated, revisions } = embedded;
+
+// Convex keeps this module's evaluated context for the next call it serves, so a warm call
+// evaluates no module; the module keeps no state.
+export const experimental_reuseContext = true;
