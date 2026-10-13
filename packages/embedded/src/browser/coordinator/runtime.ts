@@ -111,8 +111,6 @@ export class Coordinator {
   private promotion: Promise<void> | undefined;
   private reopening: Promise<void> | undefined;
   private erasing: Promise<void> | undefined;
-  /** The fence a reset left behind: the deleted store counts its fences from zero again. */
-  private floor: string | undefined;
   /** Set by the leader's `resetting` frame: requests wait for the next term's attach. */
   private paused = false;
   /** Resets this worker's page asked for that the leader's reset in progress answers. */
@@ -291,7 +289,6 @@ export class Coordinator {
     }
     const { leader } = this.state;
     this.control?.send({ op: "resetting", term: leader.term });
-    this.floor = leader.term.fence;
     this.unlead();
     this.state = { kind: "promoting" };
     this.promotion = undefined;
@@ -655,9 +652,9 @@ export class Coordinator {
     const runtime = opened.value;
     let leader: Leader | undefined;
     try {
-      // Every worker still knows the reset store's last term, so the new one rises above it.
-      const fence = canonicalFence(await runtime.store.leader.fence.write(this.floor));
-      this.floor = undefined;
+      // A store that lost its fences (a reset one, or one in memory that went with its leader)
+      // counts from zero again; every term this worker heard is a floor the new one rises above.
+      const fence = canonicalFence(await runtime.store.leader.fence.write(this.highest?.fence));
       if (fence === undefined) {
         throw new EmbeddedInvariantError("Browser storage returned a non-canonical leader fence.");
       }
