@@ -3,11 +3,55 @@
  * and four numbers, as a replicated mutation's handler is a function of its base and arguments.
  * `crates/sequence/examples/kinds/apps.rs` is the same.
  */
-import type { Value } from "convex/values";
+import { CommitTsPlaceholder, type Value } from "convex/values";
 
-import { Values } from "../../src/sequence/values";
+// The application's own reading of the values it holds: it is bundled into the bench's Convex
+// functions, which reach the package through its entries alone.
 
-const compareText = Values.compare;
+/** Strings in code point order, as Rust orders `str`. */
+function compareText(left: string, right: string): number {
+  const a = Array.from(left);
+  const b = Array.from(right);
+  for (let at = 0; at < Math.min(a.length, b.length); at++) {
+    const diff = (a[at]?.codePointAt(0) ?? 0) - (b[at]?.codePointAt(0) ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return a.length - b.length;
+}
+
+type Fields = { [key: string]: Value | undefined };
+
+class Values {
+  static object(value: Value | undefined): Fields | undefined {
+    if (
+      value === null ||
+      value === undefined ||
+      typeof value !== "object" ||
+      Array.isArray(value) ||
+      value instanceof ArrayBuffer ||
+      value instanceof CommitTsPlaceholder
+    )
+      return undefined;
+    return value;
+  }
+
+  static get(value: Value | undefined, key: string): Value | undefined {
+    return Values.object(value)?.[key];
+  }
+
+  static items(value: Value | undefined): readonly Value[] {
+    return Array.isArray(value) ? value : [];
+  }
+
+  static text(value: Value | undefined): string {
+    return typeof value === "string" ? value : "";
+  }
+
+  /** The mix holds numbers, strings, booleans and null under marks: equal as JSON spells them. */
+  static equal(a: Value | undefined, b: Value | undefined): boolean {
+    return a === undefined || b === undefined ? a === b : JSON.stringify(a) === JSON.stringify(b);
+  }
+}
 
 function number(value: Value | undefined): number {
   return typeof value === "number" ? value : 0;
@@ -16,7 +60,6 @@ function number(value: Value | undefined): number {
 const WORDS = ["a", "bc", "def", "x", "yz", "hello "] as const;
 
 type Params = readonly [number, number, number, number];
-type Fields = { [key: string]: Value | undefined };
 type Marks = Map<string, Value>;
 
 const word = (at: number): string => WORDS[at % WORDS.length] as string;

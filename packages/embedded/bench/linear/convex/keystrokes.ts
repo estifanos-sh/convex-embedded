@@ -1,6 +1,5 @@
 import { ConvexError, v } from "convex/values";
 
-import { Lineage } from "../../../src/component/sequenced/lineage";
 import { replicated } from "./embedded";
 
 // The proto harness (`bench/proto.ts`) driven through the product: each field is a `proto` row's
@@ -9,14 +8,11 @@ import { replicated } from "./embedded";
 
 /**
  * A field the harness names: its row, created through the replicated wrapper so its text starts
- * at seq 0, and its `fieldRef`, which its devices name it by.
+ * at seq 0. The harness derives its `fieldRef` from the row's id.
  */
 export const create = replicated.mutation({
   args: { field: v.string() },
-  handler: async (ctx, { field }) => {
-    const id = await ctx.db.insert("proto", { name: field, body: "" });
-    return { id, ref: Lineage.ref("proto", id, "body") };
-  },
+  handler: (ctx, { field }) => ctx.db.insert("proto", { name: field, body: "" }),
 });
 
 const keystrokeArgs = { id: v.id("proto"), pos: v.number(), remove: v.number(), text: v.string() };

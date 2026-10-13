@@ -2,7 +2,6 @@ import { makeFunctionReference, mutationGeneric, queryGeneric } from "convex/ser
 import { v } from "convex/values";
 
 import { components } from "../../../../../demos/app/convex/_generated/api";
-import { Meter } from "../../../src/component/meter";
 
 // The proto harness's hosted functions (`bench/proto.ts`): a field's seed and counts, the push held
 // to a small budget, and the platform floor. Its keystrokes are `keystrokes.ts`'s replicated
@@ -15,22 +14,17 @@ export const seed = mutationGeneric({
   handler: (ctx, args) => ctx.runMutation(components.embedded.sequencer.seed, args),
 });
 
-/** Documents a `pushUnder` call may read: a refusal's reserve and a few records' pushes. */
-const UNDER = (Meter.SETTLE.documentsRead ?? 0) + 32;
-
 /**
  * A batch pushed through `embedded:push` held to a small read budget, so a batch of more than a few
  * records splits (`proto-split`).
  */
 export const pushUnder = mutationGeneric({
-  args: { request: v.any() },
-  handler: (ctx, args) =>
+  args: { request: v.any(), documentsRead: v.number() },
+  handler: (ctx, { request, documentsRead }) =>
     ctx.runMutation(
-      makeFunctionReference<"mutation", typeof args, unknown>("embedded:push"),
-      args,
-      {
-        transactionLimits: { documentsRead: UNDER },
-      },
+      makeFunctionReference<"mutation", { request: unknown }, unknown>("embedded:push"),
+      { request },
+      { transactionLimits: { documentsRead } },
     ),
 });
 

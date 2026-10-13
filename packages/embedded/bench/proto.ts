@@ -9,6 +9,7 @@ import { makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/wire";
+import { Meter } from "../src/component/meter";
 import { Lineage } from "../src/component/sequenced/lineage";
 import { Diff } from "../src/sequence/diff";
 import { Pager } from "../src/sequence/digest";
@@ -115,6 +116,8 @@ const seed = makeFunctionReference<"mutation">("proto:seed");
 const push = makeFunctionReference<"mutation">("embedded:push");
 const pull = makeFunctionReference<"query">("embedded:pull");
 const pushUnder = makeFunctionReference<"mutation">("proto:pushUnder");
+/** Documents a `pushUnder` call may read: a refusal's reserve and a few records' pushes. */
+const UNDER = (Meter.SETTLE.documentsRead ?? 0) + 32;
 const floorEmpty = makeFunctionReference<"mutation">("proto:floorEmpty");
 const floorNested = makeFunctionReference<"mutation">("proto:floorNested");
 const floorWrite = makeFunctionReference<"mutation">("proto:floorWrite");
@@ -907,6 +910,7 @@ class Device {
                 pending: authored[0]?.pending ?? [],
                 records: authored.map((record) => record.args),
               },
+              ...(workload === "proto-split" ? { documentsRead: UNDER } : {}),
             },
           )) as Settled[];
           const at = performance.now() - sent;
@@ -1036,10 +1040,8 @@ const head = async (field: string) =>
 
 /** A field seeded with `scale` characters: its `fieldRef`, which its devices name it by. */
 async function field(suffix: string): Promise<string> {
-  const { id, ref } = (await admin.mutation(create, { field: name(suffix) })) as {
-    id: string;
-    ref: string;
-  };
+  const id = (await admin.mutation(create, { field: name(suffix) })) as string;
+  const ref = Lineage.ref("proto", id, "body");
   rows.set(ref, id);
   for (let at = 0; at < scale; at += SEED_BATCH)
     await admin.mutation(seed, { field: ref, chars: Math.min(SEED_BATCH, scale - at), run });
