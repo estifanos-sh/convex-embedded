@@ -18,7 +18,7 @@ pub(crate) struct RevState {
     pub(crate) key: RevKey,
     /// Content address of `snapshot`, as `sha256:<hex>` bytes.
     pub(crate) frontier: Vec<u8>,
-    /// The rev's complete projected row state (`merge::projection_to_state`). Self-contained: a rev
+    /// The rev's complete projected row state (`store::snapshot::projection_to_state`). Self-contained: a rev
     /// is read from this alone.
     pub(crate) snapshot: Vec<u8>,
     pub(crate) lifecycle: RevLifecycle,

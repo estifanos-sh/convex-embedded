@@ -17,7 +17,7 @@ use crate::fields::{
     Authored, Disclosed, Fed, Field, Flight, Held, Kinds, Meta, Prefix, Renames, Replica, Shown,
     Status, Unsent, Writes,
 };
-use crate::keyspace::merge::Place;
+use crate::keyspace::fields::Place;
 use crate::keyspace::Keys;
 
 /// A resident field's key: its identity, table, row and field.
@@ -57,7 +57,7 @@ const SAFE: u64 = (1 << 53) - 1;
 #[cold]
 #[inline(never)]
 fn exhausted() -> StorageError {
-    StorageError::Inadmissible(merge::Refusal::LimitExceeded)
+    StorageError::Inadmissible(crate::types::Refusal::LimitExceeded)
 }
 
 /// `at` advanced by `by`, within `SAFE`.

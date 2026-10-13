@@ -11,7 +11,6 @@ pub(crate) enum OriginKind {
     Schedule = 7,
     Upload = 8,
     Blob = 9,
-    MergeEffect = 11,
     IdMapping = 12,
     /// Temporary, candidate-only queue-policy indexes. These are deleted before materialization
     /// and never become part of an active generation.
@@ -26,13 +25,12 @@ pub(crate) enum OriginKind {
 }
 
 impl OriginKind {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Identity,
         Self::PushEnvelope,
         Self::Schedule,
         Self::Upload,
         Self::Blob,
-        Self::MergeEffect,
         Self::IdMapping,
         Self::CandidatePolicy,
         Self::RemoteProjection,
@@ -47,7 +45,6 @@ impl OriginKind {
             7 => Ok(Self::Schedule),
             8 => Ok(Self::Upload),
             9 => Ok(Self::Blob),
-            11 => Ok(Self::MergeEffect),
             12 => Ok(Self::IdMapping),
             13 => Ok(Self::CandidatePolicy),
             14 => Ok(Self::RemoteProjection),
@@ -244,7 +241,6 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
         OriginKind::Schedule => "schedule-record",
         OriginKind::Upload => "upload-record",
         OriginKind::Blob => "blob-record+payload-sha256",
-        OriginKind::MergeEffect => "merge-effect-record",
         OriginKind::IdMapping => "id-mapping-record",
         OriginKind::CandidatePolicy => "candidate-policy-record",
         OriginKind::RemoteProjection => "remote-projection-record",

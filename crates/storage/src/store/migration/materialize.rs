@@ -5,10 +5,10 @@ use crate::keyspace::memberships::Range;
 use crate::keyspace::record::{Record, Values};
 use crate::push::Image;
 use crate::store::{
-    json_decode, millis, origin_disposition_decode, origin_hash, push_decode, Arc, DocWrite,
-    FieldAt, FileMetadata, FxHashSet, MigrationStep, OriginCursor, OriginRecord, RowChangeOp,
-    RowHead, RowKey, StorageError, StoreSchema, TableDef, TablePlacement, Txn, IDENTITY_STATE_META,
-    ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED, REMOTE_PUSH_ENVELOPE_PREFIX,
+    json_decode, millis, origin_disposition_decode, origin_hash, push_decode, DocWrite,
+    FileMetadata, FxHashSet, MigrationStep, OriginCursor, OriginRecord, RowChangeOp, RowHead,
+    RowKey, StorageError, TablePlacement, Txn, IDENTITY_STATE_META, ORIGIN_FLAG_DISCARDED,
+    ORIGIN_FLAG_QUARANTINED, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::types::{Origin, RemoteMember};
 use value::Value;
@@ -73,8 +73,7 @@ impl Txn<'_> {
             record_key: last.record_key.clone(),
         };
         let encoded = next.encode();
-        *self.store().candidate_seed_source.lock() = self.candidate_source_schema(generation)?;
-        let written = self.atomic(|| {
+        self.atomic(|| {
             for record in &page {
                 self.materialize_checked_origin_record(record)?;
             }
@@ -86,62 +85,11 @@ impl Txn<'_> {
                 crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY,
                 &encoded,
             )
-        });
-        *self.store().candidate_seed_source.lock() = None;
-        written?;
+        })?;
         Ok(MigrationStep {
             done: false,
             records: page.len(),
         })
-    }
-
-    fn candidate_source_schema(
-        &self,
-        generation: i64,
-    ) -> Result<Option<Arc<StoreSchema>>, StorageError> {
-        let Some(source) =
-            self.bootstrap_i64_read(crate::keyspace::bootstrap::CANDIDATE_SOURCE_KEY)?
-        else {
-            return Ok(None);
-        };
-        if source == generation {
-            return Ok(None);
-        }
-        self.driver.generation_write(source);
-        let schema = self.stored_schema_manifest();
-        self.driver.generation_write(generation);
-        Ok(schema?.map(Arc::new))
-    }
-
-    pub(in crate::store) fn candidate_seed_keep(
-        &self,
-        table: &TableDef,
-        row_id: &str,
-    ) -> Result<Vec<String>, StorageError> {
-        if table.placement != TablePlacement::Replicated || table.merge_fields.is_empty() {
-            return Ok(Vec::new());
-        }
-        let Some(source) = self.store().candidate_seed_source.lock().clone() else {
-            return Ok(Vec::new());
-        };
-        let Some(source_table) = source.tables.iter().find(|def| def.name == table.name) else {
-            return Ok(Vec::new());
-        };
-        let mut keep = Vec::new();
-        for field in &table.merge_fields {
-            let declared_plain = !source_table
-                .merge_fields
-                .iter()
-                .any(|def| def.field == field.field);
-            if declared_plain
-                && self
-                    .merge_manifest_read(&FieldAt::new(&table.name, row_id, &field.field))?
-                    .is_none()
-            {
-                keep.push(field.field.clone());
-            }
-        }
-        Ok(keep)
     }
 
     #[inline(never)]
@@ -200,7 +148,6 @@ impl Txn<'_> {
             Origin::Schedule(job) => self.schedule_write(&job),
             Origin::Upload(upload) => self.upload_write(&upload),
             Origin::Blob { metadata, deleted } => self.materialize_blob(record, &metadata, deleted),
-            Origin::MergeEffect { .. } => Ok(()),
             Origin::IdMapping(mapping) => self.id_write(&mapping),
             Origin::RemoteProjection { head, row } => {
                 self.materialize_remote_projection(&head, row)
@@ -456,14 +403,6 @@ impl Txn<'_> {
                     head.updated_time,
                 )?;
                 self.doc_write(&write, &table, false)?;
-                // The row's collaborative texts were carried with their projections; a search
-                // over one reads its terms from there.
-                for field in &table.def.merge_fields {
-                    let at = FieldAt::new(&head.table, &head.local_document_id, &field.field);
-                    if let Some(manifest) = self.merge_manifest_read(&at)? {
-                        self.search_rendered(&manifest)?;
-                    }
-                }
             }
         }
         self.remote_doc_write(head)

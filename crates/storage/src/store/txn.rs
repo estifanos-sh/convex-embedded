@@ -61,18 +61,6 @@ impl<'a> Txn<'a> {
     }
 }
 
-/// A store job ends when its guard does, and with it every hydrated field it held that nothing
-/// else keeps resident. A device mutation's run is one event across its jobs (its base reads,
-/// preview, reservation and commit), held by the store's gate: while any run holds the gate, its
-/// fields stay, and the last run out ends their hold ([`super::views::gate::Gate::delete`]).
-impl Drop for Txn<'_> {
-    fn drop(&mut self) {
-        if !std::thread::panicking() && !self.pinned() && !self.store.gate.lock().held() {
-            self.resident_settle();
-        }
-    }
-}
-
 impl EmbeddedStore {
     pub(super) fn lock(&self) -> Txn<'_> {
         Txn {

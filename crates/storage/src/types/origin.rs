@@ -50,9 +50,6 @@ pub(crate) enum Origin {
         metadata: FileMetadata,
         deleted: bool,
     },
-    MergeEffect {
-        commit_seq: i64,
-    },
     IdMapping(IdMapping),
     /// A candidate queue policy's lowest rejected commit for one identity.
     Threshold(i64),
@@ -88,7 +85,6 @@ impl Origin {
             Self::Schedule(_) => OriginKind::Schedule,
             Self::Upload(_) => OriginKind::Upload,
             Self::Blob { .. } => OriginKind::Blob,
-            Self::MergeEffect { .. } => OriginKind::MergeEffect,
             Self::IdMapping(_) => OriginKind::IdMapping,
             Self::Threshold(_) | Self::Marker => OriginKind::CandidatePolicy,
             Self::RemoteProjection { .. } => OriginKind::RemoteProjection,
@@ -131,7 +127,6 @@ impl Origin {
                 .int(metadata.created_time)
                 .int(metadata.updated_time)
                 .flag(*deleted),
-            Self::MergeEffect { commit_seq } => record.int(*commit_seq),
             Self::Threshold(commit_seq) => record.flag(true).int(*commit_seq),
             Self::Marker => record.flag(false),
             Self::IdMapping(mapping) => record
@@ -201,9 +196,6 @@ impl Origin {
                     updated_time: values.int()?,
                 },
                 deleted: values.flag()?,
-            },
-            OriginKind::MergeEffect => Self::MergeEffect {
-                commit_seq: values.int()?,
             },
             OriginKind::IdMapping => Self::IdMapping(IdMapping {
                 table: values.text()?,

@@ -46,8 +46,6 @@ export const EMBEDDED_ERROR_CODES = {
   EMBEDDED_REPLICATION: "replication failed while the device-local runtime stayed usable",
   EMBEDDED_DESYNC: "the deployment's disclosed members cannot be resolved by this replica",
   EMBEDDED_UNSUPPORTED: "a local-capable function used a primitive the server cannot reproduce",
-  EMBEDDED_LINEAGE_PENDING:
-    "a field awaits its canonical lineage from a pull before it can be authored",
   EMBEDDED_FIELD_PENDING:
     "a collaborative field's state has not reached this device; it is read or written once it has",
   EMBEDDED_INVALID_ARGUMENT: "a caller passed input the called API does not accept",

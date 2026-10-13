@@ -151,14 +151,6 @@ impl Data {
         }
     }
 
-    /// The value at a dotted `path` of a written document, as a merge seed reads it.
-    pub(crate) fn value_at(data: &Value, path: &str) -> Result<Option<Value>, StorageError> {
-        let Value::Object(fields) = data else {
-            return Err(not_object());
-        };
-        Ok(Self::path(fields, path).cloned())
-    }
-
     /// Removes the value at a dotted `path` of `fields`.
     pub(crate) fn remove(fields: &mut Fields, path: &str) {
         match path.split_once('.') {

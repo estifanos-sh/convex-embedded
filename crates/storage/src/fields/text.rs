@@ -38,7 +38,9 @@ fn broken(what: &str) -> StorageError {
 pub(crate) fn engine(error: sequence::Error) -> StorageError {
     match error {
         sequence::Error::Invalid(what) => StorageError::InvalidArgument(what),
-        sequence::Error::Limit(_) => StorageError::Inadmissible(merge::Refusal::LimitExceeded),
+        sequence::Error::Limit(_) => {
+            StorageError::Inadmissible(crate::types::Refusal::LimitExceeded)
+        }
         sequence::Error::Decode(refusal) => StorageError::Invariant(refusal.to_string()),
         sequence::Error::Mismatch(what) | sequence::Error::Store(what) => {
             StorageError::Invariant(what)

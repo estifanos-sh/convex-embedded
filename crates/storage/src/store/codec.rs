@@ -1,6 +1,6 @@
 use super::{
-    ColValue, CommitMutation, CommitOptions, FieldAt, MergeOperation, OriginKind, OriginRecord,
-    StorageError, WriteBatch, ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    ColValue, CommitMutation, CommitOptions, OriginKind, OriginRecord, StorageError, WriteBatch,
+    ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 use crate::types::{Origin, OriginDisposition};
 
@@ -140,90 +140,6 @@ pub(super) fn origin_key(parts: &[&[u8]]) -> Vec<u8> {
         key.bytes(part);
     }
     key.finish()
-}
-
-/// An effect's id: its commit, its place there, its field and the digest of the group it carries.
-pub(super) fn merge_effect_id(
-    commit_seq: i64,
-    ordinal: usize,
-    at: &FieldAt<'_>,
-    group_hash: &crate::types::Digest,
-) -> crate::types::EffectId {
-    let mut digest = value::Hasher::new(value::Domain::EFFECT);
-    digest
-        .fixed(&commit_seq.to_be_bytes())
-        .fixed(&(ordinal as u64).to_be_bytes())
-        .bytes(at.table.as_bytes())
-        .bytes(at.row_id.as_bytes())
-        .bytes(at.field.as_bytes())
-        .fixed(group_hash);
-    digest.finish()
-}
-
-pub(super) fn merge_wire_op(
-    effect: crate::types::MergeEffectRecord,
-) -> Result<crate::types::MergeWireOp, StorageError> {
-    let intent = effect.intent.ok_or_else(|| {
-        StorageError::Unsatisfiable("local pending merge effect is missing its intent".to_owned())
-    })?;
-    Ok(crate::types::MergeWireOp {
-        effect_id: effect.effect_id,
-        table: effect.table,
-        row_id: effect.row_id,
-        field: effect.field,
-        kind: effect.kind,
-        payload: effect.payload,
-        hash: effect.hash,
-        intent,
-    })
-}
-
-pub(super) fn merge_hydrated_field_key(
-    manifest: &crate::types::MergeFieldManifest,
-) -> crate::field::HydratedFieldKey {
-    crate::field::HydratedFieldKey {
-        table: manifest.table.clone(),
-        row_id: manifest.row_id.clone(),
-        field: manifest.field.clone(),
-        version: manifest.version,
-    }
-}
-
-/// What an effect records of the intent that authored it, as the push carries it.
-pub(super) fn merge_repository_intent(
-    intent: &crate::types::MergeRepositoryIntentKind,
-) -> value::Value {
-    let text = |text: &str| value::Value::String(text.to_owned());
-    let mut fields = crate::data::Fields::new();
-    match intent {
-        crate::types::MergeRepositoryIntentKind::Initializer { value, .. } => {
-            fields.insert("op".to_owned(), text("initialize"));
-            fields.insert("value".to_owned(), value.clone());
-        }
-        crate::types::MergeRepositoryIntentKind::Operation(MergeOperation::Value {
-            value, ..
-        }) => {
-            fields.insert("op".to_owned(), text("write"));
-            fields.insert("value".to_owned(), value.clone());
-        }
-        crate::types::MergeRepositoryIntentKind::SeededOperation {
-            operation: MergeOperation::Value { value, .. },
-            seed,
-        } => {
-            fields.insert("op".to_owned(), text("write"));
-            fields.insert("value".to_owned(), value.clone());
-            fields.insert("seed".to_owned(), seed.clone());
-        }
-    }
-    value::Value::Object(fields)
-}
-
-/// The intent an effect records once its group is authored: the update its payload carries.
-pub(super) fn merge_update_intent() -> value::Value {
-    value::Value::Object(crate::data::Fields::from([(
-        "op".to_owned(),
-        value::Value::String("merge".to_owned()),
-    )]))
 }
 
 pub(super) fn json_decode(got: &str) -> StorageError {

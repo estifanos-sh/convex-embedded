@@ -37,17 +37,15 @@ class Declaration:
     )
     EXPORTS: ClassVar[Path] = Path(__file__).parents[1] / "node/validators.mts"
     MAX_SAFE_INTEGER: ClassVar[int] = 2**53 - 1
-    # Each declared record codec: where its Rust and its TypeScript are generated.
-    RECORDS: ClassVar[Mapping[str, tuple[str, str]]] = MappingProxyType(
+    # Each declared record codec: where its Rust, if the artifact decodes it, and its TypeScript
+    # are generated. Only the deployment decodes a plan.
+    RECORDS: ClassVar[Mapping[str, tuple[str | None, str]]] = MappingProxyType(
         {
-            "plan": (
-                "crates/storage/src/field/commands.rs",
-                "packages/embedded/src/merge/commands.ts",
-            ),
+            "plan": (None, "packages/embedded/src/merge/commands.ts"),
             "push": ("crates/storage/src/types/push.rs", "packages/embedded/src/storage/push.ts"),
         },
     )
-    # The records the artifact writes as well as reads; a plan only ever arrives from the package.
+    # The records the artifact writes as well as reads.
     WRITTEN: ClassVar[frozenset[str]] = frozenset({"push"})
 
     data: Json

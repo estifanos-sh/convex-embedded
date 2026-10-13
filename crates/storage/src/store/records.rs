@@ -9,13 +9,10 @@
 use super::views::id::HOSTED_TABLE_META;
 use std::iter::successors;
 
-use merge::checkpoint::CausalScope;
 use value::Hex;
 
-use super::lineage::{InsertProvenance, LineageRecord};
-use super::migration::copy::CandidateMergeCursor;
+use super::migration::copy::ReplicaCursor;
 use super::migration::materialize::DeviceCursor;
-use super::writer_state::MergeWriterState;
 use crate::driver::Driver;
 use crate::error::StorageError;
 use crate::keyspace::bootstrap::{
@@ -31,25 +28,22 @@ use crate::keyspace::documents::{Doc, Layout};
 use crate::keyspace::ledger::MutationRow;
 use crate::keyspace::marks::Mark;
 use crate::keyspace::memberships::Range;
-use crate::keyspace::merge::{CheckpointHead, Place};
 use crate::keyspace::remote::Watermark;
 use crate::keyspace::revisions::Base;
 use crate::keyspace::table::{Entry, Table};
 use crate::keyspace::Keys;
 use crate::types::{
     ArchivedRev, ColumnDef, FileMetadata, HostedFile, IdMapping, IdMappingContent, IndexDef, Lease,
-    MergeCheckpointRef, MergeEffectRecord, MergeEffectStatus, MergeFieldDef, MergeFieldKind,
-    MergeFieldManifest, MutationStatus, Origin, OriginCursor, OriginDisposition, OriginKind,
-    OriginRecord, PendingDownload, PendingUpload, RemoteHeldPage, RemoteMember, RemotePageAttempt,
-    ResultEntry, ResultRow, RevKey, RevLifecycle, RevState, RowChangeOp, RowHead, RowKey,
-    ScheduledFunctionKind, ScheduledJob, ScheduledState, StoreContract, StoreSchema, TableDef,
-    TablePlacement, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    MergeFieldDef, MergeFieldKind, MutationStatus, Origin, OriginCursor, OriginDisposition,
+    OriginKind, OriginRecord, PendingDownload, PendingUpload, RemoteHeldPage, RemoteMember,
+    RemotePageAttempt, ResultEntry, ResultRow, RevKey, RevLifecycle, RevState, RowChangeOp,
+    RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, StoreContract,
+    StoreSchema, TableDef, TablePlacement, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 
 const IDENTITY: &str = "identity";
 const TABLE: &str = "issues";
 const ROW: &str = "issues|row";
-const FIELD: &str = "body";
 const OWNER: [u8; 16] = [7; 16];
 /// Each sample with every optional field present, and again with every one absent.
 const BRANCHES: [bool; 2] = [true, false];
@@ -71,54 +65,8 @@ fn value() -> value::Value {
     ]))
 }
 
-/// A projection page as its store files it: its digest and its bytes.
-type SamplePage = ([u8; 32], Vec<u8>);
-
-/// A text's projection as the product's own build writes it: its root and its pages, the
-/// second scalar marked, so a change to how a page or root is encoded moves the layout.
-fn projection() -> Result<(String, Vec<SamplePage>), StorageError> {
-    let operation = merge::OperationId::of(
-        merge::GroupId::of([7; 16], 1)
-            .ok_or_else(|| StorageError::Invariant("a sample group id is refused".to_owned()))?,
-        0,
-    );
-    let scalars = |start: usize, count: usize| {
-        (start..start + count)
-            .map(|at| merge::engine::MaterializedTextScalar {
-                scalar_id: merge::ScalarId {
-                    operation_id: operation,
-                    scalar_offset: u16::try_from(at).unwrap_or(u16::MAX),
-                },
-                value: 'a',
-                marks: (at == 1)
-                    .then(|| merge::engine::MaterializedTextMark {
-                        key: "bold".to_owned(),
-                        operation_id: operation,
-                        value: merge::protocol::CanonicalValue::Boolean { value: true },
-                    })
-                    .into_iter()
-                    .collect(),
-            })
-            .collect()
-    };
-    let mut pages = merge::hash::HashMap::default();
-    let root = crate::field::TextRoot::build(
-        &[(1, 3)],
-        scalars,
-        &mut pages,
-        &mut crate::field::Located::default(),
-    )?;
-    let mut pages: Vec<_> = pages.into_iter().collect();
-    pages.sort_unstable();
-    Ok((root.encode(), pages))
-}
-
 fn text(full: bool, text: &str) -> Option<String> {
     full.then(|| text.to_owned())
-}
-
-fn cursor(full: bool, cursor: i64) -> Option<i64> {
-    full.then_some(cursor)
 }
 
 // Each enum's samples below are a chain through a match over its variants, one link per variant
@@ -153,15 +101,6 @@ fn statuses() -> impl Iterator<Item = MutationStatus> {
         MutationStatus::Committed => Some(MutationStatus::Failed),
         MutationStatus::Failed => Some(MutationStatus::Rejected),
         MutationStatus::Rejected => None,
-    })
-}
-
-fn effect_statuses() -> impl Iterator<Item = MergeEffectStatus> {
-    successors(Some(MergeEffectStatus::Pending), |status| match status {
-        MergeEffectStatus::Pending => Some(MergeEffectStatus::Accepted),
-        MergeEffectStatus::Accepted => Some(MergeEffectStatus::Applied),
-        MergeEffectStatus::Applied => Some(MergeEffectStatus::Rejected),
-        MergeEffectStatus::Rejected => None,
     })
 }
 
@@ -248,15 +187,6 @@ fn marks() -> impl Iterator<Item = Mark> {
     })
 }
 
-const fn place(field: &str) -> Place<'_> {
-    Place {
-        identity: IDENTITY,
-        table: TABLE,
-        row: ROW,
-        field,
-    }
-}
-
 fn member(id: &str) -> RemoteMember {
     RemoteMember {
         table: TABLE.to_owned(),
@@ -292,42 +222,6 @@ fn jobs() -> Vec<ScheduledJob> {
         jobs.push(job(id, "issues:archive", kind, ScheduledState::Pending));
     }
     jobs
-}
-
-fn effect(
-    effect_id: crate::types::EffectId,
-    kind: MergeFieldKind,
-    status: MergeEffectStatus,
-    full: bool,
-) -> MergeEffectRecord {
-    MergeEffectRecord {
-        effect_id,
-        table: TABLE.to_owned(),
-        row_id: ROW.to_owned(),
-        field: FIELD.to_owned(),
-        kind,
-        payload: vec![1, 2, 3],
-        hash: [7; 32],
-        intent: full.then(value),
-        status,
-        append_cursor: cursor(full, 5),
-        created_time: 4,
-    }
-}
-
-fn sample_id(n: usize) -> crate::types::EffectId {
-    [u8::try_from(n).unwrap_or(u8::MAX); 32]
-}
-
-/// Every effect status with every optional field, and every field kind with none.
-fn effects() -> Vec<MergeEffectRecord> {
-    let by_status = effect_statuses()
-        .enumerate()
-        .map(|(n, status)| effect(sample_id(n), MergeFieldKind::Text, status, true));
-    let by_kind = field_kinds()
-        .enumerate()
-        .map(|(n, kind)| effect(sample_id(n + 0x80), kind, MergeEffectStatus::Pending, false));
-    by_status.chain(by_kind).collect()
 }
 
 fn file(full: bool) -> FileMetadata {
@@ -428,7 +322,6 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
                 deleted: full,
             })
             .to_vec(),
-        OriginKind::MergeEffect => vec![Origin::MergeEffect { commit_seq: 7 }],
         OriginKind::IdMapping => mappings()
             .enumerate()
             .map(|(n, content)| Origin::IdMapping(mapping(n, content)))
@@ -520,15 +413,10 @@ fn migration() -> Vec<(String, Vec<u8>)> {
         crate::keyspace::content::NEXT_CONTENT_KEY.to_owned(),
         7u64.to_be_bytes().to_vec(),
     ));
-    let merge = CandidateMergeCursor {
+    let replica = ReplicaCursor {
         identity_key: IDENTITY.to_owned(),
-        table: TABLE.to_owned(),
-        row_id: ROW.to_owned(),
-        field: FIELD.to_owned(),
-        effect_id: vec![5; 32],
-        chunks: 3,
     };
-    records.push((CANDIDATE_COPY_CURSOR_KEY.to_owned(), merge.encode()));
+    records.push((CANDIDATE_COPY_CURSOR_KEY.to_owned(), replica.encode()));
     for full in BRANCHES {
         let device = DeviceCursor {
             table: TABLE.to_owned(),
@@ -556,22 +444,9 @@ fn bootstrap() -> Vec<(String, Vec<u8>)> {
         kind: OriginKind::PushEnvelope as i64,
         record_key: b"mutation".to_vec(),
     };
-    let provenance = InsertProvenance {
-        identity_key: [5; 32],
-        mutation_id: "mutation".to_owned(),
-        insert_ordinal: 2,
-    };
-    let lineage = LineageRecord {
-        scope: CausalScope {
-            lineage_key: [6; 32],
-        },
-        cleared: true,
-    };
     let mut records = vec![
         ("contract".to_owned(), contract.encode()),
         ("cursor".to_owned(), cursor.encode()),
-        ("provenance".to_owned(), provenance.encode()),
-        ("lineage".to_owned(), lineage.encode().to_vec()),
     ];
     records.extend(migration());
     for full in BRANCHES {
@@ -579,12 +454,7 @@ fn bootstrap() -> Vec<(String, Vec<u8>)> {
             origin: cursor.clone(),
             association_offset: full.then_some(4),
         };
-        let writer = MergeWriterState {
-            actor: OWNER,
-            next_counter: full.then_some(3),
-        };
         records.push((format!("policy:{full}"), policy.encode()));
-        records.push((format!("writer:{full}"), writer.encode().to_vec()));
     }
     records
 }
@@ -711,11 +581,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             for (key, bytes) in bootstrap() {
                 keys.bootstrap_write(&key, &bytes);
             }
-            let writer = MergeWriterState {
-                actor: OWNER,
-                next_counter: Some(3),
-            };
-            keys.writer_write(&[7; 32], &writer.encode());
         }
         Table::Origin => {
             let mut at = 0_u8;
@@ -830,84 +695,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         node_id: Some("node".to_owned()),
                     }),
                 )?;
-            }
-        }
-        Table::MergeManifest => {
-            for kind in field_kinds() {
-                for full in BRANCHES {
-                    let field = format!("{kind:?}:{full}");
-                    keys.manifest_write(
-                        IDENTITY,
-                        &MergeFieldManifest {
-                            table: TABLE.to_owned(),
-                            row_id: ROW.to_owned(),
-                            field,
-                            kind,
-                            version: 3,
-                            accepted_cursor: cursor(full, 8),
-                            checkpoint: full.then_some(MergeCheckpointRef {
-                                hash: [6; 32],
-                                through_cursor: Some(7),
-                            }),
-                            held: full,
-                        },
-                        2,
-                    )?;
-                }
-            }
-            keys.manifest_write(
-                IDENTITY,
-                &MergeFieldManifest {
-                    table: TABLE.to_owned(),
-                    row_id: ROW.to_owned(),
-                    field: FIELD.to_owned(),
-                    kind: MergeFieldKind::Text,
-                    version: 3,
-                    accepted_cursor: None,
-                    checkpoint: Some(MergeCheckpointRef {
-                        hash: [6; 32],
-                        through_cursor: None,
-                    }),
-                    held: true,
-                },
-                2,
-            )?;
-        }
-        Table::MergeEffects => {
-            for effect in effects() {
-                keys.effect_insert(IDENTITY, &effect)?;
-            }
-        }
-        Table::MergeCheckpoint => {
-            for kind in field_kinds() {
-                for full in BRANCHES {
-                    let field = format!("{kind:?}:{full}");
-                    keys.checkpoint_head_write(
-                        place(&field),
-                        &[7; 16],
-                        &CheckpointHead {
-                            kind,
-                            hash: [6; 32],
-                            through_cursor: cursor(full, 7),
-                            size: 3,
-                            created_time: 2,
-                            image: [8; 16],
-                        },
-                    )?;
-                }
-            }
-        }
-        Table::MergeImageChunks => keys.image_chunk_write(IDENTITY, &[8; 16], 0, &[1, 2, 3])?,
-        Table::MergeImageStaging => keys.staging_mark(IDENTITY, &[7; 16], &[8; 16])?,
-        Table::MergeLearned => keys.learned_write(place(FIELD), Some(&[1, 2, 3]))?,
-        Table::MergeRendered => keys.rendered_write(place(FIELD), 3, &value())?,
-        Table::ProjectionRoots => {
-            let (root, _) = projection()?;
-            keys.projection_root_write(place(FIELD), "text", (3, "layout", &root))?;
-        }
-        Table::ProjectionPages => {
-            for (digest, page) in projection()?.1 {
-                keys.projection_page_write(place(FIELD), &digest, page)?;
             }
         }
         Table::Projections => {
@@ -1060,9 +847,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::ResultDigests
         | Table::MutationsByOwner
         | Table::DirtyHeadsBySeq
-        | Table::MergeEffectsById
-        | Table::MergeEffectsApplied
-        | Table::MergeEffectsUnplaced
         | Table::ProjectionsByServer
         | Table::MembershipsByRow
         | Table::IdMappingsByConvex

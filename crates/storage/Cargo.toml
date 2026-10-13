@@ -12,9 +12,7 @@ doctest = false
 
 [dependencies]
 base64 = { workspace = true }
-imbl = { workspace = true }
 lsm = { workspace = true }
-merge = { workspace = true }
 sequence = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }

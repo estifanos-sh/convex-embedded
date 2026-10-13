@@ -2025,9 +2025,7 @@ version = "0.0.0"
 dependencies = [
  "base64",
  "getrandom 0.4.3",
- "imbl",
  "lsm",
- "merge",
  "rustc-hash",
  "sequence",
  "serde",

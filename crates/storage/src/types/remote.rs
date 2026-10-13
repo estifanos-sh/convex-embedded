@@ -248,20 +248,19 @@ impl ResultEntry {
     }
 }
 
-/// One indivisible page write: its projections, its complete membership, its merge changes and
-/// its retained result commit together or not at all.
+/// One indivisible page write: its projections, its complete membership and its retained result
+/// commit together or not at all.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemotePageWrite {
     pub subscription: String,
     pub members: Vec<RemoteMember>,
     pub projections: Vec<AuthoritativeRow>,
-    pub merge: Vec<super::mutation::RemoteMergeChange>,
     /// The files the page's rows name, as the deployment answered them.
     pub files: Vec<super::RemoteFile>,
     pub received_time: i64,
     /// The parts of retained results this write lands, each a page's own result with the rows
     /// its page holds, written inside this page's transaction so they commit atomically with
-    /// membership, projection and merge: a write carries the parts of every page of its query a
+    /// membership and projection: a write carries the parts of every page of its query a
     /// turn answered, so a reader never joins one page's new part beside another's old one.
     pub results: Vec<ResultEntry>,
     /// The parts of retained results this write removes, by key and position: a page whose answer
@@ -382,8 +381,6 @@ pub struct RetainedRevision {
 pub struct RemotePageWriteResult {
     pub projection: AuthoritativeApplyResult,
     pub projection_deleted: usize,
-    /// The fields a page's merge history changed, each of a row the replica holds.
-    pub merge: Vec<super::doc::FieldKey>,
     /// The retained-result cache key this page durably rewrote, or `None` when the page
     /// carried no result or hit the zero-write fast path. Surfaces the membership-free result change
     /// so the tick can re-emit a watch whose reconstruction changed with no member/projection row.
@@ -469,13 +466,31 @@ pub enum RemoteSettlementOutcome {
     },
 }
 
+/// Why an append was refused by a bound it crossed rather than by the application's handler: the
+/// one admission refusal the device and the deployment share (`ADMISSION_CODES`,
+/// `packages/embedded/src/lib/refusal.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    LimitExceeded,
+}
+
+impl Refusal {
+    /// The code the deployment and the device spell this refusal with.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::LimitExceeded => "limitExceeded",
+        }
+    }
+}
+
 /// Why the deployment settled a write without applying it: the closed code a rejected mutation
 /// keeps durably, beside the `ConvexError` data its settlement carried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejection {
     Rejected,
     /// The field refused the append, by the admission law it names.
-    Inadmissible(merge::Refusal),
+    Inadmissible(Refusal),
     /// The deployment had already settled and reclaimed it, so its outcome is not known here:
     /// the next pull carries the authoritative rows.
     Reclaimed,

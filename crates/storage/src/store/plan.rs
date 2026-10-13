@@ -419,7 +419,7 @@ impl Txn<'_> {
                 runtime.layout.data.decode(found.data(*body))?,
             ));
         }
-        self.materialize_merge_rows_fields(
+        self.render_rows(
             &runtime.def,
             rendered,
             &mut docs,

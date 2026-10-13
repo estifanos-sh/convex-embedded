@@ -342,7 +342,6 @@ impl Txn<'_> {
                     Origin::PushEnvelope(envelope) => {
                         push_decode(&envelope)?.commit_seq >= threshold
                     }
-                    Origin::MergeEffect { commit_seq } => commit_seq >= threshold,
                     Origin::Schedule(job) => self.queue_policy_marker_has(
                         generation,
                         &record.identity_key,

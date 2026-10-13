@@ -15,12 +15,24 @@
 //! and per identity, the replica's records not yet resolved, `[FieldRecords][counter]`, and the
 //! replica itself, `[FieldReplica]`.
 
-use super::documents::read_id;
-use super::merge::{FieldPlace, Place};
+use super::documents::{id_field, read_id};
+use super::key::Key;
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
 use crate::fields::{Meta, Prefix, Stored, Unsent};
+
+/// Where a field's records sit: its identity, table, row and field.
+#[derive(Clone, Copy)]
+pub(crate) struct Place<'a> {
+    pub(crate) identity: &'a str,
+    pub(crate) table: &'a str,
+    pub(crate) row: &'a str,
+    pub(crate) field: &'a str,
+}
+
+/// A field's table, row and field, owned.
+pub(crate) type FieldPlace = (String, String, String);
 
 #[cold]
 #[inline(never)]
@@ -33,6 +45,13 @@ fn corrupt(what: &'static str, refusal: &value::Refusal) -> StorageError {
 }
 
 impl Keys<'_> {
+    /// The prefix of `place`'s records in `table`: its identity, table and field by their
+    /// ordinals and its row as a document key holds it ([`super::documents::id_field`]).
+    pub(crate) fn place(&self, table: Table, place: Place<'_>) -> Result<Key, StorageError> {
+        let key = self.table_named(self.scoped(table, place.identity)?, place.table)?;
+        self.field_named(id_field(key, place.table, place.row), place.field)
+    }
+
     pub(crate) fn field_prefix(&self, place: Place<'_>) -> Result<Prefix, StorageError> {
         let at =
             |table| -> Result<Vec<u8>, StorageError> { Ok(self.place(table, place)?.into_bytes()) };

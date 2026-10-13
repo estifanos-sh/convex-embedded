@@ -1,4 +1,4 @@
-use super::{EmbeddedStore, StorageError};
+use super::EmbeddedStore;
 
 pub(crate) mod clock;
 pub(crate) mod doc;
@@ -10,7 +10,6 @@ pub(crate) mod gate;
 pub(crate) mod id;
 pub(crate) mod identity;
 pub(crate) mod maintenance;
-pub(crate) mod merge;
 pub(crate) mod migration;
 pub(crate) mod mutation;
 pub(crate) mod origin;
@@ -39,16 +38,6 @@ impl<'a> FieldAt<'a> {
             field,
         }
     }
-
-    /// A merge repository key: every component present.
-    pub(crate) fn decode(at: &Self) -> Result<Self, StorageError> {
-        if at.table.is_empty() || at.row_id.is_empty() || at.field.is_empty() {
-            return Err(StorageError::Unsatisfiable(
-                "merge repository key cannot contain an empty component".to_owned(),
-            ));
-        }
-        Ok(*at)
-    }
 }
 
 /// Every view, reachable from the store; each call takes the operation lock.
@@ -66,7 +55,6 @@ macro_rules! receivers {
 }
 
 receivers! {
-    merge: merge::Merge,
     remote: remote::Remote,
     origin: origin::Origin,
     schedule: schedule::Schedule,
@@ -101,7 +89,7 @@ macro_rules! scoped {
     };
 }
 
-/// The views one view composes, reached by name: `store.merge().manifest()`.
+/// The views one view composes, reached by name: `store.remote().page()`.
 macro_rules! subviews {
     ($parent:ident { $($(#[$attr:meta])* $name:ident: $view:ident),* $(,)? }) => {
         impl<'a> $parent<'a> {

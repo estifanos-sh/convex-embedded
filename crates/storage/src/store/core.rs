@@ -84,7 +84,6 @@ impl EmbeddedStore {
             }
         };
         let store = Self {
-            open_id: *uuid::Uuid::new_v4().as_bytes(),
             lease: Guarded::new(*uuid::Uuid::new_v4().as_bytes()),
             driver,
             identity_key: Guarded::new(identity_key.into()),
@@ -100,13 +99,8 @@ impl EmbeddedStore {
             commit_seq_pending: Guarded::new(0),
             replica_id: Guarded::new(None),
             absent_mutations: Guarded::new(FxHashMap::default()),
-            resident_fields: Guarded::new(crate::field::ResidentFields::default()),
             fields: Guarded::new(super::fields::Residents::default()),
             origin: Guarded::new(None),
-            merge_writer_reserved: Guarded::new(FxHashMap::default()),
-            merge_writer_staged: Guarded::new(Vec::new()),
-            hydrated_field_staged: Guarded::new(Vec::new()),
-            candidate_seed_source: Guarded::new(None),
             gate: Guarded::new(super::views::gate::Held::default()),
             closed: super::AtomicBool::new(false),
             stages: Guarded::new(FxHashMap::default()),
@@ -169,10 +163,6 @@ impl EmbeddedStore {
     fn release(&self) {
         self.tables.lock().clear();
         self.absent_mutations.lock().clear();
-        self.resident_fields.lock().clear();
-        self.hydrated_field_staged.lock().clear();
-        self.merge_writer_reserved.lock().clear();
-        self.merge_writer_staged.lock().clear();
         let prefix = commit_seq_key(&self.path_key, "");
         COMMIT_SEQ_CACHE
             .lock()
@@ -263,8 +253,6 @@ impl EmbeddedStore {
     /// A move or a reset of the partition ends this stay in it: what the stay holds leased is
     /// left as a crash leaves it, for the next stay's claim.
     pub(super) fn partition_forget(&self) {
-        self.merge_writer_reserved.lock().clear();
-        self.resident_fields.lock().clear();
         self.fields.lock().clear();
         self.lease.write(*uuid::Uuid::new_v4().as_bytes());
     }
@@ -573,25 +561,6 @@ impl Txn<'_> {
     /// became durable.
     pub(super) fn rolled_back(&self) {
         self.fields_forget();
-        let staged = std::mem::take(&mut *self.store().hydrated_field_staged.lock());
-        let mut cache = self.store().resident_fields.lock();
-        for key in staged {
-            cache.remove(&key);
-        }
-        cache.rollback();
-        drop(cache);
-        let writers = std::mem::take(&mut *self.store().merge_writer_staged.lock());
-        let mut reserved = self.store().merge_writer_reserved.lock();
-        for (key, previous) in writers.into_iter().rev() {
-            match previous {
-                Some(state) => {
-                    reserved.insert(key, state);
-                }
-                None => {
-                    reserved.remove(&key);
-                }
-            }
-        }
     }
 
     pub(super) fn reset_candidate_projection(
@@ -600,21 +569,7 @@ impl Txn<'_> {
         generation: i64,
     ) -> Result<(), StorageError> {
         self.driver.keys(&mut |keys| {
-            keys.tables_drop_except(
-                generation,
-                &[
-                    Table::MergeManifest,
-                    Table::MergeEffects,
-                    Table::MergeEffectsById,
-                    Table::MergeEffectsUnplaced,
-                    Table::MergeEffectsApplied,
-                    Table::MergeCheckpoint,
-                    Table::MergeImageChunks,
-                    Table::MergeLearned,
-                    Table::Replicas,
-                    Table::RemoteRetiredReplicas,
-                ],
-            );
+            keys.tables_drop_except(generation, &[Table::Replicas, Table::RemoteRetiredReplicas]);
             keys.documents_drop_generation(generation);
             Ok(())
         })?;
@@ -795,25 +750,6 @@ impl Txn<'_> {
         let commit_seq = *self.store().commit_seq_pending.lock();
         self.commit_seq_high_raise(commit_seq)?;
         self.driver.commit()?;
-        self.store().hydrated_field_staged.lock().clear();
-        self.store().resident_fields.lock().commit();
-        self.store().merge_writer_staged.lock().clear();
-        Ok(())
-    }
-
-    /// Cache a field the transaction in flight extended, at the version it is writing. The rest
-    /// of the transaction reads it from the cache; a rollback removes it again.
-    pub(super) fn hydrated_field_stage(
-        &self,
-        manifest: &crate::types::MergeFieldManifest,
-        doc: crate::field::MergeField,
-    ) -> Result<(), StorageError> {
-        // The rendered copy is written in the same transaction as the manifest it describes, so
-        // a rollback drops both.
-        self.merge_rendered_write(manifest, &doc)?;
-        let key = super::merge_hydrated_field_key(manifest);
-        self.store().hydrated_field_staged.lock().push(key.clone());
-        self.store().resident_fields.lock().insert(&key, doc);
         Ok(())
     }
 

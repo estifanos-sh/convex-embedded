@@ -1,6 +1,6 @@
 use super::{
-    durable_doc_data, millis, wall_ms, DirtyHead, MergeField, RevKey, RowChangeOp, RowKey,
-    StorageError, TableDef, Txn, WriteBatch,
+    durable_doc_data, millis, wall_ms, DirtyHead, RevKey, RowChangeOp, RowKey, StorageError,
+    TableDef, Txn, WriteBatch,
 };
 use crate::keyspace::revisions::Base;
 
@@ -143,18 +143,18 @@ impl Txn<'_> {
                 let Some(row) = self.materialized_doc_row(&head.row)? else {
                     return Ok(());
                 };
-                Some(durable_doc_data(&table_def, row, &[]))
+                Some(durable_doc_data(&table_def, row))
             }
             RowChangeOp::Delete => None,
         };
         let existing = self.read_rev(&key)?;
         if let Some(existing) = existing.as_ref() {
-            let current = crate::field::rev_doc_read(existing, &head.row.document_id)?;
+            let current = super::snapshot::rev_doc_read(existing, &head.row.document_id)?;
             if current == projection {
                 return Ok(());
             }
         }
-        let state = crate::field::projection_to_state(
+        let state = super::snapshot::projection_to_state(
             &head.row,
             Some(table_def.as_ref()),
             projection.as_ref(),
@@ -172,7 +172,7 @@ impl Txn<'_> {
     }
 
     /// The document's `fields` with the collaborative `fields` it declares rendered into them.
-    pub(super) fn materialize_merge_row_fields(
+    pub(super) fn render_fields(
         &self,
         table: &TableDef,
         fields: &[crate::types::MergeFieldDef],
@@ -201,7 +201,7 @@ impl Txn<'_> {
     }
 
     /// Each document of a page with the collaborative `fields` its table declares rendered into it.
-    pub(super) fn materialize_merge_rows_fields(
+    pub(super) fn render_rows(
         &self,
         table: &TableDef,
         fields: &[crate::types::MergeFieldDef],
@@ -209,7 +209,7 @@ impl Txn<'_> {
         reader: Reader,
     ) -> Result<(), StorageError> {
         for (id, data) in docs {
-            self.materialize_merge_row_fields(table, fields, id, data, reader)?;
+            self.render_fields(table, fields, id, data, reader)?;
         }
         Ok(())
     }

@@ -10,7 +10,7 @@ use super::records::Records;
 use super::text::{engine, Prefix, Text};
 use super::writes::Writes;
 use crate::error::StorageError;
-use crate::keyspace::merge::Place;
+use crate::keyspace::fields::Place;
 use crate::keyspace::table::Table;
 use crate::keyspace::Keys;
 

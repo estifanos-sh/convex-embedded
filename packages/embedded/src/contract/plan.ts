@@ -1,9 +1,8 @@
 /**
  * A collaborative edit's plan: the commands a mutation's diff of one field stages, which the
- * device store and the deployment each compile into the group the edit authors. `tool contract`
- * evaluates this declaration in the type language of `BINDING_DECLARATION` and generates both
- * languages' types and binary codecs from it (`crates/storage/src/field/commands.rs` and
- * `src/merge/commands.ts`), and folds it into the `wire`, `storage` and `mobile` identities.
+ * deployment compiles into the group the edit authors. `tool contract` evaluates this declaration
+ * in the type language of `BINDING_DECLARATION`, generates its type and binary codec from it
+ * (`src/merge/commands.ts`), and folds it into the `wire` identity.
  *
  * A command's slot is its place in `commands`; a `slot` reference names an earlier command's.
  */

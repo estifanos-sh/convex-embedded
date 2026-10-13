@@ -60,15 +60,6 @@ impl Key {
         self
     }
 
-    /// The prefix every text field that starts with `value` shares: its bytes without the
-    /// terminator.
-    #[must_use]
-    pub(crate) fn text_prefix(self, value: &str) -> Self {
-        let mut key = self.text(value);
-        key.0.pop();
-        key
-    }
-
     /// Bytes of a field whose width every key of its keyspace shares, so it needs no terminator.
     #[must_use]
     pub(crate) fn fixed(mut self, value: &[u8]) -> Self {
@@ -116,12 +107,6 @@ impl Key {
     pub(crate) fn tag(mut self, tag: u8) -> Self {
         self.0.push(tag);
         self
-    }
-
-    /// Appends a field [`Self::fixed`] would, in place: a caller reading many keys under one
-    /// prefix appends each one's field and truncates it off again.
-    pub(crate) fn append(&mut self, value: &[u8]) {
-        self.0.extend_from_slice(value);
     }
 
     pub(crate) fn as_bytes(&self) -> &[u8] {

@@ -3,7 +3,7 @@ use crate::store::{
     millis, CommitOptions, CommitResult, CountSpec, Ident, Page, ReadSpec, StorageError, Txn,
     WriteBatch,
 };
-use crate::{DocAnswer, DocRead, FieldAt};
+use crate::{DocAnswer, DocRead};
 
 scoped! {
     Doc,

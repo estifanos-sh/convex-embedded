@@ -351,8 +351,8 @@ impl Txn<'_> {
             return Ok(None);
         };
         let archive_id = write.map_or_else(
-            || crate::field::archive_rev_id(&current.frontier),
-            |write| crate::field::refused_rev_id(write, table, local_id),
+            || super::snapshot::archive_rev_id(&current.frontier),
+            |write| super::snapshot::refused_rev_id(write, table, local_id),
         );
         self.rev_checkpoint_write(
             &RevState {
@@ -519,7 +519,7 @@ impl Txn<'_> {
         }
         let row = self.materialized_doc_row(&key.row)?;
         let table = self.store().def(&key.row.table)?;
-        Ok(Some(crate::field::projection_to_state(
+        Ok(Some(super::snapshot::projection_to_state(
             &key.row,
             Some(table.as_ref()),
             row.as_ref(),

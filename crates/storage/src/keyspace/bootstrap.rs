@@ -56,12 +56,9 @@ macro_rules! states {
 }
 
 states! {
-    /// Where a candidate's copy stands: its merge state phase by phase, then its origin records.
+    /// Where a candidate's copy stands: its replicas, then its origin records.
     CopyState {
         Pending = "pending",
-        Checkpoints = "checkpoints",
-        Manifests = "manifests",
-        Effects = "effects",
         Replicas = "replicas",
         Origins = "origins",
         Complete = "complete",
@@ -129,27 +126,7 @@ pub(crate) enum Layout {
     Foreign,
 }
 
-/// The tag a field writer's state is filed under, before its digest: no text key starts with it.
-const WRITER: u8 = 1;
-
 impl Keys<'_> {
-    fn writer_key(&self, key: &[u8; 32]) -> Vec<u8> {
-        self.table(Table::Bootstrap)
-            .tag(WRITER)
-            .fixed(key)
-            .into_bytes()
-    }
-
-    /// The writer state the digest `key` names ([`crate::store::MergeWriterState::key`]).
-    pub(crate) fn writer_read(&self, key: &[u8; 32]) -> Result<Option<Vec<u8>>, StorageError> {
-        self.read(&self.writer_key(key))
-    }
-
-    pub(crate) fn writer_write(&mut self, key: &[u8; 32], value: &[u8]) {
-        let key = self.writer_key(key);
-        self.write(key, value.to_vec());
-    }
-
     pub(crate) fn bootstrap_read(&mut self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
         self.read(self.table(Table::Bootstrap).text(key).as_bytes())
     }
@@ -162,12 +139,6 @@ impl Keys<'_> {
     pub(crate) fn bootstrap_delete(&mut self, key: &str) {
         let key = self.table(Table::Bootstrap).text(key).into_bytes();
         self.delete(key);
-    }
-
-    /// Deletes every bootstrap record whose key starts with `prefix`.
-    pub(crate) fn bootstrap_clear(&mut self, prefix: &str) {
-        let prefix = self.table(Table::Bootstrap).text_prefix(prefix);
-        self.clear(&prefix);
     }
 
     /// Reads the bootstrap table before the whole keyspace: an unbounded seek touches every

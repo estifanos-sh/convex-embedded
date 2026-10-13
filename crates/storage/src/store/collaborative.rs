@@ -10,7 +10,7 @@ use value::{Domain, Hasher, Hex, Value};
 use super::{FieldAt, Txn};
 use crate::error::StorageError;
 use crate::fields::{Field, Held, Meta};
-use crate::keyspace::merge::Place;
+use crate::keyspace::fields::Place;
 use crate::types::{FieldWrite, RowKey};
 
 #[cold]

@@ -4,8 +4,8 @@ use super::batch::BatchRows;
 use super::walk::Walk;
 use super::{
     millis, resolve_pending_commit_ts, wall_ns, Arc, ColValue, CommitOptions, CommitResult,
-    DeleteIn, DocWrite, EmbeddedStore, FieldAt, FxHashMap, Ident, Page, ReadSpec, StorageError,
-    TableDef, TablePlacement, Txn, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
+    DeleteIn, DocWrite, EmbeddedStore, FxHashMap, Ident, Page, ReadSpec, StorageError, TableDef,
+    TablePlacement, Txn, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
 use crate::data::{Data, Records};
 use crate::keyspace::documents::{Body, Doc, Documents, Found, Hit, Layout, Path, Scan};
@@ -370,7 +370,7 @@ impl Txn<'_> {
             let body = body.ok_or_else(unread)?;
             docs.push((hit.id().to_owned(), data.decode(found.data(body))?));
         }
-        self.materialize_merge_rows_fields(table, fields, &mut docs, super::dirty::Reader::Caller)?;
+        self.render_rows(table, fields, &mut docs, super::dirty::Reader::Caller)?;
         for ((hit, _), (_, fields)) in kept.iter().zip(docs) {
             data.row(rows, hit.id(), hit.creation_time, &data.encode(&fields))?;
         }
@@ -431,17 +431,6 @@ impl Txn<'_> {
             .keys(&mut |keys| work(&mut keys.documents(&table.def.name, identity, &table.layout)))
     }
 
-    pub(super) fn doc_data_read(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Option<crate::data::Fields>, StorageError> {
-        let table = self.store().runtime(table)?;
-        self.documents(&table, |documents| documents.read(id))?
-            .map(|doc| table.layout.data.decode(&doc.data))
-            .transpose()
-    }
-
     pub(super) fn doc_has(&self, table: &str, id: &str) -> Result<bool, StorageError> {
         let table = self.store().runtime(table)?;
         self.documents(&table, |documents| documents.has(id))
@@ -459,7 +448,7 @@ impl Txn<'_> {
         };
         let data = &table.layout.data;
         let mut fields = data.decode(&doc.data)?;
-        self.materialize_merge_row_fields(
+        self.render_fields(
             &table.def,
             &page_merge_fields(&table.def, None),
             id,
@@ -540,7 +529,7 @@ impl Txn<'_> {
         for (id, doc) in ids.iter().zip(docs) {
             let Some(doc) = doc else { continue };
             let mut fields = data.decode(&doc.data)?;
-            self.materialize_merge_row_fields(
+            self.render_fields(
                 &table.def,
                 &selected,
                 id,
@@ -637,19 +626,6 @@ impl Txn<'_> {
                 let table = &tables[delete.table.as_str()];
                 self.write_delete(delete, table)?;
             }
-        }
-        Ok(())
-    }
-
-    #[inline(never)]
-    fn origin_merge_effects_write(&self, result: &CommitResult) -> Result<(), StorageError> {
-        for op in &result.merge_ops {
-            self.origin_record_put(
-                op.effect_id.as_slice(),
-                &crate::types::Origin::MergeEffect {
-                    commit_seq: result.commit_seq,
-                },
-            )?;
         }
         Ok(())
     }
@@ -755,67 +731,7 @@ impl Txn<'_> {
         table: &TableRuntime,
         data_only: bool,
     ) -> Result<(), StorageError> {
-        self.doc_write_carrying(doc_write, table, data_only, Vec::new())
-    }
-
-    /// The fields a write stores: its data without the declared merge fields (but those `keep`
-    /// names), with the `carried` ones set.
-    /// The row a write stores: its data without the collaborative fields it does not keep, and
-    /// with the fields it carries. Dropping only top-level fields encodes the data as it stands,
-    /// leaving them out, with no copy of the row.
-    fn durable_data(
-        table: &TableRuntime,
-        data: &value::Value,
-        keep: &[String],
-        carried: Vec<(String, value::Value)>,
-    ) -> Result<Vec<u8>, StorageError> {
-        let value::Value::Object(fields) = data else {
-            return Err(StorageError::Decode {
-                expected: "document data object",
-                index: 0,
-                got: "another value".to_owned(),
-            });
-        };
-        // A migration's seeding keeps some fields; every other write drops each one, through
-        // the trie compiled with the table.
-        let kept;
-        let dropped = if keep.is_empty() {
-            &table.merge_paths
-        } else {
-            let mut keep: Vec<&str> = keep.iter().map(String::as_str).collect();
-            keep.sort_unstable();
-            kept = crate::paths::Paths::new(
-                table
-                    .def
-                    .merge_fields
-                    .iter()
-                    .map(|field| field.field.as_str())
-                    .filter(|field| keep.binary_search(field).is_err()),
-            );
-            &kept
-        };
-        let codec = &table.layout.data;
-        if carried.is_empty() {
-            return Ok(codec.encode_without(fields, dropped));
-        }
-        let mut fields = dropped.without(fields);
-        crate::data::Data::set(&mut fields, carried);
-        Ok(codec.encode(&fields))
-    }
-
-    fn doc_write_carrying(
-        &self,
-        doc_write: &DocWrite,
-        table: &TableRuntime,
-        data_only: bool,
-        carried: Vec<(String, value::Value)>,
-    ) -> Result<(), StorageError> {
-        let keep = if table.def.merge_fields.is_empty() {
-            Vec::new()
-        } else {
-            self.candidate_seed_keep(&table.def, &doc_write.id)?
-        };
-        let data = Self::durable_data(table, &doc_write.data, &keep, carried)?;
+        let data = Self::durable_data(table, &doc_write.data)?;
         if data_only {
             if !self.documents(table, |documents| {
                 documents.update_data(&doc_write.id, data)
@@ -836,24 +752,26 @@ impl Txn<'_> {
         self.documents(table, |documents| documents.write(&doc_write.id, &doc))
     }
 
+    /// The row a write stores: its data without the collaborative fields, which the field store
+    /// keeps. Dropping only top-level fields encodes the data as it stands, leaving them out, with
+    /// no copy of the row.
+    fn durable_data(table: &TableRuntime, data: &value::Value) -> Result<Vec<u8>, StorageError> {
+        let value::Value::Object(fields) = data else {
+            return Err(StorageError::Decode {
+                expected: "document data object",
+                index: 0,
+                got: "another value".to_owned(),
+            });
+        };
+        Ok(table.layout.data.encode_without(fields, &table.merge_paths))
+    }
+
     pub(super) fn write_delete(
         &self,
         delete: &DeleteIn,
         table: &TableRuntime,
     ) -> Result<(), StorageError> {
         debug_assert!(Ident::decode(&delete.table).is_ok());
-        for field in &table.def.merge_fields {
-            self.merge_row_deleted_write(&FieldAt::new(&delete.table, &delete.id, &field.field))?;
-        }
-        self.store().resident_fields.lock().forget_row(
-            &delete.table,
-            &delete.id,
-            table
-                .def
-                .merge_fields
-                .iter()
-                .map(|field| field.field.as_str()),
-        );
         self.documents(table, |documents| documents.delete(&delete.id).map(drop))
     }
 }

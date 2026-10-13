@@ -37,11 +37,6 @@ pub enum StorageError {
     #[error("unsatisfiable: {0}")]
     Unsatisfiable(String),
 
-    /// A field this replica neither created nor has pulled: the deployment has not yet disclosed
-    /// the canonical lineage its identities are scoped by, so nothing is authored into it.
-    #[error("merge field {0} awaits its canonical lineage from a pull")]
-    LineagePending(String),
-
     /// A field whose row this replica holds while it holds only the manifest a pull disclosed,
     /// not the field's state: a read or a write of it would see the empty field, never its value.
     #[error("merge field {0} is held as a manifest; its state has not been loaded")]
@@ -57,13 +52,9 @@ pub enum StorageError {
     #[error("{0}")]
     Convex(String),
 
-    /// A token the caller passed that names nothing in the scope it was spent in.
-    #[error("invalid argument: token refused {}", .0.code())]
-    Token(merge::token::TokenRefusal),
-
     /// An append no admitting path takes, named by the one refusal vocabulary.
-    #[error("merge admission refused {0}")]
-    Inadmissible(merge::Refusal),
+    #[error("admission refused {}", .0.code())]
+    Inadmissible(crate::types::Refusal),
 
     /// A committed pull page left a row the deployment disclosed unresolvable on this replica.
     ///
@@ -102,10 +93,7 @@ impl StorageError {
             Self::Ended => "EMBEDDED_STORE_ENDED",
             Self::Invariant(_) => "EMBEDDED_INVARIANT",
             Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
-            Self::InvalidArgument(_) | Self::Convex(_) | Self::Token(_) => {
-                "EMBEDDED_INVALID_ARGUMENT"
-            }
-            Self::LineagePending(_) => "EMBEDDED_LINEAGE_PENDING",
+            Self::InvalidArgument(_) | Self::Convex(_) => "EMBEDDED_INVALID_ARGUMENT",
             Self::FieldPending(_) => "EMBEDDED_FIELD_PENDING",
             Self::Layout(_) => "EMBEDDED_STORE_INCOMPATIBLE",
             _ => "EMBEDDED_STORAGE",
@@ -131,11 +119,9 @@ impl StorageError {
             | Self::Inadmissible(_)
             | Self::InvalidArgument(_)
             | Self::Convex(_)
-            | Self::Token(_)
             | Self::IncompatibleStore(_)
             | Self::Layout(_)
             | Self::InvalidIdent(_)
-            | Self::LineagePending(_)
             | Self::FieldPending(_)
             | Self::ReservedColumn(_)
             | Self::Unsatisfiable(_) => false,
@@ -154,38 +140,6 @@ impl StorageError {
                 "operation failed ({error}) and ROLLBACK failed ({rb}); connection may be mid-transaction"
             )),
         }
-    }
-}
-
-impl From<merge::token::TokenRefusal> for StorageError {
-    fn from(refusal: merge::token::TokenRefusal) -> Self {
-        Self::Token(refusal)
-    }
-}
-
-/// An authoring refusal is the one an admitting path gives the group's frame, so a caller sees
-/// the same `EMBEDDED_INADMISSIBLE` refusal on the device and the deployment; a plan no frame
-/// could spell (a forged or misplaced identity, a visible tree cycle, an empty insertion, a
-/// command past the group's 256) is the caller's own malformed input.
-impl From<merge::EncodeError> for StorageError {
-    fn from(source: merge::EncodeError) -> Self {
-        use merge::{EncodeError, Refusal};
-        let refusal = match source {
-            EncodeError::EmptyGroup => Refusal::EmptyGroup,
-            EncodeError::TooManyScalars | EncodeError::TooManyChanges => Refusal::LimitExceeded,
-            EncodeError::InvalidOwnership => Refusal::OwnerNotUnique,
-            EncodeError::OwnershipCycle => Refusal::OwnershipCycle,
-            EncodeError::TooManyOperations
-            | EncodeError::EmptyText
-            | EncodeError::NonCanonicalScalars
-            | EncodeError::InvalidReference
-            | EncodeError::TreeCycle => {
-                return Self::InvalidArgument(format!(
-                    "merge group cannot be authored: {source:?}"
-                ));
-            }
-        };
-        Self::Inadmissible(refusal)
     }
 }
 

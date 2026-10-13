@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 
-use crate::field::MergeField;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::clock::{millis, wall_ms, wall_ns, Clock};
@@ -16,10 +15,10 @@ pub(crate) const DEFAULT_READ_PAGE: usize = 1_024;
 use crate::types::{
     ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, ColValue, CommitMutation,
     CommitOptions, CommitResult, CommitSource, CountSpec, DeleteIn, DocWrite, FileMetadata,
-    FileStoreInput, HostedFile, IdMapping, IdMappingContent, Lease, MergeOperation,
-    MigrationCandidate, MigrationStep, MutationCall, MutationRecord, MutationStatus, OriginCursor,
-    OriginKind, OriginPage, OriginRecord, Page, PendingDownload, PendingUpload, ReadSpec,
-    RemoteFile, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
+    FileStoreInput, HostedFile, IdMapping, IdMappingContent, Lease, MigrationCandidate,
+    MigrationStep, MutationCall, MutationRecord, MutationStatus, OriginCursor, OriginKind,
+    OriginPage, OriginRecord, Page, PendingDownload, PendingUpload, ReadSpec, RemoteFile,
+    RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
     RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemotePending,
     RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
     ResultSince, RevKey, RevState, RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind,
@@ -27,7 +26,6 @@ use crate::types::{
     UploadLeaseWrite, WriteBatch, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 
-mod author;
 mod batch;
 mod blob;
 mod collaborative;
@@ -35,7 +33,6 @@ mod content;
 mod core;
 mod dirty;
 mod documents;
-mod effects;
 mod fields;
 mod file;
 mod id;
@@ -44,27 +41,23 @@ mod ledger;
 mod mutation;
 mod origin;
 mod plan;
-pub(crate) mod projection;
 mod records;
-mod reject;
 mod remote;
-mod repository;
+mod replica;
 mod result;
 mod revision;
 mod schedule;
 mod search;
+mod snapshot;
 mod txn;
 mod upload;
 pub(crate) mod views;
 pub mod walk;
-pub(super) mod writer;
-pub(crate) mod writer_state;
 
 pub use records::Samples;
 pub(crate) use txn::Txn;
 pub use views::{
     maintenance::{MaintenanceStep, MaintenanceWake, StoreJob},
-    merge::MergeWriter,
     FieldAt,
 };
 
@@ -81,48 +74,6 @@ const STORE_META_IDENTITY: &str = "";
 pub(crate) const REMOTE_PUSH_ENVELOPE_PREFIX: &str = "push_envelope:";
 const IDENTITY_STATE_META: &str = "identity_state";
 const ORIGIN_FLAGS_NONE: i64 = 0;
-/// Manifests for one page's rows, keyed by row id then field.
-type MergeManifestIndex = FxHashMap<String, FxHashMap<String, crate::types::MergeFieldManifest>>;
-
-struct MergeWriterReservation {
-    actor: [u8; 16],
-    counter: u64,
-}
-
-impl MergeWriterReservation {
-    /// The id of the group this reservation authors: its actor, then its counter.
-    fn group(&self) -> [u8; 24] {
-        let mut group = [0; 24];
-        group[..16].copy_from_slice(&self.actor);
-        group[16..].copy_from_slice(&self.counter.to_be_bytes());
-        group
-    }
-}
-
-struct MergeAuthorField {
-    table: String,
-    row_id: String,
-    field: String,
-    kind: crate::types::MergeFieldKind,
-}
-
-impl MergeAuthorField {
-    fn at(&self) -> FieldAt<'_> {
-        FieldAt::new(&self.table, &self.row_id, &self.field)
-    }
-}
-
-pub(crate) struct MergeGroupDraft {
-    pub(crate) author: merge::Author,
-}
-
-impl MergeGroupDraft {
-    /// A draft a commit authors inside its own transaction.
-    pub(crate) const fn unbound(author: merge::Author) -> Self {
-        Self { author }
-    }
-}
-
 fn contract_matches_current_layout(contract: &StoreContract) -> bool {
     contract.has_exact_current_layout()
 }
@@ -130,15 +81,6 @@ fn contract_matches_current_layout(contract: &StoreContract) -> bool {
 struct ProjectionRemoteIdMapping {
     local_id: String,
     stale_document_ids: FxHashSet<String>,
-}
-
-struct InitialMergeValue {
-    table: String,
-    row_id: String,
-    field: String,
-    kind: crate::types::MergeFieldKind,
-    value: value::Value,
-    plan: Option<Vec<u8>>,
 }
 
 struct DirtyHead {
@@ -177,7 +119,6 @@ struct LocalEditBase {
 }
 
 pub struct EmbeddedStore {
-    open_id: [u8; 16],
     /// The owner of every `Lease` this instance takes: its stay in the partition it stands in.
     lease: Guarded<[u8; 16]>,
     driver: Driver,
@@ -195,24 +136,10 @@ pub struct EmbeddedStore {
     commit_seq_pending: Guarded<i64>,
     replica_id: Guarded<Option<[u8; 16]>>,
     absent_mutations: Guarded<FxHashMap<String, mutation::Accepted>>,
-    resident_fields: Guarded<crate::field::ResidentFields<MergeField>>,
     /// The sequenced fields resident in this instance (`crate::fields`).
     fields: Guarded<fields::Residents>,
     /// The deployment's origin, which names every partition's writer with its replica id.
     origin: Guarded<Option<String>>,
-    /// Writer states reserved ahead of the durable record, by writer key. Authoring a group
-    /// advances a field's actor counter here and writes nothing; the counter becomes durable in
-    /// the transaction that appends the first effect carrying it. A counter reserved for a group
-    /// that never commits is reused, which is safe because no persisted effect names it.
-    merge_writer_reserved: Guarded<FxHashMap<[u8; 32], MergeWriterState>>,
-    /// Reserved writer states the transaction in flight replaced, with what they replaced, so a
-    /// rollback returns the counter a failed group took.
-    merge_writer_staged: Guarded<Vec<([u8; 32], Option<MergeWriterState>)>>,
-    /// Cache entries the transaction in flight inserted for versions it is writing. They are
-    /// visible to the rest of the transaction and stay if it commits; a rollback removes exactly
-    /// them, so the cache only ever describes durable versions.
-    hydrated_field_staged: Guarded<Vec<crate::field::HydratedFieldKey>>,
-    candidate_seed_source: Guarded<Option<Arc<StoreSchema>>>,
     gate: Guarded<views::gate::Held>,
     closed: AtomicBool,
     /// The file bytes this instance is streaming in, by content id.
@@ -221,28 +148,23 @@ pub struct EmbeddedStore {
     shapes: Guarded<FxHashMap<u32, Arc<value::Shape>>>,
 }
 
-fn durable_doc_data(table: &TableDef, data: value::Value, keep: &[String]) -> value::Value {
+fn durable_doc_data(table: &TableDef, data: value::Value) -> value::Value {
     let value::Value::Object(mut fields) = data else {
         return data;
     };
     for field in &table.merge_fields {
-        if !keep.iter().any(|kept| kept == &field.field) {
-            crate::data::Data::remove(&mut fields, &field.field);
-        }
+        crate::data::Data::remove(&mut fields, &field.field);
     }
     value::Value::Object(fields)
 }
 
 pub(crate) mod codec;
-pub(super) mod lineage;
 mod migration;
 
 use codec::{
-    json_decode, merge_effect_id, merge_hydrated_field_key, merge_repository_intent,
-    merge_update_intent, merge_wire_op, origin_disposition_decode, origin_hash, origin_key,
-    origin_record_check, push_decode, push_encode, resolve_pending_commit_ts,
+    json_decode, origin_disposition_decode, origin_hash, origin_key, origin_record_check,
+    push_decode, push_encode, resolve_pending_commit_ts,
 };
-use writer_state::MergeWriterState;
 
 use crate::types::Ident;
 use core::commit_seq_key;

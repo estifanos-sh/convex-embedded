@@ -182,7 +182,6 @@ impl PullLane {
             subscription: subscription.to_owned(),
             members,
             projections,
-            merge: Vec::new(),
             files: page.files,
             received_time: pulled_at,
             results,

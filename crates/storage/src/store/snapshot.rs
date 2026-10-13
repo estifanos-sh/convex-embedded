@@ -6,8 +6,8 @@
 //! the canonical encoding of a Convex value and the frontier is its content hash — there is no causal history here to
 //! encode, and `RevState::log` has no producer.
 //!
-//! Collaborative values live only in their field causal log (`merge/field.rs`). The row snapshot
-//! retains ordinary fields; read/restore overlays merge values at its boundary.
+//! Collaborative values live only in the field store (`crate::fields`). The row snapshot retains
+//! ordinary fields; read/restore overlays collaborative values at its boundary.
 
 use value::Value;
 

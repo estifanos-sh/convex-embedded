@@ -41,8 +41,6 @@ impl Txn<'_> {
             changed_tables,
             rows,
             changes,
-            merge_ops: Vec::new(),
-            assigned: Vec::new(),
             maintenance: 0,
         })
     }

@@ -3,7 +3,6 @@ mod contract;
 mod data;
 mod driver;
 mod error;
-mod field;
 mod fields;
 mod guarded;
 pub mod json;
@@ -22,34 +21,22 @@ pub use contract::{
     WIRE_REASON_CHARS,
 };
 pub use error::{panic_message, StorageError};
-pub use field::commands;
-pub use field::{
-    MergeAuthorPlan, MergeFieldAuthorRequest, MergeObjectEntry, MergeRead, MergeReadAnswer,
-    MergeReadMethod, MergeReadScalarId, MergeReadTextScalar, MergeToken, MergeValue,
-};
 pub use fields::{Authored, Disclosed, Fed, Field, Flight, Kinds, Replica, Shown};
-pub use merge::protocol::ContainerKind;
-pub use merge::Refusal;
 pub use store::views::fields::Fields;
 pub use store::walk;
-pub use store::{
-    EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, MergeWriter, Samples, StoreJob,
-};
+pub use store::{EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, Samples, StoreJob};
 pub use types::push;
 pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Bound, Budget, ColValue, ColumnDef, CommitOptions,
     CommitResult, CountSpec, DeleteIn, Digest, Disposition, DocAnswer, DocRead, DocWrite,
-    DocumentSize, EffectId, FieldKey, FieldWrite, FileMetadata, FileStoreInput, HeldRow,
-    HostedFile, IdMapping, IdMappingContent, IndexDef, JobCompletion, Lease, MergeCheckpointRef,
-    MergeEffectRecord, MergeEffectStatus, MergeFieldDef, MergeFieldKind, MergeFieldManifest,
-    MergeOperation, MergeRemoteWrite, MergeRepositoryIntent, MergeRepositoryIntentKind,
-    MergeWireOp, MigrationCandidate, MigrationStep, MutationCall, MutationRecord, MutationStatus,
-    Order, OriginCursor, OriginPage, Page, PageLimits, PathStep, PendingDownload, PendingUpload,
-    Plan, PlanAnswer, QueuePolicy, QueuePolicyState, QueuedPush, ReadSpec, Rejection, RemoteFile,
-    RemoteHeldPage, RemoteIdMapping, RemoteMember, RemoteMergeChange, RemoteMergeCheckpoint,
-    RemoteMergeEffect, RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt,
-    RemotePageWrite, RemotePageWriteResult, RemoteRevisionMapping, RemoteRowTarget,
-    RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
+    DocumentSize, FieldWrite, FileMetadata, FileStoreInput, HeldRow, HostedFile, IdMapping,
+    IdMappingContent, IndexDef, JobCompletion, Lease, MergeFieldDef, MergeFieldKind,
+    MigrationCandidate, MigrationStep, MutationCall, MutationRecord, MutationStatus, Order,
+    OriginCursor, OriginPage, Page, PageLimits, PendingDownload, PendingUpload, Plan, PlanAnswer,
+    QueuePolicy, QueuePolicyState, QueuedPush, ReadSpec, Refusal, Rejection, RemoteFile,
+    RemoteHeldPage, RemoteIdMapping, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
+    RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemoteRevisionMapping,
+    RemoteRowTarget, RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
     RemoteSettlementWriteResult, ResultEntry, ResultRow, ResultSince, RetainedRevision, Row,
     RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState,
     SearchKey, SearchRanked, SearchRow, SearchSpec, StagedRow, StoreContract, StoreSchema,

@@ -1,9 +1,7 @@
 use super::scoped;
 use crate::keyspace::bootstrap::Layout;
 use crate::keyspace::replicas::ReplicaRecord;
-use crate::store::{
-    commit_seq_key, Clock, MergeWriterState, OriginKind, StorageError, IDENTITY_STATE_META,
-};
+use crate::store::{commit_seq_key, Clock, OriginKind, StorageError, IDENTITY_STATE_META};
 use crate::types::IdentityState;
 
 scoped! { Identity }
@@ -105,7 +103,7 @@ impl Identity<'_> {
                     "cannot clear while a candidate generation is bound".to_owned(),
                 ));
             }
-            let replica_id = crate::store::writer::replica_id_create()?;
+            let replica_id = crate::store::replica::replica_id_create()?;
             let left = txn.read_replica_for_identity(&identity_key)?;
             // The partition keeps its root, so the prefixes its runtime mints under stay its own.
             let root = left.map_or(replica_id, |left| left.root);
@@ -124,7 +122,6 @@ impl Identity<'_> {
                 }
                 txn.driver.keys(&mut |keys| {
                     keys.identity_clear(&identity_key)?;
-                    keys.bootstrap_clear(&MergeWriterState::bindings(&identity_key));
                     for replica in &retired {
                         keys.retired_write(&identity_key, replica)?;
                     }

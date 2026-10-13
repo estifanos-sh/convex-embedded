@@ -478,13 +478,6 @@ pub struct RowKey {
     pub document_id: String,
 }
 
-/// One collaborative field of one row, by the row's local id.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FieldKey {
-    pub row: RowKey,
-    pub field: String,
-}
-
 /// A per-column bound for a scan/count. Mirrors the TS `Bound` union.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Bound {
