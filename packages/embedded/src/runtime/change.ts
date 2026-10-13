@@ -35,12 +35,12 @@ export class Change {
     const change = new Change();
     const merged = new Set((batch.mergeOnlyIds ?? []).map((row) => `${row.table}\0${row.id}`));
     const edited = new Map<string, Set<string>>();
-    for (const op of batch.mergeOps ?? []) {
-      const key = `${op.table}\0${op.id}`;
+    for (const write of batch.fieldWrites ?? []) {
+      const key = `${write.table}\0${write.id}`;
       if (!merged.has(key)) continue;
       let fields = edited.get(key);
       if (fields === undefined) edited.set(key, (fields = new Set()));
-      fields.add(op.field);
+      fields.add(write.field);
     }
     for (const write of batch.docWrites) {
       change.row(

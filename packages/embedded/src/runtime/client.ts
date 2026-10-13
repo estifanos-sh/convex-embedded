@@ -576,7 +576,7 @@ export class EmbeddedClient {
     if (this.closed) throw new StoreEndedError();
     if (!this.opened) return;
     const { runner } = await this.current();
-    await runner.merge.wal.fence.write();
+    await runner.flush();
   }
 
   private async shutdown(): Promise<void> {
@@ -850,6 +850,7 @@ export class EmbeddedClient {
             manifest: source.manifest,
             moduleGraphHash,
             remote,
+            deployment: hosted?.url ?? "",
           });
           await candidateRunner.local.ready;
           return candidateRunner;

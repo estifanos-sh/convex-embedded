@@ -1,13 +1,7 @@
 import { EmbeddedClosedError, EmbeddedInvariantError, storageError } from "../lib/error";
 import { Writer } from "../lib/writer";
 import type { StoreBinding } from "./binding";
-import {
-  CallBinding,
-  HostCalls,
-  type MergeRead,
-  type NativeBinding,
-  type NativeMerge,
-} from "./call";
+import { CallBinding, HostCalls, type NativeBinding } from "./call";
 import { type RowDecoder, ScriptDecoder } from "./decoder";
 import { Shapes } from "./shapes";
 import { Host } from "./host";
@@ -38,16 +32,7 @@ import {
   encodeSpec,
 } from "./shape";
 import { WebBlobs } from "./blobs";
-import type {
-  BlobSurface,
-  CommitOptions,
-  CommitResult,
-  FieldRef,
-  MergeField,
-  MergeReadAnswer,
-  StoreSchema,
-  WriteBatch,
-} from "./types";
+import type { BlobSurface, CommitOptions, CommitResult, StoreSchema, WriteBatch } from "./types";
 
 export type * from "./call";
 
@@ -119,7 +104,7 @@ export class NativeStore implements StoreBinding {
   readonly origin: StoreBinding["origin"];
   readonly mutation: StoreBinding["mutation"];
   readonly doc: StoreBinding["doc"];
-  readonly merge: StoreBinding["merge"];
+  readonly replica: StoreBinding["replica"];
   readonly wal: StoreBinding["wal"];
   readonly gate: StoreBinding["gate"];
   readonly maintenance: StoreBinding["maintenance"];
@@ -156,7 +141,7 @@ export class NativeStore implements StoreBinding {
     const doc = native.doc();
     const shapes = new Shapes(decoder, doc);
     const filter = native.filter();
-    const merge = native.merge();
+    const replica = native.replica();
     const wal = native.wal();
     const maintenance = native.maintenance();
     const result = native.result();
@@ -252,20 +237,7 @@ export class NativeStore implements StoreBinding {
       wake: async (reason) => maintenance.wake(reason),
       step: async (frames) => maintenance.step(frames),
     };
-    this.merge = {
-      manifest: { read: async (at) => maybe(await merge.manifestRead(at)) },
-      writer: {
-        read: async (at, kind) => {
-          const writer = await merge.fieldWriter({ ...at, kind });
-          return {
-            group: Uint8Array.from(writer.group),
-            lineage: Uint8Array.from(writer.lineage),
-          };
-        },
-      },
-      field: (at) => new NativeMergeField(merge, at),
-      wal: this.wal,
-    };
+    this.replica = { bind: (url) => replica.bind(url) };
     this.result = {
       read: async (key) => maybe(await result.read(key)),
       since: async (key, known) => maybe(await result.since(key, known)),
@@ -342,6 +314,7 @@ export class NativeStore implements StoreBinding {
             : undefined;
         this.socket = socket;
         this.host.start({ ...options, transport: options.transport ?? socket });
+        this.replica.bind(options.url);
         await remote.start({
           url: options.url,
           schemaHash: options.schemaHash,
@@ -413,21 +386,5 @@ export class NativeStore implements StoreBinding {
 
   async close(): Promise<void> {
     await this.native.close();
-  }
-}
-
-/** One field's engine on any artifact; the field travels as the request's address. */
-export class NativeMergeField implements MergeField {
-  constructor(
-    private readonly merge: NativeMerge,
-    private readonly at: FieldRef,
-  ) {}
-
-  has(): Promise<boolean> {
-    return this.merge.fieldHas(this.at);
-  }
-
-  read(requests: readonly MergeRead[]): Promise<readonly MergeReadAnswer[]> {
-    return this.merge.fieldReadBatch(this.at, requests);
   }
 }

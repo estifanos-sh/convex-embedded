@@ -47,48 +47,21 @@ impl Insert {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Witness {
-    pub field: String,
-    pub cursor: Option<i64>,
-}
-
-impl Witness {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.field);
-        out.option(self.cursor.as_ref(), &mut |out, v0| {
-            out.i64(*v0);
-        });
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            field: input.str()?,
-            cursor: input.option(&mut |input| input.i64())?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct Read {
     pub table: String,
     pub row_id: String,
-    pub merge: Vec<Witness>,
 }
 
 impl Read {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.table);
         out.str(&self.row_id);
-        out.list(&self.merge, &mut |out, v0| {
-            v0.encode(out);
-        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
             row_id: input.str()?,
-            merge: input.list(&mut |input| Witness::decode(input))?,
         })
     }
 }
@@ -191,32 +164,6 @@ impl Checkpoint {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Effect {
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub effect_id: Vec<u8>,
-}
-
-impl Effect {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.str(&self.row_id);
-        out.str(&self.field);
-        out.bytes(&self.effect_id);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            table: input.str()?,
-            row_id: input.str()?,
-            field: input.str()?,
-            effect_id: input.bytes()?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct Push {
     pub mutation_id: String,
     pub replay_id: String,
@@ -233,7 +180,6 @@ pub struct Push {
     pub reads: Vec<Read>,
     pub uploads: u32,
     pub after_images: Vec<Image>,
-    pub merge: Vec<Effect>,
     pub revision_checkpoints: Vec<Checkpoint>,
 }
 
@@ -264,9 +210,6 @@ impl Push {
         out.list(&self.after_images, &mut |out, v0| {
             v0.encode(out);
         });
-        out.list(&self.merge, &mut |out, v0| {
-            v0.encode(out);
-        });
         out.list(&self.revision_checkpoints, &mut |out, v0| {
             v0.encode(out);
         });
@@ -289,7 +232,6 @@ impl Push {
             reads: input.list(&mut |input| Read::decode(input))?,
             uploads: input.u32()?,
             after_images: input.list(&mut |input| Image::decode(input))?,
-            merge: input.list(&mut |input| Effect::decode(input))?,
             revision_checkpoints: input.list(&mut |input| Checkpoint::decode(input))?,
         })
     }

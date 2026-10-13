@@ -46,10 +46,10 @@ import type { Ordered } from "../lib/ordered";
 import { LIMITS } from "../lib/limits";
 
 /** A row a mutation read, and each collaborative field of it as the read saw it. */
+/** A row whose collaborative fields a function's run read. */
 export interface BaseVersion {
   table: string;
   id: string;
-  merge: Array<{ field: string; cursor?: bigint }>;
 }
 
 /** A scan's leading equality: only a row whose `field` holds `value` can match it. */
@@ -71,11 +71,6 @@ export interface ReadTracker {
     match: (doc: StoredDoc) => boolean,
   ): void;
   point?(base: BaseVersion): void;
-  /**
-   * Marks a collaborative field the function writes: its group merges from the cut its context
-   * names, so no read of it is a witness of the outcome.
-   */
-  written?(table: string, id: string, field: string): void;
   /** The end a watch pinned the paginated read `key` names at: Convex's query journal. */
   pinned?(key: string): string | undefined;
   /**

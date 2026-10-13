@@ -16,9 +16,9 @@ import type {
   DocSurface,
   FileSurface,
   IdSurface,
-  MergeSurface,
   MutationSurface,
   RemoteSurface,
+  ReplicaSurface,
   ResultSurface,
   ScheduleSurface,
   StoreSchema,
@@ -31,7 +31,7 @@ import type {
 
 /**
  * The storage port: one receiver tree every artifact adapts to. Nouns are receivers, verbs are
- * the lexicon's storage verbs, and a field travels as one `FieldRef`.
+ * the lexicon's storage verbs.
  */
 export interface StoreBinding {
   setup(schema: StoreSchema): Promise<void>;
@@ -44,7 +44,7 @@ export interface StoreBinding {
   readonly origin: OriginSurface;
   readonly mutation: MutationSurface;
   readonly doc: DocSurface;
-  readonly merge: MergeSurface;
+  readonly replica: ReplicaSurface;
   readonly wal: WalSurface;
   readonly gate: GateSurface;
   readonly maintenance: MaintenanceSurface;

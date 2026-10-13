@@ -60,8 +60,6 @@ impl Settlement<'_> {
                         dropped,
                         schedules: schedules(&queued, &answer)?,
                         projections,
-                        merge: Vec::new(),
-                        refused: Vec::new(),
                         revisions: std::sync::Arc::clone(&answer.revisions),
                         committed_at,
                     }

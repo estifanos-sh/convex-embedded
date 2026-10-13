@@ -3,13 +3,11 @@ import type { Value as ConvexValue } from "convex/values";
 import type {
   DeleteIn,
   DocWrite,
+  FieldWrite,
   IdMapping,
-  MergeOp,
-  MergeSeed,
   StoredDoc,
   WriteBatch,
 } from "../storage/types";
-import type { FieldKind } from "../merge/editor";
 import { Change } from "./change";
 import type { Core } from "./core";
 import { Writer } from "./database";
@@ -26,20 +24,6 @@ export interface FieldPatch {
   readonly id: string;
   readonly field: string;
   readonly value: ConvexValue;
-}
-
-/** One field's write: the value written, which its commit authors as the group its writer reserved. */
-export interface FieldPlan {
-  readonly kind: FieldKind;
-  readonly value: ConvexValue;
-  readonly group: Uint8Array;
-}
-
-export interface FieldEdit {
-  readonly table: string;
-  readonly id: string;
-  readonly field: string;
-  readonly edit: FieldPlan;
 }
 
 interface StagedWrite {
@@ -60,8 +44,7 @@ interface TransactionOptions {
 }
 
 const LISTS = [
-  "mergeOps",
-  "mergeSeeds",
+  "fieldWrites",
   "mergeOnlyIds",
   "dataOnlyIds",
   "deletes",
@@ -73,19 +56,15 @@ const LISTS = [
 /** Everything one scope's writer has staged; the batch the store commits is read from it. */
 export class Staged {
   readonly docWrites = new Map<string, Map<string, StagedWrite>>();
-  readonly seeds = new Map<string, MergeSeed>();
   readonly overlays = new Map<string, Overlay>();
   readonly deviceViews = new Map<string, Map<string, StoredDoc>>();
   readonly freshIds: DeleteIn[] = [];
   readonly idMappings: IdMapping[] = [];
-  /** Each field this mutation edits, in the order it first edited it, with its compiled plan. */
-  readonly edits = new Map<string, FieldEdit>();
   /** Each collaborative field this mutation wrote, with the last value written to it. */
   readonly patches = new Map<string, FieldPatch>();
+  /** What the mutation left in each collaborative field it wrote, staged once its handler ends. */
+  readonly fieldWrites: FieldWrite[] = [];
   private pendingCommitTs = 0;
-  private readonly ops = new Map<number, MergeOp>();
-  private readonly rowOps = new Map<string, Set<number>>();
-  private opSeq = 0;
   private readonly freshKeys = new Set<string>();
   /** The rows `idMappings` names, so a mapping is looked up without scanning them. */
   private readonly mapped = new Set<string>();
@@ -178,31 +157,6 @@ export class Staged {
     this.journal.record(() => list.pop());
   }
 
-  mergeOp(op: MergeOp): void {
-    const seq = this.opSeq++;
-    this.addOp(seq, op);
-    this.journal.record(() => this.dropOp(seq, op));
-  }
-
-  dropMergeOps(table: string, id: string): void {
-    for (const seq of [...(this.rowOps.get(rowKey(table, id)) ?? [])]) {
-      const op = this.ops.get(seq);
-      if (op === undefined) continue;
-      this.dropOp(seq, op);
-      this.journal.record(() => this.addOp(seq, op));
-    }
-  }
-
-  /** Stages one field's write: the last one written to the field wins. */
-  plan(table: string, id: string, field: string, edit: FieldPlan): void {
-    const key = `${rowKey(table, id)}\u0000${field}`;
-    const previous = this.edits.get(key);
-    this.edits.set(key, { table, id, field, edit });
-    this.journal.record(() =>
-      previous === undefined ? this.edits.delete(key) : this.edits.set(key, previous),
-    );
-  }
-
   /** The value a write of one collaborative field leaves: the last one written wins. */
   patch(table: string, id: string, field: string, value: ConvexValue): void {
     const key = `${rowKey(table, id)}\u0000${field}`;
@@ -210,17 +164,6 @@ export class Staged {
     this.patches.set(key, { table, id, field, value });
     this.journal.record(() =>
       previous === undefined ? this.patches.delete(key) : this.patches.set(key, previous),
-    );
-  }
-
-  /** The plan an inserted row's document seeds itself with, or none once it holds nothing. */
-  seed(table: string, id: string, field: string, plan: Uint8Array | undefined): void {
-    const key = `${rowKey(table, id)}\u0000${field}`;
-    const previous = this.seeds.get(key);
-    if (plan === undefined) this.seeds.delete(key);
-    else this.seeds.set(key, { table, id, field, plan });
-    this.journal.record(() =>
-      previous === undefined ? this.seeds.delete(key) : this.seeds.set(key, previous),
     );
   }
 
@@ -234,22 +177,6 @@ export class Staged {
         ? undefined
         : (this.deviceViews.get(table)?.get(id) ?? (write && materialize(write.input))),
     );
-  }
-
-  private addOp(seq: number, op: MergeOp): void {
-    this.ops.set(seq, op);
-    const key = rowKey(op.table, op.id);
-    let seqs = this.rowOps.get(key);
-    if (!seqs) this.rowOps.set(key, (seqs = new Set()));
-    seqs.add(seq);
-  }
-
-  private dropOp(seq: number, op: MergeOp): void {
-    this.ops.delete(seq);
-    const key = rowKey(op.table, op.id);
-    const seqs = this.rowOps.get(key);
-    seqs?.delete(seq);
-    if (seqs?.size === 0) this.rowOps.delete(key);
   }
 
   batch(): WriteBatch {
@@ -269,9 +196,8 @@ export class Staged {
       for (const id of overlay.deleted) deletes.push({ table, id });
     }
     return {
-      mergeOps: [...this.ops].sort(([left], [right]) => left - right).map(([, op]) => op),
+      fieldWrites: [...this.fieldWrites],
       mergeOnlyIds,
-      mergeSeeds: [...this.seeds.values()],
       dataOnlyIds,
       deletes,
       freshIds: [...this.freshIds],
@@ -323,7 +249,7 @@ export class Transaction {
     return existing;
   }
 
-  /** Stages every field's edits as the group it commits: run once, after the handler returns. */
+  /** Stages what the mutation left in each collaborative field: run once, after the handler returns. */
   async settle(): Promise<void> {
     for (const writer of this.writers.values()) await writer.settle();
   }

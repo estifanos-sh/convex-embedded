@@ -18,7 +18,6 @@ import type {
   DocRead,
   IdMapping,
   MergeFieldDef,
-  MergeOp,
   PlanRead,
   PlanSpec,
   ReadSpec,
@@ -385,31 +384,20 @@ export function encodeColumns(cols: ColValues, pending?: () => void): Call.Colum
   });
 }
 
-export function encodeOp(op: MergeOp): Call.MergeOp {
-  const { table, id, field, group } = op;
-  return {
-    table,
-    id,
-    field,
-    seed: RuntimeValue.check(op.seed),
-    value: op.value,
-    group,
-  };
-}
-
 /** The batch as the artifact commits it, and whether any of it awaits the commit timestamp. */
 export function encodeBatch(batch: WriteBatch): {
   shape: Call.WriteBatch;
   pendingCommitTs: boolean;
 } {
   let pending = batch.pendingCommitTs === true;
-  // A field a merge op writes travels in the op; the store keeps no collaborative field in a row.
+  // A collaborative field a mutation writes travels as its field write; the store keeps none in
+  // a row.
   const written = new Map<string, string[]>();
-  for (const op of batch.mergeOps ?? []) {
-    const key = `${op.table}\u0000${op.id}`;
+  for (const write of batch.fieldWrites ?? []) {
+    const key = `${write.table}\u0000${write.id}`;
     const fields = written.get(key);
-    if (fields === undefined) written.set(key, [op.field]);
-    else fields.push(op.field);
+    if (fields === undefined) written.set(key, [write.field]);
+    else fields.push(write.field);
   }
   const shape: Call.WriteBatch = {
     docWrites: batch.docWrites.map((docWrite) => {
@@ -429,8 +417,7 @@ export function encodeBatch(batch: WriteBatch): {
       return write;
     }),
     deletes: batch.deletes,
-    mergeOps: (batch.mergeOps ?? []).map((entry) => encodeOp(entry)),
-    mergeSeeds: batch.mergeSeeds ?? [],
+    fieldWrites: batch.fieldWrites ?? [],
     freshIds: batch.freshIds ?? [],
     dataOnlyIds: batch.dataOnlyIds ?? [],
     idMappings: (batch.idMappings ?? []).map((entry) => encodeMapping(entry)),

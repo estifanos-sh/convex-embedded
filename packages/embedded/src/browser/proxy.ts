@@ -19,8 +19,6 @@ import {
 } from "../lib/error";
 import { Signal } from "../lib/signal";
 import { randomId } from "../lib/random";
-import type { FieldRef, MergeField, MergeFieldPort } from "../storage/types";
-import type { MergeRead } from "../storage/call";
 import { Trace } from "../runtime/trace";
 import { storageOwnerLockName, workerName } from "./coordinator/protocol";
 import { runtimeScope, type BundleIdentity } from "./identity";
@@ -307,11 +305,9 @@ export class WorkerRunner implements EmbeddedRunner {
     scope: { write: () => this.invoke("remote.scope.write", []) },
   };
 
-  readonly merge: MergeFieldPort = {
-    manifest: { read: (at) => this.invoke("merge.manifest.read", [at]) },
-    wal: { fence: { write: () => this.invoke("merge.wal.fence.write", []) } },
-    field: (at) => new WorkerMergeField(this, at),
-  };
+  flush(): Promise<void> {
+    return this.invoke("flush", []);
+  }
 
   route(
     ref: FunctionReference,
@@ -1035,22 +1031,6 @@ export class WorkerRunner implements EmbeddedRunner {
           ),
         (error) => answer({ authRequestId, error: serializeError(error), op: "auth" }),
       );
-  }
-}
-
-/** One field's engine over the worker; the field travels first in every argument list. */
-class WorkerMergeField implements MergeField {
-  constructor(
-    private readonly runner: WorkerRunner,
-    private readonly at: FieldRef,
-  ) {}
-
-  has(): Promise<boolean> {
-    return this.runner.invoke("merge.field.has", [this.at]);
-  }
-
-  read(requests: readonly MergeRead[]) {
-    return this.runner.invoke("merge.field.read", [this.at, requests]);
   }
 }
 

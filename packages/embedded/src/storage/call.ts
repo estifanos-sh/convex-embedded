@@ -2164,9 +2164,9 @@ function requestDocBaseRead(out: Writer, table: string, id: string): void {
   out.str(table);
   out.str(id);
 }
-function requestReplicaBind(out: Writer, origin: string): void {
+function requestReplicaBind(out: Writer, url: string): void {
   out.u32(37);
-  out.str(origin);
+  out.str(url);
 }
 function requestWalFenceWrite(out: Writer): void {
   out.u32(38);
@@ -2700,14 +2700,14 @@ class FilterCalls implements NativeFilter {
 }
 
 export interface NativeReplica {
-  bind(origin: string): void;
+  bind(url: string): void;
 }
 
 class ReplicaCalls implements NativeReplica {
   constructor(private readonly transport: Transport) {}
-  bind(origin: string): void {
+  bind(url: string): void {
     const out = new Writer();
-    requestReplicaBind(out, origin);
+    requestReplicaBind(out, url);
     return Reader.reply(this.transport.callSync(out.finish()), () => undefined);
   }
 }

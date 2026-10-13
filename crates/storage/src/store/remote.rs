@@ -40,8 +40,6 @@ pub(super) struct Applied<'a> {
     dropped: &'a [crate::types::RemoteRowTarget],
     schedules: &'a [crate::types::RemoteScheduleMapping],
     projections: &'a [AuthoritativeRow],
-    merge: &'a [crate::types::MergeRemoteWrite],
-    refused: &'a [crate::types::EffectId],
     revisions: &'a [crate::types::RemoteRevisionMapping],
 }
 
@@ -61,13 +59,12 @@ impl EmbeddedStore {
                 dropped,
                 schedules,
                 projections,
-                merge,
                 ..
             } => {
                 for target in dropped {
                     self.replicated_def(&target.table)?;
                 }
-                self.validate_remote_push_applied(ids, schedules, projections, merge)?;
+                self.validate_remote_push_applied(ids, schedules, projections)?;
             }
             RemoteSettlementOutcome::Rejected {
                 schedules,
@@ -84,7 +81,6 @@ impl EmbeddedStore {
         ids: &[crate::types::RemoteIdMapping],
         schedules: &[crate::types::RemoteScheduleMapping],
         projections: &[AuthoritativeRow],
-        merge: &[crate::types::MergeRemoteWrite],
     ) -> Result<(), StorageError> {
         let mut local_ids = FxHashSet::default();
         let mut server_ids = FxHashSet::default();
@@ -103,26 +99,6 @@ impl EmbeddedStore {
         Self::validate_remote_schedule_mappings(schedules)?;
         for projection in projections {
             self.replicated_def(&projection.table)?;
-        }
-        let mut effect_ids: FxHashSet<(&str, &str, &str, &crate::types::EffectId)> =
-            FxHashSet::default();
-        for write in merge {
-            self.replicated_def(&write.table)?;
-            if write.id.is_empty()
-                || write.field.is_empty()
-                || write.payload.is_empty()
-                || !effect_ids.insert((
-                    write.table.as_str(),
-                    write.id.as_str(),
-                    write.field.as_str(),
-                    &write.effect_id,
-                ))
-            {
-                return Err(StorageError::Unsatisfiable(
-                    "remote push settlement contains an invalid or duplicate merge effect"
-                        .to_owned(),
-                ));
-            }
         }
         Ok(())
     }
@@ -245,15 +221,6 @@ pub(super) fn adopt_batch(
                 .collect(),
             ..WriteBatch::default()
         },
-    })
-}
-
-/// The id of the effect a queued push references.
-fn queued_effect_id(
-    reference: &crate::push::Effect,
-) -> Result<&crate::types::EffectId, StorageError> {
-    reference.effect_id.as_slice().try_into().map_err(|_| {
-        StorageError::IncompatibleStore("queued merge effect id is malformed".to_owned())
     })
 }
 
@@ -693,7 +660,6 @@ impl Txn<'_> {
             ));
         }
         record.commit_seq = result.commit_seq;
-        record.merge = self.merge_effect_references(&result.merge_ops)?;
         // The first replay of a mutation is its own, and the logical fingerprint is the hash of the
         // record as queued, before it names any replay: a later replay rotates the one and keeps
         // the other. The after-images are what the write left, not what it asked, so the hash
@@ -719,30 +685,6 @@ impl Txn<'_> {
         )
     }
 
-    /// The queued references to `ops`, each to a field this replica holds.
-    #[inline(never)]
-    fn merge_effect_references(
-        &self,
-        ops: &[crate::types::MergeWireOp],
-    ) -> Result<Vec<crate::push::Effect>, StorageError> {
-        let mut references = Vec::with_capacity(ops.len());
-        for op in ops {
-            if self
-                .merge_manifest_read(&FieldAt::new(&op.table, &op.row_id, &op.field))?
-                .is_none()
-            {
-                return Err(unmanifested_effect());
-            }
-            references.push(crate::push::Effect {
-                table: op.table.clone(),
-                row_id: op.row_id.clone(),
-                field: op.field.clone(),
-                effect_id: op.effect_id.to_vec(),
-            });
-        }
-        Ok(references)
-    }
-
     /// The push `mutation_id` queued, as the store holds it.
     pub(super) fn queued_push(&self, mutation_id: &str) -> Result<Option<Push>, StorageError> {
         self.watermark_read(&format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"))?
@@ -751,26 +693,11 @@ impl Txn<'_> {
             .transpose()
     }
 
-    /// A queued push with the bytes and record of each merge effect it references.
+    /// A queued push, decoded.
     pub(super) fn hydrate_push_envelope(&self, bytes: &[u8]) -> Result<QueuedPush, StorageError> {
-        let push = push_decode(bytes)?;
-        let effects = push
-            .merge
-            .iter()
-            .map(|effect| {
-                self.merge_effect_row_read(
-                    &FieldAt::new(&effect.table, &effect.row_id, &effect.field),
-                    queued_effect_id(effect)?,
-                )?
-                .ok_or_else(|| {
-                    StorageError::Unsatisfiable(format!(
-                        "queued merge effect id is absent from the effect repository: {}.{}:{}",
-                        effect.table, effect.field, effect.row_id
-                    ))
-                })
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(QueuedPush { push, effects })
+        Ok(QueuedPush {
+            push: push_decode(bytes)?,
+        })
     }
 
     pub(super) fn remote_settlement_write(
@@ -784,8 +711,6 @@ impl Txn<'_> {
                 dropped,
                 schedules,
                 projections,
-                merge,
-                refused,
                 revisions,
                 ..
             } => self.remote_push_apply(
@@ -795,8 +720,6 @@ impl Txn<'_> {
                     dropped,
                     schedules,
                     projections,
-                    merge,
-                    refused,
                     revisions,
                 },
             )?,
@@ -860,12 +783,9 @@ impl Txn<'_> {
             dropped,
             schedules,
             projections,
-            merge,
-            refused,
             revisions,
         } = *applied;
         self.schedule_remote_complete(schedules, settlement.now_ms)?;
-        let retained = self.remote_push_refuse(settlement, refused)?;
         // A row this mutation inserted that the deployment's run did not make leaves the device
         // before the mutation settles, as a rejected write's row does.
         let mut dropped_rows = Vec::new();
@@ -908,53 +828,8 @@ impl Txn<'_> {
         let mut projection =
             self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
         projection.committed.extend(dropped_rows);
-        projection.committed.extend(self.rev_list_retained(
-            &settlement.mutation_id,
-            &retained,
-            settlement.now_ms,
-        )?);
-        projection.reroots.extend(retained);
-        self.remote_push_complete(&settlement.mutation_id, merge)?;
+        self.remote_push_complete(&settlement.mutation_id)?;
         Ok(projection)
-    }
-
-    /// Keeps each group the deployment's run did not take as a refused write is kept: its row's
-    /// after-image is archived first, while it still renders the group, and the group is then
-    /// held `Rejected` with its bytes.
-    fn remote_push_refuse(
-        &self,
-        settlement: &RemoteSettlementWrite,
-        refused: &[crate::types::EffectId],
-    ) -> Result<Vec<crate::types::RetainedRevision>, StorageError> {
-        if refused.is_empty() {
-            return Ok(Vec::new());
-        }
-        let only = refused.iter().collect::<FxHashSet<_>>();
-        let push = self.queued_push(&settlement.mutation_id)?.ok_or_else(|| {
-            StorageError::Unsatisfiable("settled push envelope is missing".to_owned())
-        })?;
-        let mut rows = Vec::new();
-        let mut seen = FxHashSet::default();
-        for reference in &push.merge {
-            if !only.contains(queued_effect_id(reference)?) {
-                continue;
-            }
-            let row = (reference.table.as_str(), reference.row_id.as_str());
-            if seen.insert(row) {
-                rows.push(row);
-            }
-        }
-        let mut retained = Vec::new();
-        for (table, row_id) in rows {
-            retained.extend(self.archive_after_image(
-                &settlement.mutation_id,
-                table,
-                row_id,
-                settlement.now_ms,
-            )?);
-        }
-        self.merge_reject_envelope(&settlement.mutation_id, Some(&only))?;
-        Ok(retained)
     }
 
     #[inline(never)]
@@ -989,45 +864,18 @@ impl Txn<'_> {
             &reroots,
             settlement.now_ms,
         )?);
-        self.merge_reject_envelope(&settlement.mutation_id, None)?;
         let authoritative =
             self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
         committed.extend(authoritative.committed);
         reroots.extend(authoritative.reroots);
-        self.remote_push_complete(&settlement.mutation_id, &[])?;
+        self.remote_push_complete(&settlement.mutation_id)?;
         Ok(AuthoritativeApplyResult { committed, reroots })
     }
 
-    pub(super) fn remote_push_complete(
-        &self,
-        op_id: &str,
-        merge: &[crate::types::MergeRemoteWrite],
-    ) -> Result<(), StorageError> {
+    pub(super) fn remote_push_complete(&self, op_id: &str) -> Result<(), StorageError> {
         let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
-        if !merge.is_empty() {
-            let push = self.queued_push(op_id)?.ok_or_else(|| {
-                StorageError::Unsatisfiable("settled push envelope is missing".to_owned())
-            })?;
-            let referenced: FxHashSet<&[u8]> = push
-                .merge
-                .iter()
-                .map(|reference| reference.effect_id.as_slice())
-                .collect();
-            for write in merge {
-                if !referenced.contains(write.effect_id.as_slice()) {
-                    return Err(StorageError::Unsatisfiable(
-                        "settled merge effect is not in its push envelope".to_owned(),
-                    ));
-                }
-                self.merge_effect_settle(write)?;
-            }
-        }
         self.watermark_delete(&push_watermark)?;
-        self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())?;
-        for write in merge {
-            self.origin_delete(OriginKind::MergeEffect, write.effect_id.as_slice())?;
-        }
-        Ok(())
+        self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())
     }
 
     // The settlement says the deployment applied this replica's own effect and nothing more:
@@ -1230,76 +1078,6 @@ impl Txn<'_> {
             local_document_id: local_id.to_owned(),
             archived_rev_id,
         }))
-    }
-
-    /// Marks the envelope's groups `Rejected`: every one, or only those `only` names.
-    pub(super) fn merge_reject_envelope(
-        &self,
-        mutation_id: &str,
-        only: Option<&FxHashSet<&crate::types::EffectId>>,
-    ) -> Result<(), StorageError> {
-        let push = self.queued_push(mutation_id)?.ok_or_else(|| {
-            StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
-        })?;
-        let mut changed = FxHashSet::default();
-        for reference in &push.merge {
-            let table = reference.table.as_str();
-            let row_id = reference.row_id.as_str();
-            let field = reference.field.as_str();
-            let effect_id = queued_effect_id(reference)?;
-            if only.is_some_and(|only| !only.contains(effect_id)) {
-                continue;
-            }
-            if self
-                .merge_manifest_read(&FieldAt::new(table, row_id, field))?
-                .is_none()
-            {
-                return Err(StorageError::Unsatisfiable(
-                    "rejected merge field is missing".to_owned(),
-                ));
-            }
-            let effect = self
-                .merge_effect_row_read(&FieldAt::new(table, row_id, field), effect_id)?
-                .ok_or_else(|| {
-                    StorageError::Unsatisfiable("rejected merge effect is missing".to_owned())
-                })?;
-            self.merge_reject_descendants(&FieldAt::new(table, row_id, field), &effect.payload)?;
-            changed.insert((table.to_owned(), row_id.to_owned(), field.to_owned()));
-            match effect.status {
-                crate::types::MergeEffectStatus::Pending => {
-                    // The rejected counter can never be held, so a group naming it as its
-                    // predecessor would break the actor chain; the field's writer starts a
-                    // fresh actor instead of reusing a counter the deployment has seen.
-                    self.merge_writer_rotate(&FieldAt::new(table, row_id, field))?;
-                    self.merge_effect_status_write(
-                        &FieldAt::new(table, row_id, field),
-                        effect_id,
-                        crate::types::MergeEffectStatus::Rejected,
-                        None,
-                    )?;
-                    changed.insert((table.to_owned(), row_id.to_owned(), field.to_owned()));
-                }
-                crate::types::MergeEffectStatus::Rejected => {}
-                crate::types::MergeEffectStatus::Accepted
-                | crate::types::MergeEffectStatus::Applied => {
-                    return Err(StorageError::Unsatisfiable(
-                        "rejected merge effect was already accepted".to_owned(),
-                    ));
-                }
-            }
-        }
-        for (table, row_id, field) in changed {
-            let mut manifest = self
-                .merge_manifest_read(&FieldAt::new(&table, &row_id, &field))?
-                .ok_or_else(|| {
-                    StorageError::Unsatisfiable("rejected merge manifest is missing".to_owned())
-                })?;
-            manifest.advance()?;
-            let hydrated = self.merge_repository_hydrate(&manifest)?;
-            self.merge_manifest_write(&manifest)?;
-            self.hydrated_field_stage(&manifest, hydrated)?;
-        }
-        Ok(())
     }
 
     /// Writes each of `records`: a record the caller hands over is moved into the store's write,

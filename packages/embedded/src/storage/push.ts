@@ -13,14 +13,9 @@ export interface Insert {
   table: string;
   localId: string;
 }
-export interface Witness {
-  field: string;
-  cursor?: bigint;
-}
 export interface Read {
   table: string;
   rowId: string;
-  merge: Witness[];
 }
 export type Image =
   | {
@@ -40,12 +35,6 @@ export interface Checkpoint {
   revision?: ConvexValue;
   idPaths: string[];
 }
-export interface Effect {
-  table: string;
-  rowId: string;
-  field: string;
-  effectId: Uint8Array;
-}
 export interface Push {
   mutationId: string;
   replayId: string;
@@ -62,7 +51,6 @@ export interface Push {
   reads: Read[];
   uploads: number;
   afterImages: Image[];
-  merge: Effect[];
   revisionCheckpoints: Checkpoint[];
 }
 
@@ -92,34 +80,14 @@ function readInsert(input: Reader): Insert {
   const result: Insert = { table: $table, localId: $localId };
   return result;
 }
-function writeWitness(out: Writer, value: Witness): void {
-  out.str(value.field);
-  if (value.cursor === undefined || value.cursor === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.bigint(value.cursor);
-  }
-}
-function readWitness(input: Reader): Witness {
-  const $field = input.str();
-  const $cursor = input.bool() ? input.bigint() : undefined;
-  const result: Witness = { field: $field };
-  if ($cursor !== undefined) result.cursor = $cursor;
-  return result;
-}
 function writeRead(out: Writer, value: Read): void {
   out.str(value.table);
   out.str(value.rowId);
-  out.count(value.merge.length);
-  for (const v0 of value.merge) {
-    writeWitness(out, v0);
-  }
 }
 function readRead(input: Reader): Read {
   const $table = input.str();
   const $rowId = input.str();
-  const $merge = input.list(() => readWitness(input));
-  const result: Read = { table: $table, rowId: $rowId, merge: $merge };
+  const result: Read = { table: $table, rowId: $rowId };
   return result;
 }
 function writeImage(out: Writer, value: Image): void {
@@ -209,20 +177,6 @@ function readCheckpoint(input: Reader): Checkpoint {
   if ($revision !== undefined) result.revision = $revision;
   return result;
 }
-function writeEffect(out: Writer, value: Effect): void {
-  out.str(value.table);
-  out.str(value.rowId);
-  out.str(value.field);
-  out.bytes(value.effectId);
-}
-function readEffect(input: Reader): Effect {
-  const $table = input.str();
-  const $rowId = input.str();
-  const $field = input.str();
-  const $effectId = input.bytes();
-  const result: Effect = { table: $table, rowId: $rowId, field: $field, effectId: $effectId };
-  return result;
-}
 function writePush(out: Writer, value: Push): void {
   out.str(value.mutationId);
   out.str(value.replayId);
@@ -254,10 +208,6 @@ function writePush(out: Writer, value: Push): void {
   for (const v0 of value.afterImages) {
     writeImage(out, v0);
   }
-  out.count(value.merge.length);
-  for (const v0 of value.merge) {
-    writeEffect(out, v0);
-  }
   out.count(value.revisionCheckpoints.length);
   for (const v0 of value.revisionCheckpoints) {
     writeCheckpoint(out, v0);
@@ -279,7 +229,6 @@ function readPush(input: Reader): Push {
   const $reads = input.list(() => readRead(input));
   const $uploads = input.u32();
   const $afterImages = input.list(() => readImage(input));
-  const $merge = input.list(() => readEffect(input));
   const $revisionCheckpoints = input.list(() => readCheckpoint(input));
   const result: Push = {
     mutationId: $mutationId,
@@ -297,7 +246,6 @@ function readPush(input: Reader): Push {
     reads: $reads,
     uploads: $uploads,
     afterImages: $afterImages,
-    merge: $merge,
     revisionCheckpoints: $revisionCheckpoints,
   };
   return result;

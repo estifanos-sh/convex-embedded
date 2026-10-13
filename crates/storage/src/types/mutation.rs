@@ -52,11 +52,10 @@ pub struct AssignedId {
     pub id: String,
 }
 
-/// A queued push, and the record of each merge effect it references, in its order.
+/// A queued push.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueuedPush {
     pub push: super::push::Push,
-    pub effects: Vec<MergeEffectRecord>,
 }
 
 /// Immutable local causal-log entry. Its `payload` is owned only by the effect repository; field

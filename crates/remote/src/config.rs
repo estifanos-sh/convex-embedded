@@ -68,7 +68,7 @@ impl DeploymentUrl {
     }
 
     #[must_use]
-    pub(crate) fn origin(&self) -> &str {
+    pub fn origin(&self) -> &str {
         &self.origin
     }
 

@@ -451,10 +451,6 @@ pub enum RemoteSettlementOutcome {
         dropped: Vec<RemoteRowTarget>,
         schedules: Vec<RemoteScheduleMapping>,
         projections: Vec<AuthoritativeRow>,
-        merge: Vec<super::mutation::MergeRemoteWrite>,
-        /// The effect id of each group the deployment's run did not take: the device keeps it
-        /// `Rejected`, bytes and all, and lists its row's after-image as a `rejected` revision.
-        refused: Vec<super::mutation::EffectId>,
         /// The revision the run made for each create and retain checkpoint: a revision this
         /// device wrote for a checkpoint the run made none or another for leaves the device.
         revisions: std::sync::Arc<[RemoteRevisionMapping]>,

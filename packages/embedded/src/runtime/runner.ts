@@ -2,7 +2,6 @@ import { DocumentSize } from "../lib/size";
 import type { StoreBinding } from "../storage/binding";
 import type { UserIdentity } from "convex/server";
 import type {
-  MergeFieldPort,
   RemoteIdentity,
   ScheduledFunctionKind,
   StoreSchema,
@@ -112,8 +111,8 @@ export interface Runner {
     clear(options?: RunOptions): Promise<void>;
   };
   close?(): void;
-  /** The store's merge port. */
-  readonly merge: MergeFieldPort;
+  /** Syncs the store's log: every write committed before it is durable once it resolves. */
+  flush(): Promise<void>;
   /** `rows`: the rows a remote turn changed, which reach only the watches that read them. */
   invalidate(changedTables: string[], source: CommitSource, rows?: readonly ChangedRow[]): void;
   rerun(keys: string[], refusals?: readonly RemoteQueryRefusal[]): void;
@@ -235,10 +234,7 @@ export type RunnerCall<P extends RunnerPath> = Call<Runner, P>;
 export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "identity.read",
   "identity.write",
-  "merge.field.has",
-  "merge.field.read",
-  "merge.manifest.read",
-  "merge.wal.fence.write",
+  "flush",
   "mutation",
   "query",
   "remote.identity.claim",
@@ -248,7 +244,6 @@ export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
 /** The runtime over one store: functions run here, watches rerun here, jobs pump here. */
 export class LocalRunner implements Runner {
   readonly local: Runner["local"];
-  readonly merge: MergeFieldPort;
   readonly trace: Trace;
   readonly changes: Source<Commit>;
   readonly turns = new Signal<number>(0);
@@ -279,6 +274,7 @@ export class LocalRunner implements Runner {
   ) {
     const core = new Core(modules, store, storeSchema, options);
     this.core = core;
+    if (options.deployment !== undefined) store.replica.bind(options.deployment);
     this.local = core.registry.local;
     this.trace = core.trace;
     this.queries = new Queries(core);
@@ -320,7 +316,6 @@ export class LocalRunner implements Runner {
     const calls = this.calls(core.scope, { allowInternal: true, auth: null });
     this.pump = new Pump(core, calls);
     this.pump.wake(0);
-    this.merge = store.merge;
     this.partitions.subscribe(() => core.ids.renew());
     void this.core.queue(() => this.enter());
   }
@@ -433,6 +428,10 @@ export class LocalRunner implements Runner {
     partition: this.partitions,
     connected: (connected) => this.watches.connect(connected),
   };
+
+  flush(): Promise<void> {
+    return this.core.store.wal.fence.write();
+  }
 
   close(): void {
     this.pump.stop();

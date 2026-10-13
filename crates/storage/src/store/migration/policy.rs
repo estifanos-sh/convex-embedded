@@ -289,15 +289,11 @@ impl Txn<'_> {
                     (table, row_id)
                 }
             });
-            let effects = push
-                .merge
-                .iter()
-                .map(|effect| (&effect.table, &effect.row_id));
             let checkpoints = push
                 .revision_checkpoints
                 .iter()
                 .map(|checkpoint| (&checkpoint.table, &checkpoint.row_id));
-            for (table, id) in images.chain(effects).chain(checkpoints) {
+            for (table, id) in images.chain(checkpoints) {
                 write(&[b"row", table.as_bytes(), id.as_bytes()])?;
                 if id.starts_with("local:") {
                     write(&[b"local", id.as_bytes()])?;

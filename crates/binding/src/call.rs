@@ -2112,7 +2112,7 @@ pub trait Handler {
     fn doc_read_batch(&self, requests: Vec<DocReadRequest>) -> Result<Vec<DocReadAnswer>, Failure>;
     fn doc_step(&self) -> Result<u32, Failure>;
     fn doc_base_read(&self, table: String, id: String) -> Result<Option<Value>, Failure>;
-    fn replica_bind(&self, origin: String) -> Result<(), Failure>;
+    fn replica_bind(&self, url: String) -> Result<(), Failure>;
     fn wal_fence_write(&self) -> Result<(), Failure>;
     fn gate_write(&self) -> Result<(), Failure>;
     fn gate_delete(&self) -> Result<(), Failure>;
@@ -2992,9 +2992,9 @@ fn answer_replica_bind<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
 ) -> Result<Vec<u8>, Refusal> {
-    let origin = input.str()?;
+    let url = input.str()?;
     input.finish()?;
-    Ok(Reply::done(handler.replica_bind(origin)))
+    Ok(Reply::done(handler.replica_bind(url)))
 }
 
 #[inline(never)]

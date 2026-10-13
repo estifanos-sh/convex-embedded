@@ -23,6 +23,8 @@ export interface CoreOptions {
   deferNotify?(this: void, run: () => void): void;
   localModules?: LocalModuleMap;
   moduleGraphHash?: string;
+  /** The deployment's URL, the empty one when none is configured, once the runtime knows it. */
+  deployment?: string;
   manifest?: RuntimeFunctionManifest;
   remote?: boolean;
   trace?: Trace;

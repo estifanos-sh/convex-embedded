@@ -414,14 +414,13 @@ export class Mutations {
             table: fresh.table,
             localId: fresh.id,
           })),
-          reads: reads.witnesses(),
+          reads: reads.rows(),
           uploads: effects.uploads.length,
           afterImages: afterImages(
             batchInfo.rootBatch,
             core.scope.schema,
             root.staged(core.scope).patches.values(),
           ),
-          merge: [],
           revisionCheckpoints: (revisionReplay?.checkpoints ?? []).map((checkpoint) => ({
             operation: checkpoint.operation,
             table: checkpoint.table,

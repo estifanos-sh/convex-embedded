@@ -13,8 +13,7 @@ export const PUSH_DECLARATION = {
   types: {
     Runtime: { fields: { schemaHash: "str", moduleGraphHash: "str", contractId: "str" } },
     Insert: { fields: { table: "str", localId: "str" } },
-    Witness: { fields: { field: "str", cursor: "bigint?" } },
-    Read: { fields: { table: "str", rowId: "str", merge: "Witness[]" } },
+    Read: { fields: { table: "str", rowId: "str" } },
     Image: {
       tag: "content",
       variants: {
@@ -38,7 +37,6 @@ export const PUSH_DECLARATION = {
         idPaths: "str[]",
       },
     },
-    Effect: { fields: { table: "str", rowId: "str", field: "str", effectId: "bytes" } },
     Push: {
       fields: {
         mutationId: "str",
@@ -56,7 +54,6 @@ export const PUSH_DECLARATION = {
         reads: "Read[]",
         uploads: "u32",
         afterImages: "Image[]",
-        merge: "Effect[]",
         revisionCheckpoints: "Checkpoint[]",
       },
     },

@@ -3,7 +3,7 @@ import type { JSONValue, ValidatorJSON, Value as ConvexValue } from "convex/valu
 
 import type { AdmissionCode } from "../merge/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
-import type { MergeRead, ReadAnswer, ResultEntry, ResultSince } from "./call";
+import type { ResultEntry, ResultSince } from "./call";
 
 export type { ResultEntry, ResultRow } from "./call";
 
@@ -76,32 +76,21 @@ export interface DeleteIn {
 }
 
 /**
- * A mutation's write of one collaborative field: the value it wrote, which the commit diffs against
- * the field as the store holds it and authors as the group `group`.
+ * The value a mutation left in one collaborative field, its ids named by lineage: the commit diffs
+ * it against the field's overlay and authors the mutation's record.
  */
-export interface MergeOp {
+export interface FieldWrite {
   table: string;
   id: string;
   field: string;
-  seed: unknown;
-  /** Checked when the mutation wrote it. */
   value: ConvexValue;
-  group: Uint8Array;
-}
-
-/** The plan an inserted row's document seeds itself with. */
-export interface MergeSeed {
-  table: string;
-  id: string;
-  field: string;
-  plan: Uint8Array;
 }
 
 export interface WriteBatch {
   docWrites: DocWrite[];
   deletes: DeleteIn[];
-  mergeOps?: MergeOp[];
-  mergeSeeds?: MergeSeed[];
+  fieldWrites?: FieldWrite[];
+  /** Rows whose staged write changes only collaborative fields, which moves no index key. */
   mergeOnlyIds?: DeleteIn[];
   freshIds?: DeleteIn[];
   dataOnlyIds?: DeleteIn[];
@@ -474,50 +463,12 @@ export interface DocSurface {
   base: { read(table: string, id: string): Promise<StoredDoc | undefined> };
 }
 
-export type MergeFieldKind = "text" | "count" | "doc" | "set";
-
-/** One collaborative field of one row, as every merge read and write addresses it. */
-export interface FieldRef {
-  table: string;
-  rowId: string;
-  field: string;
-}
-
-export interface MergeManifest {
-  acceptedCursor?: bigint;
-}
-
-export interface MergeReads {
-  manifest: { read(at: FieldRef): Promise<MergeManifest | undefined> };
-  /** The group the field's writer authors next, and the scope its identities name. */
-  writer: { read(at: FieldRef, kind: MergeFieldKind): Promise<MergeWriter> };
-}
-
-export interface MergeWriter {
-  group: Uint8Array;
-  lineage: Uint8Array;
-}
-
-/** The merge slice a field handle authors and reads through. */
-export interface MergeFieldPort {
-  manifest: { read(at: FieldRef): Promise<MergeManifest | undefined> };
-  field(at: FieldRef): MergeField;
-  wal: { fence: { write(): Promise<void> } };
-}
-
-export interface MergeSurface extends MergeReads, MergeFieldPort {}
-
-/** One materialized read's answer: the engine's own JSON result text, or why it refused. */
-export type MergeReadAnswer = ReadAnswer;
-
-/** One field's live engine: what a handle authors against and reads from. */
-export interface MergeField {
-  has(): Promise<boolean>;
+export interface ReplicaSurface {
   /**
-   * The materialized reads of one turn, answered together in the same order; each answers or
-   * fails on its own.
+   * The deployment the store replicates with, by its URL, whose origin names every writer; the
+   * empty URL for a store no deployment replicates.
    */
-  read(requests: readonly MergeRead[]): Promise<readonly MergeReadAnswer[]>;
+  bind(url: string): void;
 }
 
 export interface ResultSurface {

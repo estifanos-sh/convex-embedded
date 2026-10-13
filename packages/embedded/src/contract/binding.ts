@@ -556,8 +556,8 @@ export const BINDING_DECLARATION = {
     "doc.readBatch": { args: { requests: "DocReadRequest[]" }, returns: "DocReadAnswer[]" },
     "doc.step": { mode: "sync", returns: "u32" },
     "doc.baseRead": { args: { table: "str", id: "str" }, returns: "value?" },
-    // The deployment the store replicates with, by origin, which names its writers.
-    "replica.bind": { mode: "sync", args: { origin: "str" } },
+    // The deployment the store replicates with, by its URL, whose origin names its writers.
+    "replica.bind": { mode: "sync", args: { url: "str" } },
     "wal.fenceWrite": {},
     "gate.write": { mode: "sync" },
     "gate.delete": {},

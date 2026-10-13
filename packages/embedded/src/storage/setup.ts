@@ -223,7 +223,7 @@ function compatible(push: Push, tables: ReadonlyMap<string, TableDef>): boolean 
       return false;
     }
   }
-  return [...push.merge, ...push.revisionCheckpoints, ...push.inserts, ...push.reads].every(
+  return [...push.revisionCheckpoints, ...push.inserts, ...push.reads].every(
     (entry) => replicated(entry.table) !== undefined,
   );
 }
