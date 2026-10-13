@@ -25,11 +25,14 @@ import {
 } from "../../src/sequence/op";
 import type { Kind } from "../../src/sequence/schema";
 import { State } from "../../src/sequence/state";
+import { Memory } from "../../src/sequence/store";
+import { Tree } from "../../src/sequence/text/pages";
+import { Run } from "../../src/sequence/text/visible";
 import { Values } from "../../src/sequence/values";
 
 const encoder = new TextEncoder();
 
-export function frames(): string[] {
+export async function frames(): Promise<string[]> {
   const lines: string[] = [];
   const line = (name: string, bytes: Uint8Array) => lines.push(`${name} ${Hex.encode(bytes)}`);
   const writer = Writer.replica("deployment", "replica");
@@ -205,5 +208,28 @@ export function frames(): string[] {
     line(`root.${name}`, new Pager().root(state));
     line(`render.${name}`, Values.encode(state.render([])));
   }
+  // A text paged through the store's port reaches the root a whole state's digest does.
+  const text = Array.from({ length: 600 }, (_, at) => String.fromCharCode(97 + (at % 26))).join("");
+  const memory = new Memory();
+  const scope = { field: encoder.encode("notes:body") };
+  const tree = new Tree(new Memory(), scope, undefined, 0);
+  await tree.replace(0, 0, [new Run(id(250), text)]);
+  await tree.replace(100, 130, []);
+  await tree.flush(memory);
+  line("pages.text", new Tree(memory, scope, tree.top, tree.count).root);
+  const state = new State({ kind: "text" });
+  state.apply(
+    {
+      path: [],
+      op: { kind: "insert", rank: 0, left: undefined, first: id(250), text },
+      fixup: false,
+    },
+    [1, 0],
+  );
+  state.apply(
+    { path: [], op: { kind: "delete", rank: 100, len: 30, first: id(350) }, fixup: false },
+    [1, 1],
+  );
+  line("pager.text", new Pager().root(state));
   return lines;
 }

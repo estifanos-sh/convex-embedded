@@ -199,7 +199,7 @@ if (command === "replay") {
   for (const row of kindsCost(kind, Number(size), Number(edits), Number(seed)))
     process.stdout.write(`${JSON.stringify(row)}\n`);
 } else if (command === "frames") {
-  for (const line of frames()) process.stdout.write(`${line}\n`);
+  for (const line of await frames()) process.stdout.write(`${line}\n`);
 } else if (command === "order") {
   const [first = "1", count = "1000", events = "120", most = "8"] = rest;
   if (!order(Number(first), Number(count), Number(events), Number(most))) process.exitCode = 1;

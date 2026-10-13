@@ -3,9 +3,11 @@
 //! `name hex`. `tool contract` digests this output; `bench/walker.ts frames` prints the same lines
 //! from the TypeScript port, so a codec or digest the two ports part on shows as a line.
 
+use sequence::text::pages::Tree;
+use sequence::text::visible::Run;
 use sequence::{
-    Answer, Canon, Change, Claim, Diff, Digest, Edit, Entry, Id, Key, Kind, Op, Pager, Record,
-    State, Step, Write, Writer,
+    Answer, Canon, Change, Claim, Diff, Digest, Edit, Entry, Id, Key, Kind, Memory, Op, Pager,
+    Record, Scope, State, Step, Write, Writer,
 };
 use value::{Hex, Object, Value};
 
@@ -21,6 +23,10 @@ fn line(name: &str, bytes: &[u8]) {
     println!("{name} {}", Hex::encode(bytes));
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture per message form, spelled out"
+)]
 fn main() {
     let writer = Writer::replica("deployment", "replica");
     let id = |clock: u64| Id { writer, clock };
@@ -320,4 +326,64 @@ fn main() {
         line(&format!("root.{name}"), &Pager::default().root(&state));
         line(&format!("render.{name}"), &state.render(&[]).encode());
     }
+    // A text paged through the store's port reaches the root a whole state's digest does.
+    let text: String = (0..600u32)
+        .filter_map(|at| char::from_u32(97 + at % 26))
+        .collect();
+    let empty = Memory::default();
+    let mut memory = Memory::default();
+    let scope = Scope::Field(b"notes:body".to_vec());
+    let (top, count) = {
+        let mut tree = Tree::new(&empty, scope.clone(), None, 0);
+        let edited = tree
+            .replace(
+                0,
+                0,
+                &[Run {
+                    first: id(250),
+                    text: text.clone(),
+                }],
+            )
+            .and_then(|()| tree.replace(100, 130, &[]));
+        if edited.is_err() {
+            println!("pages refused");
+            return;
+        }
+        if tree.flush(&mut memory).is_err() {
+            println!("pages refused");
+            return;
+        }
+        (tree.top(), tree.count())
+    };
+    let reopened = Tree::new(&memory, scope, top, count);
+    line("pages.text", &reopened.root());
+    let mut state = State::new(Kind::Text);
+    let ops = [
+        Op::Insert {
+            rank: 0,
+            left: None,
+            first: id(250),
+            text,
+        },
+        Op::Delete {
+            rank: 100,
+            len: 30,
+            first: id(350),
+        },
+    ];
+    for (at, op) in ops.into_iter().enumerate() {
+        let canon = Canon {
+            path: Vec::new(),
+            op,
+            fixup: false,
+        };
+        if state
+            .apply(&canon, (1, u32::try_from(at).unwrap_or(0)))
+            .is_err()
+        {
+            println!("pager refused");
+            return;
+        }
+    }
+    line("pager.text", &Pager::default().root(&state));
 }
