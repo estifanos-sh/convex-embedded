@@ -873,8 +873,22 @@ spends its counter so the records behind it are admitted; a record after the fir
 budget cannot hold, or that crosses a Convex limit, ends the call, which answers the records it ran,
 and the device sends the rest in its next; the first record of a call that crosses a limit is
 refused `limitExceeded`, since no fresher call would hold it. Each answer carries the record's
-settlement and every row its run, or its device's run, wrote, as the deployment holds it. After a
-record that did not merge, or a snapshot install, the device's next batch waits for the feed.
+settlement and every row its run, or its device's run, wrote, as the deployment holds it.
+
+A replica pushes over its one session, one batch call at a time (`crates/remote`, `driver/dispatch.rs`):
+it sends the next only once the last is answered and no merged record of it awaits its entries
+through the feed, but for the records past what a call answered (a split at a record boundary, an
+`out-of-order` answer, which it sends again from `readyThrough + 1`, or a `clock` answer, after
+which the record is authored again from the clock named), which go at once. A call carries every
+queued mutation, oldest first, each with the record its mutation authored, in the replica's counter
+order, and names the newest counter whose answer the device holds (`acked`). Each answer settles
+its mutation and its record in one store transaction, in that order, so a record leaves the device
+only once answered and, merged, once the feed brings its entries; one the deployment admitted whose
+answer the device lost goes again byte for byte, its claim unchanged, and is answered from its
+receipt, or as reclaimed once retired. A snapshot is opened only on the session the pushes go on,
+after them, so `held` names exactly the pending records the deployment placed; no batch is authored
+while one installs, and after a refusal, a Head, a `none` or an install the next batch waits until
+the feeds reach the deployment's state at that answer.
 
 Plain fields are plain Convex. A device runs a mutation optimistically on what it holds, and its
 replay re-runs the same handler on what the deployment holds; that run is the truth, so for plain
@@ -1112,9 +1126,9 @@ fans to it. The fan and the inbox keep only the pages a device holds without wat
 | Race     | A watch is a query: it reads at a snapshot and never loses an OCC race to a writer of what it reads.                                                                                                                                                                                                                                                                                                                                                               |
 | Fan      | A write costs the deployment nothing per device watching a page it reaches beyond Convex's own re-runs of those watches; the fan visits only unwatched pages' holders.                                                                                                                                                                                                                                                                                             |
 | Cost     | A watch's re-run costs what the page returns: its rows and their fields within a log factor, never the table beneath them.                                                                                                                                                                                                                                                                                                                                         |
-| Catch-up | A page a device holds but does not watch (offline, reopened) is caught up by its watch once the device watches again, or by the inbox while it keeps holders.                                                                                                                                                                                                                                                                                                      |
+| Catch-up | A page a device holds but does not watch (offline, reopened) is caught up by its watch once the device watches again, or by the inbox while it keeps holders; a field a page disclosed is caught up by its feed from the seq the store holds it at, or, when the feed cannot continue that seq, by a snapshot.                                                                                                                                                     |
 | Held     | A query's pages leave the device only when the app drops it: a scope written this session names it and a later one does not. A page the store held at open stays held, its rows kept and caught up by the inbox, whatever partial scopes the app writes while it subscribes again, online or offline, so nothing it served leaves under a mutation that reads it. The cost: a query the app never subscribes to again keeps its rows until the partition is reset. |
-| Taken    | A device takes up a watch's answer only once the answer's merge history is staged or refused; an answer whose history read the socket lost is taken up again on a later turn.                                                                                                                                                                                                                                                                                      |
+| Taken    | A page's disclosure of a field is held only once the page's rows land, and a field's feed answer is taken up only once the store has applied its entries in one transaction; an answer that does not continue the seq the store holds installs a snapshot instead, and the field's feed follows on from the seq it installed.                                                                                                                                      |
 
 ### Files
 
