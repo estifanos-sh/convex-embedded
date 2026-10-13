@@ -74,7 +74,6 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       origin: Origin;
       revId?: string;
       replay?: { mutationId: string; ordinal: number; createdAt: number };
-      groupId?: string;
     },
   ) {
     const { revId } = args;
@@ -87,7 +86,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     if (existing) return Revisions.#value(existing);
     await this.ctx.db.insert("revisions", {
       revId,
-      groupId: args.groupId ?? args.replay?.mutationId ?? crypto.randomUUID(),
+      mutationId: args.replay?.mutationId ?? crypto.randomUUID(),
       table: args.table,
       rowId: args.rowId,
       origin: args.origin,
@@ -172,7 +171,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return {
       ...(disclose ? { row: { id: _id, fields } } : {}),
       revId: row.revId,
-      groupId: row.groupId,
+      mutationId: row.mutationId,
       table: row.table,
       rowId: row.rowId,
       origin: row.origin,

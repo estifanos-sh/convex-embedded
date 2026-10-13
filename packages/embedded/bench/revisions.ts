@@ -25,8 +25,9 @@ import { Replica } from "./linear/replica";
  *    The text is the saved one plus the second's concurrent keystrokes, the list the saved items
  *    plus its concurrent one, the dropped item back under a fresh `_id`, and the note as it stood
  *    before is kept as a `displaced` revision.
- * 4. `refused`: the first restores the newest refused write it archived; the note is that write's
- *    after-image, and the deployment holds no `rejected` revision.
+ * 4. `refused`: every refused write's revision holds the row's whole after-image; the first
+ *    restores the newest, the note is that after-image, and the deployment holds no `rejected`
+ *    revision.
  *
  * After each step every device's note equals the deployment's, `_id`s included, and at the end
  * every device lists the deployment's revisions (`revId`, origin, status and value), the first
@@ -408,8 +409,17 @@ async function parent(): Promise<void> {
       failures.push(`edit: refused keystroke ${code} applied`);
   const read = await ask({ go: "read" }, "read", [0]);
   const archived = read[0]!.revisions.filter((revision) => revision.origin === "rejected");
-  if (archived.length !== failed.length)
-    failures.push(`edit: ${failed.length} keystrokes refused, ${archived.length} archived`);
+  // Each refused keystroke is in the after-image its device archived. A record that stood on a
+  // refused one may settle as a Head and archive too: that is the cascade, which fails nothing.
+  const images = archived.map((revision) => revision.text ?? "").join("");
+  const struck = failed.filter((code) =>
+    images.includes(String.fromCodePoint(MARKS + code)),
+  ).length;
+  if (struck !== failed.length)
+    failures.push(
+      `edit: ${failed.length - struck} of ${failed.length} refused keystrokes not archived`,
+    );
+  const cascade = archived.length - struck;
 
   step("restore");
   const [restored, concurrent] = await Promise.all([
@@ -449,7 +459,11 @@ async function parent(): Promise<void> {
     failures.push("restore: the note as it stood before is not kept as a displaced revision");
 
   step("refused");
-  const standing = target.note;
+  // A refused write's revision holds the row's whole after-image: every field, those its write
+  // left among them.
+  const partial = archived.filter((revision) => revision.text === null || revision.items === null);
+  if (partial.length > 0)
+    failures.push(`refused: ${partial.length} refused writes archived without every field`);
   const [refused] = await ask({ go: "refused" }, "restored", [0]);
   errors("refused", [refused!]);
   const image = archived.find((revision) => revision.revId === refused!.revId);
@@ -459,12 +473,10 @@ async function parent(): Promise<void> {
   else {
     if (target.note?.text !== image.text)
       failures.push("refused: the note is not the refused write's after-image");
-    // A refused write's revision holds the collaborative fields it changed alone; a restore
-    // leaves every other as it stands.
     if (
       !same(
         target.note?.items.map(({ n }) => n),
-        (image.items ?? standing?.items)?.map(({ n }) => n),
+        image.items?.map(({ n }) => n),
       )
     )
       failures.push("refused: the items are not the refused write's");
@@ -495,8 +507,8 @@ async function parent(): Promise<void> {
       pass: failures.length === 0,
       failures,
       intended: { heads: 0, rejected: failed.length },
-      happened: { heads: 0, rejected: archived.length },
-      cascade: { count: 0, fraction: 0 },
+      happened: { heads: 0, rejected: struck },
+      cascade: { count: cascade, fraction: cascade / (DEVICES * operations) },
       lost,
       devices: children.map((_, device) => ({
         device,

@@ -79,7 +79,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           createdAt: number;
           deleted: boolean;
-          groupId: string;
+          mutationId: string;
           origin: "savepoint" | "rejected" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
@@ -97,7 +97,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           createdAt: number;
           deleted: boolean;
-          groupId: string;
+          mutationId: string;
           origin: "savepoint" | "rejected" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
@@ -130,7 +130,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           page: Array<{
             createdAt: number;
             deleted: boolean;
-            groupId: string;
+            mutationId: string;
             origin: "savepoint" | "rejected" | "displaced" | "delete";
             parentRevId?: string;
             revId: string;
@@ -159,7 +159,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           createdAt: number;
           deleted: boolean;
-          groupId: string;
+          mutationId: string;
           origin: "savepoint" | "rejected" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
@@ -185,7 +185,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           createdAt: number;
           deleted: boolean;
-          groupId: string;
+          mutationId: string;
           origin: "savepoint" | "rejected" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;

@@ -38,7 +38,7 @@ impl Txn<'_> {
         let mut doc_writes = Vec::with_capacity(retained.len());
         for revision in retained {
             let rev_id = revision.archived_rev_id.as_str();
-            let row = Self::rev_listing(&push, revision, rev_id, mutation_id, "rejected");
+            let row = self.rev_listing(&push, revision, rev_id, mutation_id, "rejected")?;
             let id = self.rev_local_id(rev_id)?;
             doc_writes.push(DocWrite::listed(&def, &id, row, now_ms)?);
         }
@@ -263,17 +263,18 @@ impl Txn<'_> {
 
     #[inline(never)]
     fn rev_listing(
+        &self,
         push: &Push,
         revision: &crate::types::RetainedRevision,
         rev_id: &str,
         mutation_id: &str,
         origin: &str,
-    ) -> Fields {
+    ) -> Result<Fields, StorageError> {
         let (table, local_id) = (revision.table.as_str(), revision.local_document_id.as_str());
         let text = |text: &str| value::Value::String(text.to_owned());
         let mut row = Fields::new();
         row.insert("revId".to_owned(), text(rev_id));
-        row.insert("groupId".to_owned(), text(mutation_id));
+        row.insert("mutationId".to_owned(), text(mutation_id));
         row.insert("table".to_owned(), text(table));
         row.insert("rowId".to_owned(), text(local_id));
         row.insert("origin".to_owned(), text(origin));
@@ -305,17 +306,26 @@ impl Txn<'_> {
             ..
         }) = image
         {
-            // The write's collaborative values ride beside its plain ones; the revision holds
-            // both, and a restore writes them again.
+            // The write's collaborative values ride beside its plain ones, and the push carries
+            // only those it wrote: the revision holds the whole row, so each field the write left
+            // is rendered as the device holds it.
             let mut value = value.clone();
-            if let (value::Value::Object(fields), Some(value::Value::Object(collaborative))) =
-                (&mut value, collaborative)
-            {
-                fields.extend(collaborative.clone());
+            if let value::Value::Object(fields) = &mut value {
+                if let Some(value::Value::Object(collaborative)) = collaborative {
+                    fields.extend(collaborative.clone());
+                }
+                let def = self.store().def(table)?;
+                let left: Vec<_> = def
+                    .merge_fields
+                    .iter()
+                    .filter(|field| !fields.contains_key(&field.field))
+                    .cloned()
+                    .collect();
+                self.render_fields(&def, &left, local_id, fields, super::dirty::Reader::Store)?;
             }
             row.insert("value".to_owned(), value);
         }
-        row
+        Ok(row)
     }
 
     pub(super) fn rev_checkpoint_write(

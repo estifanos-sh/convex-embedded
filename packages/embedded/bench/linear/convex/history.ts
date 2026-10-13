@@ -59,11 +59,7 @@ export const list = replicated.query({
           status: revision.status,
           deleted: revision.deleted,
           text: revision.value?.body.text ?? null,
-          // A refused write's revision holds the collaborative fields the write changed alone.
-          items:
-            revision.value !== undefined && "doc" in revision.value
-              ? (revision.value.doc.items ?? null)
-              : null,
+          items: revision.value?.doc.items ?? null,
         });
       cursor = listed.continueCursor;
       done = listed.isDone;

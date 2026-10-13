@@ -391,7 +391,7 @@ export default defineSchema({
 
   revisions: defineTable({
     revId: v.string(),
-    groupId: v.string(),
+    mutationId: v.string(),
     table: v.string(),
     rowId: v.string(),
     origin: revisionOriginValidator,

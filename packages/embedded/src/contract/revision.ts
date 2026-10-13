@@ -17,7 +17,7 @@ export const revisionStatusValidator = v.union(v.literal("active"), v.literal("r
  */
 export const revisionValidator = v.object({
   revId: v.string(),
-  groupId: v.string(),
+  mutationId: v.string(),
   table: v.string(),
   rowId: v.string(),
   origin: revisionOriginValidator,

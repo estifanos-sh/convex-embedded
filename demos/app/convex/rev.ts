@@ -74,8 +74,8 @@ export const restore = replicated.mutation({
       return { ...revision, rowId: id };
     }
     if (revision.origin !== "savepoint") {
-      // A refused write holds the values it wrote, its collaborative ones among them only where it
-      // wrote them: it is written again as a patch, which leaves every field it did not write.
+      // A refused write holds the row's whole after-image: it is written again as a patch, so
+      // each collaborative value is diffed against the field as it stands.
       await ctx.db.patch(id, revision.value);
       return { ...revision, rowId: id };
     }

@@ -274,10 +274,11 @@ async function device(index: number): Promise<void> {
   /** The records meant to settle as a Head or a rejection. */
   const intended = new Set<number>();
   /**
-   * Every row a `kinds` edit showed. A rejected revision holds the fields its write changed, so
-   * it matches a row that holds each of them as it does.
+   * Every row a `kinds` edit showed, with the field the edit wrote. A rejected revision holds the
+   * whole row, the fields its write left as the device held them when it archived the write, so
+   * it matches a row that holds the written field as it does.
    */
-  const rows: { record: number; row: Record<string, unknown> }[] = [];
+  const rows: { record: number; field: string; row: Record<string, unknown> }[] = [];
   /** Writes the device's own run refused as crossing a Convex bound, as the deployment would. */
   let bounded = 0;
   const typeAll = async (startedAt: number) => {
@@ -314,7 +315,12 @@ async function device(index: number): Promise<void> {
           replica.mutation(kindsEdit, { run, kind, params }).then(
             (row) => {
               local.push(now() - arrived);
-              rows.push({ record, row: row as Record<string, unknown> });
+              const field = ["list", "tree", "cell", "ids"].includes(kind)
+                ? "nested"
+                : kind === "doc"
+                  ? "page"
+                  : kind;
+              rows.push({ record, field, row: row as Record<string, unknown> });
             },
             (error: unknown) => {
               // The mix nests a tree past Convex's 16 levels now and then: input the deployment
@@ -395,10 +401,7 @@ async function device(index: number): Promise<void> {
           unknown
         >[]) {
           archived += 1;
-          const keys = Object.keys(value);
-          const at = rows.findIndex(({ row }) =>
-            keys.every((key) => image(row[key]) === image(value[key])),
-          );
+          const at = rows.findIndex(({ field, row }) => image(row[field]) === image(value[field]));
           if (at >= 0) struck.push(...rows.splice(at, 1).map(({ record }) => record));
           else {
             unmatched += 1;
