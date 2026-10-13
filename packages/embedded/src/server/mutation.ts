@@ -1,5 +1,5 @@
 import { asObjectValidator, v } from "convex/values";
-import type { GenericId, GenericValidator, PropertyValidators, Value } from "convex/values";
+import type { GenericId, GenericValidator, PropertyValidators } from "convex/values";
 import type {
   FunctionVisibility,
   GenericDataModel,
@@ -29,6 +29,7 @@ import { Inserts } from "./inserts";
 import { assertReplicated, replicatedRunQuery } from "./query";
 import type { MutationCtx } from "./replicated";
 import { RevisionCapture } from "./revision";
+import { SearchCopy } from "./search";
 import { Writes, type Written } from "./writes";
 
 /** The argument a replicated mutation's replay travels under; reserved from applications. */
@@ -125,8 +126,7 @@ export class Mutation {
       );
       const writes = await new Writes(capture, source, this.installation).list();
       if (writes.length > 0)
-        await ctx.runMutation(component.sequencer.write, { writes: Mutation.#queued(writes) });
-      await this.#searched(ctx, capture, writes);
+        await ctx.runMutation(component.sequencer.write, { writes: await this.#queued(writes) });
       await this.#fan(ctx, capture);
       return result;
     } catch (error) {
@@ -221,7 +221,7 @@ export class Mutation {
       acked: replay.acked,
       released: Math.min(...replay.pending, replay.first),
       wake: replay.wake,
-      writes: Mutation.#queued(writes),
+      writes: await this.#queued(writes),
       effects: {
         inserts: inserts.taken.map(({ ordinal, table, id }) => ({ ordinal, table, id })),
         schedules: schedules.list().map((id, ordinal) => ({ ordinal, id })),
@@ -232,7 +232,6 @@ export class Mutation {
         localId === undefined ? [] : [{ table, id, ordinal, lineage: localId }],
       ),
     });
-    await this.#searched(ctx, capture, writes);
     await this.#fan(ctx, capture);
     // The answer discloses only the rows this run of the handler wrote: a row the device's run
     // wrote and this one left as it was is answered by nothing, and its device settles it onto the
@@ -240,36 +239,25 @@ export class Mutation {
     return { ...answered, rows: await capture.changes() };
   }
 
-  /** Each written field as the component queues it. */
-  static #queued(writes: readonly Written[]) {
-    return writes.map(({ ref, kind, base, written }) => ({
-      field: ref,
-      ...(kind === undefined ? {} : { kind }),
-      ...(base === undefined ? {} : { base }),
-      written,
-    }));
-  }
-
   /**
-   * A searched text's string in its app row, which Convex's own index reads (AGENTS.md "Search"):
-   * the value the run wrote, in the run's transaction.
+   * Each written field as the component queues it; a field it starts that a search index names
+   * with where its sequencer writes the text's copy.
    */
-  async #searched(ctx: Ctx, capture: Capture, writes: readonly Written[]): Promise<void> {
-    for (const { table, rowId, field, written } of writes) {
-      if (this.installation.searched.get(table)?.has(field) !== true) continue;
-      const id = ctx.db.normalizeId(table, rowId);
-      const text = Mutation.#text(written);
-      if (id === null || text === undefined || (await capture.row(table, id)) === null) continue;
-      await ctx.db.patch(table, id, { [field]: text });
-      capture.patched(table, id, { [field]: text });
+  async #queued(writes: readonly Written[]) {
+    const copies = new SearchCopy(this.installation);
+    const queued = [];
+    for (const written of writes) {
+      const { ref, kind, base } = written;
+      const search = await copies.of(written);
+      queued.push({
+        field: ref,
+        ...(kind === undefined ? {} : { kind }),
+        ...(base === undefined ? {} : { base }),
+        written: written.written,
+        ...(search === undefined ? {} : { search }),
+      });
     }
-  }
-
-  static #text(value: Value): string | undefined {
-    if (typeof value === "string") return value;
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-    const text = "text" in value ? value.text : undefined;
-    return typeof text === "string" ? text : undefined;
+    return queued;
   }
 
   /** Hands the rows the mutation wrote to the fan, which finds the pages they reach. */

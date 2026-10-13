@@ -10,6 +10,7 @@ import type { GenericId } from "convex/values";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
+import { SearchCheck } from "./search";
 
 /**
  * The product checks: the product's own replication under the workloads the rebuild is held to,
@@ -32,6 +33,8 @@ import { Replica } from "./linear/replica";
  *   timed from its return until every device agrees.
  * - `hosted`: two devices type while the deployment types too, through the same replicated
  *   mutation run by no device (the hosted writer), so its writes reach the devices by sync.
+ * - `search`: three devices edit the words of titles a search index names, then search them from
+ *   their stores alone, against the deployment's search over the same titles (`search.ts`).
  * - `kinds`: three devices apply `crates/sequence/examples/kinds/apps.rs`'s edit mix to one row holding every
  *   kind: rich text, text, count, set, map, a document with a list, a tree, a cell and a list of
  *   row ids, and a page of blocks.
@@ -101,6 +104,8 @@ const SPECS: Record<string, Spec> = {
   drain: { devices: 2, notes: 1, into: one, drain: true },
   hosted: { devices: 2, notes: 1, into: one, hosted: true },
   kinds: { devices: 3, notes: 6, into: one, kinds: true },
+  // Its own devices and titles (`search.ts`): the rest of this file never reads it.
+  search: { devices: 3, notes: 0, into: one },
 };
 const spec: Spec | undefined =
   spread === null
@@ -206,7 +211,11 @@ type Report =
   | { done: "closed" };
 
 const role = env.EMBEDDED_CHECKS_DEVICE;
-if (role === undefined) await parent();
+if (workload === "search") {
+  const check = new SearchCheck({ url, scale, operations, out, stores, settleMs, guardMs });
+  if (role === undefined) await check.parent(fileURLToPath(import.meta.url));
+  else await check.device(Number(role), env.EMBEDDED_CHECKS_RUN!);
+} else if (role === undefined) await parent();
 else await device(Number(role));
 
 /** One device: opens, types on `type`, and answers each order with what it did and showed. */

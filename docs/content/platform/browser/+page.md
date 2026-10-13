@@ -17,8 +17,9 @@ export default defineConfig({
 ```
 
 The adapter discovers device-capable functions, generates
-`convex/embedded.generated.ts`, builds the dedicated worker, and emits the WASM
-storage asset. One worker owns one storage instance; the page client sends
+`convex/embedded.generated.ts` and `convex/embeddedSearch.ts` (the internal
+mutation that keeps a searched collaborative text's copy in its row), builds the
+dedicated worker, and emits the WASM storage asset. One worker owns one storage instance; the page client sends
 function calls to it.
 
 ```ts

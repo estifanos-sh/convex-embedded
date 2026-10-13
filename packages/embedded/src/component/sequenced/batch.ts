@@ -1,3 +1,5 @@
+import type { Value } from "convex/values";
+
 import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { decodeEdits } from "../../sequence/op";
@@ -7,6 +9,7 @@ import type { Doc, Id, MutationCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Fields, type Head, type Row } from "./fields";
 import { Placer } from "./placer";
+import { Search } from "./search";
 import { Sequencer } from "./sequencer";
 import { Spans } from "./spans";
 import { Bases } from "./versions";
@@ -69,6 +72,11 @@ export class Batch {
     }
     const log = await writes.drop(doc, floor, meter);
     await ctx.db.patch(doc._id, { ...placed.patch, ...log });
+    if (doc.search !== undefined) {
+      if (placed.text === undefined)
+        throw new EmbeddedInvariantError("sequencer: a searched field's text");
+      await new Search(ctx).write(doc.search, placed.text);
+    }
   }
 
   /**
@@ -125,7 +133,7 @@ export class Batch {
     waiting: readonly Doc<"queue">[],
     records: readonly (Doc<"records"> | null)[],
     meter: Meter,
-  ): Promise<{ oldest: number; patch: Partial<Head> }> {
+  ): Promise<{ oldest: number; patch: Partial<Head>; text?: string | undefined }> {
     const ctx = this.ctx;
     const field = doc.field;
     const state = doc.spans;
@@ -141,8 +149,9 @@ export class Batch {
     const spans = new Spans(ctx.db, field);
     const weight = state.weight + (await spans.append(state.batches, doc.seq, seq, delta));
     let bases = state.bases;
-    if (weight >= Math.max(tree.count, LIMITS.copyRebase)) {
-      const text = await spans.text(seq);
+    const rebase = weight >= Math.max(tree.count, LIMITS.copyRebase);
+    const text = rebase || doc.search !== undefined ? await spans.text(seq) : undefined;
+    if (rebase) {
       if (text === undefined) throw new EmbeddedInvariantError("sequencer: the head's text");
       await spans.base(seq, state.batches + 1, text);
       bases = [...bases, { seq, batch: state.batches + 1 }].slice(-2);
@@ -151,6 +160,7 @@ export class Batch {
     await spans.sweep(oldest.batch, oldest.seq, meter);
     return {
       oldest: oldest.seq,
+      text,
       patch: {
         ...pages,
         seq,
@@ -171,7 +181,7 @@ export class Batch {
     waiting: readonly Doc<"queue">[],
     records: readonly (Doc<"records"> | null)[],
     meter: Meter,
-  ): Promise<{ oldest: number; patch: Partial<Head> }> {
+  ): Promise<{ oldest: number; patch: Partial<Head>; text?: string | undefined }> {
     const ctx = this.ctx;
     const field = doc.field;
     const state = doc.state;
@@ -191,7 +201,15 @@ export class Batch {
     }
     return {
       oldest: kept[0]?.seq ?? 0,
+      text: doc.search === undefined ? undefined : Batch.#rich(head.render([])),
       patch: { seq, last, prior, state: { weight, bases: kept, fixed } },
     };
+  }
+
+  /** The text of a text with marks, as `{ text, marks }` renders it. */
+  static #rich(this: void, value: Value): string | undefined {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+    const text = "text" in value ? value.text : undefined;
+    return typeof text === "string" ? text : undefined;
   }
 }

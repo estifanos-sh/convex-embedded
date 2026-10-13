@@ -46,6 +46,7 @@ import type * as sequenced_release from "../sequenced/release.js";
 import type * as sequenced_render from "../sequenced/render.js";
 import type * as sequenced_replicas from "../sequenced/replicas.js";
 import type * as sequenced_rows from "../sequenced/rows.js";
+import type * as sequenced_search from "../sequenced/search.js";
 import type * as sequenced_secret from "../sequenced/secret.js";
 import type * as sequenced_sequencer from "../sequenced/sequencer.js";
 import type * as sequenced_snapshots from "../sequenced/snapshots.js";
@@ -107,6 +108,7 @@ const fullApi: ApiFromModules<{
   "sequenced/render": typeof sequenced_render;
   "sequenced/replicas": typeof sequenced_replicas;
   "sequenced/rows": typeof sequenced_rows;
+  "sequenced/search": typeof sequenced_search;
   "sequenced/secret": typeof sequenced_secret;
   "sequenced/sequencer": typeof sequenced_sequencer;
   "sequenced/snapshots": typeof sequenced_snapshots;

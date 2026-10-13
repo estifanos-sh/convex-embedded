@@ -147,6 +147,7 @@ class Bench(Command):
         "hosted",
         "kinds",
         "revisions",
+        "search",
         "typists-2",
         "typists-10",
         "typists-10-fields-5",
@@ -271,7 +272,8 @@ class Bench(Command):
                     "point, detail, write, text, items, files; with --venue backend, "
                     "remote-edits, remote-edits-hidden, catch-up, push and push-refused, the "
                     "product checks (converge, head, refuse, split, install, fields, drain, "
-                    "hosted, kinds, typists-N, typists-N-fields-F) and protocol v19's proto-*."
+                    "hosted, kinds, search, typists-N, typists-N-fields-F) and protocol v19's "
+                    "proto-*."
                 ),
                 show_default="all",
             ),

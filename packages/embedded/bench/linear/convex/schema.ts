@@ -40,6 +40,13 @@ export default defineEmbeddedSchema({
     doc: e.doc(v.object({ items: v.optional(e.list(v.object({ n: v.number() }))) })),
     run: v.optional(v.string()),
   }).index("by_run", ["run"]),
+  /**
+   * The `search` check's titles (`bench/search.ts`): a collaborative text a search index names, so
+   * a device searches the text it holds and the deployment the copy its sequencer writes.
+   */
+  titles: replicatedTable({ run: v.string(), n: v.number(), title: e.text() })
+    .index("by_run", ["run", "n"])
+    .searchIndex("search_title", { searchField: "title", filterFields: ["run"] }),
   /** The proto harness's fields (`bench/proto.ts`): each one row of one text. */
   proto: replicatedTable({ name: v.string(), body: e.text() }).index("by_name", ["name"]),
   /** Rows the platform-floor workload writes and watches (`proto-floor`): hosted only. */

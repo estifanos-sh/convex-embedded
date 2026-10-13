@@ -5,6 +5,7 @@ import type { Meter } from "../meter";
 import type { MutationCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Fields, type Head } from "./fields";
+import type { Searched } from "./search";
 import { Secret } from "./secret";
 import { Spans } from "./spans";
 import { TreeWrites } from "./treewrites";
@@ -21,12 +22,13 @@ export class Writes extends Fields {
 
   /**
    * Start a field of `kind` (a text when absent), once: its head at seq 0, empty, and the driver
-   * row and secret every field shares.
+   * row and secret every field shares. A text a search index names keeps where its copy goes.
    */
-  async create(field: string, kind: Kind | undefined): Promise<boolean> {
+  async create(field: string, kind: Kind | undefined, search?: Searched): Promise<boolean> {
     if ((await this.row(field)) !== null) return false;
     const head = {
       field,
+      ...(search === undefined ? {} : { search }),
       seq: 0,
       count: 0,
       initial: 0,
@@ -63,8 +65,8 @@ export class Writes extends Fields {
    * Start a field a write's unsealed `B` names (`Base.empty`): the `B` of a field with no head,
    * which holds only while none exists.
    */
-  async fresh(field: string, kind: Kind | undefined): Promise<void> {
-    if (!(await this.create(field, kind)))
+  async fresh(field: string, kind: Kind | undefined, search?: Searched): Promise<void> {
+    if (!(await this.create(field, kind, search)))
       throw new EmbeddedInvariantError(`sequencer: an empty base for ${field}, which has a head`);
   }
 

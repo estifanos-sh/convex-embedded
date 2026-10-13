@@ -195,7 +195,7 @@ export class Capture implements HostedWriter {
     this.collaborative(table, id, value, true);
     this.track(table, id, true);
     const next: GenericDocument = this.plainValue(table, value);
-    // A searched text's copy stays until the group this replace authors rewrites it.
+    // A searched text's copy stays until the batch that sequences this replace's write rewrites it.
     const current = await this.row(table, id);
     for (const field of this.installation.searched.get(table) ?? []) {
       const copy = current?.[field];
@@ -234,13 +234,6 @@ export class Capture implements HostedWriter {
   /** `known`, projected as the function sees it. */
   async visible(table: string, id: string): Promise<GenericDocument | null> {
     return this.project(table, await this.known(table, id));
-  }
-
-  /** Keeps the row this capture holds in step with `patch`, written beside it by the mutation. */
-  patched(table: string, id: GenericId<string>, patch: Record<string, Value>): void {
-    const key = memberKey(table, id);
-    const held = this.rows.get(key);
-    if (held !== undefined && held !== null) this.rows.set(key, { ...held, ...patch });
   }
 
   /** The row as the deployment holds it, read once per transaction until this capture writes it. */

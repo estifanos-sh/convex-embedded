@@ -445,6 +445,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             };
             field: string;
             kind?: any;
+            search?: {
+              field: string;
+              handle: string;
+              id: string;
+              table: string;
+            };
             written: any;
           }>;
         },
@@ -774,6 +780,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             };
             field: string;
             kind?: any;
+            search?: {
+              field: string;
+              handle: string;
+              id: string;
+              table: string;
+            };
             written: any;
           }>;
         },

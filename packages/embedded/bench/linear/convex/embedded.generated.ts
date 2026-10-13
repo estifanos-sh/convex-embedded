@@ -185,6 +185,33 @@ export const embeddedManifest = {
       visibility: "public",
     },
   },
+  titles: {
+    edit: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    ids: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    list: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    search: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    seed: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+  },
 } as const;
 
 export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(schema);

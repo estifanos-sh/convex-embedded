@@ -646,9 +646,16 @@ Nothing is added to an app table's schema.
   the hold its earlier open left, so a retried or abandoned open pins collection no further than
   the replica's newest.
 - A collaborative field's value lives in the component alone, except a text a `searchIndex`
-  names: its row also keeps the rendered text as a plain string, written by the run that writes the
-  text, because Convex's index reads only the row. A record of any other field writes nothing to
-  the app row, so it runs again no query that reads only the row.
+  names: its row also keeps the rendered text as a plain string, because Convex's index reads
+  only the row. A component writes no app table, so the bundler generates, beside every
+  application's `embedded.generated.ts`, a Convex module of its own (`embeddedSearch.ts`) whose
+  internal mutation `write` patches that string into its row; the push or hosted write that
+  starts the field hands its handle (`createFunctionHandle`) and the row and field to the head
+  (`heads.search`), and every sequencer batch that moves the text calls it with the text it
+  sequenced, in the batch's transaction (`runMutation`). No run of a mutation writes the copy:
+  a hosted search reads sequenced text, never text a run wrote that no batch placed. A record of
+  any other field writes nothing to the app row, so it runs again no query that reads only the
+  row.
 - A hosted read of replicated rows (a query, a page run) reads every collaborative field of its
   rows at its head, one call a read batch (`sequencer.render`): each row's lineage, and each
   field's `fieldRef`, seq, value and the capability the page discloses. A mutation's reads answer
@@ -730,21 +737,24 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   frequency changed.
 
 - Collaborative text: a `searchIndex` may name a collaborative text (`e.text()`) as its search
-  field; its filter fields stay plain. The device indexes the field's rendered text in the
-  transaction that moves the field to a new version (an edit, a pull, a restore), keeping the
-  row's creation time and filter values; a write of the row's plain fields moves those and keeps
-  the text's terms. The deployment keeps a searched text's rendered text, and nothing else of a
-  collaborative field, as a plain string in the app row (`v.optional(v.string())` in the hosted
-  schema), written in the transaction that lands the group — a replayed device mutation, a hosted
-  job's patch, or the row's insert — so Convex's own index covers it ("App tables and the
-  component"). A device search and a hosted search over the same rendered titles agree.
-  An edit is indexed by what it changed: the text projection's update names the chunks it wrote
-  or dropped between chunks it kept, and each such run's text before (from the superseded
-  chunk pages) and after (from the engine), widened by the kept text on either side to the
-  nearest character that is not alphanumeric, is tokenized; only the terms whose count moved, the
-  row's length and the totals are written. So indexing an edit reads and writes keys bounded by
-  the chunks it touched and the words it changed, never by the text's length or its terms; a text built whole, its first
-  projection or a rebuild, is tokenized whole.
+  field; its filter fields stay plain. The device indexes the field's rendered text, the overlay
+  a read renders, in the transaction that moves it (`store/fields.rs` `index`): a mutation's
+  record on the overlay, an answer page applied, a refused record leaving it, a snapshot
+  installed; it keeps the row's creation time and filter values, and a write of the row's plain
+  fields moves those and keeps the text's terms. The deployment keeps a searched text's rendered
+  text, and nothing else of a collaborative field, as a plain string in the app row
+  (`v.optional(v.string())` in the hosted schema), written by the sequencer batch that moves the
+  text through the application's generated mutation, so Convex's own index covers the sequenced
+  text ("App tables and the component"). A device search and a hosted search over the same
+  titles agree once the device holds what the deployment does (`tool bench --venue backend
+--workloads search`). A plain text's edit is indexed by what it changed: each insertion or
+  removal the overlay takes records its window, the text before and after it widened on either
+  side to the nearest character that is not alphanumeric (`Chars`, `fields/text.rs`), and only
+  the terms whose count those windows moved, the row's length and the totals are read and
+  written. So indexing an edit reads and writes keys bounded by the words it changed, never by
+  the text's length or its terms; a text built whole (a snapshot, a repair that replaced a
+  prediction) and a text with marks, held whole, are tokenized whole, and only the terms whose
+  frequency changed move.
 
 The same rows and queries give the same rows in the same order on the device and on the
 deployment. Where they can part, precisely:

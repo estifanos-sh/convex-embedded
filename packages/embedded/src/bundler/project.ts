@@ -4,6 +4,7 @@ import { readdir } from "node:fs/promises";
 import path from "node:path";
 
 import type { EmbeddedSchemaAnalysis } from "../schema/define";
+import { SearchCopy } from "../server/search";
 
 /**
  * Where an application keeps its Convex sources, device-only modules, and generated contract.
@@ -94,6 +95,8 @@ export class Project {
   readonly schemaPath: string;
   readonly embeddedPath: string;
   readonly generatedPath: string;
+  /** The generated Convex module that writes a searched collaborative text's copy. */
+  readonly searchPath: string;
   readonly localDirs: readonly string[];
 
   constructor(input: ProjectInput) {
@@ -103,6 +106,7 @@ export class Project {
     this.schemaPath = under(this.convexDir, input.schemaPath ?? "schema.ts");
     this.embeddedPath = under(this.convexDir, "embedded.ts");
     this.generatedPath = under(this.convexDir, input.generatedPath ?? "embedded.generated.ts");
+    this.searchPath = under(this.convexDir, `${SearchCopy.MODULE}.ts`);
     const local = input.local === undefined ? [] : [input.local].flat();
     this.localDirs = local.map((dir) => under(this.root, dir));
     for (const [index, localDir] of this.localDirs.entries()) {

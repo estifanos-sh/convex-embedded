@@ -30,6 +30,7 @@ import { Release } from "./sequenced/release";
 import { Render } from "./sequenced/render";
 import { basesValidator, type Read, readValidator, Reads, rowsValidator } from "./sequenced/reads";
 import { Replicas } from "./sequenced/replicas";
+import { searchValidator } from "./sequenced/search";
 import { Secret } from "./sequenced/secret";
 import { Snapshots } from "./sequenced/snapshots";
 import { Spans } from "./sequenced/spans";
@@ -163,6 +164,8 @@ export const enqueue = mutation({
         /** The `B` its read handed over; absent for a field the run's insert starts. */
         base: v.optional(baseValidator),
         written: v.any(),
+        /** Where a searched text's copy goes, for a field this write starts. */
+        search: v.optional(searchValidator),
       }),
     ),
     effects: v.optional(effectsValidator),
@@ -186,9 +189,9 @@ export const enqueue = mutation({
     // A field the run's insert starts, or one its read found no head of, starts empty at seq 0.
     const fields = new Writes(ctx.db);
     const writes: Written[] = [];
-    for (const { field, kind, base: read, written } of args.writes) {
-      if (read === undefined) await fields.create(field, kind);
-      else if (read.token === "") await fields.fresh(field, kind);
+    for (const { field, kind, base: read, written, search } of args.writes) {
+      if (read === undefined) await fields.create(field, kind, search);
+      else if (read.token === "") await fields.fresh(field, kind, search);
       else base.verify(writer, field, read);
       writes.push({ field, kind, base: read ?? Base.empty(kind), written });
     }
@@ -296,6 +299,8 @@ export const write = mutation({
         /** The `B` its read handed over; absent for a field this mutation's insert starts. */
         base: v.optional(baseValidator),
         written: v.any(),
+        /** Where a searched text's copy goes, for a field this write starts. */
+        search: v.optional(searchValidator),
       }),
     ),
   },
@@ -303,9 +308,9 @@ export const write = mutation({
   handler: async (ctx, { writes }) => {
     const base = new Base(ctx.db, await Secret.open(ctx.db));
     const fields = new Writes(ctx.db);
-    for (const { field, kind, base: read, written } of writes) {
-      if (read === undefined) await fields.create(field, kind);
-      else if (read.token === "") await fields.fresh(field, kind);
+    for (const { field, kind, base: read, written, search } of writes) {
+      if (read === undefined) await fields.create(field, kind, search);
+      else if (read.token === "") await fields.fresh(field, kind, search);
       await new Hosted(field, kind).write(ctx, base, read ?? Base.empty(kind), written);
     }
     return null;

@@ -163,6 +163,46 @@ impl Txn<'_> {
         (place.0.as_str(), place.1.as_str(), place.2.as_str())
     }
 
+    /// Whether a search index of `table` searches its collaborative text `field`, and so reads
+    /// the field's rendered text: a text with marks's as it stands now (`before`), which the
+    /// operation's `index` compares against.
+    fn searched(
+        &self,
+        held: &Held,
+        table: &str,
+        field: &str,
+    ) -> Result<(bool, Option<String>), StorageError> {
+        if !matches!(held.meta().kind, Kind::Text | Kind::Rich) {
+            return Ok((false, None));
+        }
+        let searched = self
+            .store()
+            .runtime(table)?
+            .layout
+            .search
+            .iter()
+            .any(|index| index.merged && index.field == field);
+        Ok((searched, if searched { held.rich() } else { None }))
+    }
+
+    /// Indexes, in the transaction that moved it, what the field at `place` did to its rendered
+    /// text, for the search indexes over it (AGENTS.md "Search").
+    fn index(
+        &self,
+        keys: &mut Keys<'_>,
+        identity: &str,
+        place: (&str, &str, &str),
+        held: &mut Held,
+        searched: &(bool, Option<String>),
+    ) -> Result<(), StorageError> {
+        let Some(moved) = held.moved(searched.0, searched.1.as_deref()) else {
+            return Ok(());
+        };
+        let runtime = self.store().runtime(place.0)?;
+        keys.documents(place.0, identity, &runtime.layout)
+            .search_moved(place.2, place.1, &moved)
+    }
+
     pub(crate) fn fields_bind(&self, writer: Writer) -> Result<(), StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |_, keys, _| {
@@ -298,9 +338,11 @@ impl Txn<'_> {
                     .take(keys, touched, &identity, place, &prefix)?
                     .filter(|held| held.meta().ready)
                     .ok_or_else(|| pending(field))?;
-                let Some(edits) =
-                    held.edit(keys, &prefix, &mut staged, counter, value, writer, clock)?
-                else {
+                let searched = txn.searched(held, place.0, place.2)?;
+                let edited =
+                    held.edit(keys, &prefix, &mut staged, counter, value, writer, clock)?;
+                txn.index(keys, &identity, place, held, &searched)?;
+                let Some(edits) = edited else {
                     continue;
                 };
                 let meta = held.meta();
@@ -503,12 +545,14 @@ impl Txn<'_> {
             let held = txn
                 .take(keys, touched, &identity, place, &prefix)?
                 .ok_or_else(|| pending(field))?;
+            let searched = txn.searched(held, place.0, place.2)?;
             let fed = held.answer(keys, &prefix, &mut staged, author, entries)?;
             let Fed::Applied { own, .. } = &fed else {
                 touched.0.clear();
                 dropped = true;
                 return Ok(fed);
             };
+            txn.index(keys, &identity, place, held, &searched)?;
             let meta = held.meta_mut();
             meta.ready |= meta.seq >= meta.due;
             held.finish(&prefix, &mut staged);
@@ -591,9 +635,11 @@ impl Txn<'_> {
                         if let Some(held) =
                             txn.take(keys, touched, &identity, Self::borrowed(place), &prefix)?
                         {
+                            let searched = txn.searched(held, &place.0, &place.2)?;
                             again |= held.reauthored(counter);
                             held.refuse(keys, &prefix, &mut staged, writer, counter)?;
                             held.finish(&prefix, &mut staged);
+                            txn.index(keys, &identity, Self::borrowed(place), held, &searched)?;
                         }
                     }
                     staged.apply(keys);
@@ -683,6 +729,7 @@ impl Txn<'_> {
             let held_field = txn
                 .take(keys, touched, &identity, place, &prefix)?
                 .ok_or_else(|| pending(field))?;
+            let searched = txn.searched(held_field, place.0, place.2)?;
             let before = held_field.records().counters();
             let answered = match held_field {
                 Held::Text(text) => {
@@ -725,6 +772,7 @@ impl Txn<'_> {
             let held_field = txn
                 .take(keys, touched, &identity, place, &prefix)?
                 .ok_or_else(|| pending(field))?;
+            txn.index(keys, &identity, place, held_field, &searched)?;
             let mut left = before;
             left.retain(|counter| held_field.records().pending(*counter).is_none());
             let meta = held_field.meta_mut();

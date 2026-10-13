@@ -9,6 +9,7 @@ use super::whole::Whole;
 use super::writes::Writes;
 use super::Fed;
 use crate::error::StorageError;
+use crate::keyspace::search::Moved;
 use crate::keyspace::Keys;
 
 #[cold]
@@ -189,6 +190,37 @@ impl Held {
         self.records()
             .pending(counter)
             .is_some_and(|held| held.reauthored)
+    }
+
+    /// The rendered text of a text with marks, which a search index over it reads whole.
+    pub(crate) fn rich(&self) -> Option<String> {
+        let Self::Whole(whole) = self else {
+            return None;
+        };
+        if !matches!(whole.meta.kind, Kind::Rich) {
+            return None;
+        }
+        match whole.overlay() {
+            Value::Object(fields) => match fields.get("text") {
+                Some(Value::String(text)) => Some(text.clone()),
+                _ => Some(String::new()),
+            },
+            _ => Some(String::new()),
+        }
+    }
+
+    /// What the rendered text did since the last call, for the search indexes over it when
+    /// `searched`: a plain text's windows, or a text with marks whole once it is no longer
+    /// `before`. A plain text's windows are taken either way.
+    pub(crate) fn moved(&mut self, searched: bool, before: Option<&str>) -> Option<Moved> {
+        match self {
+            Self::Text(text) => text.moved().filter(|_| searched),
+            Self::Whole(_) if searched => {
+                let after = self.rich()?;
+                (before != Some(after.as_str())).then_some(Moved::Whole(after))
+            }
+            Self::Whole(_) => None,
+        }
     }
 
     pub(crate) fn divergences(&self) -> u64 {

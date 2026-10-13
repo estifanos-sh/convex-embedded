@@ -48,6 +48,40 @@ pub(crate) struct Layout {
     pub(crate) merged: bool,
 }
 
+/// How a searched collaborative text's rendered text moved in one transaction: by the windows
+/// its edits changed, each before and after and bounded on both sides by a character that is not
+/// alphanumeric (or the text's end), so no token crosses a window's edge; or whole, for a text
+/// built or replaced whole.
+#[derive(Debug)]
+pub(crate) enum Moved {
+    Edits(Vec<(String, String)>),
+    Whole(String),
+}
+
+impl Moved {
+    /// Each term's count change over every window, and the token count's, terms in byte order and
+    /// none that nets to zero.
+    pub(crate) fn delta(windows: &[(String, String)]) -> (Vec<(String, i64)>, i64) {
+        let mut words: Vec<(String, i64)> = Vec::new();
+        for (before, after) in windows {
+            for (text, sign) in [(before, -1i64), (after, 1)] {
+                words.extend(tokens(text).into_iter().map(|word| (word, sign)));
+            }
+        }
+        let length = words.iter().map(|(_, sign)| sign).sum::<i64>();
+        words.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        let mut delta: Vec<(String, i64)> = Vec::new();
+        for (word, sign) in words {
+            match delta.last_mut() {
+                Some((last, by)) if *last == word => *by += sign,
+                _ => delta.push((word, sign)),
+            }
+        }
+        delta.retain(|(_, by)| *by != 0);
+        (delta, length)
+    }
+}
+
 /// The tokens of `text` as Convex's `convex_en` analyzer reads it: each maximal run of
 /// alphanumeric characters, dropped at [`TERM_BYTES`] bytes or more before lowercasing, then each
 /// character lowercased alone, so a final sigma folds to `σ` as every other does.
@@ -515,6 +549,38 @@ impl<'k, 't> Search<'k, 't> {
         self.keys
             .read_with(key.as_bytes(), &mut |value| totals = Totals::decode(value))?;
         totals
+    }
+
+    /// Moves each term of `id` by its count in `delta` and its length by `length`, reading only
+    /// those terms; `id` unindexed stays so.
+    pub(crate) fn adjust(
+        &mut self,
+        id: &str,
+        delta: &[(String, i64)],
+        length: i64,
+    ) -> Result<(), StorageError> {
+        let Some(stored) = self.head(id)? else {
+            return Ok(());
+        };
+        let mut before = Vec::with_capacity(delta.len());
+        let mut after = Vec::with_capacity(delta.len());
+        for (term, by) in delta {
+            let key = self.terms_key(id).text(term);
+            let mut held = None;
+            self.keys
+                .read_with(key.as_bytes(), &mut |value| held = Some(frequency(value)))?;
+            let held = held.transpose()?.unwrap_or(0);
+            let now = i64::from(held).saturating_add(*by).max(0);
+            before.push((term.clone(), held));
+            after.push((term.clone(), u32::try_from(now).unwrap_or(u32::MAX)));
+        }
+        before.retain(|(_, count)| *count > 0);
+        after.retain(|(_, count)| *count > 0);
+        let head = Head {
+            length: u32::try_from((i64::from(stored.length) + length).max(0)).unwrap_or(u32::MAX),
+            ..stored.clone()
+        };
+        self.change(id, Some(&stored), Some(&head), &before, &after)
     }
 
     /// Makes the index hold `entry` for `id`, whose head it holds as `stored`, or nothing once it

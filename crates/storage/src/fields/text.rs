@@ -23,6 +23,7 @@ use super::records::Records;
 use super::writes::Writes;
 use super::Fed;
 use crate::error::StorageError;
+use crate::keyspace::search::Moved;
 use crate::keyspace::Keys;
 
 #[cold]
@@ -54,17 +55,23 @@ fn refused(refusal: &Refusal) -> StorageError {
     StorageError::Invariant(format!("a text field's stored bytes: {refusal}"))
 }
 
-/// The overlay's content: the field's text, a scalar a character.
+/// The overlay's content: the field's text, a scalar a character, and the window each change
+/// moved since the windows were last taken, which the search indexes over the text read.
 #[derive(Default)]
 pub(crate) struct Chars {
     text: String,
-    chars: usize,
+    scalars: usize,
+    changed: Vec<(String, String)>,
 }
 
 impl Chars {
     fn new(text: String) -> Self {
-        let chars = text.chars().count();
-        Self { text, chars }
+        let scalars = text.chars().count();
+        Self {
+            text,
+            scalars,
+            changed: Vec::new(),
+        }
     }
 
     fn byte(&self, pos: usize) -> usize {
@@ -73,25 +80,47 @@ impl Chars {
             .nth(pos)
             .map_or(self.text.len(), |(byte, _)| byte)
     }
+
+    /// Bytes `start..end` widened over the alphanumeric characters beside them, so the window's
+    /// tokens are the same whatever lies outside it.
+    fn widen(&self, start: usize, end: usize) -> (usize, usize) {
+        let from = self.text[..start]
+            .char_indices()
+            .rev()
+            .take_while(|(_, ch)| ch.is_alphanumeric())
+            .last()
+            .map_or(start, |(at, _)| at);
+        let to = self.text[end..]
+            .char_indices()
+            .find(|(_, ch)| !ch.is_alphanumeric())
+            .map_or(self.text.len(), |(at, _)| end + at);
+        (from, to)
+    }
 }
 
 impl Sequence<char> for Chars {
     fn insert(&mut self, pos: usize, content: &[char]) {
         let byte = self.byte(pos);
         let inserted: String = content.iter().collect();
+        let (from, to) = self.widen(byte, byte);
+        let after = [&self.text[from..byte], &inserted, &self.text[byte..to]].concat();
+        self.changed.push((self.text[from..to].to_owned(), after));
         self.text.insert_str(byte, &inserted);
-        self.chars += content.len();
+        self.scalars += content.len();
     }
 
     fn remove(&mut self, pos: usize, len: usize) {
         let start = self.byte(pos);
         let end = self.byte(pos + len);
+        let (from, to) = self.widen(start, end);
+        let after = [&self.text[from..start], &self.text[end..to]].concat();
+        self.changed.push((self.text[from..to].to_owned(), after));
         self.text.replace_range(start..end, "");
-        self.chars -= len;
+        self.scalars -= len;
     }
 
     fn len(&self) -> usize {
-        self.chars
+        self.scalars
     }
 }
 
@@ -403,6 +432,8 @@ pub(crate) struct Text {
     /// concurrent insertions (`Lv::MAX` while pending).
     own: BTreeMap<Lv, (Lv, Lv)>,
     pub(crate) divergences: u64,
+    /// The overlay was replaced whole since the last `moved`, so its windows say nothing.
+    rebuilt: bool,
 }
 
 impl Text {
@@ -438,8 +469,10 @@ impl Text {
             records,
             own,
             divergences: 0,
+            rebuilt: false,
         };
         field.reset(keys, prefix, text)?;
+        field.view.content.changed.clear();
         Ok(field)
     }
 
@@ -517,9 +550,19 @@ impl Text {
         &self.view.content.text
     }
 
+    /// What the overlay's text did since the last call: the windows its changes moved, or the
+    /// whole text when it was replaced.
+    pub(crate) fn moved(&mut self) -> Option<Moved> {
+        let windows = std::mem::take(&mut self.view.content.changed);
+        if std::mem::take(&mut self.rebuilt) {
+            return Some(Moved::Whole(self.view.content.text.clone()));
+        }
+        (!windows.is_empty()).then_some(Moved::Edits(windows))
+    }
+
     /// The scalars the overlay holds.
     pub(crate) fn len(&self) -> usize {
-        self.view.content.chars
+        self.view.content.scalars
     }
 
     /// The canonical text, read from its copy.
@@ -753,11 +796,13 @@ impl Text {
             let canonical = self.copy_text(keys)?;
             if canonical != self.view.content.text {
                 self.divergences += 1;
+                self.rebuilt = true;
             }
             canonical
         } else {
             std::mem::take(&mut self.view.content.text)
         };
+        let changed = std::mem::take(&mut self.view.content.changed);
         staged.range(prefix.events.clone(), Prefix::end(&prefix.events));
         self.starts.clear();
         self.fresh.clear();
@@ -769,6 +814,7 @@ impl Text {
         self.meta.root = self.meta.count;
         self.meta.dirty = false;
         self.view = Branch::rooted(Chars::new(text), Vec::new(), self.meta.root);
+        self.view.content.changed = changed;
         Ok(())
     }
 
@@ -1029,6 +1075,7 @@ impl Text {
         self.meta.next = 0;
         let (overlay, last, held) = self.reauthor(prefix, staged, held, &whole, records)?;
         self.meta.dirty = last.is_some();
+        self.rebuilt = true;
         self.view = Branch::rooted(
             Chars::new(overlay),
             last.into_iter().collect(),
@@ -1068,12 +1115,12 @@ impl Text {
             for change in &changes {
                 match change {
                     Change::Delete { rank, len } => {
-                        let at = (*rank as usize).min(overlay.chars);
-                        let len = (*len as usize).min(overlay.chars - at);
+                        let at = (*rank as usize).min(overlay.scalars);
+                        let len = (*len as usize).min(overlay.scalars - at);
                         overlay.remove(at, len);
                     }
                     Change::Insert { rank, text } => {
-                        let at = (*rank as usize).min(overlay.chars);
+                        let at = (*rank as usize).min(overlay.scalars);
                         overlay.insert(at, &text.chars().collect::<Vec<_>>());
                     }
                     _ => {}

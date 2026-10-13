@@ -3,6 +3,7 @@ import { v } from "convex/values";
 
 import { workValidator } from "./pass";
 import { receiptValidator } from "./sequenced/answers";
+import { searchValidator } from "./sequenced/search";
 import { shapeValidator, storedPageValidator } from "./pages";
 import { revisionOriginValidator, revisionStatusValidator } from "../contract/revision";
 
@@ -67,6 +68,12 @@ export default defineSchema({
         fixed: v.number(),
       }),
     ),
+    /**
+     * A searched text's plain copy in its app row (AGENTS.md "Search"): the handle of the app's
+     * generated internal mutation that writes it, and the row and field it writes, which each
+     * batch that moves the text calls in its own transaction.
+     */
+    search: v.optional(searchValidator),
   }).index("by_field", ["field"]),
   /** A field's whole state at `seq`, in parts: a base canonical(S) stands on for a kind other than text. */
   states: defineTable({

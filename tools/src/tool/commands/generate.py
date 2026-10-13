@@ -51,9 +51,13 @@ class Generate(Command):
         """Whether `generate` (or the lock settling beside it) writes `path`, a checkout path.
 
         That is every contract output, the component API Convex codegen writes, and each
-        application's `embedded.generated.ts`.
+        application's `embedded.generated.ts` and `embeddedSearch.ts`.
         """
-        applications = {f"{convex}/embedded.generated.ts" for _, convex, _, _ in cls.APPLICATIONS}
+        applications = {
+            f"{convex}/{module}"
+            for _, convex, _, _ in cls.APPLICATIONS
+            for module in ("embedded.generated.ts", "embeddedSearch.ts")
+        }
         component = "packages/embedded/src/component/_generated/"
         return (
             path in Contract.paths()
@@ -147,7 +151,9 @@ class Generate(Command):
         """
         root = self.workspace.root
         contracts = [
-            root / convex / "embedded.generated.ts" for _, convex, _, _ in self.APPLICATIONS
+            root / convex / module
+            for _, convex, _, _ in self.APPLICATIONS
+            for module in ("embedded.generated.ts", "embeddedSearch.ts")
         ]
         before = [path.read_bytes() if path.is_file() else None for path in contracts]
         applications = [
