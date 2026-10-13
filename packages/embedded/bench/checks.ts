@@ -30,7 +30,9 @@ import { Replica } from "./linear/replica";
  * - `typists-N`, `typists-N-fields-F`: N devices, typist i in note i mod F.
  * - `drain`: one device offline for `operations` writes while another types, then back online;
  *   timed from its return until every device agrees.
- * - `kinds`: three devices apply `crates/kinds/src/apps.rs`'s edit mix to one row holding every
+ * - `hosted`: two devices type while the deployment types too, through the same replicated
+ *   mutation run by no device (the hosted writer), so its writes reach the devices by sync.
+ * - `kinds`: three devices apply `crates/sequence/examples/kinds/apps.rs`'s edit mix to one row holding every
  *   kind: rich text, text, count, set, map, a document with a list, a tree, a cell and a list of
  *   row ids, and a page of blocks.
  *
@@ -74,10 +76,12 @@ interface Spec {
   readonly reopen?: number;
   readonly drain?: boolean;
   readonly kinds?: boolean;
+  /** The deployment types beside the devices, as writer `devices`. */
+  readonly hosted?: boolean;
 }
 
 const one = () => [0];
-const spread = /^typists-(\d+)(?:-fields-(\d+))?$/.exec(workload);
+const spread = /^typists-([1-9]\d*)(?:-fields-([1-9]\d*))?$/.exec(workload);
 const SPECS: Record<string, Spec> = {
   converge: { devices: 3, notes: 1, into: one },
   head: { devices: 2, notes: 1, into: one, shout: 4 },
@@ -86,7 +90,8 @@ const SPECS: Record<string, Spec> = {
   install: { devices: 3, notes: 1, into: one, reopen: 25 },
   fields: { devices: 2, notes: 2, into: (device) => (device === 0 ? [0, 1] : [0]) },
   drain: { devices: 2, notes: 1, into: one, drain: true },
-  kinds: { devices: 3, notes: 8, into: one, kinds: true },
+  hosted: { devices: 2, notes: 1, into: one, hosted: true },
+  kinds: { devices: 3, notes: 6, into: one, kinds: true },
 };
 const spec: Spec | undefined =
   spread === null
@@ -119,10 +124,17 @@ const MARKS = 0x4e00;
 /** How far `shout` shifts a scalar on the deployment (`notes.ts`). */
 const SHIFT = 0x10000;
 const PAD = 4000;
-const KINDS = ["text", "rich", "list", "tree", "map", "set", "count", "cell", "doc", "order"];
-if (spec.devices * operations > 0x9fff - MARKS)
+const KINDS = ["text", "rich", "list", "tree", "map", "set", "count", "cell", "doc", "ids"];
+/** Every writer that types markers: the devices, and the deployment's own writer when it types. */
+const writers = spec.devices + (spec.hosted ? 1 : 0);
+if (writers * operations > 0x9fff - MARKS)
   throw new Error("the product checks' markers cover 20,991 keystrokes across devices");
 const now = () => performance.timeOrigin + performance.now();
+/** A JSON replacer writing every object's keys in one order. */
+const sorted = (_: string, held: unknown): unknown =>
+  held !== null && typeof held === "object" && !Array.isArray(held)
+    ? Object.fromEntries(Object.entries(held).sort(([a], [b]) => (a < b ? -1 : 1)))
+    : held;
 /**
  * A row's values as a revision holds them: no system fields, keys in one order at every depth.
  * A list item's or tree node's `_id` is dropped too: the engine assigns a new one when the
@@ -130,17 +142,13 @@ const now = () => performance.timeOrigin + performance.now();
  */
 const image = (value: unknown): string =>
   JSON.stringify(value, (key, held: unknown) =>
-    key === "_id" || key === "_creationTime"
-      ? undefined
-      : held !== null && typeof held === "object" && !Array.isArray(held)
-        ? Object.fromEntries(Object.entries(held).sort(([a], [b]) => (a < b ? -1 : 1)))
-        : held,
+    key === "_id" || key === "_creationTime" ? undefined : sorted(key, held),
   );
 /** A marker as typed, whether the deployment shifted it or not. */
 const marker = (ch: string): number | undefined => {
   const code = ch.codePointAt(0)!;
   const typed = code >= SHIFT ? code - SHIFT : code;
-  return typed >= MARKS && typed < MARKS + spec.devices * operations ? typed : undefined;
+  return typed >= MARKS && typed < MARKS + writers * operations ? typed : undefined;
 };
 const quantiles = (values: readonly number[]) => {
   const sorted = [...values].sort((a, b) => a - b);
@@ -513,6 +521,61 @@ async function parent(): Promise<void> {
       new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), settleMs)),
     ]);
 
+  /**
+   * The deployment's own writer: `operations` keystrokes at a typist's pace through the replicated
+   * mutation, run by no device, its cursor kept on the text each write answers.
+   */
+  const typeHosted = async (startedAt: number): Promise<Extract<Report, { done: "typed" }>> => {
+    const born: [number, number][] = [];
+    const removed: number[] = [];
+    const errors: string[] = [];
+    let length = scale;
+    let cursor = 0;
+    let due = startedAt;
+    let random = 104_729;
+    const pick = (bound: number) => {
+      random = (random * 1103515245 + 12345) % 2147483648;
+      return bound <= 0 ? 0 : random % (bound + 1);
+    };
+    for (let at = 0; at < operations; at += 1) {
+      due += (-Math.log(1 - pick(999_999) / 1_000_000) * 1000) / 6;
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, due - now())));
+      if (pick(19) === 0) cursor = pick(length);
+      cursor = Math.min(cursor, length);
+      const back = cursor > 0 && pick(9) === 0;
+      const typedMarker = MARKS + count * operations + at;
+      if (!back) born.push([typedMarker, now()]);
+      try {
+        const answer = (await hosted.mutation(edit, {
+          id: hostedIds[0]!,
+          pos: back ? cursor - 1 : cursor,
+          remove: back ? 1 : 0,
+          text: back ? "" : String.fromCodePoint(typedMarker),
+          mode: "type",
+        })) as { after: string; removed: string };
+        length = Array.from(answer.after).length;
+        for (const ch of answer.removed) {
+          const was = marker(ch);
+          if (was !== undefined) removed.push(was);
+        }
+      } catch (error) {
+        errors.push(String(error).slice(0, 200));
+        if (!back) born.pop();
+      }
+      cursor += back ? -1 : 1;
+    }
+    return {
+      done: "typed",
+      born,
+      removed,
+      shouted: [],
+      failed: [],
+      local: [],
+      errors,
+      reopened: 0,
+    };
+  };
+
   stage.at = "open";
   await all("ready");
   const extra: Record<string, unknown> = {};
@@ -523,7 +586,9 @@ async function parent(): Promise<void> {
   let started = now();
   stage.at = "type";
   send({ go: "type", at: started });
+  const typedHosted = spec!.hosted ? typeHosted(started) : undefined;
   const typed = await all("typed");
+  const hostedTyped = await typedHosted;
   const finished = now();
   if (spec!.drain) {
     stage.at = "drain";
@@ -585,7 +650,8 @@ async function parent(): Promise<void> {
   // What became of each typed marker, read off the deployment's final text.
   const finalCodes = new Set<number>();
   for (const held of final) for (const ch of held) finalCodes.add(ch.codePointAt(0)!);
-  const removed = new Set(typed.flatMap((report) => report.removed));
+  const writes = hostedTyped === undefined ? typed : [...typed, hostedTyped];
+  const removed = new Set(writes.flatMap((report) => report.removed));
   const shouted = new Set(typed.flatMap((report) => report.shouted));
   const failed = new Set(typed.flatMap((report) => report.failed));
   const outcomes = {
@@ -593,7 +659,7 @@ async function parent(): Promise<void> {
     shout: { merge: 0, head: 0, gone: 0, removed: 0 },
     fail: { merge: 0, head: 0, gone: 0, removed: 0 },
   };
-  for (const report of typed)
+  for (const report of writes)
     for (const [typedMarker] of report.born) {
       const kind = shouted.has(typedMarker) ? "shout" : failed.has(typedMarker) ? "fail" : "typed";
       const outcome = finalCodes.has(typedMarker)
@@ -614,10 +680,9 @@ async function parent(): Promise<void> {
       Object.entries(row).filter(([key]) => key !== "_id" && key !== "_creationTime"),
     );
     const nested = (fields.nested ?? {}) as Record<string, unknown>;
-    const order = nested.order as string[] | undefined;
-    if (order !== undefined)
-      fields.nested = { ...nested, order: order.map((id) => ids.indexOf(id)) };
-    return JSON.stringify(fields, Object.keys(fields).sort());
+    const held = nested.ids as string[] | undefined;
+    if (held !== undefined) fields.nested = { ...nested, ids: held.map((id) => ids.indexOf(id)) };
+    return JSON.stringify(fields, sorted);
   };
   const ready = await all("ready");
   const deployedValues = final.map((value) => normalize(value, hostedIds));
@@ -635,10 +700,12 @@ async function parent(): Promise<void> {
       ...(report.sample === undefined ? {} : { unmatchedSample: report.sample }),
       errors: [...typed[index]!.errors, ...report.errors].slice(0, 3),
       localErrors: typed[index]!.errors.length,
+      readErrors: report.errors.length,
       bounded: report.bounded,
       ...(settled[index]!.idle ? {} : { state: settled[index]!.state }),
     };
   });
+  const archived = checks.reduce((sum, check) => sum + check.archived, 0);
   const heads = outcomes.typed.head + outcomes.fail.head + outcomes.shout.head;
   const failures = [
     ...checks.flatMap((check) => [
@@ -647,10 +714,9 @@ async function parent(): Promise<void> {
       ...(check.unmatched === 0
         ? []
         : [`device ${check.device} archived ${check.unmatched} images it never showed`]),
-      // Every kinds edit is meant to merge: its handler runs alike on both sides.
-      ...(spec!.kinds && check.archived > 0
-        ? [`device ${check.device} had ${check.archived} edits rejected`]
-        : []),
+      ...(check.readErrors === 0
+        ? []
+        : [`device ${check.device} could not read what it holds offline`]),
       ...(check.localErrors === 0
         ? []
         : [`device ${check.device}'s own run failed ${check.localErrors} keystrokes`]),
@@ -658,15 +724,22 @@ async function parent(): Promise<void> {
     ...(heads === outcomes.shout.head && heads === shouted.size - outcomes.shout.removed
       ? []
       : [`${heads} Heads, ${shouted.size - outcomes.shout.removed} intended`]),
+    // A Head and a rejection each archive the device's version, and nothing else does.
+    ...(archived === shouted.size + failed.size
+      ? []
+      : [`${archived} rejected revisions, ${shouted.size + failed.size} intended`]),
     ...(outcomes.typed.gone === 0 ? [] : [`${outcomes.typed.gone} keystrokes lost`]),
     ...(outcomes.fail.merge + outcomes.fail.head === 0
       ? []
       : [`${outcomes.fail.merge + outcomes.fail.head} keystrokes meant to be refused applied`]),
     ...(agreed ? [] : ["the devices never agreed with the deployment"]),
+    ...(hostedTyped === undefined || hostedTyped.errors.length === 0
+      ? []
+      : [`the deployment's own writer failed ${hostedTyped.errors.length} keystrokes`]),
   ];
 
   const born = new Map<number, number>();
-  for (const report of typed)
+  for (const report of writes)
     for (const [typedMarker, at] of report.born) born.set(typedMarker, at);
   const visible: number[] = [];
   for (const held of seen)

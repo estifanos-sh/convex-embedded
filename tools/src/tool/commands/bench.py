@@ -144,12 +144,13 @@ class Bench(Command):
         "install",
         "fields",
         "drain",
+        "hosted",
         "kinds",
         "typists-2",
         "typists-10",
         "typists-10-fields-5",
     )
-    TYPISTS: ClassVar[re.Pattern[str]] = re.compile(r"typists-\d+(-fields-\d+)?")
+    TYPISTS: ClassVar[re.Pattern[str]] = re.compile(r"typists-[1-9]\d*(-fields-[1-9]\d*)?")
     # The workloads of the backend venue, in the order it runs them (bench/replication.ts).
     REPLICATION: ClassVar[tuple[str, ...]] = (
         "remote-edits",
@@ -267,8 +268,8 @@ class Bench(Command):
                     "The workloads to measure after load: hydrate, list, filter, "
                     "point, detail, write, text, items, files; with --venue backend, "
                     "remote-edits, remote-edits-hidden, catch-up, push and push-refused, the "
-                    "product checks (converge, head, refuse, split, install, fields, drain, kinds, "
-                    "typists-N, typists-N-fields-F) and protocol v19's proto-*."
+                    "product checks (converge, head, refuse, split, install, fields, drain, "
+                    "hosted, kinds, typists-N, typists-N-fields-F) and protocol v19's proto-*."
                 ),
                 show_default="all",
             ),
