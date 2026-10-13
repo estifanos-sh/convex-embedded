@@ -7,7 +7,6 @@ import { Writer } from "../../sequence/id";
 import { editBytes, minted } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { Record } from "../../sequence/text/push";
-import { internal } from "../_generated/api";
 import type { MutationCtx, QueryCtx } from "../server";
 import type { Based } from "./answers";
 import { Base } from "./base";
@@ -73,15 +72,20 @@ export class Hosted {
     return await base.read(this.field, this.kind, this.writer.bytes, doc.seq, pending, new Map());
   }
 
-  /** Queue the run's write `written`, compiled against `read`: nothing when it changes nothing. */
+  /**
+   * Queue the run's write `written`, compiled against `read`: nothing when it changes nothing. A
+   * `fresh` field, one this transaction started, has no admission row to read. The caller wakes
+   * the sequencer once for every write that merged.
+   */
   async write(
     ctx: MutationCtx,
     base: Base,
     read: Based,
     written: Value,
+    fresh: boolean,
   ): Promise<"merge" | "none"> {
     base.verify(this.writer.bytes, this.field, read);
-    const admission = await this.#admission(ctx.db);
+    const admission = fresh ? null : await this.#admission(ctx.db);
     const counter = (admission?.readyThrough ?? -1) + 1;
     const clock = admission?.clock ?? 0;
     const edits = Compile.edits(
@@ -112,7 +116,6 @@ export class Hosted {
     if (admission === null)
       await ctx.db.insert("admissions", { writer: this.writer.hex, ...fields });
     else await ctx.db.patch(admission._id, fields);
-    await ctx.scheduler.runAfter(0, internal.sequencer.wake, {});
     return "merge";
   }
 }

@@ -308,11 +308,21 @@ export const write = mutation({
   handler: async (ctx, { writes }) => {
     const base = new Base(ctx.db, await Secret.open(ctx.db));
     const fields = new Writes(ctx.db);
+    let merged = false;
     for (const { field, kind, base: read, written, search } of writes) {
-      if (read === undefined) await fields.create(field, kind, search);
+      // A field the mutation's insert starts is named by the row's fresh id: no head exists yet.
+      if (read === undefined) await fields.start(field, kind, search);
       else if (read.token === "") await fields.fresh(field, kind, search);
-      await new Hosted(field, kind).write(ctx, base, read ?? Base.empty(kind), written);
+      const outcome = await new Hosted(field, kind).write(
+        ctx,
+        base,
+        read ?? Base.empty(kind),
+        written,
+        read === undefined,
+      );
+      merged ||= outcome === "merge";
     }
+    if (merged) await ctx.scheduler.runAfter(0, internal.sequencer.wake, {});
     return null;
   },
 });

@@ -20,12 +20,24 @@ export class Writes extends Fields {
     super(db);
   }
 
+  /** Whether this call has made sure of the driver row and secret every field shares. */
+  #shared = false;
+
   /**
    * Start a field of `kind` (a text when absent), once: its head at seq 0, empty, and the driver
    * row and secret every field shares. A text a search index names keeps where its copy goes.
    */
   async create(field: string, kind: Kind | undefined, search?: Searched): Promise<boolean> {
     if ((await this.row(field)) !== null) return false;
+    await this.start(field, kind, search);
+    return true;
+  }
+
+  /**
+   * Start a field no head can exist for yet, reading nothing of it: one a row this transaction
+   * inserted names under its own fresh id. A hosted insert costs no read a field.
+   */
+  async start(field: string, kind: Kind | undefined, search?: Searched): Promise<void> {
     const head = {
       field,
       ...(search === undefined ? {} : { search }),
@@ -55,10 +67,11 @@ export class Writes extends Fields {
         state: { weight: 0, bases: [{ seq: 0, bytes }], fixed: 0 },
       });
     }
+    if (this.#shared) return;
+    this.#shared = true;
     await Secret.open(this.db);
     if ((await this.db.query("sequencers").first()) === null)
       await this.db.insert("sequencers", { running: false, term: 0 });
-    return true;
   }
 
   /**
