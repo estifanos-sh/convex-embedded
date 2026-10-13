@@ -76,6 +76,7 @@ export class Placer {
       seq,
       writer: own.writer,
       counter: own.counter,
+      headOf: record.merged ? undefined : { writer, counter: record.counter },
       root: this.#pager.root(
         this.head,
         ops.map((canon) => canon.path),

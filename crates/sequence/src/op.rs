@@ -182,12 +182,14 @@ pub struct Canon {
 }
 
 /// One canonical entry: its seq, the record it names (a replica's when it merged, the
-/// deployment's otherwise), the visible root after it, and its ops.
+/// deployment's otherwise), the record a Head entry was written for (`head_of`: its writer and
+/// counter), the visible root after it, and its ops.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub seq: u64,
     pub writer: Writer,
     pub counter: u64,
+    pub head_of: Option<(Writer, u64)>,
     pub root: [u8; 32],
     pub ops: Vec<Canon>,
 }
@@ -776,6 +778,10 @@ impl Entry {
         out.u64(self.seq);
         out.raw(&self.writer.0);
         out.u64(self.counter);
+        out.option(self.head_of.as_ref(), &mut |out, (writer, counter)| {
+            out.raw(&writer.0);
+            out.u64(*counter);
+        });
         out.raw(&self.root);
         out.count(self.ops.len());
         for op in &self.ops {
@@ -789,6 +795,8 @@ impl Entry {
         let seq = read_u64(&mut reader)?;
         let writer = Writer(reader.array::<WRITER>()?);
         let counter = read_u64(&mut reader)?;
+        let head_of = reader
+            .option(&mut |reader| Ok((Writer(reader.array::<WRITER>()?), read_u64(reader)?)))?;
         let root = reader.array::<32>()?;
         let count = reader.count()?;
         let mut ops = Vec::with_capacity(count);
@@ -800,6 +808,7 @@ impl Entry {
             seq,
             writer,
             counter,
+            head_of,
             root,
             ops,
         })

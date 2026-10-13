@@ -16,11 +16,13 @@ import {
   type Answer,
   type Canon,
   decodeAnswer,
+  decodeEntry,
   type Edit,
   editBytes,
   encodeAnswer,
   encodeEntry,
   encodeRecord,
+  type Entry,
   type Op,
   type Record,
   recordCommands,
@@ -125,15 +127,29 @@ export async function frames(): Promise<string[]> {
     { kind: "count", value: 12 },
     { kind: "cell", value: "v" },
   ];
+  const entry: Entry = {
+    seq: 77,
+    writer: Writer.deployment(),
+    counter: 77,
+    headOf: { writer, counter: 5 },
+    root: Digest.text(undefined),
+    ops: ops.map((op, at): Canon => ({ path: [{ key: "f" }], op, fixup: at % 2 === 1 })),
+  };
+  line("entry", encodeEntry(entry));
   line(
-    "entry",
-    encodeEntry({
-      seq: 77,
-      writer: Writer.deployment(),
-      counter: 77,
-      root: Digest.text(undefined),
-      ops: ops.map((op, at): Canon => ({ path: [{ key: "f" }], op, fixup: at % 2 === 1 })),
-    }),
+    "entry.merge",
+    encodeEntry(
+      decodeEntry(
+        encodeEntry({
+          ...entry,
+          seq: 78,
+          writer,
+          counter: 6,
+          headOf: undefined,
+          ops: entry.ops.slice(0, 1),
+        }),
+      ),
+    ),
   );
   const answers: Answer[] = [
     { kind: "merge", counter: 1 },

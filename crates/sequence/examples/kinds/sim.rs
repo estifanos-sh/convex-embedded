@@ -230,6 +230,7 @@ impl Deployment {
             seq,
             writer: own.writer,
             counter: own.counter,
+            head_of: (!merged).then_some((writer, record.counter)),
             root: Pager::default().root(&self.head),
             ops: ops.clone(),
         };

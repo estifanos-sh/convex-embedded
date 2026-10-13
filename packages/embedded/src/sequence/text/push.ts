@@ -415,6 +415,7 @@ export class Push {
       seq,
       writer,
       counter: merged ? counter : seq,
+      headOf: merged ? undefined : { writer: new Writer(this.writer), counter },
       root: this.tree.root,
       ops,
     };

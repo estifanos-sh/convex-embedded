@@ -198,6 +198,7 @@ fn main() {
         seq: 77,
         writer: Writer::deployment(),
         counter: 77,
+        head_of: Some((writer, 5)),
         root: Digest::text(None),
         ops: ops
             .into_iter()
@@ -210,6 +211,18 @@ fn main() {
             .collect(),
     };
     line("entry", &entry.encode());
+    let merged = Entry {
+        seq: 78,
+        writer,
+        counter: 6,
+        head_of: None,
+        ops: entry.ops[..1].to_vec(),
+        ..entry
+    };
+    match Entry::decode(&merged.encode()) {
+        Ok(read) => line("entry.merge", &read.encode()),
+        Err(_) => println!("entry.merge refused"),
+    }
     let answers = [
         Answer::Merge { counter: 1 },
         Answer::Head { counter: 2 },

@@ -163,6 +163,7 @@ export class Deployment {
       seq,
       writer: own.writer,
       counter: own.counter,
+      headOf: merged ? undefined : { writer, counter: record.counter },
       root: new Pager().root(this.head),
       ops,
     };

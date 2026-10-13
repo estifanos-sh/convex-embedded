@@ -26,6 +26,7 @@ export class Unfold {
       seq,
       writer: Writer.deployment(),
       counter: 0,
+      headOf: undefined,
       root: new Uint8Array(32),
       ops,
     });

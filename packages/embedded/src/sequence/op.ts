@@ -143,14 +143,22 @@ export interface Canon {
 
 /**
  * One canonical entry: its seq, the record it names (a replica's when it merged, the
- * deployment's otherwise), the visible root after it, and its ops.
+ * deployment's otherwise), the record a Head entry was written for (`headOf`), the visible root
+ * after it, and its ops.
  */
 export interface Entry {
   readonly seq: number;
   readonly writer: Writer;
   readonly counter: number;
+  readonly headOf: HeadOf | undefined;
   readonly root: Uint8Array;
   readonly ops: readonly Canon[];
+}
+
+/** The replica's record a Head entry was written for. */
+export interface HeadOf {
+  readonly writer: Writer;
+  readonly counter: number;
 }
 
 /**
@@ -609,6 +617,12 @@ export function encodeEntry(entry: Entry): Uint8Array {
     u64(out, entry.seq);
     out.raw(entry.writer.bytes);
     u64(out, entry.counter);
+    if (entry.headOf === undefined) out.byte(0);
+    else {
+      out.byte(1);
+      out.raw(entry.headOf.writer.bytes);
+      u64(out, entry.headOf.counter);
+    }
     out.raw(entry.root);
     out.count(entry.ops.length);
     for (const op of entry.ops) writeCanon(out, op);
@@ -620,6 +634,9 @@ export function decodeEntry(bytes: Uint8Array): Entry {
   const seq = readU64(reader);
   const writer = new Writer(reader.take(WRITER).slice());
   const counter = readU64(reader);
+  const headOf = reader.bool()
+    ? { writer: new Writer(reader.take(WRITER).slice()), counter: readU64(reader) }
+    : undefined;
   const root = reader.take(32).slice();
   const count = reader.count();
   const ops: Canon[] = [];
@@ -629,7 +646,7 @@ export function decodeEntry(bytes: Uint8Array): Entry {
     ops.push({ path, fixup, op: readOp(reader) });
   }
   reader.finish();
-  return { seq, writer, counter, root, ops };
+  return { seq, writer, counter, headOf, root, ops };
 }
 
 export function encodeAnswer(answer: Answer): Uint8Array {
