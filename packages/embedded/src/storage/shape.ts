@@ -2,7 +2,7 @@ import type { UserIdentity } from "convex/server";
 import { jsonToConvex, type JSONValue, type Value as ConvexValue } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError, storageError } from "../lib/error";
-import { ADMISSION_CODES } from "../merge/refusal";
+import { ADMISSION_CODES } from "../lib/refusal";
 import { Value as RuntimeValue } from "../runtime/value";
 import type { StoreSetupCandidate } from "./setup";
 import type * as Call from "./call";

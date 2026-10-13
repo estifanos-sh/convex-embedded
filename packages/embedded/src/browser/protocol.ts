@@ -9,7 +9,7 @@ import {
   type EmbeddedErrorCode,
 } from "../lib/error";
 import type { ConnectionFrame } from "../runtime/connection";
-import type { AdmissionCode, TokenCode } from "../merge/refusal";
+import type { AdmissionCode, CapabilityCode } from "../lib/refusal";
 import type { Program } from "./program";
 
 /**
@@ -139,7 +139,7 @@ export type WorkerResponse =
 
 export interface SerializedError {
   embeddedCode?: EmbeddedErrorCode;
-  refusal?: AdmissionCode | TokenCode;
+  refusal?: AdmissionCode | CapabilityCode;
   /** A rejected write's `ConvexError` data, as `EmbeddedError.data` carries it. */
   data?: ConvexValue;
   message: string;

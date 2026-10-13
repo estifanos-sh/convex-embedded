@@ -1,7 +1,7 @@
 import type { UserIdentity } from "convex/server";
 import type { JSONValue, ValidatorJSON, Value as ConvexValue } from "convex/values";
 
-import type { AdmissionCode } from "../merge/refusal";
+import type { AdmissionCode } from "../lib/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
 import type { ResultEntry, ResultSince } from "./call";
 
