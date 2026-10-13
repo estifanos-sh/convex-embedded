@@ -11,7 +11,8 @@ import { NativeHost } from "../../src/node/host";
 import { NodeTransfer } from "../../src/node/transfer";
 import { WsDialer } from "../../src/node/socket";
 import type { Dialer } from "../../src/storage/socket";
-import { EmbeddedClient, type Watch } from "../../src/runtime/client";
+import type { LocalFunctionReturns, PublicLocalAction } from "../../src/local/types";
+import { EmbeddedClient, type LocalArgs, type Watch } from "../../src/runtime/client";
 import { NativeStore } from "../../src/storage/native";
 import type { Span } from "../../src/runtime/trace";
 import { Store } from "../../src/storage/store";
@@ -81,6 +82,14 @@ export class Replica {
     args: Record<string, Value>,
   ): Promise<unknown> {
     return this.opened().mutation(reference, args);
+  }
+
+  /** Runs a device-only action of the bench's application. */
+  action<Action extends PublicLocalAction>(
+    reference: Action,
+    ...args: LocalArgs<Action>
+  ): LocalFunctionReturns<Action> {
+    return this.opened().action(reference, ...args);
   }
 
   /** Runs `reference` on the device: from its store alone while it is offline. */

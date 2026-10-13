@@ -47,6 +47,15 @@ export default defineEmbeddedSchema({
   titles: replicatedTable({ run: v.string(), n: v.number(), title: e.text() })
     .index("by_run", ["run", "n"])
     .searchIndex("search_title", { searchField: "title", filterFields: ["run"] }),
+  /**
+   * The `files` check's rows (`bench/files.ts`): each names the file its device stored, or none,
+   * so rows naming a file still uploading queue between rows that name nothing.
+   */
+  attachments: replicatedTable({
+    run: v.string(),
+    n: v.number(),
+    file: v.optional(v.id("_storage")),
+  }).index("by_run", ["run", "n"]),
   /** The proto harness's fields (`bench/proto.ts`): each one row of one text. */
   proto: replicatedTable({ name: v.string(), body: e.text() }).index("by_name", ["name"]),
   /** Rows the platform-floor workload writes and watches (`proto-floor`): hosted only. */
