@@ -144,6 +144,7 @@ fn main() {
         ],
     };
     line("record", &record.encode());
+    println!("commands {}", record.commands());
     let ops = vec![
         Op::Insert {
             rank: 0,
@@ -231,8 +232,13 @@ fn main() {
             clock: 1 << 40,
         },
     ];
+    // Each answer read back and written again: the codec's decoder takes what its encoder writes.
     for (at, answer) in answers.iter().enumerate() {
-        line(&format!("answer.{at}"), &answer.encode());
+        let Ok(read) = Answer::decode(&answer.encode()) else {
+            println!("answer.{at} refused");
+            continue;
+        };
+        line(&format!("answer.{at}"), &read.encode());
     }
     let claim = Claim {
         deployment: b"deployment",

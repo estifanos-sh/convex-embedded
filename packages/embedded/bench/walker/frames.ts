@@ -15,6 +15,7 @@ import { direct } from "../../src/sequence/lanes";
 import {
   type Answer,
   type Canon,
+  decodeAnswer,
   type Edit,
   editBytes,
   encodeAnswer,
@@ -22,6 +23,7 @@ import {
   encodeRecord,
   type Op,
   type Record,
+  recordCommands,
 } from "../../src/sequence/op";
 import type { Kind } from "../../src/sequence/schema";
 import { State } from "../../src/sequence/state";
@@ -100,6 +102,7 @@ export async function frames(): Promise<string[]> {
     ],
   };
   line("record", encodeRecord(record));
+  lines.push(`commands ${recordCommands(record)}`);
   const ops: Op[] = [
     { kind: "insert", rank: 0, left: undefined, first: id(1), text: "ab" },
     { kind: "delete", rank: 1, len: 1, first: id(2) },
@@ -142,7 +145,10 @@ export async function frames(): Promise<string[]> {
     { kind: "outOfOrder", counter: 9, readyThrough: 7 },
     { kind: "clock", counter: 10, clock: 2 ** 40 },
   ];
-  answers.forEach((answer, at) => line(`answer.${at}`, encodeAnswer(answer)));
+  // Each answer read back and written again: the codec's decoder takes what its encoder writes.
+  answers.forEach((answer, at) =>
+    line(`answer.${at}`, encodeAnswer(decodeAnswer(encodeAnswer(answer)))),
+  );
   const empty = new Uint8Array();
   line(
     "claim",

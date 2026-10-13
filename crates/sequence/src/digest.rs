@@ -310,6 +310,15 @@ impl Pager {
                     entries.push((key.as_bytes().to_vec(), leaf.0));
                 }
                 entries.sort_by(|a, b| a.0.cmp(&b.0));
+                // Keyed `lp(key)`, ordered by the key alone.
+                let entries = entries
+                    .into_iter()
+                    .map(|(key, leaf)| {
+                        let mut name = Grammar::default();
+                        name.lp(&key);
+                        (name.0, leaf)
+                    })
+                    .collect();
                 let tree = self.tree(entries);
                 root(&tree)
             }

@@ -249,7 +249,10 @@ export class Pager {
         entries.push([name, leaf.bytes]);
       }
       entries.sort((a, b) => Values.bytes(a[0], b[0]));
-      return root(this.#tree(entries));
+      // Keyed `lp(key)`, ordered by the key alone.
+      return root(
+        this.#tree(entries.map(([name, leaf]) => [new Grammar().lp(name).bytes, leaf] as const)),
+      );
     }
     if (container.kind === "set") {
       const members = [...container.members.values()].sort((a, b) => Values.bytes(a.key, b.key));
