@@ -116,10 +116,8 @@ impl Samples {
                 meta.seq = 7;
                 meta.due = 7;
                 meta.ready = true;
-                meta.moved = true;
                 meta.archived = 1;
                 meta.generation = 2;
-                meta.unsent = 2;
                 meta.tick = 8;
                 meta.next = 5;
                 meta.frontier = vec![2, 4];

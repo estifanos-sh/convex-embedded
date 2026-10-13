@@ -64,10 +64,11 @@ impl Txn<'_> {
         let names = writes
             .iter()
             .map(|write| {
-                fresh
-                    .contains(&write.row)
-                    .then(|| reference(&write.row.table, &write.row.document_id, &write.field))
-                    .unwrap_or_default()
+                if fresh.contains(&write.row) {
+                    reference(&write.row.table, &write.row.document_id, &write.field)
+                } else {
+                    String::new()
+                }
             })
             .collect::<Vec<_>>();
         let fields = writes

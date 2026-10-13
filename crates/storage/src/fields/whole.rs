@@ -602,8 +602,6 @@ impl Whole {
                     .update(prefix, staged, entry.counter, &mut |held| {
                         held.settled = Some(tick);
                     });
-            } else if self.records.count() > 0 {
-                self.meta.moved = true;
             }
             rows.push(Row {
                 seq: entry.seq,

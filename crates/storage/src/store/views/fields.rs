@@ -76,9 +76,8 @@ impl Fields<'_> {
         self.store.lock().fields_flight()
     }
 
-    /// Author on send (§4.4): every record not in flight, oldest first, authored again where its
-    /// field moved, as it would go now. None is marked sent: [`Self::send`] marks the prefix the
-    /// replica sends, and a record it holds back is authored again when it goes.
+    /// Every record not in flight, oldest first, each at the seq it was authored on (§4.4). None
+    /// is marked sent: [`Self::send`] marks the prefix the replica sends.
     pub fn batch(&self) -> Result<Vec<Record>, StorageError> {
         self.store.lock().fields_batch()
     }

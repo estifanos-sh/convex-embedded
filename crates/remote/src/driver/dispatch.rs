@@ -320,12 +320,12 @@ impl PushLane {
 
     /// The batch the store holds: each queued mutation, oldest first, bound to the hosted ids
     /// the store knows and paired with its record by the mutation id the record was authored
-    /// under, authored again where its field moved. A record naming a row an earlier record of the
+    /// under, each at the seq it was authored on. A record naming a row an earlier record of the
     /// batch inserts, or a file whose upload the store holds, ends the batch before it: it goes
     /// once those are mapped. A batch holds as many records as one Convex array and as many as
     /// the call's arguments hold within Convex's bound, `frame` being the call's without them; a
     /// record that alone crosses it goes as its `oversize` entry. Only the records the call carries
-    /// are marked sent: one held back is authored again when it goes.
+    /// are marked sent.
     fn next(
         store: &EmbeddedStore,
         writer: Writer,

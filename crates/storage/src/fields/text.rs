@@ -635,26 +635,6 @@ impl Text {
         self.own.insert(first, (last, Lv::MAX));
     }
 
-    /// The version holding the canonical frontier and the pending records `keep` admits.
-    fn version(
-        &self,
-        keys: &Keys<'_>,
-        prefix: &Prefix,
-        keep: impl Fn(u64) -> bool,
-    ) -> Result<Vec<Lv>, StorageError> {
-        let mut heads = self.meta.frontier.clone();
-        heads.extend(
-            self.records
-                .all()
-                .filter(|(counter, held)| held.pending() && keep(*counter))
-                .map(|(_, held)| held.last),
-        );
-        let ranked = self.ranked(keys, prefix);
-        let version = History::new(&ranked.events).dominators(&heads);
-        ranked.check()?;
-        Ok(version)
-    }
-
     fn render(
         &self,
         keys: &Keys<'_>,
@@ -675,26 +655,6 @@ impl Text {
         );
         ranked.check()?;
         Ok(rendered.map(|rendered| rendered.into_iter().collect()))
-    }
-
-    /// Pending record `counter`'s write on the overlay as it stands now: the changes from the
-    /// overlay without it and every later pending record, to the overlay with it. What its handler
-    /// writes when the record is authored again on the view a moved field shows.
-    pub(crate) fn rewrite(
-        &self,
-        keys: &Keys<'_>,
-        prefix: &Prefix,
-        counter: u64,
-    ) -> Result<Vec<Change>, StorageError> {
-        let before = self.version(keys, prefix, |held| held < counter)?;
-        let after = self.version(keys, prefix, |held| held <= counter)?;
-        let before = self
-            .render(keys, prefix, &before)?
-            .ok_or_else(|| broken("a pending record's base did not render"))?;
-        let after = self
-            .render(keys, prefix, &after)?
-            .ok_or_else(|| broken("a pending record's write did not render"))?;
-        Ok(Diff::text_changes(&before, &after))
     }
 
     /// The field as the device rendered it right after pending record `counter`'s write.
@@ -861,7 +821,6 @@ impl Text {
             } else {
                 if self.records.count() > 0 {
                     self.meta.dirty = true;
-                    self.meta.moved = true;
                 }
                 let parents = self.meta.frontier.clone();
                 if let Some(last) = self.append(prefix, &mut page, &parents, &changes, &removed) {

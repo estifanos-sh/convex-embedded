@@ -103,15 +103,10 @@ pub(crate) struct Meta {
     /// The seq a page disclosed: the field reads once it holds that much.
     pub(crate) due: u64,
     pub(crate) ready: bool,
-    /// Whether another writer's entry merged into the overlay while unsent records stood on it,
-    /// so the next batch authors them again on the view as it stands.
-    pub(crate) moved: bool,
     pub(crate) archived: u64,
     /// The generation of the field's pages and text copy: a snapshot is staged under the next,
     /// and its last answer page switches to it and drops the old in one transaction (§3.4).
     pub(crate) generation: u32,
-    /// This replica's records that write the field and were never sent.
-    pub(crate) unsent: u32,
     /// The field's clock of its records' events: each authoring, doom and settlement takes the
     /// next tick.
     pub(crate) tick: u64,
@@ -142,10 +137,8 @@ impl Meta {
             seq: 0,
             due: 0,
             ready: false,
-            moved: false,
             archived: 0,
             generation: 0,
-            unsent: 0,
             tick: 0,
             next: 0,
             frontier: Vec::new(),
@@ -165,10 +158,8 @@ impl Meta {
         out.u64(self.seq);
         out.u64(self.due);
         out.bool(self.ready);
-        out.bool(self.moved);
         out.u64(self.archived);
         out.u32(self.generation);
-        out.u32(self.unsent);
         out.u64(self.tick);
         out.u32(self.next);
         out.count(self.frontier.len());
@@ -199,10 +190,8 @@ impl Meta {
         let seq = reader.u64()?;
         let due = reader.u64()?;
         let ready = reader.bool()?;
-        let moved = reader.bool()?;
         let archived = reader.u64()?;
         let generation = reader.u32()?;
-        let unsent = reader.u32()?;
         let tick = reader.u64()?;
         let next = reader.u32()?;
         let mut frontier = Vec::new();
@@ -228,10 +217,8 @@ impl Meta {
             seq,
             due,
             ready,
-            moved,
             archived,
             generation,
-            unsent,
             tick,
             next,
             frontier,
@@ -271,7 +258,7 @@ impl Meta {
 /// Where a record stands in its replica's pushes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Status {
-    /// Authored and never sent: the next batch sends it, authored again when its field moved.
+    /// Authored and never sent: the next batch sends it.
     Held,
     /// Sent, and not yet answered or resolved.
     Sent,

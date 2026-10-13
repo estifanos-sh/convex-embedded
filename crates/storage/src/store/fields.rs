@@ -298,11 +298,6 @@ impl Txn<'_> {
                     .take(keys, touched, &identity, place, &prefix)?
                     .filter(|held| held.meta().ready)
                     .ok_or_else(|| pending(field))?;
-                // Only another writer's entry merged since an unsent record was authored moves
-                // that record: one authored with none unsent stands on the overlay as it is.
-                if held.meta().unsent == 0 {
-                    held.meta_mut().moved = false;
-                }
                 let Some(edits) =
                     held.edit(keys, &prefix, &mut staged, counter, value, writer, clock)?
                 else {
@@ -319,7 +314,6 @@ impl Txn<'_> {
                 clock = advance(clock, write.minted())?;
                 record.fields.push(write);
                 places.push(owned);
-                held.meta_mut().unsent += 1;
                 held.finish(&prefix, &mut staged);
             }
             replica.next = advance(counter, 1)?;
@@ -390,104 +384,37 @@ impl Txn<'_> {
         })
     }
 
-    /// Author on send (§4.4): every record not in flight, oldest first, as it would go now; none
-    /// is marked sent, `fields_send` marks what the replica sends. One answered `OutOfOrder` or
-    /// `Clock` goes again as it stands. One never sent stands on the seq its fields hold now; when
-    /// its field moved under it (another writer's entry merged since it was authored), it is
-    /// authored again on the overlay as it stands, with every record after it, their clocks
-    /// minted again in order from its own, when each of them writes only plain texts, whose ids no
-    /// handler reads; otherwise each keeps the seq it was authored on, and the deployment rebuilds
-    /// its base there. A field stays moved while a record of it that was not authored again stands
-    /// unsent, so one the replica holds back is authored again, or keeps its seq, when it goes.
+    /// Every record not in flight, oldest first, as it goes now, with the newest capability its
+    /// fields hold: each at the seq it was authored on, since its handler's arguments mean what
+    /// they meant on that base (§4.4). None is marked sent; `fields_send` marks what the replica
+    /// sends. One answered `OutOfOrder` or `Clock` goes again as it stands.
     pub(crate) fn fields_batch(&self) -> Result<Vec<Record>, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |txn, keys, touched| {
-            let mut replica = keys.field_replica_read(&identity)?;
-            let unsent: Vec<Unsent> = keys
-                .field_records(&identity, 0)?
-                .into_iter()
-                .filter(|unsent| unsent.status != Status::Sent)
-                .collect();
-            let mut moved = Vec::with_capacity(unsent.len());
-            let mut texts = Vec::with_capacity(unsent.len());
-            for record in &unsent {
-                let (mut held_moved, mut text) = (false, record.status == Status::Held);
-                for place in &record.places {
-                    let prefix = Self::prefix(keys, &identity, Self::borrowed(place))?;
-                    let held = txn
-                        .take(keys, touched, &identity, Self::borrowed(place), &prefix)?
-                        .ok_or_else(|| broken("a record's field"))?;
-                    held_moved |= held.meta().moved;
-                    text &= matches!(held, Held::Text(_));
-                }
-                moved.push(held_moved && record.status == Status::Held);
-                texts.push(text);
-            }
-            let again = moved
-                .iter()
-                .position(|moved| *moved)
-                .filter(|first| texts[*first..].iter().all(|text| *text));
-            let mut clock = again.map(|first| unsent[first].record.clock);
-            let mut staged = Writes::default();
-            // Each field a held record writes, and whether one of them still stands on a view the
-            // field has moved past.
-            let mut fields = BTreeMap::<Owned, bool>::new();
-            let mut batch = Vec::with_capacity(unsent.len());
-            for (at, mut unsent) in unsent.into_iter().enumerate() {
-                let counter = unsent.record.counter;
-                let held = unsent.status == Status::Held;
-                let rewrite = again.is_some_and(|first| at >= first);
-                if let (true, Some(first)) = (rewrite, clock) {
-                    unsent.record.clock = first;
+            let mut batch = Vec::new();
+            for mut unsent in keys.field_records(&identity, 0)? {
+                if unsent.status == Status::Sent {
+                    continue;
                 }
                 for (write, place) in unsent.record.fields.iter_mut().zip(&unsent.places) {
                     let prefix = Self::prefix(keys, &identity, Self::borrowed(place))?;
                     let field = txn
                         .take(keys, touched, &identity, Self::borrowed(place), &prefix)?
                         .ok_or_else(|| broken("a record's field"))?;
-                    if let (true, Held::Text(text)) = (rewrite, &mut *field) {
-                        write.edits = Held::edits(text.rewrite(keys, &prefix, counter)?);
-                    }
-                    if rewrite || (held && !moved[at]) {
-                        write.base = field.meta().seq;
-                    }
                     write.cap = field.meta().cap;
-                    if held {
-                        *fields.entry(place.clone()).or_default() |= moved[at] && !rewrite;
-                    }
-                }
-                if rewrite {
-                    let end = advance(unsent.record.clock, unsent.record.minted())?;
-                    clock = Some(end);
-                    replica.clock = replica.clock.max(end);
                 }
                 keys.field_record_write(&identity, &unsent)?;
                 batch.push(unsent.record);
             }
-            for (place, stale) in &fields {
-                let prefix = Self::prefix(keys, &identity, Self::borrowed(place))?;
-                if let Some(held) =
-                    txn.take(keys, touched, &identity, Self::borrowed(place), &prefix)?
-                {
-                    let meta = held.meta_mut();
-                    meta.moved &= *stale;
-                    held.finish(&prefix, &mut staged);
-                }
-            }
-            staged.apply(keys);
-            keys.field_replica_write(&identity, &replica)?;
             Ok(batch)
         })
     }
 
     /// The replica sends its records through counter `through`, as `fields_batch` last answered
-    /// them: each is marked sent, and stops counting as unsent in the fields it writes. A field
-    /// with no unsent record left is no longer moved.
+    /// them: each is marked sent.
     pub(crate) fn fields_send(&self, through: u64) -> Result<(), StorageError> {
         let identity = self.identity();
-        self.fields_run(&mut |txn, keys, touched| {
-            let mut staged = Writes::default();
-            let mut fields = BTreeMap::<Owned, u32>::new();
+        self.fields_run(&mut |_, keys, _| {
             for mut unsent in keys.field_records(&identity, 0)? {
                 if unsent.record.counter > through {
                     break;
@@ -495,28 +422,9 @@ impl Txn<'_> {
                 if unsent.status == Status::Sent {
                     continue;
                 }
-                if unsent.status == Status::Held {
-                    for place in &unsent.places {
-                        *fields.entry(place.clone()).or_default() += 1;
-                    }
-                }
                 unsent.status = Status::Sent;
                 keys.field_record_write(&identity, &unsent)?;
             }
-            for (place, sent) in &fields {
-                let prefix = Self::prefix(keys, &identity, Self::borrowed(place))?;
-                if let Some(held) =
-                    txn.take(keys, touched, &identity, Self::borrowed(place), &prefix)?
-                {
-                    let meta = held.meta_mut();
-                    meta.unsent = meta.unsent.saturating_sub(*sent);
-                    if meta.unsent == 0 {
-                        meta.moved = false;
-                    }
-                    held.finish(&prefix, &mut staged);
-                }
-            }
-            staged.apply(keys);
             Ok(())
         })
     }
