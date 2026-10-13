@@ -176,7 +176,9 @@ export class Retained {
   // A row the store never received from the host, or has changed since, is a local edit worth
   // showing over the retained result.
   private async optimistic(id: string, mergeFields: MergeFieldsByTable): Promise<boolean> {
-    const table = owner(id) ?? "";
+    // A list item's or tree node's `_id` names no table, and so no row.
+    const table = owner(id);
+    if (table === undefined) return false;
     const { store } = this;
     const mapping = await store.id.read(table, id);
     if (mapping === undefined || mapping.mapping === "local") return true;
