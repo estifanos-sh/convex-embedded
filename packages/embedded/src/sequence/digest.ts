@@ -14,7 +14,7 @@ import type { Value } from "convex/values";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import type { Id } from "./id";
-import { child, type Path } from "./op";
+import { child, type Path, pathKey } from "./op";
 import { Schema } from "./schema";
 import { type Char, markRuns, type State } from "./state";
 import { Runs, Run } from "./text/visible";
@@ -133,8 +133,39 @@ interface Item {
 /** A built page: its digest in hex, and the bytes a store would keep for it. */
 export type Built = readonly [string, number];
 
-/** A whole state's root, every page built from scratch. */
+/**
+ * One leaf of a container's tree as `#tree` takes it: its memo key, the values its bytes are a
+ * function of (a value, a nested container's root, a parent's key), its name and its bytes.
+ */
+type Slot = { readonly value: Value } | { readonly tag: number; readonly root: Uint8Array };
+
+interface Leaf {
+  readonly key: string;
+  readonly inputs: readonly unknown[];
+  readonly name: () => Uint8Array;
+  readonly bytes: () => Uint8Array;
+}
+
+/** What a container's tree last hashed: each leaf by its key, and each level's pages. */
+interface Memo {
+  leaves: Map<string, { readonly inputs: readonly unknown[]; readonly item: Item }>;
+  pages: Map<Uint8Array, { readonly children: readonly Uint8Array[]; readonly item: Item }>[];
+}
+
+/**
+ * A state's root. A pager remembers what it hashed: each container's root, and in each tree the
+ * digest of every leaf by the values its bytes are a function of and of every page by its
+ * children's digests. So a pager kept beside one state while canonical ops are applied to it, told
+ * the paths they touched, rehashes only the containers on those paths, and in them only the leaves
+ * whose values changed and the pages over them: the pages an entry touches, as a text's stored tree
+ * rewrites only its edit's path.
+ */
 export class Pager {
+  readonly #memos = new Map<string, Memo>();
+  readonly #roots = new Map<string, { readonly container: unknown; readonly root: Uint8Array }>();
+  /** The containers to hash again: every one, or those on the paths applied since the last root. */
+  #dirty: Set<string> | undefined;
+
   constructor(
     /** Every page built, when the caller counts them. */
     readonly pages?: Built[],
@@ -144,79 +175,161 @@ export class Pager {
     return new Pager([]);
   }
 
-  /** The field's root. */
-  root(state: State): Uint8Array {
+  /**
+   * The field's root. `touched`, the paths of the canonical ops applied to `state` since this
+   * pager's last root of it, limits the containers hashed again to theirs and their ancestors';
+   * absent, every container is visited.
+   */
+  root(state: State, touched?: readonly Path[]): Uint8Array {
+    if (touched === undefined || this.#roots.size === 0) this.#dirty = undefined;
+    else {
+      const dirty = new Set<string>();
+      for (const path of touched)
+        for (let at = 0; at <= path.length; at++) dirty.add(pathKey(path.slice(0, at)));
+      this.#dirty = dirty;
+    }
     return this.#container(state, []);
   }
 
-  #page(level: number, items: readonly Item[]): Item {
-    const digest = Digest.page(
-      level,
-      items.map((item) => item.digest),
-    );
+  #page(memo: Memo, next: Memo["pages"][number], level: number, items: readonly Item[]): Item {
+    const children = items.map((item) => item.digest);
+    const first = children[0];
+    const held = first === undefined ? undefined : memo.pages[level]?.get(first);
+    if (
+      held !== undefined &&
+      held.children.length === children.length &&
+      held.children.every((digest, at) => digest === children[at])
+    ) {
+      if (first !== undefined) next.set(first, held);
+      return held.item;
+    }
+    const digest = Digest.page(level, children);
     const size =
       5 + (level === 0 ? items.reduce((sum, item) => sum + item.size, 0) : items.length * 37);
     this.pages?.push([Hex.encode(digest), size]);
-    return { digest, lvl: items.at(-1)?.lvl ?? 0, size };
+    const item = { digest, lvl: items.at(-1)?.lvl ?? 0, size };
+    if (first !== undefined) next.set(first, { children, item });
+    return item;
   }
 
   /** `tree(L)`: pages closing after an item whose key's level exceeds the page's, up a level. */
-  #tree(leaves: readonly (readonly [Uint8Array, Uint8Array])[]): Uint8Array {
-    if (leaves.length === 0) return Digest.tree(undefined);
-    let items: Item[] = leaves.map(([name, leaf]) => ({
-      digest: Digest.leaf(leaf),
-      lvl: Digest.level(name),
-      size: leaf.length,
-    }));
+  #tree(scope: string, leaves: readonly Leaf[]): Uint8Array {
+    const memo: Memo = this.#memos.get(scope) ?? { leaves: new Map(), pages: [] };
+    this.#memos.set(scope, memo);
+    if (leaves.length === 0) {
+      memo.leaves = new Map();
+      memo.pages = [];
+      return Digest.tree(undefined);
+    }
+    const held: Memo["leaves"] = new Map();
+    let items: Item[] = leaves.map((leaf) => {
+      const last = memo.leaves.get(leaf.key);
+      const item =
+        last !== undefined &&
+        last.inputs.length === leaf.inputs.length &&
+        last.inputs.every((input, at) => Object.is(input, leaf.inputs[at]))
+          ? last.item
+          : Pager.#leaf(leaf);
+      held.set(leaf.key, { inputs: leaf.inputs, item });
+      return item;
+    });
+    memo.leaves = held;
+    const pages: Memo["pages"] = [];
     for (let at = 0; ; at++) {
+      const next: Memo["pages"][number] = new Map();
+      pages.push(next);
       const made: Item[] = [];
       let open: Item[] = [];
       let closed = 0;
       for (const item of items) {
         open.push(item);
         if (item.lvl > at) {
-          made.push(this.#page(at, open));
+          made.push(this.#page(memo, next, at, open));
           open = [];
           closed++;
         }
       }
-      if (closed === 0) return Digest.tree({ id: this.#page(at, open).digest, level: at });
-      if (open.length > 0) made.push(this.#page(at, open));
+      if (closed === 0) {
+        const top = this.#page(memo, next, at, open);
+        memo.pages = pages;
+        return Digest.tree({ id: top.digest, level: at });
+      }
+      if (open.length > 0) made.push(this.#page(memo, next, at, open));
       items = made;
     }
   }
 
-  /** `slot = 0x00 ‖ val(v) | 0x01 ‖ kind ‖ root(c)`. */
-  #slot(state: State, path: Path, out: Grammar): void {
-    const kind = Schema.at(state.kind, path);
-    if (kind === undefined || kind.kind === "value") out.byte(0).value(state.plain(path) ?? null);
-    else out.byte(1).byte(Schema.tag(kind)).raw(this.#container(state, path));
+  static #leaf(this: void, leaf: Leaf): Item {
+    const bytes = leaf.bytes();
+    return { digest: Digest.leaf(bytes), lvl: Digest.level(leaf.name()), size: bytes.length };
   }
 
+  /** A slot's content: a plain value, or a nested container's root under its kind's tag. */
+  #slotOf(state: State, path: Path): Slot {
+    const kind = Schema.at(state.kind, path);
+    if (kind === undefined || kind.kind === "value") return { value: state.plain(path) ?? null };
+    return { tag: Schema.tag(kind), root: this.#container(state, path) };
+  }
+
+  /** What a slot's bytes are a function of, as a leaf's memo compares it. */
+  static #inputs(this: void, slot: Slot): readonly unknown[] {
+    return "value" in slot ? [slot.value] : [slot.tag, slot.root];
+  }
+
+  /** `slot = 0x00 ‖ val(v) | 0x01 ‖ kind ‖ root(c)`. */
+  static #slot(this: void, slot: Slot, out: Grammar): Grammar {
+    if ("value" in slot) return out.byte(0).value(slot.value);
+    return out.byte(1).byte(slot.tag).raw(slot.root);
+  }
+
+  /**
+   * A container's root, hashed again only when it lies on a touched path or is not the container
+   * last hashed there (an item's containers made again under its id).
+   */
   #container(state: State, path: Path): Uint8Array {
+    const scope = pathKey(path);
+    const container = state.get(path);
+    const held = this.#roots.get(scope);
+    if (
+      held !== undefined &&
+      held.container === container &&
+      this.#dirty !== undefined &&
+      !this.#dirty.has(scope)
+    )
+      return held.root;
+    const root = this.#hash(state, path, scope);
+    this.#roots.set(scope, { container, root });
+    return root;
+  }
+
+  #hash(state: State, path: Path, scope: string): Uint8Array {
     const kind = Schema.at(state.kind, path);
     const container = state.get(path);
     if (kind === undefined || container === undefined) return new Uint8Array(32);
     const tag = Schema.tag(kind);
     const root = (tree: Uint8Array) => Digest.root(new Grammar().byte(tag).raw(tree));
     if (container.kind === "text") {
-      const text = this.#tree(textLeaves(container.chars));
+      const text = this.#tree(scope, textLeaves(container.chars));
       if (kind.kind === "text") return root(text);
-      const marks = this.#tree(markLeaves(container.chars));
+      const marks = this.#tree(`${scope}#marks`, markLeaves(container.chars));
       return Digest.root(new Grammar().byte(tag).raw(text).raw(marks));
     }
     if (container.kind === "seq" && kind.kind === "list") {
-      const leaves: [Uint8Array, Uint8Array][] = [];
+      const leaves: Leaf[] = [];
       for (const atom of container.seq.list(undefined)) {
-        const leaf = new Grammar().byte(0x03).id(atom.id);
-        this.#slot(state, child(path, { item: atom.id }), leaf);
-        leaves.push([atom.id.bytes, leaf.bytes]);
+        const slot = this.#slotOf(state, child(path, { item: atom.id }));
+        leaves.push({
+          key: atom.id.key,
+          inputs: Pager.#inputs(slot),
+          name: () => atom.id.bytes,
+          bytes: () => Pager.#slot(slot, new Grammar().byte(0x03).id(atom.id)).bytes,
+        });
       }
-      return root(this.#tree(leaves));
+      return root(this.#tree(scope, leaves));
     }
     if (container.kind === "seq" && kind.kind === "tree") {
       const seq = container.seq;
-      const leaves: [Uint8Array, Uint8Array][] = [];
+      const leaves: Leaf[] = [];
       const stack: [Id | undefined, number][] = [[undefined, 0]];
       const seen = new Set<string>();
       for (;;) {
@@ -228,53 +341,64 @@ export class Pager {
         stack.push([parent, index + 1]);
         if (seen.has(atom.id.key)) continue;
         seen.add(atom.id.key);
-        const leaf = new Grammar().byte(0x04).id(atom.id).optId(parent);
-        this.#slot(state, child(path, { item: atom.id }), leaf);
-        leaves.push([atom.id.bytes, leaf.bytes]);
+        const slot = this.#slotOf(state, child(path, { item: atom.id }));
+        leaves.push({
+          key: atom.id.key,
+          inputs: [parent?.key, ...Pager.#inputs(slot)],
+          name: () => atom.id.bytes,
+          bytes: () => Pager.#slot(slot, new Grammar().byte(0x04).id(atom.id).optId(parent)).bytes,
+        });
         stack.push([atom.id, 0]);
       }
-      return root(this.#tree(leaves));
+      return root(this.#tree(scope, leaves));
     }
     if (container.kind === "map" && kind.kind === "map") {
-      // Ordered by the key's own UTF-8 bytes: `lp(key)` is framing, not order.
-      const entries: [Uint8Array, Uint8Array][] = [];
-      for (const [key, value] of container.fields) {
+      // Ordered by the key's own UTF-8 bytes, keyed `lp(key)`: `lp` is framing, not order.
+      const entries: [Uint8Array, Leaf][] = [];
+      const leaf = (key: string, slot: Slot): void => {
         const name = Values.utf8(key);
-        entries.push([name, new Grammar().byte(0x05).lp(name).byte(0).value(value).bytes]);
-      }
-      for (const [key] of kind.fields) {
-        const name = Values.utf8(key);
-        const leaf = new Grammar().byte(0x05).lp(name);
-        this.#slot(state, child(path, { key }), leaf);
-        entries.push([name, leaf.bytes]);
-      }
+        entries.push([
+          name,
+          {
+            key,
+            inputs: Pager.#inputs(slot),
+            name: () => new Grammar().lp(name).bytes,
+            bytes: () => Pager.#slot(slot, new Grammar().byte(0x05).lp(name)).bytes,
+          },
+        ]);
+      };
+      for (const [key, value] of container.fields) leaf(key, { value });
+      for (const [key] of kind.fields) leaf(key, this.#slotOf(state, child(path, { key })));
       entries.sort((a, b) => Values.bytes(a[0], b[0]));
-      // Keyed `lp(key)`, ordered by the key alone.
-      return root(
-        this.#tree(entries.map(([name, leaf]) => [new Grammar().lp(name).bytes, leaf] as const)),
-      );
-    }
-    if (container.kind === "set") {
-      const members = [...container.members.values()].sort((a, b) => Values.bytes(a.key, b.key));
       return root(
         this.#tree(
-          members.map((member) => [
-            member.key,
-            new Grammar().byte(0x06).lp(member.key).value(member.value).bytes,
-          ]),
+          scope,
+          entries.map(([, held]) => held),
         ),
       );
     }
-    if (container.kind === "count")
-      return Digest.root(new Grammar().byte(tag).byte(0).value(container.value));
-    if (container.kind === "cell")
+    if (container.kind === "set") {
+      const members = [...container.members].sort((a, b) => Values.bytes(a[1].key, b[1].key));
+      return root(
+        this.#tree(
+          scope,
+          members.map(([key, member]) => ({
+            key,
+            inputs: [member],
+            name: () => member.key,
+            bytes: () => new Grammar().byte(0x06).lp(member.key).value(member.value).bytes,
+          })),
+        ),
+      );
+    }
+    if (container.kind === "count" || container.kind === "cell")
       return Digest.root(new Grammar().byte(tag).byte(0).value(container.value));
     return new Uint8Array(32);
   }
 }
 
 /** A text's leaves: maximal id-consecutive runs cut at clocks that are multiples of 256. */
-function textLeaves(chars: readonly Char[]): [Uint8Array, Uint8Array][] {
+function textLeaves(chars: readonly Char[]): Leaf[] {
   const runs: Run[] = [];
   let last: Id | undefined;
   for (const char of chars) {
@@ -283,22 +407,31 @@ function textLeaves(chars: readonly Char[]): [Uint8Array, Uint8Array][] {
     else runs.push(new Run(char.id, char.ch));
     last = char.id;
   }
-  return Runs.leaves(runs).map((run) => [run.first.bytes, run.leaf]);
+  return Runs.leaves(runs).map((run) => ({
+    key: run.first.key,
+    inputs: [run.text],
+    name: () => run.first.bytes,
+    bytes: () => run.leaf,
+  }));
 }
 
 /**
  * A rich text's mark leaves, `0x0A ‖ scalar(first) ‖ scalar(last) ‖ lp(key) ‖ val(value)`, keyed
  * `scalar(first) ‖ lp(key)` and ordered by (rank, key).
  */
-function markLeaves(chars: readonly Char[]): [Uint8Array, Uint8Array][] {
-  return markRuns(chars).map(([from, to, key, value]) => {
+function markLeaves(chars: readonly Char[]): Leaf[] {
+  return markRuns(chars).flatMap(([from, to, key, value]): Leaf[] => {
     const first = chars[from]?.id;
     const last = chars[to - 1]?.id;
-    if (first === undefined || last === undefined) return [new Uint8Array(), new Uint8Array()];
+    if (first === undefined || last === undefined) return [];
     const name = Values.utf8(key);
     return [
-      new Grammar().id(first).lp(name).bytes,
-      new Grammar().byte(MARK).id(first).id(last).lp(name).value(value).bytes,
+      {
+        key: `${first.key}\u0000${key}`,
+        inputs: [last.key, value],
+        name: () => new Grammar().id(first).lp(name).bytes,
+        bytes: () => new Grammar().byte(MARK).id(first).id(last).lp(name).value(value).bytes,
+      },
     ];
   });
 }

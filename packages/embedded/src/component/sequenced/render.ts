@@ -3,10 +3,13 @@ import type { Value } from "convex/values";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Pager } from "../../sequence/digest";
 import type { Kind } from "../../sequence/schema";
-import type { State } from "../../sequence/state";
+import { decodeEntry } from "../../sequence/op";
+import { State } from "../../sequence/state";
 import type { QueryCtx } from "../server";
+import { Bytes } from "./bytes";
 import { Copy } from "./copy";
 import type { Head } from "./fields";
+import { Log } from "./log";
 import { Versions } from "./versions";
 
 /**
@@ -34,8 +37,14 @@ export class Render {
     return (await this.state(doc, seq)).render([]);
   }
 
-  /** The root of a field of a kind other than text at `seq`. */
-  async root(doc: Head, seq = doc.seq): Promise<Uint8Array> {
-    return new Pager().root(await this.state(doc, seq));
+  /**
+   * The root of a field of a kind other than text at its head: the root its newest entry carries,
+   * or the empty state's before any.
+   */
+  async root(doc: Head): Promise<Uint8Array> {
+    if (doc.seq === 0) return new Pager().root(new State(doc.kind));
+    const [row] = await new Log(this.db, doc.field).rows(doc.seq - 1, doc.seq);
+    if (row === undefined) throw new EmbeddedInvariantError("sequencer: the head's entry");
+    return decodeEntry(Bytes.of(row.entry)).root;
   }
 }

@@ -28,6 +28,8 @@ export class Placer {
   fixed: number;
   /** Entry bytes this batch logged. */
   weight = 0;
+  /** The head's digest as the entries before rehashed it: each entry rehashes what its ops touch. */
+  readonly #pager = new Pager();
 
   constructor(
     doc: Head,
@@ -71,7 +73,10 @@ export class Placer {
       seq,
       writer: own.writer,
       counter: own.counter,
-      root: new Pager().root(this.head),
+      root: this.#pager.root(
+        this.head,
+        ops.map((canon) => canon.path),
+      ),
       ops,
     };
     const encoded = encodeEntry(entry);
