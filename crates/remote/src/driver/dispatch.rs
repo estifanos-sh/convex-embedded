@@ -37,13 +37,11 @@ struct Call {
     answers: Option<VecDeque<RecordAnswer>>,
 }
 
-/// One queued mutation the next call carries: its record, the replica's records before it still
-/// pending, which `B` folds on, and, for a record no call can carry, what a call carrying it
-/// alone measures.
+/// One queued mutation the next call carries: its record and, for a record no call can carry,
+/// what a call carrying it alone measures.
 struct Ready {
     envelope: PushEnvelope,
     record: Record,
-    pending: Vec<u64>,
     oversize: Option<usize>,
 }
 
@@ -54,9 +52,14 @@ enum Next {
     Hold,
     /// No mutation is queued.
     Drained,
-    /// The queued mutations the next call carries, oldest first, and whether Convex's bounds on
-    /// one call (its arguments' bytes, an array's items) held back records that could go now.
-    Send { ready: Vec<Ready>, cut: bool },
+    /// The queued mutations the next call carries, oldest first, the replica's merged records
+    /// still pending before them, and whether Convex's bounds on one call (its arguments' bytes,
+    /// an array's items) held back records that could go now.
+    Send {
+        ready: Vec<Ready>,
+        pending: Vec<u64>,
+        cut: bool,
+    },
 }
 
 #[derive(Default)]
@@ -255,10 +258,11 @@ impl PushLane {
             replica: &replica,
             runtime: &session.config.runtime,
             acked: self.acked,
+            pending: &[],
             records: Vec::new(),
         }
         .measure();
-        let (ready, cut) = match session
+        let (ready, pending, cut) = match session
             .store
             .write(move |store| Self::next(store, writer, remainder, &current, frame))?
         {
@@ -267,24 +271,21 @@ impl PushLane {
                 self.remainder = false;
                 return Ok(tick);
             }
-            Next::Send { ready, cut } => (ready, cut),
+            Next::Send {
+                ready,
+                pending,
+                cut,
+            } => (ready, pending, cut),
         };
         self.wait = None;
         self.remainder = cut;
         let ready = ready
             .into_iter()
-            .map(|ready| {
-                (
-                    Arc::new(ready.envelope),
-                    ready.record,
-                    ready.pending,
-                    ready.oversize,
-                )
-            })
+            .map(|ready| (Arc::new(ready.envelope), ready.record, ready.oversize))
             .collect::<Vec<_>>();
         let sent = ready
             .iter()
-            .map(|(envelope, record, _, _)| Sent {
+            .map(|(envelope, record, _)| Sent {
                 envelope: Arc::clone(envelope),
                 counter: record.counter,
             })
@@ -295,11 +296,12 @@ impl PushLane {
             replica: &replica,
             runtime: &session.config.runtime,
             acked: self.acked,
+            pending: &pending,
             records: ready
                 .iter()
-                .map(|(envelope, record, pending, oversize)| match oversize {
-                    Some(bytes) => envelope.oversize(record, pending, *bytes),
-                    None => envelope.pushed(record, pending),
+                .map(|(envelope, record, oversize)| match oversize {
+                    Some(bytes) => envelope.oversize(record, *bytes),
+                    None => envelope.pushed(record),
                 })
                 .collect(),
         }
@@ -388,7 +390,8 @@ impl PushLane {
                 unanswered.insert(authored.mutation, authored.record);
             }
         }
-        let room = Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(frame);
+        let listed = listed(&pending);
+        let room = Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(frame + listed);
         let mut used = 0;
         let mut ready: Vec<Ready> = Vec::with_capacity(bound.len());
         for envelope in bound {
@@ -407,33 +410,45 @@ impl PushLane {
                     "queued mutations' records are not in counter order",
                 ));
             }
-            let mut bytes = envelope.pushed(&record, &pending).measure();
+            let mut bytes = envelope.pushed(&record).measure();
             let mut oversize = None;
             if used + bytes > room {
                 if !ready.is_empty() {
                     cut = true;
                     break;
                 }
-                oversize = Some(frame + bytes);
-                bytes = envelope
-                    .oversize(&record, &pending, frame + bytes)
-                    .measure();
+                oversize = Some(frame + listed + bytes);
+                bytes = envelope.oversize(&record, frame + listed + bytes).measure();
             }
             used += bytes;
-            let before = pending.clone();
-            pending.push(record.counter);
             ready.push(Ready {
                 envelope,
                 record,
-                pending: before,
                 oversize,
             });
         }
         if let Some(last) = ready.last() {
             fields.send(last.record.counter)?;
         }
-        Ok(Next::Send { ready, cut })
+        Ok(Next::Send {
+            ready,
+            pending,
+            cut,
+        })
     }
+}
+
+/// What `pending` adds to a call's arguments: the counters ride once, on the call, whose frame
+/// measured them as `[]`.
+fn listed(pending: &[u64]) -> usize {
+    crate::json::Json::List(
+        pending
+            .iter()
+            .map(|counter| crate::json::Json::Owned(crate::push::count(*counter)))
+            .collect(),
+    )
+    .measure()
+    .saturating_sub(2)
 }
 
 /// A queued mutation bound to the hosted ids the store holds, or one naming a row no hosted id

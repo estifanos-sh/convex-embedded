@@ -133,10 +133,10 @@ impl PushEnvelope {
     }
 
     /// The record's entry in a batch: the mutation its device ran, its record's bytes, what its
-    /// claim names, the replica's merged records still `pending` (what each field's `B` folds on),
-    /// the rows its run read and wrote, by hosted id, and the seq each field it wrote stood on.
-    /// The answer carries only the rows the deployment's run wrote, so the entry names none.
-    pub(crate) fn pushed<'a>(&'a self, record: &Record, pending: &[u64]) -> Json<'a> {
+    /// claim names, the rows its run read and wrote, by hosted id, and the seq each field it wrote
+    /// stood on. The answer carries only the rows the deployment's run wrote, so the entry names
+    /// none.
+    pub(crate) fn pushed<'a>(&'a self, record: &Record) -> Json<'a> {
         let read = self
             .reads
             .iter()
@@ -162,7 +162,7 @@ impl PushEnvelope {
                 ])
             })
             .collect();
-        let mut fields = self.named(record, pending);
+        let mut fields = self.named(record);
         fields.extend([
             ("args", Json::Value(&self.args)),
             (
@@ -201,18 +201,13 @@ impl PushEnvelope {
     /// with no edits, arguments or effects, and `oversize`, which the deployment answers
     /// `limitExceeded` in Convex's words, spending the counter, so the device archives the record
     /// as it archives any refusal.
-    pub(crate) fn oversize<'a>(
-        &'a self,
-        record: &Record,
-        pending: &[u64],
-        bytes: usize,
-    ) -> Json<'a> {
+    pub(crate) fn oversize<'a>(&'a self, record: &Record, bytes: usize) -> Json<'a> {
         let header = Record {
             counter: record.counter,
             clock: record.clock,
             fields: Vec::new(),
         };
-        let mut fields = self.named(&header, pending);
+        let mut fields = self.named(&header);
         fields.extend([
             ("args", Json::Owned(Value::Object(value::Object::default()))),
             ("idPaths", Json::List(Vec::new())),
@@ -230,9 +225,9 @@ impl PushEnvelope {
         Json::Object(fields)
     }
 
-    /// What every entry of the record carries: the function, the record's bytes, the mutation's
-    /// fingerprint, time and seed, and the records `pending` before it.
-    fn named<'a>(&'a self, record: &Record, pending: &[u64]) -> Vec<(&'static str, Json<'a>)> {
+    /// What every entry of the record carries: the function, the record's bytes, and the
+    /// mutation's fingerprint, time and seed.
+    fn named<'a>(&'a self, record: &Record) -> Vec<(&'static str, Json<'a>)> {
         vec![
             ("functionName", Json::Text(&self.function)),
             ("record", Json::Owned(Value::Bytes(record.encode()))),
@@ -242,15 +237,6 @@ impl PushEnvelope {
                 Json::Owned(Value::Float64(self.mutation_time_hlc)),
             ),
             ("randomSeed", Json::Text(&self.rng_seed)),
-            (
-                "pending",
-                Json::List(
-                    pending
-                        .iter()
-                        .map(|counter| Json::Owned(count(*counter)))
-                        .collect(),
-                ),
-            ),
         ]
     }
 }
@@ -279,13 +265,15 @@ fn ordinals<'a>(count: usize) -> Json<'a> {
 }
 
 /// A batch call's arguments: `embedded:push`'s `{ request }`, the replica's records in counter
-/// order, and `acked`, the newest counter whose answer the device holds, through which the
-/// deployment retires its receipts.
+/// order, `acked`, the newest counter whose answer the device holds, through which the
+/// deployment retires its receipts, and `pending`, the replica's merged records still pending
+/// before the batch, which each field's `B` folds on with the batch's records before each one.
 pub(crate) struct Batch<'a> {
     pub deployment: &'a str,
     pub replica: &'a ReplicaId,
     pub runtime: &'a RuntimeWireIdentity,
     pub acked: Option<u64>,
+    pub pending: &'a [u64],
     pub records: Vec<Json<'a>>,
 }
 
@@ -300,6 +288,15 @@ impl<'a> Batch<'a> {
                 ("replicaId", Json::Text(self.replica.as_str())),
                 ("runtime", Json::Owned(self.runtime.value())),
                 ("acked", Json::Owned(acked)),
+                (
+                    "pending",
+                    Json::List(
+                        self.pending
+                            .iter()
+                            .map(|counter| Json::Owned(count(*counter)))
+                            .collect(),
+                    ),
+                ),
                 ("records", Json::List(self.records)),
             ]),
         )])
