@@ -124,6 +124,8 @@ export class Page {
         const index = reader.u32();
         const writer = writers[index] ?? reader.refuse("a writer index");
         const clock = (clocks[index] ?? 0) + reader.i64();
+        if (!Number.isSafeInteger(clock) || clock < 0)
+          reader.refuse("a clock within a safe integer");
         clocks[index] = clock;
         leaves.push(new Run(new Id(writer, clock), reader.str()));
       }

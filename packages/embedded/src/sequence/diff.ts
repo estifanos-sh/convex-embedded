@@ -408,8 +408,10 @@ export class Diff {
         if (queue === undefined) held.set(key, [atom.id]);
         else queue.push(atom.id);
       }
+      // Each queue reversed once, so taking its next occurrence is a pop.
+      for (const queue of held.values()) queue.reverse();
       for (const value of written)
-        nodes.push({ id: held.get(Key.text(value))?.shift(), parent: undefined, value });
+        nodes.push({ id: held.get(Key.text(value))?.pop(), parent: undefined, value });
       return nodes;
     }
     const tree = kind.kind === "tree";

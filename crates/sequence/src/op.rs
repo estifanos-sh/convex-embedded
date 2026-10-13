@@ -7,7 +7,7 @@
 
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
-use crate::id::{Id, Writer, ID, WRITER};
+use crate::id::{Id, Writer, ID, SAFE, WRITER};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Step {
@@ -276,6 +276,16 @@ impl Step {
     }
 }
 
+/// A u64 the protocol carries: a counter, clock or seq, never past `SAFE`.
+fn read_u64(reader: &mut Reader<'_>) -> Result<u64, Refusal> {
+    let at = reader.at();
+    let value = reader.u64()?;
+    if value > SAFE {
+        return Err(reader.refusal_at(at, "a u64 within a safe integer"));
+    }
+    Ok(value)
+}
+
 fn write_id(out: &mut Bytes, id: &Id) {
     out.raw(&id.bytes());
 }
@@ -471,9 +481,14 @@ impl Edit {
             9 => Change::Remove {
                 value: Value::read(reader)?,
             },
-            10 => Change::Count {
-                delta: reader.i64()?,
-            },
+            10 => {
+                let at = reader.at();
+                let delta = reader.i64()?;
+                if delta.unsigned_abs() > SAFE {
+                    return Err(reader.refusal_at(at, "a difference within a safe integer"));
+                }
+                Change::Count { delta }
+            }
             _ => Change::Cell {
                 value: Value::read(reader)?,
             },
@@ -567,14 +582,14 @@ impl Record {
 
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
-        let counter = reader.u64()?;
-        let clock = reader.u64()?;
+        let counter = read_u64(&mut reader)?;
+        let clock = read_u64(&mut reader)?;
         let count = reader.count()?;
         let mut fields = Vec::with_capacity(count);
         for _ in 0..count {
             fields.push(Write {
                 field: reader.bytes()?,
-                base: reader.u64()?,
+                base: read_u64(&mut reader)?,
                 cap: reader.option(&mut |reader| reader.array::<16>())?,
                 edits: Edit::read_all(&mut reader)?,
                 sig: reader.option(&mut |reader| reader.array::<64>())?,
@@ -771,9 +786,9 @@ impl Entry {
 
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
-        let seq = reader.u64()?;
+        let seq = read_u64(&mut reader)?;
         let writer = Writer(reader.array::<WRITER>()?);
-        let counter = reader.u64()?;
+        let counter = read_u64(&mut reader)?;
         let root = reader.array::<32>()?;
         let count = reader.count()?;
         let mut ops = Vec::with_capacity(count);
@@ -850,7 +865,7 @@ impl Answer {
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
         let tag = reader.tag(ANSWERS)?;
-        let counter = reader.u64()?;
+        let counter = read_u64(&mut reader)?;
         let answer = match tag {
             0 => Self::Merge { counter },
             1 => Self::Head { counter },
@@ -862,11 +877,11 @@ impl Answer {
             4 => Self::Acked { counter },
             5 => Self::OutOfOrder {
                 counter,
-                ready_through: reader.u64()?,
+                ready_through: read_u64(&mut reader)?,
             },
             _ => Self::Clock {
                 counter,
-                clock: reader.u64()?,
+                clock: read_u64(&mut reader)?,
             },
         };
         reader.finish()?;

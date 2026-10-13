@@ -241,7 +241,9 @@ function readPath(reader: Reader): Path {
  */
 export function pathKey(path: Path): string {
   let out = "";
-  for (const step of path) out += "key" in step ? `/k${step.key}` : `/i${step.item.key}`;
+  // A key's length before it, so no key spells a step boundary.
+  for (const step of path)
+    out += "key" in step ? `/k${step.key.length}:${step.key}` : `/i${step.item.key}`;
   return out;
 }
 

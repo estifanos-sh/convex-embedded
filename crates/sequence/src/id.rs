@@ -7,6 +7,9 @@ use value::{Domain, Hasher};
 
 pub const WRITER: usize = 17;
 pub const ID: usize = 25;
+/// The most a counter, clock or seq reaches: the deployment holds them as JavaScript numbers,
+/// exact through 2^53 − 1, so the wire carries none past it and both ports refuse one.
+pub(crate) const SAFE: u64 = (1 << 53) - 1;
 
 const URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 /// `_id`'s length: 25 bytes in base64url without padding.
@@ -64,9 +67,10 @@ impl Id {
         writer.copy_from_slice(&bytes[..WRITER]);
         let mut clock = [0u8; 8];
         clock.copy_from_slice(&bytes[WRITER..]);
-        Some(Self {
+        let clock = u64::from_be_bytes(clock);
+        (clock <= SAFE).then_some(Self {
             writer: Writer(writer),
-            clock: u64::from_be_bytes(clock),
+            clock,
         })
     }
 

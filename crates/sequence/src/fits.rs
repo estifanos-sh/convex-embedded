@@ -18,6 +18,24 @@ const ID: usize = 1 + 5 + 1 + 36;
 /// `,"children":[]`.
 const CHILDREN: usize = 1 + 10 + 1 + 2;
 
+/// A double's shortest digits, written into a fixed buffer: sizing a value allocates nothing.
+struct Digits {
+    text: [u8; 32],
+    len: usize,
+}
+
+impl std::fmt::Write for Digits {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        let end = self.len + text.len();
+        self.text
+            .get_mut(self.len..end)
+            .ok_or(std::fmt::Error)?
+            .copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
 pub struct Fits {
     bytes: usize,
 }
@@ -145,13 +163,19 @@ impl Fits {
         if !value.is_finite() {
             return None;
         }
-        let mut text = String::with_capacity(32);
-        write!(text, "{:e}", value.abs()).ok()?;
+        let mut digits = Digits {
+            text: [0; 32],
+            len: 0,
+        };
+        write!(digits, "{:e}", value.abs()).ok()?;
+        let text = std::str::from_utf8(digits.text.get(..digits.len)?).ok()?;
         let (mantissa, exponent) = text.split_once('e')?;
         let k = i64::try_from(mantissa.bytes().filter(u8::is_ascii_digit).count()).ok()?;
         let n = exponent.parse::<i64>().ok()? + 1;
         let sign = usize::from(value < 0.0);
-        let digits = |value: i64| value.unsigned_abs().to_string().len();
+        let digits = |value: i64| {
+            usize::try_from(value.unsigned_abs().checked_ilog10().unwrap_or(0)).unwrap_or(0) + 1
+        };
         let length = if k <= n && n <= 21 {
             n
         } else if 0 < n && n <= 21 {

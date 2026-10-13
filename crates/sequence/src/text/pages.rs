@@ -13,7 +13,7 @@ use value::{Reader, Refusal, Writer as Bytes};
 
 use crate::digest::Digest;
 use crate::error::Error;
-use crate::id::{Id as Scalar, Writer, WRITER};
+use crate::id::{Id as Scalar, Writer, SAFE, WRITER};
 use crate::store::{Pages, Scope, StoreKey};
 use crate::text::visible::{Run, Runs};
 
@@ -155,6 +155,9 @@ impl Page {
                     .get(index)
                     .ok_or_else(|| reader.refusal_at(at, "a writer index"))?;
                 let clock = clocks[index].wrapping_add(reader.i64()?.cast_unsigned());
+                if clock > SAFE {
+                    return Err(reader.refusal_at(at, "a clock within a safe integer"));
+                }
                 clocks[index] = clock;
                 leaves.push(Run {
                     first: Scalar { writer, clock },
