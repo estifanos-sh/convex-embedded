@@ -1,11 +1,19 @@
+use std::ops::Bound;
+
+use crate::fields::Prefix;
 use crate::keyspace::bootstrap::CopyState;
 use crate::keyspace::record::{Record, Values};
 use crate::keyspace::replicas::ReplicaRecord;
+use crate::keyspace::table::Table;
+use crate::keyspace::Keys;
 use crate::store::{
     origin_record_check, MigrationStep, OriginCursor, OriginRecord, StorageError, Txn,
     ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 use crate::types::{Origin, OriginKind};
+
+/// Entries the field copy reads from the engine at once, between checks of its step's bytes.
+const COPY_PAGE: usize = 64;
 
 /// Where the replica copy resumes: past the identity whose replica it copied last.
 #[derive(Debug, Default)]
@@ -41,6 +49,9 @@ impl Txn<'_> {
     ) -> Result<MigrationStep, StorageError> {
         match self.candidate_copy_state_read()? {
             Some(CopyState::Origins | CopyState::Complete) => {}
+            Some(CopyState::Fields) => {
+                return self.candidate_fields_copy_step(source_generation, candidate_generation)
+            }
             _ => return self.candidate_replicas_copy_step(source_generation, candidate_generation),
         }
         if self.candidate_origin_copy_complete()? {
@@ -161,7 +172,7 @@ impl Txn<'_> {
         let cursor = self.candidate_replica_cursor_read()?;
         let page = self.candidate_replicas_read(&cursor.identity_key)?;
         let Some(last) = page.last() else {
-            return self.candidate_copy_phase_advance(CopyState::Origins);
+            return self.candidate_copy_phase_advance(CopyState::Fields);
         };
         let next = ReplicaCursor {
             identity_key: last.identity_key.clone(),
@@ -178,6 +189,87 @@ impl Txn<'_> {
         Ok(MigrationStep {
             done: false,
             records: page.len(),
+        })
+    }
+
+    /// Copies one step of the source generation's field store into the candidate, entry for entry:
+    /// a field's keys name its partition, table, row and field by ordinals every generation shares,
+    /// so only the generation in front changes. The cursor is the table's place in
+    /// [`Table::FIELDS`] and the last key copied.
+    fn candidate_fields_copy_step(
+        &self,
+        source_generation: i64,
+        candidate_generation: i64,
+    ) -> Result<MigrationStep, StorageError> {
+        let cursor = self
+            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
+            .unwrap_or_default();
+        let (mut at, mut after) = match cursor.split_first() {
+            Some((at, after)) => (usize::from(*at), Some(after.to_vec())),
+            None => (0, None),
+        };
+        let budget = self.driver.step_bytes();
+        let mut copied: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        let mut bytes = 0;
+        while let Some(table) = Table::FIELDS.get(at) {
+            let from = Keys::table_at(*table, source_generation).into_bytes();
+            let to = Keys::table_at(*table, candidate_generation).into_bytes();
+            let end = Prefix::end(&from);
+            let mut page: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+            self.driver.keys(&mut |keys| {
+                let lower = after
+                    .as_deref()
+                    .map_or(Bound::Included(from.as_slice()), Bound::Excluded);
+                keys.visit(
+                    lower,
+                    Bound::Excluded(end.as_slice()),
+                    lsm::Order::Asc,
+                    COPY_PAGE,
+                    &mut |key, value| page.push((key.to_vec(), value.to_vec())),
+                )
+            })?;
+            let Some((last, _)) = page.last() else {
+                at += 1;
+                after = None;
+                continue;
+            };
+            after = Some(last.clone());
+            for (key, value) in page {
+                bytes += key.len() + value.len();
+                let mut moved = to.clone();
+                moved.extend_from_slice(key.get(from.len()..).unwrap_or_default());
+                copied.push((moved, value));
+            }
+            if bytes >= budget {
+                break;
+            }
+        }
+        let Some(table) = u8::try_from(at).ok().filter(|_| at < Table::FIELDS.len()) else {
+            return self.atomic(|| {
+                self.driver.keys(&mut |keys| {
+                    for (key, value) in std::mem::take(&mut copied) {
+                        keys.write(key, value);
+                    }
+                    Ok(())
+                })?;
+                self.candidate_copy_phase_advance(CopyState::Origins)
+            });
+        };
+        let mut next = vec![table];
+        next.extend_from_slice(after.as_deref().unwrap_or_default());
+        let records = copied.len();
+        self.atomic(|| {
+            self.driver.keys(&mut |keys| {
+                for (key, value) in std::mem::take(&mut copied) {
+                    keys.write(key, value);
+                }
+                Ok(())
+            })?;
+            self.write_bootstrap(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY, &next)
+        })?;
+        Ok(MigrationStep {
+            done: false,
+            records,
         })
     }
 

@@ -56,10 +56,12 @@ macro_rules! states {
 }
 
 states! {
-    /// Where a candidate's copy stands: its replicas, then its origin records.
+    /// Where a candidate's copy stands: its replicas, its collaborative fields, then its origin
+    /// records.
     CopyState {
         Pending = "pending",
         Replicas = "replicas",
+        Fields = "fields",
         Origins = "origins",
         Complete = "complete",
     }

@@ -147,6 +147,23 @@ impl Table {
         Self::FieldAnchor,
     ];
 
+    /// The device's field store (`crate::fields`): every table a collaborative field, its
+    /// partition's writer and its pending records are kept in.
+    pub(crate) const FIELDS: [Self; 12] = [
+        Self::FieldMeta,
+        Self::FieldPages,
+        Self::FieldCopy,
+        Self::FieldEvents,
+        Self::FieldArchive,
+        Self::FieldRecords,
+        Self::FieldReplica,
+        Self::FieldState,
+        Self::FieldRows,
+        Self::FieldBases,
+        Self::FieldPending,
+        Self::FieldAnchor,
+    ];
+
     /// Each of `tables` by name and tag, and the encodings every table shares.
     pub(crate) fn layout(tables: &[Self]) -> Vec<String> {
         let mut layout = vec![
