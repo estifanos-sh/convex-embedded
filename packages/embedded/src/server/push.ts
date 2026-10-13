@@ -29,7 +29,7 @@ import {
 import { Heads } from "./heads";
 import { Identities } from "./identities";
 import type { Installation } from "./installation";
-import { Mutation, REPLAY_FIELD } from "./mutation";
+import { REPLAY_FIELD } from "./mutation";
 import { assertReplicated } from "./query";
 
 const pushRequestValidator = v.union(
@@ -159,13 +159,12 @@ export class Push {
       if (push === undefined) break;
       if (answered !== null && answered !== undefined) {
         predicted = false;
-        answers.push({
-          ...answered,
-          rows: await Mutation.rows(ctx, this.installation, undefined, pushed.written),
-        });
+        answers.push({ ...answered, rows: [] });
         continue;
       }
-      if (at > 0 && !(await meter.reserve(Meter.SETTLE))) break;
+      const limits =
+        at === 0 ? await meter.residual(Meter.SETTLE) : await meter.within(Meter.SETTLE);
+      if (limits === undefined) break;
       const ahead = predicted ? prepared.reads[at] : undefined;
       try {
         assertReplicated(manifest, pushed.functionName, "mutation");
@@ -191,7 +190,7 @@ export class Push {
                 ...(ahead === undefined ? {} : { ahead }),
               },
             },
-            { transactionLimits: await meter.residual(Meter.SETTLE) },
+            { transactionLimits: limits },
           ),
         );
         predicted &&= answer.outcome === "merge";
@@ -208,10 +207,7 @@ export class Push {
           outcome: limit === undefined ? "rejected" : "limitExceeded",
           error: await Push.#refusal(ctx, error, limit),
         });
-        answers.push({
-          ...refused,
-          rows: await Mutation.rows(ctx, this.installation, undefined, pushed.written),
-        });
+        answers.push({ ...refused, rows: [] });
       }
     }
     return answers;

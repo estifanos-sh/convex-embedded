@@ -57,7 +57,22 @@ export class Meter {
    * limits a nested call runs under.
    */
   async residual(reserve: Partial<Usage> = {}): Promise<Usage> {
+    return this.#hand(await this.ctx.meta.getTransactionMetrics(), reserve);
+  }
+
+  /**
+   * {@link residual}, or nothing once the transaction has read into `reserve`: one read of the
+   * metrics for both.
+   */
+  async within(reserve: Partial<Usage>): Promise<Usage | undefined> {
     const metrics = await this.ctx.meta.getTransactionMetrics();
+    const left = Meter.#left(metrics, reserve);
+    return Limit.METRICS.every((metric) => left[metric] >= 0)
+      ? this.#hand(metrics, reserve)
+      : undefined;
+  }
+
+  #hand(metrics: TransactionMetrics, reserve: Partial<Usage>): Usage {
     const left = Meter.#left(metrics, reserve);
     const handed = { ...left };
     for (const metric of Limit.METRICS) {

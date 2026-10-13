@@ -412,6 +412,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             ordinal: number;
             table: string;
           }>;
+          pending: Array<number>;
           push: {
             args: any;
             deployment: string;

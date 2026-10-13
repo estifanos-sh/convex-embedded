@@ -23,7 +23,7 @@ import {
   type Replay,
   replayValidator,
 } from "./batch";
-import { Capture, wireChange } from "./capture";
+import { Capture } from "./capture";
 import type { Installation } from "./installation";
 import { Inserts } from "./inserts";
 import { assertReplicated, replicatedRunQuery } from "./query";
@@ -216,6 +216,7 @@ export class Mutation {
         functionName,
       }),
       acked: replay.acked,
+      pending: pushed.pending,
       writes: Mutation.#queued(writes),
       effects: {
         inserts: inserts.taken.map(({ ordinal, table, id }) => ({ ordinal, table, id })),
@@ -229,35 +230,10 @@ export class Mutation {
     });
     await this.#searched(ctx, capture, writes);
     await this.#fan(ctx, capture);
-    return {
-      ...answered,
-      rows: await Mutation.rows(ctx, this.installation, capture, pushed.written),
-    };
-  }
-
-  /**
-   * The rows a record's answer carries, as the deployment holds them now: each its run wrote, and
-   * each its device's run wrote, so the device's optimistic write of a row the deployment's run left
-   * as it was settles onto the deployment's row.
-   */
-  static async rows(
-    this: void,
-    ctx: Ctx,
-    installation: Installation,
-    capture: Capture | undefined,
-    written: readonly { table: string; rowId: string }[],
-  ): Promise<RecordAnswer["rows"]> {
-    const changes = capture === undefined ? [] : await capture.changes();
-    const seen = new Set(changes.map(({ table, rowId }) => `${table}\u0000${rowId}`));
-    for (const { table, rowId } of written) {
-      const key = `${table}\u0000${rowId}`;
-      if (seen.has(key) || !installation.tableNames.includes(table)) continue;
-      seen.add(key);
-      const id = ctx.db.normalizeId(table, rowId);
-      const row = id === null ? null : await ctx.db.get(table, id);
-      changes.push(await wireChange(installation, table, rowId, row));
-    }
-    return changes;
+    // The answer discloses only the rows this run of the handler wrote: a row the device's run
+    // wrote and this one left as it was is answered by nothing, and its device settles it onto the
+    // row its pages hold.
+    return { ...answered, rows: await capture.changes() };
   }
 
   /** Each written field as the component queues it. */

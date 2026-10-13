@@ -2,6 +2,7 @@ import { ConvexError } from "convex/values";
 
 import { Writer } from "../../sequence/id";
 import { decodeRecord, type Record, recordMinted } from "../../sequence/op";
+import type { Meter } from "../meter";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type { Answered, Effects, Receipt, Refused, Settled } from "./answers";
 import { Bytes } from "./bytes";
@@ -29,6 +30,9 @@ export interface Claimed {
  * admitted in the replica's one counter like any other.
  */
 export class Replicas {
+  /** Where the replica's collection of its record rows reached in this push, once it ran. */
+  #collected: number | undefined;
+
   private constructor(
     private readonly db: MutationCtx["db"],
     private readonly row: Doc<"admissions"> | null,
@@ -70,17 +74,21 @@ export class Replicas {
       .unique();
   }
 
-  /** The admission of one replica's push of a record; `secret` is the component's. */
+  /**
+   * The admission of one replica's push of a record; `secret` is the component's, read beside the
+   * replica's row.
+   */
   static async open(
     db: MutationCtx["db"],
-    secret: Uint8Array,
+    secret: Promise<Uint8Array>,
     push: Pushed & { readonly writer: ArrayBuffer; readonly acked: number },
   ): Promise<Replicas> {
     const claimed = Replicas.claim(push.writer, push);
     const hex = new Writer(Bytes.of(push.writer)).hex;
-    const capabilities = new Capabilities(secret);
+    const [key, row] = await Promise.all([secret, Replicas.row(db, hex)]);
+    const capabilities = new Capabilities(key);
     const handle = (counter: number) => capabilities.handle(push.push.replicaId, counter);
-    return new Replicas(db, await Replicas.row(db, hex), hex, claimed, push.acked, handle);
+    return new Replicas(db, row, hex, claimed, push.acked, handle);
   }
 
   /**
@@ -160,6 +168,44 @@ export class Replicas {
     );
   }
 
+  /**
+   * Delete the replica's merged record rows its pushes no longer read, as many as `meter` leaves
+   * room for: those below `released`, the lowest of the counters its device still names pending
+   * and this record's own. A device names every merged record it has not yet held
+   * canonical, and holds one canonical only once the batch that placed it committed, so a record
+   * below `released` is placed; one still queued (a device that named its pending wrongly) stops
+   * the sweep, which never takes a record its sequencer has yet to read. The range holds merged
+   * records alone, so the batch that places and deletes a Head record never meets it.
+   */
+  async collect(released: number, meter: Meter): Promise<void> {
+    const from = this.row?.collected ?? 0;
+    if (released <= from) return;
+    const room = await meter.room(Number.POSITIVE_INFINITY);
+    const dead = await this.db
+      .query("records")
+      .withIndex("by_hex_and_merged_and_counter", (q) =>
+        q.eq("hex", this.hex).eq("merged", true).gte("counter", from).lt("counter", released),
+      )
+      .take(room);
+    const queued = await Promise.all(
+      dead.map((record) =>
+        this.db
+          .query("queue")
+          .withIndex("by_record", (q) => q.eq("record", record._id))
+          .first(),
+      ),
+    );
+    const stop = queued.findIndex((entry) => entry !== null);
+    const taken = stop < 0 ? dead : dead.slice(0, stop);
+    await Promise.all(taken.map((record) => this.db.delete(record._id)));
+    this.#collected =
+      stop >= 0
+        ? (dead[stop]?.counter ?? from)
+        : dead.length < room
+          ? released
+          : (dead.at(-1)?.counter ?? from);
+  }
+
   /** Settle the admitted record: its receipt joins those in flight, and its counter is ready. */
   async settle(outcome: Settled, effects?: Effects, error?: Refused): Promise<Answered> {
     const { record, claim } = this.claimed;
@@ -178,6 +224,7 @@ export class Replicas {
         ...(this.row?.receipts ?? []).filter((held) => held.counter > this.acked),
         receipt,
       ],
+      ...(this.#collected === undefined ? {} : { collected: this.#collected }),
     };
     if (this.row === null) await this.db.insert("admissions", { writer: this.hex, ...fields });
     else await this.db.patch(this.row._id, fields);

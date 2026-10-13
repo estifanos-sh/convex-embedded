@@ -55,6 +55,7 @@ import { internalAction, internalMutation, internalQuery, mutation, query } from
  * stands once the records before it in the batch merged as they were authored, which is exactly
  * the record rows each one's push writes when it merges (finding 62). A later record's `B` holds
  * only while every record before it merged; past one that did not, its handler reads `ahead`.
+ * It reads only the fields each record names a base for, so it reads no head row a batch writes.
  */
 export const prepare = query({
   args: {
@@ -77,9 +78,11 @@ export const prepare = query({
     const claimed = records.map((pushed) => Replicas.claim(writer, pushed));
     const replicaId = records[0]?.push.replicaId ?? "";
     // Before any field or receipt exists there is no secret, and nothing to seal or hand out.
-    const secret = await Secret.find(ctx.db);
+    const [secret, row] = await Promise.all([
+      Secret.find(ctx.db),
+      Replicas.row(ctx.db, new Writer(Bytes.of(writer)).hex),
+    ]);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
-    const row = await Replicas.row(ctx.db, new Writer(Bytes.of(writer)).hex);
     const answers = Replicas.admit(
       row,
       (counter) => capabilities?.handle(replicaId, counter) ?? "",
@@ -95,7 +98,7 @@ export const prepare = query({
       if (answers[at] !== null || record === undefined || (await meter.spent())) break;
       const bound = new Map(bases.map(({ ref, base: seq }) => [ref, seq]));
       const reader = new Reads(ctx.db, base, author, bound, pending, batch);
-      const read = await reader.read(rows);
+      const read = await reader.read(rows, true);
       reads.push(read);
       reader.merged(record, read);
     }
@@ -132,6 +135,8 @@ export const enqueue = mutation({
     record: v.bytes(),
     push: envelopeValidator,
     acked: v.number(),
+    /** The replica's merged records its device still names pending (§4.2). */
+    pending: v.array(v.number()),
     writes: v.array(
       v.object({
         field: v.string(),
@@ -150,11 +155,11 @@ export const enqueue = mutation({
   returns: answerValidator,
   handler: async (ctx, args) => {
     const writer = Bytes.of(args.writer);
-    const secret = await Secret.open(ctx.db);
+    const secret = Secret.open(ctx.db);
     const replicas = await Replicas.open(ctx.db, secret, args);
     const answered = replicas.answer();
     if (answered !== undefined) return answered;
-    const base = new Base(ctx.db, secret);
+    const base = new Base(ctx.db, await secret);
     const hex = new Writer(writer).hex;
     const insertions = new Insertions(ctx.db);
     for (const { table, id, ordinal, lineage } of args.inserted)
@@ -170,7 +175,9 @@ export const enqueue = mutation({
     }
     const compiled = Compile.of(replicas.record, new Writer(writer), writes);
     const merged = compiled.outcome === "merge";
-    for (const queued of compiled.queued) {
+    // The writes are independent: each field's record and queue row, the wake, and the replica's
+    // collection of record rows below its own counter.
+    const queue = compiled.queued.map(async (queued) => {
       const record = await ctx.db.insert("records", {
         field: queued.field,
         writer: args.writer,
@@ -184,8 +191,14 @@ export const enqueue = mutation({
         ...(queued.fixes === undefined ? {} : { fixes: queued.fixes }),
       });
       await ctx.db.insert("queue", { field: queued.field, record, needs: queued.needs });
-    }
-    if (compiled.queued.length > 0) await ctx.scheduler.runAfter(0, internal.sequencer.wake, {});
+    });
+    const wake =
+      compiled.queued.length > 0 ? [ctx.scheduler.runAfter(0, internal.sequencer.wake, {})] : [];
+    await Promise.all([
+      ...queue,
+      ...wake,
+      replicas.collect(Math.min(...args.pending, replicas.record.counter), new Meter(ctx)),
+    ]);
     return await replicas.settle(compiled.outcome, args.effects);
   },
 });
@@ -206,7 +219,7 @@ export const refuse = mutation({
   },
   returns: answerValidator,
   handler: async (ctx, args) => {
-    const replicas = await Replicas.open(ctx.db, await Secret.open(ctx.db), args);
+    const replicas = await Replicas.open(ctx.db, Secret.open(ctx.db), args);
     return replicas.answer() ?? (await replicas.settle(args.outcome, undefined, args.error));
   },
 });
@@ -519,8 +532,9 @@ const holdArgs = {
 };
 
 /**
- * Open a snapshot: pin the head's tree under a hold, so collection keeps its pages and the log
- * from its seq, until the device closes it. Its caller shows a capability of the field at or past
+ * Open a snapshot: pin the head's tree under the opening replica's hold of the field, in place of
+ * any its earlier open left, so collection keeps its pages and the log from its seq until the
+ * device closes it or opens the field again. Its caller shows a capability of the field at or past
  * the log's floor; it answers the hold, its seq, its root, the hold's capability, and which of the
  * opener's `pending` records it holds.
  */
@@ -546,24 +560,14 @@ export const open = mutation({
     if (doc === null) throw new EmbeddedInvariantError("sequencer: a snapshot of no field");
     const capabilities = await Capabilities.open(ctx.db);
     capabilities.check(identity, field, seq, cap, doc.floor);
-    const hold = await ctx.db.insert("snapshots", {
-      field,
-      seq: doc.seq,
-      ...(doc.top === undefined ? {} : { top: doc.top }),
-      ...(doc.head === undefined ? {} : { head: doc.head }),
-      count: doc.count,
-    });
+    const hex = new Writer(Bytes.of(writer)).hex;
+    const hold = await Snapshots.open(ctx.db, doc, hex);
     const text = doc.kind === undefined || doc.kind.kind === "text";
-    await ctx.db.patch(doc._id, {
-      holds: doc.holds + 1,
-      pinned: Math.min(doc.pinned ?? doc.seq, doc.seq),
-    });
     const top =
       doc.top === undefined ? undefined : { id: Bytes.of(doc.top.id), level: doc.top.level };
     // A merged record that has left the queue was placed by a batch this transaction reads past,
     // so the snapshot holds it; every other one the device holds pending is authored again on it
     // (§2.7). The device's pushes run in order before this, so each of `pending` has been pushed.
-    const hex = new Writer(Bytes.of(writer)).hex;
     const kept: number[] = [];
     for (const counter of pending) {
       const record = await ctx.db
@@ -639,12 +643,12 @@ export const close = mutation({
   handler: async (ctx, args) => {
     const hold = await new Snapshots(ctx.db).held(args);
     if (hold === null) return null;
-    await ctx.db.delete(hold._id);
     const doc = await new Fields(ctx.db).row(hold.field);
-    if (doc === null) return null;
-    const holds = doc.holds - 1;
-    await ctx.db.patch(doc._id, { holds, pinned: holds === 0 ? undefined : doc.pinned });
-    if (holds === 0)
+    if (doc === null) {
+      await ctx.db.delete(hold._id);
+      return null;
+    }
+    if ((await Snapshots.close(ctx.db, doc, hold)) === 0)
       await ctx.scheduler.runAfter(0, internal.sequencer.collect, { field: hold.field });
     return null;
   },

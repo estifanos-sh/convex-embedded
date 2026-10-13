@@ -40,9 +40,10 @@ export type Read = Infer<typeof readValidator>;
 /**
  * What a record's handler reads of collaborative fields (protocol §4.2): each row's lineage, and
  * each field's `B` at the seq the device's run read it at (`bases`, by `fieldRef`), with the
- * writer's pending records folded on. A field the device's run did not read stands at its head,
- * whose row the sequencer writes, so only that read can meet a batch; a field no head row holds
- * yet is empty at seq 0.
+ * writer's pending records folded on: reads of immutable documents. A field the device's run did
+ * not read, which only a run reading otherwise than its device's reads, stands at its head, whose
+ * row the sequencer writes: only that read can meet a batch. A field no head row holds yet is
+ * empty at seq 0.
  */
 export class Reads {
   constructor(
@@ -55,22 +56,27 @@ export class Reads {
     private readonly batch: Map<string, Batched> = new Map(),
   ) {}
 
-  async read(rows: Rows): Promise<Read> {
+  /** The `B` of each field of `rows`; `named`, only of those the device's run read. */
+  async read(rows: Rows, named = false): Promise<Read> {
     const lineages = await new Lineage(this.db).of(
       rows.map(({ table, rowId }) => ({ table, id: rowId })),
     );
     return await Promise.all(
       rows.map(async ({ table, rowId, fields }, at) => {
         const lineage = lineages[at] ?? rowId;
+        const read = fields
+          .map(({ field, kind }) => ({ field, kind, ref: Lineage.ref(table, lineage, field) }))
+          .filter(({ ref }) => !named || this.bases.has(ref));
         return {
           table,
           rowId,
           lineage,
           fields: await Promise.all(
-            fields.map(async ({ field, kind }) => {
-              const ref = Lineage.ref(table, lineage, field);
-              return { field, ref, base: await this.#field(ref, kind) };
-            }),
+            read.map(async ({ field, kind, ref }) => ({
+              field,
+              ref,
+              base: await this.#field(ref, kind),
+            })),
           ),
         };
       }),

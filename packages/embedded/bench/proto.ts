@@ -472,7 +472,6 @@ class Kinded {
               );
               return write === undefined ? held : { ref: held.ref, base: write.base };
             }),
-            written: [{ table: "kinds", rowId }],
           })),
         },
       })) as Settled[];
@@ -910,7 +909,6 @@ class Device {
         pending: authored.pending,
         reads: [{ table: "proto", rowId: rows.get(field) }],
         bases: [{ ref: field, base: Number(authored.base) }],
-        written: [],
       },
     };
   }

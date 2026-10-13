@@ -634,7 +634,13 @@ Nothing is added to an app table's schema.
   `spans`, any other kind's whole-state `states`) and a text's other pages (`treePages`) are
   documents of their own. Only the sequencer batch that places a field's records writes its head
   row; a push writes its own records and queue rows and its replica's admission row, and reads
-  only what no other push or batch writes.
+  only what no other push or batch writes. The batch that places a record deletes its row, but a
+  replica's merged record, which that replica's later pushes fold on while its device names it
+  pending: a push of the replica deletes those below the lowest counter its device still names,
+  as far as its budget leaves room, from a cursor on the admission row.
+- A snapshot hold (`snapshots`) is one a replica and field: a replica's open of a field replaces
+  the hold its earlier open left, so a retried or abandoned open pins collection no further than
+  the replica's newest.
 - A collaborative field's value lives in the component alone, except a text a `searchIndex`
   names: its row also keeps the rendered text as a plain string, written by the run that writes the
   text, because Convex's index reads only the row. A record of any other field writes nothing to
@@ -643,7 +649,10 @@ Nothing is added to an app table's schema.
   rows at its head, one call a read batch (`sequencer.render`): each row's lineage, and each
   field's `fieldRef`, seq, value and the capability the page discloses. A mutation's reads answer
   each field's `B` ("Fields"), read ahead for a batch's records in the call that admits them
-  (`sequencer.prepare`).
+  (`sequencer.prepare`). A push names the seq of every field its device's run read (every field
+  of each row it read, as a mutation builds them all) or wrote blindly, and each is read at that
+  seq from immutable documents; a field the deployment's run reads that its device's run did not
+  is read at its head, which only a run that reads otherwise than its device's does.
 - A page whose run read a field runs again whenever the field's sequencer moves it, since the
   head row it read is rewritten.
 
@@ -873,7 +882,8 @@ spends its counter so the records behind it are admitted; a record after the fir
 budget cannot hold, or that crosses a Convex limit, ends the call, which answers the records it ran,
 and the device sends the rest in its next; the first record of a call that crosses a limit is
 refused `limitExceeded`, since no fresher call would hold it. Each answer carries the record's
-settlement and every row its run, or its device's run, wrote, as the deployment holds it.
+settlement and every row the deployment's run of its handler wrote, as the deployment holds it:
+only that run authorizes disclosing a row, so a receipt or a refusal answers none.
 
 A replica pushes over its one session, one batch call at a time (`crates/remote`, `driver/dispatch.rs`):
 it sends the next only once the last is answered and no merged record of it awaits its entries
@@ -901,10 +911,11 @@ Plain fields are plain Convex. A device runs a mutation optimistically on what i
 replay re-runs the same handler on what the deployment holds; that run is the truth, so for plain
 fields the later sync wins unless the handler reads and decides. No plain read is witnessed: a
 replay that reads a range the device never fully held runs over the deployment's whole range. A
-replay the application's handler throws on is `EMBEDDED_REJECTED`. An applied settlement answers
-every row the device's run wrote, and every row the deployment's run wrote that the device holds,
-as the deployment left it, and the device writes each over its optimistic write in the
-settlement's transaction, unless a later local write still stands on the row; a page that
+replay the application's handler throws on is `EMBEDDED_REJECTED`. A settlement answers every
+row the deployment's run wrote, as the deployment left it, and the device writes each over its
+optimistic write in the settlement's transaction, unless a later local write still stands on the
+row; a row its own run wrote that the answer leaves out the deployment's run left as it was, and
+the device settles it onto the row's base, the version its pages hold; a page that
 reaches the device while a write of a row is queued updates the row's base and leaves the
 optimistic row in place, as a Convex optimistic update stays until its mutation settles. The run wins on inserts too: within each table
 the device's inserts take the run's in order, except that when the run made more rows of a table

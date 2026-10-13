@@ -3,12 +3,16 @@ import { LIMITS } from "../../lib/limits";
 import type { Kind } from "../../sequence/schema";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx } from "../server";
+import { Bytes } from "./bytes";
 import { Fields, type Head, type Row } from "./fields";
 import { Placer } from "./placer";
 import { Sequencer } from "./sequencer";
 import { Spans } from "./spans";
 import { Bases } from "./versions";
 import { Writes } from "./writes";
+
+/** A replica writer's namespace byte (§2.1). */
+const REPLICA = 0x01;
 
 /**
  * One batch of a field's sequencer chain: place the queued records `ids` at the head, in arrival
@@ -68,8 +72,18 @@ export class Batch {
         throw new EmbeddedInvariantError("sequencer: a queued record");
       appended.push(await place(record));
       await this.ctx.db.delete(entry._id);
+      if (!Batch.#pending(record)) await this.ctx.db.delete(record._id);
     }
     return appended;
+  }
+
+  /**
+   * Whether a placed record is still read: only a replica's (namespace `0x01`, §2.1) merged record,
+   * which its replica's later pushes fold on until its device holds it canonical. A Head record and
+   * a hosted writer's are read only while queued.
+   */
+  static #pending(this: void, record: Doc<"records">): boolean {
+    return record.merged && Bytes.of(record.writer)[0] === REPLICA;
   }
 
   async #text(

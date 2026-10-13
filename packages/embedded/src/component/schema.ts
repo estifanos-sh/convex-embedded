@@ -76,7 +76,10 @@ export default defineSchema({
   }).index("by_field_and_seq_and_part", ["field", "seq", "part"]),
   /**
    * A record a push compiled and the sequencer has yet to place, or has placed: immutable, so a
-   * later push of its replica reads it without conflicting with anything (the sequencer spike).
+   * later push of its replica reads it without conflicting with anything (the sequencer spike). The
+   * batch that places it deletes it, but a replica's merged record, which the replica's later pushes
+   * fold on while its device names it pending: that one goes once its device names no counter at or
+   * below it (`Replicas.collect`).
    */
   records: defineTable({
     field: v.string(),
@@ -93,7 +96,9 @@ export default defineSchema({
     removed: v.string(),
     /** A kind other than text: the repairs its `B` made of its writer's earlier records (§3.3). */
     fixes: v.optional(v.bytes()),
-  }).index("by_hex_and_counter_and_field", ["hex", "counter", "field"]),
+  })
+    .index("by_hex_and_counter_and_field", ["hex", "counter", "field"])
+    .index("by_hex_and_merged_and_counter", ["hex", "merged", "counter"]),
   /**
    * Whether the sequencer driver is running: one action for every field's chain, one run at a
    * time. Only a wake reads it, never a push, and a wake that finds it running writes nothing.
@@ -149,14 +154,21 @@ export default defineSchema({
   })
     .index("by_field", ["field"])
     .index("by_field_and_id", ["field", "id"]),
-  /** A snapshot's pinned tree, read a page range at a time until the device closes it. */
+  /**
+   * A snapshot's pinned tree, read a page range at a time until the device closes it: one a
+   * replica and field, which the replica's next open of the field replaces.
+   */
   snapshots: defineTable({
     field: v.string(),
+    /** The opening replica's writer, in hex. */
+    writer: v.string(),
     seq: v.number(),
     top: v.optional(v.object({ id: v.bytes(), level: v.number() })),
     head: v.optional(v.bytes()),
     count: v.number(),
-  }),
+  })
+    .index("by_field_and_writer", ["field", "writer"])
+    .index("by_field_and_seq", ["field", "seq"]),
   treePages: defineTable({
     field: v.string(),
     id: v.bytes(),
@@ -198,6 +210,8 @@ export default defineSchema({
     clock: v.number(),
     /** The receipts its device has not acknowledged: the records in flight (§P6). */
     receipts: v.array(receiptValidator),
+    /** A replica's: every counter below it has had its record rows collected. */
+    collected: v.optional(v.number()),
   }).index("by_writer", ["writer"]),
   /**
    * One run of a replicated query a replica holds: a `paginate` window pinned by `cursor` and

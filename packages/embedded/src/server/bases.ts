@@ -9,14 +9,22 @@ export interface Base {
   readonly base: Based;
 }
 
+/** A row's lineage and the `B` of each of its fields read so far. */
+interface Held {
+  readonly lineage: string;
+  readonly fields: Map<string, Base>;
+}
+
 /**
- * A mutation's reads of collaborative fields (protocol §4.2): each field's `B`, read once, from
- * the rows a batch's prepare read ahead or from the component on the first read of a row, and
- * kept for the write that compiles against it. A field written but never read (a blind patch) is
- * read when its write compiles, so a write with no read stands on the same `B` as a read-then-write.
+ * A mutation's reads of collaborative fields (protocol §4.2): each field's `B`, read once and kept
+ * for the write that compiles against it, from what a batch's prepare read ahead (the fields the
+ * device's run read, at the seqs it read them) or from the component when the run first reads a
+ * field. A read of a row builds every field of it; a field written but never read (a blind patch)
+ * is read alone when its write compiles, so a write with no read stands on the same `B` as a
+ * read-then-write and reads no other field of its row.
  */
 export class Bases implements Source {
-  readonly #held = new Map<string, Read[number]>();
+  readonly #held = new Map<string, Held>();
 
   constructor(
     private readonly installation: Installation,
@@ -24,48 +32,63 @@ export class Bases implements Source {
     private readonly fetch: (rows: Rows) => Promise<Read>,
     ahead: Read = [],
   ) {
-    for (const row of ahead) this.#held.set(Bases.#key(row.table, row.rowId), row);
+    for (const row of ahead) this.#take(row);
   }
 
   static #key(this: void, table: string, rowId: string): string {
     return `${table}\u0000${rowId}`;
   }
 
-  async #rows(table: string, rowIds: readonly string[]): Promise<void> {
-    const missing = rowIds.filter((rowId) => !this.#held.has(Bases.#key(table, rowId)));
-    if (missing.length === 0) return;
-    const rows = Heads.rows(this.installation, table, missing);
-    for (const batch of Heads.batches(rows, this.installation.kinds.get(table)?.size ?? 1))
-      for (const row of await this.fetch(batch))
-        this.#held.set(Bases.#key(row.table, row.rowId), row);
+  #take(row: Read[number]): void {
+    const key = Bases.#key(row.table, row.rowId);
+    const held = this.#held.get(key) ?? { lineage: row.lineage, fields: new Map() };
+    this.#held.set(key, held);
+    for (const { field, ref, base } of row.fields) held.fields.set(field, { ref, base });
+  }
+
+  /** Read the fields `wanted` names of each row of `table` that no read has held yet. */
+  async #fields(table: string, wanted: ReadonlyMap<string, readonly string[]>): Promise<void> {
+    const kinds = this.installation.kinds.get(table);
+    const rows: Rows = [];
+    for (const [rowId, fields] of wanted) {
+      const held = this.#held.get(Bases.#key(table, rowId));
+      const missing = fields.filter((field) => held?.fields.has(field) !== true);
+      if (missing.length > 0)
+        rows.push({
+          table,
+          rowId,
+          fields: missing.map((field) => ({ field, kind: kinds?.get(field) })),
+        });
+    }
+    for (const batch of Heads.batches(rows, kinds?.size ?? 1))
+      for (const row of await this.fetch(batch)) this.#take(row);
   }
 
   async read(table: string, rowIds: readonly string[]): Promise<ReadonlyMap<string, Row>> {
-    await this.#rows(table, rowIds);
     const kinds = this.installation.kinds.get(table);
+    const declared = [...(kinds?.keys() ?? [])];
+    await this.#fields(table, new Map(rowIds.map((rowId) => [rowId, declared])));
     const out = new Map<string, Row>();
     for (const rowId of rowIds) {
       const row = this.#held.get(Bases.#key(table, rowId));
       if (row === undefined) continue;
       out.set(rowId, {
         lineage: row.lineage,
-        fields: row.fields.map(({ field, ref, base }) => ({
-          field,
-          ref,
-          value: Heads.value(base, kinds?.get(field)),
-        })),
+        fields: declared.flatMap((field) => {
+          const held = row.fields.get(field);
+          return held === undefined
+            ? []
+            : [{ field, ref: held.ref, value: Heads.value(held.base, kinds?.get(field)) }];
+        }),
       });
     }
     return out;
   }
 
-  /** The `B` of one field of a row, read now when no read of the row came first. */
+  /** The `B` of one field of a row, read now when no read of it came first. */
   async based(table: string, rowId: string, field: string): Promise<Base | undefined> {
-    await this.#rows(table, [rowId]);
-    const held = this.#held
-      .get(Bases.#key(table, rowId))
-      ?.fields.find((each) => each.field === field);
-    return held === undefined ? undefined : { ref: held.ref, base: held.base };
+    await this.#fields(table, new Map([[rowId, [field]]]));
+    return this.#held.get(Bases.#key(table, rowId))?.fields.get(field);
   }
 
   /** A row's lineage id, once a read of it came. */

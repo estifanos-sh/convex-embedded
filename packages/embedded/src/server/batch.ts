@@ -62,10 +62,13 @@ export const pushedValidator = v.object({
   pending: v.array(v.number()),
   /** The rows whose collaborative fields its run read or wrote, by hosted id. */
   reads: v.array(v.object({ table: v.string(), rowId: v.string() })),
-  /** The seq each collaborative field its run read stood at, by `fieldRef`. */
+  /**
+   * The seq each collaborative field its run read or wrote stood at, by `fieldRef`: every field of
+   * each row its run read, as a mutation builds them all, and each field it wrote blindly. The
+   * deployment reads these from immutable documents; a field its own run reads that the device's
+   * did not stands at its head, which a sequencer batch may move under the push.
+   */
   bases: basesValidator,
-  /** The rows its run wrote, which the answer carries as the deployment holds them. */
-  written: v.array(v.object({ table: v.string(), rowId: v.string() })),
 });
 export type Pushed = Infer<typeof pushedValidator>;
 
