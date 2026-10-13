@@ -26,6 +26,8 @@ export class Placer {
   clock: number;
   /** The newest seq whose entry holds a fixup. */
   fixed: number;
+  /** The oldest seq the field builds canonical state at: its floor, a base it keeps. */
+  readonly #kept: number;
   /** Entry bytes this batch logged. */
   weight = 0;
   /** The head's digest as the entries before rehashed it: each entry rehashes what its ops touch. */
@@ -37,6 +39,7 @@ export class Placer {
     readonly head: State,
   ) {
     ({ seq: this.seq, last: this.last, prior: this.prior, clock: this.clock } = doc);
+    this.#kept = doc.floor;
     this.fixed = doc.state?.fixed ?? 0;
   }
 
@@ -60,9 +63,9 @@ export class Placer {
     const foreign = last === undefined ? 0 : last.writer === record.hex ? this.prior : last.seq;
     const ops: Canon[] = [];
     if (Math.max(foreign, this.fixed) > record.base) {
-      const floor = await View.floor(this.versions, writer, record.base, this.seq);
-      const pinned = await this.versions.state(floor - 1);
-      if (pinned === undefined)
+      const floor = await View.floor(this.versions, writer, record.base, this.seq, this.#kept);
+      const pinned = floor === undefined ? undefined : await this.versions.state(floor - 1);
+      if (floor === undefined || pinned === undefined)
         throw new EmbeddedInvariantError("sequencer: a queued record's branch below the log");
       const lanes = new Lanes(pinned, writer);
       for (const row of await this.versions.rows(floor - 1, this.seq))

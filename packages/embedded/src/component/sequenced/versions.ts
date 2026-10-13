@@ -47,6 +47,14 @@ export class Versions {
 
   /** The log rows `(after, through]`. */
   async rows(after: number, through: number): Promise<Row[]> {
+    const rows = await this.held(after, through);
+    if (rows === undefined)
+      throw new EmbeddedInvariantError("sequencer: a log row below the floor");
+    return rows;
+  }
+
+  /** The log rows `(after, through]`, or nothing when the log no longer holds them all. */
+  async held(after: number, through: number): Promise<Row[] | undefined> {
     let missing = false;
     for (let seq = after + 1; seq <= through && !missing; seq++) missing = !this.#rows.has(seq);
     if (missing)
@@ -55,16 +63,34 @@ export class Versions {
     const out: Row[] = [];
     for (let seq = after + 1; seq <= through; seq++) {
       const row = this.#rows.get(seq);
-      if (row === undefined)
-        throw new EmbeddedInvariantError("sequencer: a log row below the floor");
+      if (row === undefined) return undefined;
       out.push(row);
     }
     return out;
   }
 
+  /** The seq of the oldest base the field keeps, below which no canonical state is built. */
+  async kept(): Promise<number | undefined> {
+    const oldest = await this.db
+      .query("states")
+      .withIndex("by_field_and_seq_and_part", (q) => q.eq("field", this.field))
+      .first();
+    return oldest?.seq;
+  }
+
   /** Keep a row a batch appends, so a later read of it this transaction finds it. */
   append(row: Row): void {
     this.#rows.set(row.seq, row);
+  }
+
+  /** The seq of the newest base at or below `seq`, if one is kept. */
+  async newest(seq: number): Promise<number | undefined> {
+    const newest = await this.db
+      .query("states")
+      .withIndex("by_field_and_seq_and_part", (q) => q.eq("field", this.field).lte("seq", seq))
+      .order("desc")
+      .first();
+    return newest?.seq;
   }
 
   async #base(seq: number): Promise<{ seq: number; state: State } | undefined> {

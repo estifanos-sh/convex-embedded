@@ -145,7 +145,7 @@ export class Base {
     this.#folds.set(field, { ...fold, pending, folded: pending.length, base });
     if (fold.kind === "text") return { base, text: fold.text, needs: fold.needs };
     return {
-      base,
+      base: fold.viewed.base,
       state: Bytes.buffer(States.encode(fold.viewed.state)),
       fixes: Bytes.buffer(Owns.fixes(fold.viewed.fixes)),
       needs: fold.viewed.needs,

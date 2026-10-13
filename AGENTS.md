@@ -1217,8 +1217,12 @@ copy (`bases` of its whole text, written once the spans since the newest weigh a
 and level-L `spans` composing `copySpan` batches each), and any other kind's whole canonical state
 (`states`, written once the entries logged since the newest base weigh as much as it). Two bases are
 kept; the log is kept from the oldest, never past a queued record's `needs` (the oldest seq its
-placement reads) or an open snapshot's seq, and a batch collects the log pages, spans and bases below
-that floor as much as its meter leaves room for. A plain text's visible tree is content-addressed
+placement reads) or an open snapshot's seq; any other kind's floor then stands on the newest base at
+or below it, which is kept with the log past it, so canonical state at every seq from the floor up
+is built. A batch collects the log pages, spans and bases below that floor as much as its meter
+leaves room for. A branch never loads below the floor: a writer's entry standing on an older base,
+or a record whose device fell behind it, stands on the floor's state, so a device naming its pending
+records wrongly changes only its own outcome, never what the sequencer can place. A plain text's visible tree is content-addressed
 pages (`treePages`, its top page inline in the head row): a batch writes the pages its records
 dirty and deletes the ones it supersedes, or queues them as `garbage` while a snapshot holds the
 tree, collected once the last hold closes. A snapshot hold (`snapshots`) is ended by an event,

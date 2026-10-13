@@ -42,7 +42,8 @@ export class Batch {
         ? await this.#text(doc, writes, waiting, records, meter)
         : await this.#state(doc, kind, waiting, records, meter);
     // No queued record's branch may start below the log: the floor stops at the oldest base any
-    // still needs (its own, or its writer's pending records' its push read). Only a floor that
+    // still needs (its own, or its writer's pending records' its push read), and at the seq a
+    // snapshot open on the field reads canonical of. Only a floor that
     // would move asks, and only below where it would move to, so the read meets no push but one
     // standing that far behind.
     let floor = Math.max(doc.floor, Math.min(placed.oldest, doc.pinned ?? Infinity));
@@ -52,6 +53,16 @@ export class Batch {
         .withIndex("by_field_and_needs", (q) => q.eq("field", field).lt("needs", floor))
         .first();
       if (needed !== null) floor = Math.max(doc.floor, needed.needs);
+    }
+    // A kind other than text builds canonical(floor) from the newest base at or below it and the
+    // log past that base: the base the floor stands on is kept, and the log from it.
+    if (kind !== undefined && kind.kind !== "text") {
+      const bases = new Bases(ctx.db, field, kind);
+      const held = await bases.newest(floor);
+      if (held === undefined)
+        throw new EmbeddedInvariantError("sequencer: no base below the floor");
+      floor = held;
+      await bases.sweep(floor, meter);
     }
     const log = await writes.drop(doc, floor, meter);
     await ctx.db.patch(doc._id, { ...placed.patch, ...log });
@@ -157,11 +168,8 @@ export class Batch {
       kept = [...kept, { seq, bytes: await bases.write(seq, head) }].slice(-2);
       weight = 0;
     }
-    const oldest = kept[0]?.seq ?? 0;
-    // A snapshot open on the field reads canonical(its seq) from a base at or below it.
-    if (doc.holds === 0) await bases.sweep(oldest, meter);
     return {
-      oldest,
+      oldest: kept[0]?.seq ?? 0,
       patch: { seq, last, prior, clock, state: { weight, bases: kept, fixed } },
     };
   }
