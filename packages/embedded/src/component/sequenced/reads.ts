@@ -1,0 +1,130 @@
+import { type Infer, v } from "convex/values";
+
+import { Diff } from "../../sequence/diff";
+import { Writer } from "../../sequence/id";
+import { editBytes, type Record, writeMinted } from "../../sequence/op";
+import type { Kind } from "../../sequence/schema";
+import { Record as TextRecord } from "../../sequence/text/push";
+import type { QueryCtx } from "../server";
+import { type Based, baseValidator } from "./answers";
+import { Base, type Batched, batchedKey } from "./base";
+import { Bytes } from "./bytes";
+import { Fields } from "./fields";
+import { Lineage } from "./lineage";
+import { Owns } from "./owns";
+
+/** Rows whose collaborative fields a handler reads, each field with its declared kind. */
+export const rowsValidator = v.array(
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    fields: v.array(v.object({ field: v.string(), kind: v.optional(v.any()) })),
+  }),
+);
+export type Rows = Infer<typeof rowsValidator>;
+
+/** The seq each field a device's run read stands on, by `fieldRef`. */
+export const basesValidator = v.array(v.object({ ref: v.string(), base: v.number() }));
+
+/** Each row's lineage and its fields' `B`, as a record's handler reads them. */
+export const readValidator = v.array(
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    lineage: v.string(),
+    fields: v.array(v.object({ field: v.string(), ref: v.string(), base: baseValidator })),
+  }),
+);
+export type Read = Infer<typeof readValidator>;
+
+/**
+ * What a record's handler reads of collaborative fields (protocol §4.2): each row's lineage, and
+ * each field's `B` at the seq the device's run read it at (`bases`, by `fieldRef`), with the
+ * writer's pending records folded on. A field the device's run did not read stands at its head,
+ * whose row the sequencer writes, so only that read can meet a batch; a field no head row holds
+ * yet is empty at seq 0.
+ */
+export class Reads {
+  constructor(
+    private readonly db: QueryCtx["db"],
+    private readonly base: Base,
+    private readonly writer: Writer,
+    private readonly bases: ReadonlyMap<string, number>,
+    private readonly pending: readonly number[],
+    /** The records of the batch read before, as they merge when their pushes run. */
+    private readonly batch: Map<string, Batched> = new Map(),
+  ) {}
+
+  async read(rows: Rows): Promise<Read> {
+    const lineages = await new Lineage(this.db).of(
+      rows.map(({ table, rowId }) => ({ table, id: rowId })),
+    );
+    return await Promise.all(
+      rows.map(async ({ table, rowId, fields }, at) => {
+        const lineage = lineages[at] ?? rowId;
+        return {
+          table,
+          rowId,
+          lineage,
+          fields: await Promise.all(
+            fields.map(async ({ field, kind }) => {
+              const ref = Lineage.ref(table, lineage, field);
+              return { field, ref, base: await this.#field(ref, kind) };
+            }),
+          ),
+        };
+      }),
+    );
+  }
+
+  async #field(ref: string, kind: Kind | undefined): Promise<Based> {
+    let base = this.bases.get(ref);
+    if (base === undefined) {
+      const doc = await new Fields(this.db).row(ref);
+      if (doc === null) return Base.empty(kind);
+      base = doc.seq;
+    }
+    return await this.base.read(ref, kind, this.writer.bytes, base, this.pending, this.batch);
+  }
+
+  /**
+   * Take `record`'s writes of the fields `read` holds as merged, so the `B` a later record of the
+   * batch reads stands on them, as the record rows its push writes when it merges.
+   */
+  merged(record: Record, read: Read): void {
+    const based = new Map(
+      read.flatMap((row) => row.fields.map((field) => [field.ref, field.base])),
+    );
+    let clock = record.clock;
+    for (const write of record.fields) {
+      const ref = new TextDecoder().decode(write.field);
+      const held = based.get(ref);
+      const key = batchedKey(record.counter, ref);
+      if (held?.text !== undefined) {
+        const changes = TextRecord.parse(editBytes(write.edits));
+        this.batch.set(key, {
+          kind: "text",
+          pending: {
+            merged: true,
+            base: write.base,
+            clock,
+            changes,
+            removed: Diff.removed(held.text, changes),
+          },
+        });
+      } else if (held !== undefined)
+        this.batch.set(key, {
+          kind: "state",
+          own: {
+            counter: record.counter,
+            base: write.base,
+            clock,
+            writer: this.writer,
+            edits: write.edits,
+            fixes: held.fixes === undefined ? [] : Owns.parse(Bytes.of(held.fixes)),
+          },
+        });
+      clock += writeMinted(write);
+    }
+  }
+}

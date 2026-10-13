@@ -1,8 +1,4 @@
-import { Meter } from "../component/meter";
 import { ConvexError, v, type Infer } from "convex/values";
-import { hostedError, redacted } from "../lib/error";
-import { unbase64 } from "../lib/base64";
-import { Hex } from "../lib/digest";
 import {
   makeFunctionReference,
   mutationGeneric,
@@ -12,40 +8,32 @@ import {
 } from "convex/server";
 
 import { ReplicaId } from "../component/ledger";
-import { settlementValidator } from "../component/model";
+import { Meter } from "../component/meter";
+import type { Refused } from "../component/sequenced/answers";
+import { capabilityValidator } from "../component/sequenced/capabilities";
+import { WIRE_REASON_CHARS } from "../contract/generated";
 import { currentRuntime } from "../contract/wire";
-import type { Installation } from "./installation";
-import { wireChange } from "./capture";
-import { assertReplicated } from "./query";
+import { unbase64 } from "../lib/base64";
+import { Hex } from "../lib/digest";
+import { hostedError, redacted } from "../lib/error";
+import { record as recordOf } from "../lib/record";
+import { Writer } from "../sequence/id";
 import {
-  REPLAY_FIELD,
-  boundedRejectionReason,
-  convexErrorData,
-  replayFailureOf,
-  identityAttribute,
-  replayHashes,
-  replayRequestValidator,
-  replayedSettlement,
+  type Batch,
+  batchValidator,
+  Envelopes,
+  type RecordAnswer,
+  recordAnswerValidator,
   runtimeRequestValidator,
-  withCarriedEffectRows,
-  type FailureSettlementInput,
-  type ReplayFailure,
-  type Settlement,
-} from "./replay";
+} from "./batch";
+import { Heads } from "./heads";
+import { Identities } from "./identities";
+import type { Installation } from "./installation";
+import { Mutation, REPLAY_FIELD } from "./mutation";
+import { assertReplicated } from "./query";
 
 const pushRequestValidator = v.union(
-  v.object({
-    kind: v.literal("mutation"),
-    functionName: v.string(),
-    args: v.any(),
-    ...replayRequestValidator.fields,
-  }),
-  v.object({
-    kind: v.literal("progress"),
-    replicaId: v.string(),
-    consumedSeq: v.int64(),
-    runtime: runtimeRequestValidator,
-  }),
+  batchValidator,
   v.object({
     kind: v.literal("upload"),
     replicaId: v.string(),
@@ -61,37 +49,256 @@ const pushRequestValidator = v.union(
     storageId: v.string(),
     runtime: runtimeRequestValidator,
   }),
+  // A snapshot of a field (protocol §3.4): `open` pins its head under a hold for the device whose
+  // records `pending` are still in flight, and `close` releases it once installed.
+  v.object({
+    kind: v.literal("open"),
+    deployment: v.string(),
+    replicaId: v.string(),
+    runtime: runtimeRequestValidator,
+    field: v.string(),
+    pending: v.array(v.number()),
+    seq: v.number(),
+    cap: v.optional(v.string()),
+  }),
+  v.object({
+    kind: v.literal("close"),
+    runtime: runtimeRequestValidator,
+    hold: v.string(),
+    cap: v.optional(v.string()),
+  }),
 );
 
 const uploadAnswerValidator = v.union(
   v.object({ uploadUrl: v.string() }),
   v.object({ storageId: v.string() }),
 );
-
 type UploadAnswer = Infer<typeof uploadAnswerValidator>;
 
-type Change = Awaited<ReturnType<typeof wireChange>>;
+const openedValidator = v.object({
+  hold: v.string(),
+  seq: v.number(),
+  root: v.bytes(),
+  count: v.number(),
+  held: v.array(v.number()),
+  capability: capabilityValidator,
+});
+type Opened = Infer<typeof openedValidator>;
+
+type Request = Infer<typeof pushRequestValidator>;
+type Ctx = GenericMutationCtx<GenericDataModel>;
 
 /**
- * The hosted endpoint a client pushes through: replayed mutations, reclamation progress, and the
- * reservation and binding of each file a replica uploads.
+ * The hosted endpoint a client pushes through: a device's batch of records (D43), each run in a
+ * subtransaction of its own; the reservation and binding of each file a replica uploads; and the
+ * opening and closing of a field's snapshot.
  */
 export class Push {
   readonly mutation: RegisteredMutation<
     "public",
-    { request: Infer<typeof pushRequestValidator> },
-    Promise<Settlement | UploadAnswer | null>
+    { request: Request },
+    Promise<RecordAnswer[] | UploadAnswer | Opened | null>
   >;
 
   constructor(private readonly installation: Installation) {
     this.mutation = mutationGeneric({
       args: { request: pushRequestValidator },
-      returns: v.union(settlementValidator, uploadAnswerValidator, v.null()),
-      handler: async (ctx, { request }) =>
-        request.kind === "upload" || request.kind === "uploaded"
-          ? await this.upload(ctx, request)
-          : await this.settle(ctx, request),
+      returns: v.union(
+        v.array(recordAnswerValidator),
+        uploadAnswerValidator,
+        openedValidator,
+        v.null(),
+      ),
+      handler: async (ctx, { request }) => {
+        switch (request.kind) {
+          case "batch":
+            return await this.batch(ctx, request);
+          case "upload":
+          case "uploaded":
+            return await this.upload(ctx, request);
+          case "open":
+            return await this.open(ctx, request);
+          case "close":
+            return await this.close(ctx, request);
+        }
+      },
     });
+  }
+
+  /**
+   * A device's batch (D43, protocol §4.4): each record runs its replicated mutation once, on the
+   * data the records before it left, in a nested `ctx.runMutation` of its own, so it applies or is
+   * refused alone and the batch commits as if the records ran back to back. Before any runs, one
+   * call answers each record that does not run (a receipt, an acknowledged, out-of-order or
+   * clock-refused counter) and reads ahead the `B` of every field each reads, as it stands once the
+   * records before it merged (finding 62). A handler that throws settles its record rejected, which
+   * still spends its counter. Each record runs under what the transaction has left less a refusal's
+   * reserve (`Meter.SETTLE`); once that is spent, or a record after the first crosses a Convex limit
+   * within it, the call answers the records it ran and the device sends the rest in the next, so a
+   * batch splits at a record boundary. The first record of a call that crosses a limit is refused
+   * `limitExceeded`, since no fresher transaction would hold it.
+   */
+  private async batch(ctx: Ctx, request: Batch): Promise<RecordAnswer[]> {
+    const { component, manifest } = this.installation;
+    if (ReplicaId.decode(request.replicaId) === undefined) throw Push.#replicaIdRefused();
+    const runtime = currentRuntime(request.runtime);
+    const { deployment, replicaId, acked } = request;
+    const writer = Writer.replica(deployment, replicaId).bytes.slice().buffer;
+    const envelopes = request.records.map((pushed) =>
+      Envelopes.of(deployment, replicaId, runtime.contractId, pushed),
+    );
+    const meter = new Meter(ctx);
+    const prepared = await this.#prepare(ctx, request, writer, envelopes, meter);
+    const answers: RecordAnswer[] = [];
+    /** Whether the reads `prepare` read ahead hold: every record so far merged as authored. */
+    let predicted = true;
+    for (const [at, pushed] of request.records.entries()) {
+      const { args, ...rest } = pushed;
+      const push = envelopes[at];
+      const answered = prepared.answers[at];
+      if (push === undefined) break;
+      if (answered !== null && answered !== undefined) {
+        predicted = false;
+        answers.push({
+          ...answered,
+          rows: await Mutation.rows(ctx, this.installation, undefined, pushed.written),
+        });
+        continue;
+      }
+      if (at > 0 && !(await meter.reserve(Meter.SETTLE))) break;
+      const ahead = predicted ? prepared.reads[at] : undefined;
+      try {
+        assertReplicated(manifest, pushed.functionName, "mutation");
+        const authored = recordOf(args) ?? {};
+        if (Object.hasOwn(authored, REPLAY_FIELD))
+          throw hostedError(
+            "EMBEDDED_INVALID_ARGUMENT",
+            `Embedded mutation argument ${REPLAY_FIELD} is reserved.`,
+          );
+        const answer = Push.#answer(
+          await ctx.runMutation(
+            makeFunctionReference<"mutation", Record<string, unknown>, unknown>(
+              pushed.functionName,
+            ),
+            {
+              ...authored,
+              [REPLAY_FIELD]: {
+                deployment,
+                replicaId,
+                contractId: runtime.contractId,
+                acked,
+                pushed: rest,
+                ...(ahead === undefined ? {} : { ahead }),
+              },
+            },
+            { transactionLimits: await meter.residual(Meter.SETTLE) },
+          ),
+        );
+        predicted &&= answer.outcome === "merge";
+        answers.push(answer);
+      } catch (error) {
+        predicted = false;
+        const limit = await Push.#limit(meter, error);
+        if (limit !== undefined && at > 0) break;
+        const refused = await ctx.runMutation(component.sequencer.refuse, {
+          writer,
+          record: pushed.record,
+          push,
+          acked,
+          outcome: limit === undefined ? "rejected" : "limitExceeded",
+          error: await Push.#refusal(ctx, error, limit),
+        });
+        answers.push({
+          ...refused,
+          rows: await Mutation.rows(ctx, this.installation, undefined, pushed.written),
+        });
+      }
+    }
+    return answers;
+  }
+
+  /**
+   * The batch's admission and reads ahead, the reads held to half of what the call has left, so
+   * the records keep the rest; past it, admission alone, and each record reads its own.
+   */
+  async #prepare(
+    ctx: Ctx,
+    request: Batch,
+    writer: ArrayBuffer,
+    envelopes: ReturnType<typeof Envelopes.of>[],
+    meter: Meter,
+  ) {
+    const { component } = this.installation;
+    const records = request.records.map((pushed, at) => ({
+      record: pushed.record,
+      push: envelopes[at] as ReturnType<typeof Envelopes.of>,
+      pending: pushed.pending,
+      rows: pushed.reads.flatMap(({ table, rowId }) =>
+        Heads.rows(this.installation, table, [rowId]),
+      ),
+      bases: pushed.bases,
+    }));
+    const limits = await meter.residual(Meter.SETTLE);
+    const half = Object.fromEntries(
+      Object.entries(limits).map(([limit, left]) => [limit, Math.floor(left / 2)]),
+    );
+    try {
+      return await ctx.runQuery(
+        component.sequencer.prepare,
+        { writer, records },
+        { transactionLimits: half },
+      );
+    } catch {
+      return await ctx.runQuery(component.sequencer.prepare, {
+        writer,
+        records: records.map((record) => ({ ...record, rows: [] })),
+      });
+    }
+  }
+
+  /** The Convex limit a record's run crossed, by Convex's text or the component's compile. */
+  static async #limit(meter: Meter, error: unknown): Promise<string | undefined> {
+    const crossed = (await meter.refuse(error))?.data.message;
+    if (crossed !== undefined) return crossed;
+    const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
+    return data?.code === "EMBEDDED_INADMISSIBLE" && data.refusal === "limitExceeded"
+      ? typeof data.message === "string"
+        ? data.message
+        : "limitExceeded"
+      : undefined;
+  }
+
+  /** Why a refused record wrote nothing, as its device and a resend read it. */
+  static async #refusal(ctx: Ctx, error: unknown, limit: string | undefined): Promise<Refused> {
+    if (limit !== undefined)
+      return {
+        code: "EMBEDDED_INADMISSIBLE",
+        refusal: "limitExceeded",
+        reason: Push.#bounded(limit),
+      };
+    const { requestId } = await ctx.meta.getRequestMetadata();
+    const disclosed = redacted(error, requestId);
+    return {
+      code: "EMBEDDED_REJECTED",
+      reason: Push.#bounded(disclosed.message),
+      ...("data" in disclosed ? { data: disclosed.data } : {}),
+    };
+  }
+
+  static #bounded(this: void, reason: string): string {
+    return Array.from(reason).slice(0, WIRE_REASON_CHARS).join("");
+  }
+
+  /** A record's answer as its replicated mutation returned it. */
+  static #answer(this: void, value: unknown): RecordAnswer {
+    const answered = recordOf(value);
+    if (typeof answered?.outcome !== "string" || !Array.isArray(answered.rows))
+      throw new ConvexError({
+        code: "EMBEDDED_INELIGIBLE_FUNCTION",
+        message: "Only mutations created by defineEmbedded can be replayed.",
+      });
+    // The replicated mutation's own return, which its validator checked.
+    return answered as RecordAnswer;
   }
 
   /**
@@ -103,18 +310,18 @@ export class Push {
    * file, and the replay of the device's own delete removes it.
    */
   private async upload(
-    ctx: GenericMutationCtx<GenericDataModel>,
-    request: Extract<Infer<typeof pushRequestValidator>, { kind: "upload" | "uploaded" }>,
+    ctx: Ctx,
+    request: Extract<Request, { kind: "upload" | "uploaded" }>,
   ): Promise<UploadAnswer> {
     const { component } = this.installation;
-    if (ReplicaId.decode(request.replicaId) === undefined) throw replicaIdRefused();
+    if (ReplicaId.decode(request.replicaId) === undefined) throw Push.#replicaIdRefused();
     currentRuntime(request.runtime);
     if (request.localStorageId.length === 0) {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An upload's localStorageId is empty.");
     }
-    const identity = await identityAttribute(ctx);
+    const identity = await Identities.of(ctx);
     const key = {
-      ...(identity === null ? {} : { identity }),
+      ...(identity === undefined ? {} : { identity }),
       replicaId: request.replicaId,
       localStorageId: request.localStorageId,
     };
@@ -157,212 +364,37 @@ export class Push {
     };
   }
 
-  private async settle(
-    ctx: GenericMutationCtx<GenericDataModel>,
-    args: Exclude<Infer<typeof pushRequestValidator>, { kind: "upload" | "uploaded" }>,
-  ): Promise<Settlement | null> {
-    const { component, manifest } = this.installation;
-    if (args.kind === "progress") {
-      if (ReplicaId.decode(args.replicaId) === undefined) throw replicaIdRefused();
-      currentRuntime(args.runtime);
-      const identity = await identityAttribute(ctx);
-      await ctx.runMutation(component.protocol.progress, {
-        replicaId: args.replicaId,
-        consumedSeq: args.consumedSeq,
-        ...(identity === null ? {} : { identity }),
-      });
-      return null;
-    }
-    const runtime = currentRuntime(args.runtime);
-    if (
-      ReplicaId.decode(args.replicaId) === undefined ||
-      ReplicaId.decode(args.replicaRoot) === undefined
-    )
-      throw replicaIdRefused();
-    const { kind: _kind, functionName, args: authoredArgs, ...replay } = args;
-    const target = makeFunctionReference<"mutation", Record<string, unknown>, unknown>(
-      functionName,
-    );
-    // The replicated mutation replays the request itself and returns the wire settlement;
-    // this call only survives its failure, which rolls the replay back and settles here.
-    const meter = new Meter(ctx);
-    try {
-      assertReplicated(manifest, functionName, "mutation");
-      if (Object.hasOwn(authoredArgs, REPLAY_FIELD)) {
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          `Embedded mutation argument ${REPLAY_FIELD} is reserved.`,
-        );
-      }
-      // The replay runs under what the transaction has left less what settling it refused
-      // spends, so a replay past a Convex limit settles typed here rather than failing the push.
-      const settlement = replayedSettlement(
-        await ctx.runMutation(
-          target,
-          { ...authoredArgs, [REPLAY_FIELD]: { ...replay, settle: true } },
-          { transactionLimits: await meter.residual(Meter.SETTLE) },
-        ),
-      );
-      if (settlement === undefined) {
-        throw new ConvexError({
-          code: "EMBEDDED_INELIGIBLE_FUNCTION",
-          message: "Only mutations created by defineEmbedded can be replayed.",
-        });
-      }
-      return settlement;
-    } catch (error) {
-      const duplicate = duplicateSettlement(error);
-      if (duplicate !== null) {
-        return withCarriedEffectRows(replay.merge, await this.refreshed(ctx, duplicate));
-      }
-      // A replay past a Convex limit outside its handler (its commit, its rows' copies) fails
-      // its nested transaction untyped; it settles refused as one its handler hit does.
-      const refusal = (await meter.refuse(error))?.data.message;
-      const [identity, { requestId }] = await Promise.all([
-        identityAttribute(ctx),
-        ctx.meta.getRequestMetadata(),
-      ]);
-      const disclosed = refusal === undefined ? redacted(error, requestId) : undefined;
-      const failure: ReplayFailure = replayFailureOf(error, true) ?? {
-        code: "EMBEDDED_REJECTED",
-        targets: [],
-        ...(disclosed === undefined ? {} : { reason: disclosed.message }),
-        ...(disclosed !== undefined && "data" in disclosed ? { data: disclosed.data } : {}),
-      };
-      // A refused write is kept on its device alone: keeping it here would store what the
-      // deployment denied. A rebase retries once the device holds what the deployment does.
-      const changes = await this.changes(
-        ctx,
-        failure.code === "EMBEDDED_REBASE" ? uniqueTargets(failure.targets) : [],
-      );
-      const { fingerprint, logicalFingerprint, tokenHash } = replayHashes(
-        requestId,
-        functionName,
-        authoredArgs,
-        replay,
-      );
-      const settlement =
-        refusal === undefined
-          ? failureSettlement(replay.mutationId, failure)
-          : failureSettlement(replay.mutationId, {
-              code: "EMBEDDED_INADMISSIBLE",
-              targets: [],
-              reason: refusal,
-              refusal: "limitExceeded",
-            });
-      try {
-        const { settlement: committed } = await ctx.runMutation(component.replay.commit, {
-          request: {
-            kind: "failure",
-            replicaId: args.replicaId,
-            commitSeq: args.commitSeq,
-            consumedSeq: args.consumedSeq,
-            replayId: args.replayId,
-            fingerprint,
-            logicalFingerprint,
-            tokenHash,
-            runtime,
-            ...(identity === null ? {} : { identity }),
-            settlement,
-            changes,
-          },
-        });
-        return committed;
-      } catch (error) {
-        // A retried failure was already settled; the ledger answers with what it recorded.
-        const settled = duplicateSettlement(error);
-        if (settled === null) throw error;
-        return withCarriedEffectRows(replay.merge, await this.refreshed(ctx, settled));
-      }
-    }
+  /** Open a snapshot of a field the caller's page disclosed, under its capability. */
+  private async open(ctx: Ctx, request: Extract<Request, { kind: "open" }>): Promise<Opened> {
+    if (ReplicaId.decode(request.replicaId) === undefined) throw Push.#replicaIdRefused();
+    currentRuntime(request.runtime);
+    const identity = await Identities.of(ctx);
+    return await ctx.runMutation(this.installation.component.sequencer.open, {
+      field: request.field,
+      writer: Writer.replica(request.deployment, request.replicaId).bytes.slice().buffer,
+      pending: request.pending,
+      seq: request.seq,
+      ...(request.cap === undefined ? {} : { cap: request.cap }),
+      ...(identity === undefined ? {} : { identity }),
+    });
   }
 
-  private async changes(
-    ctx: GenericMutationCtx<GenericDataModel>,
-    targets: Array<{ table: string; rowId: string }>,
-  ): Promise<Change[]> {
-    const { tableNames } = this.installation;
-    const allowed = new Set(tableNames);
-    const changes: Change[] = [];
-    for (const { table, rowId } of targets) {
-      if (!allowed.has(table))
-        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Unknown Embedded table ${table}.`);
-      const known = ctx.db.normalizeId(table, rowId);
-      if (known === null)
-        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Invalid Embedded row ID for ${table}.`);
-      changes.push(
-        await wireChange(this.installation, table, rowId, await ctx.db.get(table, known)),
-      );
-    }
-    return changes;
+  /** Close a snapshot once its device installed it. */
+  private async close(ctx: Ctx, request: Extract<Request, { kind: "close" }>): Promise<null> {
+    currentRuntime(request.runtime);
+    const identity = await Identities.of(ctx);
+    await ctx.runMutation(this.installation.component.sequencer.close, {
+      hold: request.hold,
+      ...(request.cap === undefined ? {} : { cap: request.cap }),
+      ...(identity === undefined ? {} : { identity }),
+    });
+    return null;
   }
 
-  private async refreshed(
-    ctx: GenericMutationCtx<GenericDataModel>,
-    settlement: Settlement,
-  ): Promise<Settlement> {
-    if (settlement.outcome !== "applied") {
-      return settlement;
-    }
-    const originalTargets = new Set(
-      settlement.authoritative.map(({ table, rowId }) => `${table}\u0000${rowId}`),
-    );
-    const targets = uniqueTargets(
-      [...settlement.authoritative, ...settlement.merge].map(({ table, rowId }) => ({
-        table,
-        rowId,
-      })),
-    );
-    if (targets.length === 0) return settlement;
-    const current = await this.changes(ctx, targets);
-    return {
-      ...settlement,
-      authoritative: current.filter(
-        (change) =>
-          change.op === "del" || originalTargets.has(`${change.table}\u0000${change.rowId}`),
-      ),
-    };
+  static #replicaIdRefused(this: void): ConvexError<{ code: string; message: string }> {
+    return new ConvexError({
+      code: "EMBEDDED_INVALID_REPLICA_ID",
+      message: "Replica ID must be a nonzero lowercase 32-hex value.",
+    });
   }
-}
-
-function replicaIdRefused(): ConvexError<{ code: string; message: string }> {
-  return new ConvexError({
-    code: "EMBEDDED_INVALID_REPLICA_ID",
-    message: "Replica ID must be a nonzero lowercase 32-hex value.",
-  });
-}
-
-function failureSettlement(
-  mutationId: string,
-  { code, reason, refusal, ...failure }: ReplayFailure,
-): FailureSettlementInput {
-  const base = { mutationId, inserts: [], schedules: [], uploads: [], revisions: [] };
-  if (code === "EMBEDDED_REBASE") return { ...base, outcome: "rebase", error: { code } };
-  const bounded = boundedRejectionReason(reason);
-  const detail = bounded === undefined ? {} : { reason: bounded };
-  // The handler's `ConvexError` data reaches the device as Convex sends a client `errorData`.
-  const data = "data" in failure ? { data: failure.data } : {};
-  if (code === "EMBEDDED_INADMISSIBLE") {
-    // A refusal the component did not name is no admission verdict it can stand behind.
-    return refusal === undefined
-      ? { ...base, outcome: "rejected", error: { code: "EMBEDDED_REJECTED", ...detail, ...data } }
-      : { ...base, outcome: "rejected", error: { code, refusal, ...detail } };
-  }
-  return { ...base, outcome: "rejected", error: { code, ...detail, ...data } };
-}
-
-function uniqueTargets(
-  targets: Array<{ table: string; rowId: string }>,
-): Array<{ table: string; rowId: string }> {
-  const unique = new Map<string, { table: string; rowId: string }>();
-  for (const target of targets) unique.set(`${target.table}\u0000${target.rowId}`, target);
-  return Array.from(unique.values());
-}
-
-/** The settlement a duplicate commit carried, when `error` is one. */
-function duplicateSettlement(error: unknown): Settlement | null {
-  const data =
-    convexErrorData(error) ?? (error instanceof Error ? convexErrorData(error.cause) : null);
-  if (data === null || data.code !== "EMBEDDED_DUPLICATE") return null;
-  return replayedSettlement(data.settlement) ?? null;
 }

@@ -7,19 +7,16 @@ import {
 } from "convex/server";
 
 import { ReplicaId } from "../component/ledger";
-import {
-  effectWireValidator,
-  imageCursorValidator,
-  mergeCheckpointManifestValidator,
-} from "../component/model";
+import { capabilityValidator } from "../component/sequenced/capabilities";
 import {
   CURRENT_WIRE_CONTRACT_ID,
   EMBEDDED_PROTOCOL_MISMATCH,
   currentRuntime,
   selectWireContractId,
 } from "../contract/wire";
-import { hostedError } from "../lib/error";
-import { WIRE_HISTORY_FIELDS } from "../contract/generated";
+import { identityKey } from "../merge/identity";
+import { runtimeRequestValidator } from "./batch";
+import { Identities } from "./identities";
 import type { Installation } from "./installation";
 import {
   Page,
@@ -30,9 +27,6 @@ import {
   watchRequestValidator,
   watchedValidator,
 } from "./page";
-import { identityAttribute, runtimeRequestValidator } from "./replay";
-import { identityKey } from "../merge/identity";
-import { memberKey } from "./capture";
 
 const pullRequestValidator = v.union(
   v.object({
@@ -45,51 +39,29 @@ const pullRequestValidator = v.union(
     epoch: v.number(),
     runtime: runtimeRequestValidator,
   }),
+  // A field's feed (protocol §3.4): the canonical entries past `after`, one answer page, under
+  // the capability of a seq a page disclosed, or a feed answer since.
   v.object({
-    kind: v.literal("checkpoint"),
-    /** The page holding the rows, which the read is authorized by. */
-    replicaId: v.string(),
-    epoch: v.number(),
-    pageId: v.string(),
+    kind: v.literal("feed"),
     runtime: runtimeRequestValidator,
-    /** Up to `WIRE_HISTORY_FIELDS` fields of the page's rows, each paging its state image. */
-    reads: v.array(
-      v.object({
-        table: v.string(),
-        rowId: v.string(),
-        field: v.string(),
-        checkpointId: v.string(),
-        cursor: imageCursorValidator,
-      }),
-    ),
+    field: v.string(),
+    after: v.number(),
+    limit: v.number(),
+    seq: v.number(),
+    cap: v.optional(v.string()),
   }),
+  // One answer page of a snapshot a device opened through `embedded:push`.
   v.object({
-    kind: v.literal("causal"),
-    /** The page holding the rows, which the read is authorized by. */
-    replicaId: v.string(),
-    epoch: v.number(),
-    pageId: v.string(),
+    kind: v.literal("snapshot"),
     runtime: runtimeRequestValidator,
-    /** Up to `WIRE_HISTORY_FIELDS` fields of the page's rows, each read past its cursor. */
-    reads: v.array(
-      v.object({
-        table: v.string(),
-        rowId: v.string(),
-        field: v.string(),
-        cursor: v.union(v.int64(), v.null()),
-      }),
-    ),
+    hold: v.string(),
+    after: v.number(),
+    cap: v.optional(v.string()),
   }),
   watchRequestValidator,
   openValidator,
   rerunValidator,
 );
-
-const effectsValidator = v.array(effectWireValidator);
-const stale = v.object({
-  kind: v.literal("stale"),
-  checkpoint: mergeCheckpointManifestValidator.optional(),
-});
 
 const pullReturnsValidator = v.union(
   v.object({
@@ -99,49 +71,16 @@ const pullReturnsValidator = v.union(
   }),
   v.object({ pageIds: v.array(v.string()) }),
   rebaseValidator,
-  // An image read answers each field it named, in order: a page of its image and the tail past
-  // its cut, or that the image moved on, offering the field's newest.
-  v.object({
-    images: v.array(
-      v.union(
-        v.object({
-          checkpoint: mergeCheckpointManifestValidator,
-          chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.bytes() })),
-          effects: effectsValidator,
-          continueCursor: imageCursorValidator,
-          isDone: v.boolean(),
-        }),
-        stale,
-      ),
-    ),
-  }),
-  // A causal read answers each field it named, in order: a page of its log, or that the log is
-  // gone where it reads; either offers the field's state image when it has one.
-  v.object({
-    answers: v.array(
-      v.union(
-        v.object({
-          effects: effectsValidator,
-          continueCursor: v.union(v.int64(), v.null()),
-          isDone: v.boolean(),
-          checkpoint: mergeCheckpointManifestValidator.optional(),
-        }),
-        stale,
-      ),
-    ),
-  }),
+  v.object({ entries: v.array(v.bytes()), seq: v.number(), capability: capabilityValidator }),
+  v.object({ pages: v.array(v.bytes()), next: v.number(), done: v.boolean() }),
   watchedValidator,
   readValidator,
 );
 
-/** The effects one causal or image read returns across every field it names. */
-const HISTORY_EFFECTS = 512;
-/** The image chunks one image read returns across every field it names. */
-const IMAGE_CHUNKS = 16;
-
 /**
- * The hosted endpoint a client replicates through: identity, merge history, the replica's inbox
- * of dirty pages, and its watch of each page it keeps current.
+ * The hosted endpoint a client replicates through: identity, the replica's inbox of dirty pages,
+ * its watch of each page it keeps current, each collaborative field's feed, and the pages of a
+ * snapshot it opened.
  */
 export class Pull {
   readonly query: RegisteredQuery<
@@ -195,64 +134,29 @@ export class Pull {
       }
       const epoch = await ctx.runQuery(component.rows.epoch, {});
       if (epoch !== args.epoch) return { code: "EMBEDDED_REBASE" as const, epoch };
-      const identity = await identityAttribute(ctx);
+      const identity = await Identities.of(ctx);
       const pageIds = await ctx.runQuery(component.rows.inbox, {
-        ...(identity === null ? {} : { identity }),
+        ...(identity === undefined ? {} : { identity }),
         replicaId: args.replicaId,
         epoch: args.epoch,
       });
       return { pageIds };
     }
-    if (args.reads.length === 0 || args.reads.length > WIRE_HISTORY_FIELDS)
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `A ${args.kind} read names 1-${WIRE_HISTORY_FIELDS} fields.`,
-      );
-    const held = await this.#page.holds(ctx, args);
-    if (args.kind === "checkpoint") {
-      const readable = args.reads.filter(
-        (read) => held.get(memberKey(read.table, read.rowId))?.includes(read.field) === true,
-      );
-      // The fields share one read's budget of chunks and effects.
-      const pages =
-        readable.length === 0
-          ? []
-          : await ctx.runQuery(component.protocol.checkpointReads, {
-              reads: readable,
-              chunks: Math.max(1, Math.floor(IMAGE_CHUNKS / args.reads.length)),
-              limit: Math.max(1, Math.floor(HISTORY_EFFECTS / args.reads.length)),
-            });
-      let next = 0;
-      const images = args.reads.map((read) =>
-        held.get(memberKey(read.table, read.rowId))?.includes(read.field) === true
-          ? (pages[next++] ?? { kind: "stale" as const })
-          : { kind: "stale" as const },
-      );
-      return { images };
-    }
-    // The fields share one read's budget of effects.
-    const limit = Math.max(1, Math.floor(HISTORY_EFFECTS / args.reads.length));
-    const readable = args.reads.filter(
-      (read) => held.get(memberKey(read.table, read.rowId))?.includes(read.field) === true,
-    );
-    const pages =
-      readable.length === 0
-        ? []
-        : await ctx.runQuery(component.protocol.causalReads, {
-            reads: readable.map(({ table, rowId, field, cursor }) => ({
-              table,
-              rowId,
-              field,
-              cursor,
-            })),
-            limit,
-          });
-    let next = 0;
-    const answers = args.reads.map((read) =>
-      held.get(memberKey(read.table, read.rowId))?.includes(read.field) === true
-        ? (pages[next++] ?? { kind: "stale" as const })
-        : { kind: "stale" as const },
-    );
-    return { answers };
+    const identity = await Identities.of(ctx);
+    if (args.kind === "feed")
+      return await ctx.runQuery(component.sequencer.feed, {
+        field: args.field,
+        after: args.after,
+        limit: args.limit,
+        seq: args.seq,
+        ...(args.cap === undefined ? {} : { cap: args.cap }),
+        ...(identity === undefined ? {} : { identity }),
+      });
+    return await ctx.runQuery(component.sequencer.read, {
+      hold: args.hold,
+      after: args.after,
+      ...(args.cap === undefined ? {} : { cap: args.cap }),
+      ...(identity === undefined ? {} : { identity }),
+    });
   }
 }

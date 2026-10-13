@@ -5,6 +5,7 @@ import { Writer } from "../../sequence/id";
 import type { Own } from "../../sequence/lanes";
 import { decodeEdits } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
+import { State } from "../../sequence/state";
 import { scalars } from "../../sequence/text/delta";
 import { type Pending, Push, Record } from "../../sequence/text/push";
 import type { QueryCtx } from "../server";
@@ -39,14 +40,17 @@ export function batchedKey(counter: number, field: string): string {
 export class Base {
   constructor(
     private readonly db: QueryCtx["db"],
-    private readonly secret: Uint8Array,
+    /** None before any field exists: no head stands to seal a `B` of. */
+    private readonly secret: Uint8Array | undefined,
   ) {}
 
   static async open(this: void, db: QueryCtx["db"]): Promise<Base> {
-    return new Base(db, await Secret.read(db));
+    return new Base(db, await Secret.find(db));
   }
 
   seal(writer: Uint8Array, field: string, read: Omit<Based, "token">): string {
+    if (this.secret === undefined)
+      throw new EmbeddedInvariantError("sequencer: a base sealed before any field");
     const hasher = Hasher.keyed(Keyed.BASE_TOKEN, this.secret)
       .bytes(writer)
       .text(field)
@@ -61,9 +65,12 @@ export class Base {
     return Hex.encode(hasher.finish());
   }
 
-  /** Refuses a `B` this deployment did not hand over for this writer and field. */
+  /**
+   * Refuses a `B` this deployment did not hand over for this writer and field. An unsealed one is
+   * a field's empty `B` before its head exists (`empty`), which its writer starts.
+   */
   verify(writer: Uint8Array, field: string, read: Based): void {
-    if (this.seal(writer, field, read) !== read.token)
+    if (read.token !== "" && this.seal(writer, field, read) !== read.token)
       throw new EmbeddedInvariantError("sequencer: a push's base is not the one handed over");
   }
 
@@ -84,6 +91,22 @@ export class Base {
         ? await this.#text(field, writer, base, pending, batch)
         : await this.#state(field, kind, writer, base, pending, batch);
     return { ...unsealed, token: this.seal(writer, field, unsealed) };
+  }
+
+  /**
+   * `B` of a field no head row holds yet: empty, at seq 0, and unsealed: it names nothing the
+   * deployment holds, and a write on it starts the field, which a head that exists refuses.
+   */
+  static empty(this: void, kind: Kind | undefined): Based {
+    return kind === undefined || kind.kind === "text"
+      ? { base: 0, text: "", needs: 0, token: "" }
+      : {
+          base: 0,
+          state: Bytes.buffer(States.encode(new State(kind))),
+          fixes: Bytes.buffer(Owns.fixes([])),
+          needs: 0,
+          token: "",
+        };
   }
 
   /** The writer's merged write of `field` under `counter`, as a record row holds it. */

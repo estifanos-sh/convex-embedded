@@ -29,6 +29,8 @@ import { pointerPart } from "../schema/id";
 import { syncWireValidator } from "../schema/sync";
 import type { EmbeddedSchemaPlacements } from "../schema/define";
 import { Capture } from "./capture";
+import { Heads } from "./heads";
+import { Identities } from "./identities";
 import { boundaryValidator, readValidator } from "../component/pages";
 import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
@@ -205,11 +207,13 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         }
         let capture: Capture | undefined;
         const pages: Capture["pages"] = new Map();
+        const heads = new Heads(ctx, installation, await Identities.of(ctx));
         const pass = async (disclosure: Disclosure): Promise<unknown> => {
           const run = new Capture(
             ctx,
             installation,
             disclosure,
+            heads,
             undefined,
             transport !== undefined,
           );
@@ -662,13 +666,10 @@ function answerRows(sent: readonly { row: QueryRow; plainHash: string }[]) {
       const held = synced.get(field);
       const kind = row.mergeKinds[index];
       if (held === undefined || kind === undefined) return [];
-      const address = { table: row.table, rowId: row.rowId, field, kind, lineage: held.lineage };
-      // A field with no history has nothing to withhold: a replica holds it under its lineage
-      // and can author into it, disclosed or not.
-      if (held.cursor === undefined) return [address];
+      const address = { table: row.table, rowId: row.rowId, field, kind, ref: held.ref };
       if (disclosed !== undefined && !disclosed.has(field))
         return [{ ...address, lazy: true as const }];
-      return [{ ...address, latestCursor: held.cursor }];
+      return [{ ...address, seq: held.seq, cap: held.cap }];
     });
   });
   return { changes, merge };

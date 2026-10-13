@@ -8,9 +8,15 @@ import type { Capture } from "./capture";
 import { componentPath } from "./hosted";
 import type { Installation } from "./installation";
 import { assertReplicated, mutationCall, projectRevision } from "./query";
-import type { ReplayRequest } from "./replay";
+import type { Pushed } from "./batch";
 
-type Checkpoint = ReplayRequest["revisionCheckpoints"][number];
+type Checkpoint = Pushed["revisionCheckpoints"][number];
+/** What a replay carries of the revisions its device's run made. */
+type Replayed = {
+  readonly revisionCheckpoints: readonly Checkpoint[];
+  readonly mutationTime: number;
+  readonly mutationId: string;
+};
 type MutationRef = FunctionReference<
   "mutation",
   "public" | "internal",
@@ -43,7 +49,7 @@ export class RevisionCapture {
     private readonly capture: Capture,
     private readonly ctx: Ctx,
     private readonly installation: Installation,
-    private readonly replay: ReplayRequest | null,
+    private readonly replay: Replayed | null,
   ) {
     for (const checkpoint of replay?.revisionCheckpoints ?? []) {
       if (this.checkpoints.has(checkpoint.ordinal)) {

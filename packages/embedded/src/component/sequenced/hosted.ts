@@ -2,7 +2,6 @@ import type { Value } from "convex/values";
 
 import { Hasher } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
-import { EmbeddedInvariantError } from "../../lib/error";
 import { Diff } from "../../sequence/diff";
 import { Writer } from "../../sequence/id";
 import { editBytes, minted } from "../../sequence/op";
@@ -65,19 +64,23 @@ export class Hosted {
     return pending;
   }
 
-  async read(db: QueryCtx["db"]): Promise<Based> {
+  /** `B`: the head with the writer's queued records on top; empty at seq 0 before a head. */
+  async read(db: QueryCtx["db"], base: Base): Promise<Based> {
     const doc = await new Fields(db).row(this.field);
-    if (doc === null) throw new EmbeddedInvariantError("sequencer: a hosted read of no field");
+    if (doc === null) return Base.empty(this.kind);
     const admission = await this.#admission(db);
     const pending = await this.#pending(db, admission?.readyThrough ?? -1);
-    return await (
-      await Base.open(db)
-    ).read(this.field, this.kind, this.writer.bytes, doc.seq, pending, new Map());
+    return await base.read(this.field, this.kind, this.writer.bytes, doc.seq, pending, new Map());
   }
 
   /** Queue the run's write `written`, compiled against `read`: nothing when it changes nothing. */
-  async write(ctx: MutationCtx, read: Based, written: Value): Promise<"merge" | "none"> {
-    (await Base.open(ctx.db)).verify(this.writer.bytes, this.field, read);
+  async write(
+    ctx: MutationCtx,
+    base: Base,
+    read: Based,
+    written: Value,
+  ): Promise<"merge" | "none"> {
+    base.verify(this.writer.bytes, this.field, read);
     const admission = await this.#admission(ctx.db);
     const counter = (admission?.readyThrough ?? -1) + 1;
     const clock = admission?.clock ?? 0;

@@ -1,13 +1,14 @@
 import { v } from "convex/values";
 
 /**
- * A replicated row's sync state as a page carries it, which the component keeps: the lineage id
- * of a row a replica inserted offline, and each collaborative field's lineage key and the commit
- * of its newest group. A replica whose field is behind that commit pulls the field's history.
+ * A replicated row's sync state as a page carries it (protocol §3.6): its lineage id (the id the
+ * replica that inserted it offline minted, else its hosted id), and for each collaborative field
+ * the page's run read, its `fieldRef`, the seq its head stands at and the capability the page
+ * discloses, which the field's feed and snapshot require.
  */
 export const syncWireValidator = v.object({
   lineage: v.optional(v.string()),
   fields: v.array(
-    v.object({ field: v.string(), lineage: v.bytes(), cursor: v.optional(v.int64()) }),
+    v.object({ field: v.string(), ref: v.string(), seq: v.number(), cap: v.string() }),
   ),
 });

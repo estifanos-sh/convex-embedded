@@ -1,10 +1,8 @@
 import { v } from "convex/values";
 import { EmbeddedInvariantError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
-import { Diff } from "../sequence/diff";
 import { Id as Scalar, Writer } from "../sequence/id";
-import { type Canon, decodeRecord, editBytes, writeMinted } from "../sequence/op";
-import { Record } from "../sequence/text/push";
+import type { Canon } from "../sequence/op";
 import { Digest } from "../sequence/digest";
 import { Run } from "../sequence/text/visible";
 import { internal } from "./_generated/api";
@@ -12,30 +10,29 @@ import type { Id } from "./_generated/dataModel";
 import { Meter } from "./meter";
 import {
   answerValidator,
-  type Based,
   baseValidator,
   effectsValidator,
   errorValidator,
 } from "./sequenced/answers";
-import { Base, type Batched, batchedKey } from "./sequenced/base";
+import { Base, type Batched } from "./sequenced/base";
 import { Batch } from "./sequenced/batch";
 import { Bytes } from "./sequenced/bytes";
 import { Capabilities, capabilityValidator } from "./sequenced/capabilities";
 import { envelopeValidator } from "./sequenced/claim";
-import { Compile } from "./sequenced/compile";
+import { Compile, type Written } from "./sequenced/compile";
 import { Copy } from "./sequenced/copy";
 import { Driver } from "./sequenced/driver";
 import { Fields } from "./sequenced/fields";
 import { Hosted } from "./sequenced/hosted";
+import { Insertions, Lineage } from "./sequenced/lineage";
 import { Log } from "./sequenced/log";
-import { Owns } from "./sequenced/owns";
 import { Render } from "./sequenced/render";
+import { basesValidator, type Read, readValidator, Reads, rowsValidator } from "./sequenced/reads";
 import { Replicas } from "./sequenced/replicas";
 import { Secret } from "./sequenced/secret";
 import { Snapshots } from "./sequenced/snapshots";
 import { Spans } from "./sequenced/spans";
 import { Unfold } from "./sequenced/unfold";
-import { Bases } from "./sequenced/versions";
 import { Writes } from "./sequenced/writes";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./server";
 
@@ -51,105 +48,74 @@ import { internalAction, internalMutation, internalQuery, mutation, query } from
 // or none, and queues each field's write for its field's sequencer. A push reads only rows no
 // other transaction writes, so pushes never conflict.
 
-const readValidator = v.object({ field: v.string(), kind: v.optional(v.any()), base: v.number() });
-
 /**
- * What each record of a device's batch gets before its handler runs, in order, as if every record
- * admitted before it settles: an answer of its own, or `null` when it is admitted and runs.
+ * A device batch's records before their handlers run, in order (D43): what each gets without
+ * running (`admit`: a receipt, an acknowledged, out-of-order or clock-refused counter), and,
+ * while the transaction holds room, the `B` of every field each admitted record's run read, as it
+ * stands once the records before it in the batch merged as they were authored, which is exactly
+ * the record rows each one's push writes when it merges (finding 62). A later record's `B` holds
+ * only while every record before it merged; past one that did not, its handler reads `ahead`.
  */
-export const admit = query({
-  args: {
-    writer: v.bytes(),
-    records: v.array(v.object({ record: v.bytes(), push: envelopeValidator })),
-  },
-  returns: v.array(v.union(v.null(), answerValidator)),
-  handler: async (ctx, { writer, records }) => {
-    const claimed = records.map((pushed) => Replicas.claim(writer, pushed));
-    const replicaId = records[0]?.push.replicaId ?? "";
-    const capabilities = await Capabilities.open(ctx.db);
-    const row = await Replicas.row(ctx.db, new Writer(Bytes.of(writer)).hex);
-    return Replicas.admit(row, (counter) => capabilities.handle(replicaId, counter), claimed).map(
-      (answered) => answered ?? null,
-    );
-  },
-});
-
-/** `B` of one field for a record queued for the sequencer. */
-export const ahead = query({
-  args: {
-    field: v.string(),
-    kind: v.optional(v.any()),
-    writer: v.bytes(),
-    base: v.number(),
-    pending: v.array(v.number()),
-  },
-  returns: baseValidator,
-  handler: async (ctx, { field, kind, writer, base, pending }) =>
-    await (await Base.open(ctx.db)).read(field, kind, Bytes.of(writer), base, pending, new Map()),
-});
-
-/**
- * The `B` of every field each record of one device batch reads, in order, in one call: each as
- * `ahead` answers it once the records before it in the batch have merged as they were authored,
- * which is exactly the record rows each one's push writes when it merges. A later record's `B`
- * holds only while every record before it merged; past one that did not, its push reads `ahead`
- * again.
- */
-export const aheads = query({
+export const prepare = query({
   args: {
     writer: v.bytes(),
     records: v.array(
-      v.object({ record: v.bytes(), pending: v.array(v.number()), reads: v.array(readValidator) }),
+      v.object({
+        record: v.bytes(),
+        push: envelopeValidator,
+        pending: v.array(v.number()),
+        rows: rowsValidator,
+        bases: basesValidator,
+      }),
     ),
   },
-  returns: v.array(v.array(baseValidator)),
+  returns: v.object({
+    answers: v.array(v.union(v.null(), answerValidator)),
+    reads: v.array(readValidator),
+  }),
   handler: async (ctx, { writer, records }) => {
-    const base = await Base.open(ctx.db);
+    const claimed = records.map((pushed) => Replicas.claim(writer, pushed));
+    const replicaId = records[0]?.push.replicaId ?? "";
+    // Before any field or receipt exists there is no secret, and nothing to seal or hand out.
+    const secret = await Secret.find(ctx.db);
+    const capabilities = secret === undefined ? undefined : new Capabilities(secret);
+    const row = await Replicas.row(ctx.db, new Writer(Bytes.of(writer)).hex);
+    const answers = Replicas.admit(
+      row,
+      (counter) => capabilities?.handle(replicaId, counter) ?? "",
+      claimed,
+    ).map((answered) => answered ?? null);
+    const base = new Base(ctx.db, secret);
     const author = new Writer(Bytes.of(writer));
+    const meter = new Meter(ctx);
     const batch = new Map<string, Batched>();
-    const out: Based[][] = [];
-    for (const { record: encoded, pending, reads } of records) {
-      const record = decodeRecord(Bytes.of(encoded));
-      const based: Based[] = [];
-      for (const read of reads)
-        based.push(await base.read(read.field, read.kind, author.bytes, read.base, pending, batch));
-      out.push(based);
-      let clock = record.clock;
-      for (const write of record.fields) {
-        const field = new TextDecoder().decode(write.field);
-        const at = reads.findIndex((read) => read.field === field);
-        const read = based[at];
-        if (read !== undefined) {
-          const key = batchedKey(record.counter, field);
-          if (read.text !== undefined) {
-            const changes = Record.parse(editBytes(write.edits));
-            batch.set(key, {
-              kind: "text",
-              pending: {
-                merged: true,
-                base: write.base,
-                clock,
-                changes,
-                removed: Diff.removed(read.text, changes),
-              },
-            });
-          } else
-            batch.set(key, {
-              kind: "state",
-              own: {
-                counter: record.counter,
-                base: write.base,
-                clock,
-                writer: author,
-                edits: write.edits,
-                fixes: read.fixes === undefined ? [] : Owns.parse(Bytes.of(read.fixes)),
-              },
-            });
-        }
-        clock += writeMinted(write);
-      }
+    const reads: Read[] = [];
+    for (const [at, { pending, rows, bases }] of records.entries()) {
+      const record = claimed[at]?.record;
+      if (answers[at] !== null || record === undefined || (await meter.spent())) break;
+      const bound = new Map(bases.map(({ ref, base: seq }) => [ref, seq]));
+      const reader = new Reads(ctx.db, base, author, bound, pending, batch);
+      const read = await reader.read(rows);
+      reads.push(read);
+      reader.merged(record, read);
     }
-    return out;
+    return { answers, reads };
+  },
+});
+
+/** The `B` of the collaborative fields of `rows` a record's handler reads. */
+export const ahead = query({
+  args: {
+    writer: v.bytes(),
+    rows: rowsValidator,
+    bases: basesValidator,
+    pending: v.array(v.number()),
+  },
+  returns: readValidator,
+  handler: async (ctx, { writer, rows, bases, pending }) => {
+    const bound = new Map(bases.map(({ ref, base }) => [ref, base]));
+    const author = new Writer(Bytes.of(writer));
+    return await new Reads(ctx.db, await Base.open(ctx.db), author, bound, pending).read(rows);
   },
 });
 
@@ -170,24 +136,40 @@ export const enqueue = mutation({
       v.object({
         field: v.string(),
         kind: v.optional(v.any()),
-        base: baseValidator,
+        /** The `B` its read handed over; absent for a field the run's insert starts. */
+        base: v.optional(baseValidator),
         written: v.any(),
       }),
     ),
     effects: v.optional(effectsValidator),
+    /** The rows the run made for the device's inserts, each under the id the replica minted. */
+    inserted: v.array(
+      v.object({ table: v.string(), id: v.string(), ordinal: v.number(), lineage: v.string() }),
+    ),
   },
   returns: answerValidator,
   handler: async (ctx, args) => {
     const writer = Bytes.of(args.writer);
-    const secret = await Secret.read(ctx.db);
+    const secret = await Secret.open(ctx.db);
     const replicas = await Replicas.open(ctx.db, secret, args);
     const answered = replicas.answer();
     if (answered !== undefined) return answered;
     const base = new Base(ctx.db, secret);
-    for (const write of args.writes) base.verify(writer, write.field, write.base);
-    const compiled = Compile.of(replicas.record, new Writer(writer), args.writes);
-    const merged = compiled.outcome === "merge";
     const hex = new Writer(writer).hex;
+    const insertions = new Insertions(ctx.db);
+    for (const { table, id, ordinal, lineage } of args.inserted)
+      await insertions.insert({ table, id, ordinal }, replicas.record.counter, hex, lineage);
+    // A field the run's insert starts, or one its read found no head of, starts empty at seq 0.
+    const fields = new Writes(ctx.db);
+    const writes: Written[] = [];
+    for (const { field, kind, base: read, written } of args.writes) {
+      if (read === undefined) await fields.create(field, kind);
+      else if (read.token === "") await fields.fresh(field, kind);
+      else base.verify(writer, field, read);
+      writes.push({ field, kind, base: read ?? Base.empty(kind), written });
+    }
+    const compiled = Compile.of(replicas.record, new Writer(writer), writes);
+    const merged = compiled.outcome === "merge";
     for (const queued of compiled.queued) {
       const record = await ctx.db.insert("records", {
         field: queued.field,
@@ -224,16 +206,41 @@ export const refuse = mutation({
   },
   returns: answerValidator,
   handler: async (ctx, args) => {
-    const replicas = await Replicas.open(ctx.db, await Secret.read(ctx.db), args);
+    const replicas = await Replicas.open(ctx.db, await Secret.open(ctx.db), args);
     return replicas.answer() ?? (await replicas.settle(args.outcome, undefined, args.error));
   },
 });
 
-/** `B` for a mutation no device ran: the field's head, with its hosted writer's queued records. */
+/**
+ * The `B` of the collaborative fields of `rows` a mutation no device ran reads: each field's head,
+ * with its hosted writer's queued records on top, so a mutation reads every hosted write committed
+ * before it; a field with no head row yet is empty at seq 0.
+ */
 export const hosted = query({
-  args: { field: v.string(), kind: v.optional(v.any()) },
-  returns: baseValidator,
-  handler: async (ctx, { field, kind }) => await new Hosted(field, kind).read(ctx.db),
+  args: { rows: rowsValidator },
+  returns: readValidator,
+  handler: async (ctx, { rows }) => {
+    const base = await Base.open(ctx.db);
+    const lineages = await new Lineage(ctx.db).of(
+      rows.map(({ table, rowId }) => ({ table, id: rowId })),
+    );
+    return await Promise.all(
+      rows.map(async ({ table, rowId, fields }, at) => {
+        const lineage = lineages[at] ?? rowId;
+        return {
+          table,
+          rowId,
+          lineage,
+          fields: await Promise.all(
+            fields.map(async ({ field, kind }) => {
+              const ref = Lineage.ref(table, lineage, field);
+              return { field, ref, base: await new Hosted(ref, kind).read(ctx.db, base) };
+            }),
+          ),
+        };
+      }),
+    );
+  },
 });
 
 /**
@@ -241,10 +248,42 @@ export const hosted = query({
  * under the field's hosted writer.
  */
 export const write = mutation({
-  args: { field: v.string(), kind: v.optional(v.any()), base: baseValidator, written: v.any() },
-  returns: v.union(v.literal("merge"), v.literal("none")),
-  handler: async (ctx, { field, kind, base, written }) =>
-    await new Hosted(field, kind).write(ctx, base, written),
+  args: {
+    writes: v.array(
+      v.object({
+        field: v.string(),
+        kind: v.optional(v.any()),
+        /** The `B` its read handed over; absent for a field this mutation's insert starts. */
+        base: v.optional(baseValidator),
+        written: v.any(),
+      }),
+    ),
+  },
+  returns: v.null(),
+  handler: async (ctx, { writes }) => {
+    const base = new Base(ctx.db, await Secret.open(ctx.db));
+    const fields = new Writes(ctx.db);
+    for (const { field, kind, base: read, written } of writes) {
+      if (read === undefined) await fields.create(field, kind);
+      else if (read.token === "") await fields.fresh(field, kind);
+      await new Hosted(field, kind).write(ctx, base, read ?? Base.empty(kind), written);
+    }
+    return null;
+  },
+});
+
+/** Each row's lineage id, which names it inside collaborative values and names its fields. */
+export const lineages = query({
+  args: { rows: v.array(v.object({ table: v.string(), id: v.string() })) },
+  returns: v.array(v.string()),
+  handler: async (ctx, { rows }) => await new Lineage(ctx.db).of(rows),
+});
+
+/** The hosted id each lineage id names, or `null` for one no replay has inserted yet. */
+export const named = query({
+  args: { rows: v.array(v.object({ table: v.string(), lineage: v.string() })) },
+  returns: v.array(v.union(v.string(), v.null())),
+  handler: async (ctx, { rows }) => await new Lineage(ctx.db).hosted(rows),
 });
 
 // The sequencer's driver (protocol §4.2, `Driver`): one action places every field's queue in
@@ -374,28 +413,57 @@ export const disclose = query({
 });
 
 /**
- * Each named field as a hosted read renders it, read through the page that discloses it: the head's
- * seq, its capability for `identity`, and its value (a text's copy, any other kind's state
- * rendered), or `null` for a field with no head. It reads each field's head row, so a page whose
- * run read a field runs again when the field's sequencer moves it.
+ * The collaborative fields of `rows` as a hosted read renders them: each row's lineage, and each
+ * field's `fieldRef`, its head's seq, the capability for `identity` a page that reads it discloses
+ * (§3.6), and its value (a text's copy, any other kind's state rendered); a field with no head row
+ * yet renders nothing. It reads each field's head row, so a page whose run read a field runs again
+ * whenever the field's sequencer moves it.
  */
 export const render = query({
-  args: { fields: v.array(v.string()), identity: v.optional(v.string()) },
+  args: { rows: rowsValidator, identity: v.optional(v.string()) },
   returns: v.array(
-    v.union(v.null(), v.object({ seq: v.number(), cap: v.string(), value: v.any() })),
+    v.object({
+      lineage: v.string(),
+      fields: v.array(
+        v.object({
+          field: v.string(),
+          ref: v.string(),
+          seq: v.optional(v.number()),
+          cap: v.optional(v.string()),
+          value: v.optional(v.any()),
+        }),
+      ),
+    }),
   ),
-  handler: async (ctx, { fields, identity }) => {
+  handler: async (ctx, { rows, identity }) => {
     const heads = new Fields(ctx.db);
-    const capabilities = await Capabilities.open(ctx.db);
+    // A field with no head yet discloses nothing to follow, and before any field exists there is
+    // no secret to seal a capability with.
+    const secret = await Secret.find(ctx.db);
+    const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     const render = new Render(ctx.db);
+    const lineages = await new Lineage(ctx.db).of(
+      rows.map(({ table, rowId }) => ({ table, id: rowId })),
+    );
     return await Promise.all(
-      fields.map(async (field) => {
-        const doc = await heads.row(field);
-        if (doc === null) return null;
+      rows.map(async ({ table, rowId, fields }, at) => {
+        const lineage = lineages[at] ?? rowId;
         return {
-          seq: doc.seq,
-          cap: capabilities.cap(identity, field, doc.seq),
-          value: await render.value(doc),
+          lineage,
+          fields: await Promise.all(
+            fields.map(async ({ field }) => {
+              const ref = Lineage.ref(table, lineage, field);
+              const doc = await heads.row(ref);
+              if (doc === null || capabilities === undefined) return { field, ref };
+              return {
+                field,
+                ref,
+                seq: doc.seq,
+                cap: capabilities.cap(identity, ref, doc.seq),
+                value: await render.value(doc),
+              };
+            }),
+          ),
         };
       }),
     );
@@ -606,39 +674,7 @@ export const create = mutation({
   args: { field: v.string(), kind: v.optional(v.any()) },
   returns: v.null(),
   handler: async (ctx, { field, kind }) => {
-    if ((await new Fields(ctx.db).row(field)) !== null) return null;
-    const head = {
-      field,
-      seq: 0,
-      count: 0,
-      initial: 0,
-      prior: 0,
-      pages: 0,
-      written: 0,
-      reused: 0,
-      stored: 0,
-      dropped: 0,
-      holds: 0,
-      floor: 0,
-      clock: 0,
-    };
-    if (kind === undefined || kind.kind === "text") {
-      await ctx.db.insert("heads", {
-        ...head,
-        spans: { batches: 0, weight: 0, bases: [{ seq: 0, batch: 0 }] },
-      });
-      await new Spans(ctx.db, field).base(0, 0, "");
-    } else {
-      const bytes = await new Bases(ctx.db, field, kind).create();
-      await ctx.db.insert("heads", {
-        ...head,
-        kind,
-        state: { weight: 0, bases: [{ seq: 0, bytes }], fixed: 0 },
-      });
-    }
-    await Secret.open(ctx.db);
-    if ((await ctx.db.query("sequencers").first()) === null)
-      await ctx.db.insert("sequencers", { running: false, term: 0 });
+    await new Writes(ctx.db).create(field, kind);
     return null;
   },
 });

@@ -1,10 +1,14 @@
 import { EmbeddedInvariantError } from "../../lib/error";
+import type { Kind } from "../../sequence/schema";
 import { Page, type Tree } from "../../sequence/text/pages";
 import type { Meter } from "../meter";
 import type { MutationCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Fields, type Head } from "./fields";
+import { Secret } from "./secret";
+import { Spans } from "./spans";
 import { TreeWrites } from "./treewrites";
+import { Bases } from "./versions";
 
 /** What a batch, a seed or a collection writes of a field's pages and log. */
 export class Writes extends Fields {
@@ -13,6 +17,56 @@ export class Writes extends Fields {
 
   constructor(protected override readonly db: MutationCtx["db"]) {
     super(db);
+  }
+
+  /**
+   * Start a field of `kind` (a text when absent), once: its head at seq 0, empty, and the driver
+   * row and secret every field shares.
+   */
+  async create(field: string, kind: Kind | undefined): Promise<boolean> {
+    if ((await this.row(field)) !== null) return false;
+    const head = {
+      field,
+      seq: 0,
+      count: 0,
+      initial: 0,
+      prior: 0,
+      pages: 0,
+      written: 0,
+      reused: 0,
+      stored: 0,
+      dropped: 0,
+      holds: 0,
+      floor: 0,
+      clock: 0,
+    };
+    if (kind === undefined || kind.kind === "text") {
+      await this.db.insert("heads", {
+        ...head,
+        spans: { batches: 0, weight: 0, bases: [{ seq: 0, batch: 0 }] },
+      });
+      await new Spans(this.db, field).base(0, 0, "");
+    } else {
+      const bytes = await new Bases(this.db, field, kind).create();
+      await this.db.insert("heads", {
+        ...head,
+        kind,
+        state: { weight: 0, bases: [{ seq: 0, bytes }], fixed: 0 },
+      });
+    }
+    await Secret.open(this.db);
+    if ((await this.db.query("sequencers").first()) === null)
+      await this.db.insert("sequencers", { running: false, term: 0 });
+    return true;
+  }
+
+  /**
+   * Start a field a write's unsealed `B` names (`Base.empty`): the `B` of a field with no head,
+   * which holds only while none exists.
+   */
+  async fresh(field: string, kind: Kind | undefined): Promise<void> {
+    if (!(await this.create(field, kind)))
+      throw new EmbeddedInvariantError(`sequencer: an empty base for ${field}, which has a head`);
   }
 
   /** The field's head tree, whose pages `pages` writes. */

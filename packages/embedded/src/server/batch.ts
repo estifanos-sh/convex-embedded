@@ -1,0 +1,132 @@
+import { type Infer, v } from "convex/values";
+
+import { answerValidator } from "../component/sequenced/answers";
+import type { Envelope } from "../component/sequenced/claim";
+import { basesValidator, readValidator } from "../component/sequenced/reads";
+import { revisionValidator } from "../contract/revision";
+import { decodeRecord } from "../sequence/op";
+import { changeValidator } from "../component/model";
+
+/**
+ * A runtime identity as every request carries it. The contract id is any string here, so a
+ * replica built against another contract reaches the handler, where `currentRuntime` answers it
+ * `EMBEDDED_PROTOCOL_MISMATCH` rather than an untyped argument error.
+ */
+export const runtimeRequestValidator = v.object({
+  schemaHash: v.string(),
+  moduleGraphHash: v.string(),
+  contractId: v.string(),
+});
+
+/**
+ * One record of a device's batch (protocol §3.1, D43): the replicated mutation its device ran and
+ * its arguments (hosted ids), the record's bytes (its counter, its first clock and each
+ * collaborative field it wrote, by `fieldRef`, with the seq it stood on and its edits), and what
+ * the run did besides that the deployment's run must match or answer.
+ */
+export const pushedValidator = v.object({
+  functionName: v.string(),
+  args: v.any(),
+  record: v.bytes(),
+  logicalFingerprint: v.string(),
+  idPaths: v.optional(v.any()),
+  mutationTime: v.number(),
+  randomSeed: v.string(),
+  /** The rows it inserted, in order, each with the id the device minted for it. */
+  inserts: v.array(
+    v.object({ ordinal: v.number(), table: v.string(), localId: v.optional(v.string()) }),
+  ),
+  /** One ordinal a function it scheduled, and an upload URL it made. */
+  schedules: v.array(v.object({ ordinal: v.number() })),
+  uploads: v.array(v.object({ ordinal: v.number() })),
+  revisionCheckpoints: v.array(
+    v.union(
+      v.object({
+        ordinal: v.number(),
+        operation: v.union(v.literal("create"), v.literal("retain")),
+        table: v.string(),
+        rowId: v.string(),
+      }),
+      // A restore of a refused write carries the revision its device restored: the deployment
+      // never holds a write it denied.
+      v.object({
+        ordinal: v.number(),
+        operation: v.literal("restore"),
+        table: v.string(),
+        rowId: v.string(),
+        revision: revisionValidator,
+      }),
+    ),
+  ),
+  /** The replica's merged records still pending: what each field's `B` folds on. */
+  pending: v.array(v.number()),
+  /** The rows whose collaborative fields its run read or wrote, by hosted id. */
+  reads: v.array(v.object({ table: v.string(), rowId: v.string() })),
+  /** The seq each collaborative field its run read stood at, by `fieldRef`. */
+  bases: basesValidator,
+  /** The rows its run wrote, which the answer carries as the deployment holds them. */
+  written: v.array(v.object({ table: v.string(), rowId: v.string() })),
+});
+export type Pushed = Infer<typeof pushedValidator>;
+
+/** A device's batch: its replica, the newest counter whose answer it holds, and its records. */
+export const batchValidator = v.object({
+  kind: v.literal("batch"),
+  deployment: v.string(),
+  replicaId: v.string(),
+  runtime: runtimeRequestValidator,
+  acked: v.number(),
+  records: v.array(pushedValidator),
+});
+export type Batch = Infer<typeof batchValidator>;
+
+/** A record's answer: its settlement or refusal, and the rows it wrote as the deployment holds them. */
+export const recordAnswerValidator = v.object({
+  ...answerValidator.fields,
+  rows: v.array(changeValidator),
+});
+export type RecordAnswer = Infer<typeof recordAnswerValidator>;
+
+/** What a replicated mutation's replay carries under its reserved argument. */
+export const replayValidator = v.object({
+  deployment: v.string(),
+  replicaId: v.string(),
+  contractId: v.string(),
+  acked: v.number(),
+  /** The record as its device pushed it, but its arguments, which the call itself carries. */
+  pushed: pushedValidator.omit("args"),
+  /** Each read row's `B`, as the batch's prepare read it ahead, while it holds. */
+  ahead: v.optional(readValidator),
+});
+export type Replay = Infer<typeof replayValidator>;
+
+/**
+ * What a record's claim names (§P6): the mutation, as the record and its envelope carry it. A
+ * resend of one counter with any of it changed is another claim.
+ */
+export class Envelopes {
+  static of(
+    this: void,
+    deployment: string,
+    replicaId: string,
+    contractId: string,
+    pushed: Pushed,
+  ): Envelope {
+    return {
+      deployment,
+      replicaId,
+      mutationId: decodeRecord(new Uint8Array(pushed.record)).counter,
+      logicalFingerprint: pushed.logicalFingerprint,
+      runtime: contractId,
+      functionName: pushed.functionName,
+      args: pushed.args,
+      idPaths: pushed.idPaths ?? null,
+      mutationTime: pushed.mutationTime,
+      randomSeed: new TextEncoder().encode(pushed.randomSeed).slice().buffer,
+      localSchedules: pushed.schedules,
+      uploads: pushed.uploads,
+      revisionCheckpoints: pushed.revisionCheckpoints,
+      inserts: pushed.inserts,
+    };
+  }
+}

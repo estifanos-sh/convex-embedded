@@ -31,7 +31,8 @@ import {
 } from "./query";
 import type { Read } from "./reads";
 import { StartCursor } from "./start";
-import { identityAttribute, runtimeRequestValidator } from "./replay";
+import { runtimeRequestValidator } from "./batch";
+import { Identities } from "./identities";
 
 /** Rows per page: a page, opened or re-run, past twice this splits into pieces of this. */
 export const PAGE_ROWS = WIRE_PAGE_ROWS;
@@ -248,9 +249,9 @@ export class Page {
       });
     }
     currentRuntime(request.runtime);
-    const identity = await identityAttribute(ctx);
+    const identity = await Identities.of(ctx);
     return {
-      ...(identity === null ? {} : { identity }),
+      ...(identity === undefined ? {} : { identity }),
       replicaId: request.replicaId,
       epoch: request.epoch,
     };
@@ -692,34 +693,6 @@ export class Page {
       return { pageId, split: true };
     }
     return await this.answer(ctx, request.runtime, pageId, run, input.members, prior, removed);
-  }
-
-  /**
-   * The collaborative fields of each row the page a history read names holds now, by row: the
-   * page's query runs as its watch runs it, so a read answers only what the reader's identity may
-   * read now, whichever page of a paginated query it is.
-   */
-  async holds(
-    ctx: Reader,
-    scope: { replicaId: string; epoch: number; pageId: string },
-  ): Promise<ReadonlyMap<string, readonly string[]>> {
-    if (ReplicaId.decode(scope.replicaId) === undefined) return new Map();
-    const identity = await identityAttribute(ctx);
-    const [page] = await ctx.runQuery(this.installation.component.rows.read, {
-      ...(identity === null ? {} : { identity }),
-      replicaId: scope.replicaId,
-      epoch: scope.epoch,
-      pageIds: [scope.pageId],
-    });
-    if (page === null || page === undefined) return new Map();
-    const pieces = await this.pieces(ctx, Page.span(page), page.rows, MAX_PIECES);
-    return new Map(
-      pieces.flatMap((piece) =>
-        "run" in piece
-          ? piece.run.rows.map((row) => [memberKey(row.table, row.rowId), row.mergeFields] as const)
-          : [],
-      ),
-    );
   }
 
   /** The span a held page covers. */

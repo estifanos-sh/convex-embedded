@@ -62,21 +62,21 @@ export const mergeCheckpointManifestValidator = v.object({
 });
 
 /**
- * A field's manifest as a page carries it, read from its row alone. `lineage` is the field's
- * canonical lineage key: the key the deployment recorded first, which every replica scopes the
- * field's identities by. `latestCursor` is the commit of its newest group: a replica that has
- * accepted the field through it holds every group, and any other pulls the history it lacks. A
- * `lazy` entry is a field the query did not disclose: kind and lineage alone, so a replica can
- * hold the field.
+ * A field's manifest as a page carries it (protocol §3.6): its `fieldRef`, which names the field
+ * for its life and every record and entry of it, and, for a field the page's run read, the seq its
+ * head stood at and the capability the page discloses, from which a replica follows its feed or
+ * opens its snapshot. A `lazy` entry is a field the query did not disclose: kind and ref alone, so
+ * a replica can hold the field and nothing of it.
  */
 export const pullMergeValidator = v.object({
   table: v.string(),
   rowId: v.string(),
   field: v.string(),
   kind: mergeKindValidator,
-  lineage: v.bytes(),
+  ref: v.string(),
   lazy: v.literal(true).optional(),
-  latestCursor: v.int64().optional(),
+  seq: v.number().optional(),
+  cap: v.string().optional(),
 });
 
 /**

@@ -9,8 +9,7 @@ export class Allocations {
   private readonly ids: string[] = [];
 
   constructor(
-    private readonly mutationId: string,
-    private readonly expected: ReadonlyArray<{ mutationId: string; ordinal: number }>,
+    private readonly expected: ReadonlyArray<{ ordinal: number }>,
     private readonly code: string,
     private readonly message: string,
   ) {}
@@ -24,10 +23,7 @@ export class Allocations {
   finish(): void {
     const matched =
       this.expected.length === this.ids.length &&
-      this.expected.every(
-        (reference, ordinal) =>
-          reference.mutationId === this.mutationId && reference.ordinal === ordinal,
-      );
+      this.expected.every((reference, ordinal) => reference.ordinal === ordinal);
     if (!matched) throw new ConvexError({ code: this.code, message: this.message });
   }
 

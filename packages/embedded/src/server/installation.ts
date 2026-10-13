@@ -2,6 +2,8 @@ import type { EmbeddedSchema, EmbeddedSchemaPlacements } from "../schema/define"
 import type { DefineEmbeddedOptions, EmbeddedComponent, MergeFields } from "./define";
 import type { FunctionManifest } from "./query";
 import { Walk } from "../schema/id";
+import type { Kind } from "../sequence/schema";
+import { Kinds } from "./kinds";
 
 /**
  * What one embedded application's server functions read about it: its component, the bundler's
@@ -14,6 +16,8 @@ export class Installation {
   readonly tableNames: string[];
   /** The collaborative fields of each replicated table, by name. */
   readonly mergeFields: MergeFields;
+  /** Each collaborative field's kind as the sequenced engine reads it, by table and name. */
+  readonly kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>;
   readonly placements: EmbeddedSchemaPlacements;
   /** Each replicated table's indexes, by name, with the fields each orders by. */
   readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
@@ -43,6 +47,12 @@ export class Installation {
           ? []
           : [[table.name, new Map(table.mergeFields.map((field) => [field.field, field]))]],
       ),
+    );
+    this.kinds = new Map(
+      [...this.mergeFields].map(([table, fields]) => [
+        table,
+        new Map([...fields].map(([field, definition]) => [field, Kinds.of(definition)])),
+      ]),
     );
     this.walks = new Map(
       storeSchema.tables.map((table) => [table.name, Walk.compile(table.document)]),

@@ -417,7 +417,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replicaId: string;
                 replicaRoot: string;
                 runtime: {
-                  contractId: "sha256:8fba693d62db824e410c1ebf462d55e3f2a414496def43471481b89e57da5820";
+                  contractId: "sha256:a6cb344607813420bf84451f1c761b8127d42bd1e1c749ffab646609806e2536";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -469,7 +469,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:8fba693d62db824e410c1ebf462d55e3f2a414496def43471481b89e57da5820";
+                  contractId: "sha256:a6cb344607813420bf84451f1c761b8127d42bd1e1c749ffab646609806e2536";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -1037,27 +1037,32 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
-          base: number;
-          field: string;
+          bases: Array<{ base: number; ref: string }>;
           pending: Array<number>;
-          writer: ArrayBuffer;
-        },
-        { needs: number; text: string; token: string },
-        Name
-      >;
-      aheads: FunctionReference<
-        "query",
-        "internal",
-        {
-          records: Array<{
-            base: number;
-            field: string;
-            pending: Array<number>;
-            record: ArrayBuffer;
+          rows: Array<{
+            fields: Array<{ field: string; kind?: any }>;
+            rowId: string;
+            table: string;
           }>;
           writer: ArrayBuffer;
         },
-        Array<{ needs: number; text: string; token: string }>,
+        Array<{
+          fields: Array<{
+            base: {
+              base: number;
+              fixes?: ArrayBuffer;
+              needs: number;
+              state?: ArrayBuffer;
+              text?: string;
+              token: string;
+            };
+            field: string;
+            ref: string;
+          }>;
+          lineage: string;
+          rowId: string;
+          table: string;
+        }>,
         Name
       >;
       close: FunctionReference<
@@ -1070,7 +1075,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       create: FunctionReference<
         "mutation",
         "internal",
-        { field: string },
+        { field: string; kind?: any },
         null,
         Name
       >;
@@ -1086,8 +1091,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           acked: number;
-          base: { needs: number; text: string; token: string };
-          field: string;
+          effects?: {
+            inserts: Array<{ id: string; ordinal: number; table: string }>;
+            revisions: Array<{ ordinal: number; revId: string }>;
+            schedules: Array<{ id: string; ordinal: number }>;
+            uploads: Array<{ ordinal: number; url: string }>;
+          };
+          inserted: Array<{
+            id: string;
+            lineage: string;
+            ordinal: number;
+            table: string;
+          }>;
           push: {
             args: any;
             deployment: string;
@@ -1106,9 +1121,34 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           };
           record: ArrayBuffer;
           writer: ArrayBuffer;
-          written: string;
+          writes: Array<{
+            base?: {
+              base: number;
+              fixes?: ArrayBuffer;
+              needs: number;
+              state?: ArrayBuffer;
+              text?: string;
+              token: string;
+            };
+            field: string;
+            kind?: any;
+            written: any;
+          }>;
         },
         {
+          clock?: number;
+          effects?: {
+            inserts: Array<{ id: string; ordinal: number; table: string }>;
+            revisions: Array<{ ordinal: number; revId: string }>;
+            schedules: Array<{ id: string; ordinal: number }>;
+            uploads: Array<{ ordinal: number; url: string }>;
+          };
+          error?: {
+            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+            data?: any;
+            reason?: string;
+            refusal?: "limitExceeded";
+          };
           handle?: string;
           outcome:
             | "merge"
@@ -1146,8 +1186,44 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       hosted: FunctionReference<
         "query",
         "internal",
-        { field: string },
-        { needs: number; seq: number; text: string; token: string },
+        {
+          rows: Array<{
+            fields: Array<{ field: string; kind?: any }>;
+            rowId: string;
+            table: string;
+          }>;
+        },
+        Array<{
+          fields: Array<{
+            base: {
+              base: number;
+              fixes?: ArrayBuffer;
+              needs: number;
+              state?: ArrayBuffer;
+              text?: string;
+              token: string;
+            };
+            field: string;
+            ref: string;
+          }>;
+          lineage: string;
+          rowId: string;
+          table: string;
+        }>,
+        Name
+      >;
+      lineages: FunctionReference<
+        "query",
+        "internal",
+        { rows: Array<{ id: string; table: string }> },
+        Array<string>,
+        Name
+      >;
+      named: FunctionReference<
+        "query",
+        "internal",
+        { rows: Array<{ lineage: string; table: string }> },
+        Array<string | null>,
         Name
       >;
       open: FunctionReference<
@@ -1171,6 +1247,89 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Name
       >;
+      prepare: FunctionReference<
+        "query",
+        "internal",
+        {
+          records: Array<{
+            bases: Array<{ base: number; ref: string }>;
+            pending: Array<number>;
+            push: {
+              args: any;
+              deployment: string;
+              functionName: string;
+              idPaths: any;
+              inserts: any;
+              localSchedules: any;
+              logicalFingerprint: string;
+              mutationId: number;
+              mutationTime: number;
+              randomSeed: ArrayBuffer;
+              replicaId: string;
+              revisionCheckpoints: any;
+              runtime: string;
+              uploads: any;
+            };
+            record: ArrayBuffer;
+            rows: Array<{
+              fields: Array<{ field: string; kind?: any }>;
+              rowId: string;
+              table: string;
+            }>;
+          }>;
+          writer: ArrayBuffer;
+        },
+        {
+          answers: Array<null | {
+            clock?: number;
+            effects?: {
+              inserts: Array<{ id: string; ordinal: number; table: string }>;
+              revisions: Array<{ ordinal: number; revId: string }>;
+              schedules: Array<{ id: string; ordinal: number }>;
+              uploads: Array<{ ordinal: number; url: string }>;
+            };
+            error?: {
+              code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+              data?: any;
+              reason?: string;
+              refusal?: "limitExceeded";
+            };
+            handle?: string;
+            outcome:
+              | "merge"
+              | "head"
+              | "none"
+              | "rejected"
+              | "limitExceeded"
+              | "reclaimed"
+              | "acked"
+              | "out-of-order"
+              | "clock";
+            readyThrough: number;
+            seq: number;
+          }>;
+          reads: Array<
+            Array<{
+              fields: Array<{
+                base: {
+                  base: number;
+                  fixes?: ArrayBuffer;
+                  needs: number;
+                  state?: ArrayBuffer;
+                  text?: string;
+                  token: string;
+                };
+                field: string;
+                ref: string;
+              }>;
+              lineage: string;
+              rowId: string;
+              table: string;
+            }>
+          >;
+        },
+        Name
+      >;
       read: FunctionReference<
         "query",
         "internal",
@@ -1183,7 +1342,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           acked: number;
-          field: string;
+          error?: {
+            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+            data?: any;
+            reason?: string;
+            refusal?: "limitExceeded";
+          };
           outcome: "rejected" | "limitExceeded";
           push: {
             args: any;
@@ -1205,6 +1369,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           writer: ArrayBuffer;
         },
         {
+          clock?: number;
+          effects?: {
+            inserts: Array<{ id: string; ordinal: number; table: string }>;
+            revisions: Array<{ ordinal: number; revId: string }>;
+            schedules: Array<{ id: string; ordinal: number }>;
+            uploads: Array<{ ordinal: number; url: string }>;
+          };
+          error?: {
+            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+            data?: any;
+            reason?: string;
+            refusal?: "limitExceeded";
+          };
           handle?: string;
           outcome:
             | "merge"
@@ -1219,6 +1396,29 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           readyThrough: number;
           seq: number;
         },
+        Name
+      >;
+      render: FunctionReference<
+        "query",
+        "internal",
+        {
+          identity?: string;
+          rows: Array<{
+            fields: Array<{ field: string; kind?: any }>;
+            rowId: string;
+            table: string;
+          }>;
+        },
+        Array<{
+          fields: Array<{
+            cap?: string;
+            field: string;
+            ref: string;
+            seq?: number;
+            value?: any;
+          }>;
+          lineage: string;
+        }>,
         Name
       >;
       seed: FunctionReference<
@@ -1250,11 +1450,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          base: { needs: number; seq: number; text: string; token: string };
-          field: string;
-          written: string;
+          writes: Array<{
+            base?: {
+              base: number;
+              fixes?: ArrayBuffer;
+              needs: number;
+              state?: ArrayBuffer;
+              text?: string;
+              token: string;
+            };
+            field: string;
+            kind?: any;
+            written: any;
+          }>;
         },
-        "merge" | "none",
+        null,
         Name
       >;
     };
