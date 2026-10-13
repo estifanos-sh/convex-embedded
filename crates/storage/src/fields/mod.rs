@@ -59,11 +59,14 @@ pub enum Fed {
 
 /// The replica's records in flight: sent and not yet resolved (a merged one until the feed
 /// brings its entry, any other until its answer settles it), and authored but held for the next
-/// batch.
+/// batch, with the first of those whose field moved under it (another writer's entry merged
+/// since it was authored), from which a runtime that re-runs held handlers withdraws and authors
+/// again.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Flight {
     pub sent: Vec<u64>,
     pub unsent: Vec<u64>,
+    pub moved: Option<u64>,
 }
 
 /// The replica as its records name it: its writer, the counter its next record takes, and the

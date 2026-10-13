@@ -621,6 +621,31 @@ impl Text {
         Ok(true)
     }
 
+    /// Pending record `counter`, never sent, leaves the overlay: the overlay is rebuilt from the
+    /// canonical text and the records still pending. Its events stay in the log, unreached,
+    /// until the next re-root drops them. Answers whether it was pending here.
+    pub(crate) fn withdraw(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        staged: &mut Writes,
+        counter: u64,
+    ) -> Result<bool, StorageError> {
+        let Some(held) = self.meta.pending.remove(&counter) else {
+            return Ok(false);
+        };
+        self.meta.own.retain(|_, (last, _)| *last != held.last);
+        self.reauthored.remove(&counter);
+        self.meta.dirty = true;
+        if self.meta.pending.is_empty() {
+            self.repair(keys, prefix, staged)?;
+        } else {
+            let canonical = self.copy_text(keys)?;
+            self.reset(keys, prefix, canonical);
+        }
+        Ok(true)
+    }
+
     /// With nothing pending the overlay is the canonical state, and the events' only use,
     /// rebasing pending records, is gone: the canonical text becomes the events' root, as a
     /// snapshot is (§4.1), and the stored events are dropped. A prediction that parted from the

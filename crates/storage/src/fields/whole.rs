@@ -304,6 +304,23 @@ impl Whole {
         Ok(true)
     }
 
+    /// Pending record `counter`, never sent, leaves the pending set and the overlay. Answers
+    /// whether it was pending here.
+    pub(crate) fn withdraw(
+        &mut self,
+        prefix: &Prefix,
+        staged: &mut Writes,
+        writer: Option<Writer>,
+        counter: u64,
+    ) -> Result<bool, StorageError> {
+        if self.meta.pending.remove(&counter).is_none() {
+            return Ok(false);
+        }
+        self.forget(prefix, staged);
+        self.view = self.fold(writer, &|_| true)?.0;
+        Ok(true)
+    }
+
     /// Drops what no branch can start from again: the bases below the floor and the entries at
     /// or below it, and the refusals no pending record stands on.
     fn forget(&mut self, prefix: &Prefix, staged: &mut Writes) {

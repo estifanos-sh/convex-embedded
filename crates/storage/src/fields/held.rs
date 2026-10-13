@@ -143,6 +143,21 @@ impl Held {
         }
     }
 
+    /// Pending record `counter`, never sent, leaves the overlay.
+    pub(crate) fn withdraw(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        staged: &mut Writes,
+        writer: Option<Writer>,
+        counter: u64,
+    ) -> Result<bool, StorageError> {
+        match self {
+            Self::Text(text) => text.withdraw(keys, prefix, staged, counter),
+            Self::Whole(whole) => whole.withdraw(prefix, staged, writer, counter),
+        }
+    }
+
     /// One feed answer page.
     pub(crate) fn answer(
         &mut self,

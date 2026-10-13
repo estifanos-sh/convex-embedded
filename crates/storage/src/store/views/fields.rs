@@ -61,6 +61,12 @@ impl Fields<'_> {
         self.store.lock().fields_flight()
     }
 
+    /// Every unsent record from `from` on leaves the overlay, as though its mutation had not run,
+    /// so a runtime that re-runs held handlers at send authors each again in order.
+    pub fn withdraw(&self, from: u64) -> Result<(), StorageError> {
+        self.store.lock().fields_withdraw(from)
+    }
+
     /// Author on send (§4.4): every unsent record, oldest first, now sent.
     pub fn batch(&self) -> Result<Vec<Record>, StorageError> {
         self.store.lock().fields_batch()

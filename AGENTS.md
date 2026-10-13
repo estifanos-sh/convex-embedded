@@ -298,8 +298,8 @@ it, per kind:
 | `tree`              | an array of plain objects with `children`                                    | each node carries `_id` and nests its children under the reserved key `children`: the list law per sibling array, where a node whose parent changed is a move under its new parent, and a dropped `_id` retracts its subtree                                                                                                                                                              |
 
 This diff law has two implementations, held to one output byte for byte: the device's, in Rust
-(`crates/storage/src/field/write.rs`), which its commit runs against the field it holds, and the
-deployment's, in TypeScript (`packages/embedded/src/merge/nested.ts`, `diff.ts`, `myers.ts`,
+(`crates/sequence/src/diff.rs`), which the device's field store (`crates/storage/src/fields`) runs
+against the overlay it holds when a mutation authors its record, and the deployment's, in TypeScript (`packages/embedded/src/merge/nested.ts`, `diff.ts`, `myers.ts`,
 `patch.ts`), which compiles a replay to verify it (Exactness, below). A change to either is a change
 to both, and the generative write-parity harness kept beside the repository's audits compares them
 before it lands.
@@ -447,19 +447,17 @@ checked at runtime as well as by brand; one from another field, container, or ki
   replays run in order, so the replay that inserts a row it names always runs first.
 - Owner: a device replica's owner is its identity key and its replica root, the replica id its
   partition was first minted with, which a reclaim's fresh replica id keeps (`ReplicaRecord`).
-  A push carries both ids. The first effect an actor lands binds it to its field and to the
-  pushing replica's owner, in that transaction; a push authoring as an actor another owner holds,
-  or one bound with no owner (the hosted writer), is `EMBEDDED_INADMISSIBLE` `actorMismatch`. The
-  first insert under an id prefix binds the prefix to its owner the same way, and a replay
-  claiming an id under another owner's prefix, a lineage another row holds, or a counter another
-  row holds, is `EMBEDDED_INVALID_ARGUMENT`. So a reclaim leaves every actor and prefix authoring,
-  a rejected group's writer moves to a fresh actor its owner binds, and two signed-out replicas
-  never share an owner.
-- Field scope: a group belongs to one field, named by its lineage, and an actor writes one field.
-  Every group frame names its field's canonical lineage key. A token from another
-  field is `scopeMismatch`, a forged one `unknownIdentity` or `unknownGroup`, and every ingest path
-  refuses a frame whose lineage key is not its field's canonical key as `foreignField`, including a
-  group delivered to the wrong field before its own.
+  A replica writes every field as one writer, `0x01 ‖ H(author, lp(deployment) ‖ lp(replicaId))`
+  cut to 16 bytes (`Writer::replica`): its one counter numbers its records and its one clock names
+  the scalars and items they mint, across its fields. The deployment's writer (`0x02`) names Head
+  outcomes and hosted writes, and no replica writes as it. The first insert under an id prefix
+  binds the prefix to its owner, and a replay claiming an id under another owner's prefix, a
+  lineage another row holds, or a counter another row holds, is `EMBEDDED_INVALID_ARGUMENT`. So a
+  reclaim leaves every prefix authoring, and two signed-out replicas never share an owner.
+- Field scope: a record names each field it writes (its `fieldRef`), and one record writes
+  several fields under one counter. A feed or a snapshot answers one field: the device applies an
+  entry only to the field whose feed delivered it, checks every op's expected ids and the field's
+  root after each answer page, and installs a snapshot of a field whose page does not hold.
 - Identity partition: a device keeps one partition per authenticated user and one signed out,
   each a replica of its own (its `replicaId`, rows, id mappings and copy of every field). Signing
   in, switching user or signing out moves the device to that user's partition and leaves the
@@ -594,10 +592,10 @@ checked at runtime as well as by brand; one from another field, container, or ki
   counts them (`runtime/meter.ts`), and refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with
   Convex's own text as its message. Both meters read the generated `LIMITS` and one table of
   Convex's refusal text (`lib/limit.ts`).
-- Widths: an operation identity is its group's 24 bytes and a 16-bit ordinal (26 bytes), and a
-  scalar identity that and a 16-bit offset (28 bytes); every identity token carries them whole. A
-  list item's or tree node's `_id` is its creating operation's 26 bytes, base64url without
-  padding: opaque, naming no actor, and written back only as it was read.
+- Widths: a writer is a namespace byte and a 16-byte author (17 bytes); a record is its writer
+  and the replica's counter, and a scalar, list item or tree node its writer and the replica's
+  clock (25 bytes each), with no ordinal or offset. A list item's or tree node's `_id` is its 25
+  bytes, base64url without padding: opaque, and written back only as it was read.
 
 ### Admission laws
 
@@ -782,14 +780,12 @@ name only the collaborative fields its handler read without writing.
 ### Read cost laws
 
 A text read costs what it returns. A page, range, point, position or mark-slot read spends work
-bounded by the scalars and runs it returns, the mark windows that cover or open inside it, and a
-logarithmic index factor; a value read costs the visible text. Neither grows with the text's
+bounded by the scalars and runs it returns, the marks held with them, and a logarithmic index
+factor; a value read costs the visible text. Neither grows with the text's
 length elsewhere, its hidden or retracted history, or marks elsewhere, on the device engine and
-the deployment. The device store reads a field only as an edit does, through the engine: the
-`locate` an edit anchors at and the map, sequence and tree listings a document diff reads as its
-base. A mark's window is indexed by its
-frozen boundary scalars in document order, which no later edit reorders, so no read rebuilds a
-plan of every mark.
+the deployment. The device store reads a plain text's overlay resident and its canonical text from
+its copy, and holds a field of any other kind whole, within the inline bounds. A rich read reads
+the marks held with the runs it returns, and none elsewhere.
 
 ### Errors
 

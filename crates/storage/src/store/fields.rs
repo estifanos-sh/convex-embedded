@@ -325,16 +325,60 @@ impl Txn<'_> {
 
     pub(crate) fn fields_flight(&self) -> Result<Flight, StorageError> {
         let identity = self.identity();
-        self.fields_run(&mut |_, keys, _| {
+        self.fields_run(&mut |txn, keys, touched| {
             let mut flight = Flight::default();
             for unsent in keys.field_records(&identity)? {
                 if unsent.sent {
                     flight.sent.push(unsent.record.counter);
-                } else {
-                    flight.unsent.push(unsent.record.counter);
+                    continue;
+                }
+                flight.unsent.push(unsent.record.counter);
+                if flight.moved.is_some() {
+                    continue;
+                }
+                for place in &unsent.places {
+                    let prefix = Self::prefix(keys, &identity, Self::borrowed(place))?;
+                    let moved = txn
+                        .take(keys, touched, &identity, Self::borrowed(place), &prefix)?
+                        .is_some_and(|held| held.meta().moved);
+                    if moved {
+                        flight.moved = Some(unsent.record.counter);
+                        break;
+                    }
                 }
             }
             Ok(flight)
+        })
+    }
+
+    /// Every unsent record from `from` on leaves the overlay and the replica, as though its
+    /// mutation had not run: a runtime that re-runs held handlers at send withdraws them from the
+    /// first one whose field moved, then authors each again, in order, from its handler's run.
+    /// The replica's next counter goes back to `from`; its clock does not.
+    pub(crate) fn fields_withdraw(&self, from: u64) -> Result<(), StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |txn, keys, touched| {
+            let mut replica = keys.field_replica_read(&identity)?;
+            let mut staged = Writes::default();
+            for unsent in keys.field_records(&identity)? {
+                let counter = unsent.record.counter;
+                if unsent.sent || counter < from {
+                    continue;
+                }
+                for place in &unsent.places {
+                    let prefix = Self::prefix(keys, &identity, Self::borrowed(place))?;
+                    if let Some(held) =
+                        txn.take(keys, touched, &identity, Self::borrowed(place), &prefix)?
+                    {
+                        held.withdraw(keys, &prefix, &mut staged, replica.writer, counter)?;
+                        held.finish(&prefix, &mut staged);
+                    }
+                }
+                keys.field_record_delete(&identity, counter)?;
+            }
+            staged.apply(keys);
+            replica.next = replica.next.min(from);
+            keys.field_replica_write(&identity, &replica)
         })
     }
 
@@ -627,16 +671,5 @@ impl Txn<'_> {
                 .take(keys, touched, &identity, place, &prefix)?
                 .map_or(0, |held| held.len()))
         })
-    }
-}
-
-/// The replica as its stored record holds it.
-impl From<crate::fields::Stored> for Replica {
-    fn from(stored: crate::fields::Stored) -> Self {
-        Self {
-            writer: stored.writer,
-            next: stored.next,
-            clock: stored.clock,
-        }
     }
 }

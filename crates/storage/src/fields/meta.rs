@@ -310,3 +310,14 @@ impl Replica {
         })
     }
 }
+
+/// The replica as its stored record holds it.
+impl From<Replica> for super::Replica {
+    fn from(stored: Replica) -> Self {
+        Self {
+            writer: stored.writer,
+            next: stored.next,
+            clock: stored.clock,
+        }
+    }
+}
