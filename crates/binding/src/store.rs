@@ -1,18 +1,17 @@
 //! The store answering the call table: each operation's arguments converted to the storage
 //! view's own values and its answer back to the declared type.
 
-use storage::{EmbeddedStore, FieldAt, StorageError};
+use storage::{EmbeddedStore, StorageError};
 
 use crate::Value;
 use crate::{
-    AuthorRequest, Bound, Column, CommitOptions, CommitResult, ContainerKind, CountSpec,
-    DispositionWrite, DocReadAnswer, DocReadRequest, Failure, FieldRef, FieldWriter, FileBody,
-    FileMetadata, FileStage, FileStoreInput, FilterExpr, Handler, IdMapping, IdentityState,
-    MaintenanceStep, MaintenanceWake, Manifest, MergeOp, MergeRead, MergeRef, MigrationCandidate,
+    Bound, Column, CommitOptions, CommitResult, CountSpec, DispositionWrite, DocReadAnswer,
+    DocReadRequest, Failure, FileBody, FileMetadata, FileStage, FileStoreInput, FilterExpr,
+    Handler, IdMapping, IdentityState, MaintenanceStep, MaintenanceWake, MigrationCandidate,
     MigrationStep, MutationCall, MutationRecord, OriginCursor, OriginPage, Page, PendingUpload,
-    PlanPage, PlanSpec, QueuePolicy, QueuePolicyState, ReadAnswer, ReadSpec, ResultEntry,
-    ResultMember, ResultRow, ResultSince, Row, Scalar, ScalarId, ScheduledJob, Schema,
-    SearchRanked, SearchSpec, TextScalar, Token, Walk, WriteBatch,
+    PlanPage, PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec, ResultEntry, ResultMember,
+    ResultRow, ResultSince, Row, Scalar, ScheduledJob, Schema, SearchRanked, SearchSpec, Walk,
+    WriteBatch,
 };
 
 /// A count of frames as the call table carries it, saturating past what it holds.
@@ -60,20 +59,10 @@ fn sized(data: &Value, id: usize) -> Result<(), Failure> {
     }
 }
 
-fn kind(kind: crate::MergeFieldKind) -> Result<storage::MergeFieldKind, Failure> {
-    storage::MergeFieldKind::decode(kind.text()).ok_or_else(|| invalid("merge field kind"))
-}
-
 fn row(table: String, id: String) -> storage::RowKey {
     storage::RowKey {
         table,
         document_id: id,
-    }
-}
-
-impl FieldRef {
-    fn at(&self) -> FieldAt<'_> {
-        FieldAt::new(&self.table, &self.row_id, &self.field)
     }
 }
 
@@ -298,34 +287,6 @@ fn columns(columns: Vec<Column>) -> Vec<(String, storage::ColValue)> {
         .collect()
 }
 
-impl TryFrom<MergeOp> for storage::MergeOp {
-    type Error = Failure;
-
-    fn try_from(op: MergeOp) -> Result<Self, Failure> {
-        let MergeOp {
-            table,
-            id,
-            field,
-            seed,
-            value,
-            group,
-        } = op;
-        Ok(Self {
-            row: row(table, id),
-            field,
-            seed: Some(seed),
-            operation: storage::MergeOperation::Value {
-                value,
-                group: Some(group),
-            },
-        })
-    }
-}
-
-fn operations(ops: Vec<MergeOp>) -> Result<Vec<storage::MergeOp>, Failure> {
-    ops.into_iter().map(TryInto::try_into).collect()
-}
-
 impl TryFrom<IdMapping> for storage::IdMapping {
     type Error = Failure;
 
@@ -464,14 +425,13 @@ impl TryFrom<WriteBatch> for storage::WriteBatch {
                     id: delete.id,
                 })
                 .collect(),
-            merge_ops: operations(batch.merge_ops)?,
-            merge_seeds: batch
-                .merge_seeds
+            field_writes: batch
+                .field_writes
                 .into_iter()
-                .map(|seed| storage::MergeSeed {
-                    row: row(seed.table, seed.id),
-                    field: seed.field,
-                    plan: seed.plan,
+                .map(|write| storage::FieldWrite {
+                    row: row(write.table, write.id),
+                    field: write.field,
+                    value: write.value,
                 })
                 .collect(),
             fresh_ids: batch
@@ -577,24 +537,6 @@ impl CommitResult {
     ) -> Result<Self, Failure> {
         Ok(Self {
             changed_tables: result.changed_tables,
-            assigned: result
-                .assigned
-                .into_iter()
-                .map(|assigned| crate::AssignedId {
-                    table: assigned.table,
-                    id: assigned.row_id,
-                    field: assigned.field,
-                    path: assigned
-                        .path
-                        .into_iter()
-                        .map(|step| match step {
-                            storage::PathStep::Index(index) => crate::PathStep::Index { index },
-                            storage::PathStep::Key(key) => crate::PathStep::Key { key },
-                        })
-                        .collect(),
-                    item_id: assigned.id,
-                })
-                .collect(),
             changes: if include_changes {
                 result
                     .changes
@@ -730,15 +672,6 @@ fn step(step: storage::MigrationStep) -> MigrationStep {
         done: step.done,
         records: i64::try_from(step.records).unwrap_or(i64::MAX),
     }
-}
-
-fn author(request: AuthorRequest) -> Result<storage::MergeFieldAuthorRequest, Failure> {
-    Ok(storage::MergeFieldAuthorRequest {
-        kind: kind(request.kind)?,
-        table: request.table,
-        row_id: request.row_id,
-        field: request.field,
-    })
 }
 
 impl From<storage::FileMetadata> for FileMetadata {
@@ -1210,45 +1143,9 @@ impl Handler for EmbeddedStore {
         Ok(self.doc().held(&table, &id, fields)?)
     }
 
-    fn merge_manifest_read(&self, field: FieldRef) -> Result<Option<Manifest>, Failure> {
-        Ok(self
-            .merge()
-            .manifest()
-            .read(&field.at())?
-            .map(|manifest| Manifest {
-                accepted_cursor: manifest.accepted_cursor,
-            }))
-    }
-
-    fn merge_field_has(&self, field: FieldRef) -> Result<bool, Failure> {
-        Ok(self.merge().field(field.at()).has_pending()?)
-    }
-
-    fn merge_field_read_batch(
-        &self,
-        field: FieldRef,
-        requests: Vec<MergeRead>,
-    ) -> Result<Vec<ReadAnswer>, Failure> {
-        Ok(self
-            .merge()
-            .materialized()
-            .read_batch(&field.at(), requests.into_iter().map(merge_read).collect())?
-            .into_iter()
-            .map(|answer| match answer {
-                Ok(answer) => read_answer(answer),
-                Err(error) => ReadAnswer::Error {
-                    error: Failure::from(error).0,
-                },
-            })
-            .collect())
-    }
-
-    fn merge_field_writer(&self, request: AuthorRequest) -> Result<FieldWriter, Failure> {
-        let writer = self.merge().author().writer(author(request)?)?;
-        Ok(FieldWriter {
-            group: writer.group,
-            lineage: writer.lineage.to_vec(),
-        })
+    fn replica_bind(&self, origin: String) -> Result<(), Failure> {
+        self.replica().bind(&origin);
+        Ok(())
     }
 
     fn wal_fence_write(&self) -> Result<(), Failure> {
@@ -1534,67 +1431,5 @@ impl TryFrom<storage::Page> for Page {
             next: page.next.map(scalars),
             versions: page.versions,
         })
-    }
-}
-
-fn container_kind(kind: ContainerKind) -> storage::ContainerKind {
-    match kind {
-        ContainerKind::Cell => storage::ContainerKind::Cell,
-        ContainerKind::Count => storage::ContainerKind::Count,
-        ContainerKind::Set => storage::ContainerKind::Set,
-        ContainerKind::Map => storage::ContainerKind::Map,
-        ContainerKind::Sequence => storage::ContainerKind::Sequence,
-        ContainerKind::Text => storage::ContainerKind::Text,
-        ContainerKind::Tree => storage::ContainerKind::Tree,
-    }
-}
-
-fn token(token: Token) -> storage::MergeToken {
-    storage::MergeToken {
-        bytes: token.bytes,
-        key: token.key,
-    }
-}
-
-fn token_of(token: storage::MergeToken) -> Token {
-    Token {
-        bytes: token.bytes,
-        key: token.key,
-    }
-}
-
-/// A read as the store takes it: a text's locate or carried keys.
-fn merge_read(read: MergeRead) -> storage::MergeRead {
-    let reference = |reference: Option<MergeRef>| {
-        reference.map(|reference| (token(reference.id), container_kind(reference.kind)))
-    };
-    match read {
-        MergeRead::Locate { r#ref, index } => storage::MergeRead {
-            kind: storage::ContainerKind::Text,
-            reference: reference(r#ref),
-            method: storage::MergeReadMethod::Locate(index),
-        },
-        MergeRead::Carried { r#ref, index } => storage::MergeRead {
-            kind: storage::ContainerKind::Text,
-            reference: reference(r#ref),
-            method: storage::MergeReadMethod::Carried(index),
-        },
-    }
-}
-
-fn read_answer(answer: storage::MergeReadAnswer) -> ReadAnswer {
-    match answer {
-        storage::MergeReadAnswer::Scalar(scalar) => ReadAnswer::Scalar {
-            scalar: scalar.map(|scalar| TextScalar {
-                id: ScalarId {
-                    bytes: scalar.id.bytes,
-                    key: scalar.id.key,
-                    operation_id: token_of(scalar.id.operation_id),
-                    scalar_offset: u32::from(scalar.id.scalar_offset),
-                },
-                value: scalar.value.to_string(),
-            }),
-        },
-        storage::MergeReadAnswer::Keys(keys) => ReadAnswer::Keys { keys },
     }
 }

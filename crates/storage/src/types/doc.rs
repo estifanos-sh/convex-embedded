@@ -250,10 +250,10 @@ const STORAGE_TABLES: [&str; 3] = ["_storage", "_pending_uploads", "_id_mappings
 pub struct WriteBatch {
     pub doc_writes: Vec<DocWrite>,
     pub deletes: Vec<DeleteIn>,
-    pub merge_ops: Vec<MergeOp>,
-    /// The plan each document an insert of this batch names seeds itself with: the one
-    /// shape-aware writer's group over the empty document, which the deployment compiles alike.
-    pub merge_seeds: Vec<MergeSeed>,
+    /// The value each collaborative field this batch writes holds once the mutation ends, which
+    /// the commit diffs against the field's overlay and authors as the mutation's record. A row
+    /// the batch inserts names every collaborative field it holds.
+    pub field_writes: Vec<FieldWrite>,
     pub fresh_ids: Vec<RowKey>,
     pub data_only_ids: Vec<RowKey>,
     pub id_mappings: Vec<IdMapping>,
@@ -373,31 +373,12 @@ impl DocWrite {
     }
 }
 
-/// The plan one inserted document seeds itself with.
+/// The value a mutation left in one collaborative field, its ids named by lineage.
 #[derive(Debug, Clone, PartialEq)]
-pub struct MergeSeed {
+pub struct FieldWrite {
     pub row: RowKey,
     pub field: String,
-    pub plan: Vec<u8>,
-}
-
-/// One collaborative edit a batch stages.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MergeOp {
-    pub row: RowKey,
-    pub field: String,
-    pub seed: Option<value::Value>,
-    pub operation: MergeOperation,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum MergeOperation {
-    /// The value a mutation wrote to the field, which the commit diffs against the field as it
-    /// holds it and authors as one group under the field's writer: the group `group` names.
-    Value {
-        value: value::Value,
-        group: Option<Vec<u8>>,
-    },
+    pub value: value::Value,
 }
 
 /// One row-level change produced by a committed batch.

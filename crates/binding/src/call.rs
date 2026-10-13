@@ -6,23 +6,6 @@ use crate::FRAME;
 use crate::{Failure, HostPort, Mode, Reader, Refusal, Reply, Value, Writer};
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct FieldRef {
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-}
-
-impl FieldRef {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            table: input.str()?,
-            row_id: input.str()?,
-            field: input.str()?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub enum Scalar {
     Null,
     Undefined,
@@ -474,74 +457,21 @@ impl DocWrite {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MergeFieldKind {
-    Text,
-    Count,
-    Doc,
-    Set,
-}
-
-impl MergeFieldKind {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(4)? {
-            0 => Self::Text,
-            1 => Self::Count,
-            2 => Self::Doc,
-            _ => Self::Set,
-        })
-    }
-
-    /// The value's declared spelling.
-    #[must_use]
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::Text => "text",
-            Self::Count => "count",
-            Self::Doc => "doc",
-            Self::Set => "set",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
-pub struct MergeOp {
+pub struct FieldWrite {
     pub table: String,
     pub id: String,
     pub field: String,
-    pub seed: Value,
     pub value: Value,
-    pub group: Vec<u8>,
 }
 
-impl MergeOp {
+impl FieldWrite {
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
             id: input.str()?,
             field: input.str()?,
-            seed: Value::read(input)?,
             value: Value::read(input)?,
-            group: input.bytes()?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MergeSeed {
-    pub table: String,
-    pub id: String,
-    pub field: String,
-    pub plan: Vec<u8>,
-}
-
-impl MergeSeed {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            table: input.str()?,
-            id: input.str()?,
-            field: input.str()?,
-            plan: input.bytes()?,
         })
     }
 }
@@ -757,8 +687,7 @@ impl Walk {
 pub struct WriteBatch {
     pub doc_writes: Vec<DocWrite>,
     pub deletes: Vec<RowRef>,
-    pub merge_ops: Vec<MergeOp>,
-    pub merge_seeds: Vec<MergeSeed>,
+    pub field_writes: Vec<FieldWrite>,
     pub fresh_ids: Vec<RowRef>,
     pub data_only_ids: Vec<RowRef>,
     pub id_mappings: Vec<IdMapping>,
@@ -773,8 +702,7 @@ impl WriteBatch {
         Ok(Self {
             doc_writes: input.list(&mut |input| DocWrite::decode(input))?,
             deletes: input.list(&mut |input| RowRef::decode(input))?,
-            merge_ops: input.list(&mut |input| MergeOp::decode(input))?,
-            merge_seeds: input.list(&mut |input| MergeSeed::decode(input))?,
+            field_writes: input.list(&mut |input| FieldWrite::decode(input))?,
             fresh_ids: input.list(&mut |input| RowRef::decode(input))?,
             data_only_ids: input.list(&mut |input| RowRef::decode(input))?,
             id_mappings: input.list(&mut |input| IdMapping::decode(input))?,
@@ -908,52 +836,9 @@ impl RowChange {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum PathStep {
-    Index { index: u32 },
-    Key { key: String },
-}
-
-impl PathStep {
-    pub fn encode(&self, out: &mut Writer) {
-        match self {
-            Self::Index { index } => {
-                out.u64(0);
-                out.u32(*index);
-            }
-            Self::Key { key } => {
-                out.u64(1);
-                out.str(key);
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct AssignedId {
-    pub table: String,
-    pub id: String,
-    pub field: String,
-    pub path: Vec<PathStep>,
-    pub item_id: String,
-}
-
-impl AssignedId {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.str(&self.id);
-        out.str(&self.field);
-        out.list(&self.path, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.str(&self.item_id);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct CommitResult {
     pub changed_tables: Vec<String>,
     pub changes: Vec<RowChange>,
-    pub assigned: Vec<AssignedId>,
     pub commit_seq: i64,
     pub maintenance: u32,
     pub commit_ts: Option<i64>,
@@ -965,9 +850,6 @@ impl CommitResult {
             out.str(v0);
         });
         out.list(&self.changes, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.assigned, &mut |out, v0| {
             v0.encode(out);
         });
         out.i64(self.commit_seq);
@@ -1533,212 +1415,6 @@ impl MutationRecord {
             Value::write(v0, out);
         });
         self.status.encode(out);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Manifest {
-    pub accepted_cursor: Option<i64>,
-}
-
-impl Manifest {
-    pub fn encode(&self, out: &mut Writer) {
-        out.option(self.accepted_cursor.as_ref(), &mut |out, v0| {
-            out.i64(*v0);
-        });
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Token {
-    pub bytes: Vec<u8>,
-    pub key: String,
-}
-
-impl Token {
-    pub fn encode(&self, out: &mut Writer) {
-        out.bytes(&self.bytes);
-        out.str(&self.key);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            bytes: input.bytes()?,
-            key: input.str()?,
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ContainerKind {
-    Cell,
-    Count,
-    Set,
-    Map,
-    Sequence,
-    Text,
-    Tree,
-}
-
-impl ContainerKind {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(7)? {
-            0 => Self::Cell,
-            1 => Self::Count,
-            2 => Self::Set,
-            3 => Self::Map,
-            4 => Self::Sequence,
-            5 => Self::Text,
-            _ => Self::Tree,
-        })
-    }
-
-    /// The value's declared spelling.
-    #[must_use]
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::Cell => "cell",
-            Self::Count => "count",
-            Self::Set => "set",
-            Self::Map => "map",
-            Self::Sequence => "sequence",
-            Self::Text => "text",
-            Self::Tree => "tree",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MergeRef {
-    pub id: Token,
-    pub kind: ContainerKind,
-}
-
-impl MergeRef {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            id: Token::decode(input)?,
-            kind: ContainerKind::decode(input)?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum MergeRead {
-    Locate {
-        r#ref: Option<MergeRef>,
-        index: String,
-    },
-    Carried {
-        r#ref: Option<MergeRef>,
-        index: String,
-    },
-}
-
-impl MergeRead {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(2)? {
-            0 => Self::Locate {
-                r#ref: input.option(&mut |input| MergeRef::decode(input))?,
-                index: input.str()?,
-            },
-            _ => Self::Carried {
-                r#ref: input.option(&mut |input| MergeRef::decode(input))?,
-                index: input.str()?,
-            },
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ScalarId {
-    pub bytes: Vec<u8>,
-    pub key: String,
-    pub operation_id: Token,
-    pub scalar_offset: u32,
-}
-
-impl ScalarId {
-    pub fn encode(&self, out: &mut Writer) {
-        out.bytes(&self.bytes);
-        out.str(&self.key);
-        self.operation_id.encode(out);
-        out.u32(self.scalar_offset);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct TextScalar {
-    pub id: ScalarId,
-    pub value: String,
-}
-
-impl TextScalar {
-    pub fn encode(&self, out: &mut Writer) {
-        self.id.encode(out);
-        out.str(&self.value);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum ReadAnswer {
-    Scalar { scalar: Option<TextScalar> },
-    Keys { keys: Vec<String> },
-    Error { error: String },
-}
-
-impl ReadAnswer {
-    pub fn encode(&self, out: &mut Writer) {
-        match self {
-            Self::Scalar { scalar } => {
-                out.u64(0);
-                out.option(scalar.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
-            Self::Keys { keys } => {
-                out.u64(1);
-                out.list(keys, &mut |out, v0| {
-                    out.str(v0);
-                });
-            }
-            Self::Error { error } => {
-                out.u64(2);
-                out.str(error);
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct AuthorRequest {
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub kind: MergeFieldKind,
-}
-
-impl AuthorRequest {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            table: input.str()?,
-            row_id: input.str()?,
-            field: input.str()?,
-            kind: MergeFieldKind::decode(input)?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct FieldWriter {
-    pub group: Vec<u8>,
-    pub lineage: Vec<u8>,
-}
-
-impl FieldWriter {
-    pub fn encode(&self, out: &mut Writer) {
-        out.bytes(&self.group);
-        out.bytes(&self.lineage);
     }
 }
 
@@ -2436,14 +2112,7 @@ pub trait Handler {
     fn doc_read_batch(&self, requests: Vec<DocReadRequest>) -> Result<Vec<DocReadAnswer>, Failure>;
     fn doc_step(&self) -> Result<u32, Failure>;
     fn doc_base_read(&self, table: String, id: String) -> Result<Option<Value>, Failure>;
-    fn merge_manifest_read(&self, field: FieldRef) -> Result<Option<Manifest>, Failure>;
-    fn merge_field_has(&self, field: FieldRef) -> Result<bool, Failure>;
-    fn merge_field_read_batch(
-        &self,
-        field: FieldRef,
-        requests: Vec<MergeRead>,
-    ) -> Result<Vec<ReadAnswer>, Failure>;
-    fn merge_field_writer(&self, request: AuthorRequest) -> Result<FieldWriter, Failure>;
+    fn replica_bind(&self, origin: String) -> Result<(), Failure>;
     fn wal_fence_write(&self) -> Result<(), Failure>;
     fn gate_write(&self) -> Result<(), Failure>;
     fn gate_delete(&self) -> Result<(), Failure>;
@@ -2522,9 +2191,9 @@ pub trait Handler {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=2 | 4..=22 | 27..=29 | 31..=34 | 36..=41 | 43..=52 | 56..=76 => Mode::Lane,
-        3 | 23..=26 | 30 | 35 | 42 | 53..=55 => Mode::Sync,
-        77..=86 => Mode::Remote,
+        0..=2 | 4..=22 | 27..=29 | 31..=34 | 36 | 38 | 40..=49 | 53..=73 => Mode::Lane,
+        3 | 23..=26 | 30 | 35 | 37 | 39 | 50..=52 => Mode::Sync,
+        74..=83 => Mode::Remote,
         _ => return None,
     })
 }
@@ -2572,46 +2241,43 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Vec<u8> {
             34 => answer_doc_read_batch(handler, &mut input),
             35 => answer_doc_step(handler, &mut input),
             36 => answer_doc_base_read(handler, &mut input),
-            37 => answer_merge_manifest_read(handler, &mut input),
-            38 => answer_merge_field_has(handler, &mut input),
-            39 => answer_merge_field_read_batch(handler, &mut input),
-            40 => answer_merge_field_writer(handler, &mut input),
-            41 => answer_wal_fence_write(handler, &mut input),
-            42 => answer_gate_write(handler, &mut input),
-            43 => answer_gate_delete(handler, &mut input),
-            44 => answer_maintenance_wake(handler, &mut input),
-            45 => answer_maintenance_step(handler, &mut input),
-            46 => answer_result_read(handler, &mut input),
-            47 => answer_result_since(handler, &mut input),
-            48 => answer_result_delete(handler, &mut input),
-            49 => answer_id_write(handler, &mut input),
-            50 => answer_id_read(handler, &mut input),
-            51 => answer_id_pending(handler, &mut input),
-            52 => answer_id_hosted_read(handler, &mut input),
-            53 => answer_id_hosted_peek(handler, &mut input),
-            54 => answer_id_hosted_any(handler, &mut input),
-            55 => answer_id_hosted_length(handler, &mut input),
-            56 => answer_id_list(handler, &mut input),
-            57 => answer_file_stage(handler, &mut input),
-            58 => answer_file_append(handler, &mut input),
-            59 => answer_file_discard(handler, &mut input),
-            60 => answer_file_write(handler, &mut input),
-            61 => answer_file_body(handler, &mut input),
-            62 => answer_file_chunk(handler, &mut input),
-            63 => answer_file_read(handler, &mut input),
-            64 => answer_file_delete(handler, &mut input),
-            65 => answer_file_list(handler, &mut input),
-            66 => answer_file_waiting(handler, &mut input),
-            67 => answer_upload_list(handler, &mut input),
-            68 => answer_schedule_write(handler, &mut input),
-            69 => answer_schedule_list(handler, &mut input),
-            70 => answer_schedule_job_read(handler, &mut input),
-            71 => answer_schedule_wake_read(handler, &mut input),
-            72 => answer_schedule_lease_write(handler, &mut input),
-            73 => answer_schedule_complete(handler, &mut input),
-            74 => answer_schedule_fail(handler, &mut input),
-            75 => answer_schedule_cancel(handler, &mut input),
-            76 => answer_fence_write(handler, &mut input),
+            37 => answer_replica_bind(handler, &mut input),
+            38 => answer_wal_fence_write(handler, &mut input),
+            39 => answer_gate_write(handler, &mut input),
+            40 => answer_gate_delete(handler, &mut input),
+            41 => answer_maintenance_wake(handler, &mut input),
+            42 => answer_maintenance_step(handler, &mut input),
+            43 => answer_result_read(handler, &mut input),
+            44 => answer_result_since(handler, &mut input),
+            45 => answer_result_delete(handler, &mut input),
+            46 => answer_id_write(handler, &mut input),
+            47 => answer_id_read(handler, &mut input),
+            48 => answer_id_pending(handler, &mut input),
+            49 => answer_id_hosted_read(handler, &mut input),
+            50 => answer_id_hosted_peek(handler, &mut input),
+            51 => answer_id_hosted_any(handler, &mut input),
+            52 => answer_id_hosted_length(handler, &mut input),
+            53 => answer_id_list(handler, &mut input),
+            54 => answer_file_stage(handler, &mut input),
+            55 => answer_file_append(handler, &mut input),
+            56 => answer_file_discard(handler, &mut input),
+            57 => answer_file_write(handler, &mut input),
+            58 => answer_file_body(handler, &mut input),
+            59 => answer_file_chunk(handler, &mut input),
+            60 => answer_file_read(handler, &mut input),
+            61 => answer_file_delete(handler, &mut input),
+            62 => answer_file_list(handler, &mut input),
+            63 => answer_file_waiting(handler, &mut input),
+            64 => answer_upload_list(handler, &mut input),
+            65 => answer_schedule_write(handler, &mut input),
+            66 => answer_schedule_list(handler, &mut input),
+            67 => answer_schedule_job_read(handler, &mut input),
+            68 => answer_schedule_wake_read(handler, &mut input),
+            69 => answer_schedule_lease_write(handler, &mut input),
+            70 => answer_schedule_complete(handler, &mut input),
+            71 => answer_schedule_fail(handler, &mut input),
+            72 => answer_schedule_cancel(handler, &mut input),
+            73 => answer_fence_write(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -3322,96 +2988,13 @@ fn answer_doc_base_read<H: Handler>(
 }
 
 #[inline(never)]
-fn answer_merge_manifest_read<H: Handler>(
+fn answer_replica_bind<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
 ) -> Result<Vec<u8>, Refusal> {
-    let field = FieldRef::decode(input)?;
+    let origin = input.str()?;
     input.finish()?;
-    Ok(match handler.merge_manifest_read(field) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    v1.encode(out);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::ok(size.size());
-            encode(&mut reply);
-            reply.finish()
-        }
-        Err(failure) => Reply::failed(failure),
-    })
-}
-
-#[inline(never)]
-fn answer_merge_field_has<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
-    let field = FieldRef::decode(input)?;
-    input.finish()?;
-    Ok(match handler.merge_field_has(field) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.bool(value);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::ok(size.size());
-            encode(&mut reply);
-            reply.finish()
-        }
-        Err(failure) => Reply::failed(failure),
-    })
-}
-
-#[inline(never)]
-fn answer_merge_field_read_batch<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
-    let field = FieldRef::decode(input)?;
-    let requests = input.list(&mut |input| MergeRead::decode(input))?;
-    input.finish()?;
-    Ok(match handler.merge_field_read_batch(field, requests) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.list(&value, &mut |out, v1| {
-                    v1.encode(out);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::ok(size.size());
-            encode(&mut reply);
-            reply.finish()
-        }
-        Err(failure) => Reply::failed(failure),
-    })
-}
-
-#[inline(never)]
-fn answer_merge_field_writer<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
-    let request = AuthorRequest::decode(input)?;
-    input.finish()?;
-    Ok(match handler.merge_field_writer(request) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::ok(size.size());
-            encode(&mut reply);
-            reply.finish()
-        }
-        Err(failure) => Reply::failed(failure),
-    })
+    Ok(Reply::done(handler.replica_bind(origin)))
 }
 
 #[inline(never)]
@@ -4141,29 +3724,29 @@ impl RemoteCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            77 => Self::RemoteStart {
+            74 => Self::RemoteStart {
                 options: RemoteOptions::decode(input)?,
             },
-            78 => Self::RemoteClose,
-            79 => Self::RemotePull {
+            75 => Self::RemoteClose,
+            76 => Self::RemotePull {
                 local_progress: input.bool()?,
             },
-            80 => Self::RemoteIdentity,
-            81 => Self::RemoteScopeWrite {
+            77 => Self::RemoteIdentity,
+            78 => Self::RemoteScopeWrite {
                 scope: Scope::decode(input)?,
             },
-            82 => Self::RemoteNext,
-            83 => Self::RemoteAnswer {
+            79 => Self::RemoteNext,
+            80 => Self::RemoteAnswer {
                 id: input.u32()?,
                 reply: input.bytes()?,
             },
-            84 => Self::RemoteFrame {
+            81 => Self::RemoteFrame {
                 message: input.str()?,
             },
-            85 => Self::RemoteClosed {
+            82 => Self::RemoteClosed {
                 reason: input.str()?,
             },
-            86 => Self::RemoteWake,
+            83 => Self::RemoteWake,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;

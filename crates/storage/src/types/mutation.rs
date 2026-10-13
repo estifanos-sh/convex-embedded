@@ -1,4 +1,4 @@
-use super::doc::{MergeFieldKind, MergeOperation, RowChange};
+use super::doc::{MergeFieldKind, RowChange};
 use crate::store::FieldAt;
 use crate::StorageError;
 
@@ -664,4 +664,12 @@ impl MergeEffectRecord {
         }
         Ok(effect)
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MergeOperation {
+    Value {
+        value: value::Value,
+        group: Option<Vec<u8>>,
+    },
 }

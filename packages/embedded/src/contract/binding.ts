@@ -19,7 +19,6 @@
  */
 export const BINDING_DECLARATION = {
   types: {
-    FieldRef: { fields: { table: "str", rowId: "str", field: "str" } },
     Scalar: {
       tag: "kind",
       variants: {
@@ -142,25 +141,7 @@ export const BINDING_DECLARATION = {
         pendingCommitTs: "flag",
       },
     },
-    MergeFieldKind: { values: ["text", "count", "doc", "set"] },
-    MergeOp: {
-      fields: {
-        table: "str",
-        id: "str",
-        field: "str",
-        seed: "value",
-        value: "value",
-        group: "bytes",
-      },
-    },
-    MergeSeed: {
-      fields: {
-        table: "str",
-        id: "str",
-        field: "str",
-        plan: "bytes",
-      },
-    },
+    FieldWrite: { fields: { table: "str", id: "str", field: "str", value: "value" } },
     IdState: { values: ["local", "mapped", "deleted"] },
     IdMapping: {
       fields: {
@@ -194,8 +175,7 @@ export const BINDING_DECLARATION = {
       fields: {
         docWrites: "DocWrite[]",
         deletes: "RowRef[]",
-        mergeOps: "MergeOp[]",
-        mergeSeeds: "MergeSeed[]",
+        fieldWrites: "FieldWrite[]",
         freshIds: "RowRef[]",
         dataOnlyIds: "RowRef[]",
         idMappings: "IdMapping[]",
@@ -225,15 +205,10 @@ export const BINDING_DECLARATION = {
     },
     ChangeOp: { values: ["write", "delete"] },
     RowChange: { fields: { op: "ChangeOp", table: "str", id: "str", row: "value?" } },
-    PathStep: { tag: "kind", variants: { index: { index: "u32" }, key: { key: "str" } } },
-    AssignedId: {
-      fields: { table: "str", id: "str", field: "str", path: "PathStep[]", itemId: "str" },
-    },
     CommitResult: {
       fields: {
         changedTables: "str[]",
         changes: "RowChange[]",
-        assigned: "AssignedId[]",
         commitSeq: "i64",
         maintenance: "u32",
         commitTs: "bigint?",
@@ -355,31 +330,6 @@ export const BINDING_DECLARATION = {
         status: "MutationStatus",
       },
     },
-    Manifest: { fields: { acceptedCursor: "bigint?" } },
-    Token: { fields: { bytes: "bytes", key: "str" } },
-    ContainerKind: { values: ["cell", "count", "set", "map", "sequence", "text", "tree"] },
-    MergeRef: { fields: { id: "Token", kind: "ContainerKind" } },
-    MergeRead: {
-      tag: "method",
-      variants: {
-        locate: { ref: "MergeRef?", index: "str" },
-        carried: { ref: "MergeRef?", index: "str" },
-      },
-    },
-    ScalarId: { fields: { bytes: "bytes", key: "str", operationId: "Token", scalarOffset: "u32" } },
-    TextScalar: { fields: { id: "ScalarId", value: "str" } },
-    ReadAnswer: {
-      tag: "kind",
-      variants: {
-        scalar: { scalar: "TextScalar?" },
-        keys: { keys: "str[]" },
-        error: { error: "str" },
-      },
-    },
-    AuthorRequest: {
-      fields: { table: "str", rowId: "str", field: "str", kind: "MergeFieldKind" },
-    },
-    FieldWriter: { fields: { group: "bytes", lineage: "bytes" } },
     MaintenanceWake: { values: ["commit", "idle"] },
     MaintenanceStep: { fields: { frames: "u32", remaining: "u32", next: "u32" } },
     ResultRow: { fields: { path: "str", table: "str", rowId: "str" } },
@@ -606,13 +556,8 @@ export const BINDING_DECLARATION = {
     "doc.readBatch": { args: { requests: "DocReadRequest[]" }, returns: "DocReadAnswer[]" },
     "doc.step": { mode: "sync", returns: "u32" },
     "doc.baseRead": { args: { table: "str", id: "str" }, returns: "value?" },
-    "merge.manifestRead": { args: { field: "FieldRef" }, returns: "Manifest?" },
-    "merge.fieldHas": { args: { field: "FieldRef" }, returns: "bool" },
-    "merge.fieldReadBatch": {
-      args: { field: "FieldRef", requests: "MergeRead[]" },
-      returns: "ReadAnswer[]",
-    },
-    "merge.fieldWriter": { args: { request: "AuthorRequest" }, returns: "FieldWriter" },
+    // The deployment the store replicates with, by origin, which names its writers.
+    "replica.bind": { mode: "sync", args: { origin: "str" } },
     "wal.fenceWrite": {},
     "gate.write": { mode: "sync" },
     "gate.delete": {},

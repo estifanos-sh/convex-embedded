@@ -102,6 +102,7 @@ impl EmbeddedStore {
             absent_mutations: Guarded::new(FxHashMap::default()),
             resident_fields: Guarded::new(crate::field::ResidentFields::default()),
             fields: Guarded::new(super::fields::Residents::default()),
+            origin: Guarded::new(None),
             merge_writer_reserved: Guarded::new(FxHashMap::default()),
             merge_writer_staged: Guarded::new(Vec::new()),
             hydrated_field_staged: Guarded::new(Vec::new()),
@@ -571,6 +572,7 @@ impl Txn<'_> {
     /// Drop what a rolled-back transaction primed: the fields it cached at versions that never
     /// became durable.
     pub(super) fn rolled_back(&self) {
+        self.fields_forget();
         let staged = std::mem::take(&mut *self.store().hydrated_field_staged.lock());
         let mut cache = self.store().resident_fields.lock();
         for key in staged {

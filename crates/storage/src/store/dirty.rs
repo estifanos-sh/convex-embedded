@@ -170,7 +170,7 @@ impl Txn<'_> {
         self.doc_read(&row.table, &row.document_id)
     }
 
-    /// The document's `fields` with the merge `fields` it declares rendered into them.
+    /// The document's `fields` with the collaborative `fields` it declares rendered into them.
     pub(super) fn materialize_merge_row_fields(
         &self,
         table: &TableDef,
@@ -179,15 +179,27 @@ impl Txn<'_> {
         data: &mut crate::data::Fields,
         reader: Reader,
     ) -> Result<(), StorageError> {
-        if fields.is_empty() {
-            return Ok(());
+        let mut set = Vec::with_capacity(fields.len());
+        for field in fields {
+            let mut value = match self.fields_render(&table.name, id, &field.field) {
+                Ok(value) => value,
+                Err(StorageError::FieldPending(_))
+                    if matches!(reader, Reader::Store)
+                        || (field.optional
+                            && !self.fields_held(&table.name, id, &field.field)?) =>
+                {
+                    continue
+                }
+                Err(error) => return Err(error),
+            };
+            self.localize_ids(table, &field.field, &mut value)?;
+            set.push((field.field.clone(), value));
         }
-        let ids = [id.to_owned()];
-        let manifests = self.merge_manifests_page_read(&table.name, &ids, fields)?;
-        self.materialize_merge_row_with_manifests(table, fields, id, data, &manifests, reader)
+        crate::data::Data::set(data, set);
+        Ok(())
     }
 
-    /// Each document of a page with the merge `fields` its table declares rendered into it.
+    /// Each document of a page with the collaborative `fields` its table declares rendered into it.
     pub(super) fn materialize_merge_rows_fields(
         &self,
         table: &TableDef,
@@ -195,61 +207,9 @@ impl Txn<'_> {
         docs: &mut [(String, crate::data::Fields)],
         reader: Reader,
     ) -> Result<(), StorageError> {
-        if fields.is_empty() {
-            return Ok(());
-        }
-        let ids: Vec<String> = docs.iter().map(|(id, _)| id.clone()).collect();
-        let manifests = self.merge_manifests_page_read(&table.name, &ids, fields)?;
         for (id, data) in docs {
-            self.materialize_merge_row_with_manifests(table, fields, id, data, &manifests, reader)?;
+            self.materialize_merge_row_fields(table, fields, id, data, reader)?;
         }
-        Ok(())
-    }
-
-    fn materialize_merge_row_with_manifests(
-        &self,
-        table: &TableDef,
-        fields: &[crate::types::MergeFieldDef],
-        id: &str,
-        data: &mut crate::data::Fields,
-        manifests: &super::MergeManifestIndex,
-        reader: Reader,
-    ) -> Result<(), StorageError> {
-        let by_field = manifests.get(id);
-        let mut set = Vec::with_capacity(fields.len());
-        for field in fields {
-            let manifest = by_field.and_then(|fields| fields.get(&field.field));
-            if let (Reader::Caller, Some(manifest)) = (reader, manifest) {
-                if !manifest.held {
-                    return Err(StorageError::FieldPending(format!(
-                        "{}.{} of {id}",
-                        table.name, field.field
-                    )));
-                }
-            }
-            let value = manifest
-                .map(|manifest| self.merge_rendered_read(manifest, field.kind))
-                .transpose()?
-                .map(|value| match reader {
-                    Reader::Caller => crate::field::Bounds::checked(value),
-                    Reader::Store => Ok(value),
-                })
-                .transpose()?;
-            let Some(mut value) = value else {
-                if !field.optional && crate::data::Data::path(data, &field.field).is_none() {
-                    let empty = crate::field::merge_doc_value(
-                        &MergeField::default(),
-                        field.kind,
-                        field.shape.as_ref(),
-                    )?;
-                    set.push((field.field.clone(), empty));
-                }
-                continue;
-            };
-            self.localize_ids(table, &field.field, &mut value)?;
-            set.push((field.field.clone(), value));
-        }
-        crate::data::Data::set(data, set);
         Ok(())
     }
 

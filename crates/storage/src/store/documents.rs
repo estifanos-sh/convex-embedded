@@ -95,7 +95,7 @@ impl EmbeddedStore {
         options: &CommitOptions,
     ) -> Result<(), StorageError> {
         if options.is_device()
-            && (!batch.merge_ops.is_empty()
+            && (!batch.field_writes.is_empty()
                 || !batch.fresh_ids.is_empty()
                 || !batch.data_only_ids.is_empty()
                 || !batch.id_mappings.is_empty()
@@ -586,9 +586,21 @@ impl Txn<'_> {
         } else {
             None
         };
+        let writes = std::mem::take(&mut batch.field_writes);
+        let fresh = if writes.is_empty() {
+            Vec::new()
+        } else {
+            batch.fresh_ids.clone()
+        };
         let mut result = self.commit(batch, &options)?;
         if let Some(push) = options.push.take() {
+            let mutation = push.mutation_id.clone();
             self.write_push_envelope(push, &result)?;
+            self.fields_commit(&mutation, &fresh, &writes)?;
+        } else if !writes.is_empty() {
+            return Err(StorageError::Invariant(
+                "a collaborative write outside a pushed mutation".to_owned(),
+            ));
         }
         result.commit_ts = timestamp;
         Ok(result)
@@ -600,8 +612,7 @@ impl Txn<'_> {
             let doc_write = &batch.doc_writes[0];
             let table = self.store().runtime(&doc_write.table)?;
             let data_only = rows.data_only(&doc_write.table, &doc_write.id);
-            let carried = self.unseeded_carry(doc_write, &table, rows)?;
-            self.doc_write_carrying(doc_write, &table, data_only, carried)?;
+            self.doc_write(doc_write, &table, data_only)?;
         } else if batch.doc_writes.is_empty() && batch.deletes.len() == 1 {
             let delete = &batch.deletes[0];
             let table = self.store().runtime(&delete.table)?;
@@ -618,8 +629,7 @@ impl Txn<'_> {
             for doc_write in &batch.doc_writes {
                 let table = &tables[doc_write.table.as_str()];
                 let data_only = rows.data_only(&doc_write.table, &doc_write.id);
-                let carried = self.unseeded_carry(doc_write, table, rows)?;
-                self.doc_write_carrying(doc_write, table, data_only, carried)?;
+                self.doc_write(doc_write, table, data_only)?;
             }
             for delete in &batch.deletes {
                 let table = &tables[delete.table.as_str()];
@@ -681,7 +691,6 @@ impl Txn<'_> {
     ) -> Result<CommitResult, StorageError> {
         let batch = &mut batch;
         self.store().validate_batch_placement(batch, options)?;
-        self.merge_capture_insert_provenance(batch, options)?;
         let changed_tables = batch.tables();
         let changes = if options.includes_changes() {
             batch.changes()?
@@ -693,17 +702,6 @@ impl Txn<'_> {
         }
 
         let rows = BatchRows::new(batch);
-        let merge_seeds = if options.is_local() && !batch.merge_ops.is_empty() {
-            self.pre_capture_merge_seeds(batch, &rows)?
-        } else {
-            FxHashMap::default()
-        };
-        let initial_merge = if options.is_local() {
-            self.initial_merge_values(batch, &rows)?
-        } else {
-            Vec::new()
-        };
-
         self.write_rows(batch, &rows)?;
         for mapping in &batch.id_mappings {
             let mapping = self.id_mapping_kept(mapping)?;
@@ -742,31 +740,9 @@ impl Txn<'_> {
                 document_id: id.clone(),
             })
             .collect();
-        let mut result = self.write_commit(changed_tables, written, changes, options)?;
+        let result = self.write_commit(changed_tables, written, changes, options)?;
         if options.is_local() {
             self.write_dirty_heads_for_batch(result.commit_seq, batch, &rows)?;
-            if !batch.merge_ops.is_empty() {
-                // The write's replica is durable before any merge view forks under it.
-                self.replica_id()?;
-                let offset = initial_merge.len();
-                result.merge_ops =
-                    self.capture_initial_merge_wire_ops(initial_merge, result.commit_seq)?;
-                let mut assigned = Vec::new();
-                result.merge_ops.extend(self.capture_merge_wire_ops(
-                    std::mem::take(&mut batch.merge_ops),
-                    result.commit_seq,
-                    &merge_seeds,
-                    offset,
-                    &mut assigned,
-                )?);
-                result.assigned = assigned;
-            } else if !initial_merge.is_empty() {
-                result.merge_ops =
-                    self.capture_initial_merge_wire_ops(initial_merge, result.commit_seq)?;
-            }
-        }
-        if options.is_local() {
-            self.origin_merge_effects_write(&result)?;
         }
         Ok(result)
     }
@@ -778,57 +754,6 @@ impl Txn<'_> {
         data_only: bool,
     ) -> Result<(), StorageError> {
         self.doc_write_carrying(doc_write, table, data_only, Vec::new())
-    }
-
-    /// The plain values a committed write carries through for merge fields that hold no history yet.
-    ///
-    /// Such a field's value is the row's stored plain value, the one its first group seeds from
-    /// (a field converted from a plain column, not yet authored). A writer stages only the merge
-    /// fields its function disclosed and never writes one, so the stored value is carried as it is,
-    /// never re-rendered and never dropped. A field this batch seeds is left to its merge op.
-    fn unseeded_carry(
-        &self,
-        doc_write: &DocWrite,
-        table: &TableRuntime,
-        rows: &BatchRows<'_>,
-    ) -> Result<Vec<(String, value::Value)>, StorageError> {
-        if table.def.placement != TablePlacement::Replicated
-            || table.def.merge_fields.is_empty()
-            || rows.fresh(&doc_write.table, &doc_write.id)
-        {
-            return Ok(Vec::new());
-        }
-        let mut stored: Option<Option<crate::data::Fields>> = None;
-        let mut carried = Vec::new();
-        for field in &table.def.merge_fields {
-            let seeded = rows.seeded(&doc_write.table, &doc_write.id, &field.field);
-            if seeded
-                || self
-                    .merge_manifest_read(&FieldAt::new(
-                        &table.def.name,
-                        &doc_write.id,
-                        &field.field,
-                    ))?
-                    .is_some()
-            {
-                continue;
-            }
-            if stored.is_none() {
-                stored = Some(
-                    self.documents(table, |documents| documents.read(&doc_write.id))?
-                        .map(|doc| table.layout.data.decode(&doc.data))
-                        .transpose()?,
-                );
-            }
-            if let Some(value) = stored
-                .as_ref()
-                .and_then(Option::as_ref)
-                .and_then(|row| crate::data::Data::path(row, &field.field))
-            {
-                carried.push((field.field.clone(), value.clone()));
-            }
-        }
-        Ok(carried)
     }
 
     /// The fields a write stores: its data without the declared merge fields (but those `keep`

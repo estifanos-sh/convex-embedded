@@ -11,11 +11,6 @@ export interface Transport {
   close(): Promise<void>;
 }
 
-export interface FieldRef {
-  table: string;
-  rowId: string;
-  field: string;
-}
 export type Scalar =
   | { kind: "null" }
   | { kind: "undefined" }
@@ -133,20 +128,11 @@ export interface DocWrite {
   creationTime: number;
   pendingCommitTs?: boolean;
 }
-export type MergeFieldKind = "text" | "count" | "doc" | "set";
-export interface MergeOp {
+export interface FieldWrite {
   table: string;
   id: string;
   field: string;
-  seed: ConvexValue;
   value: ConvexValue;
-  group: Uint8Array;
-}
-export interface MergeSeed {
-  table: string;
-  id: string;
-  field: string;
-  plan: Uint8Array;
 }
 export type IdState = "local" | "mapped" | "deleted";
 export interface IdMapping {
@@ -180,8 +166,7 @@ export interface Walk {
 export interface WriteBatch {
   docWrites: DocWrite[];
   deletes: RowRef[];
-  mergeOps: MergeOp[];
-  mergeSeeds: MergeSeed[];
+  fieldWrites: FieldWrite[];
   freshIds: RowRef[];
   dataOnlyIds: RowRef[];
   idMappings: IdMapping[];
@@ -216,18 +201,9 @@ export interface RowChange {
   id: string;
   row?: ConvexValue;
 }
-export type PathStep = { kind: "index"; index: number } | { kind: "key"; key: string };
-export interface AssignedId {
-  table: string;
-  id: string;
-  field: string;
-  path: PathStep[];
-  itemId: string;
-}
 export interface CommitResult {
   changedTables: string[];
   changes: RowChange[];
-  assigned: AssignedId[];
   commitSeq: number;
   maintenance: number;
   commitTs?: bigint;
@@ -360,45 +336,6 @@ export interface MutationRecord {
   mutationId: string;
   result?: ConvexValue;
   status: MutationStatus;
-}
-export interface Manifest {
-  acceptedCursor?: bigint;
-}
-export interface Token {
-  bytes: Uint8Array;
-  key: string;
-}
-export type ContainerKind = "cell" | "count" | "set" | "map" | "sequence" | "text" | "tree";
-export interface MergeRef {
-  id: Token;
-  kind: ContainerKind;
-}
-export type MergeRead =
-  | { method: "locate"; ref?: MergeRef; index: string }
-  | { method: "carried"; ref?: MergeRef; index: string };
-export interface ScalarId {
-  bytes: Uint8Array;
-  key: string;
-  operationId: Token;
-  scalarOffset: number;
-}
-export interface TextScalar {
-  id: ScalarId;
-  value: string;
-}
-export type ReadAnswer =
-  | { kind: "scalar"; scalar?: TextScalar }
-  | { kind: "keys"; keys: string[] }
-  | { kind: "error"; error: string };
-export interface AuthorRequest {
-  table: string;
-  rowId: string;
-  field: string;
-  kind: MergeFieldKind;
-}
-export interface FieldWriter {
-  group: Uint8Array;
-  lineage: Uint8Array;
 }
 export type MaintenanceWake = "commit" | "idle";
 export interface MaintenanceStep {
@@ -576,11 +513,6 @@ export interface UploadReply {
   body: string;
 }
 
-function writeFieldRef(out: Writer, value: FieldRef): void {
-  out.str(value.table);
-  out.str(value.rowId);
-  out.str(value.field);
-}
 function writeScalar(out: Writer, value: Scalar): void {
   switch (value.kind) {
     case "null":
@@ -951,35 +883,11 @@ function writeDocWrite(out: Writer, value: DocWrite): void {
   out.f64(value.creationTime);
   out.bool(value.pendingCommitTs === true);
 }
-function writeMergeFieldKind(out: Writer, value: MergeFieldKind): void {
-  switch (value) {
-    case "text":
-      out.u32(0);
-      return;
-    case "count":
-      out.u32(1);
-      return;
-    case "doc":
-      out.u32(2);
-      return;
-    case "set":
-      out.u32(3);
-      return;
-  }
-}
-function writeMergeOp(out: Writer, value: MergeOp): void {
+function writeFieldWrite(out: Writer, value: FieldWrite): void {
   out.str(value.table);
   out.str(value.id);
   out.str(value.field);
-  out.value(value.seed);
   out.value(value.value);
-  out.bytes(value.group);
-}
-function writeMergeSeed(out: Writer, value: MergeSeed): void {
-  out.str(value.table);
-  out.str(value.id);
-  out.str(value.field);
-  out.bytes(value.plan);
 }
 function writeIdState(out: Writer, value: IdState): void {
   switch (value) {
@@ -1146,13 +1054,9 @@ function writeWriteBatch(out: Writer, value: WriteBatch): void {
   for (const v0 of value.deletes) {
     writeRowRef(out, v0);
   }
-  out.count(value.mergeOps.length);
-  for (const v0 of value.mergeOps) {
-    writeMergeOp(out, v0);
-  }
-  out.count(value.mergeSeeds.length);
-  for (const v0 of value.mergeSeeds) {
-    writeMergeSeed(out, v0);
+  out.count(value.fieldWrites.length);
+  for (const v0 of value.fieldWrites) {
+    writeFieldWrite(out, v0);
   }
   out.count(value.freshIds.length);
   for (const v0 of value.freshIds) {
@@ -1260,46 +1164,15 @@ function readRowChange(input: Reader): RowChange {
   if ($row !== undefined) result.row = $row;
   return result;
 }
-function readPathStep(input: Reader): PathStep {
-  switch (input.tag(2)) {
-    case 0: {
-      const $index = input.u32();
-      const result: Extract<PathStep, { kind: "index" }> = { kind: "index", index: $index };
-      return result;
-    }
-    default: {
-      const $key = input.str();
-      const result: Extract<PathStep, { kind: "key" }> = { kind: "key", key: $key };
-      return result;
-    }
-  }
-}
-function readAssignedId(input: Reader): AssignedId {
-  const $table = input.str();
-  const $id = input.str();
-  const $field = input.str();
-  const $path = input.list(() => readPathStep(input));
-  const $itemId = input.str();
-  const result: AssignedId = {
-    table: $table,
-    id: $id,
-    field: $field,
-    path: $path,
-    itemId: $itemId,
-  };
-  return result;
-}
 function readCommitResult(input: Reader): CommitResult {
   const $changedTables = input.list(() => input.str());
   const $changes = input.list(() => readRowChange(input));
-  const $assigned = input.list(() => readAssignedId(input));
   const $commitSeq = input.i64();
   const $maintenance = input.u32();
   const $commitTs = input.bool() ? input.bigint() : undefined;
   const result: CommitResult = {
     changedTables: $changedTables,
     changes: $changes,
-    assigned: $assigned,
     commitSeq: $commitSeq,
     maintenance: $maintenance,
   };
@@ -1633,124 +1506,6 @@ function readMutationRecord(input: Reader): MutationRecord {
   if ($data !== undefined) result.data = $data;
   if ($error !== undefined) result.error = $error;
   if ($result !== undefined) result.result = $result;
-  return result;
-}
-function readManifest(input: Reader): Manifest {
-  const $acceptedCursor = input.bool() ? input.bigint() : undefined;
-  const result: Manifest = {};
-  if ($acceptedCursor !== undefined) result.acceptedCursor = $acceptedCursor;
-  return result;
-}
-function writeToken(out: Writer, value: Token): void {
-  out.bytes(value.bytes);
-  out.str(value.key);
-}
-function readToken(input: Reader): Token {
-  const $bytes = input.bytes();
-  const $key = input.str();
-  const result: Token = { bytes: $bytes, key: $key };
-  return result;
-}
-function writeContainerKind(out: Writer, value: ContainerKind): void {
-  switch (value) {
-    case "cell":
-      out.u32(0);
-      return;
-    case "count":
-      out.u32(1);
-      return;
-    case "set":
-      out.u32(2);
-      return;
-    case "map":
-      out.u32(3);
-      return;
-    case "sequence":
-      out.u32(4);
-      return;
-    case "text":
-      out.u32(5);
-      return;
-    case "tree":
-      out.u32(6);
-      return;
-  }
-}
-function writeMergeRef(out: Writer, value: MergeRef): void {
-  writeToken(out, value.id);
-  writeContainerKind(out, value.kind);
-}
-function writeMergeRead(out: Writer, value: MergeRead): void {
-  switch (value.method) {
-    case "locate":
-      out.u32(0);
-      if (value.ref === undefined || value.ref === null) out.byte(0);
-      else {
-        out.byte(1);
-        writeMergeRef(out, value.ref);
-      }
-      out.str(value.index);
-      return;
-    case "carried":
-      out.u32(1);
-      if (value.ref === undefined || value.ref === null) out.byte(0);
-      else {
-        out.byte(1);
-        writeMergeRef(out, value.ref);
-      }
-      out.str(value.index);
-      return;
-  }
-}
-function readScalarId(input: Reader): ScalarId {
-  const $bytes = input.bytes();
-  const $key = input.str();
-  const $operationId = readToken(input);
-  const $scalarOffset = input.u32();
-  const result: ScalarId = {
-    bytes: $bytes,
-    key: $key,
-    operationId: $operationId,
-    scalarOffset: $scalarOffset,
-  };
-  return result;
-}
-function readTextScalar(input: Reader): TextScalar {
-  const $id = readScalarId(input);
-  const $value = input.str();
-  const result: TextScalar = { id: $id, value: $value };
-  return result;
-}
-function readReadAnswer(input: Reader): ReadAnswer {
-  switch (input.tag(3)) {
-    case 0: {
-      const $scalar = input.bool() ? readTextScalar(input) : undefined;
-      const result: Extract<ReadAnswer, { kind: "scalar" }> = { kind: "scalar" };
-      if ($scalar !== undefined) result.scalar = $scalar;
-      return result;
-    }
-    case 1: {
-      const $keys = input.list(() => input.str());
-      const result: Extract<ReadAnswer, { kind: "keys" }> = { kind: "keys", keys: $keys };
-      return result;
-    }
-    default: {
-      const $error = input.str();
-      const result: Extract<ReadAnswer, { kind: "error" }> = { kind: "error", error: $error };
-      return result;
-    }
-  }
-}
-function writeAuthorRequest(out: Writer, value: AuthorRequest): void {
-  out.str(value.table);
-  out.str(value.rowId);
-  out.str(value.field);
-  writeMergeFieldKind(out, value.kind);
-}
-function readFieldWriter(input: Reader): FieldWriter {
-  const $group = input.bytes();
-  const $lineage = input.bytes();
-  const result: FieldWriter = { group: $group, lineage: $lineage };
   return result;
 }
 function writeMaintenanceWake(out: Writer, value: MaintenanceWake): void {
@@ -2409,53 +2164,33 @@ function requestDocBaseRead(out: Writer, table: string, id: string): void {
   out.str(table);
   out.str(id);
 }
-function requestMergeManifestRead(out: Writer, field: FieldRef): void {
+function requestReplicaBind(out: Writer, origin: string): void {
   out.u32(37);
-  writeFieldRef(out, field);
-}
-function requestMergeFieldHas(out: Writer, field: FieldRef): void {
-  out.u32(38);
-  writeFieldRef(out, field);
-}
-function requestMergeFieldReadBatch(
-  out: Writer,
-  field: FieldRef,
-  requests: readonly MergeRead[],
-): void {
-  out.u32(39);
-  writeFieldRef(out, field);
-  out.count(requests.length);
-  for (const v0 of requests) {
-    writeMergeRead(out, v0);
-  }
-}
-function requestMergeFieldWriter(out: Writer, request: AuthorRequest): void {
-  out.u32(40);
-  writeAuthorRequest(out, request);
+  out.str(origin);
 }
 function requestWalFenceWrite(out: Writer): void {
-  out.u32(41);
+  out.u32(38);
 }
 function requestGateWrite(out: Writer): void {
-  out.u32(42);
+  out.u32(39);
 }
 function requestGateDelete(out: Writer): void {
-  out.u32(43);
+  out.u32(40);
 }
 function requestMaintenanceWake(out: Writer, reason: MaintenanceWake): void {
-  out.u32(44);
+  out.u32(41);
   writeMaintenanceWake(out, reason);
 }
 function requestMaintenanceStep(out: Writer, frames: number): void {
-  out.u32(45);
+  out.u32(42);
   out.u32(frames);
 }
 function requestResultRead(out: Writer, key: string): void {
-  out.u32(46);
+  out.u32(43);
   out.str(key);
 }
 function requestResultSince(out: Writer, key: string, known?: Uint8Array): void {
-  out.u32(47);
+  out.u32(44);
   out.str(key);
   if (known === undefined || known === null) out.byte(0);
   else {
@@ -2464,43 +2199,43 @@ function requestResultSince(out: Writer, key: string, known?: Uint8Array): void 
   }
 }
 function requestResultDelete(out: Writer, key: string): void {
-  out.u32(48);
+  out.u32(45);
   out.str(key);
 }
 function requestIdWrite(out: Writer, mapping: IdMapping): void {
-  out.u32(49);
+  out.u32(46);
   writeIdMapping(out, mapping);
 }
 function requestIdRead(out: Writer, table: string, localId: string): void {
-  out.u32(50);
+  out.u32(47);
   out.str(table);
   out.str(localId);
 }
 function requestIdPending(out: Writer, table: string, localId: string): void {
-  out.u32(51);
+  out.u32(48);
   out.str(table);
   out.str(localId);
 }
 function requestIdHostedRead(out: Writer, table: string, convexId: string): void {
-  out.u32(52);
+  out.u32(49);
   out.str(table);
   out.str(convexId);
 }
 function requestIdHostedPeek(out: Writer, table: string, convexId: string): void {
-  out.u32(53);
+  out.u32(50);
   out.str(table);
   out.str(convexId);
 }
 function requestIdHostedAny(out: Writer, table: string): void {
-  out.u32(54);
+  out.u32(51);
   out.str(table);
 }
 function requestIdHostedLength(out: Writer, table: string): void {
-  out.u32(55);
+  out.u32(52);
   out.str(table);
 }
 function requestIdList(out: Writer, table: string, after: string | undefined, limit: number): void {
-  out.u32(56);
+  out.u32(53);
   out.str(table);
   if (after === undefined || after === null) out.byte(0);
   else {
@@ -2510,48 +2245,48 @@ function requestIdList(out: Writer, table: string, after: string | undefined, li
   out.u32(limit);
 }
 function requestFileStage(out: Writer): void {
-  out.u32(57);
+  out.u32(54);
 }
 function requestFileAppend(out: Writer, stage: number, piece: Uint8Array): void {
-  out.u32(58);
+  out.u32(55);
   out.i64(stage);
   out.bytes(piece);
 }
 function requestFileDiscard(out: Writer, stage: number): void {
-  out.u32(59);
+  out.u32(56);
   out.i64(stage);
 }
 function requestFileWrite(out: Writer, stage: number, input: FileStoreInput): void {
-  out.u32(60);
+  out.u32(57);
   out.i64(stage);
   writeFileStoreInput(out, input);
 }
 function requestFileBody(out: Writer, sha256: string): void {
-  out.u32(61);
+  out.u32(58);
   out.str(sha256);
 }
 function requestFileChunk(out: Writer, content: number, index: number): void {
-  out.u32(62);
+  out.u32(59);
   out.i64(content);
   out.u32(index);
 }
 function requestFileRead(out: Writer, storageId: string): void {
-  out.u32(63);
+  out.u32(60);
   out.str(storageId);
 }
 function requestFileDelete(out: Writer, storageId: string): void {
-  out.u32(64);
+  out.u32(61);
   out.str(storageId);
 }
 function requestFileList(out: Writer, walk: Walk): void {
-  out.u32(65);
+  out.u32(62);
   writeWalk(out, walk);
 }
 function requestFileWaiting(out: Writer): void {
-  out.u32(66);
+  out.u32(63);
 }
 function requestUploadList(out: Writer, after: string | undefined, limit: number): void {
-  out.u32(67);
+  out.u32(64);
   if (after === undefined || after === null) out.byte(0);
   else {
     out.byte(1);
@@ -2560,45 +2295,45 @@ function requestUploadList(out: Writer, after: string | undefined, limit: number
   out.u32(limit);
 }
 function requestScheduleWrite(out: Writer, job: ScheduledJob): void {
-  out.u32(68);
+  out.u32(65);
   writeScheduledJob(out, job);
 }
 function requestScheduleList(out: Writer, walk: Walk): void {
-  out.u32(69);
+  out.u32(66);
   writeWalk(out, walk);
 }
 function requestScheduleJobRead(out: Writer, jobId: string): void {
-  out.u32(70);
+  out.u32(67);
   out.str(jobId);
 }
 function requestScheduleWakeRead(out: Writer, local: boolean): void {
-  out.u32(71);
+  out.u32(68);
   out.bool(local);
 }
 function requestScheduleLeaseWrite(out: Writer, nowMs: number, local: boolean): void {
-  out.u32(72);
+  out.u32(69);
   out.i64(nowMs);
   out.bool(local);
 }
 function requestScheduleComplete(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(73);
+  out.u32(70);
   out.str(jobId);
   out.i64(nowMs);
 }
 function requestScheduleFail(out: Writer, jobId: string, nowMs: number, error: string): void {
-  out.u32(74);
+  out.u32(71);
   out.str(jobId);
   out.i64(nowMs);
   out.str(error);
 }
 function requestScheduleCancel(out: Writer, jobId: string, nowMs: number, local: boolean): void {
-  out.u32(75);
+  out.u32(72);
   out.str(jobId);
   out.i64(nowMs);
   out.bool(local);
 }
 function requestFenceWrite(out: Writer, floor?: string): void {
-  out.u32(76);
+  out.u32(73);
   if (floor === undefined || floor === null) out.byte(0);
   else {
     out.byte(1);
@@ -2606,41 +2341,41 @@ function requestFenceWrite(out: Writer, floor?: string): void {
   }
 }
 function requestRemoteStart(out: Writer, options: RemoteOptions): void {
-  out.u32(77);
+  out.u32(74);
   writeRemoteOptions(out, options);
 }
 function requestRemoteClose(out: Writer): void {
-  out.u32(78);
+  out.u32(75);
 }
 function requestRemotePull(out: Writer, localProgress: boolean): void {
-  out.u32(79);
+  out.u32(76);
   out.bool(localProgress);
 }
 function requestRemoteIdentity(out: Writer): void {
-  out.u32(80);
+  out.u32(77);
 }
 function requestRemoteScopeWrite(out: Writer, scope: Scope): void {
-  out.u32(81);
+  out.u32(78);
   writeScope(out, scope);
 }
 function requestRemoteNext(out: Writer): void {
-  out.u32(82);
+  out.u32(79);
 }
 function requestRemoteAnswer(out: Writer, id: number, reply: Uint8Array): void {
-  out.u32(83);
+  out.u32(80);
   out.u32(id);
   out.bytes(reply);
 }
 function requestRemoteFrame(out: Writer, message: string): void {
-  out.u32(84);
+  out.u32(81);
   out.str(message);
 }
 function requestRemoteClosed(out: Writer, reason: string): void {
-  out.u32(85);
+  out.u32(82);
   out.str(reason);
 }
 function requestRemoteWake(out: Writer): void {
-  out.u32(86);
+  out.u32(83);
 }
 
 export interface NativeClock {
@@ -2964,38 +2699,16 @@ class FilterCalls implements NativeFilter {
   }
 }
 
-export interface NativeMerge {
-  manifestRead(field: FieldRef): Promise<Manifest | null>;
-  fieldHas(field: FieldRef): Promise<boolean>;
-  fieldReadBatch(field: FieldRef, requests: readonly MergeRead[]): Promise<ReadAnswer[]>;
-  fieldWriter(request: AuthorRequest): Promise<FieldWriter>;
+export interface NativeReplica {
+  bind(origin: string): void;
 }
 
-class MergeCalls implements NativeMerge {
+class ReplicaCalls implements NativeReplica {
   constructor(private readonly transport: Transport) {}
-  async manifestRead(field: FieldRef): Promise<Manifest | null> {
+  bind(origin: string): void {
     const out = new Writer();
-    requestMergeManifestRead(out, field);
-    return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      input.bool() ? readManifest(input) : null,
-    );
-  }
-  async fieldHas(field: FieldRef): Promise<boolean> {
-    const out = new Writer();
-    requestMergeFieldHas(out, field);
-    return Reader.reply(await this.transport.call(out.finish()), (input) => input.bool());
-  }
-  async fieldReadBatch(field: FieldRef, requests: readonly MergeRead[]): Promise<ReadAnswer[]> {
-    const out = new Writer();
-    requestMergeFieldReadBatch(out, field, requests);
-    return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      input.list(() => readReadAnswer(input)),
-    );
-  }
-  async fieldWriter(request: AuthorRequest): Promise<FieldWriter> {
-    const out = new Writer();
-    requestMergeFieldWriter(out, request);
-    return Reader.reply(await this.transport.call(out.finish()), (input) => readFieldWriter(input));
+    requestReplicaBind(out, origin);
+    return Reader.reply(this.transport.callSync(out.finish()), () => undefined);
   }
 }
 
@@ -3404,7 +3117,7 @@ export interface NativeBinding {
   mutation(): NativeMutation;
   doc(): NativeDoc;
   filter(): NativeFilter;
-  merge(): NativeMerge;
+  replica(): NativeReplica;
   wal(): NativeWal;
   gate(): NativeGate;
   maintenance(): NativeMaintenance;
@@ -3461,8 +3174,8 @@ export class CallBinding implements NativeBinding {
   filter(): NativeFilter {
     return new FilterCalls(this.transport);
   }
-  merge(): NativeMerge {
-    return new MergeCalls(this.transport);
+  replica(): NativeReplica {
+    return new ReplicaCalls(this.transport);
   }
   wal(): NativeWal {
     return new WalCalls(this.transport);

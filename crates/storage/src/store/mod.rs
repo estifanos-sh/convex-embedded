@@ -30,6 +30,7 @@ use crate::types::{
 mod author;
 mod batch;
 mod blob;
+mod collaborative;
 mod content;
 mod core;
 mod dirty;
@@ -197,6 +198,8 @@ pub struct EmbeddedStore {
     resident_fields: Guarded<crate::field::ResidentFields<MergeField>>,
     /// The sequenced fields resident in this instance (`crate::fields`).
     fields: Guarded<fields::Residents>,
+    /// The deployment's origin, which names every partition's writer with its replica id.
+    origin: Guarded<Option<String>>,
     /// Writer states reserved ahead of the durable record, by writer key. Authoring a group
     /// advances a field's actor counter here and writes nothing; the counter becomes durable in
     /// the transaction that appends the first effect carrying it. A counter reserved for a group

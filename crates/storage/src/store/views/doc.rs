@@ -81,10 +81,7 @@ impl Doc<'_> {
         self.store.snapshot(|txn| {
             let mut held = Vec::with_capacity(fields.len());
             for field in fields {
-                if txn
-                    .merge_manifest_read(&FieldAt::new(table, id, &field))?
-                    .is_some()
-                {
+                if txn.fields_held(table, id, &field)? {
                     held.push(field);
                 }
             }

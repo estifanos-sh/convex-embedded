@@ -15,6 +15,12 @@ impl Replica<'_> {
         self.store.lock().replica_root()
     }
 
+    /// The deployment this store replicates with, by origin: every partition's records are named
+    /// by the writer its replica id and this origin derive.
+    pub fn bind(&self, origin: &str) {
+        *self.store.origin.lock() = Some(origin.to_owned());
+    }
+
     /// Replace this identity's replica id with a fresh one. The deployment scopes commit
     /// sequences and reclamation by replica, so a store restored from an older copy of itself
     /// takes a new id rather than reuse sequences the deployment has already consumed.
