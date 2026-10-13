@@ -24,15 +24,14 @@ mod backlog;
 mod dispatch;
 mod downloads;
 mod exit;
-mod history;
+mod feeds;
 mod retry;
 pub(crate) mod rows;
 mod scope;
 pub(crate) mod session;
-pub(crate) mod staged;
+mod settle;
 mod subscription;
 mod uploads;
-mod verdict;
 
 use dispatch::PushLane;
 use downloads::Downloads;
@@ -48,13 +47,8 @@ use uploads::Uploads;
 const SETTLED_BATCH: usize = 256;
 
 const RECEIVE_DRAIN_LIMIT: usize = 4;
-const REPLAY_INFLIGHT_LIMIT: usize = RECEIVE_DRAIN_LIMIT;
 const UPLOAD_DRAIN_LIMIT: usize = 4;
 const DOWNLOAD_DRAIN_LIMIT: usize = 4;
-/// How long the push lane stays idle before a standalone consumed-progress report is sent. Every
-/// push carries the sequence itself, so a report only prunes what the last push left behind.
-const PROGRESS_IDLE_MS: u64 = 1_000;
-const MAX_CHECKPOINT_CHUNK_BYTES: usize = storage::WIRE_BLOB_CHUNK_BYTES;
 
 /// The pull subscription a client publishes (§11 D3): the query `fn(args)` the server re-runs to
 /// authorize, scope, and pull initial state. The server, not the client, computes each read-set, so the
@@ -456,20 +450,6 @@ impl RemoteDriver {
 
         tick.merge(self.drive_remote_write(WriteAdmission::Next).await?);
 
-        // Release the rebase wait here as well, then resume the retained envelope in the same
-        // turn: otherwise a wait whose witness can no longer move leaves `pending.mutations`
-        // climbing with no settlement.
-        if !self.fenced && self.pushes.replay.is_waiting_for_remote_write() {
-            self.release_unsatisfiable_rebase_wait()?;
-            if !should_yield() && !self.pushes.replay.is_waiting_for_remote_write() {
-                tick.merge(self.pushes.dispatch(&mut self.session).await?);
-            }
-        }
-
-        if !self.fenced && !self.pushes.has_pending(&self.session)? {
-            self.pushes.dispatch_progress(&mut self.session, true)?;
-        }
-
         tick.sent += self.session.flush_outbound().await?;
         Ok(())
     }
@@ -505,8 +485,8 @@ impl RemoteDriver {
                     .await?,
             );
         }
-        if !should_yield() {
-            tick.merge(self.push_after_remote_write(&mut should_yield).await?);
+        if !should_yield() && !self.fenced {
+            self.settle_and_dispatch(tick).await?;
         }
         if !should_yield() {
             tick.merge(self.rows_sync().await?);
@@ -536,70 +516,6 @@ impl RemoteDriver {
         tick.sent += self.session.flush_outbound().await?;
         tick.merge(self.drive_remote_write(WriteAdmission::Next).await?);
         Ok(())
-    }
-
-    /// Resume the push lane once the page write a rebase waited on has committed.
-    #[cfg(not(target_arch = "wasm32"))]
-    async fn push_after_remote_write<F>(&mut self, should_yield: &mut F) -> RemoteResult<RemoteTick>
-    where
-        F: FnMut() -> bool,
-    {
-        let mut tick = RemoteTick::default();
-        if self.fenced {
-            return Ok(tick);
-        }
-        // The wait only ever clears on a completed page write, and a page write is only queued for
-        // a subscription result that differs from the one already observed. Waiting longer cannot
-        // produce one, so the pull must be able to conclude the wait is unsatisfiable here.
-        self.release_unsatisfiable_rebase_wait()?;
-        if self.pushes.replay.is_waiting_for_remote_write() {
-            return Ok(tick);
-        }
-        tick.merge(self.finish_active_write_before_replay().await?);
-        tick.merge(self.pushes.settle(&mut self.session)?);
-        // Dispatch owns no state between the settlement write and itself: it re-derives the ready
-        // prefix from the durable queue every call, so a turn that stops here leaves the same work
-        // for the next one rather than half of it.
-        if should_yield() {
-            return Ok(tick);
-        }
-        tick.merge(self.pushes.dispatch(&mut self.session).await?);
-        Ok(tick)
-    }
-
-    /// The rebase wait is cleared by a completed page write, and a page write is only queued for a
-    /// subscription result that differs from the one already observed. Hosted state that stops
-    /// moving therefore leaves nothing that can ever clear it, and the push lane stays blocked with
-    /// the durable envelope pinned. Release the wait once no ingress is outstanding: waiting longer
-    /// cannot produce the page write, and a bounded retry is strictly better than a stuck lane.
-    fn release_unsatisfiable_rebase_wait(&mut self) -> RemoteResult<()> {
-        if !self.pushes.replay.is_waiting_for_remote_write() {
-            self.pushes.rebased = None;
-            return Ok(());
-        }
-        if let Some(rows) = self.pushes.rebased.as_mut() {
-            if !rows.is_empty() {
-                self.rows.reread(&self.session, rows)?;
-                rows.clear();
-            }
-        }
-        let has_ingress = self.subscriptions.writes.active.is_some()
-            || !self.subscriptions.writes.pending.is_empty()
-            || self.rows.unobserved(&self.session)
-            || self.rows.rereading();
-        if !has_ingress {
-            self.pushes.rebased = None;
-            self.pushes.replay = self.pushes.replay.release_remote_write_wait();
-        }
-        Ok(())
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    async fn finish_active_write_before_replay(&mut self) -> RemoteResult<RemoteTick> {
-        if self.subscriptions.writes.active.is_none() {
-            return Ok(RemoteTick::default());
-        }
-        self.drive_remote_write(WriteAdmission::ActiveOnly).await
     }
 
     /// Takes up what the inbox lists, then starts the next page write.
@@ -669,7 +585,7 @@ impl RemoteDriver {
         let (waiting, refused) = self.rows.pending();
         let writes = &self.subscriptions.writes;
         Ok(RemotePending {
-            inflight: self.pushes.inflight.len(),
+            inflight: self.pushes.inflight(),
             mutations: durable.mutations,
             refused,
             scope: waiting + writes.pending.len() + usize::from(writes.active.is_some()),
@@ -767,10 +683,6 @@ impl RemoteDriver {
     pub async fn close(&mut self) -> RemoteResult<()> {
         "ClientClose".clone_into(&mut self.session.last_close_reason);
         self.session.lifecycle = session::Lifecycle::Closing;
-        if !self.indeterminate {
-            self.pushes.await_progress(&mut self.session).await.ok();
-        }
-        self.subscriptions.clear(&mut self.session);
         self.rows.clear(&mut self.session);
         self.session.flush_outbound().await?;
         self.session.connected = false;
@@ -1001,21 +913,20 @@ impl RemoteDriver {
                 // The store refused a page's rows: the page is dropped and its entry reads it
                 // whole once more, then holds as failed (`RowsLane::refuse`).
                 let error = RemoteError::from(error);
-                // The refused write drops here, its images' owners with it.
                 self.subscriptions.writes.active = None;
-                self.session.discards.run(&self.session)?;
                 self.rows
                     .refuse(&self.session, &mut self.subscriptions, page_id, &error)?;
-                self.pushes.replay = self.pushes.replay.release_remote_write_wait();
                 let mut tick = RemoteTick::default();
                 tick.diagnostic(error.describe());
                 return Ok(tick);
             }
             (_, applied) => applied,
         };
-        let completed = self.subscriptions.complete_write(&mut self.pushes, applied);
-        self.session.discards.run(&self.session)?;
-        let tick = completed?;
+        let (tick, disclosed) = self.subscriptions.complete_write(applied)?;
+        // The fields the landed page discloses are held, and followed, once its rows are.
+        self.subscriptions
+            .feeds
+            .disclose(&mut self.session, disclosed)?;
         // A file the page left waiting is read on the next turn, which nothing else may announce.
         if downloads {
             let now = self.session.clock.monotonic_ms();
@@ -1028,9 +939,6 @@ impl RemoteDriver {
             } else if stale {
                 self.rows.stale(&subscription);
             }
-        }
-        if !self.fenced {
-            self.release_unsatisfiable_rebase_wait()?;
         }
         Ok(tick)
     }
@@ -1133,14 +1041,28 @@ impl RemoteDriver {
         Ok(tick)
     }
 
-    /// Settle what the socket delivered and let the push lane extend its window, timed on the tick.
+    /// Settle what the socket delivered, take up the feeds' answers and install what they could
+    /// not continue, then let the push lane send its next batch, timed on the tick.
     async fn settle_and_dispatch(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         let started = self.session.clock.monotonic_ms();
         tick.merge(self.pushes.settle(&mut self.session)?);
+        tick.merge(self.subscriptions.feeds.take_up(&mut self.session)?);
         let settled = self.session.clock.monotonic_ms();
         tick.settle_ms += settled.saturating_sub(started);
+        if self.subscriptions.feeds.owed() {
+            tick.merge(
+                self.subscriptions
+                    .feeds
+                    .install(&mut self.session, &mut self.pushes)
+                    .await?,
+            );
+        }
         if !self.fenced {
-            tick.merge(self.pushes.dispatch(&mut self.session).await?);
+            tick.merge(
+                self.pushes
+                    .dispatch(&mut self.session, &self.subscriptions.feeds)
+                    .await?,
+            );
         }
         tick.dispatch_ms += self.session.clock.monotonic_ms().saturating_sub(settled);
         Ok(())

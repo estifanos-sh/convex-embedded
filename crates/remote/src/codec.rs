@@ -49,12 +49,6 @@ impl Object {
         self.value(name, Value::Float64(Number::encode(number)))
     }
 
-    /// A commit timestamp as the `Int64` the deployment holds it in, or `null` when there is none.
-    #[must_use]
-    pub(crate) fn commit(self, name: &str, cursor: Option<i64>) -> Self {
-        self.value(name, cursor.map_or(Value::Null, Value::Int64))
-    }
-
     #[must_use]
     pub(crate) fn finish(self) -> Value {
         Value::Object(self.0)

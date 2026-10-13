@@ -116,11 +116,41 @@ impl Fields {
             .ok_or_else(|| self.invalid(name, "a nonnegative integer"))
     }
 
-    pub(crate) fn bytes(&mut self, name: &str) -> RemoteResult<Vec<u8>> {
+    /// An integral number, a double with no fraction or an `Int64`, of either sign.
+    pub(crate) fn integer(&mut self, name: &str) -> RemoteResult<i64> {
         match self.required(name)? {
-            Value::Bytes(bytes) => Ok(bytes),
-            _ => Err(self.invalid(name, "bytes")),
+            Value::Float64(number) => Number::decode(number),
+            Value::Int64(integer) => Some(integer),
+            _ => None,
         }
+        .ok_or_else(|| self.invalid(name, "an integer"))
+    }
+
+    /// A counter, clock or seq: a nonnegative integer.
+    pub(crate) fn count(&mut self, name: &str) -> RemoteResult<u64> {
+        u64::try_from(self.index(name)?).map_err(|_| self.invalid(name, "a count"))
+    }
+
+    /// A list of counts.
+    pub(crate) fn counts(&mut self, name: &str) -> RemoteResult<Vec<u64>> {
+        self.array(name)?
+            .into_iter()
+            .map(|count| match count {
+                Value::Float64(number) => Number::decode(number),
+                Value::Int64(integer) => Some(integer),
+                _ => None,
+            })
+            .map(|count| count.and_then(|count| u64::try_from(count).ok()))
+            .collect::<Option<_>>()
+            .ok_or_else(|| self.invalid(name, "a list of counts"))
+    }
+
+    /// A count the result may omit.
+    pub(crate) fn optional_count(&mut self, name: &str) -> RemoteResult<Option<u64>> {
+        if self.peek(name).is_none() {
+            return Ok(None);
+        }
+        self.count(name).map(Some)
     }
 
     /// A SHA-256 digest or an id of its width.
@@ -128,15 +158,6 @@ impl Fields {
         match self.required(name)? {
             Value::Bytes(bytes) => bytes.try_into().map_err(|_| self.invalid(name, "32 bytes")),
             _ => Err(self.invalid(name, "32 bytes")),
-        }
-    }
-
-    /// Bytes the result may omit, or spell as `null`.
-    pub(crate) fn optional_bytes(&mut self, name: &str) -> RemoteResult<Option<Vec<u8>>> {
-        match self.optional(name) {
-            None => Ok(None),
-            Some(Value::Bytes(bytes)) => Ok(Some(bytes)),
-            Some(_) => Err(self.invalid(name, "bytes")),
         }
     }
 
@@ -154,39 +175,5 @@ impl Fields {
             Some(Value::Boolean(value)) => Ok(Some(value)),
             Some(_) => Err(self.invalid(name, "a boolean")),
         }
-    }
-
-    /// A commit timestamp the result must name: a positive `Int64`.
-    pub(crate) fn commit(&mut self, name: &str) -> RemoteResult<i64> {
-        let value = self.required(name)?;
-        self.commit_of(name, &value)?
-            .ok_or_else(|| self.invalid(name, "a commit timestamp"))
-    }
-
-    /// A commit timestamp the result must name or spell as `null`.
-    pub(crate) fn nullable_commit(&mut self, name: &str) -> RemoteResult<Option<i64>> {
-        let value = self.required(name)?;
-        self.commit_of(name, &value)
-    }
-
-    /// A commit timestamp the result may omit: absent, `null`, or a positive `Int64`.
-    pub(crate) fn optional_commit(&mut self, name: &str) -> RemoteResult<Option<i64>> {
-        match self.present(name) {
-            None => Ok(None),
-            Some(value) => self.commit_of(name, &value),
-        }
-    }
-
-    fn commit_of(&self, name: &str, value: &Value) -> RemoteResult<Option<i64>> {
-        match *value {
-            Value::Null => Ok(None),
-            Value::Int64(cursor) if cursor > 0 => Ok(Some(cursor)),
-            _ => Err(self.invalid(name, "a commit timestamp")),
-        }
-    }
-
-    pub(crate) fn kind(&mut self, name: &str) -> RemoteResult<storage::MergeFieldKind> {
-        let text = self.string(name)?;
-        storage::MergeFieldKind::decode(&text).ok_or_else(|| self.invalid(name, "a field kind"))
     }
 }

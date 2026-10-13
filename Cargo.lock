@@ -1737,6 +1737,7 @@ dependencies = [
  "base64",
  "futures-channel",
  "futures-util",
+ "sequence",
  "storage",
  "thiserror 2.0.21",
  "uuid",

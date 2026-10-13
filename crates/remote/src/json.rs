@@ -3,13 +3,12 @@
 
 use crate::sync::Value;
 
-/// One JSON value of a request: a value it borrows or owns, text, bytes, a list, or an object
+/// One JSON value of a request: a value it borrows or owns, text, a list, or an object
 /// whose fields are written in key order, as a [`Value::Object`]'s are.
 pub(crate) enum Json<'a> {
     Value(&'a Value),
     Owned(Value),
     Text(&'a str),
-    Bytes(&'a [u8]),
     List(Vec<Json<'a>>),
     Object(Vec<(&'static str, Json<'a>)>),
 }
@@ -21,7 +20,6 @@ impl Json<'_> {
             Self::Value(value) => storage::json::size(value),
             Self::Owned(value) => storage::json::size(value),
             Self::Text(text) => storage::json::text_size(text),
-            Self::Bytes(bytes) => storage::json::bytes_size(bytes.len()),
             Self::List(items) => {
                 2 + items.len().saturating_sub(1) + items.iter().map(Self::size).sum::<usize>()
             }
@@ -40,7 +38,6 @@ impl Json<'_> {
             Self::Value(value) => storage::json::write(value, out),
             Self::Owned(value) => storage::json::write(value, out),
             Self::Text(text) => storage::json::write_text(text, out),
-            Self::Bytes(bytes) => storage::json::write_bytes(bytes, out),
             Self::List(items) => {
                 out.push('[');
                 for (index, item) in items.iter().enumerate() {

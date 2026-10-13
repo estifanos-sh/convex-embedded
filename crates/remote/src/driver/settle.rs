@@ -1,0 +1,430 @@
+//! Settling one record's answer: checked against the queued mutation it answers and bound to
+//! local addresses, then written with the record's own answer in one store transaction.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use storage::{AuthoritativeRow, EmbeddedStore};
+
+use super::{dispatch::hosted_id_of, session::Session};
+use crate::{
+    codec,
+    push::{AuthoritativeChange, Outcome, PushEnvelope, RecordAnswer, RejectionCode},
+    RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
+    RemoteResult, RemoteTick,
+};
+
+/// One record's answer as the store takes it.
+pub(super) struct Settlement<'a> {
+    pub envelope: &'a PushEnvelope,
+    pub counter: u64,
+    pub answer: &'a RecordAnswer,
+    pub hosted_ms: u64,
+    pub committed_at: Option<f64>,
+}
+
+impl Settlement<'_> {
+    /// Settle the mutation and its record. A counter the deployment retired before the device
+    /// held its answer settles as reclaimed: its outcome is not known here, and the rows the
+    /// next pull carries are the deployment's.
+    pub(super) fn write(&self, session: &Session) -> RemoteResult<RemoteTick> {
+        let code = match self.answer.outcome {
+            Outcome::Merge | Outcome::Head | Outcome::None => None,
+            Outcome::Rejected(code) => Some(code),
+            Outcome::Acked => Some(RejectionCode::Reclaimed),
+            Outcome::OutOfOrder | Outcome::Clock => {
+                return Err(RemoteError::protocol(
+                    "an out-of-order or clock answer settles nothing",
+                ))
+            }
+        };
+        let record = match code {
+            None => self.answer.record(self.counter),
+            Some(_) => sequence::Answer::Rejected {
+                counter: self.counter,
+                data: self.answer.data.clone(),
+            },
+        };
+        let now = session.clock.now_ms()?;
+        let envelope = self.envelope.clone();
+        let answer = self.answer.clone();
+        let committed_at = self.committed_at;
+        let settled = session.store.write(move |store| {
+            let queued = queued_front(store, &envelope)?;
+            let projections =
+                authoritative_projections(store, &queued, &answer, now, committed_at)?;
+            let outcome = match code {
+                None => {
+                    let (ids, dropped) = inserts(&queued, &answer)?;
+                    storage::RemoteSettlementOutcome::Applied {
+                        ids,
+                        dropped,
+                        schedules: schedules(&queued, &answer)?,
+                        projections,
+                        merge: Vec::new(),
+                        refused: Vec::new(),
+                        revisions: std::sync::Arc::clone(&answer.revisions),
+                        committed_at,
+                    }
+                }
+                Some(code) => {
+                    if !answer.inserts.is_empty()
+                        || !answer.schedules.is_empty()
+                        || !answer.uploads.is_empty()
+                    {
+                        return Err(RemoteError::protocol(
+                            "a refused record's answer carries what its run did",
+                        ));
+                    }
+                    rejected(&queued, code.rejection(), answer.data.clone(), projections)
+                }
+            };
+            uploads(&queued, &answer, code.is_none())?;
+            Ok(store
+                .remote()
+                .settlement()
+                .write(&storage::RemoteSettlementWrite {
+                    mutation_id: queued.mutation_id.clone(),
+                    expected_commit_seq: queued.commit_seq,
+                    now_ms: now,
+                    outcome,
+                    record: Some(record),
+                })?)
+        })?;
+        let mut tick = RemoteTick::default();
+        let cause = self
+            .answer
+            .reason
+            .as_deref()
+            .map(|reason| RemoteMutationCause::new(code.map(RejectionCode::as_str), reason));
+        if let Some(cause) = &cause {
+            tick.push_error(cause.describe());
+        }
+        let outcome = match code {
+            None => {
+                tick.push_accepted += 1;
+                tick.pushed += 1;
+                RemoteMutationOutcome::Applied
+            }
+            Some(code) => {
+                tick.push_failed += 1;
+                RemoteMutationOutcome::Rejected(code)
+            }
+        };
+        tick.rows_applied += settled.projection.committed.len();
+        for commit in &settled.projection.committed {
+            tick.committed(commit);
+        }
+        let retained_revisions = settled.projection.reroots;
+        tick.revisions(retained_revisions.iter().cloned());
+        tick.settlement(RemoteMutationSettlement {
+            mutation_id: self.envelope.mutation_id.clone(),
+            function: self.envelope.function.clone(),
+            outcome,
+            cause,
+            retained_revisions,
+            hosted_ms: self.hosted_ms,
+        });
+        Ok(tick)
+    }
+}
+
+/// The durable queue front, which an answer for `envelope` must still be: the answers of a call
+/// settle in counter order, so every one before it has left.
+fn queued_front(store: &EmbeddedStore, envelope: &PushEnvelope) -> RemoteResult<PushEnvelope> {
+    let queued = store
+        .remote()
+        .envelope()
+        .list(1)?
+        .into_iter()
+        .next()
+        .map(PushEnvelope::decode)
+        .transpose()?
+        .ok_or_else(|| RemoteError::protocol("a record's answer lost its queued mutation"))?;
+    if queued.mutation_id != envelope.mutation_id || queued.commit_seq != envelope.commit_seq {
+        return Err(RemoteError::protocol(
+            "a record's answer is not for the durable queue front",
+        ));
+    }
+    Ok(queued)
+}
+
+fn rejected(
+    queued: &PushEnvelope,
+    rejection: storage::Rejection,
+    data: Option<value::Value>,
+    projections: Vec<AuthoritativeRow>,
+) -> storage::RemoteSettlementOutcome {
+    storage::RemoteSettlementOutcome::Rejected {
+        rejection,
+        data,
+        schedules: queued.local_schedule_ids.clone(),
+        targets: queued
+            .after_images
+            .iter()
+            .map(|image| (image.table.as_str(), image.row_id.as_str()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|(table, local_document_id)| storage::RemoteRowTarget {
+                retain: true,
+                table: table.to_owned(),
+                local_document_id: local_document_id.to_owned(),
+            })
+            .collect(),
+        projections,
+    }
+}
+
+/// The rows an answer names, each bound to the local row it replaces. A row the deployment's run
+/// wrote that this device holds no row of is left to row sync.
+fn authoritative_projections(
+    store: &EmbeddedStore,
+    queued: &PushEnvelope,
+    answer: &RecordAnswer,
+    now_ms: i64,
+    committed_at: Option<f64>,
+) -> RemoteResult<Vec<AuthoritativeRow>> {
+    let mut projections = Vec::with_capacity(answer.authoritative.len());
+    if answer.authoritative.is_empty() {
+        return Ok(projections);
+    }
+    let rows = Rows::new(store, queued, answer)?;
+    for change in &answer.authoritative {
+        let (table, server_id, fields, plain_hash) = match change {
+            AuthoritativeChange::Put {
+                table,
+                row_id,
+                fields,
+                plain_hash,
+            } => (table, row_id, Some(fields), plain_hash),
+            AuthoritativeChange::Delete {
+                table,
+                row_id,
+                plain_hash,
+            } => (table, row_id, None, plain_hash),
+        };
+        let Some(local_id) = rows.local_id(store, queued, table, server_id)? else {
+            continue;
+        };
+        projections.push(AuthoritativeRow {
+            table: table.clone(),
+            local_document_id: Some(local_id),
+            plain_hash: plain_hash.clone(),
+            server_document_id: server_id.clone(),
+            projection_hash: codec::projection_hash(table, server_id, fields),
+            current_root_id: None,
+            current_node_id: None,
+            row: fields.cloned(),
+            logical_clock: committed_at,
+            received_time: now_ms,
+        });
+    }
+    let claimed = projections
+        .iter()
+        .map(|projection| (&projection.table, &projection.local_document_id))
+        .collect::<BTreeSet<_>>();
+    if claimed.len() != projections.len() {
+        return Err(RemoteError::protocol(
+            "authoritative rows resolved to the same local address",
+        ));
+    }
+    Ok(projections)
+}
+
+/// The rows a push names by hosted id, looked up once for every authoritative row it answers:
+/// each insert the run made, by the device ordinal it took, and each row the push wrote, by the
+/// local row it holds.
+struct Rows<'a> {
+    inserted: BTreeMap<(&'a str, &'a str), usize>,
+    written: BTreeMap<String, (&'a str, &'a str)>,
+}
+
+impl<'a> Rows<'a> {
+    fn new(
+        store: &EmbeddedStore,
+        queued: &'a PushEnvelope,
+        answer: &'a RecordAnswer,
+    ) -> RemoteResult<Self> {
+        let inserted = answer
+            .inserts
+            .iter()
+            .map(|insert| ((insert.table.as_str(), insert.id.as_str()), insert.ordinal))
+            .collect();
+        let mut written = BTreeMap::new();
+        for image in &queued.after_images {
+            if let Some(hosted) = hosted_id_of(store, &image.row_id)? {
+                written
+                    .entry(hosted)
+                    .or_insert((image.table.as_str(), image.row_id.as_str()));
+            }
+        }
+        Ok(Self { inserted, written })
+    }
+
+    /// The local row an authoritative row replaces: one the push inserted or wrote, or one the
+    /// device holds under the hosted id; `None` when the device holds no row of it.
+    fn local_id(
+        &self,
+        store: &EmbeddedStore,
+        queued: &PushEnvelope,
+        table: &str,
+        server_id: &str,
+    ) -> RemoteResult<Option<String>> {
+        if let Some(ordinal) = self.inserted.get(&(table, server_id)) {
+            return queued
+                .id_allocations
+                .get(*ordinal)
+                .cloned()
+                .map(Some)
+                .ok_or_else(|| {
+                    RemoteError::protocol("authoritative insert has no matching local allocation")
+                });
+        }
+        if let Some((_, row_id)) = self
+            .written
+            .get(server_id)
+            .filter(|(written, _)| *written == table)
+        {
+            return Ok(Some((*row_id).to_owned()));
+        }
+        let Some(local_id) = store.id().local().read(table, server_id)? else {
+            return Ok(None);
+        };
+        Ok(store
+            .remote()
+            .doc()
+            .read(table, &local_id)?
+            .map(|_| local_id))
+    }
+}
+
+/// The deployment's run wins on inserts: an applied answer names, by the device's ordinal and in
+/// ascending order, each insert the run made a row for, and the device binds each to its hosted
+/// id. Every insert it leaves out names a row the run did not make, which the device drops.
+fn inserts(
+    envelope: &PushEnvelope,
+    answer: &RecordAnswer,
+) -> RemoteResult<(Vec<storage::RemoteIdMapping>, Vec<storage::RemoteRowTarget>)> {
+    let mut allocated = BTreeSet::new();
+    for allocation in &envelope.id_allocations {
+        if allocation.is_empty() || !allocated.insert(allocation) {
+            return Err(RemoteError::protocol(
+                "queued push contains an empty or duplicate local ID allocation",
+            ));
+        }
+    }
+    let mut mappings = Vec::with_capacity(answer.inserts.len());
+    let mut taken = vec![false; envelope.inserts.len()];
+    let mut previous = None;
+    let mut hosted = BTreeSet::new();
+    for settled in &answer.inserts {
+        let declared = envelope.inserts.get(settled.ordinal);
+        if previous.is_some_and(|previous| settled.ordinal <= previous)
+            || declared.is_none_or(|declared| declared.table != settled.table)
+            || settled.id.is_empty()
+        {
+            return Err(RemoteError::protocol(
+                "applied push inserts must name declared ordinals in ascending order",
+            ));
+        }
+        if !hosted.insert((&settled.table, &settled.id)) {
+            return Err(RemoteError::protocol(
+                "applied push contains a duplicate hosted insert ID",
+            ));
+        }
+        previous = Some(settled.ordinal);
+        taken[settled.ordinal] = true;
+        mappings.push(storage::RemoteIdMapping {
+            table: settled.table.clone(),
+            server_document_id: settled.id.clone(),
+            local_document_id: envelope.id_allocations[settled.ordinal].clone(),
+        });
+    }
+    let dropped = envelope
+        .inserts
+        .iter()
+        .zip(taken)
+        .filter(|(_, taken)| !taken)
+        .map(|(declared, _)| storage::RemoteRowTarget {
+            table: declared.table.clone(),
+            local_document_id: declared.local_id.clone(),
+            retain: false,
+        })
+        .collect();
+    Ok((mappings, dropped))
+}
+
+/// An applied answer names each function the run scheduled, once, in ordinal order.
+fn schedules(
+    envelope: &PushEnvelope,
+    answer: &RecordAnswer,
+) -> RemoteResult<Vec<storage::RemoteScheduleMapping>> {
+    in_order(
+        envelope.local_schedule_ids.len(),
+        answer.schedules.iter().map(|settled| settled.ordinal),
+        true,
+        "schedules",
+    )?;
+    let mut hosted = BTreeSet::new();
+    envelope
+        .local_schedule_ids
+        .iter()
+        .zip(&answer.schedules)
+        .map(|(local, settled)| {
+            if settled.id.is_empty() || !hosted.insert(&settled.id) {
+                return Err(RemoteError::protocol(
+                    "applied push contains an empty or duplicate hosted schedule ID",
+                ));
+            }
+            Ok(storage::RemoteScheduleMapping {
+                local_id: local.clone(),
+                server_id: settled.id.clone(),
+            })
+        })
+        .collect()
+}
+
+fn uploads(envelope: &PushEnvelope, answer: &RecordAnswer, applied: bool) -> RemoteResult<()> {
+    in_order(
+        envelope.uploads,
+        answer.uploads.iter().map(|settled| settled.ordinal),
+        applied,
+        "uploads",
+    )?;
+    let mut urls = BTreeSet::new();
+    if answer
+        .uploads
+        .iter()
+        .any(|settled| settled.url.is_empty() || !urls.insert(&settled.url))
+    {
+        return Err(RemoteError::protocol(
+            "applied push contains an empty or duplicate hosted upload URL",
+        ));
+    }
+    Ok(())
+}
+
+/// The settled entries an applied answer must return: one per declaration, in ordinal order, and
+/// none at all for any other.
+fn in_order(
+    declared: usize,
+    settled: impl ExactSizeIterator<Item = usize>,
+    applied: bool,
+    what: &str,
+) -> RemoteResult<()> {
+    let count = settled.len();
+    if !applied {
+        return if count == 0 {
+            Ok(())
+        } else {
+            Err(RemoteError::Protocol(format!(
+                "a refused record's answer cannot contain hosted {what}"
+            )))
+        };
+    }
+    if count != declared || settled.enumerate().any(|(at, ordinal)| at != ordinal) {
+        return Err(RemoteError::Protocol(format!(
+            "applied push {what} must be returned once in ordinal order"
+        )));
+    }
+    Ok(())
+}

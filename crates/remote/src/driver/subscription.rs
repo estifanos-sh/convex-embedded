@@ -6,12 +6,8 @@ use std::collections::{BTreeMap, VecDeque};
 use storage::AuthoritativeRow;
 
 use super::{
-    dispatch::PushLane,
-    history::{History, PreparedMerge},
-    scope::Scope,
-    session::Session,
-    staged::StagedImage,
-    RemoteSubscription, WriteAdmission,
+    dispatch::PushLane, feeds::Feeds, scope::Scope, session::Session, RemoteSubscription,
+    WriteAdmission,
 };
 use crate::{
     codec, pull, store::RemoteStoreFuture, sync::Value, ChangedRow, RemoteError, RemoteResult,
@@ -24,9 +20,9 @@ pub(crate) struct PendingRemoteWrite {
     pub read_at: Option<f64>,
     pub subscription: String,
     pub write: RemoteWrite,
-    /// The owners of the images it installs: a write superseded or dropped before it lands
-    /// drops them, which discards the images.
-    pub images: Vec<StagedImage>,
+    /// The collaborative fields the page discloses, which the device holds and follows once
+    /// the page lands.
+    pub fields: Vec<pull::PullMerge>,
 }
 
 pub(crate) enum RemoteWrite {
@@ -52,14 +48,11 @@ pub(crate) struct ActiveRemoteWrite {
     pub future: RemoteStoreFuture<storage::RemotePageWriteResult>,
     pub pull_changes: usize,
     pub read_at: Option<f64>,
-    /// Whether it writes a page, whose landing releases a replay waiting on the pull lane.
-    pub held: bool,
     pub subscription: String,
     /// The generation it was staged as.
     pub generation: u64,
-    /// The owners of the images it installs: consumed once the store commits the write (or may
-    /// have), dropped, and so discarded, when the store refuses it.
-    pub images: Vec<StagedImage>,
+    /// The collaborative fields the page discloses.
+    pub fields: Vec<pull::PullMerge>,
 }
 
 /// The page writes a turn owes the store: at most one active, the rest queued per subscription.
@@ -94,7 +87,7 @@ impl WriteQueue {
         self.generation += 1;
         self.order
             .push_back((pending.subscription.clone(), self.generation));
-        // A write this one supersedes is dropped, and its images with their owners.
+        // A write this one supersedes is dropped.
         self.pending
             .insert(pending.subscription.clone(), (self.generation, pending));
         self.generation
@@ -135,24 +128,20 @@ impl WriteQueue {
 pub(crate) struct PullLane {
     pub scope: Scope,
     pub writes: WriteQueue,
-    pub history: History,
+    pub feeds: Feeds,
 }
 
 impl PullLane {
-    pub(crate) fn clear(&mut self, session: &mut Session) {
-        self.history.retire_window(session);
-    }
-
-    /// The store write a pulled page becomes under `subscription`, and how many rows it changes,
-    /// landing the result parts `results` and removing those `dropped` names.
+    /// The store write a pulled page becomes under `subscription`, how many rows it changes, and
+    /// the fields it discloses, landing the result parts `results` and removing those `dropped`
+    /// names.
     pub(crate) fn prepare_page(
         session: &Session,
         page: pull::PullPage,
-        merge: Vec<PreparedMerge>,
         subscription: &str,
         results: Vec<storage::ResultEntry>,
         dropped: Vec<(String, String)>,
-    ) -> RemoteResult<(storage::RemotePageWrite, usize, Vec<StagedImage>)> {
+    ) -> RemoteResult<(storage::RemotePageWrite, usize, Vec<pull::PullMerge>)> {
         let members = page
             .members
             .into_iter()
@@ -189,26 +178,17 @@ impl PullLane {
             })
             .collect::<Vec<_>>();
         let pull_changes = projections.len();
-        let mut images = Vec::new();
-        let merge = merge
-            .into_iter()
-            .flatten()
-            .map(|prepared| {
-                images.extend(prepared.image);
-                prepared.change
-            })
-            .collect();
-        let page = storage::RemotePageWrite {
+        let write = storage::RemotePageWrite {
             subscription: subscription.to_owned(),
             members,
             projections,
-            merge,
+            merge: Vec::new(),
             files: page.files,
             received_time: pulled_at,
             results,
             dropped,
         };
-        Ok((page, pull_changes, images))
+        Ok((write, pull_changes, page.merge))
     }
 
     /// One page's part of the retained result `descriptor` names, at `position` among its
@@ -264,7 +244,7 @@ impl PullLane {
         pushes: &PushLane,
         admission: WriteAdmission,
     ) {
-        if admission == WriteAdmission::ActiveOnly || !pushes.inflight.is_empty() {
+        if admission == WriteAdmission::ActiveOnly || pushes.inflight() > 0 {
             return;
         }
         if self.writes.active.is_some() {
@@ -274,19 +254,8 @@ impl PullLane {
             return;
         };
         let subscription = pending.subscription.clone();
-        let held = matches!(pending.write, RemoteWrite::Held(..));
-        let images = pending.images;
-        // The images owners let go of since the last store job are discarded by this one.
-        let orphaned = session.discards.take();
-        let discard = move |store: &storage::EmbeddedStore| -> Result<(), storage::StorageError> {
-            for image in &orphaned {
-                store.remote().image().discard(image)?;
-            }
-            Ok(())
-        };
         let future = match pending.write {
             RemoteWrite::Held(held) => session.store.queue_write(move |store| {
-                discard(store)?;
                 let HeldWrite {
                     page,
                     receipt,
@@ -299,12 +268,10 @@ impl PullLane {
                     .write(&page.subscription, &receipt.page_id)?;
                 store.remote().held().write(page, &receipt, &record)
             }),
-            RemoteWrite::Result(page) => session.store.queue_write(move |store| {
-                discard(store)?;
-                store.remote().page().write(*page)
-            }),
+            RemoteWrite::Result(page) => session
+                .store
+                .queue_write(move |store| store.remote().page().write(*page)),
             RemoteWrite::SubscriptionDelete { now_ms } => session.store.queue_write(move |store| {
-                discard(store)?;
                 store.remote().subscription().delete(&subscription, now_ms)
             }),
         };
@@ -313,49 +280,35 @@ impl PullLane {
             future,
             pull_changes: pending.pull_changes,
             read_at: pending.read_at,
-            held,
             subscription: pending.subscription,
             generation,
-            images,
+            fields: pending.fields,
         });
     }
 
+    /// The tick a page write's completion reports, and the fields the page it landed discloses.
     pub(crate) fn complete_write(
         &mut self,
-        pushes: &mut PushLane,
         apply: Result<storage::RemotePageWriteResult, storage::StorageError>,
-    ) -> RemoteResult<RemoteTick> {
+    ) -> RemoteResult<(RemoteTick, Vec<pull::PullMerge>)> {
         let active =
             self.writes.active.take().ok_or_else(|| {
                 RemoteError::protocol("remote write completed without active work")
             })?;
         let apply = match apply {
             Ok(apply) => apply,
-            Err(error @ storage::StorageError::CommitIndeterminate(_)) => {
-                // The write may have installed its images: nothing discards them.
-                active.images.into_iter().for_each(StagedImage::consumed);
-                return Err(error.into());
-            }
             // The store refused this write and rolled it back: a diagnostic on this tick, so the
             // other pages, the settlements, and the push lane keep their turn.
-            // A refused write drops its images' owners here, which discards them.
-            Err(error) if !error.is_transient() => {
-                drop(active.images);
-                if active.held {
-                    pushes.replay = pushes.replay.release_remote_write_wait();
-                }
+            Err(error)
+                if !error.is_transient()
+                    && !matches!(error, storage::StorageError::CommitIndeterminate(_)) =>
+            {
                 let mut tick = RemoteTick::default();
                 tick.diagnostic(RemoteError::from(error).describe());
-                return Ok(tick);
+                return Ok((tick, Vec::new()));
             }
-            Err(error) => {
-                drop(active.images);
-                return Err(error.into());
-            }
+            Err(error) => return Err(error.into()),
         };
-        // The store took the write: it installed its images, or, taking nothing of a stale page,
-        // discarded them in the same transaction.
-        active.images.into_iter().for_each(StagedImage::consumed);
         let mut tick = RemoteTick::default();
         tick.pull_snapshots += 1;
         tick.pull_changes_applied += active.pull_changes;
@@ -371,19 +324,16 @@ impl PullLane {
                 fields: Vec::new(),
             });
         }
-        for change in apply.merge {
-            tick.row(ChangedRow {
-                table: change.row.table,
-                id: change.row.document_id,
-                fields: vec![change.field],
-            });
-        }
         if let Some(key) = apply.result_changed {
             tick.result(key);
         }
-        if active.held && pushes.rebased.is_none() {
-            pushes.replay = pushes.replay.release_remote_write_wait();
-        }
-        Ok(tick)
+        Ok((
+            tick,
+            if apply.stale {
+                Vec::new()
+            } else {
+                active.fields
+            },
+        ))
     }
 }

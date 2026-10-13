@@ -16,6 +16,9 @@ pub(crate) const EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY: &str = "unauthenticated"
 #[derive(Debug, Clone)]
 pub struct DeploymentUrl {
     sync: String,
+    /// `http(s)://authority`: the deployment a replica's writer is derived under (§2.1), and a
+    /// push names.
+    origin: String,
 }
 
 impl DeploymentUrl {
@@ -29,7 +32,8 @@ impl DeploymentUrl {
             ));
         };
         // URL schemes are case-insensitive, so normalize before dispatch.
-        let scheme = match scheme.to_ascii_lowercase().as_str() {
+        let http = scheme.to_ascii_lowercase();
+        let scheme = match http.as_str() {
             "https" => "wss",
             "http" => "ws",
             other => {
@@ -59,7 +63,13 @@ impl DeploymentUrl {
         }
         Ok(Self {
             sync: format!("{scheme}://{authority}/api/sync"),
+            origin: format!("{http}://{authority}"),
         })
+    }
+
+    #[must_use]
+    pub(crate) fn origin(&self) -> &str {
+        &self.origin
     }
 
     #[must_use]

@@ -10,7 +10,6 @@ use std::pin::Pin;
 use super::{
     backlog::Backlog,
     dispatch::PushLane,
-    history::{PreparedMerge, Query},
     retry::Retry,
     scope::Scope,
     session::{function_result_error, Session},
@@ -32,10 +31,6 @@ pub(crate) type Step<'a, T> = Pin<Box<dyn Future<Output = RemoteResult<T>> + Sen
 /// The page answers held pages' watches gave, and the stamp of the result each came from, by
 /// page.
 type Answers = (Vec<(PageAnswer, HeldPage)>, Vec<(String, u64)>);
-/// The merge history a request's answers need, or the answer whose history failed and why.
-type Merges<'a> = Pin<
-    Box<dyn Future<Output = Result<Vec<Vec<PreparedMerge>>, (usize, RemoteError)>> + Send + 'a>,
->;
 const PAGE_KEY: &str = "page:";
 /// The replay fence a page write lost to a crash holds, keyed apart from every page.
 pub(crate) const FENCE: &str = PAGE_KEY;
@@ -313,9 +308,6 @@ pub(crate) struct RowsLane {
     lasts: BTreeSet<(String, String)>,
     /// Held pages whose newest result the store's record does not hold yet.
     fresh: BTreeSet<String>,
-    /// The manifest each entry's page last went stale on: a restart that meets it again moved
-    /// nothing, so the entry is held instead.
-    stale: BTreeMap<String, Vec<pull::PullMerge>>,
     /// Entries whose page the store refused, read whole again since and not yet landed.
     rereading: BTreeSet<String>,
     /// Each refused page's retries so far and when it is read again, by page; and each entry
@@ -333,8 +325,6 @@ pub(crate) struct RowsLane {
     reopening: bool,
     /// Pages the observed inbox listed, or whose watch split, that no re-run has taken up yet.
     backlog: Backlog,
-    /// Held pages a rebased replay is waiting on a re-read of, issued after its verdict.
-    rereads: BTreeSet<String>,
     /// Each held page's watch while the replica watches its pages, by page, and the page each
     /// watch's query answers for.
     watches: BTreeMap<String, PageWatch>,
@@ -516,7 +506,6 @@ impl RowsLane {
             self.count(standing, None);
             self.opening.remove(key);
             self.orphans.remove(key);
-            self.stale.remove(key);
             self.rereading.remove(key);
             self.retried(Due::Entry(key.clone()));
             self.pins.remove(key);
@@ -933,7 +922,6 @@ impl RowsLane {
         let current = fence.is_none_or(|fence| session.base.version().ts >= fence);
         let results = session.base.latest_results();
         !self.backlog.is_empty()
-            || !self.rereads.is_empty()
             || results
                 .stamp(subscriber_id)
                 .is_some_and(|latest| current && Some(latest) != *observed)
@@ -961,57 +949,6 @@ impl RowsLane {
         self.untaken.clear();
         self.unwatched = self.pages.keys().cloned().collect();
         self.backlog.clear();
-        self.rereads.clear();
-    }
-
-    /// Re-reads, after a rebase verdict, each held page holding one of `rows`: its watch may not
-    /// have answered the effect that moved the field yet, and a re-read issued now does. A page
-    /// holds a row its landed write made it a member of, or one its newest result names while
-    /// that result has yet to land; the store answers the first, so the lane keeps no index of
-    /// every row it holds.
-    pub(crate) fn reread(
-        &mut self,
-        session: &Session,
-        rows: &[(String, String)],
-    ) -> RemoteResult<()> {
-        let asked = rows.to_vec();
-        let holders = session.store.read(move |store| {
-            let mut holders = BTreeSet::new();
-            for (table, id) in &asked {
-                holders.extend(store.remote().subscription().holding(table, id)?);
-            }
-            Ok(holders)
-        })?;
-        let mut pages = holders
-            .iter()
-            .filter_map(|key| Self::page_id(key))
-            .filter(|page_id| self.pages.contains_key(*page_id))
-            .map(str::to_owned)
-            .collect::<BTreeSet<_>>();
-        let rows = rows
-            .iter()
-            .map(|(table, id)| (table.as_str(), id.as_str()))
-            .collect::<BTreeSet<_>>();
-        for page_id in &self.fresh {
-            let names = self
-                .pages
-                .get(page_id)
-                .and_then(|page| page.fresh.as_ref()?.result.as_ref())
-                .is_some_and(|result| {
-                    result
-                        .rows
-                        .iter()
-                        .any(|row| rows.contains(&(row.table.as_str(), row.row_id.as_str())))
-                });
-            if names {
-                pages.insert(page_id.clone());
-            }
-        }
-        for page_id in pages {
-            self.backlog.push_front(page_id.clone());
-            self.rereads.insert(page_id);
-        }
-        Ok(())
     }
 
     /// The deployment time every held page has answered at or after, or `None` while one has not
@@ -1047,12 +984,6 @@ impl RowsLane {
             && !self.unobserved(session)
     }
 
-    /// Whether a re-read a rebased replay waits on has yet to land.
-    #[must_use]
-    pub(crate) fn rereading(&self) -> bool {
-        !self.rereads.is_empty()
-    }
-
     /// The deployment holds pages at `epoch`, and none of this replica's: every page held is
     /// superseded, the inbox is taken up again there, and each scope entry opens a page again.
     fn rebase(&mut self, session: &mut Session, epoch: i64) {
@@ -1067,14 +998,12 @@ impl RowsLane {
         self.pendings.clear();
         self.landed.clear();
         self.orphans.clear();
-        self.stale.clear();
         self.rereading.clear();
         self.retries.clear();
         self.reopens.clear();
         self.due.clear();
         self.closing.clear();
         self.opening.clear();
-        self.rereads.clear();
         self.waiting = 0;
         self.refused = 0;
         for (key, standing) in &mut self.standings {
@@ -1662,14 +1591,14 @@ impl RowsLane {
             },
             Vec::new(),
         );
-        let (write, _, images) =
-            PullLane::prepare_page(session, page, Vec::new(), &key, vec![part], Vec::new())?;
+        let (write, _, fields) =
+            PullLane::prepare_page(session, page, &key, vec![part], Vec::new())?;
         pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
             read_at: None,
             subscription: key,
             write: RemoteWrite::Result(Box::new(write)),
-            images,
+            fields,
         });
         Ok(())
     }
@@ -1851,7 +1780,6 @@ impl RowsLane {
             if self.pages.contains_key(&page_id) {
                 batch.push(page_id);
             } else {
-                self.rereads.remove(&page_id);
                 self.closing.insert(page_id);
             }
         }
@@ -1861,12 +1789,7 @@ impl RowsLane {
             return Ok(tick);
         }
         match self.rerun(session, pushes, pulls, &batch).await {
-            Ok(rerun) => {
-                for page_id in &batch {
-                    self.rereads.remove(page_id);
-                }
-                tick.merge(rerun);
-            }
+            Ok(rerun) => tick.merge(rerun),
             Err(error) => {
                 for page_id in batch.into_iter().rev() {
                     self.backlog.push_front(page_id);
@@ -1988,141 +1911,15 @@ impl RowsLane {
         })
     }
 
-    /// Stages each answered page once the merge history its fields need is prepared; a failure
-    /// that is not transient abandons the pages it answered.
+    /// Stages each answered page.
     fn take_up<'a>(
         &'a mut self,
         session: &'a mut Session,
-        pushes: &'a mut PushLane,
+        _pushes: &'a mut PushLane,
         pulls: &'a mut PullLane,
         answers: Vec<(PageAnswer, HeldPage)>,
     ) -> Step<'a, RemoteTick> {
-        Box::pin(async move {
-            let replica = session.replica()?;
-            let held_by = (replica.as_str().to_owned(), self.epoch);
-            let taken = match Self::merges(session, pushes, pulls, &held_by, &answers).await {
-                Ok(merges) => self.apply(session, pulls, answers, merges),
-                Err((_, error)) if error.is_transient() => Err(error),
-                Err((index, error)) => self.abandon(session, pulls, &answers, index, error),
-            };
-            // Whatever the take-up let go of, failed or not, is discarded by a store job now, so
-            // pulls that keep failing never pile staged images up.
-            session.discards.run(session)?;
-            taken
-        })
-    }
-
-    /// The merge history each answered page's fields need, fetched before any page is staged, or
-    /// the answer whose history failed and why.
-    fn merges<'a>(
-        session: &'a mut Session,
-        pushes: &'a mut PushLane,
-        pulls: &'a mut PullLane,
-        (replica, epoch): &'a (String, i64),
-        answers: &'a [(PageAnswer, HeldPage)],
-    ) -> Merges<'a> {
-        Box::pin(async move {
-            let mut merges = Vec::with_capacity(answers.len());
-            for (index, (answer, _)) in answers.iter().enumerate() {
-                let PageAnswer::Rows { page, page_id, .. } = answer else {
-                    merges.push(Vec::new());
-                    continue;
-                };
-                if page.merge.is_empty() {
-                    merges.push(Vec::new());
-                    continue;
-                }
-                let query = Query {
-                    replica_id: replica,
-                    epoch: *epoch,
-                    page_id,
-                };
-                let prepared: Step<'_, Vec<PreparedMerge>> = Box::pin(pulls.history.prepare_page(
-                    session,
-                    pushes,
-                    query,
-                    &page.merge,
-                ));
-                // On failure the answers prepared before it drop here, their images' owners with
-                // them.
-                merges.push(prepared.await.map_err(|error| (index, error))?);
-            }
-            Ok(merges)
-        })
-    }
-
-    /// Drops every page a request answered, and every page of the entries it answered for, when
-    /// one answer's merge history could not be prepared: the deployment believes this replica
-    /// holds what it answered, and none of it was staged. History that went stale is a restart
-    /// signal, so those entries open again in the same turn and their rows stay until they do;
-    /// any other failure, or a restart that meets the same stale manifest again, holds the entry
-    /// back, its refusal reported once, and opens it again later, ever less
-    /// often, until it lands.
-    #[cold]
-    #[inline(never)]
-    fn abandon(
-        &mut self,
-        session: &Session,
-        pulls: &mut PullLane,
-        answers: &[(PageAnswer, HeldPage)],
-        index: usize,
-        error: RemoteError,
-    ) -> RemoteResult<RemoteTick> {
-        let tick = RemoteTick::default();
-        let Some((answer, held)) = answers.get(index) else {
-            return Err(error);
-        };
-        let scope = held.scope.clone();
-        let merge = match answer {
-            PageAnswer::Rows { page, .. } => page.merge.clone(),
-            _ => Vec::new(),
-        };
-        let restart = matches!(error, RemoteError::StaleCheckpoint)
-            && self.stale.get(&scope).is_none_or(|last| *last != merge);
-        for (answer, _) in answers {
-            if !self.pages.contains_key(answer.page_id()) {
-                self.closing.insert(answer.page_id().to_owned());
-            }
-        }
-        let scopes = answers
-            .iter()
-            .map(|(_, held)| held.scope.clone())
-            .collect::<BTreeSet<_>>();
-        for entry in &scopes {
-            let pages = self
-                .entry_pages(entry)
-                .map(|(_, page_id)| page_id.clone())
-                .collect::<Vec<_>>();
-            for page_id in pages {
-                if restart {
-                    self.forget(&page_id);
-                    self.closing.insert(page_id.clone());
-                    self.superseded.push(Self::key(&page_id));
-                } else {
-                    self.discard(session, pulls, &page_id)?;
-                }
-            }
-        }
-        if restart {
-            for entry in scopes {
-                if self
-                    .standings
-                    .get(&entry)
-                    .is_some_and(|standing| standing.opens())
-                {
-                    self.opening.insert(entry);
-                }
-            }
-            self.stale.insert(scope, merge);
-            self.reopening = true;
-            return Ok(tick);
-        }
-        self.stale.remove(&scope);
-        if self.mark(&scope, Mark::Failed, true) {
-            self.refusals.insert(scope.clone(), Some(error.describe()));
-        }
-        self.retry(Due::Entry(scope), session.clock.monotonic_ms());
-        Ok(tick)
+        Box::pin(async move { self.apply(session, pulls, answers) })
     }
 
     /// Takes up each answered page, then stages their writes. A split's later pieces are staged
@@ -2134,11 +1931,10 @@ impl RowsLane {
         session: &Session,
         pulls: &mut PullLane,
         answers: Vec<(PageAnswer, HeldPage)>,
-        merges: Vec<Vec<PreparedMerge>>,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let mut pages = Vec::with_capacity(answers.len());
-        for ((answer, mut held), merge) in answers.into_iter().zip(merges) {
+        for (answer, mut held) in answers {
             let page = match answer {
                 PageAnswer::Rows {
                     page_id, mut page, ..
@@ -2146,10 +1942,9 @@ impl RowsLane {
                     self.retried(Due::Page(page_id.clone()));
                     if held.primary() {
                         self.mark(&held.scope, Mark::Refused, false);
-                        self.stale.remove(&held.scope);
                     }
                     held.answer(page.result.take());
-                    Some((page_id, page, merge))
+                    Some((page_id, page))
                 }
                 PageAnswer::Refused {
                     page_id, refused, ..
@@ -2170,15 +1965,13 @@ impl RowsLane {
                         skeleton: Value::Null,
                         rows: Vec::new(),
                     }));
-                    Some((page_id, Self::empty(), merge))
+                    Some((page_id, Self::empty()))
                 }
                 PageAnswer::Pending { page_id } => {
                     held.answer(None);
-                    Some((page_id, Self::empty(), merge))
+                    Some((page_id, Self::empty()))
                 }
                 PageAnswer::Closed { page_id } => {
-                    // Its merge, and the owners of the images it staged, drop unwritten.
-                    drop(merge);
                     if self.forget(&page_id) {
                         Self::release(session, pulls, Self::key(&page_id))?;
                     } else if held.primary() {
@@ -2189,17 +1982,17 @@ impl RowsLane {
                     None
                 }
             };
-            if let Some((page_id, page, merge)) = page {
+            if let Some((page_id, page)) = page {
                 let scope = held.scope.clone();
                 self.hold(&page_id, held);
-                pages.push((page_id, scope, page, merge));
+                pages.push((page_id, scope, page));
             }
         }
         // Each page's own result is its part of its query's result; the write staged last for a
         // query carries the parts of every page of it this turn answered, so they land together.
         let mut firsts = BTreeMap::new();
         let mut parts = BTreeMap::<String, Vec<Part>>::new();
-        for (index, (page_id, scope, page, _)) in pages.iter().enumerate() {
+        for (index, (page_id, scope, page)) in pages.iter().enumerate() {
             firsts.entry(scope.clone()).or_insert(index);
             let Some(held) = self.pages.get(page_id) else {
                 continue;
@@ -2217,14 +2010,14 @@ impl RowsLane {
                     .collect(),
             });
         }
-        while let Some((page_id, scope, page, merge)) = pages.pop() {
+        while let Some((page_id, scope, page)) = pages.pop() {
             let carried = if firsts.get(&scope) == Some(&pages.len()) {
                 parts.remove(&scope).unwrap_or_default()
             } else {
                 Vec::new()
             };
             tick.pull_attempted += 1;
-            let generation = self.stage(session, pulls, &page_id, page, merge, carried)?;
+            let generation = self.stage(session, pulls, &page_id, page, carried)?;
             if let Some(fresh) = self
                 .pages
                 .get_mut(&page_id)
@@ -2260,7 +2053,6 @@ impl RowsLane {
         pulls: &mut PullLane,
         page_id: &str,
         page: pull::PullPage,
-        merge: Vec<PreparedMerge>,
         carried: Vec<Part>,
     ) -> RemoteResult<u64> {
         let key = Self::key(page_id);
@@ -2323,8 +2115,8 @@ impl RowsLane {
             result_key: held.result_key.clone(),
         };
         let read_at = page.read_at;
-        let (write, pull_changes, images) =
-            PullLane::prepare_page(session, page, merge, &key, results, dropped)?;
+        let (write, pull_changes, fields) =
+            PullLane::prepare_page(session, page, &key, results, dropped)?;
         let receipt = WriteQueue::receipt();
         Ok(pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes,
@@ -2335,7 +2127,7 @@ impl RowsLane {
                 receipt,
                 record,
             })),
-            images,
+            fields,
         }))
     }
 
@@ -2346,7 +2138,7 @@ impl RowsLane {
             read_at: None,
             subscription: key,
             write: RemoteWrite::SubscriptionDelete { now_ms },
-            images: Vec::new(),
+            fields: Vec::new(),
         });
         Ok(())
     }

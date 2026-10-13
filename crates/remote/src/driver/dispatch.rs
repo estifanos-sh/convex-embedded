@@ -1,620 +1,397 @@
-//! The push lane: what the durable replay queue sends, how a hosted verdict settles the window,
-//! and the standalone consumed-progress report a push otherwise carries.
+//! The push lane (protocol §4.4, D43): the replica's queued mutations, each with its record, sent
+//! as one `embedded:push` batch call while nothing it sent awaits the feed, and each answer
+//! settled in counter order.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use futures_channel::oneshot;
+use sequence::{Record, Writer};
 use storage::{EmbeddedStore, WIRE_ENDPOINT_PUSH};
-use uuid::Uuid;
+use value::Limits;
 
 use super::{
+    feeds::Feeds,
     session::{function_result_error, Session},
-    PROGRESS_IDLE_MS, REPLAY_INFLIGHT_LIMIT,
+    settle::Settlement,
 };
 use crate::{
-    config::RemoteFunction,
     protocol,
-    push::{PushEnvelope, PushOutcome, PushResponse, RejectionCode},
-    sync::{FunctionResult, SessionRequestSeqNumber, SyncClient, Value},
-    RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
+    push::{Batch, Outcome, PushEnvelope, RecordAnswer, RuntimeWireIdentity},
+    sync::{FunctionResult, SessionRequestSeqNumber},
+    RemoteError, RemoteResult, RemoteTick,
 };
 
-/// What the replay lane is holding: how the hosted push window must be treated, and whether a
-/// rebase verdict has closed the lane until an authoritative page write commits.
-///
-/// Both facts live in one closed enum because their combinations are not a free product. A rebase
-/// wait is only ever armed together with a discard of the window it retained, so a wait with a live
-/// window means the window already drained; and a window is never invalidated under a wait, because
-/// a wait forbids strictly more than an invalidation does.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ReplayLane {
-    /// Nothing retained. Hosted results settle normally and dispatch may extend the window.
-    #[default]
-    Ready,
-    /// Every request in the window was prepared against the speculative effects of a rejected
-    /// prefix. Their original receivers stay alive — same-field suffixes return `rebase`, while
-    /// independent suffixes may still settle normally — but no new request joins the window.
-    Invalidated,
-    /// The window's results are no longer adoptable at all. Drop them, tolerate their receivers
-    /// closing, and replay the stable durable order once the window drains. The persisted replay
-    /// IDs make any hosted success return its cached settlement rather than execute twice.
-    Discarding,
-    /// A rebase verdict retained the durable front. The push lane stays closed until an
-    /// authoritative page write commits, or until the wait is proven unsatisfiable.
-    RebaseWait,
-    /// A rebase wait whose already-sent window is still draining.
-    RebaseWaitDiscarding,
+/// One record a call carries, beside the mutation it is the record of.
+struct Sent {
+    envelope: Arc<PushEnvelope>,
+    counter: u64,
 }
 
-impl ReplayLane {
-    #[must_use]
-    pub(crate) fn is_discarding(self) -> bool {
-        matches!(self, Self::Discarding | Self::RebaseWaitDiscarding)
-    }
-
-    #[must_use]
-    pub(crate) fn is_waiting_for_remote_write(self) -> bool {
-        matches!(self, Self::RebaseWait | Self::RebaseWaitDiscarding)
-    }
-
-    #[must_use]
-    pub(crate) fn discard_window(self) -> Self {
-        match self {
-            Self::Ready | Self::Invalidated | Self::Discarding => Self::Discarding,
-            Self::RebaseWait | Self::RebaseWaitDiscarding => Self::RebaseWaitDiscarding,
-        }
-    }
-
-    /// A retained or discarded window already forbids everything an invalidation would, so those
-    /// states absorb it unchanged rather than growing a variant that no read could distinguish.
-    #[must_use]
-    pub(crate) fn invalidate_window(self) -> Self {
-        match self {
-            Self::Ready | Self::Invalidated => Self::Invalidated,
-            Self::Discarding => Self::Discarding,
-            Self::RebaseWait => Self::RebaseWait,
-            Self::RebaseWaitDiscarding => Self::RebaseWaitDiscarding,
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn wait_for_remote_write(self) -> Self {
-        match self {
-            Self::Ready | Self::Invalidated | Self::RebaseWait => Self::RebaseWait,
-            Self::Discarding | Self::RebaseWaitDiscarding => Self::RebaseWaitDiscarding,
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn release_remote_write_wait(self) -> Self {
-        match self {
-            Self::Ready | Self::RebaseWait => Self::Ready,
-            Self::Invalidated => Self::Invalidated,
-            Self::Discarding | Self::RebaseWaitDiscarding => Self::Discarding,
-        }
-    }
-
-    /// The hosted window drained. Only the rebase wait outlives it: nothing is left to discard or
-    /// invalidate, but no page write has committed yet.
-    fn settle_window(self) -> Self {
-        match self {
-            Self::Ready | Self::Invalidated | Self::Discarding => Self::Ready,
-            Self::RebaseWait | Self::RebaseWaitDiscarding => Self::RebaseWait,
-        }
-    }
-}
-
-pub(crate) struct InflightPush {
-    pub envelope: Arc<PushEnvelope>,
-    pub request_id: SessionRequestSeqNumber,
-    pub result: oneshot::Receiver<FunctionResult>,
-    /// The deployment's answer, held when writing its settlement failed: the next turn writes it
-    /// again rather than asking the deployment again.
-    pub answered: Option<Answer>,
-    /// Monotonic milliseconds at dispatch, so a settlement can report its hosted round trip.
-    pub sent_at: u64,
-    /// The consumed sequence the request carried; a settled push has reported it.
-    pub consumed_seq: i64,
-    /// Sent straight to its function, which applies it or leaves nothing; else to the settle
-    /// path, `embedded:push`, which settles it whatever its outcome.
-    pub direct: bool,
-}
-
-/// A consumed-progress report on the wire, settled by a later receive like a push is.
-pub(crate) struct InflightProgress {
-    consumed_seq: i64,
+/// The one batch call on the wire, and the answers read from it that have yet to settle.
+struct Call {
+    sent: VecDeque<Sent>,
     request_id: SessionRequestSeqNumber,
     result: oneshot::Receiver<FunctionResult>,
+    sent_at: u64,
+    answers: Option<VecDeque<RecordAnswer>>,
 }
 
-/// What the hosted push lane may start next, as decided by [`PushLane::arbitrate`].
-enum PushDispatch {
-    /// Nothing may be sent: the replay lane forbids extending the window, the window is full, or
-    /// the durable queue holds nothing the window does not already cover.
+/// What the store holds to send now.
+enum Next {
+    /// A merged record awaits its entries through the feed: the next batch is authored once
+    /// they are back, on the view they make.
     Hold,
-    /// The durable prefix no longer matches the hosted window.
-    Diverged,
-    /// Send this suffix of the durable prefix, already bound to the current wire contract.
-    Send(Vec<PushEnvelope>),
+    /// No mutation is queued.
+    Drained,
+    /// Each queued mutation with its record, and the replica's records before it still pending,
+    /// which `B` folds on.
+    Send(Vec<(PushEnvelope, Record, Vec<u64>)>),
 }
 
 #[derive(Default)]
 pub(crate) struct PushLane {
-    pub inflight: VecDeque<InflightPush>,
-    pub replay: ReplayLane,
-    /// The rows a rebase verdict witnessed merge fields of, while a watching replica has yet to
-    /// re-read the pages holding them. A watch learns of the effect that moved the field only from
-    /// a later transition, and a page write prepared before the verdict carries nothing the replay
-    /// lacked, so the wait is released only once a re-read issued after the verdict has landed.
-    pub rebased: Option<Vec<(String, String)>>,
-    pub progress: Option<InflightProgress>,
-    /// The latest consumed sequence acknowledged by this driver session. A new driver reports
-    /// its persisted sequence again, while failed reports remain retryable.
-    pub last_reported_consumed_seq: Option<i64>,
-    /// The replay whose direct call the deployment did not apply: once the window it was sent in
-    /// drains, it goes again through the settle path, and the replays behind it directly again.
-    settle: Option<String>,
-    /// Monotonic milliseconds when the push lane last settled a push. A standalone progress
-    /// report shares the session's sequential mutation lane with the next push, so it waits for
-    /// the lane to have been idle for [`PROGRESS_IDLE_MS`] instead of following every push.
-    last_settled_at: Option<u64>,
+    call: Option<Call>,
+    /// The newest counter whose answer the device holds durably, which the next call names so
+    /// the deployment retires its receipts through it.
+    acked: Option<u64>,
+    /// The records past what the last call answered go at once, ahead of the feed: a split at a
+    /// record boundary, a resend from `readyThrough + 1`, or a record authored again past a clock.
+    remainder: bool,
+    /// The deployment time the feeds must reach before the next batch is authored: a record its
+    /// answer refused or sequenced under the deployment's writer, or a snapshot installed, leaves
+    /// the device's view behind what its next records would stand on until then.
+    wait: Option<f64>,
 }
 
 impl PushLane {
+    /// The records the call on the wire carries.
+    pub(crate) fn inflight(&self) -> usize {
+        self.call.as_ref().map_or(0, |call| call.sent.len())
+    }
+
+    /// The next batch waits until the feeds reach the deployment's state at `at`.
+    pub(crate) fn wait_for(&mut self, at: Option<f64>) {
+        if let Some(at) = at {
+            self.wait = Some(self.wait.map_or(at, |wait| wait.max(at)));
+        }
+    }
+
+    /// Settle what the call on the wire answered, in counter order. A settlement the store could
+    /// not write leaves its answer at the front for the next turn, so a record the deployment
+    /// answered is never sent again for want of a local write.
     pub(crate) fn settle(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        self.settle_progress(session)?;
-        while let Some((mut inflight, mut answer)) = self.result_read()? {
-            if self.replay.is_discarding() {
-                continue;
-            }
-            if let Err(error) = self.settle_one(session, &mut tick, &inflight, &mut answer) {
-                // The deployment's answer stays at the window's front, so the next turn writes it
-                // again rather than asking the deployment again: a replay it settled is sent once.
-                // A transient failure leaves the turn to go on; any other ends the actor, and what
-                // settled before it is carried to the tick its host observes.
-                inflight.answered = Some(answer);
-                self.inflight.push_front(inflight);
-                if error.is_transient() {
-                    return Ok(tick);
+        let Some(call) = self.call.as_mut() else {
+            return Ok(tick);
+        };
+        if call.answers.is_none() {
+            let result = match call.result.try_recv() {
+                Ok(Some(result)) => result,
+                Ok(None) => return Ok(tick),
+                Err(oneshot::Canceled) => {
+                    return Err(RemoteError::protocol("push response channel closed"))
                 }
-                session.carry_tick(tick);
-                return Err(error);
+            };
+            let FunctionResult::Value(value) = result else {
+                return Err(function_result_error(WIRE_ENDPOINT_PUSH, &result));
+            };
+            let answers = RecordAnswer::decode_batch(value)?;
+            if answers.len() > call.sent.len() {
+                return Err(RemoteError::protocol(
+                    "embedded:push answered more records than its batch carried",
+                ));
             }
-            session.mutation_ts.remove(&inflight.request_id);
+            call.answers = Some(answers.into());
         }
-        if self.inflight.is_empty() {
-            self.replay = self.replay.settle_window();
+        let hosted_ms = session.clock.monotonic_ms().saturating_sub(call.sent_at);
+        tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
+        let committed_at = session.mutation_ts.get(&call.request_id).copied();
+        let mut stopped = false;
+        let mut first = true;
+        while let Some(answer) = call.answers.as_mut().and_then(VecDeque::pop_front) {
+            let Some(sent) = call.sent.front() else {
+                break;
+            };
+            let written = match answer.outcome {
+                // A counter past the next the deployment admits, at the front of a call, is one
+                // the device never sent: it holds a record for every counter, so none can fill
+                // the gap.
+                Outcome::OutOfOrder
+                    if first
+                        && i64::try_from(sent.counter)
+                            .is_ok_and(|counter| counter > answer.ready_through + 1) =>
+                {
+                    return Err(RemoteError::Protocol(format!(
+                        "embedded:push admits counters through {} and the replica's next is {}",
+                        answer.ready_through, sent.counter
+                    )));
+                }
+                // The deployment admits nothing past a counter it did not admit: every later
+                // answer of the call is the same, and the device sends them all again.
+                Outcome::OutOfOrder => {
+                    stopped = true;
+                    break;
+                }
+                Outcome::Clock => {
+                    let record = answer.record(sent.counter);
+                    session
+                        .store
+                        .write(move |store| Ok(store.fields().settle(&record)?))
+                        .map(|_| RemoteTick::default())
+                }
+                Outcome::Merge
+                | Outcome::Head
+                | Outcome::None
+                | Outcome::Rejected(_)
+                | Outcome::Acked => Settlement {
+                    envelope: &sent.envelope,
+                    counter: sent.counter,
+                    answer: &answer,
+                    hosted_ms,
+                    committed_at,
+                }
+                .write(session),
+            };
+            match written {
+                Ok(written) => tick.merge(written),
+                Err(error) => {
+                    call.answers
+                        .get_or_insert_with(VecDeque::new)
+                        .push_front(answer);
+                    return Self::failed(session, tick, error);
+                }
+            }
+            if answer.outcome == Outcome::Clock {
+                stopped = true;
+                break;
+            }
+            first = false;
+            self.acked = Some(
+                self.acked
+                    .map_or(sent.counter, |acked| acked.max(sent.counter)),
+            );
+            if answer.outcome != Outcome::Merge {
+                if let Some(at) = committed_at {
+                    self.wait = Some(self.wait.map_or(at, |wait| wait.max(at)));
+                }
+            }
+            call.sent.pop_front();
         }
+        // A call that answered fewer records than it carried ran those its transaction held: a
+        // split at a record boundary.
+        stopped |= !call.sent.is_empty();
+        session.mutation_ts.remove(&call.request_id);
+        self.remainder |= stopped;
+        self.call = None;
         Ok(tick)
     }
 
-    /// Takes up one hosted answer: a failed direct call goes again through the push endpoint, and
-    /// any other answer settles the envelope. An error leaves the store as it found it.
-    fn settle_one(
+    /// A transient failure leaves the turn to go on; any other ends the actor, and what settled
+    /// before it is carried to the tick its host observes.
+    fn failed(
+        session: &mut Session,
+        tick: RemoteTick,
+        error: RemoteError,
+    ) -> RemoteResult<RemoteTick> {
+        if error.is_transient() {
+            return Ok(tick);
+        }
+        session.carry_tick(tick);
+        Err(error)
+    }
+
+    /// Send the next batch: every queued mutation with its record, once no call is on the wire,
+    /// no snapshot is being installed, the feeds have reached what the last refusal or install
+    /// waits for, and nothing sent awaits its entries through the feed (author on send, §4.4),
+    /// unless the last call left a remainder.
+    pub(crate) async fn dispatch(
         &mut self,
         session: &mut Session,
-        tick: &mut RemoteTick,
-        inflight: &InflightPush,
-        answer: &mut Answer,
-    ) -> RemoteResult<()> {
-        if inflight.direct
-            && matches!(
-                answer,
-                Answer::Result(FunctionResult::ErrorMessage(_) | FunctionResult::ConvexError(_))
-            )
-        {
-            // The deployment left a direct call that did not apply with nothing written, and every
-            // direct call sent behind it leaves nothing too: the window drains, and this replay
-            // settles through the settle path before the ones behind it go again.
-            self.settle = Some(inflight.envelope.mutation_id.clone());
-            self.replay = self.replay.discard_window();
-            return Ok(());
-        }
-        if self.settle.as_deref() == Some(inflight.envelope.mutation_id.as_str()) {
-            self.settle = None;
-        }
-        let settled_at = session.clock.monotonic_ms();
-        let hosted_ms = settled_at.saturating_sub(inflight.sent_at);
-        tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
-        let committed_at = session.mutation_ts.get(&inflight.request_id).copied();
-        self.last_settled_at = Some(settled_at);
-        if answer.value() {
-            self.last_reported_consumed_seq = Some(
-                self.last_reported_consumed_seq
-                    .map_or(inflight.consumed_seq, |seq| seq.max(inflight.consumed_seq)),
-            );
-        }
-        if let Some(result) = answer.result() {
-            if self.replay_write(session, &inflight.envelope, result)? {
-                return Ok(());
-            }
-        }
-        if let Some(consumed_seq) = answer.result().and_then(replay_reclaimed) {
-            tick.merge(Self::reclaim(session, consumed_seq, hosted_ms)?);
-            self.last_reported_consumed_seq = None;
-            self.replay = self.replay.discard_window();
-            return Ok(());
-        }
-        let (settlement, outcome) = self.complete(
-            session,
-            Arc::clone(&inflight.envelope),
-            answer,
-            RemoteTick::default(),
-            hosted_ms,
-            committed_at,
-        )?;
-        tick.merge(settlement);
-        if self.replay.is_waiting_for_remote_write() {
-            // A rebase leaves the current durable envelope at the queue front. Drain the
-            // already-sent suffix before pulling and preparing it again; dropping those
-            // receivers would let a late hosted result poison the next attempt.
-            self.replay = self.replay.discard_window();
-        } else if outcome == PushOutcome::Rejected {
-            self.replay = self.replay.invalidate_window();
-        }
-        Ok(())
-    }
-
-    fn result_read(&mut self) -> RemoteResult<Option<(InflightPush, Answer)>> {
-        let Some(mut inflight) = self.inflight.pop_front() else {
-            return Ok(None);
-        };
-        if let Some(answer) = inflight.answered.take() {
-            return Ok(Some((inflight, answer)));
-        }
-        match inflight.result.try_recv() {
-            Ok(Some(result)) => Ok(Some((inflight, Answer::Result(result)))),
-            Ok(None) => {
-                self.inflight.push_front(inflight);
-                Ok(None)
-            }
-            Err(oneshot::Canceled) if self.replay.is_discarding() => Ok(None),
-            Err(oneshot::Canceled) => {
-                Err(RemoteError::protocol("remote push response channel closed"))
-            }
-        }
-    }
-
-    fn replay_write(
-        &mut self,
-        session: &Session,
-        envelope: &PushEnvelope,
-        result: &FunctionResult,
-    ) -> RemoteResult<bool> {
-        let Some(prior_outcome) = mutation_reuse_prior_outcome(result) else {
-            return Ok(false);
-        };
-        if prior_outcome == PushOutcome::Applied || envelope.replay_id != envelope.mutation_id {
-            return Err(function_result_error(WIRE_ENDPOINT_PUSH, result));
-        }
-        let mutation_id = envelope.mutation_id.clone();
-        let commit_seq = envelope.commit_seq;
-        let expected_replay_id = envelope.replay_id.clone();
-        let replay_id = format!("replay:{}", Uuid::new_v4());
-        let now_ms = session.clock.now_ms()?;
-        session.store.write(move |store| {
-            Ok(store.remote().replay().write(
-                &mutation_id,
-                commit_seq,
-                &expected_replay_id,
-                &replay_id,
-                now_ms,
-            )?)
-        })?;
-        // The prior attempt was terminal without applying app effects. Drain every request already
-        // sent behind it, then prepare the unchanged durable mutation again under the persisted
-        // replay id. Waiting for a changed pull result here can deadlock forever: a rejected
-        // attempt has no hosted aftermath, so an unchanged live subscription emits no new
-        // snapshot. A genuinely stale merge retry still receives the ordinary `rebase` outcome,
-        // whose separate path waits for the authoritative page write.
-        self.replay = self.replay.discard_window();
-        Ok(true)
-    }
-
-    /// Whether a replay is on the wire or still durable in the store, counted without hydrating any.
-    pub(crate) fn has_pending(&self, session: &Session) -> RemoteResult<bool> {
-        Ok(!self.inflight.is_empty() || Self::queued_mutations(session)? > 0)
-    }
-
-    pub(crate) fn queued_mutations(session: &Session) -> RemoteResult<usize> {
-        Ok(session
-            .store
-            .read(|store| Ok(store.remote().pending().read()?))?
-            .mutations)
-    }
-
-    /// Decide what the hosted push lane may start next.
-    ///
-    /// The lane state, the durable queue, and the window already in flight all meet here and
-    /// nowhere else, so the queue is read exactly once per decision and there is no remembered
-    /// answer to invalidate. Reads only: every consequence is applied by [`Self::dispatch`].
-    fn arbitrate(&self, session: &Session) -> RemoteResult<PushDispatch> {
-        match self.replay {
-            ReplayLane::Ready => {}
-            ReplayLane::Invalidated if self.inflight.is_empty() => {}
-            ReplayLane::Invalidated
-            | ReplayLane::Discarding
-            | ReplayLane::RebaseWait
-            | ReplayLane::RebaseWaitDiscarding => return Ok(PushDispatch::Hold),
-        }
-        let hosted = self
-            .inflight
-            .iter()
-            .map(|inflight| {
-                (
-                    inflight.envelope.mutation_id.as_str(),
-                    inflight.envelope.commit_seq,
-                )
-            })
-            .collect::<Vec<_>>();
-        if hosted.len() >= REPLAY_INFLIGHT_LIMIT {
-            return Ok(PushDispatch::Hold);
-        }
-        let mut queued = session.store.read(|store| {
-            store
-                .remote()
-                .envelope()
-                .list(REPLAY_INFLIGHT_LIMIT)?
-                .into_iter()
-                .map(PushEnvelope::decode)
-                .collect::<RemoteResult<Vec<_>>>()
-        })?;
-        for (queued, (mutation_id, commit_seq)) in queued.iter().zip(&hosted) {
-            if queued.mutation_id != *mutation_id || queued.commit_seq != *commit_seq {
-                return Ok(PushDispatch::Diverged);
-            }
-        }
-        if queued.len() <= hosted.len() {
-            return Ok(PushDispatch::Hold);
-        }
-        let mut ready = queued.split_off(hosted.len());
-        ready.truncate(REPLAY_INFLIGHT_LIMIT - hosted.len());
-        for envelope in &mut ready {
-            let queued = &envelope.runtime;
-            let current = &session.config.runtime;
-            if queued.contract_id != current.contract_id {
-                return Err(RemoteError::DeploymentMismatch(format!(
-                    "queued mutation {} uses wire contract {} (this app uses {}); local data was preserved, so update the app before replaying it",
-                    envelope.mutation_id, queued.contract_id, current.contract_id
-                )));
-            }
-            envelope.runtime.clone_from(current);
-        }
-        Ok(PushDispatch::Send(ready))
-    }
-
-    pub(crate) async fn dispatch(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
+        feeds: &Feeds,
+    ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        let ready = match self.arbitrate(session)? {
-            PushDispatch::Hold => return Ok(tick),
-            PushDispatch::Diverged => {
-                // A local commit can make the durable prefix change while an older window is
-                // already hosted (for example, a store whose commit-sequence cache was
-                // seeded below a retained push envelope). Keep every durable envelope, drain the
-                // original receivers without adopting their out-of-order results, then replay the
-                // stable durable order. Their persisted replay IDs make any hosted success return
-                // the same cached settlement rather than execute twice.
-                self.replay = self.replay.discard_window();
-                return Ok(tick);
-            }
-            PushDispatch::Send(ready) => ready,
-        };
-        let consumed_seq = session
-            .store
-            .read(|store| Ok(store.remote().consumed_seq()?))?;
+        if self.call.is_some() || feeds.installing() {
+            return Ok(tick);
+        }
+        if self
+            .wait
+            .is_some_and(|wait| session.results_ts.is_none_or(|at| at < wait))
+        {
+            return Ok(tick);
+        }
+        if !self.remainder
+            && session
+                .store
+                .read(|store| Ok(store.remote().pending().read()?))?
+                .mutations
+                == 0
+        {
+            return Ok(tick);
+        }
         // A connect the transport refuses is the socket being down, not the actor failing: the
-        // envelopes stay queued, and the dispatch after the reconnect wake sends them.
+        // mutations stay queued, and the dispatch after the reconnect wake sends them.
         match session.ensure_connected().await {
             Ok(sent) => tick.sent += sent,
             Err(error) if error.is_transient() => return Ok(tick),
             Err(error) => return Err(error),
         }
-        for envelope in ready {
-            let (envelope, code, reason) = match session
-                .store
-                .read(move |store| prepare_envelope(store, envelope))?
-            {
-                Prepared::Ready(envelope) => {
-                    let direct = self.settle.as_deref() != Some(envelope.mutation_id.as_str());
-                    // A direct call names the replay it is sent behind while that one is
-                    // unanswered: the deployment applies it only once that one has landed.
-                    let after = self
-                        .inflight
-                        .back()
-                        .map(|behind| behind.envelope.mutation_id.clone());
-                    let sent = send(
-                        session,
-                        Arc::new(envelope),
-                        consumed_seq,
-                        direct.then_some(after).flatten().as_deref(),
-                        direct,
-                    )?;
-                    self.inflight.push_back(sent);
-                    tick.push_attempted += 1;
-                    continue;
-                }
-                Prepared::Unresolved(envelope) => (envelope, RejectionCode::Rejected, UNRESOLVED),
-                // The deployment refuses such a group at admission: its context names a group it
-                // never placed.
-                Prepared::Refused(envelope) => (
-                    envelope,
-                    RejectionCode::Inadmissible(storage::Refusal::ContextMismatch),
-                    REFUSED,
-                ),
-                Prepared::Uploading => break,
-            };
-            // At the queue front every earlier replay has settled, so a row the envelope names
-            // that none of them mapped is one no replay will ever map (its insert was rejected,
-            // or never replicated), and a group standing on a refused group stays unplaceable.
-            // The replay cannot run on the deployment, and holding it would hold every write
-            // queued behind it.
-            if self.inflight.is_empty() {
-                let cause = RemoteMutationCause::new(None, reason);
-                tick.merge(Self::reject(
-                    session,
-                    &envelope,
-                    code,
-                    Some(&cause),
-                    RemoteTick::default(),
-                    0,
-                )?);
+        let replica = session.replica()?;
+        let writer = Writer::replica(session.config.deployment_url.origin(), replica.as_str());
+        let remainder = self.remainder;
+        let current = session.config.runtime.clone();
+        let ready = match session
+            .store
+            .write(move |store| Self::next(store, writer, remainder, &current))?
+        {
+            Next::Hold => return Ok(tick),
+            Next::Drained => {
+                self.remainder = false;
+                return Ok(tick);
             }
-            break;
+            Next::Send(ready) => ready,
+        };
+        self.wait = None;
+        self.remainder = false;
+        let envelopes = ready
+            .into_iter()
+            .map(|(envelope, record, pending)| (Arc::new(envelope), record, pending))
+            .collect::<Vec<_>>();
+        let sent = envelopes
+            .iter()
+            .map(|(envelope, record, _)| Sent {
+                envelope: Arc::clone(envelope),
+                counter: record.counter,
+            })
+            .collect::<VecDeque<_>>();
+        tick.push_attempted += sent.len();
+        let args = Batch {
+            deployment: session.config.deployment_url.origin(),
+            replica: &replica,
+            runtime: &session.config.runtime,
+            acked: self.acked,
+            records: envelopes
+                .iter()
+                .map(|(envelope, record, pending)| envelope.pushed(record, pending))
+                .collect(),
         }
+        .args();
+        let (request_id, result) = session
+            .base
+            .mutation_with_request_id(protocol::push_function()?.into_udf_path(), args);
+        self.call = Some(Call {
+            sent,
+            request_id,
+            result,
+            sent_at: session.clock.monotonic_ms(),
+            answers: None,
+        });
         tick.sent += session.flush_outbound().await?;
         Ok(tick)
     }
 
-    /// Queue a consumed-progress report when the sequence moved since the last one landed.
-    ///
-    /// Pushes carry the sequence themselves, so this is only needed once the push lane is idle,
-    /// and it goes out the way a push does: written to the socket here and settled by whichever
-    /// later receive brings its response. An actor turn never waits on the deployment for it.
-    pub(crate) fn dispatch_progress(
-        &mut self,
-        session: &mut Session,
-        idle_only: bool,
-    ) -> RemoteResult<()> {
-        if self.progress.is_some() {
-            return Ok(());
+    /// The batch the store holds: each queued mutation, oldest first, paired with its record by
+    /// the mutation id the record was authored under, and bound to the hosted ids the store
+    /// knows. The records are marked sent, those whose field moved authored again on the view as
+    /// it stands. A record naming a row an earlier record of the batch inserts, or a file whose
+    /// upload the store holds, ends the batch before it: it goes once those are mapped. A batch
+    /// is at most as long as one Convex array.
+    fn next(
+        store: &EmbeddedStore,
+        writer: Writer,
+        remainder: bool,
+        runtime: &RuntimeWireIdentity,
+    ) -> RemoteResult<Next> {
+        let fields = store.fields();
+        if !remainder && fields.records()?.iter().any(|authored| authored.answered) {
+            return Ok(Next::Hold);
         }
-        let consumed_seq = session
-            .store
-            .read(|store| Ok(store.remote().consumed_seq()?))?;
-        if self
-            .last_reported_consumed_seq
-            .is_some_and(|reported| reported >= consumed_seq)
-        {
-            return Ok(());
+        let envelopes = store.remote().envelope().list(Limits::ARRAY_ITEMS)?;
+        if envelopes.is_empty() {
+            return Ok(Next::Drained);
         }
-        if idle_only
-            && self.last_settled_at.is_some_and(|settled_at| {
-                session.clock.monotonic_ms().saturating_sub(settled_at) < PROGRESS_IDLE_MS
-            })
-        {
-            return Ok(());
-        }
-        let args = session
-            .replica()?
-            .progress(consumed_seq, &session.config.runtime)?;
-        let (request_id, result) = session.base.mutation_with_request_id(
-            protocol::push_function()?.into_udf_path(),
-            SyncClient::serialize(args),
-        );
-        self.progress = Some(InflightProgress {
-            consumed_seq,
-            request_id,
-            result,
-        });
-        Ok(())
-    }
-
-    fn settle_progress(&mut self, session: &mut Session) -> RemoteResult<()> {
-        let Some(mut inflight) = self.progress.take() else {
-            return Ok(());
-        };
-        let result = match inflight.result.try_recv() {
-            Ok(Some(result)) => result,
-            Ok(None) => {
-                self.progress = Some(inflight);
-                return Ok(());
+        match fields.replica()?.writer {
+            None => fields.bind(writer)?,
+            Some(bound) if bound == writer => {}
+            Some(_) => {
+                return Err(RemoteError::DeploymentMismatch(
+                    "the store's records are another deployment's or replica's".to_owned(),
+                ))
             }
-            Err(oneshot::Canceled) => {
-                if self.replay.is_discarding() {
-                    return Ok(());
-                }
-                return Err(RemoteError::protocol("progress response channel closed"));
-            }
-        };
-        session.mutation_ts.remove(&inflight.request_id);
-        if !matches!(result, FunctionResult::Value(Value::Null)) {
-            return Err(function_result_error(WIRE_ENDPOINT_PUSH, &result));
         }
-        self.last_reported_consumed_seq = Some(inflight.consumed_seq);
-        Ok(())
-    }
-
-    /// Report the consumed sequence and wait for the deployment to take it. Only `close` affords
-    /// this wait; a resident actor turn dispatches and moves on.
-    pub(crate) async fn await_progress(&mut self, session: &mut Session) -> RemoteResult<()> {
-        session.ensure_connected().await?;
-        self.dispatch_progress(session, false)?;
-        session.flush_outbound().await?;
-        let deadline = session.operation_deadline();
-        while self.progress.is_some() {
-            if !session.connected {
-                return Err(RemoteError::Transport(
-                    "the connection closed before the progress report was answered".to_owned(),
+        fields.batch()?;
+        let mut pending = Vec::new();
+        let mut unanswered = BTreeMap::new();
+        for authored in fields.records()? {
+            if authored.answered {
+                pending.push(authored.record.counter);
+            } else {
+                unanswered.insert(authored.mutation, authored.record);
+            }
+        }
+        let mut ready: Vec<(PushEnvelope, Record, Vec<u64>)> = Vec::with_capacity(envelopes.len());
+        for queued in envelopes {
+            let mut envelope = PushEnvelope::decode(queued)?;
+            if envelope.runtime.contract_id != runtime.contract_id {
+                return Err(RemoteError::DeploymentMismatch(format!(
+                    "queued mutation {} uses wire contract {} (this app uses {}); local data was preserved, so update the app before replaying it",
+                    envelope.mutation_id, envelope.runtime.contract_id, runtime.contract_id
+                )));
+            }
+            envelope.runtime.clone_from(runtime);
+            let record = unanswered.remove(&envelope.mutation_id).ok_or_else(|| {
+                RemoteError::Protocol(format!(
+                    "queued mutation {} has no record: every replicated mutation authors one in \
+                     the transaction that queues it",
+                    envelope.mutation_id
+                ))
+            })?;
+            if ready
+                .last()
+                .is_some_and(|(_, last, _)| last.counter >= record.counter)
+            {
+                return Err(RemoteError::protocol(
+                    "queued mutations' records are not in counter order",
                 ));
             }
-            session.ensure_before(deadline, "progress")?;
-            let received = session
-                .receive_once_before(self, deadline, "progress")
-                .await?;
-            session.carry_tick(received);
+            match bind(store, &mut envelope)? {
+                Bound::Ready => {}
+                Bound::Unresolved if ready.is_empty() => {}
+                Bound::Unresolved | Bound::Uploading => break,
+            }
+            let before = pending.clone();
+            pending.push(record.counter);
+            ready.push((envelope, record, before));
         }
-        Ok(())
+        Ok(if ready.is_empty() {
+            Next::Hold
+        } else {
+            Next::Send(ready)
+        })
     }
 }
 
-const UNRESOLVED: &str =
-    "The mutation names a row no earlier replay inserted on the deployment, so it cannot run there.";
-const REFUSED: &str =
-    "The mutation's merge group stands on a group the deployment refused, so it can never be placed there.";
-
-/// A queued envelope bound to the hosted ids the store holds, or left as it was while a local id
-/// it names has no hosted mapping, or waiting for the upload of a file it names.
-enum Prepared {
-    Ready(PushEnvelope),
-    Unresolved(PushEnvelope),
-    /// It carries a group the replica holds rejected: one standing on a group the deployment
-    /// refused, which no deployment will ever place, so no replay of it can land.
-    Refused(PushEnvelope),
+/// A queued mutation bound to the hosted ids the store holds, or one naming a row no hosted id
+/// maps yet, or a file whose upload the store still holds.
+enum Bound {
+    Ready,
+    /// At the batch's front no earlier record will map it: the deployment's run refuses it.
+    Unresolved,
     Uploading,
 }
 
-/// Bind a queued envelope to the hosted ids the store has learned since it was authored; one
-/// naming a file whose upload the store still holds waits for that upload to map it.
-fn prepare_envelope(store: &EmbeddedStore, envelope: PushEnvelope) -> RemoteResult<Prepared> {
-    match bind_envelope(store, envelope)? {
-        Prepared::Unresolved(envelope) if uploading(store, &envelope.args, &envelope.id_paths)? => {
-            Ok(Prepared::Uploading)
-        }
-        prepared => Ok(prepared),
-    }
-}
-
-fn bind_envelope(store: &EmbeddedStore, mut envelope: PushEnvelope) -> RemoteResult<Prepared> {
+fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<Bound> {
     if !map_id_paths_to_hosted(store, &mut envelope.args, &envelope.id_paths)? {
-        return Ok(Prepared::Unresolved(envelope));
+        return Ok(if uploading(store, &envelope.args, &envelope.id_paths)? {
+            Bound::Uploading
+        } else {
+            Bound::Unresolved
+        });
     }
-    for read in &mut envelope.read_set {
-        let local_id = local_id_of(store, &read.table, &read.id)?;
-        refresh_merge_witnesses(store, &read.table, &local_id, &mut read.merge)?;
+    for (table, row_id) in &mut envelope.reads {
+        let local_id = local_id_of(store, table, row_id)?;
         if let Some(hosted) = hosted_id_of(store, &local_id)? {
-            read.id = hosted;
-        }
-    }
-    let mut refused = false;
-    for effect in &mut envelope.merge {
-        let local_id = local_id_of(store, &effect.table, &effect.row_id)?;
-        if value::Domain::PAYLOAD.hash(&effect.payload) != effect.hash {
-            return Err(RemoteError::protocol(
-                "queued merge effect payload hash does not match its reference",
-            ));
-        }
-        refused |= store
-            .merge()
-            .effect()
-            .read(
-                &storage::FieldAt::new(&effect.table, &local_id, &effect.field),
-                &effect.effect_id,
-            )?
-            .is_some_and(|held| held.status == storage::MergeEffectStatus::Rejected);
-        if let Some(hosted) = hosted_id_of(store, &local_id)? {
-            effect.row_id = hosted;
+            *row_id = hosted;
         }
     }
     let mut unresolved = false;
@@ -630,19 +407,9 @@ fn bind_envelope(store: &EmbeddedStore, mut envelope: PushEnvelope) -> RemoteRes
             checkpoint.row_id = hosted;
         }
     }
-    if refused {
-        return Ok(Prepared::Refused(envelope));
-    }
     if unresolved {
-        return Ok(Prepared::Unresolved(envelope));
+        return Ok(Bound::Unresolved);
     }
-    bind_after_images(store, &mut envelope)?;
-    Ok(Prepared::Ready(envelope))
-}
-
-/// Each after-image as the deployment keeps it: its row and every reference its value names
-/// bound to hosted ids, dropping one whose row has no hosted twin yet.
-fn bind_after_images(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<()> {
     let mut after_images = Vec::with_capacity(envelope.after_images.len());
     for mut candidate in envelope.after_images.drain(..) {
         if let crate::push::RevisionContent::Value(value) = &mut candidate.content {
@@ -656,54 +423,12 @@ fn bind_after_images(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> Remo
         after_images.push(candidate);
     }
     envelope.after_images = after_images;
-    Ok(())
-}
-
-/// Re-witness a read's merge fields from the local manifest at dispatch.
-///
-/// A witness states what this replica had integrated for the field when the group was
-/// authored; the hosted replay rebases when a foreign effect sits past it. The group itself
-/// never changes, but after a rebase the page write that released the wait has integrated that
-/// effect here, and the manifest's accepted cursor now names it. Sending the authored cursor
-/// again could only rebase again, so the witness follows the manifest. The manifest only ever
-/// advances through applied pulls and settlements, so this never regresses a witness.
-fn refresh_merge_witnesses(
-    store: &EmbeddedStore,
-    table: &str,
-    local_id: &str,
-    witnesses: &mut [crate::push::MergeReadWitness],
-) -> RemoteResult<()> {
-    for witness in witnesses {
-        let Some(manifest) = store.merge().manifest().read(&storage::FieldAt::new(
-            table,
-            local_id,
-            &witness.field,
-        ))?
-        else {
-            continue;
-        };
-        if manifest.accepted_cursor.is_none() {
-            continue;
-        }
-        witness.cursor = manifest.accepted_cursor;
-    }
-    Ok(())
-}
-
-pub(super) fn queued_envelope(store: &EmbeddedStore) -> RemoteResult<Option<PushEnvelope>> {
-    store
-        .remote()
-        .envelope()
-        .list(1)?
-        .into_iter()
-        .next()
-        .map(PushEnvelope::decode)
-        .transpose()
+    Ok(Bound::Ready)
 }
 
 fn map_id_paths_to_hosted(
     store: &EmbeddedStore,
-    args: &mut Value,
+    args: &mut value::Value,
     paths: &[String],
 ) -> RemoteResult<bool> {
     for path in paths {
@@ -716,7 +441,7 @@ fn map_id_paths_to_hosted(
             RemoteError::Protocol(format!("validator-derived ID path is not a string: {path}"))
         })?;
         if let Some(hosted) = hosted_id_of(store, text)? {
-            *value = Value::String(hosted);
+            *value = value::Value::String(hosted);
         } else if is_unresolved_local_id(text) {
             return Ok(false);
         }
@@ -724,11 +449,11 @@ fn map_id_paths_to_hosted(
     Ok(true)
 }
 
-/// Whether an id path of `args` names a file whose upload this store still holds: the replay
-/// waits for the upload to map it rather than settle as a row no replay will map.
-fn uploading(store: &EmbeddedStore, args: &Value, paths: &[String]) -> RemoteResult<bool> {
+/// Whether an id path of `args` names a file whose upload this store still holds: the record
+/// waits for the upload to map it rather than go naming a file no replay will map.
+fn uploading(store: &EmbeddedStore, args: &value::Value, paths: &[String]) -> RemoteResult<bool> {
     for path in paths {
-        let Some(id) = args.pointer(path).and_then(Value::as_str) else {
+        let Some(id) = args.pointer(path).and_then(value::Value::as_str) else {
             continue;
         };
         if id.starts_with("_storage|") && store.upload().read(id)?.is_some() {
@@ -753,7 +478,7 @@ pub(super) fn hosted_id_of(store: &EmbeddedStore, text: &str) -> RemoteResult<Op
         .and_then(|mapping| mapping.convex_id().map(str::to_owned)))
 }
 
-fn local_id_of(store: &EmbeddedStore, table: &str, text: &str) -> RemoteResult<String> {
+pub(super) fn local_id_of(store: &EmbeddedStore, table: &str, text: &str) -> RemoteResult<String> {
     Ok(store
         .id()
         .local()
@@ -774,124 +499,10 @@ fn is_local_id_table(table: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
 }
 
-/// A `table|suffix` local id that has no hosted mapping yet — a doc whose create has not acked. A
-/// pure-merge (`fn:""`) push carrying such an id is buffered until the create maps it (§8 seam 3).
+/// A `table|suffix` local id that has no hosted mapping yet: a row whose insert has not settled.
 fn is_unresolved_local_id(text: &str) -> bool {
     match text.split_once('|') {
         Some((table, suffix)) => !suffix.is_empty() && is_local_id_table(table),
         None => false,
     }
-}
-
-/// The consumed sequence a deployment named when it refused a replay it had already reclaimed.
-fn replay_reclaimed(result: &FunctionResult) -> Option<i64> {
-    let FunctionResult::ConvexError(error) = result else {
-        return None;
-    };
-    let Value::Object(fields) = &error.data else {
-        return None;
-    };
-    if fields.get("code") != Some(&Value::String("EMBEDDED_REPLAY_RECLAIMED".to_owned())) {
-        return None;
-    }
-    match fields.get("consumedSeq")? {
-        Value::Int64(consumed_seq) if *consumed_seq >= 0 => Some(*consumed_seq),
-        _ => None,
-    }
-}
-
-fn mutation_reuse_prior_outcome(result: &FunctionResult) -> Option<PushOutcome> {
-    let FunctionResult::ConvexError(error) = result else {
-        return None;
-    };
-    let Value::Object(fields) = &error.data else {
-        return None;
-    };
-    if fields.get("code") != Some(&Value::String("EMBEDDED_MUTATION_ID_REUSE".to_owned())) {
-        return None;
-    }
-    let Value::String(outcome) = fields.get("priorOutcome")? else {
-        return None;
-    };
-    PushOutcome::decode(outcome)
-}
-
-/// A push's answer as the deployment gave it, or, once a settlement was read from it, that
-/// settlement: what a retry writes again holds the answer once, never beside a copy of it.
-pub(crate) enum Answer {
-    Result(FunctionResult),
-    Settlement(Arc<PushResponse>),
-}
-
-impl Answer {
-    /// The answer's function result, while it is still one.
-    fn result(&self) -> Option<&FunctionResult> {
-        match self {
-            Self::Result(result) => Some(result),
-            Self::Settlement(_) => None,
-        }
-    }
-
-    /// Whether the deployment answered with a value.
-    fn value(&self) -> bool {
-        matches!(
-            self,
-            Self::Result(FunctionResult::Value(_)) | Self::Settlement(_)
-        )
-    }
-
-    /// The settlement the answer carries, read from its value the first time: the value is
-    /// moved into it, and the answer keeps the settlement.
-    pub(super) fn settlement(
-        &mut self,
-        envelope: &PushEnvelope,
-    ) -> RemoteResult<Arc<PushResponse>> {
-        let result = match self {
-            Self::Settlement(response) => return Ok(Arc::clone(response)),
-            Self::Result(FunctionResult::Value(_)) => {
-                std::mem::replace(self, Self::Result(FunctionResult::Value(Value::Null)))
-            }
-            Self::Result(result) => return Err(function_result_error(&envelope.function, result)),
-        };
-        let Self::Result(FunctionResult::Value(value)) = result else {
-            return Err(RemoteError::protocol("a push answer is not a value"));
-        };
-        let response = Arc::new(PushResponse::decode(value)?);
-        *self = Self::Settlement(Arc::clone(&response));
-        Ok(response)
-    }
-}
-
-/// Put one envelope on the wire, through the push endpoint: it replays the mutation and settles
-/// it in one hosted call, its failure included, which rolls the replay back and settles there.
-fn send(
-    session: &mut Session,
-    envelope: Arc<PushEnvelope>,
-    consumed_seq: i64,
-    after: Option<&str>,
-    direct: bool,
-) -> RemoteResult<InflightPush> {
-    let replica = session.replica()?;
-    let root = session.replica_root()?;
-    let (path, args) = if direct {
-        (
-            RemoteFunction::parse(&envelope.function)?.into_udf_path(),
-            envelope.direct_args(&replica, &root, consumed_seq, after)?,
-        )
-    } else {
-        (
-            protocol::push_function()?.into_udf_path(),
-            envelope.args(&replica, &root, consumed_seq)?,
-        )
-    };
-    let (request_id, result) = session.base.mutation_with_request_id(path, args);
-    Ok(InflightPush {
-        envelope,
-        request_id,
-        result,
-        answered: None,
-        sent_at: session.clock.monotonic_ms(),
-        consumed_seq,
-        direct,
-    })
 }

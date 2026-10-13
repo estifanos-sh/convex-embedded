@@ -95,8 +95,6 @@ pub(crate) struct Session {
     pub store: Box<dyn RemoteStore + Send>,
     pub clock: Box<dyn RemoteClock + Send>,
     pub config: RemoteConfig,
-    /// The staged images this session's owners let go of, which its next store job discards.
-    pub discards: super::staged::Discards,
     auth_configured: bool,
     /// `AuthError`s since the deployment last confirmed a token. Past [`AUTH_CONFIRMATION_ATTEMPTS`]
     /// fresh tokens the session gives its provider up and runs unauthenticated, as Convex's
@@ -147,7 +145,6 @@ impl Session {
             store: Box::new(Fenced::new(store, Arc::clone(&partition))),
             clock,
             config,
-            discards: super::staged::Discards::default(),
             auth_configured: false,
             auth_rejections: 0,
             auth_refused: false,
@@ -167,11 +164,6 @@ impl Session {
 
     pub(crate) fn replica(&self) -> RemoteResult<ReplicaId> {
         ReplicaId::decode(self.store.read(|store| Ok(store.replica().id()?))?)
-            .ok_or_else(|| RemoteError::protocol("the store has no replica identity"))
-    }
-
-    pub(crate) fn replica_root(&self) -> RemoteResult<ReplicaId> {
-        ReplicaId::decode(self.store.read(|store| Ok(store.replica().root()?))?)
             .ok_or_else(|| RemoteError::protocol("the store has no replica identity"))
     }
 
@@ -338,9 +330,6 @@ impl Session {
                     return Ok((result, tick, committed));
                 }
                 Ok(None) => {}
-                Err(oneshot::Canceled) if pushes.replay.is_discarding() => {
-                    continue;
-                }
                 Err(oneshot::Canceled) => {
                     self.mutation_ts.remove(&request_id);
                     self.record_store_jobs(&mut tick, store_jobs_before);

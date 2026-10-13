@@ -23,7 +23,7 @@ pub struct Inbox {
 }
 
 /// What an inbox read or a page request answered: its pages, or the epoch the deployment holds
-/// pages at when the replica is at another (`EMBEDDED_REBASE`).
+/// pages at when the replica is at another (`{ kind: "epoch" }`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answered<T> {
     Pages(T),
@@ -31,18 +31,17 @@ pub enum Answered<T> {
 }
 
 impl<T> Answered<T> {
-    /// The epoch an `EMBEDDED_REBASE` answer names, when `fields` are one.
+    /// The epoch an epoch answer names, when `fields` are one.
     fn rebase(fields: &Fields) -> RemoteResult<Option<Self>> {
-        if !matches!(fields.peek("code"), Some(Value::String(code)) if code == "EMBEDDED_REBASE") {
+        if !matches!(fields.peek("kind"), Some(Value::String(kind)) if kind == "epoch") {
             return Ok(None);
         }
         let epoch = match fields.peek("epoch") {
             Some(Value::Float64(epoch)) => Number::decode(*epoch),
             _ => None,
         };
-        fields.only(&["code", "epoch"])?;
-        let epoch =
-            epoch.ok_or_else(|| RemoteError::protocol("an embedded rebase names no epoch"))?;
+        fields.only(&["kind", "epoch"])?;
+        let epoch = epoch.ok_or_else(|| RemoteError::protocol("an epoch answer names no epoch"))?;
         Ok(Some(Self::Rebase(epoch)))
     }
 }
@@ -307,8 +306,7 @@ impl Watch {
     /// The watch's answer, read from the result the subscription holds: a page answer is copied
     /// out of it once, and only a rebase or a split, which are a few fields, is read whole.
     pub fn decode(value: &Value) -> RemoteResult<Watched> {
-        let rebase =
-            matches!(value.get("code"), Some(Value::String(code)) if code == "EMBEDDED_REBASE");
+        let rebase = matches!(value.get("kind"), Some(Value::String(kind)) if kind == "epoch");
         if rebase || matches!(value.get("split"), Some(Value::Boolean(true))) {
             let fields = Fields::open(value.clone(), "embedded:pull watch")?;
             if let Some(Answered::Rebase(epoch)) = Answered::<()>::rebase(&fields)? {

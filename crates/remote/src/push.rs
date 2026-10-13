@@ -1,12 +1,16 @@
+//! A device's batch push (protocol §3.1, D43): the records it sends in one `embedded:push` call,
+//! each beside the mutation that authored it, and the deployment's answer for each.
+
+use sequence::Record;
 use storage::push::Image;
-use storage::{MergeEffectRecord, MergeFieldKind, QueuedPush};
+use storage::QueuedPush;
 
 use crate::{
     codec::{Number, Object},
     fields::Fields,
     json::Json,
     sync::{SerializedArgs, Value},
-    ConvexArgs, RemoteError, RemoteResult,
+    RemoteError, RemoteResult,
 };
 
 /// A replica's delivery identity as the wire carries it: 32 lowercase hex digits, nonzero.
@@ -26,25 +30,6 @@ impl ReplicaId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    /// A standalone consumed-progress report, sent when no push carries the sequence.
-    pub(crate) fn progress(
-        &self,
-        consumed_seq: i64,
-        runtime: &RuntimeWireIdentity,
-    ) -> RemoteResult<ConvexArgs> {
-        if consumed_seq < 0 {
-            return Err(RemoteError::protocol(
-                "replica consumed sequence must be non-negative",
-            ));
-        }
-        Ok(Object::default()
-            .text("kind", "progress")
-            .text("replicaId", &self.0)
-            .value("consumedSeq", Value::Int64(consumed_seq))
-            .value("runtime", runtime.value())
-            .request())
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +42,7 @@ pub struct RuntimeWireIdentity {
 impl RuntimeWireIdentity {
     /// The runtime as a request names it.
     pub(crate) fn value(&self) -> Value {
-        crate::codec::Object::default()
+        Object::default()
             .text("schemaHash", &self.schema_hash)
             .text("moduleGraphHash", &self.module_graph_hash)
             .text("contractId", &self.contract_id)
@@ -65,15 +50,11 @@ impl RuntimeWireIdentity {
     }
 }
 
-/// One durable local mutation and its deterministic replay envelope, as the store queues it.
+/// One queued local mutation: what its record travels with, everything its claim names (§P6),
+/// and what the deployment's run of it must match or answer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PushEnvelope {
     pub mutation_id: String,
-    /// Durable idempotency key for this prepared replay attempt. The logical mutation id remains
-    /// stable across a safe retry after the server rejects a stale prepared form.
-    pub replay_id: String,
-    /// Hash of the durable, unprepared mutation envelope. Unlike the hosted replay fingerprint,
-    /// this does not change when merge bases and projections are prepared again.
     pub logical_fingerprint: String,
     pub commit_seq: i64,
     pub runtime: RuntimeWireIdentity,
@@ -82,53 +63,28 @@ pub struct PushEnvelope {
     pub id_paths: Vec<String>,
     pub mutation_time_hlc: f64,
     pub rng_seed: String,
+    /// The id the device minted for each row it inserted, by ordinal.
     pub id_allocations: Vec<String>,
     pub local_schedule_ids: Vec<String>,
     pub inserts: Vec<InsertRef>,
-    pub read_set: Vec<MergeRead>,
-    pub schedules: Vec<ScheduleRef>,
-    pub uploads: Vec<UploadRef>,
+    /// Each row whose collaborative fields its run read without writing.
+    pub reads: Vec<(String, String)>,
+    pub uploads: usize,
     pub after_images: Vec<RevisionCandidate>,
-    pub merge: Vec<MergeEffect>,
     pub revision_checkpoints: Vec<RevisionCheckpoint>,
 }
 
 impl PushEnvelope {
-    /// The replay a queued push sends: the record as the store queued it, with the bytes of each
-    /// merge effect it references. Its values become the push endpoint's Convex JSON here.
     pub fn decode(queued: QueuedPush) -> RemoteResult<Self> {
-        let QueuedPush { push, effects } = queued;
-        if push.replay_id.is_empty() || push.logical_fingerprint.is_empty() {
+        let push = queued.push;
+        if push.logical_fingerprint.is_empty() {
             return Err(RemoteError::protocol(
-                "push envelope names no replay id or logical fingerprint",
+                "push envelope names no logical fingerprint",
             ));
         }
-        if push.merge.len() != effects.len()
-            || push.merge.iter().zip(&effects).any(|(reference, effect)| {
-                reference.effect_id != effect.effect_id
-                    || value::Domain::PAYLOAD.hash(&effect.payload) != effect.hash
-            })
-        {
-            return Err(RemoteError::protocol(
-                "merge effect payload hash does not match its causal bytes",
-            ));
-        }
-        let mutation_id = push.mutation_id;
         let uploads = usize::try_from(push.uploads)
             .map_err(|_| RemoteError::protocol("push names more uploads than it can hold"))?;
         Ok(Self {
-            schedules: (0..push.local_schedules.len())
-                .map(|ordinal| ScheduleRef {
-                    mutation_id: mutation_id.clone(),
-                    ordinal,
-                })
-                .collect(),
-            uploads: (0..uploads)
-                .map(|ordinal| UploadRef {
-                    mutation_id: mutation_id.clone(),
-                    ordinal,
-                })
-                .collect(),
             id_allocations: push
                 .inserts
                 .iter()
@@ -137,23 +93,20 @@ impl PushEnvelope {
             inserts: push
                 .inserts
                 .into_iter()
-                .enumerate()
-                .map(|(ordinal, insert)| InsertRef {
-                    mutation_id: mutation_id.clone(),
-                    ordinal,
+                .map(|insert| InsertRef {
                     table: insert.table,
-                    local_id: Some(insert.local_id),
+                    local_id: insert.local_id,
                 })
                 .collect(),
-            read_set: push.reads.into_iter().map(MergeRead::decode).collect(),
+            reads: push
+                .reads
+                .into_iter()
+                .map(|read| (read.table, read.row_id))
+                .collect(),
             after_images: push
                 .after_images
                 .into_iter()
                 .map(RevisionCandidate::decode)
-                .collect::<RemoteResult<_>>()?,
-            merge: effects
-                .into_iter()
-                .map(MergeEffect::decode)
                 .collect::<RemoteResult<_>>()?,
             revision_checkpoints: push
                 .revision_checkpoints
@@ -161,8 +114,7 @@ impl PushEnvelope {
                 .enumerate()
                 .map(RevisionCheckpoint::decode)
                 .collect(),
-            mutation_id,
-            replay_id: push.replay_id,
+            mutation_id: push.mutation_id,
             logical_fingerprint: push.logical_fingerprint,
             commit_seq: push.commit_seq,
             runtime: RuntimeWireIdentity {
@@ -176,86 +128,68 @@ impl PushEnvelope {
             mutation_time_hlc: push.mutation_time,
             rng_seed: push.random_seed,
             local_schedule_ids: push.local_schedules,
+            uploads,
         })
     }
 
-    /// The replay as the push endpoint takes it, under the replica's id and the root it keeps
-    /// across a reclaim.
-    /// The settle path's arguments: `embedded:push`'s `{ request }`, naming the function.
-    pub fn args<'a>(
-        &'a self,
-        replica: &'a ReplicaId,
-        root: &'a ReplicaId,
-        consumed_seq: i64,
-    ) -> RemoteResult<SerializedArgs> {
-        let mut fields = self.replay(replica, root, consumed_seq, None)?;
-        fields.push(("kind", Json::Text("mutation")));
-        fields.push(("functionName", Json::Text(&self.function)));
-        fields.push(("args", Json::Value(&self.args)));
-        // The wire carries a function's arguments `{ request }` as a one-element array.
-        let json = Json::Object(vec![("request", Json::Object(fields))]);
-        let mut out = String::with_capacity(json.size() + 2);
-        out.push('[');
-        json.write(&mut out);
-        out.push(']');
-        Ok(SerializedArgs::new(out))
-    }
-
-    /// The direct path's arguments: the mutation's own, with the replay under its reserved
-    /// argument, naming the replay it is sent behind when that one is unanswered.
-    pub fn direct_args<'a>(
-        &'a self,
-        replica: &'a ReplicaId,
-        root: &'a ReplicaId,
-        consumed_seq: i64,
-        after: Option<&'a str>,
-    ) -> RemoteResult<SerializedArgs> {
-        let replay = Json::Object(self.replay(replica, root, consumed_seq, after)?);
-        let mut args = String::new();
-        storage::json::write(&self.args, &mut args);
-        // `replay` checked the arguments are an object: they are written as one, `{…}`.
-        args.pop();
-        let mut out = String::with_capacity(args.len() + replay.size() + 24);
-        out.push('[');
-        out.push_str(&args);
-        if args.len() > 1 {
-            out.push(',');
-        }
-        storage::json::write_text(REPLAY_FIELD, &mut out);
-        out.push(':');
-        replay.write(&mut out);
-        out.push_str("}]");
-        Ok(SerializedArgs::new(out))
-    }
-
-    /// The replay a push carries beside the mutation's name and arguments.
-    fn replay<'a>(
-        &'a self,
-        replica: &'a ReplicaId,
-        root: &'a ReplicaId,
-        consumed_seq: i64,
-        after: Option<&'a str>,
-    ) -> RemoteResult<Vec<(&'static str, Json<'a>)>> {
-        if self.commit_seq <= 0 || consumed_seq < 0 || consumed_seq >= self.commit_seq {
-            return Err(RemoteError::protocol(
-                "replica progress does not precede the mutation commit sequence",
-            ));
-        }
-        if !matches!(self.args, Value::Object(_)) {
-            return Err(RemoteError::protocol(
-                "Embedded mutation arguments must be an object",
-            ));
-        }
-        let list = |items: Vec<Json<'a>>| Json::List(items);
-        let mut fields = vec![
-            ("replicaId", Json::Text(&replica.0)),
-            ("replicaRoot", Json::Text(&root.0)),
-            ("commitSeq", Json::Owned(Value::Int64(self.commit_seq))),
-            ("consumedSeq", Json::Owned(Value::Int64(consumed_seq))),
-            ("mutationId", Json::Text(&self.mutation_id)),
-            ("replayId", Json::Text(&self.replay_id)),
+    /// The record's entry in a batch: the mutation its device ran, its record's bytes, what its
+    /// claim names, the replica's merged records still `pending` (what each field's `B` folds on),
+    /// the rows its run read and wrote, by hosted id, and the seq each field it wrote stood on.
+    pub(crate) fn pushed<'a>(&'a self, record: &Record, pending: &[u64]) -> Json<'a> {
+        let rows = |rows: Vec<(&'a str, &'a str)>| {
+            Json::List(
+                rows.into_iter()
+                    .map(|(table, row_id)| {
+                        Json::Object(vec![
+                            ("table", Json::Text(table)),
+                            ("rowId", Json::Text(row_id)),
+                        ])
+                    })
+                    .collect(),
+            )
+        };
+        let ordinals = |count: usize| {
+            Json::List(
+                (0..count)
+                    .map(|at| Json::Object(vec![("ordinal", Json::Owned(ordinal(at)))]))
+                    .collect(),
+            )
+        };
+        let written = self
+            .after_images
+            .iter()
+            .map(|image| (image.table.as_str(), image.row_id.as_str()))
+            .collect::<Vec<_>>();
+        let read = self
+            .reads
+            .iter()
+            .map(|(table, row_id)| (table.as_str(), row_id.as_str()))
+            .chain(written.iter().copied())
+            .collect::<Vec<_>>();
+        let bases = record
+            .fields
+            .iter()
+            .map(|write| {
+                Json::Object(vec![
+                    (
+                        "ref",
+                        Json::Owned(Value::String(
+                            String::from_utf8_lossy(&write.field).into_owned(),
+                        )),
+                    ),
+                    ("base", Json::Owned(count(write.base))),
+                ])
+            })
+            .collect();
+        Json::Object(vec![
+            ("functionName", Json::Text(&self.function)),
+            ("args", Json::Value(&self.args)),
+            ("record", Json::Owned(Value::Bytes(record.encode()))),
             ("logicalFingerprint", Json::Text(&self.logical_fingerprint)),
-            ("runtime", Json::Owned(self.runtime.value())),
+            (
+                "idPaths",
+                Json::List(self.id_paths.iter().map(|path| Json::Text(path)).collect()),
+            ),
             (
                 "mutationTime",
                 Json::Owned(Value::Float64(self.mutation_time_hlc)),
@@ -263,49 +197,19 @@ impl PushEnvelope {
             ("randomSeed", Json::Text(&self.rng_seed)),
             (
                 "inserts",
-                list(
+                Json::List(
                     self.inserts
                         .iter()
-                        .map(|insert| Json::Owned(insert.value()))
+                        .enumerate()
+                        .map(|(at, insert)| insert.json(at))
                         .collect(),
                 ),
             ),
-            (
-                "reads",
-                list(
-                    self.read_set
-                        .iter()
-                        .map(|read| Json::Owned(read.value()))
-                        .collect(),
-                ),
-            ),
-            (
-                "schedules",
-                list(
-                    self.schedules
-                        .iter()
-                        .map(|schedule| {
-                            Json::Owned(reference(&schedule.mutation_id, schedule.ordinal))
-                        })
-                        .collect(),
-                ),
-            ),
-            (
-                "uploads",
-                list(
-                    self.uploads
-                        .iter()
-                        .map(|upload| Json::Owned(reference(&upload.mutation_id, upload.ordinal)))
-                        .collect(),
-                ),
-            ),
-            (
-                "merge",
-                list(self.merge.iter().map(MergeEffect::json).collect()),
-            ),
+            ("schedules", ordinals(self.local_schedule_ids.len())),
+            ("uploads", ordinals(self.uploads)),
             (
                 "revisionCheckpoints",
-                list(
+                Json::List(
                     self.revision_checkpoints
                         .iter()
                         .map(RevisionCheckpoint::json)
@@ -313,192 +217,89 @@ impl PushEnvelope {
                 ),
             ),
             (
-                "afterImages",
-                list(
-                    self.after_images
+                "pending",
+                Json::List(
+                    pending
                         .iter()
-                        .map(RevisionCandidate::json)
+                        .map(|counter| Json::Owned(count(*counter)))
                         .collect(),
                 ),
             ),
-        ];
-        if let Some(after) = after {
-            fields.push(("after", Json::Text(after)));
-        }
-        Ok(fields)
+            ("reads", rows(read)),
+            ("bases", Json::List(bases)),
+            ("written", rows(written)),
+        ])
     }
 }
 
-/// The argument a replicated mutation's replay travels under on the direct path.
-const REPLAY_FIELD: &str = "embeddedReplay";
+/// A batch call's arguments: `embedded:push`'s `{ request }`, the replica's records in counter
+/// order, and `acked`, the newest counter whose answer the device holds, through which the
+/// deployment retires its receipts.
+pub(crate) struct Batch<'a> {
+    pub deployment: &'a str,
+    pub replica: &'a ReplicaId,
+    pub runtime: &'a RuntimeWireIdentity,
+    pub acked: Option<u64>,
+    pub records: Vec<Json<'a>>,
+}
+
+impl Batch<'_> {
+    pub(crate) fn args(self) -> SerializedArgs {
+        let acked = self.acked.map_or(Value::Float64(-1.0), count);
+        let request = Json::Object(vec![
+            ("kind", Json::Text("batch")),
+            ("deployment", Json::Text(self.deployment)),
+            ("replicaId", Json::Text(self.replica.as_str())),
+            ("runtime", Json::Owned(self.runtime.value())),
+            ("acked", Json::Owned(acked)),
+            ("records", Json::List(self.records)),
+        ]);
+        // The wire carries a function's arguments `{ request }` as a one-element array.
+        let json = Json::Object(vec![("request", request)]);
+        let mut out = String::with_capacity(json.size() + 2);
+        out.push('[');
+        json.write(&mut out);
+        out.push(']');
+        SerializedArgs::new(out)
+    }
+}
 
 /// An ordinal as the double JavaScript reads it.
 fn ordinal(ordinal: usize) -> Value {
     Value::Float64(Number::encode(i64::try_from(ordinal).unwrap_or(i64::MAX)))
 }
 
-/// The `at`th schedule or upload `mutation_id` made.
-fn reference(mutation_id: &str, at: usize) -> Value {
-    Object::default()
-        .text("mutationId", mutation_id)
-        .value("ordinal", ordinal(at))
-        .finish()
+/// A counter, clock or seq as the double JavaScript reads it: every one is a safe integer
+/// (`sequence::id`), so the double holds it exactly.
+pub(crate) fn count(count: u64) -> Value {
+    Value::Float64(Number::encode(i64::try_from(count).unwrap_or(i64::MAX)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InsertRef {
-    pub mutation_id: String,
-    pub ordinal: usize,
     pub table: String,
     /// The id the device minted for the row: its lineage id, which an id inside a collaborative
     /// value names it by until and after the deployment inserts it.
-    pub local_id: Option<String>,
+    pub local_id: String,
 }
 
 impl InsertRef {
-    fn value(&self) -> Value {
-        let object = Object::default()
-            .text("mutationId", &self.mutation_id)
-            .value("ordinal", ordinal(self.ordinal))
-            .text("table", &self.table);
-        match &self.local_id {
-            Some(local_id) => object.text("localId", local_id),
-            None => object,
-        }
-        .finish()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScheduleRef {
-    pub mutation_id: String,
-    pub ordinal: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UploadRef {
-    pub mutation_id: String,
-    pub ordinal: usize,
-}
-
-/// A row whose collaborative fields the optimistic run read without writing them. The hosted
-/// replay raises `EMBEDDED_REBASE` when a foreign effect sits past one of these witnesses.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MergeRead {
-    pub table: String,
-    pub id: String,
-    /// What the optimistic run read; the remote driver re-reads it from the local manifest at
-    /// dispatch so a retry after the releasing pull carries what that pull integrated.
-    pub merge: Vec<MergeReadWitness>,
-}
-
-impl MergeRead {
-    fn value(&self) -> Value {
-        let witnesses = self
-            .merge
-            .iter()
-            .map(|witness| {
-                let object = Object::default().text("field", &witness.field);
-                match witness.cursor {
-                    Some(cursor) => object.value("cursor", Value::Int64(cursor)),
-                    None => object,
-                }
-                .finish()
-            })
-            .collect();
-        Object::default()
-            .text("table", &self.table)
-            .text("rowId", &self.id)
-            .value("merge", Value::Array(witnesses))
-            .finish()
-    }
-
-    /// A read the store queued, as its replay witnesses it.
-    fn decode(read: storage::push::Read) -> Self {
-        Self {
-            table: read.table,
-            id: read.row_id,
-            merge: read
-                .merge
-                .into_iter()
-                .map(|witness| MergeReadWitness {
-                    field: witness.field,
-                    cursor: witness.cursor,
-                })
-                .collect(),
-        }
-    }
-}
-
-/// What one declared merge field of a point-read row looked like to the optimistic run: the
-/// settled cursor the device had accepted at that moment. `cursor` is
-/// `None` until the device accepts its first settled effect for the field; the wire object omits
-/// the key entirely in that case.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MergeReadWitness {
-    pub field: String,
-    pub cursor: Option<i64>,
-}
-
-/// One immutable merge effect. Its payload is opaque causal bytes; no materialized value,
-/// sequence-derived base, or projection hash crosses this boundary.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MergeEffect {
-    pub effect_id: storage::EffectId,
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub kind: MergeFieldKind,
-    pub payload: Vec<u8>,
-    pub hash: storage::Digest,
-    pub intent: Value,
-}
-
-impl MergeEffect {
-    fn json(&self) -> Json<'_> {
+    fn json(&self, at: usize) -> Json<'_> {
         Json::Object(vec![
-            ("effectId", Json::Bytes(&self.effect_id)),
+            ("ordinal", Json::Owned(ordinal(at))),
             ("table", Json::Text(&self.table)),
-            ("rowId", Json::Text(&self.row_id)),
-            ("field", Json::Text(&self.field)),
-            ("kind", Json::Text(self.kind.as_wire())),
-            ("payload", Json::Bytes(&self.payload)),
-            ("hash", Json::Bytes(&self.hash)),
-            ("intent", Json::Value(&self.intent)),
+            ("localId", Json::Text(&self.local_id)),
         ])
     }
-
-    /// A merge effect the store authored, as its push carries it.
-    fn decode(effect: MergeEffectRecord) -> RemoteResult<Self> {
-        let Some(intent) = effect.intent else {
-            return Err(RemoteError::protocol(
-                "a queued merge effect names no intent",
-            ));
-        };
-        Ok(Self {
-            effect_id: effect.effect_id,
-            table: effect.table,
-            row_id: effect.row_id,
-            field: effect.field,
-            kind: effect.kind,
-            payload: effect.payload,
-            hash: effect.hash,
-            intent,
-        })
-    }
 }
 
-/// A local after-image offered with the replay. Device runtime records the local creation time
-/// in its durable after-image; it is provenance, not a hosted document field, so it is checked
-/// and never sent.
+/// A row the mutation wrote, as its device rendered it after the write: a refused write keeps it
+/// as a revision. The local creation time it records is checked and never sent.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RevisionCandidate {
     pub table: String,
     pub row_id: String,
     pub content: RevisionContent,
-    /// The collaborative values the write left, beside its plain value; a refused write's
-    /// revision restores them.
-    pub collaborative: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -508,40 +309,19 @@ pub enum RevisionContent {
 }
 
 impl RevisionCandidate {
-    fn json(&self) -> Json<'_> {
-        let mut fields = vec![
-            ("table", Json::Text(&self.table)),
-            ("rowId", Json::Text(&self.row_id)),
-        ];
-        match &self.content {
-            RevisionContent::Deleted => fields.push(("content", Json::Text("deleted"))),
-            RevisionContent::Value(value) => {
-                fields.push(("content", Json::Text("value")));
-                fields.push(("value", Json::Value(value)));
-                if let Some(collaborative) = &self.collaborative {
-                    fields.push(("collaborative", Json::Value(collaborative)));
-                }
-            }
-        }
-        Json::Object(fields)
-    }
-
-    /// The after-image as the store queues it; the creation time it records is checked and
-    /// never sent.
     fn decode(image: Image) -> RemoteResult<Self> {
         Ok(match image {
             Image::Deleted { table, row_id } => Self {
                 table,
                 row_id,
                 content: RevisionContent::Deleted,
-                collaborative: None,
             },
             Image::Value {
                 table,
                 row_id,
                 value,
-                collaborative,
                 creation_time,
+                ..
             } => {
                 if !(creation_time.is_finite() && creation_time >= 0.0) {
                     return Err(RemoteError::protocol(
@@ -552,7 +332,6 @@ impl RevisionCandidate {
                     table,
                     row_id,
                     content: RevisionContent::Value(value),
-                    collaborative,
                 }
             }
         })
@@ -562,7 +341,7 @@ impl RevisionCandidate {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RevisionCheckpoint {
     pub ordinal: usize,
-    /// `create`, `retain` or `restore`: the deployment judges it, and dispatch only tells a
+    /// `create`, `retain` or `restore`: the deployment judges it, and the push only tells a
     /// restore by the revision it carries.
     pub operation: String,
     pub table: String,
@@ -572,7 +351,7 @@ pub struct RevisionCheckpoint {
     pub rev_id: Option<String>,
     /// The revision a restore of a refused write carries: the deployment never held one it denied.
     pub revision: Option<Value>,
-    /// Where `revision` names a local id; dispatch maps each to its hosted id.
+    /// Where `revision` names a local id; the push maps each to its hosted id.
     pub id_paths: Vec<String>,
 }
 
@@ -604,37 +383,17 @@ impl RevisionCheckpoint {
     }
 }
 
-/// The server re-run verdict for one call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PushOutcome {
-    Applied,
-    Rejected,
-    Rebase,
-}
-
-impl PushOutcome {
-    #[must_use]
-    pub fn decode(name: &str) -> Option<Self> {
-        Some(match name {
-            "applied" => Self::Applied,
-            "rejected" => Self::Rejected,
-            "rebase" => Self::Rebase,
-            _ => return None,
-        })
-    }
-}
-
-/// The only public codes a terminal rejected replay may carry.
+/// The only public codes a refused record may carry.
 ///
 /// Server-provided reasons are deliberately neither accepted nor retained: they are arbitrary
-/// application text and must not cross the durable remote boundary. An inadmissible group carries
-/// the admission law it broke instead, which is a closed code every admitting path shares.
+/// application text and must not cross the durable remote boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectionCode {
     Rejected,
     Inadmissible(storage::Refusal),
-    /// Not a hosted verdict: the deployment refused a replay it had already settled and
-    /// reclaimed, and the replica settles it without knowing the outcome.
+    /// The deployment holds another claim under the record's counter, or settled and retired it
+    /// before the device held its answer: its outcome is not known here, and the rows the next
+    /// pull carries are the deployment's.
     Reclaimed,
 }
 
@@ -659,26 +418,22 @@ impl RejectionCode {
     }
 }
 
-/// Validated server verdict for one replay.
-///
-/// This is deliberately more specific than [`PushOutcome`]: a caller cannot pair `applied` with
-/// an error code, and cannot attach a rebase code to a terminal settlement. It is created only by strict push-response decoding.
+/// How the deployment answered one record (protocol §3.1). `Merge`, `Head` and `None` apply the
+/// mutation: merged as authored, its run's write sequenced under the deployment's writer, or its
+/// run writing no collaborative field. The rest settle nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PushVerdict {
-    Applied,
+pub enum Outcome {
+    Merge,
+    Head,
+    None,
     Rejected(RejectionCode),
-    Rebase,
-}
-
-impl PushVerdict {
-    #[must_use]
-    pub fn outcome(self) -> PushOutcome {
-        match self {
-            Self::Applied => PushOutcome::Applied,
-            Self::Rejected(_) => PushOutcome::Rejected,
-            Self::Rebase => PushOutcome::Rebase,
-        }
-    }
+    /// A counter the device acknowledged, whose receipt the deployment has retired.
+    Acked,
+    /// A counter past the next the deployment admits: the device sends again from
+    /// `ready_through + 1`.
+    OutOfOrder,
+    /// A record minting below its replica's clock: authored again from `clock`.
+    Clock,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -700,16 +455,6 @@ pub struct SettledUpload {
     pub url: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettledMerge {
-    pub effect_id: storage::EffectId,
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub kind: MergeFieldKind,
-    pub hash: storage::Digest,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum AuthoritativeChange {
     Put {
@@ -728,21 +473,13 @@ pub enum AuthoritativeChange {
 /// Longest rejection reason accepted from the deployment; the rest is dropped on decode.
 pub(crate) const PUSH_REASON_MAX: usize = storage::WIRE_REASON_CHARS;
 
-/// The closed replay failure shape: `code`, a bounded diagnostic `reason`, an inadmissible
-/// append's `refusal`, and a rejection's `ConvexError` `data`, which the deployment discloses as
-/// Convex discloses an application error's data to its client.
-struct PushFailure {
-    code: String,
-    reason: Option<String>,
-    refusal: Option<String>,
-    data: Option<Value>,
-}
-
+/// One record's answer, decoded.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PushResponse {
-    pub mutation_id: String,
-    pub verdict: PushVerdict,
-    /// The deployment's bounded explanation of a rejection. Diagnostic only: it is reported on the
+pub struct RecordAnswer {
+    pub outcome: Outcome,
+    pub ready_through: i64,
+    pub clock: Option<u64>,
+    /// The deployment's bounded explanation of a refusal. Diagnostic only: it is reported on the
     /// tick and never persisted, and the durable disposition stays the closed code.
     pub reason: Option<String>,
     /// A rejection's `ConvexError` data, kept on the mutation's receipt as its error's `data`.
@@ -751,164 +488,191 @@ pub struct PushResponse {
     pub schedules: Vec<SettledSchedule>,
     pub uploads: Vec<SettledUpload>,
     pub revisions: std::sync::Arc<[storage::RemoteRevisionMapping]>,
-    pub merge: Vec<SettledMerge>,
+    /// The rows the record's run and its device's run wrote, as the deployment holds them.
     pub authoritative: Vec<AuthoritativeChange>,
 }
 
-impl PushResponse {
+impl RecordAnswer {
+    /// A batch call's answers, one per record it ran, in order.
+    pub fn decode_batch(value: Value) -> RemoteResult<Vec<Self>> {
+        let Value::Array(answers) = value else {
+            return Err(RemoteError::protocol(
+                "embedded:push batch answer is not a list",
+            ));
+        };
+        answers.into_iter().map(Self::decode).collect()
+    }
+
     pub fn decode(value: Value) -> RemoteResult<Self> {
         let mut wire = Fields::exact(
             value,
-            "push settlement",
+            "record answer",
             &[
-                "mutationId",
                 "outcome",
-                "result",
+                "seq",
+                "readyThrough",
+                "handle",
+                "clock",
+                "effects",
                 "error",
-                "inserts",
-                "schedules",
-                "uploads",
-                "revisions",
-                "merge",
-                "authoritative",
+                "rows",
             ],
         )?;
-        let mutation_id = wire.string("mutationId")?;
-        let outcome = PushOutcome::decode(&wire.string("outcome")?)
-            .ok_or_else(|| RemoteError::protocol("push settlement names an unknown outcome"))?;
-        let result = wire.present("result");
+        let outcome = wire.string("outcome")?;
+        let ready_through = wire.integer("readyThrough")?;
+        let clock = wire.optional_count("clock")?;
         let error = wire
             .present("error")
             .map(|error| {
                 let mut error = Fields::exact(
                     error,
-                    "push failure",
+                    "record refusal",
                     &["code", "reason", "refusal", "data"],
                 )?;
-                Ok::<_, RemoteError>(PushFailure {
-                    code: error.string("code")?,
-                    reason: error.present_string("reason")?,
-                    refusal: error.present_string("refusal")?,
-                    data: error.present("data"),
-                })
+                Ok::<_, RemoteError>((
+                    error.string("code")?,
+                    error.present_string("reason")?,
+                    error.present_string("refusal")?,
+                    error.present("data"),
+                ))
             })
             .transpose()?;
-        let inserts = each(wire.array("inserts")?, |value| {
-            let mut fields = Fields::open(value, "settled insert")?;
+        let effects = wire.present("effects");
+        let authoritative = each(wire.array("rows")?, AuthoritativeChange::decode)?;
+        let mut answer = Self {
+            outcome: Outcome::None,
+            ready_through,
+            clock,
+            reason: None,
+            data: None,
+            inserts: Vec::new(),
+            schedules: Vec::new(),
+            uploads: Vec::new(),
+            revisions: std::sync::Arc::new([]),
+            authoritative,
+        };
+        if let Some(effects) = effects {
+            answer.effects(effects)?;
+        }
+        answer.outcome = match (outcome.as_str(), error) {
+            ("merge", None) => Outcome::Merge,
+            ("head", None) => Outcome::Head,
+            ("none", None) => Outcome::None,
+            ("acked", None) => Outcome::Acked,
+            ("out-of-order", None) => Outcome::OutOfOrder,
+            ("clock", None) if answer.clock.is_some() => Outcome::Clock,
+            ("reclaimed", None) => Outcome::Rejected(RejectionCode::Reclaimed),
+            (outcome @ ("rejected" | "limitExceeded"), Some((code, reason, refusal, data))) => {
+                answer.reason = reason.map(|reason| reason.chars().take(PUSH_REASON_MAX).collect());
+                answer.refused(outcome, &code, refusal.as_deref(), data)?
+            }
+            _ => {
+                return Err(RemoteError::protocol(
+                    "embedded:push record answer carries the wrong payload for its outcome",
+                ))
+            }
+        };
+        Ok(answer)
+    }
+
+    /// A refused record's code: a handler's rejection keeps the `ConvexError` data it threw,
+    /// unless the receipt could not hold it, and a run past a Convex limit is inadmissible.
+    fn refused(
+        &mut self,
+        outcome: &str,
+        code: &str,
+        refusal: Option<&str>,
+        data: Option<Value>,
+    ) -> RemoteResult<Outcome> {
+        Ok(match (outcome, code, refusal) {
+            ("rejected", "EMBEDDED_REJECTED", None) => {
+                if let Some(refused) = data.as_ref().and_then(storage::Rejection::refused) {
+                    // A receipt holds what the deployment's ledger holds; data past that bound is
+                    // refused as the deployment refuses it, keeping no data.
+                    self.reason = Some(refused);
+                    Outcome::Rejected(RejectionCode::Inadmissible(storage::Refusal::LimitExceeded))
+                } else {
+                    self.data = data;
+                    Outcome::Rejected(RejectionCode::Rejected)
+                }
+            }
+            ("limitExceeded", "EMBEDDED_INADMISSIBLE", Some("limitExceeded")) if data.is_none() => {
+                Outcome::Rejected(RejectionCode::Inadmissible(storage::Refusal::LimitExceeded))
+            }
+            _ => {
+                return Err(RemoteError::protocol(
+                    "embedded:push record refusal does not match its outcome",
+                ))
+            }
+        })
+    }
+
+    fn effects(&mut self, effects: Value) -> RemoteResult<()> {
+        let mut effects = Fields::exact(
+            effects,
+            "record effects",
+            &["inserts", "schedules", "uploads", "revisions"],
+        )?;
+        self.inserts = each(effects.array("inserts")?, |value| {
+            let mut fields = Fields::exact(value, "settled insert", &["ordinal", "table", "id"])?;
             Ok(SettledInsert {
                 ordinal: fields.index("ordinal")?,
                 table: fields.string("table")?,
                 id: fields.string("id")?,
             })
         })?;
-        let schedules = each(wire.array("schedules")?, |value| {
-            let mut fields = Fields::open(value, "settled schedule")?;
+        self.schedules = each(effects.array("schedules")?, |value| {
+            let mut fields = Fields::exact(value, "settled schedule", &["ordinal", "id"])?;
             Ok(SettledSchedule {
                 ordinal: fields.index("ordinal")?,
                 id: fields.string("id")?,
             })
         })?;
-        let uploads = each(wire.array("uploads")?, |value| {
-            let mut fields = Fields::open(value, "settled upload")?;
+        self.uploads = each(effects.array("uploads")?, |value| {
+            let mut fields = Fields::exact(value, "settled upload", &["ordinal", "url"])?;
             Ok(SettledUpload {
                 ordinal: fields.index("ordinal")?,
                 url: fields.string("url")?,
             })
         })?;
-        let revisions = each(wire.array("revisions")?, |value| {
-            let mut fields = Fields::open(value, "settled revision")?;
+        self.revisions = each(effects.array("revisions")?, |value| {
+            let mut fields = Fields::exact(value, "settled revision", &["ordinal", "revId"])?;
             Ok(storage::RemoteRevisionMapping {
                 ordinal: fields.index("ordinal")?,
                 rev_id: fields.string("revId")?,
             })
         })?
         .into();
-        let merge = each(wire.array("merge")?, |value| {
-            let mut fields = Fields::open(value, "settled merge")?;
-            Ok(SettledMerge {
-                effect_id: fields.digest("effectId")?,
-                table: fields.string("table")?,
-                row_id: fields.string("rowId")?,
-                field: fields.string("field")?,
-                kind: fields.kind("kind")?,
-                hash: fields.digest("hash")?,
-            })
-        })?;
-        let authoritative = each(wire.array("authoritative")?, AuthoritativeChange::decode)?;
-        let (verdict, reason, data) = match (outcome, result, error) {
-            (PushOutcome::Applied, Some(_), None) => (PushVerdict::Applied, None, None),
-            (outcome, None, Some(failure)) => Self::failure(outcome, failure)?,
-            _ => {
-                return Err(RemoteError::protocol(
-                    "embedded:push settlement carries the wrong payload for its outcome",
-                ))
-            }
-        };
-        Ok(Self {
-            mutation_id,
-            verdict,
-            reason,
-            data,
-            inserts,
-            schedules,
-            uploads,
-            revisions,
-            merge,
-            authoritative,
-        })
+        Ok(())
     }
 
-    fn failure(
-        outcome: PushOutcome,
-        failure: PushFailure,
-    ) -> RemoteResult<(PushVerdict, Option<String>, Option<Value>)> {
-        let reason = failure
-            .reason
-            .map(|reason| reason.chars().take(PUSH_REASON_MAX).collect::<String>());
-        let refusal = failure
-            .refusal
-            .as_deref()
-            .map(|code| {
-                storage::Refusal::decode(code).ok_or_else(|| {
-                    RemoteError::protocol("embedded:push settlement names an unknown admission law")
-                })
-            })
-            .transpose()?;
-        let data = failure.data;
-        let verdict = match (outcome, failure.code.as_str(), &reason, refusal, &data) {
-            (PushOutcome::Rejected, "EMBEDDED_REJECTED", _, None, Some(data)) => {
-                // A receipt holds what the deployment's ledger holds; data past that bound is
-                // refused as the deployment refuses it, keeping no data.
-                if let Some(refused) = storage::Rejection::refused(data) {
-                    return Ok((
-                        PushVerdict::Rejected(RejectionCode::Inadmissible(
-                            storage::Refusal::LimitExceeded,
-                        )),
-                        Some(refused),
-                        None,
-                    ));
-                }
-                PushVerdict::Rejected(RejectionCode::Rejected)
-            }
-            (PushOutcome::Rejected, "EMBEDDED_REJECTED", _, None, None) => {
-                PushVerdict::Rejected(RejectionCode::Rejected)
-            }
-            (PushOutcome::Rejected, "EMBEDDED_INADMISSIBLE", _, Some(refusal), None) => {
-                PushVerdict::Rejected(RejectionCode::Inadmissible(refusal))
-            }
-            (PushOutcome::Rebase, "EMBEDDED_REBASE", None, None, None) => PushVerdict::Rebase,
-            _ => {
-                return Err(RemoteError::protocol(
-                    "embedded:push settlement error does not match its outcome",
-                ))
-            }
-        };
-        Ok((verdict, reason, data))
-    }
-
+    /// Whether the record's mutation applied, its plain writes with it.
     #[must_use]
-    pub fn outcome(&self) -> PushOutcome {
-        self.verdict.outcome()
+    pub fn applied(&self) -> bool {
+        matches!(self.outcome, Outcome::Merge | Outcome::Head | Outcome::None)
+    }
+
+    /// The answer the device's field store takes for the record of `counter`.
+    #[must_use]
+    pub fn record(&self, counter: u64) -> sequence::Answer {
+        match self.outcome {
+            Outcome::Merge => sequence::Answer::Merge { counter },
+            Outcome::Head => sequence::Answer::Head { counter },
+            Outcome::None => sequence::Answer::None { counter },
+            Outcome::Acked => sequence::Answer::Acked { counter },
+            Outcome::OutOfOrder => sequence::Answer::OutOfOrder {
+                counter,
+                ready_through: u64::try_from(self.ready_through).unwrap_or(0),
+            },
+            Outcome::Clock => sequence::Answer::Clock {
+                counter,
+                clock: self.clock.unwrap_or(0),
+            },
+            Outcome::Rejected(_) => sequence::Answer::Rejected {
+                counter,
+                data: self.data.clone(),
+            },
+        }
     }
 }
 

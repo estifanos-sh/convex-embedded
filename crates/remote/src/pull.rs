@@ -1,9 +1,6 @@
-use storage::{MergeFieldKind, RowChange, RowChangeOp};
+use storage::{RowChange, RowChangeOp};
 
-use crate::{
-    codec::Object, fields::Fields, push::RuntimeWireIdentity, sync::Value, ConvexArgs, RemoteError,
-    RemoteResult,
-};
+use crate::{fields::Fields, sync::Value, RemoteError, RemoteResult};
 
 /// One authoritative app-row change returned by the retained pull query. Merge bytes travel in
 /// the response's separate `merge` collection so they can carry a checkpoint plus an ordered
@@ -59,19 +56,42 @@ impl PullChange {
     }
 }
 
-/// One field's manifest as a page carries it, read from the row alone. `latest_cursor` is the
-/// commit of the field's newest group: a replica that accepted the field through it holds every
-/// group, and any other pulls the history it lacks. A `lazy` entry is a field the query did not
-/// disclose: its kind alone, so a replica can hold the field.
+/// One collaborative field as a page carries it (protocol §3.6): where it is, its kind, and its
+/// `fieldRef`, which names it for its life and every record and entry of it; and, for a field the
+/// page's run read, the seq its head stood at and the capability the page discloses, from which
+/// the replica follows its feed or opens its snapshot. A `lazy` field is one the query did not
+/// disclose: the replica holds nothing of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullMerge {
     pub table: String,
     pub id: String,
     pub field: String,
-    pub kind: MergeFieldKind,
-    pub lineage: [u8; 32],
-    pub lazy: bool,
-    pub latest_cursor: Option<i64>,
+    pub reference: String,
+    pub disclosed: Option<Capability>,
+}
+
+/// What a page, a feed or a snapshot answer discloses of a field: the seq it names, and the
+/// deployment's seal over the caller's identity, the field and that seq.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Capability {
+    pub seq: u64,
+    pub cap: String,
+}
+
+impl Capability {
+    pub(crate) fn decode(value: Value) -> RemoteResult<Self> {
+        let mut fields = Fields::exact(value, "capability", &["seq", "cap"])?;
+        Ok(Self {
+            seq: fields.count("seq")?,
+            cap: fields.string("cap")?,
+        })
+    }
+
+    /// The seal as the store keeps it beside the field: its sixteen bytes.
+    #[must_use]
+    pub fn bytes(&self) -> Option<[u8; 16]> {
+        value::Hex::array(&self.cap)
+    }
 }
 
 impl PullMerge {
@@ -80,205 +100,32 @@ impl PullMerge {
             value,
             "pull merge",
             &[
-                "table",
-                "rowId",
-                "field",
-                "kind",
-                "lineage",
-                "lazy",
-                "latestCursor",
+                "table", "rowId", "field", "kind", "ref", "lazy", "seq", "cap",
             ],
         )?;
         let table = wire.string("table")?;
         let id = wire.string("rowId")?;
         let field = wire.string("field")?;
-        let kind = wire.kind("kind")?;
-        let lineage = wire.digest("lineage")?;
+        wire.string("kind")?;
+        let reference = wire.string("ref")?;
         let lazy = wire.optional_boolean("lazy")?.unwrap_or(false);
-        let latest_cursor = wire.optional_commit("latestCursor")?;
-        if lazy && latest_cursor.is_some() {
-            return Err(RemoteError::protocol(
-                "embedded:pull merge lazy manifest carries history",
-            ));
-        }
+        let seq = wire.optional_count("seq")?;
+        let cap = wire.present_string("cap")?;
+        let disclosed = match (lazy, seq, cap) {
+            (true, None, None) => None,
+            (false, Some(seq), Some(cap)) => Some(Capability { seq, cap }),
+            _ => {
+                return Err(RemoteError::protocol(
+                    "embedded:pull merge field is neither lazy nor disclosed",
+                ))
+            }
+        };
         Ok(Self {
             table,
             id,
             field,
-            kind,
-            lineage,
-            lazy,
-            latest_cursor,
-        })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PullEffect {
-    pub effect_id: storage::EffectId,
-    pub cursor: i64,
-    pub bytes: Vec<u8>,
-    pub hash: storage::Digest,
-    /// What a replica standing on a state image needs to resolve this effect's witnesses.
-    pub learned: Option<Vec<u8>>,
-}
-
-impl PullEffect {
-    fn decode(value: Value) -> RemoteResult<Self> {
-        let mut fields = Fields::open(value, "pull effect")?;
-        Ok(Self {
-            effect_id: fields.digest("effectId")?,
-            cursor: fields.commit("cursor")?,
-            bytes: fields.bytes("bytes")?,
-            hash: fields.digest("hash")?,
-            learned: fields.optional_bytes("learned")?,
-        })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PullCheckpoint {
-    pub id: String,
-    pub through_cursor: Option<i64>,
-    pub bytes: usize,
-    pub hash: storage::Digest,
-}
-
-impl PullCheckpoint {
-    fn decode(value: Value) -> RemoteResult<Self> {
-        let mut fields = Fields::open(value, "pull checkpoint")?;
-        Ok(Self {
-            id: fields.string("id")?,
-            through_cursor: fields.optional_commit("throughCursor")?,
-            bytes: fields.index("bytes")?,
-            hash: fields.digest("hash")?,
-        })
-    }
-
-    fn optional(fields: &mut Fields) -> RemoteResult<Option<Self>> {
-        fields.optional("checkpoint").map(Self::decode).transpose()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CheckpointPage {
-    pub checkpoint: PullCheckpoint,
-    pub chunks: Vec<CheckpointChunk>,
-    pub effects: Vec<PullEffect>,
-    pub continue_cursor: Option<ImageCursor>,
-    pub is_done: bool,
-}
-
-/// Where an image transfer stands: at a chunk of the image, or past a commit of the log beyond
-/// the image's cut.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ImageCursor {
-    Chunk(usize),
-    Commit(i64),
-}
-
-impl ImageCursor {
-    /// The cursor `value` names, `None` for `null`.
-    fn decode(value: Value) -> RemoteResult<Option<Self>> {
-        if matches!(value, Value::Null) {
-            return Ok(None);
-        }
-        let mut fields = Fields::exact(value, "image cursor", &["chunk", "commit"])?;
-        let cursor = if fields.peek("chunk").is_some() {
-            Self::Chunk(fields.index("chunk")?)
-        } else {
-            Self::Commit(fields.commit("commit")?)
-        };
-        if !fields.is_empty() {
-            return Err(fields.invalid("chunk", "one of chunk and commit"));
-        }
-        Ok(Some(cursor))
-    }
-
-    fn value(cursor: Option<Self>) -> RemoteResult<Value> {
-        Ok(match cursor {
-            None => Value::Null,
-            Some(Self::Chunk(chunk)) => Object::default()
-                .number(
-                    "chunk",
-                    i64::try_from(chunk)
-                        .map_err(|_| RemoteError::protocol("image chunk cursor overflows"))?,
-                )
-                .finish(),
-            Some(Self::Commit(commit)) => Object::default().commit("commit", Some(commit)).finish(),
-        })
-    }
-}
-
-impl CheckpointPage {
-    fn decode(value: Value) -> RemoteResult<Self> {
-        let mut fields = Fields::exact(
-            value,
-            "checkpoint page",
-            &[
-                "checkpoint",
-                "chunks",
-                "effects",
-                "continueCursor",
-                "isDone",
-            ],
-        )?;
-        Ok(Self {
-            checkpoint: PullCheckpoint::decode(fields.required("checkpoint")?)?,
-            chunks: each(fields.array("chunks")?, CheckpointChunk::decode)?,
-            effects: each(fields.array("effects")?, PullEffect::decode)?,
-            continue_cursor: ImageCursor::decode(fields.required("continueCursor")?)?,
-            is_done: fields.boolean("isDone")?,
-        })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CausalPage {
-    pub effects: Vec<PullEffect>,
-    pub continue_cursor: Option<i64>,
-    pub is_done: bool,
-    /// The field's state image, offered when it has one.
-    pub checkpoint: Option<PullCheckpoint>,
-}
-
-impl CausalPage {
-    fn decode(value: Value) -> RemoteResult<Self> {
-        let mut fields = Fields::exact(
-            value,
-            "causal page",
-            &["effects", "continueCursor", "isDone", "checkpoint"],
-        )?;
-        Ok(Self {
-            effects: each(fields.array("effects")?, PullEffect::decode)?,
-            continue_cursor: fields.nullable_commit("continueCursor")?,
-            is_done: fields.boolean("isDone")?,
-            checkpoint: PullCheckpoint::optional(&mut fields)?,
-        })
-    }
-}
-
-/// A causal read's answer: a page of the log, or `Stale` when the log is gone where the read
-/// starts, offering the field's state image when it has one.
-pub enum CausalAnswer {
-    Page(CausalPage),
-    Stale(Option<PullCheckpoint>),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CheckpointChunk {
-    pub ordinal: usize,
-    pub bytes: Vec<u8>,
-    pub hash: storage::Digest,
-}
-
-impl CheckpointChunk {
-    fn decode(value: Value) -> RemoteResult<Self> {
-        let mut fields = Fields::open(value, "checkpoint chunk")?;
-        Ok(Self {
-            ordinal: fields.index("ordinal")?,
-            bytes: fields.bytes("bytes")?,
-            hash: fields.digest("hash")?,
+            reference,
+            disclosed,
         })
     }
 }
@@ -423,141 +270,10 @@ impl PullFile {
     }
 }
 
-/// A history answer: the page `decode` reads, or `Err` with the image the deployment offers when
-/// it reports the history stale under the read.
-fn history<T>(
-    value: Value,
-    decode: fn(Value) -> RemoteResult<T>,
-) -> RemoteResult<Result<T, Option<PullCheckpoint>>> {
-    let stale = matches!(&value, Value::Object(fields)
-        if matches!(fields.get("kind"), Some(Value::String(kind)) if kind == "stale"));
-    if !stale {
-        return decode(value).map(Ok);
-    }
-    let mut fields = Fields::exact(value, "stale history", &["kind", "checkpoint"])?;
-    Ok(Err(PullCheckpoint::optional(&mut fields)?))
-}
-
-/// An image read's answer: a page of the image and the tail past its cut, or `Stale` when the
-/// image moved on, offering the field's newest image when it has one.
-pub enum CheckpointAnswer {
-    Page(CheckpointPage),
-    Stale(Option<PullCheckpoint>),
-}
-
-impl CheckpointAnswer {
-    /// The answers of a batched image read, one per field it named, in order.
-    pub fn decode_batch(value: Value) -> RemoteResult<Vec<Self>> {
-        let mut batch = Fields::exact(value, "image batch", &["images"])?;
-        each(batch.array("images")?, |answer| {
-            Ok(match history(answer, CheckpointPage::decode)? {
-                Ok(page) => Self::Page(page),
-                Err(offered) => Self::Stale(offered),
-            })
-        })
-    }
-}
-
-impl CausalAnswer {
-    /// The answers of a batched causal read, one per field it named, in order.
-    pub fn decode_batch(value: Value) -> RemoteResult<Vec<Self>> {
-        let mut batch = Fields::exact(value, "causal batch", &["answers"])?;
-        each(batch.array("answers")?, |answer| {
-            Ok(match history(answer, CausalPage::decode)? {
-                Ok(page) => Self::Page(page),
-                Err(offered) => Self::Stale(offered),
-            })
-        })
-    }
-}
-
 /// Every item of a wire array, each decoded by `decode`.
 fn each<T>(
     items: Vec<Value>,
     decode: impl FnMut(Value) -> RemoteResult<T>,
 ) -> RemoteResult<Vec<T>> {
     items.into_iter().map(decode).collect()
-}
-
-/// The page a history read is authorized by: the replica holding it, at its epoch, and its id.
-#[derive(Clone, Copy)]
-pub struct HeldBy<'a> {
-    pub replica_id: &'a str,
-    pub epoch: i64,
-    pub page_id: &'a str,
-}
-
-/// One field a batched image read asks for: where it is, the image it pages and where it is in
-/// that image's transfer.
-#[derive(Clone, Copy)]
-pub struct ImageRead<'a> {
-    pub table: &'a str,
-    pub row_id: &'a str,
-    pub field: &'a str,
-    pub checkpoint_id: &'a str,
-    pub cursor: Option<ImageCursor>,
-}
-
-/// One image read of up to [`storage::WIRE_HISTORY_FIELDS`] fields of the page `page` holds.
-pub fn checkpoint_args(
-    runtime: &RuntimeWireIdentity,
-    page: HeldBy<'_>,
-    reads: &[ImageRead<'_>],
-) -> RemoteResult<ConvexArgs> {
-    let reads = reads
-        .iter()
-        .map(|read| {
-            Ok(Object::default()
-                .text("table", read.table)
-                .text("rowId", read.row_id)
-                .text("field", read.field)
-                .text("checkpointId", read.checkpoint_id)
-                .value("cursor", ImageCursor::value(read.cursor)?)
-                .finish())
-        })
-        .collect::<RemoteResult<Vec<_>>>()?;
-    Ok(request("checkpoint", runtime, page)
-        .value("reads", Value::Array(reads))
-        .request())
-}
-
-/// One field a batched causal read asks for: where it is and the cursor it reads past.
-#[derive(Clone, Copy)]
-pub struct CausalRead<'a> {
-    pub table: &'a str,
-    pub row_id: &'a str,
-    pub field: &'a str,
-    pub cursor: Option<i64>,
-}
-
-/// One causal read of up to [`storage::WIRE_HISTORY_FIELDS`] fields of the page `page` holds.
-pub fn causal_args(
-    runtime: &RuntimeWireIdentity,
-    page: HeldBy<'_>,
-    reads: &[CausalRead<'_>],
-) -> RemoteResult<ConvexArgs> {
-    let reads = reads
-        .iter()
-        .map(|read| {
-            Object::default()
-                .text("table", read.table)
-                .text("rowId", read.row_id)
-                .text("field", read.field)
-                .commit("cursor", read.cursor)
-                .finish()
-        })
-        .collect();
-    Ok(request("causal", runtime, page)
-        .value("reads", Value::Array(reads))
-        .request())
-}
-
-/// One `embedded:pull` history request of `kind` for a row of the page `page`.
-fn request(kind: &str, runtime: &RuntimeWireIdentity, page: HeldBy<'_>) -> Object {
-    Object::default()
-        .text("kind", kind)
-        .text("replicaId", page.replica_id)
-        .number("epoch", page.epoch)
-        .text("pageId", page.page_id)
-        .value("runtime", runtime.value())
 }

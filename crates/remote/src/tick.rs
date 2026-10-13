@@ -12,10 +12,8 @@ pub struct RemotePending {
     pub uploads: usize,
 }
 
-/// A terminal replay meaning that is safe to surface outside the remote driver.
-///
-/// `Rebase` is intentionally absent: it leaves the durable envelope pending and is not a
-/// settlement. A rejected verdict carries only the server's closed rejection code.
+/// A record's terminal meaning that is safe to surface outside the remote driver: a rejected one
+/// carries only the deployment's closed rejection code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteMutationOutcome {
     Applied,
@@ -23,15 +21,6 @@ pub enum RemoteMutationOutcome {
 }
 
 impl RemoteMutationOutcome {
-    /// The terminal meaning of a hosted verdict, or `None` for a rebase, which settles nothing.
-    pub(crate) fn settled(verdict: crate::push::PushVerdict) -> Option<Self> {
-        match verdict {
-            crate::push::PushVerdict::Applied => Some(Self::Applied),
-            crate::push::PushVerdict::Rejected(code) => Some(Self::Rejected(code)),
-            crate::push::PushVerdict::Rebase => None,
-        }
-    }
-
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
