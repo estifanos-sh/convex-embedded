@@ -2191,8 +2191,8 @@ pub trait Handler {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=2 | 4..=22 | 27..=29 | 31..=34 | 36 | 38 | 40..=49 | 53..=73 => Mode::Lane,
-        3 | 23..=26 | 30 | 35 | 37 | 39 | 50..=52 => Mode::Sync,
+        0..=2 | 4..=22 | 27..=29 | 31..=34 | 36..=38 | 40..=49 | 53..=73 => Mode::Lane,
+        3 | 23..=26 | 30 | 35 | 39 | 50..=52 => Mode::Sync,
         74..=83 => Mode::Remote,
         _ => return None,
     })

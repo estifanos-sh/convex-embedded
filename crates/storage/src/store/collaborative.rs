@@ -35,7 +35,7 @@ fn reference(table: &str, lineage: &str, field: &str) -> String {
 impl Txn<'_> {
     /// The writer this partition's records are named by, bound from the deployment's origin the
     /// first time the partition authors.
-    fn fields_writer(&self) -> Result<(), StorageError> {
+    pub(super) fn fields_writer(&self) -> Result<(), StorageError> {
         if self.fields_replica()?.writer.is_some() {
             return Ok(());
         }

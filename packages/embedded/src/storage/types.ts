@@ -468,7 +468,7 @@ export interface ReplicaSurface {
    * The deployment the store replicates with, by its URL, whose origin names every writer; the
    * empty URL for a store no deployment replicates.
    */
-  bind(url: string): void;
+  bind(url: string): Promise<void>;
 }
 
 export interface ResultSurface {

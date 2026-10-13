@@ -2700,15 +2700,15 @@ class FilterCalls implements NativeFilter {
 }
 
 export interface NativeReplica {
-  bind(url: string): void;
+  bind(url: string): Promise<void>;
 }
 
 class ReplicaCalls implements NativeReplica {
   constructor(private readonly transport: Transport) {}
-  bind(url: string): void {
+  async bind(url: string): Promise<void> {
     const out = new Writer();
     requestReplicaBind(out, url);
-    return Reader.reply(this.transport.callSync(out.finish()), () => undefined);
+    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
   }
 }
 

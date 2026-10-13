@@ -557,7 +557,7 @@ export const BINDING_DECLARATION = {
     "doc.step": { mode: "sync", returns: "u32" },
     "doc.baseRead": { args: { table: "str", id: "str" }, returns: "value?" },
     // The deployment the store replicates with, by its URL, whose origin names its writers.
-    "replica.bind": { mode: "sync", args: { url: "str" } },
+    "replica.bind": { args: { url: "str" } },
     "wal.fenceWrite": {},
     "gate.write": { mode: "sync" },
     "gate.delete": {},

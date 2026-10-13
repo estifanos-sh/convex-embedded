@@ -16,9 +16,12 @@ impl Replica<'_> {
     }
 
     /// The deployment this store replicates with, by origin: every partition's records are named
-    /// by the writer its replica id and this origin derive.
-    pub fn bind(&self, origin: &str) {
+    /// by the writer its replica id and this origin derive. The partition the store stands in is
+    /// bound at once, so a store that once knew its deployment keeps naming its records by it
+    /// when it later opens without one; any other is bound the first time it authors.
+    pub fn bind(&self, origin: &str) -> Result<(), StorageError> {
         *self.store.origin.lock() = Some(origin.to_owned());
+        self.store.lock().fields_writer()
     }
 
     /// Replace this identity's replica id with a fresh one. The deployment scopes commit

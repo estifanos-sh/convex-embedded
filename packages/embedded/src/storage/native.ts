@@ -314,7 +314,7 @@ export class NativeStore implements StoreBinding {
             : undefined;
         this.socket = socket;
         this.host.start({ ...options, transport: options.transport ?? socket });
-        this.replica.bind(options.url);
+        await this.replica.bind(options.url);
         await remote.start({
           url: options.url,
           schemaHash: options.schemaHash,

@@ -1146,13 +1146,11 @@ impl Handler for EmbeddedStore {
     fn replica_bind(&self, url: String) -> Result<(), Failure> {
         // A store no deployment replicates names its writers by the empty origin.
         if url.is_empty() {
-            self.replica().bind("");
-            return Ok(());
+            return Ok(self.replica().bind("")?);
         }
         let url = remote::DeploymentUrl::parse(&url)
             .map_err(|error| StorageError::InvalidArgument(error.to_string()))?;
-        self.replica().bind(url.origin());
-        Ok(())
+        Ok(self.replica().bind(url.origin())?)
     }
 
     fn wal_fence_write(&self) -> Result<(), Failure> {
