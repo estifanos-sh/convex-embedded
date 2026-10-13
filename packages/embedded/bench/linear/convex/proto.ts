@@ -75,3 +75,7 @@ export const disclose = queryGeneric({
   args: { field: v.string() },
   handler: (ctx, args) => ctx.runQuery(components.embedded.sequencer.disclose, args),
 });
+
+// Convex keeps this module's evaluated context for the next call it serves, so a warm call
+// evaluates no module (the embedded server and its engine); the module keeps no state.
+export const experimental_reuseContext = true;

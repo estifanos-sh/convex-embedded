@@ -389,31 +389,21 @@ export class Capture implements HostedWriter {
   }
 
   /**
-   * Each row this mutation wrote, with the key elements its table's indexes read of it now, for
-   * the fan. A row only a merge group reached keeps its keys, so it names none and dirties the
-   * pages that hold it by id: their re-run carries its new manifest. A row inserted and deleted
-   * here was never visible and is left out.
+   * Each row this mutation wrote plainly, with the key elements its table's indexes read of it
+   * now, for the fan. A row only a collaborative write reached is left out: its field moves when
+   * its sequencer places the write, and the field's head row, which every page that reads the
+   * field reads, runs that page again. A row inserted and deleted here was never visible and is
+   * left out.
    */
   async changed(): Promise<ChangedRow[]> {
     const rows: ChangedRow[] = [];
     for (const touched of this.touched.values()) {
+      if (!touched.plain) continue;
       const current = await this.known(touched.table, touched.id);
       if (current === null && touched.inserted) continue;
-      rows.push(
-        touched.plain
-          ? changedRow(this.installation, touched.table, touched.id, current)
-          : { table: touched.table, id: touched.id, keys: [] },
-      );
+      rows.push(changedRow(this.installation, touched.table, touched.id, current));
     }
     return rows;
-  }
-
-  mergeOnlyRows(): Set<string> {
-    const keys = new Set<string>();
-    for (const touched of this.touched.values()) {
-      if (!touched.plain) keys.add(memberKey(touched.table, touched.id));
-    }
-    return keys;
   }
 
   initializers(): Array<Address & { field: string; value: unknown }> {
