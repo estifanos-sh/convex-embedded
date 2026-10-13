@@ -1,8 +1,21 @@
 import { ConvexError } from "convex/values";
-import type { QueryMeta, TransactionMetrics } from "convex/server";
+import type {
+  AdvancedRunQueryOptions,
+  ArgsAndOptions,
+  FunctionReference,
+  FunctionReference_future,
+  FunctionReturnType,
+  GenericDataModel,
+  GenericMutationCtx,
+  QueryMeta,
+  TransactionLimits,
+  TransactionMetrics,
+} from "convex/server";
 
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
+
+type Ctx = GenericMutationCtx<GenericDataModel>;
 
 /**
  * How convex-backend words a nested run past the `transactionLimits` its caller set, which carries
@@ -44,6 +57,15 @@ export class Meter {
   };
 
   /**
+   * What a nested call reads before its handler runs: its function's module, its component and
+   * the modules it imports, about 60 index ranges a component call on the local backend
+   * (2026-10-13), held back twice over. A nested call that crosses a limit there fails the whole
+   * transaction, uncatchably (convex-backend `isolate/src/environment/udf/async_syscall.rs`
+   * `run_udf` upgrades its error to a system error), so none starts without it ({@link guard}).
+   */
+  static readonly CALL: Partial<Usage> = { databaseQueries: 128 };
+
+  /**
    * The ceilings a nested call ran under once handed {@link residual} as its `transactionLimits`,
    * which Convex adds to what the transaction had spent (convex-backend `database/src/transaction.rs`
    * `set_transaction_limits`): they name a refusal only the call's text names.
@@ -60,18 +82,6 @@ export class Meter {
     return this.#hand(await this.ctx.meta.getTransactionMetrics(), reserve);
   }
 
-  /**
-   * {@link residual}, or nothing once the transaction has read into `reserve`: one read of the
-   * metrics for both.
-   */
-  async within(reserve: Partial<Usage>): Promise<Usage | undefined> {
-    const metrics = await this.ctx.meta.getTransactionMetrics();
-    const left = Meter.#left(metrics, reserve);
-    return Limit.METRICS.every((metric) => left[metric] >= 0)
-      ? this.#hand(metrics, reserve)
-      : undefined;
-  }
-
   #hand(metrics: TransactionMetrics, reserve: Partial<Usage>): Usage {
     const left = Meter.#left(metrics, reserve);
     const handed = { ...left };
@@ -81,6 +91,73 @@ export class Meter {
     }
     this.#handed = handed;
     return left;
+  }
+
+  /** What the transaction has spent of each metric. */
+  async used(): Promise<Usage> {
+    const metrics = await this.ctx.meta.getTransactionMetrics();
+    const used = { ...Limit.OF };
+    for (const metric of Limit.METRICS) used[metric] = metrics[metric].used;
+    return used;
+  }
+
+  /** Per metric, the larger of `a` and what `after` spent past `before`. */
+  static most(this: void, a: Partial<Usage>, before: Usage, after: Usage): Partial<Usage> {
+    const most = { ...a };
+    for (const metric of Limit.METRICS)
+      most[metric] = Math.max(a[metric] ?? 0, after[metric] - before[metric]);
+    return most;
+  }
+
+  /** Per metric, `a` and `b` together. */
+  static plus(this: void, a: Partial<Usage>, b: Partial<Usage>): Partial<Usage> {
+    const sum = { ...a };
+    for (const metric of Limit.METRICS) sum[metric] = (a[metric] ?? 0) + (b[metric] ?? 0);
+    return sum;
+  }
+
+  /**
+   * `ctx` whose nested calls each start only while the transaction holds {@link CALL} back, and
+   * are refused `limitExceeded` otherwise, typed and catchable, naming the limit they would cross.
+   */
+  static guard(this: void, ctx: Ctx): Ctx {
+    const meter = new Meter(ctx);
+    const runQuery = async <
+      Query extends
+        | FunctionReference<"query", "public" | "internal">
+        | FunctionReference_future<"query", "public" | "internal">,
+    >(
+      query: Query,
+      ...args: ArgsAndOptions<Query, AdvancedRunQueryOptions>
+    ): Promise<FunctionReturnType<Query>> => {
+      await meter.#call();
+      return await ctx.runQuery(query, ...args);
+    };
+    const runMutation = async <
+      Mutation extends
+        | FunctionReference<"mutation", "public" | "internal">
+        | FunctionReference_future<"mutation", "public" | "internal">,
+    >(
+      mutation: Mutation,
+      ...args: ArgsAndOptions<Mutation, { transactionLimits?: TransactionLimits }>
+    ): Promise<FunctionReturnType<Mutation>> => {
+      await meter.#call();
+      return await ctx.runMutation(mutation, ...args);
+    };
+    return { ...ctx, runQuery, runMutation };
+  }
+
+  async #call(): Promise<void> {
+    const metrics = await this.ctx.meta.getTransactionMetrics();
+    const left = Meter.#left(metrics, Meter.CALL);
+    const short = Limit.METRICS.find((metric) => left[metric] < 0);
+    if (short === undefined) return;
+    const { used, remaining } = metrics[short];
+    throw new ConvexError({
+      code: "EMBEDDED_INADMISSIBLE",
+      refusal: "limitExceeded",
+      message: Limit.text(short, used + remaining),
+    });
   }
 
   /** Whether the transaction still holds `reserve` back: false once it read into it. */

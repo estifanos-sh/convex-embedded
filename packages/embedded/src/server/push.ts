@@ -16,7 +16,7 @@ import { currentRuntime } from "../contract/wire";
 import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
 import { hostedError, redacted } from "../lib/error";
-import { Limit } from "../lib/limit";
+import { Limit, type Usage } from "../lib/limit";
 import { record as recordOf } from "../lib/record";
 import { Writer } from "../sequence/id";
 import {
@@ -137,10 +137,13 @@ export class Push {
    * clock-refused counter) and reads ahead the `B` of every field each reads, as it stands once the
    * records before it merged (finding 62). A handler that throws settles its record rejected, which
    * still spends its counter. Each record runs under what the transaction has left less a refusal's
-   * reserve (`Meter.SETTLE`); once that is spent, or a record after the first crosses a Convex limit
-   * within it, the call answers the records it ran and the device sends the rest in the next, so a
-   * batch splits at a record boundary. The first record of a call that crosses a limit is refused
-   * `limitExceeded`, since no fresher transaction would hold it.
+   * reserve (`Meter.SETTLE`), and a record after the first starts only while the transaction holds
+   * that reserve and as much again as the costliest record before it spent, by every metric Convex
+   * counts; otherwise, or once a record after the first crosses a Convex limit within it, the call
+   * answers the records it ran and the device sends the rest in the next, so a batch splits at a
+   * record boundary. The first record of a call that crosses a limit is refused `limitExceeded`,
+   * since no fresher transaction would hold it. A record's run starts no nested call past what
+   * Convex reads before the call's handler (`Meter.guard`), so every crossing is typed.
    */
   private async batch(ctx: Ctx, request: Batch): Promise<RecordAnswer[]> {
     const { component, manifest } = this.installation;
@@ -159,6 +162,8 @@ export class Push {
     const first = envelopes[0]?.mutationId ?? 0;
     /** Whether a record of this call queued a write, whose wake starts the sequencer after it. */
     let woken = false;
+    /** The most any record of this call spent, by metric. */
+    let costliest: Partial<Usage> = {};
     for (const [at, pushed] of request.records.entries()) {
       const push = envelopes[at];
       const answered = prepared.answers[at];
@@ -168,9 +173,9 @@ export class Push {
         answers.push({ ...answered, rows: [] });
         continue;
       }
-      const limits =
-        at === 0 ? await meter.residual(Meter.SETTLE) : await meter.within(Meter.SETTLE);
-      if (limits === undefined) break;
+      if (at > 0 && !(await meter.reserve(Meter.plus(Meter.SETTLE, costliest)))) break;
+      const limits = await meter.residual(Meter.SETTLE);
+      const before = await meter.used();
       if (pushed.oversize !== undefined) {
         predicted = false;
         const refused = await ctx.runMutation(component.sequencer.refuse, {
@@ -237,6 +242,7 @@ export class Push {
         });
         answers.push({ ...refused, rows: [] });
       }
+      costliest = Meter.most(costliest, before, await meter.used());
     }
     return answers;
   }

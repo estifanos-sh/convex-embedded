@@ -76,11 +76,12 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
         ...authored
       }: Record<string, unknown> & { [REPLAY_FIELD]?: Replay },
     ) => {
-      if (replay === undefined) return await run.hosted(ctx, authored);
+      const guarded = Meter.guard(ctx);
+      if (replay === undefined) return await run.hosted(guarded, authored);
       const metadata = await ctx.meta.getFunctionMetadata();
-      if (metadata.visibility !== "public") return await run.hosted(ctx, authored);
+      if (metadata.visibility !== "public") return await run.hosted(guarded, authored);
       assertReplicated(installation.manifest, metadata.name, "mutation");
-      return await run.replay(ctx, metadata.name, authored, replay);
+      return await run.replay(guarded, metadata.name, authored, replay);
     },
   });
   return Object.assign(registered, {
