@@ -8,12 +8,14 @@ import {
   type RegisteredMutation,
 } from "convex/server";
 
+import { Meter } from "../component/meter";
 import { ReplicaId } from "../component/replicas";
 import { Pages, boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
 import { currentRuntime } from "../contract/wire";
 import { WIRE_PAGE_BATCH, WIRE_PAGE_ROWS } from "../contract/generated";
 import { hashDocument, hashValue } from "../lib/hash";
 import { Domain } from "../lib/domain";
+import type { Usage } from "../lib/limit";
 import { record } from "../lib/record";
 import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
@@ -517,6 +519,9 @@ export class Page {
     let last: Run | undefined;
     const asked = record(span.args.paginationOpts)?.numItems;
     const size = typeof asked === "number" ? Math.min(asked, PAGE_ROWS) : PAGE_ROWS;
+    const meter = new Meter(ctx);
+    let before = await meter.used();
+    let most: Partial<Usage> = {};
     if (span.end !== undefined) {
       // A pinned span that still fits one piece is the pinned run the probes below would end in,
       // so it runs alone; one that grew past a piece, or crossed a limit, is probed as before.
@@ -528,6 +533,9 @@ export class Page {
     for (;;) {
       const numItems = left === undefined ? size : Math.min(left, size);
       const run = await this.run(ctx, at, numItems);
+      const after = await meter.used();
+      most = Meter.most(most, before, after);
+      before = after;
       const { paged, continueCursor } = run;
       if (
         paged === undefined ||
@@ -545,6 +553,10 @@ export class Page {
       left = left === undefined ? undefined : left - run.count;
       at = { ...at, cursor: continueCursor, order: paged.order, near: paged.edge ?? undefined };
       if (runs.length === budget) break;
+      // The next run, and the final piece read again over up to two runs' rows, must fit what the
+      // transaction has left of Convex's limits; the rest of the span is left pending.
+      if (!(await meter.reserve(Meter.plus(Meter.plus(most, most), Meter.plus(most, Meter.CALL)))))
+        break;
     }
     const whole = ({ span: piece, run }: { span: Span; run: Run }): Tiled => ({
       span: piece,
