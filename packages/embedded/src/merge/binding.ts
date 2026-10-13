@@ -67,15 +67,6 @@ export interface ScalarRun<S> extends ScalarSelector<S> {
   readonly count: number;
 }
 /** Current lifecycle and synchronization status for a bound field. */
-/** Why an operation of a field renders nothing; `field.inert.list` names each one. */
-export type InertReason =
-  | "unknownReference"
-  | "ownershipCycle"
-  | "limitExceeded"
-  | "targetNotLive"
-  | "structuralIdentityNotLive"
-  | "treeCycle"
-  | "invalidTextMarkRange";
 /** Args for a slot's contributions; `maximal` lists only the conflict. */
 /** Read surface for a set container. @typeParam V The member type the set admits. */
 /** The container whose materialized state changed, if it remains addressable. @typeParam S The field scope. */

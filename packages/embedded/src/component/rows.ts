@@ -3,7 +3,6 @@ import { v } from "convex/values";
 import { hostedError } from "../lib/error";
 import { internal } from "./_generated/api";
 import { Meter } from "./meter";
-import { COLLECT_SLICE, Retention } from "./retention";
 import { Collection } from "./collection";
 import { Fan, fanCursorValidator } from "./fan";
 import { changedRowValidator } from "./model";
@@ -121,12 +120,6 @@ export const pass = internalMutation({
   handler: async (ctx, { key }) => {
     await new Pass(ctx).run(key, async (work) => {
       switch (work.pass) {
-        case "collect":
-          return (await new Retention(ctx).pass(work.fieldId, work.limit)) ? work : null;
-        case "orphans": {
-          const swept = await new Retention(ctx).orphans(work.cursor, COLLECT_SLICE);
-          return swept.isDone ? null : { ...work, cursor: swept.cursor };
-        }
         case "clusters":
           return (await new Holders(ctx).sweep()) ? work : null;
         case "place":
@@ -207,7 +200,7 @@ export const epoch = query({
 });
 
 /**
- * An operator's action after a deployment restore: every replica is answered `EMBEDDED_REBASE`
+ * An operator's action after a deployment restore: every replica is answered the new epoch
  * and opens its pages again at the new epoch, and the old epoch's pages are collected in slices.
  */
 export const rotate = mutation({

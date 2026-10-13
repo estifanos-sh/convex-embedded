@@ -22,13 +22,10 @@ const entry = {
   "browser-embedded": "src/browser/embedded.ts",
   browser: "src/browser.ts",
   bun: "src/bun.ts",
-  "component/merge/engine": "src/component/merge/engine.ts",
-  "component/merge/field": "src/component/merge/field.ts",
   "component/convex.config": "src/component/convex.config.ts",
   "component/_generated/component": "src/component/_generated/component.ts",
   "component/protocol": "src/component/protocol.ts",
   "component/sequencer": "src/component/sequencer.ts",
-  "component/replay": "src/component/replay.ts",
   "component/rev": "src/component/rev.ts",
   "component/rows": "src/component/rows.ts",
   "component/schema": "src/component/schema.ts",
@@ -114,16 +111,7 @@ const main = defineConfig({
         copyFileSync(componentSchema, new URL("./dist/component/schema.js", import.meta.url));
         unlinkSync(componentSchema);
       }
-      const componentModules = [
-        "merge",
-        "merge/engine",
-        "merge/field",
-        "file",
-        "protocol",
-        "replay",
-        "rev",
-        "rows",
-      ];
+      const componentModules = ["protocol", "rev", "rows", "sequencer"];
       for (const file of componentModules) {
         const source = new URL(`./dist/component/${file}.mjs`, import.meta.url);
         if (!existsSync(source)) continue;
@@ -145,16 +133,7 @@ const main = defineConfig({
       for (const entry of readdirSync(dist).filter((file) => file.endsWith(".mjs"))) {
         const path = new URL(entry, dist);
         const source = readFileSync(path, "utf8");
-        const rewritten = [
-          "schema",
-          "merge",
-          "merge/engine",
-          "merge/field",
-          "file",
-          "protocol",
-          "replay",
-          "rev",
-        ].reduce(
+        const rewritten = ["schema", "protocol", "rev", "rows", "sequencer"].reduce(
           (contents, file) =>
             contents.replaceAll(`./component/${file}.mjs`, `./component/${file}.js`),
           source,

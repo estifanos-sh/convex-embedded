@@ -16,10 +16,6 @@ export const collectionValidator = v.union(
 
 /** The work a pass does, with where its next step resumes. */
 export const workValidator = v.union(
-  // A field's superseded checkpoints and the log below its image floor.
-  v.object({ pass: v.literal("collect"), fieldId: v.id("fields"), limit: v.number() }),
-  // Blobs nothing names, then chunks whose blob is gone.
-  v.object({ pass: v.literal("orphans"), cursor: v.union(v.string(), v.null()) }),
   // Clusters their last holder left.
   v.object({ pass: v.literal("clusters") }),
   // A page's pending holders, filed as the clusters they bridge merge.
@@ -74,12 +70,9 @@ export class Pass {
       .unique();
   }
 
-  /** The one pass a work names: per field, page, table or selection, and the sweeps one each. */
+  /** The one pass a work names: per page, table or selection, and the sweep one. */
   static #key(work: Work): string {
     switch (work.pass) {
-      case "collect":
-        return `collect:${work.fieldId}`;
-      case "orphans":
       case "clusters":
         return work.pass;
       case "place":

@@ -5,13 +5,6 @@ import { workValidator } from "./pass";
 import { receiptValidator } from "./sequenced/answers";
 import { shapeValidator, storedPageValidator } from "./pages";
 import { revisionOriginValidator, revisionStatusValidator } from "../contract/revision";
-import {
-  arenaValidator,
-  mergeEffectValidator,
-  mergeKindValidator,
-  retentionReasonValidator,
-  settlementValidator,
-} from "./model";
 
 export default defineSchema({
   /**
@@ -302,7 +295,7 @@ export default defineSchema({
 
   /**
    * The row-sync epoch, one document once `rows.rotate` first runs (epoch 0 before): every page
-   * belongs to one, and a replica at another is answered `EMBEDDED_REBASE`.
+   * belongs to one, and a replica at another is answered the epoch.
    */
   epochs: defineTable({ epoch: v.number() }),
 
@@ -312,27 +305,6 @@ export default defineSchema({
     "index",
     "length",
   ]),
-
-  mutations: defineTable({
-    replicaId: v.string(),
-    commitSeq: v.int64(),
-    mutationId: v.string(),
-    replayId: v.string(),
-    fingerprint: v.string(),
-    logicalFingerprint: v.string(),
-    settlement: settlementValidator,
-    identity: v.string().optional(),
-  })
-    .index("by_identity_and_mutationid", ["identity", "mutationId"])
-    .index("by_identity_and_replayid", ["identity", "replayId"])
-    .index("by_identity_and_replica_and_commitseq", ["identity", "replicaId", "commitSeq"]),
-
-  replicas: defineTable({
-    identity: v.string().optional(),
-    replicaId: v.string(),
-    seenSeq: v.int64(),
-    consumedSeq: v.int64(),
-  }).index("by_identity_and_replicaid", ["identity", "replicaId"]),
 
   /**
    * A replica's upload of one file it stored (`Uploads`): reserved by its local id, digest and
@@ -356,51 +328,17 @@ export default defineSchema({
     .index("by_storageid", ["storageId"]),
 
   /**
-   * One row per request a push arrived on, so a retry carrying a different mutation is refused,
-   * held until the replica reports the mutation it settled consumed.
+   * A row a replica inserted offline (AGENTS.md "Identity and lifecycle laws", Row lineage): the id
+   * the replica minted for it, its lineage id, which names it inside collaborative values and names
+   * its fields, and the writer and record whose run inserted it.
    */
-  replays: defineTable({
-    tokenHash: v.string(),
-    fingerprint: v.string(),
-    replicaId: v.string(),
-    mutationId: v.string(),
-  })
-    .index("by_tokenhash", ["tokenHash"])
-    .index("by_replicaid_and_mutationid", ["replicaId", "mutationId"]),
-
-  /**
-   * The provenance of a row a replica inserted: who inserted it, under which mutation and
-   * ordinal. Every merge field of the row is canonical under the provisional key it derives,
-   * whenever the field is first written.
-   */
-  /**
-   * What a hosted read of a replicated row reads of it, kept by the commit that lands each group:
-   * the lineage id of a row a replica inserted offline, and each collaborative field's lineage key,
-   * the commit of its newest group, and its rendered value. One point read answers a row; the
-   * arena is read only for a replay's base and for history.
-   */
-  copies: defineTable({
-    table: v.string(),
-    rowId: v.string(),
-    lineage: v.optional(v.string()),
-    fields: v.array(
-      v.object({
-        field: v.string(),
-        lineage: v.bytes(),
-        cursor: v.optional(v.commitTs()),
-        value: v.optional(v.any()),
-      }),
-    ),
-  }).index("by_table_and_rowid", ["table", "rowId"]),
-
   insertions: defineTable({
     table: v.string(),
     rowId: v.string(),
-    identityKey: v.string(),
-    mutationId: v.string(),
+    owner: v.string(),
+    counter: v.number(),
     ordinal: v.number(),
-    /** The id the replica minted for the row: its lineage id inside collaborative values. */
-    lineage: v.optional(v.string()),
+    lineage: v.string(),
   })
     .index("by_table_and_rowid", ["table", "rowId"])
     .index("by_table_and_lineage", ["table", "lineage"]),
@@ -418,296 +356,16 @@ export default defineSchema({
   }).index("by_table_and_prefix_and_page", ["table", "prefix", "page"]),
 
   /**
-   * The owner each id prefix belongs to (`Effects.owner`: an identity key and a replica root):
-   * the one whose replay first inserted a row under it. No other may claim an id under it.
+   * The writer each id prefix belongs to: the one whose record first inserted a row under it. No
+   * other may claim an id under it.
    */
   minters: defineTable({
     prefix: v.string(),
     owner: v.string(),
   }).index("by_prefix", ["prefix"]),
 
-  lineages: defineTable({
-    key: v.bytes(),
-    finalKey: v.bytes(),
-    table: v.string(),
-    rowId: v.string(),
-    field: v.string(),
-  })
-    .index("by_key", ["key"])
-    .index("by_finalkey", ["finalKey"]),
-
-  fields: defineTable({
-    table: v.string(),
-    rowId: v.string(),
-    field: v.string(),
-    kind: mergeKindValidator,
-    detached: v.boolean(),
-    createdAt: v.number(),
-    updatedAt: v.number(),
-    /** The JSON bytes of every container's tally (`tallies`); absent before its first fold. */
-    bytes: v.optional(v.number()),
-  }).index("by_table_and_rowid_and_field", ["table", "rowId", "field"]),
-
-  /**
-   * The tallies a field's projection is held under (`Tallies`): per container its live keys,
-   * items and JSON bytes as its arena last folded them.
-   */
-  tallies: defineTable({
-    fieldId: v.id("fields"),
-    /** The container's operation id; empty for the field's root. */
-    container: v.bytes(),
-    keys: v.number(),
-    items: v.number(),
-    bytes: v.number(),
-  }).index("by_fieldid_and_container", ["fieldId", "container"]),
-
-  effects: defineTable({
-    fieldId: v.id("fields"),
-    effectId: v.bytes(),
-    table: v.string(),
-    rowId: v.string(),
-    field: v.string(),
-    kind: mergeKindValidator,
-    actorId: v.bytes(),
-    intent: mergeEffectValidator.fields.intent,
-    /**
-     * The effect's place in the field's log: the commit timestamp of the mutation that applied
-     * it. Assigned by the deployment at commit, so two pushes appending to one field never read
-     * what the other writes; strictly increasing, so a page read past a cursor misses nothing.
-     */
-    appendCursor: v.commitTs(),
-    /** The effect's place among the effects one mutation applied to this field; a page never splits them. */
-    ordinal: v.number(),
-    bytes: v.bytes(),
-    hash: v.bytes(),
-    createdAt: v.number(),
-  })
-    .index("by_fieldid_and_effectid", ["fieldId", "effectId"])
-    .index("by_fieldid_and_appendcursor", ["fieldId", "appendCursor", "ordinal"]),
-
-  /**
-   * The field each actor is bound to: the first its effects landed in. Kept apart from the log,
-   * which collection takes below a field's newest image, so a binding outlives its effects.
-   * `head` is the cursor of its newest effect, and `owner` the identity and replica root whose
-   * replay bound it (none for the deployment's hosted writer): only that owner's pushes author as
-   * the actor, and a merge witness judges a field's movement by it.
-   */
-  actors: defineTable({
-    actorId: v.bytes(),
-    fieldId: v.id("fields"),
-    head: v.commitTs(),
-    owner: v.optional(v.string()),
-  })
-    .index("by_actorid", ["actorId"])
-    .index("by_fieldid_and_head", ["fieldId", "head"]),
-
-  /**
-   * How far collection has taken a field's log: every effect at or below `through` may be gone,
-   * so a causal read from below it is answered `stale` and the replica installs the image.
-   */
-  floors: defineTable({ fieldId: v.id("fields"), through: v.int64() }).index("by_fieldid", [
-    "fieldId",
-  ]),
-
-  /** The field's causal clock, one row per applied group, written once and never changed. */
-  groups: defineTable({
-    fieldId: v.id("fields"),
-    groupId: v.bytes(),
-    effectId: v.bytes(),
-    height: v.int64(),
-    /** Its effect's place in the log. */
-    appendCursor: v.commitTs(),
-    /**
-     * What admission reads of each operation — type and the structure it names, never a value —
-     * so judging a group that names this one reads this row rather than its effect's payload.
-     */
-    operations: v
-      .array(
-        v.object({
-          type: v.string(),
-          containerId: v.bytes().optional(),
-          kind: v.string().optional(),
-          parentNodeId: v.union(v.bytes(), v.null()).optional(),
-          scalars: v.number().optional(),
-          depth: v.number().optional(),
-        }),
-      )
-      .optional(),
-    /**
-     * The SHA-256 of the group's identity (its frame without the witness), so a replay compares
-     * groups without reading them.
-     */
-    digest: v.bytes().optional(),
-    /**
-     * The root of the causal context the group was authored against: its cut is the `contexts`
-     * row of that root.
-     */
-    root: v.bytes().optional(),
-  })
-    .index("by_fieldid_and_groupid", ["fieldId", "groupId"])
-    .index("by_fieldid_and_appendcursor", ["fieldId", "appendCursor"]),
-
-  /**
-   * Each distinct causal context a placed group was authored against, by the root it digests to:
-   * what a witness naming that group rebuilds from, and what the closure law checks a change
-   * against. Groups authored on one clock share one row. The row holds the summary of the
-   * context's trie, whose branches are `clockNodes`, so a context is read as far as it is walked.
-   */
-  contexts: defineTable({
-    fieldId: v.id("fields"),
-    root: v.bytes(),
-    /** The summary of the trie's root node; empty for the empty context. */
-    trie: v.bytes(),
-    /**
-     * The log place of the push that first filed it, so a read of the unfolded tail reads the
-     * contexts its groups stand on as one range rather than one lookup per group.
-     */
-    appendCursor: v.optional(v.commitTs()),
-  })
-    .index("by_fieldid_and_root", ["fieldId", "root"])
-    .index("by_fieldid_and_appendcursor", ["fieldId", "appendCursor"]),
-
-  /**
-   * One branch of a field's context tries, filed under its hash: its bit and its children's
-   * summaries. Content addressed, so contexts that share a subtree share its rows, and a context
-   * one change past another adds only the branches on that change's path.
-   */
-  clockNodes: defineTable({
-    fieldId: v.id("fields"),
-    key: v.bytes(),
-    body: v.bytes(),
-  }).index("by_fieldid_and_key", ["fieldId", "key"]),
-
-  checkpoints: defineTable({
-    fieldId: v.id("fields"),
-    throughCursor: v.optional(v.commitTs()),
-    /** The bytes of log applied through this checkpoint, which decide when an image is due. */
-    bytes: v.number(),
-    /** The clock of the groups applied, restored instead of re-deriving every root. */
-    clock: v.bytes(),
-    /** The field's arena as of this checkpoint: the digest of each tree's directory. */
-    arena: arenaValidator,
-    /**
-     * The newest state image of the field at or before this checkpoint, carried forward by every
-     * push until a newer one is written: what a replica pulling the field installs instead of its
-     * history. `through` is the image's cut in the log, and `logBytes` the checkpoint's size when
-     * it was written, which decides when the next is due.
-     */
-    imageBlobId: v.id("blobs").optional(),
-    image: v
-      .object({
-        bytes: v.number(),
-        hash: v.bytes(),
-        through: v.commitTs(),
-        logBytes: v.number(),
-      })
-      .optional(),
-    createdAt: v.number(),
-    updatedAt: v.number(),
-  })
-    .index("by_fieldid_and_throughcursor", ["fieldId", "throughCursor"])
-    .index("by_imageblobid", ["imageBlobId"]),
-
-  /**
-   * A retention hold: something in flight — a restore, an export, a reader paging a checkpoint —
-   * that still needs one field's history, or one checkpoint of it. Collection never deletes
-   * what an unexpired hold names; a hold lapses at `expiresAt`, so an abandoned one pins nothing.
-   */
-  holds: defineTable({
-    fieldId: v.id("fields"),
-    reason: retentionReasonValidator,
-    checkpointId: v.id("checkpoints").optional(),
-    expiresAt: v.number(),
-  })
-    .index("by_fieldid_and_checkpointid_and_expiresat", ["fieldId", "checkpointId", "expiresAt"])
-    .index("by_fieldid_and_expiresat", ["fieldId", "expiresAt"]),
-
   /** Each pass in flight, by the one key its work names, with where its next step resumes. */
   passes: defineTable({ key: v.string(), work: workValidator }).index("by_key", ["key"]),
-  /**
-   * The C2 arena's pages, per field: each tree's leaves keyed by position, and under `root` its
-   * directories and causal page.
-   */
-  /**
-   * One version of an arena page: written at `since` and, once a later push rewrote or
-   * dropped it, superseded at `until`. The versions live at a cursor are the arena of the root
-   * recorded there, so every retained root reads with the same code as the live one.
-   */
-  arenaPages: defineTable({
-    fieldId: v.id("fields"),
-    tree: v.union(v.literal("values"), v.literal("order"), v.literal("root")),
-    position: v.bytes(),
-    bytes: v.bytes(),
-    since: v.commitTs(),
-    until: v.optional(v.commitTs()),
-  })
-    .index("by_fieldid_and_tree_and_until_and_position", ["fieldId", "tree", "until", "position"])
-    .index("by_fieldid_and_tree_and_position_and_since", ["fieldId", "tree", "position", "since"]),
-
-  /**
-   * The arena root each push published: `cursor` the commit that published it, which the
-   * page versions live then are read at, and `through` the log it holds. Kept back to the newest
-   * image cut, as the log is.
-   */
-  roots: defineTable({
-    fieldId: v.id("fields"),
-    cursor: v.commitTs(),
-    through: v.commitTs(),
-    root: arenaValidator,
-  }).index("by_fieldid_and_through", ["fieldId", "through"]),
-
-  /**
-   * A field's state image being written, a bounded step at a time, at most one per field: the
-   * checkpoint it is for, pinned as its commit, log size, clock and values root, which every step
-   * reads as they stood then; the blob its chunks go to; and how far its walk has come.
-   */
-  images: defineTable({
-    fieldId: v.id("fields"),
-    lineage: v.bytes(),
-    through: v.commitTs(),
-    logBytes: v.number(),
-    clock: v.bytes(),
-    values: v.bytes(),
-    blobId: v.id("blobs"),
-    /** Walking the clock, then the values index; clearing once published or abandoned. */
-    phase: v.union(v.literal("clock"), v.literal("values"), v.literal("clear")),
-    /** What the clock walk has yet to open, the next last. */
-    stack: v.array(v.bytes()),
-    /** The values entry the walk took last: the leaf it sits in, and its key. */
-    after: v.object({ leaf: v.bytes(), key: v.bytes() }).optional(),
-    /** How far the entry after `after` is written, when a step stopped inside it. */
-    within: v.object({ held: v.number(), piece: v.number() }).optional(),
-    /** The SHA-256 state over the chunks written, each whole, and the bytes written past them. */
-    digest: v.bytes(),
-    chunks: v.number(),
-    tail: v.bytes(),
-    /** Whether clearing deletes the blob too: the build was abandoned, or its bytes held already. */
-    drop: v.boolean(),
-  })
-    .index("by_fieldid", ["fieldId"])
-    .index("by_blobid", ["blobId"]),
-
-  /** What an image's clock walk has filed once: a context root, or a page of a context's trie. */
-  imageMarks: defineTable({ imageId: v.id("images"), key: v.bytes() }).index("by_imageid_and_key", [
-    "imageId",
-    "key",
-  ]),
-
-  /** A content-addressed blob; one an image is still being written to has no hash yet (empty). */
-  blobs: defineTable({
-    hash: v.bytes(),
-    bytes: v.number(),
-    chunks: v.number(),
-    createdAt: v.number(),
-    updatedAt: v.number(),
-  }).index("by_hash", ["hash"]),
-
-  chunks: defineTable({
-    blobId: v.id("blobs"),
-    ordinal: v.number(),
-    bytes: v.bytes(),
-    hash: v.bytes(),
-  }).index("by_blobid_and_ordinal", ["blobId", "ordinal"]),
 
   revisions: defineTable({
     revId: v.string(),

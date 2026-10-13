@@ -4,15 +4,9 @@
     "packages/embedded/src/bundler/bundle.ts",
     "packages/embedded/src/browser/embedded.ts",
     "packages/embedded/src/browser.ts",
-    "packages/embedded/src/component/merge.ts",
-    "packages/embedded/src/component/merge/engine.ts",
-    "packages/embedded/src/component/merge/field.ts",
     "packages/embedded/src/component/convex.config.ts",
-    "packages/embedded/src/component/crons.ts",
     "packages/embedded/src/component/_generated/component.ts",
-    "packages/embedded/src/component/file.ts",
     "packages/embedded/src/component/protocol.ts",
-    "packages/embedded/src/component/replay.ts",
     "packages/embedded/src/component/sequencer.ts",
     "packages/embedded/bench/proto.ts",
     "packages/embedded/src/component/rev.ts",
@@ -92,20 +86,13 @@
     "zones": [
       {
         "name": "component-transport",
-        "patterns": [
-          "packages/embedded/src/component/protocol.ts",
-          "packages/embedded/src/component/replay.ts"
-        ]
+        "patterns": ["packages/embedded/src/component/protocol.ts"]
       },
       {
         "name": "component-public",
         "patterns": [
-          "packages/embedded/src/component/merge.ts",
-          "packages/embedded/src/component/merge/**",
           "packages/embedded/src/component/rev.ts",
-          "packages/embedded/src/component/rows.ts",
-          "packages/embedded/src/component/file.ts",
-          "packages/embedded/src/component/mutation.ts"
+          "packages/embedded/src/component/rows.ts"
         ]
       },
       {
@@ -171,5 +158,15 @@
         ]
       }
     ]
-  }
+  },
+  "ignoreExports": [
+    {
+      "file": "packages/embedded/src/contract/generated.ts",
+      "exports": ["WIRE_BLOB_CHUNK_BYTES", "WIRE_HISTORY_FIELDS"]
+    },
+    {
+      "file": "packages/embedded/src/merge/commands.ts",
+      "exports": ["decodeCommands"]
+    }
+  ]
 }

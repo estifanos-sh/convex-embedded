@@ -25,7 +25,7 @@ import type {
   Scenario,
 } from "./model.js";
 import { decodeOperationText, idText, operationOrdinal, scalarText } from "./frame.js";
-import { type MergeValue, valueKey, valueKeyBytes } from "./value.js";
+import { type MergeValue, valueKey } from "./value.js";
 import { unbase64 } from "../lib/base64";
 import { Context } from "./clock.js";
 import { binary } from "./identity.js";
@@ -137,9 +137,6 @@ const byContainer = (operations: readonly Located[]): Map<string, Located[]> => 
  * share a key and keys compare as Convex compares the values.
  */
 export const scalarKey = (value: MergeScalar): string => valueKey(currency(value));
-
-/** {@link scalarKey}'s bytes. */
-export const scalarKeyBytes = (value: MergeScalar): Uint8Array => valueKeyBytes(currency(value));
 
 /** The value currency a scalar spells. */
 export const currency = (value: MergeScalar): MergeValue => {

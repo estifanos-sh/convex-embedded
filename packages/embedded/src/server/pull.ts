@@ -6,7 +6,7 @@ import {
   type RegisteredQuery,
 } from "convex/server";
 
-import { ReplicaId } from "../component/ledger";
+import { ReplicaId } from "../component/replicas";
 import { capabilityValidator } from "../component/sequenced/capabilities";
 import {
   CURRENT_WIRE_CONTRACT_ID,
@@ -22,7 +22,7 @@ import {
   Page,
   openValidator,
   readValidator,
-  rebaseValidator,
+  epochValidator,
   rerunValidator,
   watchRequestValidator,
   watchedValidator,
@@ -70,7 +70,7 @@ const pullReturnsValidator = v.union(
     contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
   }),
   v.object({ pageIds: v.array(v.string()) }),
-  rebaseValidator,
+  epochValidator,
   v.object({ entries: v.array(v.bytes()), seq: v.number(), capability: capabilityValidator }),
   v.object({ pages: v.array(v.bytes()), next: v.number(), done: v.boolean() }),
   watchedValidator,
@@ -133,7 +133,7 @@ export class Pull {
         });
       }
       const epoch = await ctx.runQuery(component.rows.epoch, {});
-      if (epoch !== args.epoch) return { code: "EMBEDDED_REBASE" as const, epoch };
+      if (epoch !== args.epoch) return { kind: "epoch" as const, epoch };
       const identity = await Identities.of(ctx);
       const pageIds = await ctx.runQuery(component.rows.inbox, {
         ...(identity === undefined ? {} : { identity }),

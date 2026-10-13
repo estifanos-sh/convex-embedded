@@ -196,8 +196,8 @@ export class Insertions extends Lineage {
     await this.db.insert("insertions", {
       table: row.table,
       rowId: row.id,
-      identityKey: owner,
-      mutationId: String(counter),
+      owner,
+      counter,
       ordinal: row.ordinal,
       lineage,
     });

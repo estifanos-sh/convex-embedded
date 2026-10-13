@@ -22,22 +22,3 @@ export function emptyMergeValue(
       return {};
   }
 }
-
-export function fillMergeValues<T extends Record<string, unknown>>(
-  required:
-    | ReadonlyMap<string, EmbeddedMergeKind | { kind: EmbeddedMergeKind; marks?: true }>
-    | undefined,
-  values: T,
-): T {
-  if (required === undefined || required.size === 0) return values;
-  let filled: Record<string, unknown> = values;
-  for (const [field, declared] of required) {
-    if (filled[field] !== undefined) continue;
-    if (filled === values) filled = { ...values };
-    filled[field] =
-      typeof declared === "string"
-        ? emptyMergeValue(declared)
-        : emptyMergeValue(declared.kind, declared.marks === true);
-  }
-  return filled as T;
-}

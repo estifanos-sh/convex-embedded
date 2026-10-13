@@ -22,16 +22,3 @@ export function decodeShape(value: unknown): Extract<Shape, { kind: "map" }> | u
   // Written by `mapOf` and carried as plain JSON: a map whose keys are shapes.
   return { kind, keys: keys as Readonly<Record<string, Shape>> };
 }
-
-/** Whether a shape declares a rich text anywhere in it. */
-export function rich(shape: unknown): boolean {
-  const pending: unknown[] = [shape];
-  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    if (typeof next !== "object" || next === null) continue;
-    if ("marks" in next && next.marks === true) return true;
-    if ("item" in next) pending.push(next.item);
-    if ("keys" in next && typeof next.keys === "object" && next.keys !== null)
-      pending.push(...Object.values(next.keys));
-  }
-  return false;
-}

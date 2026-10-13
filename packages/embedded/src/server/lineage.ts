@@ -83,7 +83,7 @@ export class Lineages {
     const found =
       pending.length === 0
         ? []
-        : await this.ctx.runQuery(this.installation.component.protocol.lineages, {
+        : await this.ctx.runQuery(this.installation.component.sequencer.lineages, {
             rows: pending.map(({ table: owner, id }) => ({ table: owner, id })),
           });
     const answered = new Map(
@@ -118,7 +118,7 @@ export class Lineages {
     const found =
       pending.length === 0
         ? []
-        : await this.ctx.runQuery(this.installation.component.protocol.hosted, {
+        : await this.ctx.runQuery(this.installation.component.sequencer.named, {
             rows: pending.map(({ table: owner, id }) => ({ table: owner, lineage: id })),
           });
     const answered = new Map(pending.map(({ id }, index) => [id, found[index] ?? null]));

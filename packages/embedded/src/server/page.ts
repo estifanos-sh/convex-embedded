@@ -8,7 +8,7 @@ import {
   type RegisteredMutation,
 } from "convex/server";
 
-import { ReplicaId } from "../component/ledger";
+import { ReplicaId } from "../component/replicas";
 import { Pages, boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
 import { currentRuntime } from "../contract/wire";
 import { WIRE_PAGE_BATCH, WIRE_PAGE_ROWS } from "../contract/generated";
@@ -105,11 +105,11 @@ const pageRequestValidator = v.union(
   v.object({ kind: v.literal("remove"), ...scope }),
 );
 
-/** A replica whose epoch is not the deployment's holds no page there: it opens them again. */
-export const rebaseValidator = v.object({
-  code: v.literal("EMBEDDED_REBASE"),
-  epoch: v.number(),
-});
+/**
+ * A replica whose epoch is not the deployment's holds no page there: it is answered the epoch, and
+ * opens its pages again at it.
+ */
+export const epochValidator = v.object({ kind: v.literal("epoch"), epoch: v.number() });
 
 const rowValidator = v.object({ table: v.string(), rowId: v.string() });
 
@@ -140,7 +140,7 @@ export const watchRequestValidator = v.object({
 export const watchedValidator = v.union(
   pageResultValidator,
   v.object({ pageId: v.string(), split: v.literal(true) }),
-  rebaseValidator,
+  epochValidator,
 );
 
 type WatchRequest = Infer<typeof watchRequestValidator>;
@@ -166,8 +166,8 @@ export const readValidator = v.object({
 });
 
 type Held = Infer<typeof heldValidator>;
-type Snapshot = Infer<typeof readValidator> | Infer<typeof rebaseValidator>;
-type Answered = { pages: PageResult[] } | { held: Held[] } | Infer<typeof rebaseValidator>;
+type Snapshot = Infer<typeof readValidator> | Infer<typeof epochValidator>;
+type Answered = { pages: PageResult[] } | { held: Held[] } | Infer<typeof epochValidator>;
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
 type HeldPage = { _id: string; members: Member[] } & Omit<PageInput, "holders" | "shapes">;
@@ -231,7 +231,7 @@ export class Page {
       returns: v.union(
         v.object({ pages: v.array(pageResultValidator) }),
         v.object({ held: v.array(heldValidator) }),
-        rebaseValidator,
+        epochValidator,
       ),
       handler: async (ctx, { request }) => await this.serve(ctx, request),
     });
@@ -266,7 +266,7 @@ export class Page {
       return { pages: [] };
     }
     const epoch = await ctx.runQuery(rows.epoch, {});
-    if (epoch !== request.epoch) return { code: "EMBEDDED_REBASE", epoch };
+    if (epoch !== request.epoch) return { kind: "epoch", epoch };
     if (request.kind === "close") {
       await ctx.runMutation(rows.close, { ...scope, pageId: request.pageId });
       return { pages: [{ pageId: request.pageId, closed: true }] };
@@ -387,7 +387,7 @@ export class Page {
     const scope = await Page.scope(ctx, request);
     const { rows } = this.installation.component;
     const epoch = await ctx.runQuery(rows.epoch, {});
-    if (epoch !== request.epoch) return { code: "EMBEDDED_REBASE", epoch };
+    if (epoch !== request.epoch) return { kind: "epoch", epoch };
     const groups: Registration["groups"] = [];
     const pages: PageResult[] = [];
     if (request.kind === "open") {
@@ -679,7 +679,7 @@ export class Page {
     const scope = await Page.scope(ctx, request);
     const { rows } = this.installation.component;
     const epoch = await ctx.runQuery(rows.epoch, {});
-    if (epoch !== request.epoch) return { code: "EMBEDDED_REBASE", epoch };
+    if (epoch !== request.epoch) return { kind: "epoch", epoch };
     const [page] = await ctx.runQuery(rows.read, { ...scope, pageIds: [request.pageId] });
     const pageId = request.pageId;
     if (page === null || page === undefined) return { pageId, closed: true };

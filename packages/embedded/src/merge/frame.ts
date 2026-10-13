@@ -142,9 +142,6 @@ const u16 = (value: number): string => String.fromCharCode(value >> 8, value & 0
 const readU16 = (id: string, at: number): number =>
   (id.charCodeAt(at) << 8) | id.charCodeAt(at + 1);
 
-/** The group an operation belongs to. */
-export const operationGroup = (operation: string): string => operation.slice(0, GROUP_ID_BYTES);
-
 /** An operation's ordinal in its group. */
 export const operationOrdinal = (operation: string): number => readU16(operation, GROUP_ID_BYTES);
 
@@ -153,12 +150,6 @@ export const operationAt = (group: string, ordinal: number): string => group + u
 
 /** The scalar `offset` scalars into the insertion `operation`. */
 export const scalarText = (operation: string, offset: number): string => operation + u16(offset);
-
-/** The insertion a scalar belongs to. */
-export const scalarInsertion = (scalar: string): string => scalar.slice(0, OPERATION_ID_BYTES);
-
-/** A scalar's offset within its insertion. */
-export const scalarOffset = (scalar: string): number => readU16(scalar, OPERATION_ID_BYTES);
 
 /**
  * The opaque `_id` a list item or tree node renders with, as a Convex document carries its own:
@@ -178,11 +169,6 @@ const spelled = (id: string, bytes: number): Uint8Array | undefined =>
 /** The twenty-six bytes an operation id holds, or `undefined` for a string that is none. */
 export function decodeOperationText(id: string): Uint8Array | undefined {
   return spelled(id, OPERATION_ID_BYTES);
-}
-
-/** The twenty-eight bytes a scalar id holds, or `undefined` for a string that is none. */
-export function decodeScalarText(id: string): Uint8Array | undefined {
-  return spelled(id, SCALAR_ID_BYTES);
 }
 
 /** An id's hex, for a message or a party outside the system that needs text. */

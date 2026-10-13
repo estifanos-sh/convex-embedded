@@ -32,14 +32,6 @@ export function revisionAddress(row: {
   }).slice(0, 32);
 }
 
-/** The content address of raw bytes under a content domain, as a Convex `v.bytes()` holds it. */
-export function bytesHash(domain: Domain, bytes: BufferSource): ArrayBuffer {
-  const view = ArrayBuffer.isView(bytes)
-    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    : new Uint8Array(bytes);
-  return new Hasher(domain).fixed(view).finish().slice().buffer;
-}
-
 /** The digest of a row's plain fields: its system fields and `omittedFields`' paths left out. */
 export function hashDocument(value: unknown, omittedFields: Iterable<string> = []): string {
   const fields = record(value);

@@ -7,7 +7,7 @@ import {
   type RegisteredMutation,
 } from "convex/server";
 
-import { ReplicaId } from "../component/ledger";
+import { ReplicaId } from "../component/replicas";
 import { Meter } from "../component/meter";
 import type { Refused } from "../component/sequenced/answers";
 import { capabilityValidator } from "../component/sequenced/capabilities";
