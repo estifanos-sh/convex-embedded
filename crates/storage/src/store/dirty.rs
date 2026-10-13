@@ -4,12 +4,13 @@ use super::{
 };
 use crate::keyspace::revisions::Base;
 
-/// Who a row is materialized for: a caller, who is answered the typed `limitExceeded` in place of
-/// an inline merge field past a Convex document's bounds, or the store itself, which reads what
-/// it holds so a pull or a commit never stalls on a projection the deployment's order produced.
+/// Who a row is rendered for: a caller naming the fields it reads, which waits on one the device
+/// has not caught up on (`FieldPending`); a caller reading the row whole, which reads every field
+/// the device holds and waits only on those; or the store itself, which reads what it holds.
 #[derive(Clone, Copy)]
 pub(super) enum Reader {
     Caller,
+    Whole,
     Store,
 }
 
@@ -185,7 +186,7 @@ impl Txn<'_> {
                 Ok(value) => value,
                 Err(StorageError::FieldPending(_))
                     if matches!(reader, Reader::Store)
-                        || (field.optional
+                        || ((field.optional || matches!(reader, Reader::Whole))
                             && !self.fields_held(&table.name, id, &field.field)?) =>
                 {
                     continue

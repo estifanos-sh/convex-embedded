@@ -519,6 +519,7 @@ impl Txn<'_> {
         debug_assert!(Ident::decode(&table.def.name).is_ok());
         let data = &table.layout.data;
         let selected = page_merge_fields(&table.def, fields);
+        let every = fields.is_none();
         let mut rows = Records::default();
         if selected.is_empty() {
             self.documents(&table, |documents| {
@@ -544,7 +545,11 @@ impl Txn<'_> {
                 &selected,
                 id,
                 &mut fields,
-                super::dirty::Reader::Caller,
+                if every {
+                    super::dirty::Reader::Whole
+                } else {
+                    super::dirty::Reader::Caller
+                },
             )?;
             data.row(&mut rows, id, doc.creation_time, &data.encode(&fields))?;
         }

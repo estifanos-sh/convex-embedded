@@ -94,6 +94,8 @@ export class Queries {
             disclosure,
             meter,
           );
+        // A run that fails on a field the device does not hold yet still read it: its watch runs
+        // again once the field lands.
         return Promise.resolve(
           fn.handler(
             {
@@ -118,7 +120,10 @@ export class Queries {
             },
             checked,
           ),
-        );
+        ).catch((error: unknown) => {
+          for (const [table, fields] of disclosure.read) tracker?.read?.(table, fields);
+          throw error;
+        });
       },
       new Map(),
       rows,
