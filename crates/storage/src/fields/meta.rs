@@ -236,12 +236,16 @@ impl Meta {
     }
 }
 
-/// A record the replica authored and has not seen resolved: the record, whether it was sent, the
-/// fields it writes, and how many of them still hold it pending.
+/// A record the replica authored and has not seen resolved: the record, the mutation it is the
+/// record of, whether it was sent and whether its push answered it, the fields it writes, and how
+/// many of them still hold it pending. It leaves once answered and, merged, once every field it
+/// writes has its entry: until its answer the device may have to send it again, byte for byte.
 #[derive(Clone, Debug)]
 pub(crate) struct Unsent {
     pub(crate) record: Record,
+    pub(crate) mutation: String,
     pub(crate) sent: bool,
+    pub(crate) answered: bool,
     pub(crate) places: Vec<(String, String, String)>,
     pub(crate) left: u32,
 }
@@ -250,7 +254,9 @@ impl Unsent {
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();
         out.bytes(&self.record.encode());
+        out.str(&self.mutation);
         out.bool(self.sent);
+        out.bool(self.answered);
         out.count(self.places.len());
         for (table, row, field) in &self.places {
             out.str(table);
@@ -264,7 +270,9 @@ impl Unsent {
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
         let record = Record::decode(reader.slice()?)?;
+        let mutation = reader.str()?;
         let sent = reader.bool()?;
+        let answered = reader.bool()?;
         let mut places = Vec::new();
         for _ in 0..reader.count()? {
             places.push((reader.str()?, reader.str()?, reader.str()?));
@@ -273,7 +281,9 @@ impl Unsent {
         reader.finish()?;
         Ok(Self {
             record,
+            mutation,
             sent,
+            answered,
             places,
             left,
         })

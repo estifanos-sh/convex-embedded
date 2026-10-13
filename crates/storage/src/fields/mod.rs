@@ -17,7 +17,7 @@ mod text;
 mod whole;
 mod writes;
 
-use sequence::{Kind, Writer};
+use sequence::{Kind, Record, Writer};
 use value::Value;
 
 use crate::store::FieldAt;
@@ -67,6 +67,16 @@ pub struct Flight {
     pub sent: Vec<u64>,
     pub unsent: Vec<u64>,
     pub moved: Option<u64>,
+}
+
+/// A record the replica holds unresolved: the mutation it is the record of, the record as it was
+/// last sent or authored, and whether its push has answered it (a merged record stays until the
+/// feed brings its entries).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Authored {
+    pub mutation: String,
+    pub record: Record,
+    pub answered: bool,
 }
 
 /// The replica as its records name it: its writer, the counter its next record takes, and the

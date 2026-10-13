@@ -305,7 +305,9 @@ impl Settlement<'_> {
     ) -> Result<RemoteSettlementWriteResult, StorageError> {
         self.store.read(|txn| {
             txn.store().validate_remote_push_settlement(settlement)?;
-            let result = txn.atomic(|| txn.remote_settlement_write(settlement))?;
+            let result = txn
+                .atomic(|| txn.remote_settlement_write(settlement))
+                .inspect_err(|_| txn.fields_forget())?;
             txn.store()
                 .observe_commit_results(&result.projection.committed);
             let projections = match &settlement.outcome {

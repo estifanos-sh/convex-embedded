@@ -1,8 +1,8 @@
-use sequence::{Answer, Entry, Record, Writer};
+use sequence::{Answer, Entry, Kind, Record, Writer};
 use value::Value;
 
 use super::scoped;
-use crate::fields::{Fed, Field, Flight, Replica, Shown};
+use crate::fields::{Authored, Fed, Field, Flight, Replica, Shown};
 use crate::store::StorageError;
 
 scoped! {
@@ -46,14 +46,29 @@ impl Fields<'_> {
     }
 
     /// A mutation's writes to collaborative fields, each value diffed against its field's overlay
-    /// (model A's write law): one record under the mutation's `counter`, held unsent; none when
-    /// every value equals its base.
+    /// (model A's write law): one record under the mutation's `counter`, held unsent, of no field
+    /// when every value equals its base or the mutation wrote none. Every replicated mutation
+    /// takes one, in commit order, in the transaction that queues its push; `mutation` is the
+    /// queued push's mutation id, which pairs them when the replica sends it.
     pub fn author(
         &self,
         counter: u64,
+        mutation: &str,
         written: &[(Field<'_>, Value)],
-    ) -> Result<Option<Record>, StorageError> {
-        self.store.lock().fields_author(counter, written)
+    ) -> Result<Record, StorageError> {
+        self.store.lock().fields_author(counter, mutation, written)
+    }
+
+    /// Every record the replica holds unresolved, oldest first, as last sent or authored, with
+    /// its mutation and whether its push answered it: a record leaves once answered and, merged,
+    /// once the feed brought its entries, so until its answer it can be sent again unchanged.
+    pub fn records(&self) -> Result<Vec<Authored>, StorageError> {
+        self.store.lock().fields_records()
+    }
+
+    /// The kind the schema declares for `table`'s collaborative `field`.
+    pub fn kind(&self, table: &str, field: &str) -> Result<Kind, StorageError> {
+        self.store.lock().fields_kind(table, field)
     }
 
     /// The records in flight: sent and unresolved, and held for the next batch.

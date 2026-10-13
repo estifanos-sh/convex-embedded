@@ -820,6 +820,9 @@ impl Txn<'_> {
             &settlement.outcome,
             settlement.now_ms,
         )?);
+        if let Some(answer) = &settlement.record {
+            self.fields_settle(answer)?;
+        }
         Ok(RemoteSettlementWriteResult { projection })
     }
 

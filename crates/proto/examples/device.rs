@@ -9,7 +9,7 @@ use std::io::{BufRead, Write};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use sequence::{Answer, Edit, Entry, Kind, Record, Writer};
+use sequence::{Answer, Entry, Kind, Writer};
 use serde_json::{json, Value as Json};
 use storage::{
     EmbeddedStore, Fed, Field, FieldAt, MaintenanceWake, MergeFieldDef, MergeFieldKind,
@@ -124,23 +124,24 @@ impl Device {
         let fields = self.store.fields();
         let replica = fields.replica()?;
         let counter = replica.next;
-        let authored = fields.author(counter, &[(*field, Value::String(written))])?;
+        let mut record = fields.author(
+            counter,
+            &counter.to_string(),
+            &[(*field, Value::String(written))],
+        )?;
         fields.batch()?;
         self.maintain()?;
-        let record = match authored {
-            Some(record) => record,
-            None => Record {
-                counter,
-                clock: replica.clock,
-                fields: vec![sequence::Write {
-                    field: field.name.to_vec(),
-                    base: fields.seq(field)?,
-                    cap: None,
-                    edits: Vec::<Edit>::new(),
-                    sig: None,
-                }],
-            },
-        };
+        // The harness names each keystroke's base by its record's write of the field: one that
+        // changes nothing travels as a write of no edits, as the prototype's device sent it.
+        if record.fields.is_empty() {
+            record.fields.push(sequence::Write {
+                field: field.name.to_vec(),
+                base: fields.seq(field)?,
+                cap: None,
+                edits: Vec::new(),
+                sig: None,
+            });
+        }
         let image = command["image"]
             .as_bool()
             .unwrap_or(false)

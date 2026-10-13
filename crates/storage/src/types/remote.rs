@@ -436,6 +436,10 @@ pub struct RemoteSettlementWrite {
     pub expected_commit_seq: i64,
     pub now_ms: i64,
     pub outcome: RemoteSettlementOutcome,
+    /// The push's answer for the mutation's record, which settles its collaborative writes in
+    /// the transaction that settles the mutation: a record answered and its mutation not, or
+    /// the reverse, is never what a crash leaves.
+    pub record: Option<sequence::Answer>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

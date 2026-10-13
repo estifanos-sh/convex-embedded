@@ -8,12 +8,14 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
-use sequence::{Answer, Change, Entry, Record, Write, Writer};
+use sequence::{Answer, Change, Entry, Kind, Record, Write, Writer};
 use value::Value;
 
 use super::Txn;
 use crate::error::StorageError;
-use crate::fields::{Fed, Field, Flight, Held, Meta, Prefix, Replica, Shown, Unsent, Writes};
+use crate::fields::{
+    Authored, Fed, Field, Flight, Held, Kinds, Meta, Prefix, Replica, Shown, Unsent, Writes,
+};
 use crate::keyspace::merge::Place;
 use crate::keyspace::Keys;
 
@@ -248,12 +250,16 @@ impl Txn<'_> {
     }
 
     /// A mutation's writes to collaborative fields, each diffed against the field's overlay: one
-    /// record under `counter`, its clocks minted from the replica's, held unsent.
+    /// record under `counter`, its clocks minted from the replica's, held unsent. A mutation that
+    /// writes no field changes nothing still has its record, of no field: the deployment admits
+    /// every counter of the replica in order, and a record's claim covers its clock, so the one
+    /// it is sent with is the one it was authored with.
     pub(crate) fn fields_author(
         &self,
         counter: u64,
+        mutation: &str,
         written: &[(Field<'_>, Value)],
-    ) -> Result<Option<Record>, StorageError> {
+    ) -> Result<Record, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |txn, keys, touched| {
             let mut replica = keys.field_replica_read(&identity)?;
@@ -307,20 +313,53 @@ impl Txn<'_> {
             replica.clock = clock;
             staged.apply(keys);
             keys.field_replica_write(&identity, &replica)?;
-            if record.fields.is_empty() {
-                return Ok(None);
-            }
             keys.field_record_write(
                 &identity,
                 &Unsent {
                     record: record.clone(),
+                    mutation: mutation.to_owned(),
                     sent: false,
+                    answered: false,
                     left: u32::try_from(places.len()).unwrap_or(u32::MAX),
                     places,
                 },
             )?;
-            Ok(Some(record))
+            Ok(record)
         })
+    }
+
+    /// Every record the replica holds unresolved, oldest first, each as it was last sent or
+    /// authored, with its mutation and whether its push answered it.
+    pub(crate) fn fields_records(&self) -> Result<Vec<Authored>, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| {
+            Ok(keys
+                .field_records(&identity)?
+                .into_iter()
+                .map(|unsent| Authored {
+                    mutation: unsent.mutation,
+                    record: unsent.record,
+                    answered: unsent.answered,
+                })
+                .collect())
+        })
+    }
+
+    /// The kind the schema declares for `table`'s collaborative `field`.
+    pub(crate) fn fields_kind(&self, table: &str, field: &str) -> Result<Kind, StorageError> {
+        self.store()
+            .def(table)?
+            .merge_fields
+            .iter()
+            .find(|def| def.field == field)
+            .map(Kinds::of)
+            .ok_or_else(|| invalid("a field the schema declares no collaborative kind for"))
+    }
+
+    /// Forgets every resident field: a transaction that settled a record inside a larger one
+    /// rolled back, so what it put back among the residents may be ahead of the store.
+    pub(crate) fn fields_forget(&self) {
+        self.store().fields.lock().clear();
     }
 
     pub(crate) fn fields_flight(&self) -> Result<Flight, StorageError> {
@@ -505,13 +544,14 @@ impl Txn<'_> {
         Ok(fed)
     }
 
-    /// One field resolved record `counter`: the record leaves once every field it wrote has.
+    /// One field resolved record `counter`: the record leaves once every field it wrote has and
+    /// its push has answered it.
     fn resolve(keys: &mut Keys<'_>, identity: &str, counter: u64) -> Result<(), StorageError> {
         let Some(mut unsent) = keys.field_record_read(identity, counter)? else {
             return Ok(());
         };
         unsent.left = unsent.left.saturating_sub(1);
-        if unsent.left == 0 {
+        if unsent.left == 0 && unsent.answered {
             keys.field_record_delete(identity, counter)
         } else {
             keys.field_record_write(identity, &unsent)
@@ -528,9 +568,18 @@ impl Txn<'_> {
                 return Ok(false);
             };
             match answer {
-                Answer::Merge { .. } | Answer::Acked { .. } | Answer::OutOfOrder { .. } => {
+                // A merged record leaves once every field it wrote has its entry: at once when
+                // the feed brought them first, or when it writes none.
+                Answer::Merge { .. } | Answer::Acked { .. } => {
+                    unsent.answered = true;
+                    if unsent.left == 0 {
+                        keys.field_record_delete(&identity, counter)?;
+                    } else {
+                        keys.field_record_write(&identity, &unsent)?;
+                    }
                     Ok(false)
                 }
+                Answer::OutOfOrder { .. } => Ok(false),
                 Answer::Clock { clock, .. } => {
                     let mut replica = keys.field_replica_read(&identity)?;
                     replica.clock = replica.clock.max(*clock);
