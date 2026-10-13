@@ -961,7 +961,10 @@ export class Page {
                 // A `_storage` document carries its digest base64; the device keeps it hex.
                 sha256: Hex.encode(unbase64(stored.sha256)),
                 size: stored.size,
-                ...(stored.contentType === undefined ? {} : { contentType: stored.contentType }),
+                // Convex answers `null` for a file stored with no content type.
+                ...(typeof stored.contentType === "string"
+                  ? { contentType: stored.contentType }
+                  : {}),
                 creationTime: Math.floor(stored._creationTime),
                 url,
               },

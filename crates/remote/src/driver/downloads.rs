@@ -36,6 +36,12 @@ impl Downloads {
         self.due
     }
 
+    /// Whether the lane's turn has fallen due by `now`: a wake for it runs the drain.
+    #[must_use]
+    pub(super) fn owed(&self, now: u64) -> bool {
+        self.due.is_some_and(|due| due <= now)
+    }
+
     /// A page left a file waiting: the lane owes a turn now, unless it is backing off.
     pub(super) fn owe(&mut self, now: u64) {
         self.due.get_or_insert(now);

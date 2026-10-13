@@ -841,7 +841,11 @@ impl RemoteDriver {
                     self.session.wake_armed = None;
                     if self.session.connected {
                         self.turn_begin();
-                        let tick = self.complete_actor_turn(RemoteTick::default()).await?;
+                        let mut tick = RemoteTick::default();
+                        if self.downloads.owed(self.session.clock.monotonic_ms()) {
+                            tick.merge(self.downloads.drain(&mut self.session).await?);
+                        }
+                        let tick = self.complete_actor_turn(tick).await?;
                         if self.should_observe(&tick) {
                             observe(tick);
                         }

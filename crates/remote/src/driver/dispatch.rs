@@ -503,8 +503,8 @@ fn listed(pending: &[u64]) -> usize {
     .saturating_sub(2)
 }
 
-/// A queued mutation bound to the hosted ids the store holds, or one naming a row no hosted id
-/// maps yet, or a file whose upload the store still holds.
+/// A queued mutation bound to the hosted ids the store holds, or one naming a file whose upload
+/// the store still holds, or a row no hosted id maps yet.
 enum Bound {
     Ready,
     /// At the batch's front no earlier record will map it: the deployment's run refuses it.
@@ -513,12 +513,11 @@ enum Bound {
 }
 
 fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<Bound> {
+    if names_upload(store, envelope)? {
+        return Ok(Bound::Uploading);
+    }
     if !map_id_paths_to_hosted(store, &mut envelope.args, &envelope.id_paths)? {
-        return Ok(if uploading(store, &envelope.args, &envelope.id_paths)? {
-            Bound::Uploading
-        } else {
-            Bound::Unresolved
-        });
+        return Ok(Bound::Unresolved);
     }
     for (table, row_id) in &mut envelope.reads {
         let local_id = local_id_of(store, table, row_id)?;
@@ -581,8 +580,24 @@ fn map_id_paths_to_hosted(
     Ok(true)
 }
 
-/// Whether an id path of `args` names a file whose upload this store still holds: the record
-/// waits for the upload to map it rather than go naming a file no replay will map.
+/// Whether a file the record names, in its arguments or a revision it carries, is one whose
+/// upload this store still holds: the record waits for the upload to map it rather than go naming
+/// a file no replay will map.
+fn names_upload(store: &EmbeddedStore, envelope: &PushEnvelope) -> RemoteResult<bool> {
+    if uploading(store, &envelope.args, &envelope.id_paths)? {
+        return Ok(true);
+    }
+    for checkpoint in &envelope.revision_checkpoints {
+        if let Some(revision) = &checkpoint.revision {
+            if uploading(store, revision, &checkpoint.id_paths)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether an id path of `args` names a file whose upload this store still holds.
 fn uploading(store: &EmbeddedStore, args: &value::Value, paths: &[String]) -> RemoteResult<bool> {
     for path in paths {
         let Some(id) = args.pointer(path).and_then(value::Value::as_str) else {
