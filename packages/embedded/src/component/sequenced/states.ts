@@ -97,7 +97,8 @@ export class States {
         return;
       case "cell":
         out.byte(5);
-        out.value(container.value);
+        out.bool(container.value !== undefined);
+        if (container.value !== undefined) out.value(container.value);
         return;
     }
   }
@@ -184,7 +185,7 @@ export class States {
         return { kind: "count", value };
       }
       default:
-        return { kind: "cell", value: reader.value() };
+        return { kind: "cell", value: reader.bool() ? reader.value() : undefined };
     }
   }
 

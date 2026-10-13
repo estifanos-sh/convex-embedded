@@ -506,6 +506,8 @@ export class Lanes {
       }
       case "cell":
         return put(canon({ kind: "cell", value: change.value }));
+      case "clear":
+        return put(canon({ kind: "clear" }));
       default:
         return;
     }
@@ -749,6 +751,9 @@ export function direct(z: State, own: Own, order: number, emit: Canon[]): void {
       }
       case "cell":
         apply(path, { kind: "cell", value: change.value });
+        break;
+      case "clear":
+        apply(path, { kind: "clear" });
         break;
     }
   }

@@ -56,6 +56,8 @@ function named(name: string): Kind | undefined {
       };
     case "ids":
       return { kind: "list", item: { kind: "value" } };
+    case "optional":
+      return { kind: "map", fields: [["cell", { kind: "cell" }]] };
     default:
       return undefined;
   }

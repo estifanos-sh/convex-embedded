@@ -64,6 +64,8 @@ export class Apps {
         return Apps.#doc(value, params);
       case "ids":
         return Apps.#ids(value, params);
+      case "optional":
+        return Apps.#optional(value, params);
       default:
         return value;
     }
@@ -247,6 +249,20 @@ export class Apps {
     else if (op === 1) delete fields[key];
     else if (op === 2) fields["tags"] = Apps.#toggle(fields["tags"] ?? [], params[2] % 10);
     else fields["score"] = number(fields["score"]) + (params[2] % 5) - 2;
+    return fields;
+  }
+
+  /**
+   * A document whose optional cell is absent until a write assigns it, and absent again once a
+   * write drops its key, beside a plain key written and dropped while the cell stands as it is.
+   */
+  static #optional(value: Value, params: Params): Value {
+    const fields: Fields = { ...Values.object(value) };
+    const op = params[0] % 4;
+    if (op === 0) fields["cell"] = params[1] % 2 === 0 ? word(params[2]) : params[2] % 100;
+    else if (op === 1) delete fields["cell"];
+    else if (op === 2) fields["note"] = params[2] % 100;
+    else delete fields["note"];
     return fields;
   }
 

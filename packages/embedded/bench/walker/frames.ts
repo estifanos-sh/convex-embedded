@@ -88,6 +88,7 @@ export async function frames(): Promise<string[]> {
     { path: [], change: { kind: "remove", value: "m" } },
     { path: [], change: { kind: "count", delta: -3 } },
     { path: [], change: { kind: "cell", value: null } },
+    { path: [], change: { kind: "clear" } },
   ];
   const record: Record = {
     counter: 42,
@@ -126,6 +127,7 @@ export async function frames(): Promise<string[]> {
     { kind: "remove", value: Uint8Array.of(1).buffer },
     { kind: "count", value: 12 },
     { kind: "cell", value: "v" },
+    { kind: "clear" },
   ];
   const entry: Entry = {
     seq: 77,

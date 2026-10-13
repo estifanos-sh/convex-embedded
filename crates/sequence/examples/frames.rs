@@ -122,6 +122,10 @@ fn main() {
             path: Vec::new(),
             change: Change::Cell { value: Value::Null },
         },
+        Edit {
+            path: Vec::new(),
+            change: Change::Clear,
+        },
     ];
     let record = Record {
         counter: 42,
@@ -193,6 +197,7 @@ fn main() {
         },
         Op::Count { value: 12.0 },
         Op::Cell { value: string("v") },
+        Op::Clear,
     ];
     let entry = Entry {
         seq: 77,

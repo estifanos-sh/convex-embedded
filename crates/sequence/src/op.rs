@@ -81,6 +81,8 @@ pub enum Change {
     Cell {
         value: Value,
     },
+    /// A nested cell's assignment retracted: its key renders absent again.
+    Clear,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -169,6 +171,7 @@ pub enum Op {
     Cell {
         value: Value,
     },
+    Clear,
 }
 
 /// An op at its container's path. A fixup is the sequencer's: a superseded placement, a
@@ -227,8 +230,8 @@ pub enum Answer {
     },
 }
 
-const CHANGES: u64 = 12;
-const OPS: u64 = 11;
+const CHANGES: u64 = 13;
+const OPS: u64 = 12;
 const ANSWERS: u64 = 7;
 
 impl Step {
@@ -414,6 +417,7 @@ impl Edit {
                 out.byte(11);
                 value.write(out);
             }
+            Change::Clear => out.byte(12),
         }
     }
 
@@ -491,9 +495,10 @@ impl Edit {
                 }
                 Change::Count { delta }
             }
-            _ => Change::Cell {
+            11 => Change::Cell {
                 value: Value::read(reader)?,
             },
+            _ => Change::Clear,
         };
         Ok(Self { path, change })
     }
@@ -700,6 +705,7 @@ impl Canon {
                 out.byte(10);
                 value.write(out);
             }
+            Op::Clear => out.byte(11),
         }
     }
 
@@ -763,9 +769,10 @@ impl Canon {
             9 => Op::Count {
                 value: reader.f64()?,
             },
-            _ => Op::Cell {
+            10 => Op::Cell {
                 value: Value::read(reader)?,
             },
+            _ => Op::Clear,
         };
         Ok(Self { path, op, fixup })
     }

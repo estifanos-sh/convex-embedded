@@ -115,7 +115,8 @@ impl Renames {
                 | Change::Add { .. }
                 | Change::Remove { .. }
                 | Change::Count { .. }
-                | Change::Cell { .. } => {}
+                | Change::Cell { .. }
+                | Change::Clear => {}
             }
         }
     }

@@ -58,7 +58,9 @@ export type Change =
   | { readonly kind: "remove"; readonly value: Value }
   /** A count's difference: the written value less the base, an integer. */
   | { readonly kind: "count"; readonly delta: number }
-  | { readonly kind: "cell"; readonly value: Value };
+  | { readonly kind: "cell"; readonly value: Value }
+  /** A nested cell's assignment retracted: its key renders absent again. */
+  | { readonly kind: "clear" };
 
 export interface Edit {
   readonly path: Path;
@@ -128,7 +130,8 @@ export type Op =
   | { readonly kind: "add"; readonly value: Value }
   | { readonly kind: "remove"; readonly value: Value }
   | { readonly kind: "count"; readonly value: number }
-  | { readonly kind: "cell"; readonly value: Value };
+  | { readonly kind: "cell"; readonly value: Value }
+  | { readonly kind: "clear" };
 
 /**
  * An op at its container's path. A fixup is the sequencer's: a superseded placement, a placement
@@ -339,11 +342,14 @@ function writeEdit(out: Bytes, edit: Edit): void {
       out.byte(11);
       out.value(change.value);
       break;
+    case "clear":
+      out.byte(12);
+      break;
   }
 }
 
 function readChange(reader: Reader): Change {
-  switch (reader.tag(12)) {
+  switch (reader.tag(13)) {
     case 0:
       return { kind: "insert", rank: reader.u32(), text: reader.str() };
     case 1:
@@ -392,8 +398,10 @@ function readChange(reader: Reader): Change {
       return { kind: "remove", value: reader.value() };
     case 10:
       return { kind: "count", delta: reader.i64() };
-    default:
+    case 11:
       return { kind: "cell", value: reader.value() };
+    default:
+      return { kind: "clear" };
   }
 }
 
@@ -554,11 +562,14 @@ function writeCanon(out: Bytes, canon: Canon): void {
       out.byte(10);
       out.value(op.value);
       break;
+    case "clear":
+      out.byte(11);
+      break;
   }
 }
 
 function readOp(reader: Reader): Op {
-  switch (reader.tag(11)) {
+  switch (reader.tag(12)) {
     case 0:
       return {
         kind: "insert",
@@ -607,8 +618,10 @@ function readOp(reader: Reader): Op {
       return { kind: "remove", value: reader.value() };
     case 9:
       return { kind: "count", value: reader.f64() };
-    default:
+    case 10:
       return { kind: "cell", value: reader.value() };
+    default:
+      return { kind: "clear" };
   }
 }
 

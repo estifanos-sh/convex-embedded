@@ -90,7 +90,8 @@ pub enum Container {
     /// Members by their Convex index key, in Convex's value order.
     Set(BTreeMap<Vec<u8>, Value>),
     Count(f64),
-    Cell(Value),
+    /// `None` until assigned: a map renders a nested cell's key only once it is.
+    Cell(Option<Value>),
 }
 
 impl Container {
@@ -101,7 +102,7 @@ impl Container {
             Kind::Map(_) => Self::Map(Object::new()),
             Kind::Set => Self::Set(BTreeMap::new()),
             Kind::Count => Self::Count(0.0),
-            Kind::Cell => Self::Cell(Value::Null),
+            Kind::Cell => Self::Cell(None),
             Kind::Value => return None,
         })
     }
@@ -359,7 +360,8 @@ impl State {
                 members.remove(&Key::of(value));
             }
             (Op::Count { value }, Container::Count(count)) => *count = *value,
-            (Op::Cell { value }, Container::Cell(cell)) => *cell = value.clone(),
+            (Op::Cell { value }, Container::Cell(cell)) => *cell = Some(value.clone()),
+            (Op::Clear, Container::Cell(cell)) => *cell = None,
             _ => {
                 return Err(Error::mismatch(format!(
                     "an op of another kind at {path:?}"
@@ -435,10 +437,11 @@ impl State {
             (Kind::Map(fields), Some(Container::Map(plain))) => {
                 let mut out = plain.clone();
                 for (key, _) in fields {
-                    out.insert(
-                        key.as_str(),
-                        self.render(&Step::child(path, Step::Key(key.clone()))),
-                    );
+                    let at = Step::child(path, Step::Key(key.clone()));
+                    if matches!(self.get(&at), Some(Container::Cell(None))) {
+                        continue;
+                    }
+                    out.insert(key.as_str(), self.render(&at));
                 }
                 Value::Object(out)
             }
@@ -446,7 +449,7 @@ impl State {
                 Value::Array(members.values().cloned().collect())
             }
             (Kind::Count, Some(Container::Count(count))) => Value::Float64(*count),
-            (Kind::Cell, Some(Container::Cell(value))) => value.clone(),
+            (Kind::Cell, Some(Container::Cell(value))) => value.clone().unwrap_or(Value::Null),
             _ => Value::Null,
         }
     }

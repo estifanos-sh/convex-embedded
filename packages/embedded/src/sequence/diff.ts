@@ -247,8 +247,11 @@ export class Diff {
         this.#count(path, base?.kind === "count" ? base.value : 0, written);
         return;
       case "cell": {
-        const held = base?.kind === "cell" ? base.value : null;
-        if (!Values.equal(held, written)) this.#push(path, { kind: "cell", value: written });
+        // A nested cell renders absent until assigned; a field's own renders null.
+        const held = base?.kind === "cell" ? base.value : undefined;
+        const shown = held === undefined && path.length === 0 ? null : held;
+        if (shown === undefined || !Values.equal(shown, written))
+          this.#push(path, { kind: "cell", value: written });
         return;
       }
       case "set":
@@ -314,8 +317,13 @@ export class Diff {
       }
     }
     for (const [key] of kind.fields) {
+      const at = child(path, { key });
       const nested = Values.get(written, key);
-      if (nested !== undefined) this.#container(child(path, { key }), nested, item);
+      if (nested !== undefined) this.#container(at, nested, item);
+      else if (!item) {
+        const cell = this.state.get(at);
+        if (cell?.kind === "cell" && cell.value !== undefined) this.#push(at, { kind: "clear" });
+      }
     }
   }
 

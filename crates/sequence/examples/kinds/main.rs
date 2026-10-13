@@ -52,6 +52,7 @@ fn named(name: &str) -> Option<Kind> {
             ("blocks".to_owned(), Kind::Tree(Box::new(block()))),
         ]),
         "ids" => Kind::List(Box::new(Kind::Value)),
+        "optional" => Kind::Map(vec![("cell".to_owned(), Kind::Cell)]),
         _ => return None,
     })
 }

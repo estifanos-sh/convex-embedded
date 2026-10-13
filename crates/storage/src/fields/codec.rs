@@ -104,7 +104,7 @@ impl Codec {
             }
             Container::Cell(value) => {
                 out.byte(5);
-                value.write(out);
+                out.option(value.as_ref(), &mut |out, value| value.write(out));
             }
         }
     }
@@ -191,7 +191,7 @@ impl Codec {
                 Container::Set(members)
             }
             4 => Container::Count(reader.f64()?),
-            _ => Container::Cell(Value::read(reader)?),
+            _ => Container::Cell(reader.option(&mut |reader| Value::read(reader))?),
         })
     }
 

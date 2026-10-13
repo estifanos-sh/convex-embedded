@@ -77,6 +77,7 @@ pub(crate) fn mutate(kind: &str, value: &Value, params: [u32; 4]) -> Value {
         }
         "doc" => doc(value, params),
         "ids" => ids(value, params),
+        "optional" => optional(value, params),
         _ => value.clone(),
     }
 }
@@ -485,6 +486,33 @@ fn doc(value: &Value, params: [u32; 4]) -> Value {
             set(value, "blocks", tree)
         }
     }
+}
+
+/// A document whose optional cell is absent until a write assigns it, and absent again once a
+/// write drops its key, beside a plain key written and dropped while the cell stands as it is.
+fn optional(value: &Value, params: [u32; 4]) -> Value {
+    let mut out = value.clone();
+    let Value::Object(fields) = &mut out else {
+        return out;
+    };
+    match params[0] % 4 {
+        0 if params[1].is_multiple_of(2) => {
+            fields.insert("cell", string(WORDS[params[2] as usize % WORDS.len()]));
+        }
+        0 => {
+            fields.insert("cell", num(params[2] % 100));
+        }
+        1 => {
+            fields.remove("cell");
+        }
+        2 => {
+            fields.insert("note", num(params[2] % 100));
+        }
+        _ => {
+            fields.remove("note");
+        }
+    }
+    out
 }
 
 /// A list of plain values, as `e.list(v.id(...))` holds a row order: a value inserted (often one

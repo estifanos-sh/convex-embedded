@@ -610,6 +610,15 @@ impl<'p> Lanes<'p> {
                     },
                     emit,
                 )?,
+                Change::Clear => put(
+                    z,
+                    Canon {
+                        path: path.clone(),
+                        op: Op::Clear,
+                        fixup: false,
+                    },
+                    emit,
+                )?,
                 _ => {}
             }
         }
@@ -1026,6 +1035,7 @@ pub fn direct(z: &mut State, own: &Own, order: u64, emit: &mut Vec<Canon>) -> Re
             Change::Cell { value } => ops.push(Op::Cell {
                 value: value.clone(),
             }),
+            Change::Clear => ops.push(Op::Clear),
         }
         for op in ops {
             let canon = Canon {

@@ -391,7 +391,9 @@ export class Pager {
         ),
       );
     }
-    if (container.kind === "count" || container.kind === "cell")
+    if (container.kind === "count")
+      return Digest.root(new Grammar().byte(tag).byte(0).value(container.value));
+    if (container.kind === "cell" && container.value !== undefined)
       return Digest.root(new Grammar().byte(tag).byte(0).value(container.value));
     return new Uint8Array(32);
   }

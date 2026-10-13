@@ -15,7 +15,8 @@
 //!   value the k-th the base holds (by Convex's index key), then the list law over them;
 //! - map: each plain key assigned or unset, each nested key by its kind;
 //! - set: the members dropped, then the members added, by Convex's index key;
-//! - count: the difference, an integer; cell: the value.
+//! - count: the difference, an integer; cell: the value, and a nested cell's key the value drops
+//!   clears it.
 //!
 //! A written value that would render past a Convex document's bounds, or a record past
 //! `recordCommands` edits, is refused `limitExceeded` (`Fits`). `packages/embedded/src/sequence/
@@ -271,11 +272,13 @@ impl<'a> Diff<'a> {
             }
             Kind::Count => self.count(path, base, written)?,
             Kind::Cell => {
+                // A nested cell renders absent until assigned; a field's own renders null.
                 let held = match base {
-                    Some(Container::Cell(value)) => value,
-                    _ => &Value::Null,
+                    Some(Container::Cell(Some(value))) => Some(value),
+                    _ if path.is_empty() => Some(&Value::Null),
+                    _ => None,
                 };
-                if !Values::same(held, written) {
+                if held.is_none_or(|held| !Values::same(held, written)) {
                     self.push(
                         path,
                         Change::Cell {
@@ -414,12 +417,13 @@ impl<'a> Diff<'a> {
             }
         }
         for (key, _) in fields {
-            if let Some(nested) = Values::get(written, key) {
-                self.container(
-                    &Step::child(path, Step::Key(key.clone())),
-                    nested,
-                    item && base.is_none(),
-                )?;
+            let at = Step::child(path, Step::Key(key.clone()));
+            match Values::get(written, key) {
+                Some(nested) => self.container(&at, nested, item && base.is_none())?,
+                None if !item && matches!(self.state.get(&at), Some(Container::Cell(Some(_)))) => {
+                    self.push(&at, Change::Clear);
+                }
+                None => {}
             }
         }
         Ok(())

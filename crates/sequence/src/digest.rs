@@ -337,7 +337,7 @@ impl Pager {
                 parts.byte(tag).byte(0).value(&Value::Float64(*count));
                 Digest::root(&parts.0)
             }
-            (Kind::Cell, Some(Container::Cell(value))) => {
+            (Kind::Cell, Some(Container::Cell(Some(value)))) => {
                 let mut parts = Grammar::default();
                 parts.byte(tag).byte(0).value(value);
                 Digest::root(&parts.0)

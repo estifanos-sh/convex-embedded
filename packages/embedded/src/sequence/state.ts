@@ -107,7 +107,8 @@ export type Container =
   | { readonly kind: "map"; readonly fields: Map<string, Value> }
   | { readonly kind: "set"; readonly members: Map<string, Member> }
   | { readonly kind: "count"; value: number }
-  | { readonly kind: "cell"; value: Value };
+  /** `undefined` until assigned: a map renders a nested cell's key only once it is. */
+  | { readonly kind: "cell"; value: Value | undefined };
 
 function fresh(kind: Kind): Container | undefined {
   switch (kind.kind) {
@@ -124,7 +125,7 @@ function fresh(kind: Kind): Container | undefined {
     case "count":
       return { kind: "count", value: 0 };
     case "cell":
-      return { kind: "cell", value: null };
+      return { kind: "cell", value: undefined };
     case "value":
       return undefined;
   }
@@ -326,6 +327,8 @@ export class State {
       container.value = op.value;
     } else if (op.kind === "cell" && container.kind === "cell") {
       container.value = op.value;
+    } else if (op.kind === "clear" && container.kind === "cell") {
+      container.value = undefined;
     } else throw new EmbeddedInvariantError(`sequence: an op of another kind at ${pathKey(path)}`);
     for (const id of retract) this.retracted.add(id.key);
     if (created.length > 0) {
@@ -369,7 +372,11 @@ export class State {
     if (container.kind === "map" && kind.kind === "map") {
       const out: { [key: string]: Value } = {};
       for (const [key, value] of container.fields) out[key] = value;
-      for (const [key] of kind.fields) out[key] = this.render(child(path, { key }));
+      for (const [key] of kind.fields) {
+        const at = child(path, { key });
+        const nested = this.get(at);
+        if (nested?.kind !== "cell" || nested.value !== undefined) out[key] = this.render(at);
+      }
       return out;
     }
     if (container.kind === "set")
@@ -377,7 +384,7 @@ export class State {
         .sort((a, b) => Values.bytes(a.key, b.key))
         .map((member) => member.value);
     if (container.kind === "count") return container.value;
-    if (container.kind === "cell") return container.value;
+    if (container.kind === "cell") return container.value ?? null;
     return null;
   }
 

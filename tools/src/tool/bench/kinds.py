@@ -26,6 +26,7 @@ class Kinds:
         "cycle",
         "doc",
         "ids",
+        "optional",
     )
     # Histories per schema: (seed, steps, writers), two to eight writers.
     HISTORIES: ClassVar[tuple[tuple[int, int, int], ...]] = tuple(

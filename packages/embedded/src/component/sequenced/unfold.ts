@@ -117,7 +117,8 @@ export class Unfold {
         if (container.value !== 0) this.#put(path, { kind: "count", value: container.value });
         return;
       case "cell":
-        if (container.value !== null) this.#put(path, { kind: "cell", value: container.value });
+        if (container.value !== undefined)
+          this.#put(path, { kind: "cell", value: container.value });
         return;
     }
   }

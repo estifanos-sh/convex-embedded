@@ -184,6 +184,7 @@ impl Samples {
             ),
             ("tags".to_owned(), Kind::Set),
             ("cell".to_owned(), Kind::Cell),
+            ("unset".to_owned(), Kind::Cell),
         ]);
         let mark = Value::Object(Object::from([
             ("from", Value::Float64(0.0)),
