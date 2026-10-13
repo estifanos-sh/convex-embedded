@@ -828,8 +828,51 @@ impl Txn<'_> {
         let mut projection =
             self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
         projection.committed.extend(dropped_rows);
+        // A Head or `none` applies the mutation as the deployment's run wrote it, not as its
+        // device did: each row whose collaborative fields the device wrote keeps the version the
+        // device showed as a `rejected` revision, as a refused write's does.
+        if matches!(
+            settlement.record,
+            Some(sequence::Answer::Head { .. } | sequence::Answer::None { .. })
+        ) {
+            let retained = self.remote_push_archive(settlement)?;
+            projection.committed.extend(self.rev_list_retained(
+                &settlement.mutation_id,
+                &retained,
+                settlement.now_ms,
+            )?);
+            projection.reroots.extend(retained);
+        }
         self.remote_push_complete(&settlement.mutation_id)?;
         Ok(projection)
+    }
+
+    /// Archives the after-image of each row whose collaborative fields the queued push wrote.
+    fn remote_push_archive(
+        &self,
+        settlement: &RemoteSettlementWrite,
+    ) -> Result<Vec<crate::types::RetainedRevision>, StorageError> {
+        let push = self.queued_push(&settlement.mutation_id)?.ok_or_else(|| {
+            StorageError::Unsatisfiable("settled push envelope is missing".to_owned())
+        })?;
+        let mut retained = Vec::new();
+        for image in &push.after_images {
+            if let Image::Value {
+                table,
+                row_id,
+                collaborative: Some(_),
+                ..
+            } = image
+            {
+                retained.extend(self.archive_after_image(
+                    &settlement.mutation_id,
+                    table,
+                    row_id,
+                    settlement.now_ms,
+                )?);
+            }
+        }
+        Ok(retained)
     }
 
     #[inline(never)]
