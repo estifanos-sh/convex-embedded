@@ -241,6 +241,7 @@ impl Deployment {
             seq,
             writer: own.writer,
             counter: own.counter,
+            head_of: entry.head_of,
             ops,
             own: merged.then_some(own),
         });
@@ -444,6 +445,7 @@ impl Device {
             seq: entry.seq,
             writer: entry.writer,
             counter: entry.counter,
+            head_of: entry.head_of,
             ops: entry.ops.clone(),
             own,
         });

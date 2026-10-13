@@ -609,6 +609,7 @@ impl Whole {
                 seq: entry.seq,
                 writer: entry.writer,
                 counter: entry.counter,
+                head_of: None,
                 ops: entry.ops.clone(),
                 own: mine,
             });

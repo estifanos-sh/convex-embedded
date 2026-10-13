@@ -18,6 +18,7 @@ import {
   type Change,
   child,
   type Edit,
+  type HeadOf,
   minted,
   type Op,
   type Path,
@@ -55,13 +56,23 @@ export interface Own {
   readonly fixes: readonly Fix[];
 }
 
-/** A canonical entry as a branch reads it: its ops, and the record it merged as authored. */
+/**
+ * A canonical entry as a branch reads it: its ops, the record a Head entry was written for
+ * (`headOf`), and the record as its branch replays it: a merged record as authored, or a Head as
+ * the deployment wrote it. Either is the branch's own when it is its writer's record.
+ */
 export interface Row {
   readonly seq: number;
   readonly writer: Writer;
   readonly counter: number;
+  readonly headOf: HeadOf | undefined;
   readonly ops: readonly Canon[];
   readonly own: Own | undefined;
+}
+
+/** Whether `row` is `writer`'s record: merged as authored, or the Head written for it. */
+export function rowOf(row: Row, writer: Writer): boolean {
+  return row.writer.equals(writer) || (row.headOf?.writer.equals(writer) ?? false);
 }
 
 class Lane {
@@ -222,7 +233,7 @@ export class Lanes {
   row(row: Row): void {
     const touched = new Set<string>();
     const own = row.own;
-    if (own !== undefined && row.writer.hex === this.writer.hex) {
+    if (own !== undefined && rowOf(row, this.writer)) {
       const cursor: Cursor = { base: own.base, last: new Map(), edited: new Set() };
       for (const fix of own.fixes) this.#fixEvent(cursor, fix);
       const clock = { at: own.clock };

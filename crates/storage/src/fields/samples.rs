@@ -250,6 +250,7 @@ impl Samples {
                         seq,
                         writer,
                         counter: seq,
+                        head_of: None,
                         ops: ops.clone(),
                         own,
                     };

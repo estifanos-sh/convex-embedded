@@ -36,11 +36,13 @@ export class Versions {
   /** A log row as a writer's branch reads it: its ops, and a merged record's own edits. */
   static placed(this: void, row: Row): Placed {
     const writer = new Writer(Bytes.of(row.writer));
+    const entry = decodeEntry(Bytes.of(row.entry));
     return {
       seq: row.seq,
       writer,
       counter: row.counter,
-      ops: decodeEntry(Bytes.of(row.entry)).ops,
+      headOf: entry.headOf,
+      ops: entry.ops,
       own: row.own === undefined ? undefined : Owns.decode(writer, row.counter, Bytes.of(row.own)),
     };
   }

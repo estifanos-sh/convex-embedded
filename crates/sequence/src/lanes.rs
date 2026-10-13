@@ -54,14 +54,25 @@ pub struct Own {
     pub fixes: Vec<Fix>,
 }
 
-/// A canonical entry as a branch reads it: its ops, and the record it merged as authored.
+/// A canonical entry as a branch reads it: its ops, the record a Head entry was written for
+/// (`head_of`), and the record as its branch replays it: a merged record as authored, or a Head
+/// as the deployment wrote it. Either is the branch's own when it is its writer's record.
 #[derive(Clone, Debug)]
 pub struct Row {
     pub seq: u64,
     pub writer: Writer,
     pub counter: u64,
+    pub head_of: Option<(Writer, u64)>,
     pub ops: Vec<Canon>,
     pub own: Option<Own>,
+}
+
+impl Row {
+    /// Whether the entry is `writer`'s record: merged as authored, or the Head written for it.
+    #[must_use]
+    pub fn of(&self, writer: Writer) -> bool {
+        self.writer == writer || self.head_of.is_some_and(|(of, _)| of == writer)
+    }
 }
 
 type Key = (Vec<u8>, Option<Id>);
@@ -292,7 +303,7 @@ impl<'p> Lanes<'p> {
     pub fn row(&mut self, row: &Row) {
         let mut touched = BTreeSet::new();
         match &row.own {
-            Some(own) if row.writer == self.writer => {
+            Some(own) if row.of(self.writer) => {
                 let mut cursor = Cursor {
                     base: own.base,
                     last: BTreeMap::new(),

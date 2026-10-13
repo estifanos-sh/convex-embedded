@@ -258,6 +258,7 @@ impl Codec {
             seq,
             writer,
             counter,
+            head_of: None,
             ops,
             own,
         })

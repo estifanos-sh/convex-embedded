@@ -172,6 +172,7 @@ export class Deployment {
       seq,
       writer: own.writer,
       counter: own.counter,
+      headOf: entry.headOf,
       ops,
       own: merged ? own : undefined,
     });
@@ -299,6 +300,7 @@ export class Device {
       seq: entry.seq,
       writer: entry.writer,
       counter: entry.counter,
+      headOf: entry.headOf,
       ops: entry.ops,
       own,
     });

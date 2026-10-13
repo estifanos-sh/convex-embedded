@@ -319,6 +319,7 @@ class Copy {
       seq: entry.seq,
       writer: entry.writer,
       counter: entry.counter,
+      headOf: entry.headOf,
       ops: entry.ops,
       own,
     });
