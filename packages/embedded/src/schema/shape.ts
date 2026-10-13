@@ -1,6 +1,6 @@
 import type { GenericValidator } from "convex/values";
 
-import { decodeShape, type Shape } from "../merge/shape";
+import type { Shape } from "../merge/shape";
 import { Annotated, fieldMeta } from "./meta";
 
 /** The nested kind a validator declares inside a document, when an `e.*` helper marked it. */
@@ -34,13 +34,4 @@ export function mapOf(validator: GenericValidator): Extract<Shape, { kind: "map"
       Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, shapeOf(field)])),
     ),
   });
-}
-
-/** A document field's shape as its table declares it: every key plain when it declares none. */
-export function documentShape(
-  def: { readonly mergeFields?: readonly { readonly field: string; readonly shape?: unknown }[] },
-  field: string,
-): Extract<Shape, { kind: "map" }> {
-  const declared = def.mergeFields?.find((candidate) => candidate.field === field)?.shape;
-  return decodeShape(declared) ?? Object.freeze({ kind: "map", keys: {} });
 }

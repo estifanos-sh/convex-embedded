@@ -29,7 +29,6 @@
     "packages/embedded/src/local/generated.ts",
     "packages/embedded/src/contract/declaration.ts",
     "packages/embedded/src/contract/binding.ts",
-    "packages/embedded/src/contract/plan.ts",
     "packages/embedded/src/contract/push.ts",
     "packages/embedded/src/contract/limits.ts",
     "packages/embedded/src/contract/digest.ts",
@@ -163,10 +162,6 @@
     {
       "file": "packages/embedded/src/contract/generated.ts",
       "exports": ["WIRE_BLOB_CHUNK_BYTES", "WIRE_HISTORY_FIELDS"]
-    },
-    {
-      "file": "packages/embedded/src/merge/commands.ts",
-      "exports": ["decodeCommands"]
     }
   ]
 }

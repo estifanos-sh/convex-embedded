@@ -23,38 +23,27 @@ class Surfaces:
 
     That is rustdoc JSON for its crates, the declarations tsc emits, comments removed, that each
     TypeScript side's roots export or name transitively, the bytes the store's record codecs write
-    for its samples, which its layout identity digests, and the digest of the frames the merge
-    encoder writes for its fixed histories. A byte-format change made alike in both engines keeps
+    for its samples, which its layout identity digests, and the digest of the frames the sequence
+    codec writes for its fixed histories. A byte-format change made alike in both engines keeps
     every signature and still breaks older deployed peers, so the encoder's output is digested into
     the wire identity.
     """
 
-    # The merge crate's wire and frame vocabulary: what a device encodes and a deployment decodes.
-    MERGE_WIRE: ClassVar[frozenset[str]] = frozenset(
+    # The sequence crate's wire vocabulary: the records a device pushes and the entries and
+    # answers a deployment sends back.
+    SEQUENCE_WIRE: ClassVar[frozenset[str]] = frozenset(
         {
-            "protocol",
-            "bytes",
-            "token",
-            "checkpoint",
-            "encode_group",
-            "AuthoredOperation",
-            "EncodeError",
-            "GroupHeader",
-            "Prelude",
-            "Update",
-            "witness",
-            "canonical_bytes",
-            "decode_group",
-            "decode_group_id",
-            "WireError",
-            "Refusal",
-            "ContainerId",
-            "ElementId",
-            "GroupId",
-            "NodeId",
-            "OperationId",
-            "PositionId",
-            "ScalarId",
+            "Record",
+            "Write",
+            "Edit",
+            "Change",
+            "Entry",
+            "Canon",
+            "Op",
+            "Answer",
+            "Step",
+            "Id",
+            "Writer",
         },
     )
     # The remote crate's request and answer shapes, and the bounds it enforces on them.
@@ -65,7 +54,7 @@ class Surfaces:
     CRATES: ClassVar[Mapping[str, tuple[Crate, ...]]] = MappingProxyType(
         {
             # The device's serde shapes of the push, pull, page and upload requests and answers.
-            "wire": (("merge", False, MERGE_WIRE), ("remote", False, REMOTE_WIRE)),
+            "wire": (("sequence", False, SEQUENCE_WIRE), ("remote", False, REMOTE_WIRE)),
             "storage": (
                 ("binding", False, None),
                 ("node", False, None),
@@ -78,7 +67,7 @@ class Surfaces:
     )
     DECLARATIONS: ClassVar[Mapping[str, tuple[str, ...]]] = MappingProxyType(
         {
-            "wire": ("src/merge/frame.ts", "src/merge/wire.ts"),
+            "wire": ("src/sequence/op.ts",),
             "storage": (
                 "src/storage/call.ts",
                 "src/storage/native.ts",
@@ -102,9 +91,9 @@ class Surfaces:
     )
     # One stored record of each kind and branch, written by the store's own codecs.
     RECORDS = ("run", "-q", "--locked", "-p", "storage", "--example", "records")
-    # One or more groups of every operation, container, value and witness form, as the device
-    # authors them.
-    FRAMES = ("run", "-q", "--locked", "-p", "merge", "--example", "frames")
+    # Records and entries of every edit, op and value form, as the device and the deployment
+    # encode them.
+    FRAMES = ("run", "-q", "--locked", "-p", "sequence", "--example", "frames")
     # Dependencies are capped; the workspace's own crates build warning-free or the contract fails.
     RUSTDOC = (
         "-Z",

@@ -121,7 +121,7 @@ class Contract:
     @classmethod
     def paths(cls) -> frozenset[str]:
         """Every file the contract writes, relative to the checkout."""
-        records = (path for pair in Declaration.RECORDS.values() for path in pair if path)
+        records = (path for pair in Declaration.RECORDS.values() for path in pair)
         return frozenset((*cls.FILES.values(), *records))
 
     @classmethod
@@ -131,8 +131,9 @@ class Contract:
             cls.FILES["domain.rs"]: declaration.digests.rust(cls.HEADER),
         }
         for name, (record, _) in declaration.records.items():
-            if (path := Declaration.RECORDS[name][0]) is not None:
-                sources[path] = Rust(record).record(writes=name in Declaration.WRITTEN)
+            sources[Declaration.RECORDS[name][0]] = Rust(record).record(
+                writes=name in Declaration.WRITTEN,
+            )
         with workspace.temporary("embedded-binding-") as out:
             paths = {name: Path(out) / Path(name).name for name in sources}
             for name, path in paths.items():
@@ -152,14 +153,14 @@ class Contract:
         match name:
             case "wire":
                 declared: object = {
-                    key: data[key] for key in ("surface", "checkpoint", "plan", "limits", "digest")
+                    key: data[key] for key in ("surface", "checkpoint", "limits", "digest")
                 }
             case "mobile" | "storage":
                 declared = {
                     "binding": data["binding"],
                     "limits": data["limits"],
                     "digest": data["digest"],
-                } | {name: data[name] for name, (rust, _) in Declaration.RECORDS.items() if rust}
+                } | {name: data[name] for name in Declaration.RECORDS}
             case _:
                 declared = {}
         # A generated identity is part of the compiled surface it guards (a public constant, a

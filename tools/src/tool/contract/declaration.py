@@ -22,10 +22,10 @@ type Json = dict[str, Any]
 
 @dataclass(frozen=True, slots=True)
 class Declaration:
-    """The contract declarations: `WIRE_`, `BINDING_`, `PLAN_`, `LIMITS_` and `DIGEST_DECLARATION`.
+    """The contract declarations: `WIRE_`, `BINDING_`, `PUSH_`, `LIMITS_` and `DIGEST_DECLARATION`.
 
-    That is the transport surface, its bounds, the storage binding's call table, the codec of an
-    edit's plan, every bound both languages enforce, and every hash domain, as one JSON value. The
+    That is the transport surface, its bounds, the storage binding's call table, the codec of a
+    queued push, every bound both languages enforce, and every hash domain, as one JSON value. The
     surface's `validators` are not declared: each is the digest of what an endpoint defined from
     the package's source exports as its argument or return validator.
     """
@@ -37,11 +37,9 @@ class Declaration:
     )
     EXPORTS: ClassVar[Path] = Path(__file__).parents[1] / "node/validators.mts"
     MAX_SAFE_INTEGER: ClassVar[int] = 2**53 - 1
-    # Each declared record codec: where its Rust, if the artifact decodes it, and its TypeScript
-    # are generated. Only the deployment decodes a plan.
-    RECORDS: ClassVar[Mapping[str, tuple[str | None, str]]] = MappingProxyType(
+    # Each declared record codec: where its Rust and its TypeScript are generated.
+    RECORDS: ClassVar[Mapping[str, tuple[str, str]]] = MappingProxyType(
         {
-            "plan": (None, "packages/embedded/src/merge/commands.ts"),
             "push": ("crates/storage/src/types/push.rs", "packages/embedded/src/storage/push.ts"),
         },
     )
