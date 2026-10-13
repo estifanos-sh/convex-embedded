@@ -264,7 +264,7 @@ protocols, and tool configuration keep their native spelling.
   Native Convex primitives (`ctx.db.patch`, `ctx.db.delete`, `query`, `mutation`, `action`) keep
   their names.
 - Receivers are one-word nouns and compose as `noun.noun.verb` (`watch.open`, `query.run`,
-  `field.operation.get`). Shared runtime state is built once (`Core`) and handed to receivers
+  `store.fields.read`). Shared runtime state is built once (`Core`) and handed to receivers
   whole, never as a bag of callbacks.
 - Derivable state is a getter on the object that owns it (`change.empty`); there are no `is*`
   functions.
@@ -429,11 +429,11 @@ checked at runtime as well as by brand; one from another field, container, or ki
 - Identity: concurrent moves converge on one winner; a tree cycle is broken as `treeCycle`.
 - Tree cycle: authoring refuses a move whose cycle the author can see; a cycle that arrives
   concurrently or forged renders by the cycle law (`treeCycle`).
-- Lineage: a field's lineage key is the provisional key of the insertion that created its row
-  offline, else its final key. Every pull discloses it, and a replica scopes every token it mints
-  to it. A token minted under a superseded key is `scopeMismatch`; there are no aliases. A field
-  neither this replica's insert nor a pull has disclosed is `EMBEDDED_LINEAGE_PENDING`: nothing
-  authors, commits, hydrates, or restores into it, and no group names the unscoped key.
+- Lineage: a field is named for its life by its `fieldRef`, `H(field-lineage-key, 0x00 ‖ lp(lp(table)
+‖ lp(lineage) ‖ lp(field)))`, where the row's lineage is the id the replica that inserted it
+  offline minted for it, else its hosted id. A replica that inserts a row names its fields itself,
+  in the commit that inserts it; any other field it holds only once a page discloses it, under the
+  name the page gives. There are no aliases.
 - Row lineage: an id inside a collaborative value (a `v.id` its validator declares, in a cell, a
   list, a set, a nested object, or a tree node's `children`) is written into the group's bytes as
   the row's lineage id: the id the replica that inserted the row offline minted for it, else its
@@ -535,7 +535,7 @@ checked at runtime as well as by brand; one from another field, container, or ki
   the local id of the row or file it names, so an index, search filter or page over a reference
   matches by local id. An id whose row or file the device does not hold yet lands as a stable
   alias, recorded as that hosted id's mapping, and the row adopts it when it arrives. A push names
-  hosted ids: a replay's arguments, after-images and merge read witnesses are bound at dispatch,
+  hosted ids: a replay's arguments, after-images and read rows are bound at dispatch,
   each local id mapped to its hosted id.
   Localizing a row costs the references it holds, never the size of a table. A row the device wrote stays held by its write until it settles, and then until every held page has answered after the deployment committed it (an answer at the same time is no proof it was read after), and from then only while a held query lists it, so a row another device deletes before any of this device's pages lists it still leaves. A device's delete
   never erases the hosted id its row maps to: a settlement that maps the row while the deleting
@@ -770,7 +770,8 @@ after it, so a property read, a spread, `JSON.stringify`, `structuredClone` and 
 each read the fields they touch, and see what a plain row holding them would. An `in` test or an
 enumeration of the row's keys reads only which fields the row holds, which no field's value
 decides, and builds none. A first read records the field as read and builds it; the handler runs
-once. On the device that read builds the field from the store on the calling thread, in one read,
+once. A run that fails on a field the device has not caught up on still read it, so its watch runs
+again when the field lands. On the device that read builds the field from the store on the calling thread, in one read,
 in every row the store answered with it that holds it unread (a page's rows, a search's), so a
 page whose rows the handler reads costs one read of the store, not one a row; a row gone since the
 run read it reads as the run found it. On the deployment a row carries every field's
@@ -805,15 +806,15 @@ the marks held with the runs it returns, and none elsewhere.
 
 Every error a caller can see is typed: an `EmbeddedError` with its `EmbeddedErrorCode` on the
 device, and a `ConvexError` whose data carries the code on the deployment, which Convex forwards
-where it redacts any other error. A caller branches on the code, never on a message. An append
-the field refuses, at authoring or admission, is `EMBEDDED_INADMISSIBLE` with its `refusal` from
-the one vocabulary both engines share (`ADMISSION_CODES`): the device's `EmbeddedError.refusal`
-and the deployment's `data.refusal` name the same law for the same write; a plan no frame could spell (a forged or
-misplaced identity, a visible tree cycle, an empty insertion, more than 256 commands) is the
-caller's malformed input, `EMBEDDED_INVALID_ARGUMENT`. A token that names nothing in the field
-it is spent in is that too, and carries its `refusal` from `TOKEN_CODES`
-(`scopeMismatch`, `wrongIdentityKind`, `unknownIdentity`, `unknownGroup`), the
-same on the device and the deployment. A write the
+where it redacts any other error. A caller branches on the code, never on a message. A write past a
+bound, on the device or the deployment, is `EMBEDDED_INADMISSIBLE` with its `refusal` from the one
+vocabulary both sides share (`ADMISSION_CODES`, `lib/refusal.ts`: `limitExceeded`): the device's
+`EmbeddedError.refusal` and the deployment's `data.refusal` name the same bound for the same
+write; a value no record could spell (one its kind refuses, a set member outside its validator,
+more than 256 commands) is the caller's malformed input, `EMBEDDED_INVALID_ARGUMENT`. A feed or
+snapshot read whose capability the deployment did not mint for the caller, field and seq, or
+minted at a seq the field's log no longer keeps, is that too, and carries its `refusal` from
+`CAPABILITY_CODES` (`capabilityMissing`, `capabilityForeign`, `capabilityStale`). A write the
 deployment settled without applying rejects a same-id retry with its settlement code
 (`EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE`,
 `EMBEDDED_REPLAY_RECLAIMED`). An application error the deployment catches to settle a replay or
@@ -1258,12 +1259,12 @@ derives every identity from what a compiler, the encoder, or the declaration (`p
 comments, formatting and body-only refactors never rotate one, and an edit to a signature or a
 declaration cannot fail to. There is no hand-kept version number to forget.
 
-| Contract  | Guards                                                                  | Digest of                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| --------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `wire`    | a device's artifact against a deployment (`EMBEDDED_PROTOCOL_MISMATCH`) | `WIRE_DECLARATION`'s transport surface (with the digest of each endpoint's exported validators, `tools/src/tool/node/validators.mts`) and its checkpoint chunk size and replay bounds; `PLAN_DECLARATION`, the binary plan an edit's commands travel as (`src/contract/plan.ts`); the sha256 of the frames the Rust encoder writes for its fixed histories (`crates/merge/examples/frames.rs`, run at derivation time: groups of every operation, container, value and witness form, authored through `Author`); rustdoc JSON of the `merge` crate's wire and frame items; the declarations `tsc` emits for the TypeScript frame and wire codec |
-| `storage` | the package's JavaScript against its native or WASM artifact            | rustdoc JSON of `node` and `storage` (public item paths and signatures), the declarations `tsc` emits for the binding's boundary, and `BINDING_DECLARATION` and `PLAN_DECLARATION`                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `mobile`  | the Expo JavaScript against the mobile library                          | rustdoc JSON of `mobile` (private items too: the crate is the bridge), the Expo side's emitted declarations, and `MOBILE_DECLARATION`'s bridge `operations`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `browser` | tabs and workers of different bundles coordinating one store            | the emitted declarations of the coordinator protocol's boundary: its frames and its `Channel` layout                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Contract  | Guards                                                                  | Digest of                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| --------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wire`    | a device's artifact against a deployment (`EMBEDDED_PROTOCOL_MISMATCH`) | `WIRE_DECLARATION`'s transport surface (with the digest of each endpoint's exported validators, `tools/src/tool/node/validators.mts`) and its checkpoint chunk size and replay bounds; the sha256 of the records and entries the Rust codec writes for its fixed histories (`crates/sequence/examples/frames.rs`, run at derivation time); rustdoc JSON of the `sequence` crate's record, entry and answer items; the declarations `tsc` emits for the TypeScript codec (`src/sequence/op.ts`) |
+| `storage` | the package's JavaScript against its native or WASM artifact            | rustdoc JSON of `node` and `storage` (public item paths and signatures), the declarations `tsc` emits for the binding's boundary, and `BINDING_DECLARATION` and `PUSH_DECLARATION`                                                                                                                                                                                                                                                                                                             |
+| `mobile`  | the Expo JavaScript against the mobile library                          | rustdoc JSON of `mobile` (private items too: the crate is the bridge), the Expo side's emitted declarations, and `MOBILE_DECLARATION`'s bridge `operations`                                                                                                                                                                                                                                                                                                                                    |
+| `browser` | tabs and workers of different bundles coordinating one store            | the emitted declarations of the coordinator protocol's boundary: its frames and its `Channel` layout                                                                                                                                                                                                                                                                                                                                                                                           |
 
 The rustdoc projection drops docs, spans, source order and rustdoc's numeric ids and names every
 type by its canonical path. Declarations are emitted with comments removed, and a side's boundary is only what its roots export and those declarations name, transitively (`tools/src/tool/node/reach.mts`): tsc emits every module a root imports, a body's imports too, and a module the boundary never names moves no identity. A generated identity that appears
