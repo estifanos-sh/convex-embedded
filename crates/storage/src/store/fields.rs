@@ -257,8 +257,8 @@ impl Txn<'_> {
         let identity = self.identity();
         self.fields_run(&mut |txn, keys, touched| {
             let mut replica = keys.field_replica_read(&identity)?;
-            if counter < replica.next {
-                return Err(invalid("a record's counter below one the replica authored"));
+            if counter < replica.next || keys.field_record_read(&identity, counter)?.is_some() {
+                return Err(invalid("a record's counter the replica already authored"));
             }
             let writer = replica
                 .writer
