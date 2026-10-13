@@ -227,7 +227,7 @@ export function writePath(out: Bytes, path: Path): void {
   }
 }
 
-function readPath(reader: Reader): Path {
+export function readPath(reader: Reader): Path {
   const count = reader.count();
   const path: Step[] = [];
   for (let at = 0; at < count; at++)

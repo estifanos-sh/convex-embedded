@@ -1,18 +1,22 @@
 import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
+import type { Kind } from "../../sequence/schema";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx } from "../server";
-import { Fields, type Row } from "./fields";
+import { Fields, type Head, type Row } from "./fields";
+import { Placer } from "./placer";
 import { Sequencer } from "./sequencer";
 import { Spans } from "./spans";
+import { Bases } from "./versions";
 import { Writes } from "./writes";
 
 /**
  * One batch of a field's sequencer chain: place the queued records `ids` at the head, in arrival
- * order, each merged on its writer's branch, one tree, then the pages, one log page, the copy's
- * span and the head row written once for the batch. It reads the queue only by those ids, so it
- * meets no push. A record an earlier attempt already placed has left the queue and is skipped,
- * and one past what the transaction can still place stays queued for the next batch.
+ * order, each merged on its writer's branch, then write once for the batch one log page, the
+ * field's own state (a text's pages and copy span, any other kind's base when one is due) and the
+ * head row. It reads the queue only by those ids, so it meets no push. A record an earlier attempt
+ * already placed has left the queue and is skipped, and one past what the transaction can still
+ * place stays queued for the next batch.
  */
 export class Batch {
   constructor(private readonly ctx: MutationCtx) {}
@@ -26,25 +30,68 @@ export class Batch {
     if (waiting.length === 0) return;
     const writes = new Writes(ctx.db);
     const doc = await writes.row(field);
-    if (doc === null || doc.spans === undefined)
-      throw new EmbeddedInvariantError("sequencer: a queue for no field");
-    const tree = writes.head(doc);
-    const sequencer = new Sequencer(ctx.db, doc, tree);
-    const appended: Row[] = [];
+    if (doc === null) throw new EmbeddedInvariantError("sequencer: a queue for no field");
     const records = await Promise.all(waiting.map((entry) => ctx.db.get(entry.record)));
+    const kind: Kind | undefined = doc.kind;
+    const placed =
+      kind === undefined || kind.kind === "text"
+        ? await this.#text(doc, writes, waiting, records, meter)
+        : await this.#state(doc, kind, waiting, records, meter);
+    // No queued record's branch may start below the log: the floor stops at the oldest base any
+    // still needs (its own, or its writer's pending records' its push read). Only a floor that
+    // would move asks, and only below where it would move to, so the read meets no push but one
+    // standing that far behind.
+    let floor = Math.max(doc.floor, Math.min(placed.oldest, doc.pinned ?? Infinity));
+    if (floor > doc.floor) {
+      const needed = await ctx.db
+        .query("queue")
+        .withIndex("by_field_and_needs", (q) => q.eq("field", field).lt("needs", floor))
+        .first();
+      if (needed !== null) floor = Math.max(doc.floor, needed.needs);
+    }
+    const log = await writes.drop(doc, floor, meter);
+    await ctx.db.patch(doc._id, { ...placed.patch, ...log });
+  }
+
+  /** Place each record whose meter allows, deleting its queue entry. */
+  async #each(
+    waiting: readonly Doc<"queue">[],
+    records: readonly (Doc<"records"> | null)[],
+    meter: Meter,
+    place: (record: Doc<"records">) => Promise<Row>,
+  ): Promise<Row[]> {
+    const appended: Row[] = [];
     for (const [at, entry] of waiting.entries()) {
       if (at > 0 && !(await meter.reserve(Meter.STEP))) break;
       const record = records[at];
       if (record === undefined || record === null)
         throw new EmbeddedInvariantError("sequencer: a queued record");
-      appended.push(Fields.row(await sequencer.place(record)));
-      await ctx.db.delete(entry._id);
+      appended.push(await place(record));
+      await this.ctx.db.delete(entry._id);
     }
+    return appended;
+  }
+
+  async #text(
+    doc: Head,
+    writes: Writes,
+    waiting: readonly Doc<"queue">[],
+    records: readonly (Doc<"records"> | null)[],
+    meter: Meter,
+  ): Promise<{ oldest: number; patch: Partial<Head> }> {
+    const ctx = this.ctx;
+    const field = doc.field;
+    const state = doc.spans;
+    if (state === undefined) throw new EmbeddedInvariantError("sequencer: a text with no copy");
+    const tree = writes.head(doc);
+    const sequencer = new Sequencer(ctx.db, doc, tree);
+    const appended = await this.#each(waiting, records, meter, async (record) =>
+      Fields.row(await sequencer.place(record)),
+    );
     const { seq, last, prior, clock, delta } = sequencer;
     await ctx.db.insert("logPages", { field, first: doc.seq + 1, last: seq, rows: appended });
     const pages = await writes.pages(doc, tree);
     const spans = new Spans(ctx.db, field);
-    const state = doc.spans;
     const weight = state.weight + (await spans.append(state.batches, doc.seq, seq, delta));
     let bases = state.bases;
     if (weight >= Math.max(tree.count, LIMITS.copyRebase)) {
@@ -55,31 +102,53 @@ export class Batch {
     }
     const oldest = bases[0] ?? { seq: 0, batch: 0 };
     await spans.sweep(oldest.batch, oldest.seq, meter);
-    // No queued record's branch may start below the log: the floor stops at the oldest base any
-    // still needs (its own, or its writer's pending records' its push read). Only a floor that
-    // would move asks, and only below where it would move to, so the read meets no push but one
-    // standing that far behind.
-    let floor = Math.max(doc.floor, Math.min(oldest.seq, doc.pinned ?? Infinity));
-    if (floor > doc.floor) {
-      const needed = await ctx.db
-        .query("queue")
-        .withIndex("by_field_and_needs", (q) => q.eq("field", field).lt("needs", floor))
-        .first();
-      if (needed !== null) floor = Math.max(doc.floor, needed.needs);
-    }
-    const log = await writes.drop(doc, floor, meter);
-    await ctx.db.patch(doc._id, {
-      ...pages,
-      ...log,
-      seq,
-      last,
-      prior,
-      clock,
-      spans: {
-        batches: state.batches + 1,
-        weight: bases === state.bases ? weight : 0,
-        bases,
+    return {
+      oldest: oldest.seq,
+      patch: {
+        ...pages,
+        seq,
+        last,
+        prior,
+        clock,
+        spans: {
+          batches: state.batches + 1,
+          weight: bases === state.bases ? weight : 0,
+          bases,
+        },
       },
-    });
+    };
+  }
+
+  async #state(
+    doc: Head,
+    kind: Kind,
+    waiting: readonly Doc<"queue">[],
+    records: readonly (Doc<"records"> | null)[],
+    meter: Meter,
+  ): Promise<{ oldest: number; patch: Partial<Head> }> {
+    const ctx = this.ctx;
+    const field = doc.field;
+    const state = doc.state;
+    if (state === undefined) throw new EmbeddedInvariantError("sequencer: a field with no base");
+    const bases = new Bases(ctx.db, field, kind);
+    const head = await bases.state(doc.seq);
+    if (head === undefined) throw new EmbeddedInvariantError("sequencer: the head's state");
+    const placer = new Placer(doc, bases, head);
+    const appended = await this.#each(waiting, records, meter, (record) => placer.place(record));
+    const { seq, last, prior, clock, fixed } = placer;
+    await ctx.db.insert("logPages", { field, first: doc.seq + 1, last: seq, rows: appended });
+    let weight = state.weight + placer.weight;
+    let kept = state.bases;
+    if (weight >= Math.max(kept.at(-1)?.bytes ?? 0, LIMITS.copyRebase)) {
+      kept = [...kept, { seq, bytes: await bases.write(seq, head) }].slice(-2);
+      weight = 0;
+    }
+    const oldest = kept[0]?.seq ?? 0;
+    // A snapshot open on the field reads canonical(its seq) from a base at or below it.
+    if (doc.holds === 0) await bases.sweep(oldest, meter);
+    return {
+      oldest,
+      patch: { seq, last, prior, clock, state: { weight, bases: kept, fixed } },
+    };
   }
 }

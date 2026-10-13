@@ -3,28 +3,39 @@ import { EmbeddedInvariantError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import { Diff } from "../sequence/diff";
 import { Id as Scalar, Writer } from "../sequence/id";
+import { type Canon, decodeRecord, editBytes, writeMinted } from "../sequence/op";
 import { Record } from "../sequence/text/push";
-import { Push } from "../sequence/text/push";
 import { Digest } from "../sequence/digest";
 import { Run } from "../sequence/text/visible";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { Meter } from "./meter";
-import { answerValidator, type Based, baseValidator } from "./sequenced/answers";
-import { Base, type Batched } from "./sequenced/base";
+import {
+  answerValidator,
+  type Based,
+  baseValidator,
+  effectsValidator,
+  errorValidator,
+} from "./sequenced/answers";
+import { Base, type Batched, batchedKey } from "./sequenced/base";
 import { Batch } from "./sequenced/batch";
 import { Bytes } from "./sequenced/bytes";
 import { Capabilities, capabilityValidator } from "./sequenced/capabilities";
 import { envelopeValidator } from "./sequenced/claim";
+import { Compile } from "./sequenced/compile";
 import { Copy } from "./sequenced/copy";
 import { Driver } from "./sequenced/driver";
 import { Fields } from "./sequenced/fields";
 import { Hosted } from "./sequenced/hosted";
 import { Log } from "./sequenced/log";
+import { Owns } from "./sequenced/owns";
+import { Render } from "./sequenced/render";
 import { Replicas } from "./sequenced/replicas";
 import { Secret } from "./sequenced/secret";
 import { Snapshots } from "./sequenced/snapshots";
 import { Spans } from "./sequenced/spans";
+import { Unfold } from "./sequenced/unfold";
+import { Bases } from "./sequenced/versions";
 import { Writes } from "./sequenced/writes";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./server";
 
@@ -33,136 +44,196 @@ import { internalAction, internalMutation, internalQuery, mutation, query } from
 // module as the prototype measured them (findings 55–66), so one evaluated context serves every
 // call the sequencer makes.
 
-// The sequenced push (protocol §4.2): a record's handler runs in the application between `ahead`,
-// which answers the base `B` it reads, and `enqueue`, which compiles its write against that same
-// `B` (model A), decides merge, Head or none, and queues it for its field's sequencer. A push reads
-// only rows no other transaction writes, so pushes never conflict.
+// The sequenced push (protocol §4.2, D43): a device's batch runs each record's handler in the
+// application, after `admit` answers every record that does not run (a receipt, an acknowledged,
+// out-of-order or clock-refused counter); `ahead` and `aheads` answer the base `B` each field reads,
+// and `enqueue` compiles the record's writes against those same `B` (model A), decides merge, Head
+// or none, and queues each field's write for its field's sequencer. A push reads only rows no
+// other transaction writes, so pushes never conflict.
 
-/** `B` for one record queued for the sequencer. */
+const readValidator = v.object({ field: v.string(), kind: v.optional(v.any()), base: v.number() });
+
+/**
+ * What each record of a device's batch gets before its handler runs, in order, as if every record
+ * admitted before it settles: an answer of its own, or `null` when it is admitted and runs.
+ */
+export const admit = query({
+  args: {
+    writer: v.bytes(),
+    records: v.array(v.object({ record: v.bytes(), push: envelopeValidator })),
+  },
+  returns: v.array(v.union(v.null(), answerValidator)),
+  handler: async (ctx, { writer, records }) => {
+    const claimed = records.map((pushed) => Replicas.claim(writer, pushed));
+    const replicaId = records[0]?.push.replicaId ?? "";
+    const capabilities = await Capabilities.open(ctx.db);
+    const row = await Replicas.row(ctx.db, new Writer(Bytes.of(writer)).hex);
+    return Replicas.admit(row, (counter) => capabilities.handle(replicaId, counter), claimed).map(
+      (answered) => answered ?? null,
+    );
+  },
+});
+
+/** `B` of one field for a record queued for the sequencer. */
 export const ahead = query({
-  args: { field: v.string(), writer: v.bytes(), base: v.number(), pending: v.array(v.number()) },
+  args: {
+    field: v.string(),
+    kind: v.optional(v.any()),
+    writer: v.bytes(),
+    base: v.number(),
+    pending: v.array(v.number()),
+  },
   returns: baseValidator,
-  handler: async (ctx, { field, writer, base, pending }) =>
-    await (await Base.open(ctx.db)).read(field, Bytes.of(writer), base, pending, new Map()),
+  handler: async (ctx, { field, kind, writer, base, pending }) =>
+    await (await Base.open(ctx.db)).read(field, kind, Bytes.of(writer), base, pending, new Map()),
 });
 
 /**
- * The `B` of every record of one device batch, in order, in one call: each as `ahead` answers it
- * once the records before it in the batch have merged as they were authored, which is exactly the
- * record row each one's push writes when it merges. A later record's `B` holds only while every
- * record before it merged; past one that did not, its push reads `ahead` again.
+ * The `B` of every field each record of one device batch reads, in order, in one call: each as
+ * `ahead` answers it once the records before it in the batch have merged as they were authored,
+ * which is exactly the record rows each one's push writes when it merges. A later record's `B`
+ * holds only while every record before it merged; past one that did not, its push reads `ahead`
+ * again.
  */
 export const aheads = query({
   args: {
     writer: v.bytes(),
     records: v.array(
-      v.object({
-        field: v.string(),
-        base: v.number(),
-        pending: v.array(v.number()),
-        record: v.bytes(),
-      }),
+      v.object({ record: v.bytes(), pending: v.array(v.number()), reads: v.array(readValidator) }),
     ),
   },
-  returns: v.array(baseValidator),
+  returns: v.array(v.array(baseValidator)),
   handler: async (ctx, { writer, records }) => {
     const base = await Base.open(ctx.db);
-    const batch = new Map<number, Batched>();
-    const out: Based[] = [];
-    for (const { field, base: seq, pending, record: encoded } of records) {
-      const read = await base.read(field, Bytes.of(writer), seq, pending, batch);
-      out.push(read);
-      const record = Record.decode(Bytes.of(encoded));
-      batch.set(record.counter, {
-        field,
-        merged: true,
-        base: record.base,
-        clock: record.clock,
-        changes: record.changes,
-        removed: Diff.removed(read.text, record.changes),
-      });
+    const author = new Writer(Bytes.of(writer));
+    const batch = new Map<string, Batched>();
+    const out: Based[][] = [];
+    for (const { record: encoded, pending, reads } of records) {
+      const record = decodeRecord(Bytes.of(encoded));
+      const based: Based[] = [];
+      for (const read of reads)
+        based.push(await base.read(read.field, read.kind, author.bytes, read.base, pending, batch));
+      out.push(based);
+      let clock = record.clock;
+      for (const write of record.fields) {
+        const field = new TextDecoder().decode(write.field);
+        const at = reads.findIndex((read) => read.field === field);
+        const read = based[at];
+        if (read !== undefined) {
+          const key = batchedKey(record.counter, field);
+          if (read.text !== undefined) {
+            const changes = Record.parse(editBytes(write.edits));
+            batch.set(key, {
+              kind: "text",
+              pending: {
+                merged: true,
+                base: write.base,
+                clock,
+                changes,
+                removed: Diff.removed(read.text, changes),
+              },
+            });
+          } else
+            batch.set(key, {
+              kind: "state",
+              own: {
+                counter: record.counter,
+                base: write.base,
+                clock,
+                writer: author,
+                edits: write.edits,
+                fixes: read.fixes === undefined ? [] : Owns.parse(Bytes.of(read.fixes)),
+              },
+            });
+        }
+        clock += writeMinted(write);
+      }
     }
     return out;
   },
 });
 
 /**
- * The push of a queued record: admission by its replica's row, the handler's write compiled
- * against the `B` `ahead` handed over, and the record queued for the sequencer. It writes only the
- * replica's own rows and reads nothing another replica's push or a sequencer batch writes, so
- * pushes do not conflict; its outcome is decided here, and its seq when the sequencer places it.
+ * The push of an admitted record: its run's writes compiled against the `B` each read (handed
+ * over sealed), each field's write queued for its sequencer, and its receipt settled with what its
+ * run did besides (`effects`). It writes only the replica's own rows and reads nothing another
+ * replica's push or a sequencer batch writes, so pushes do not conflict; its outcome is decided
+ * here, and each field's seq when its sequencer places it.
  */
 export const enqueue = mutation({
   args: {
-    field: v.string(),
     writer: v.bytes(),
     record: v.bytes(),
     push: envelopeValidator,
-    base: baseValidator,
-    written: v.string(),
     acked: v.number(),
+    writes: v.array(
+      v.object({
+        field: v.string(),
+        kind: v.optional(v.any()),
+        base: baseValidator,
+        written: v.any(),
+      }),
+    ),
+    effects: v.optional(effectsValidator),
   },
   returns: answerValidator,
   handler: async (ctx, args) => {
     const writer = Bytes.of(args.writer);
     const secret = await Secret.read(ctx.db);
     const replicas = await Replicas.open(ctx.db, secret, args);
-    const { record } = replicas;
     const answered = replicas.answer();
     if (answered !== undefined) return answered;
-    new Base(ctx.db, secret).verify(writer, args.field, record.base, args.base);
-    const compiled = Push.compile(record, args.base.text, args.written);
-    if (compiled === undefined) return await replicas.settle("none", -1);
-    const queued = await ctx.db.insert("records", {
-      field: args.field,
-      writer: args.writer,
-      hex: new Writer(writer).hex,
-      counter: record.counter,
-      base: record.base,
-      clock: record.clock,
-      merged: compiled.merged,
-      changes: Bytes.buffer(Record.changes(compiled.changes)),
-      removed: compiled.removed,
-    });
-    await ctx.db.insert("queue", { field: args.field, record: queued, needs: args.base.needs });
-    await ctx.scheduler.runAfter(0, internal.sequencer.wake, {});
-    return await replicas.settle(compiled.merged ? "merge" : "head", -1);
+    const base = new Base(ctx.db, secret);
+    for (const write of args.writes) base.verify(writer, write.field, write.base);
+    const compiled = Compile.of(replicas.record, new Writer(writer), args.writes);
+    const merged = compiled.outcome === "merge";
+    const hex = new Writer(writer).hex;
+    for (const queued of compiled.queued) {
+      const record = await ctx.db.insert("records", {
+        field: queued.field,
+        writer: args.writer,
+        hex,
+        counter: replicas.record.counter,
+        base: queued.base,
+        clock: queued.clock,
+        merged,
+        changes: Bytes.buffer(queued.changes),
+        removed: queued.removed,
+        ...(queued.fixes === undefined ? {} : { fixes: queued.fixes }),
+      });
+      await ctx.db.insert("queue", { field: queued.field, record, needs: queued.needs });
+    }
+    if (compiled.queued.length > 0) await ctx.scheduler.runAfter(0, internal.sequencer.wake, {});
+    return await replicas.settle(compiled.outcome, args.effects);
   },
 });
 
 /**
  * Settle a record whose handler threw, or that crossed a Convex limit alone: its counter is spent
- * and its receipt answers `outcome`, so its replica's later records are admitted in order. Nothing
- * is queued.
+ * and its receipt answers `outcome` with why, so its replica's later records are admitted in
+ * order. Nothing is queued.
  */
 export const refuse = mutation({
   args: {
-    field: v.string(),
     writer: v.bytes(),
     record: v.bytes(),
     push: envelopeValidator,
     acked: v.number(),
     outcome: v.union(v.literal("rejected"), v.literal("limitExceeded")),
+    error: v.optional(errorValidator),
   },
   returns: answerValidator,
   handler: async (ctx, args) => {
     const replicas = await Replicas.open(ctx.db, await Secret.read(ctx.db), args);
-    return replicas.answer() ?? (await replicas.settle(args.outcome, -1));
+    return replicas.answer() ?? (await replicas.settle(args.outcome, undefined, args.error));
   },
-});
-
-const hostedValidator = v.object({
-  seq: v.number(),
-  text: v.string(),
-  token: v.string(),
-  needs: v.number(),
 });
 
 /** `B` for a mutation no device ran: the field's head, with its hosted writer's queued records. */
 export const hosted = query({
-  args: { field: v.string() },
-  returns: hostedValidator,
-  handler: async (ctx, { field }) => await new Hosted(field).read(ctx.db),
+  args: { field: v.string(), kind: v.optional(v.any()) },
+  returns: baseValidator,
+  handler: async (ctx, { field, kind }) => await new Hosted(field, kind).read(ctx.db),
 });
 
 /**
@@ -170,10 +241,10 @@ export const hosted = query({
  * under the field's hosted writer.
  */
 export const write = mutation({
-  args: { field: v.string(), base: hostedValidator, written: v.string() },
+  args: { field: v.string(), kind: v.optional(v.any()), base: baseValidator, written: v.any() },
   returns: v.union(v.literal("merge"), v.literal("none")),
-  handler: async (ctx, { field, base, written }) =>
-    await new Hosted(field).write(ctx, base, written),
+  handler: async (ctx, { field, kind, base, written }) =>
+    await new Hosted(field, kind).write(ctx, base, written),
 });
 
 // The sequencer's driver (protocol §4.2, `Driver`): one action places every field's queue in
@@ -303,6 +374,35 @@ export const disclose = query({
 });
 
 /**
+ * Each named field as a hosted read renders it, read through the page that discloses it: the head's
+ * seq, its capability for `identity`, and its value (a text's copy, any other kind's state
+ * rendered), or `null` for a field with no head. It reads each field's head row, so a page whose
+ * run read a field runs again when the field's sequencer moves it.
+ */
+export const render = query({
+  args: { fields: v.array(v.string()), identity: v.optional(v.string()) },
+  returns: v.array(
+    v.union(v.null(), v.object({ seq: v.number(), cap: v.string(), value: v.any() })),
+  ),
+  handler: async (ctx, { fields, identity }) => {
+    const heads = new Fields(ctx.db);
+    const capabilities = await Capabilities.open(ctx.db);
+    const render = new Render(ctx.db);
+    return await Promise.all(
+      fields.map(async (field) => {
+        const doc = await heads.row(field);
+        if (doc === null) return null;
+        return {
+          seq: doc.seq,
+          cap: capabilities.cap(identity, field, doc.seq),
+          value: await render.value(doc),
+        };
+      }),
+    );
+  },
+});
+
+/**
  * The canonical entries past `after`, at most `limit` of them: one answer page of the feed, read
  * under the capability of a seq at or past the log's floor, and answering the capability of the
  * newest seq it or that capability reaches, which the device keeps for its next read.
@@ -385,6 +485,7 @@ export const open = mutation({
       ...(doc.head === undefined ? {} : { head: doc.head }),
       count: doc.count,
     });
+    const text = doc.kind === undefined || doc.kind.kind === "text";
     await ctx.db.patch(doc._id, {
       holds: doc.holds + 1,
       pinned: Math.min(doc.pinned ?? doc.seq, doc.seq),
@@ -399,9 +500,11 @@ export const open = mutation({
     for (const counter of pending) {
       const record = await ctx.db
         .query("records")
-        .withIndex("by_hex_and_counter", (q) => q.eq("hex", hex).eq("counter", counter))
+        .withIndex("by_hex_and_counter_and_field", (q) =>
+          q.eq("hex", hex).eq("counter", counter).eq("field", field),
+        )
         .unique();
-      if (record === null || record.field !== field || !record.merged) continue;
+      if (record === null || !record.merged) continue;
       const queued = await ctx.db
         .query("queue")
         .withIndex("by_record", (q) => q.eq("record", record._id))
@@ -411,7 +514,7 @@ export const open = mutation({
     return {
       hold,
       seq: doc.seq,
-      root: Bytes.buffer(Digest.text(top)),
+      root: Bytes.buffer(text ? Digest.text(top) : await new Render(ctx.db).root(doc)),
       count: doc.count,
       held: kept,
       capability: { seq: doc.seq, cap: capabilities.cap(identity, field, doc.seq) },
@@ -420,9 +523,10 @@ export const open = mutation({
 });
 
 /**
- * One answer page of a held snapshot: the leaf pages from scalar `after`, and where to go on. A
- * page holds at most `snapshotPages` leaf pages and stops past `snapshotBytes`, so a device stages
- * a bounded answer whatever the field's size.
+ * One answer page of a held snapshot from `after`, and where to go on: a text's leaf pages from
+ * scalar `after`, at most `snapshotPages` of them and stopping past `snapshotBytes`; any other
+ * kind's canonical ops that build its state (`Unfold`) from op `after`, one entry of them stopping
+ * past `snapshotBytes`. A device stages a bounded answer whatever the field's size.
  */
 export const read = query({
   args: { ...holdArgs, after: v.number() },
@@ -431,6 +535,24 @@ export const read = query({
     const hold = await new Snapshots(ctx.db).held(args);
     if (hold === null)
       throw new EmbeddedInvariantError("sequencer: a snapshot read after its close");
+    const doc = await new Fields(ctx.db).row(hold.field);
+    if (doc === null) throw new EmbeddedInvariantError("sequencer: a snapshot of no field");
+    if (doc.kind !== undefined && doc.kind.kind !== "text") {
+      const ops = new Unfold(await new Render(ctx.db).state(doc, hold.seq)).ops;
+      const page: Canon[] = [];
+      let bytes = 0;
+      for (const canon of ops.slice(args.after)) {
+        page.push(canon);
+        bytes += Unfold.size(canon);
+        if (bytes >= LIMITS.snapshotBytes) break;
+      }
+      const next = args.after + page.length;
+      return {
+        pages: [Bytes.buffer(Unfold.page(hold.seq, page))],
+        next,
+        done: next >= ops.length,
+      };
+    }
     const tree = new Fields(ctx.db).tree(hold.field, hold.top, hold.count, hold.head);
     const pages = await tree.pages(args.after, LIMITS.snapshotPages, LIMITS.snapshotBytes);
     const next = args.after + pages.reduce((sum, page) => sum + page.count, 0);
@@ -476,13 +598,16 @@ export const collect = internalMutation({
 // A sequenced field's head row (protocol §4.2): its creation, a seed of text for the bench, and its
 // counts.
 
-/** Start a field: its head at seq 0, empty, and the driver row and secret every field shares. */
+/**
+ * Start a field of `kind` (a text when absent): its head at seq 0, empty, and the driver row and
+ * secret every field shares.
+ */
 export const create = mutation({
-  args: { field: v.string() },
+  args: { field: v.string(), kind: v.optional(v.any()) },
   returns: v.null(),
-  handler: async (ctx, { field }) => {
+  handler: async (ctx, { field, kind }) => {
     if ((await new Fields(ctx.db).row(field)) !== null) return null;
-    await ctx.db.insert("heads", {
+    const head = {
       field,
       seq: 0,
       count: 0,
@@ -496,9 +621,21 @@ export const create = mutation({
       holds: 0,
       floor: 0,
       clock: 0,
-      spans: { batches: 0, weight: 0, bases: [{ seq: 0, batch: 0 }] },
-    });
-    await new Spans(ctx.db, field).base(0, 0, "");
+    };
+    if (kind === undefined || kind.kind === "text") {
+      await ctx.db.insert("heads", {
+        ...head,
+        spans: { batches: 0, weight: 0, bases: [{ seq: 0, batch: 0 }] },
+      });
+      await new Spans(ctx.db, field).base(0, 0, "");
+    } else {
+      const bytes = await new Bases(ctx.db, field, kind).create();
+      await ctx.db.insert("heads", {
+        ...head,
+        kind,
+        state: { weight: 0, bases: [{ seq: 0, bytes }], fixed: 0 },
+      });
+    }
     await Secret.open(ctx.db);
     if ((await ctx.db.query("sequencers").first()) === null)
       await ctx.db.insert("sequencers", { running: false, term: 0 });
@@ -579,9 +716,13 @@ export const stats = query({
       floor: doc.floor,
       dropped: doc.dropped,
       root: Bytes.buffer(
-        Digest.text(
-          doc.top === undefined ? undefined : { id: Bytes.of(doc.top.id), level: doc.top.level },
-        ),
+        doc.kind !== undefined && doc.kind.kind !== "text"
+          ? await new Render(ctx.db).root(doc)
+          : Digest.text(
+              doc.top === undefined
+                ? undefined
+                : { id: Bytes.of(doc.top.id), level: doc.top.level },
+            ),
       ),
     };
   },

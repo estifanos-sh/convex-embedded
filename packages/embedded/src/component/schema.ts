@@ -2,7 +2,7 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
 import { workValidator } from "./pass";
-import { settledValidator } from "./sequenced/answers";
+import { receiptValidator } from "./sequenced/answers";
 import { shapeValidator, storedPageValidator } from "./pages";
 import { revisionOriginValidator, revisionStatusValidator } from "../contract/revision";
 import {
@@ -15,14 +15,17 @@ import {
 
 export default defineSchema({
   /**
-   * The sequenced protocol's fields (protocol §4.2, `sequenced/`), text fields. A field's head row
-   * holds its seq, its visible tree's top page, the writers of its newest entries and its
-   * sequencer's state; its other pages (`treePages`, keyed by their digest), its immutable text
-   * copy and its log are documents of their own, and each writer's admission cursor and receipts
-   * are one row. Only the sequencer writes a head row, so pushes never conflict.
+   * The sequenced protocol's fields (protocol §4.2, `sequenced/`). A field's head row holds its
+   * kind, its seq, the writers of its newest entries and its sequencer's state: for a text, its
+   * visible tree's top page, whose other pages (`treePages`, keyed by their digest) and immutable
+   * text copy are documents of their own; for every other kind, the bases of its whole state
+   * (`states`). Its log and each writer's admission cursor and receipts are documents of their
+   * own. Only the sequencer writes a head row, so pushes never conflict.
    */
   heads: defineTable({
     field: v.string(),
+    /** The field's declared kind (`sequence/schema.ts` `Kind`); a text when absent. */
+    kind: v.optional(v.any()),
     seq: v.number(),
     top: v.optional(v.object({ id: v.bytes(), level: v.number() })),
     /** The top page itself: every edit rewrites it, so it is held here, not as a document. */
@@ -58,7 +61,26 @@ export default defineSchema({
         bases: v.array(v.object({ seq: v.number(), batch: v.number() })),
       }),
     ),
+    /**
+     * A kind other than text: entry bytes logged since the newest base, the bases kept, oldest
+     * first, each with its size (`states`), and the newest seq whose entry holds a fixup, past which
+     * a record's `B` is never the head as it stands.
+     */
+    state: v.optional(
+      v.object({
+        weight: v.number(),
+        bases: v.array(v.object({ seq: v.number(), bytes: v.number() })),
+        fixed: v.number(),
+      }),
+    ),
   }).index("by_field", ["field"]),
+  /** A field's whole state at `seq`, in parts: a base canonical(S) stands on for a kind other than text. */
+  states: defineTable({
+    field: v.string(),
+    seq: v.number(),
+    part: v.number(),
+    data: v.bytes(),
+  }).index("by_field_and_seq_and_part", ["field", "seq", "part"]),
   /**
    * A record a push compiled and the sequencer has yet to place, or has placed: immutable, so a
    * later push of its replica reads it without conflicting with anything (the sequencer spike).
@@ -69,11 +91,16 @@ export default defineSchema({
     hex: v.string(),
     counter: v.number(),
     base: v.number(),
+    /** The first clock the field's edits mint: the record's own, or past its earlier fields'. */
     clock: v.number(),
     merged: v.boolean(),
+    /** The field's edits: the record's when merged, the run's compile otherwise. */
     changes: v.bytes(),
+    /** A text's: what the changes' deletes take from `B`. */
     removed: v.string(),
-  }).index("by_hex_and_counter", ["hex", "counter"]),
+    /** A kind other than text: the repairs its `B` made of its writer's earlier records (§3.3). */
+    fixes: v.optional(v.bytes()),
+  }).index("by_hex_and_counter_and_field", ["hex", "counter", "field"]),
   /**
    * Whether the sequencer driver is running: one action for every field's chain, one run at a
    * time. Only a wake reads it, never a push, and a wake that finds it running writes nothing.
@@ -162,6 +189,8 @@ export default defineSchema({
         entry: v.bytes(),
         erased: v.string(),
         length: v.number(),
+        /** A merged record of a kind other than text, as its writer's branch replays it. */
+        own: v.optional(v.bytes()),
       }),
     ),
   }).index("by_field_and_last", ["field", "last"]),
@@ -175,15 +204,7 @@ export default defineSchema({
     /** The least clock the replica's next record may mint from: its ids are never reused. */
     clock: v.number(),
     /** The receipts its device has not acknowledged: the records in flight (§P6). */
-    receipts: v.array(
-      v.object({
-        counter: v.number(),
-        field: v.string(),
-        claim: v.string(),
-        outcome: settledValidator,
-        seq: v.number(),
-      }),
-    ),
+    receipts: v.array(receiptValidator),
   }).index("by_writer", ["writer"]),
   /**
    * One run of a replicated query a replica holds: a `paginate` window pinned by `cursor` and

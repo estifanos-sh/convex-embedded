@@ -1,20 +1,20 @@
+import type { Value } from "convex/values";
+
 import { Hasher } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Diff } from "../../sequence/diff";
 import { Writer } from "../../sequence/id";
+import { editBytes, minted } from "../../sequence/op";
+import type { Kind } from "../../sequence/schema";
 import { Record } from "../../sequence/text/push";
 import { internal } from "../_generated/api";
 import type { MutationCtx, QueryCtx } from "../server";
 import type { Based } from "./answers";
 import { Base } from "./base";
 import { Bytes } from "./bytes";
+import { Compile } from "./compile";
 import { Fields } from "./fields";
-
-/** `B` as a hosted mutation reads it, with the head seq it stands on. */
-export interface HostedBase extends Based {
-  readonly seq: number;
-}
 
 /**
  * The writes of mutations no device ran (internal, scheduled, cron): each field's hosted writer
@@ -28,7 +28,10 @@ export interface HostedBase extends Based {
 export class Hosted {
   readonly writer: Writer;
 
-  constructor(private readonly field: string) {
+  constructor(
+    private readonly field: string,
+    private readonly kind: Kind | undefined,
+  ) {
     const author = new Hasher(Domain.AUTHOR).text("hosted").text(field).finish();
     const bytes = new Uint8Array(17);
     bytes[0] = 0x02;
@@ -48,7 +51,9 @@ export class Hosted {
     const pending: number[] = [];
     for await (const record of db
       .query("records")
-      .withIndex("by_hex_and_counter", (q) => q.eq("hex", this.writer.hex).lte("counter", through))
+      .withIndex("by_hex_and_counter_and_field", (q) =>
+        q.eq("hex", this.writer.hex).lte("counter", through),
+      )
       .order("desc")) {
       const queued = await db
         .query("queue")
@@ -60,38 +65,47 @@ export class Hosted {
     return pending;
   }
 
-  async read(db: QueryCtx["db"]): Promise<HostedBase> {
+  async read(db: QueryCtx["db"]): Promise<Based> {
     const doc = await new Fields(db).row(this.field);
     if (doc === null) throw new EmbeddedInvariantError("sequencer: a hosted read of no field");
     const admission = await this.#admission(db);
     const pending = await this.#pending(db, admission?.readyThrough ?? -1);
-    const base = await (
+    return await (
       await Base.open(db)
-    ).read(this.field, this.writer.bytes, doc.seq, pending, new Map());
-    return { ...base, seq: doc.seq };
+    ).read(this.field, this.kind, this.writer.bytes, doc.seq, pending, new Map());
   }
 
   /** Queue the run's write `written`, compiled against `read`: nothing when it changes nothing. */
-  async write(ctx: MutationCtx, read: HostedBase, written: string): Promise<"merge" | "none"> {
-    (await Base.open(ctx.db)).verify(this.writer.bytes, this.field, read.seq, read);
-    const changes = Diff.textChanges(read.text, written);
-    if (changes.length === 0) return "none";
+  async write(ctx: MutationCtx, read: Based, written: Value): Promise<"merge" | "none"> {
+    (await Base.open(ctx.db)).verify(this.writer.bytes, this.field, read);
     const admission = await this.#admission(ctx.db);
     const counter = (admission?.readyThrough ?? -1) + 1;
     const clock = admission?.clock ?? 0;
+    const edits = Compile.edits(
+      { field: this.field, kind: this.kind, base: read, written },
+      this.writer,
+      clock,
+    );
+    if (edits.length === 0) return "none";
+    const changes = editBytes(edits);
     const record = await ctx.db.insert("records", {
       field: this.field,
       writer: Bytes.buffer(this.writer.bytes),
       hex: this.writer.hex,
       counter,
-      base: read.seq,
+      base: read.base,
       clock,
       merged: true,
-      changes: Bytes.buffer(Record.changes(changes)),
-      removed: Diff.removed(read.text, changes),
+      changes: Bytes.buffer(changes),
+      removed: read.text === undefined ? "" : Diff.removed(read.text, Record.parse(changes)),
+      ...(read.fixes === undefined ? {} : { fixes: read.fixes }),
     });
     await ctx.db.insert("queue", { field: this.field, record, needs: read.needs });
-    const fields = { readyThrough: counter, clock: clock + Record.minted(changes), receipts: [] };
+    const fields = {
+      readyThrough: counter,
+      clock: clock + edits.reduce((sum, edit) => sum + minted(edit), 0),
+      receipts: [],
+    };
     if (admission === null)
       await ctx.db.insert("admissions", { writer: this.writer.hex, ...fields });
     else await ctx.db.patch(admission._id, fields);

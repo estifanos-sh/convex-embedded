@@ -22,11 +22,15 @@ export class Log {
    * which exists before the read, so a page appended meanwhile is never in the range.
    */
   async range(after: number, through: number): Promise<Logged[]> {
-    const out: Logged[] = [];
+    return (await this.rows(after, through)).map(Fields.logged);
+  }
+
+  /** The rows `(after, through]`, as `range` reads them, as the log page holds them. */
+  async rows(after: number, through: number): Promise<Row[]> {
+    const out: Row[] = [];
     if (through <= after) return out;
     for await (const page of this.#pages(after)) {
-      for (const row of page.rows)
-        if (row.seq > after && row.seq <= through) out.push(Fields.logged(row));
+      for (const row of page.rows) if (row.seq > after && row.seq <= through) out.push(row);
       if (page.last >= through) break;
     }
     return out;

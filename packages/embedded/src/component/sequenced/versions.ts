@@ -1,0 +1,145 @@
+import { EmbeddedInvariantError } from "../../lib/error";
+import { LIMITS } from "../../lib/limits";
+import { Writer } from "../../sequence/id";
+import type { Row as Placed } from "../../sequence/lanes";
+import { decodeEntry } from "../../sequence/op";
+import type { Kind } from "../../sequence/schema";
+import { State } from "../../sequence/state";
+import type { Meter } from "../meter";
+import type { MutationCtx, QueryCtx } from "../server";
+import { Bytes } from "./bytes";
+import type { Row } from "./fields";
+import { Log } from "./log";
+import { Owns } from "./owns";
+import { States } from "./states";
+
+/** Bytes of a base one `states` document holds. */
+const PART = LIMITS.documentBytes / 2;
+
+/**
+ * The canonical states of a field of a kind other than text, read as a push or a batch reads them
+ * without conflicting with the sequencer that writes past them: canonical(S) is the newest base at
+ * or below S (`states`, the whole state after a batch, immutable) with the log rows past it
+ * through S applied. A base is written once the entries logged since the newest weigh as much as
+ * it, so a read applies at most a base's weight of log.
+ */
+export class Versions {
+  /** The log rows read so far, contiguous through the newest asked for, by seq. */
+  readonly #rows = new Map<number, Row>();
+
+  constructor(
+    protected readonly db: QueryCtx["db"],
+    protected readonly field: string,
+    readonly kind: Kind,
+  ) {}
+
+  /** A log row as a writer's branch reads it: its ops, and a merged record's own edits. */
+  static placed(this: void, row: Row): Placed {
+    const writer = new Writer(Bytes.of(row.writer));
+    return {
+      seq: row.seq,
+      writer,
+      counter: row.counter,
+      ops: decodeEntry(Bytes.of(row.entry)).ops,
+      own: row.own === undefined ? undefined : Owns.decode(writer, row.counter, Bytes.of(row.own)),
+    };
+  }
+
+  /** The log rows `(after, through]`. */
+  async rows(after: number, through: number): Promise<Row[]> {
+    let missing = false;
+    for (let seq = after + 1; seq <= through && !missing; seq++) missing = !this.#rows.has(seq);
+    if (missing)
+      for (const row of await new Log(this.db, this.field).rows(after, through))
+        this.#rows.set(row.seq, row);
+    const out: Row[] = [];
+    for (let seq = after + 1; seq <= through; seq++) {
+      const row = this.#rows.get(seq);
+      if (row === undefined)
+        throw new EmbeddedInvariantError("sequencer: a log row below the floor");
+      out.push(row);
+    }
+    return out;
+  }
+
+  /** Keep a row a batch appends, so a later read of it this transaction finds it. */
+  append(row: Row): void {
+    this.#rows.set(row.seq, row);
+  }
+
+  async #base(seq: number): Promise<{ seq: number; state: State } | undefined> {
+    const newest = await this.db
+      .query("states")
+      .withIndex("by_field_and_seq_and_part", (q) => q.eq("field", this.field).lte("seq", seq))
+      .order("desc")
+      .first();
+    if (newest === null) return undefined;
+    const parts = await this.db
+      .query("states")
+      .withIndex("by_field_and_seq_and_part", (q) =>
+        q.eq("field", this.field).eq("seq", newest.seq),
+      )
+      .collect();
+    const bytes = new Uint8Array(parts.reduce((sum, part) => sum + part.data.byteLength, 0));
+    let at = 0;
+    for (const part of parts) {
+      bytes.set(Bytes.of(part.data), at);
+      at += part.data.byteLength;
+    }
+    return { seq: newest.seq, state: States.decode(this.kind, bytes) };
+  }
+
+  /** canonical(seq), or nothing once the bases at or below it are collected. */
+  async state(seq: number): Promise<State | undefined> {
+    const base = await this.#base(seq);
+    if (base === undefined) return undefined;
+    for (const row of await this.rows(base.seq, seq)) Versions.apply(base.state, row);
+    return base.state;
+  }
+
+  /** Apply a log row's ops to `state`, each tagged with the row's seq and its index. */
+  static apply(this: void, state: State, row: Row): void {
+    decodeEntry(Bytes.of(row.entry)).ops.forEach((canon, index) =>
+      state.apply(canon, [row.seq, index]),
+    );
+  }
+}
+
+/** The bases as the sequencer and a field's creation write them. */
+export class Bases extends Versions {
+  constructor(
+    protected override readonly db: MutationCtx["db"],
+    field: string,
+    kind: Kind,
+  ) {
+    super(db, field, kind);
+  }
+
+  /** Write `state` as the base at `seq`; answers its size. */
+  async write(seq: number, state: State): Promise<number> {
+    const bytes = States.encode(state);
+    for (let at = 0, part = 0; part === 0 || at < bytes.length; part++, at += PART)
+      await this.db.insert("states", {
+        field: this.field,
+        seq,
+        part,
+        data: Bytes.buffer(bytes.subarray(at, at + PART)),
+      });
+    return bytes.length;
+  }
+
+  /** An empty field's base at seq 0. */
+  async create(): Promise<number> {
+    return await this.write(0, new State(this.kind));
+  }
+
+  /** Delete the base parts below `seq`, as many as `meter` leaves room for. */
+  async sweep(seq: number, meter: Meter): Promise<number> {
+    const dead = await this.db
+      .query("states")
+      .withIndex("by_field_and_seq_and_part", (q) => q.eq("field", this.field).lt("seq", seq))
+      .take(await meter.room(Number.POSITIVE_INFINITY));
+    for (const part of dead) await this.db.delete(part._id);
+    return dead.length;
+  }
+}

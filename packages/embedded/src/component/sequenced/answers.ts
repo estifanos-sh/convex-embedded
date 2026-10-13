@@ -15,11 +15,49 @@ export const settledValidator = v.union(
 export type Settled = Infer<typeof settledValidator>;
 
 /**
+ * What an applied record's run did besides its collaborative fields, which its receipt keeps so a
+ * resend is answered alike: the row each device insert took (by the device's ordinal), each
+ * function it scheduled and upload URL it made, and the revision it made for each checkpoint.
+ */
+export const effectsValidator = v.object({
+  inserts: v.array(v.object({ ordinal: v.number(), table: v.string(), id: v.string() })),
+  schedules: v.array(v.object({ ordinal: v.number(), id: v.string() })),
+  uploads: v.array(v.object({ ordinal: v.number(), url: v.string() })),
+  revisions: v.array(v.object({ ordinal: v.number(), revId: v.string() })),
+});
+export type Effects = Infer<typeof effectsValidator>;
+
+/**
+ * Why a refused record's run wrote nothing: its handler threw (`EMBEDDED_REJECTED`, with the
+ * `ConvexError` data it threw, which a Convex client reads as `error.data`), or it crossed a
+ * Convex limit (`EMBEDDED_INADMISSIBLE` `limitExceeded`, with Convex's text).
+ */
+export const errorValidator = v.object({
+  code: v.union(v.literal("EMBEDDED_REJECTED"), v.literal("EMBEDDED_INADMISSIBLE")),
+  refusal: v.optional(v.literal("limitExceeded")),
+  reason: v.optional(v.string()),
+  data: v.optional(v.any()),
+});
+export type Refused = Infer<typeof errorValidator>;
+
+/** A record's receipt on its writer's admission row, until its device acknowledges it (§P6). */
+export const receiptValidator = v.object({
+  counter: v.number(),
+  claim: v.string(),
+  outcome: settledValidator,
+  seq: v.number(),
+  effects: v.optional(effectsValidator),
+  error: v.optional(errorValidator),
+});
+export type Receipt = Infer<typeof receiptValidator>;
+
+/**
  * A push's answer for one record (protocol §3.1): its settlement, or an answer that settles
  * nothing. `reclaimed` is a resend of a held or settled counter with another claim, which the
  * device takes as `EMBEDDED_REPLAY_RECLAIMED`; `acked` a counter its device already acknowledged;
  * `out-of-order` a counter past the next, which writes nothing and names `readyThrough`, from which
- * the device resends; `clock` a record minting below its replica's clock.
+ * the device resends; `clock` a record minting below its replica's clock, which names the clock the
+ * device's next record mints from.
  */
 export const answerValidator = v.object({
   outcome: v.union(
@@ -33,9 +71,23 @@ export const answerValidator = v.object({
   readyThrough: v.number(),
   /** The deployment's handle on a settled record (§2.3). */
   handle: v.optional(v.string()),
+  clock: v.optional(v.number()),
+  effects: v.optional(effectsValidator),
+  error: v.optional(errorValidator),
 });
 export type Answered = Infer<typeof answerValidator>;
 
-/** `B` as a push reads it, sealed for the push that compiles against it. */
-export const baseValidator = v.object({ text: v.string(), token: v.string(), needs: v.number() });
+/**
+ * `B` as a push reads it at seq `base`, sealed for the push that compiles against it: a text's
+ * value, or any other kind's whole state (`States`) and the repairs it made of the writer's
+ * earlier records.
+ */
+export const baseValidator = v.object({
+  base: v.number(),
+  text: v.optional(v.string()),
+  state: v.optional(v.bytes()),
+  fixes: v.optional(v.bytes()),
+  token: v.string(),
+  needs: v.number(),
+});
 export type Based = Infer<typeof baseValidator>;
