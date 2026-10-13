@@ -195,7 +195,6 @@ export type RunnerPath = Paths<
       | "changes"
       | "turns"
       | "connection"
-      | "field"
       | "close"
       | "invalidate"
       | "rerun"
@@ -204,19 +203,13 @@ export type RunnerPath = Paths<
   >
 >;
 
-type Call<
-  T,
-  P extends string,
-  Address extends unknown[] = [],
-> = P extends `${infer Head}.${infer Rest}`
+type Call<T, P extends string> = P extends `${infer Head}.${infer Rest}`
   ? Head extends keyof T
-    ? NonNullable<T[Head]> extends (at: infer At) => infer R
-      ? Call<R, Rest, [...Address, At]>
-      : Call<NonNullable<T[Head]>, Rest, Address>
+    ? Call<NonNullable<T[Head]>, Rest>
     : never
   : P extends keyof T
     ? NonNullable<T[P]> extends (...args: infer A) => Promise<infer R>
-      ? { args: [...Address, ...A]; result: R }
+      ? { args: A; result: R }
       : never
     : never;
 
@@ -225,11 +218,8 @@ export type RunnerCall<P extends RunnerPath> = Call<Runner, P>;
 
 /**
  * The paths a new owner may run again after the old one may already have run them. A mutation
- * carries its own id and replays through the ledger; `route` replays only for a query, which its
- * caller decides; the rest have side effects the ledger does not fence. Authoring reserves a
- * group counter and hands the encoded group back; nothing lands in the field until the runner
- * applies it through its own replay-safe mutation, and a reservation the dead owner made and
- * never answered is a permanent counter gap, which the protocol allows.
+ * carries its own id and replays through its receipt; a query, a flush and the identity reads and
+ * writes change nothing a second run would not. The rest have side effects nothing fences.
  */
 export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "identity.read",
