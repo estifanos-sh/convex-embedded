@@ -33,6 +33,23 @@ impl Json<'_> {
         }
     }
 
+    /// The size Convex measures the value at ([`value::Value::size`]), which bounds a function's
+    /// arguments.
+    pub(crate) fn measure(&self) -> usize {
+        match self {
+            Self::Value(value) => value.size(),
+            Self::Owned(value) => value.size(),
+            Self::Text(text) => 2 + text.len(),
+            Self::List(items) => 2 + items.iter().map(Self::measure).sum::<usize>(),
+            Self::Object(fields) => {
+                2 + fields
+                    .iter()
+                    .map(|(key, field)| key.len() + 1 + field.measure())
+                    .sum::<usize>()
+            }
+        }
+    }
+
     pub(crate) fn write(&self, out: &mut String) {
         match self {
             Self::Value(value) => storage::json::write(value, out),

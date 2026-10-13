@@ -68,6 +68,21 @@ pub struct Flight {
     pub unsent: Vec<u64>,
 }
 
+/// A field the store holds under a capability a page disclosed: where it is filed, its name on
+/// the wire and its kind, the seq it holds, and the capability of `due`, the newest seq a page
+/// disclosed, which its feed reads under.
+#[derive(Clone, Debug)]
+pub struct Disclosed {
+    pub table: String,
+    pub row: String,
+    pub field: String,
+    pub name: Vec<u8>,
+    pub kind: Kind,
+    pub seq: u64,
+    pub due: u64,
+    pub cap: [u8; 16],
+}
+
 /// A record the replica holds unresolved: the mutation it is the record of, the record as it was
 /// last sent or authored, and whether its push has answered it (a merged record stays until the
 /// feed brings its entries).

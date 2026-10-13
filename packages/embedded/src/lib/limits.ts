@@ -16,6 +16,7 @@ export const LIMITS = {
   bytesWritten: 16777216,
   functionsScheduled: 1000,
   scheduledArgumentBytes: 16777216,
+  functionArgumentBytes: 16777216,
   searchResults: 1024,
   searchFilters: 8,
   groupCommands: 256,

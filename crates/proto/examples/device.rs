@@ -130,6 +130,7 @@ impl Device {
             &[(*field, Value::String(written))],
         )?;
         fields.batch()?;
+        fields.send(counter)?;
         self.maintain()?;
         // The harness names each keystroke's base by its record's write of the field: one that
         // changes nothing travels as a write of no edits, as the prototype's device sent it.

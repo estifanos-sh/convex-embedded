@@ -15,11 +15,12 @@
 //! and per identity, the replica's records not yet resolved, `[FieldRecords][counter]`, and the
 //! replica itself, `[FieldReplica]`.
 
-use super::merge::Place;
+use super::documents::read_id;
+use super::merge::{FieldPlace, Place};
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
-use crate::fields::{Prefix, Stored, Unsent};
+use crate::fields::{Meta, Prefix, Stored, Unsent};
 
 #[cold]
 #[inline(never)]
@@ -47,6 +48,32 @@ impl Keys<'_> {
             pending: at(Table::FieldPending)?,
             anchor: at(Table::FieldAnchor)?,
         })
+    }
+
+    /// Every field `identity` keeps a meta for, with its table, row and field.
+    pub(crate) fn field_metas(
+        &self,
+        identity: &str,
+    ) -> Result<Vec<(FieldPlace, Meta)>, StorageError> {
+        let prefix = self.scoped(Table::FieldMeta, identity)?;
+        let keys = self;
+        let mut out = Vec::new();
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, value| {
+                let table = keys.table_of(&mut fields)?;
+                let row = read_id(&mut fields, &table)?;
+                let field = keys.field_of(&mut fields)?;
+                let meta =
+                    Meta::decode(value).map_err(|refusal| corrupt("a field's meta", &refusal))?;
+                out.push(((table, row, field), meta));
+                Ok(true)
+            },
+        )?;
+        Ok(out)
     }
 
     fn field_record_key(&self, identity: &str, counter: u64) -> Result<Vec<u8>, StorageError> {

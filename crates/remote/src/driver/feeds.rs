@@ -1,7 +1,7 @@
 //! The feed lane (protocol §3.4, §3.6): one `embedded:pull` subscription per collaborative field
-//! a page discloses, keyed by the `{seq, cap}` it disclosed, whose answers the device's field
-//! store applies; and the snapshot a field installs when its feed cannot continue the seq the
-//! device holds.
+//! a held page discloses, keyed by the `{seq, cap}` it disclosed, whose answers the device's field
+//! store applies; the snapshot a field installs when its feed cannot continue the seq the device
+//! holds; and the release of a field once no held page discloses it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -51,12 +51,14 @@ impl Place {
 }
 
 /// One field the device holds: where, the seq it holds, the newest capability a disclosure or
-/// answer handed it, and its feed's subscription while it follows it.
+/// answer handed it, its feed's subscription while it follows it, and how many held pages
+/// disclose it.
 struct Feed {
     place: Place,
     seq: u64,
     capability: Capability,
     subscriber: Option<SubscriberId>,
+    holders: usize,
 }
 
 /// A field as a page disclosed it, held by the store.
@@ -65,6 +67,12 @@ struct Held {
     feed: Feed,
 }
 
+/// The holder the fields the store held at open stand under until every page it held then has
+/// landed again: no page's store subscription is empty.
+const RESTORED: &str = "";
+
+/// The feeds a replica follows: a field is held exactly while a held page discloses it (Pages,
+/// "Held"), or, past that, while a record of this replica is still pending in it.
 #[derive(Default)]
 pub(crate) struct Feeds {
     /// Every field the device holds, by `fieldRef`.
@@ -75,6 +83,15 @@ pub(crate) struct Feeds {
     /// The fields whose feed cannot continue the seq the device holds: each installs a snapshot.
     due: BTreeSet<String>,
     installing: bool,
+    /// The fields each page's last landed write discloses, by the page's store subscription.
+    pages: BTreeMap<String, BTreeSet<String>>,
+    /// The pages the store held at open that have not landed a write since.
+    restoring: BTreeSet<String>,
+    /// Fields no held page discloses that a record of this replica is still pending in: each
+    /// is followed until its records resolve, then released.
+    draining: BTreeSet<String>,
+    /// The identity partition the feeds were rebuilt in from the store, once they were.
+    partition: Option<String>,
 }
 
 impl Feeds {
@@ -89,15 +106,89 @@ impl Feeds {
         !self.due.is_empty()
     }
 
-    /// The fields a page that landed discloses: each held in the store at the seq and under the
-    /// capability the page disclosed, and followed from the seq the store holds it at. A field
-    /// the device holds nothing of while the page discloses a later seq installs a snapshot of
-    /// the head rather than read the whole log, a plain text's; any other kind reads its feed.
+    /// Rebuilds the feeds, once per partition, from what the store holds: every field it keeps
+    /// under a page's capability is followed again, held until every page the store held at open
+    /// has landed again and so disclosed what it still does.
+    pub(crate) fn restore(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
+        let mut tick = RemoteTick::default();
+        if self.partition.is_some() {
+            return Ok(tick);
+        }
+        let (partition, pages, disclosed) = session.store.read(|store| {
+            let pages = store
+                .remote()
+                .held()
+                .list()?
+                .into_iter()
+                .map(|page| page.subscription)
+                .collect::<BTreeSet<_>>();
+            Ok((store.identity().key(), pages, store.fields().list()?))
+        })?;
+        self.partition = Some(partition);
+        self.restoring = pages;
+        let mut restored = BTreeSet::new();
+        for field in disclosed {
+            let reference = String::from_utf8_lossy(&field.name).into_owned();
+            let feed = Feed {
+                place: Place {
+                    table: field.table,
+                    row: field.row,
+                    field: field.field,
+                    reference: reference.clone(),
+                    kind: field.kind,
+                },
+                seq: field.seq,
+                capability: Capability {
+                    seq: field.due,
+                    cap: value::Hex::encode(&field.cap),
+                },
+                subscriber: None,
+                holders: 0,
+            };
+            self.held.entry(reference.clone()).or_insert(feed);
+            restored.insert(reference);
+        }
+        self.adopt(session, &mut tick, RESTORED, restored)?;
+        if self.restoring.is_empty() {
+            self.adopt(session, &mut tick, RESTORED, BTreeSet::new())?;
+        }
+        Ok(tick)
+    }
+
+    /// The session's identity negotiation moved the store to `partition`: the feeds of the one it
+    /// left end, and are rebuilt from the store in the new one.
+    pub(crate) fn moved(&mut self, session: &mut Session, partition: &str) {
+        if self
+            .partition
+            .as_deref()
+            .is_none_or(|held| held == partition)
+        {
+            return;
+        }
+        for feed in std::mem::take(&mut self.held).into_values() {
+            if let Some(subscriber) = feed.subscriber {
+                session.base.unsubscribe(subscriber);
+            }
+        }
+        *self = Self {
+            seen: self.seen,
+            ..Self::default()
+        };
+    }
+
+    /// A page write under the store subscription `page` landed: the fields it discloses are each
+    /// held in the store at the seq and under the capability the page disclosed, and followed
+    /// from the seq the store holds it at, and the ones its last landed write disclosed that it
+    /// no longer does lose it as a holder. A field the device holds nothing of while the page
+    /// discloses a later seq installs a snapshot of the head rather than read the whole log, a
+    /// plain text's; any other kind reads its feed.
     pub(crate) fn disclose(
         &mut self,
         session: &mut Session,
+        page: &str,
         merges: Vec<PullMerge>,
-    ) -> RemoteResult<()> {
+    ) -> RemoteResult<RemoteTick> {
+        let mut tick = self.restore(session)?;
         let disclosed = merges
             .into_iter()
             .filter_map(|merge| {
@@ -105,56 +196,149 @@ impl Feeds {
                 Some((merge, capability))
             })
             .collect::<Vec<_>>();
-        if disclosed.is_empty() {
-            return Ok(());
-        }
-        let held = session.store.write(move |store| {
-            disclosed
-                .into_iter()
-                .map(|(merge, capability)| {
-                    let place = Place {
-                        row: local_id_of(store, &merge.table, &merge.id)?,
-                        kind: store.fields().kind(&merge.table, &merge.field)?,
-                        table: merge.table,
-                        field: merge.field,
-                        reference: merge.reference,
-                    };
-                    let seq =
-                        store
-                            .fields()
-                            .hold(&place.field(), capability.seq, capability.bytes())?;
-                    Ok(Held {
-                        reference: place.reference.clone(),
-                        feed: Feed {
-                            place,
-                            seq,
-                            capability,
-                            subscriber: None,
-                        },
+        let held = if disclosed.is_empty() {
+            Vec::new()
+        } else {
+            session.store.write(move |store| {
+                disclosed
+                    .into_iter()
+                    .map(|(merge, capability)| {
+                        let place = Place {
+                            row: local_id_of(store, &merge.table, &merge.id)?,
+                            kind: store.fields().kind(&merge.table, &merge.field)?,
+                            table: merge.table,
+                            field: merge.field,
+                            reference: merge.reference,
+                        };
+                        let seq = store.fields().hold(
+                            &place.field(),
+                            capability.seq,
+                            capability.bytes(),
+                        )?;
+                        Ok(Held {
+                            reference: place.reference.clone(),
+                            feed: Feed {
+                                place,
+                                seq,
+                                capability,
+                                subscriber: None,
+                                holders: 0,
+                            },
+                        })
                     })
-                })
-                .collect::<RemoteResult<Vec<_>>>()
-        })?;
+                    .collect::<RemoteResult<Vec<_>>>()
+            })?
+        };
+        let mut references = BTreeSet::new();
         for Held { reference, feed } in held {
-            if let Some(known) = self.held.get_mut(&reference) {
-                if feed.capability.seq > known.capability.seq {
-                    known.capability = feed.capability;
+            references.insert(reference.clone());
+            match self.held.get_mut(&reference) {
+                Some(known) => {
+                    if feed.capability.seq > known.capability.seq {
+                        known.capability = feed.capability;
+                    }
                 }
-                if known.subscriber.is_none() && !self.due.contains(&reference) {
-                    self.subscribe(session, &reference)?;
+                None => {
+                    self.held.insert(reference, feed);
                 }
+            }
+        }
+        self.adopt(session, &mut tick, page, references)?;
+        if self.restoring.remove(page) && self.restoring.is_empty() {
+            self.adopt(session, &mut tick, RESTORED, BTreeSet::new())?;
+        }
+        Ok(tick)
+    }
+
+    /// `page` now discloses `references`: each it newly discloses gains it as a holder, each it
+    /// no longer does loses it, and a field no page holds any more is released. Every field it
+    /// discloses that is not followed is followed again: a refused read waits for this.
+    fn adopt(
+        &mut self,
+        session: &mut Session,
+        tick: &mut RemoteTick,
+        page: &str,
+        references: BTreeSet<String>,
+    ) -> RemoteResult<()> {
+        let before = self.pages.remove(page).unwrap_or_default();
+        for reference in &references {
+            let Some(feed) = self.held.get_mut(reference) else {
+                continue;
+            };
+            if !before.contains(reference) {
+                feed.holders += 1;
+                self.draining.remove(reference);
+            }
+            if feed.subscriber.is_some() || self.due.contains(reference) {
                 continue;
             }
-            let install =
-                feed.seq == 0 && feed.capability.seq > 0 && matches!(feed.place.kind, Kind::Text);
-            self.held.insert(reference.clone(), feed);
-            if install {
-                self.due.insert(reference);
+            if feed.seq == 0 && feed.capability.seq > 0 && matches!(feed.place.kind, Kind::Text) {
+                self.due.insert(reference.clone());
             } else {
-                self.subscribe(session, &reference)?;
+                self.subscribe(session, reference)?;
             }
         }
+        for reference in before.difference(&references) {
+            let Some(feed) = self.held.get_mut(reference) else {
+                continue;
+            };
+            feed.holders = feed.holders.saturating_sub(1);
+            if feed.holders == 0 {
+                self.release(session, tick, reference)?;
+            }
+        }
+        if !references.is_empty() {
+            self.pages.insert(page.to_owned(), references);
+        }
         Ok(())
+    }
+
+    /// A field no held page discloses leaves the device with its feed (the Held law), unless a
+    /// record of this replica is still pending in it: that one is followed until its records
+    /// resolve, so a merged record's entries still come back.
+    fn release(
+        &mut self,
+        session: &mut Session,
+        tick: &mut RemoteTick,
+        reference: &str,
+    ) -> RemoteResult<()> {
+        let Some(feed) = self.held.get(reference) else {
+            return Ok(());
+        };
+        let place = feed.place.clone();
+        let released = session
+            .store
+            .write(move |store| Ok(store.fields().release(&place.field())?))?;
+        if !released {
+            self.draining.insert(reference.to_owned());
+            return Ok(());
+        }
+        self.unsubscribe(session, reference);
+        self.due.remove(reference);
+        self.draining.remove(reference);
+        if let Some(feed) = self.held.remove(reference) {
+            tick.row(feed.place.changed());
+        }
+        Ok(())
+    }
+
+    /// Releases each field held only for its pending records whose records have resolved: after
+    /// a push settled records, or a feed or snapshot resolved some of `reference`'s.
+    pub(crate) fn drain(
+        &mut self,
+        session: &mut Session,
+        reference: Option<&str>,
+    ) -> RemoteResult<RemoteTick> {
+        let mut tick = RemoteTick::default();
+        let draining = match reference {
+            Some(reference) if self.draining.contains(reference) => vec![reference.to_owned()],
+            Some(_) => Vec::new(),
+            None => self.draining.iter().cloned().collect(),
+        };
+        for reference in draining {
+            self.release(session, &mut tick, &reference)?;
+        }
+        Ok(tick)
     }
 
     /// Follow `reference`'s feed from the seq the device holds, under its newest capability.
@@ -248,11 +432,14 @@ impl Feeds {
             .store
             .write(move |store| Ok(store.fields().answer(&place.field(), &entries)?))?;
         match applied {
-            Fed::Applied { seq, .. } => {
+            Fed::Applied { seq, own } => {
                 if seq > feed.seq {
                     feed.seq = seq;
                     tick.row(feed.place.changed());
                     self.subscribe(session, reference)?;
+                }
+                if !own.is_empty() {
+                    tick.merge(self.drain(session, Some(reference))?);
                 }
             }
             Fed::Gap { .. } => {
@@ -288,6 +475,7 @@ impl Feeds {
                     tick.merge(installed);
                     self.due.remove(&reference);
                     self.subscribe(session, &reference)?;
+                    tick.merge(self.drain(session, Some(&reference))?);
                 }
                 Err(error) if error.is_transient() => return Ok(tick),
                 Err(error) => {

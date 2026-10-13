@@ -282,6 +282,8 @@ pub struct RemoteDriver {
 
 impl RemoteDriver {
     fn require_attempts_resolved(&mut self) -> RemoteResult<()> {
+        let restored = self.subscriptions.feeds.restore(&mut self.session)?;
+        self.session.carry_tick(restored);
         if self.attempts_checked {
             return Ok(());
         }
@@ -922,11 +924,16 @@ impl RemoteDriver {
             }
             (_, applied) => applied,
         };
-        let (tick, disclosed) = self.subscriptions.complete_write(applied)?;
-        // The fields the landed page discloses are held, and followed, once its rows are.
-        self.subscriptions
-            .feeds
-            .disclose(&mut self.session, disclosed)?;
+        let (mut tick, disclosed) = self.subscriptions.complete_write(applied)?;
+        // The fields the landed page discloses are held, and followed, once its rows are; those
+        // it no longer discloses are released once no other held page does.
+        if let (Some(page), Some(disclosed)) = (&subscription, disclosed) {
+            tick.merge(
+                self.subscriptions
+                    .feeds
+                    .disclose(&mut self.session, page, disclosed)?,
+            );
+        }
         // A file the page left waiting is read on the next turn, which nothing else may announce.
         if downloads {
             let now = self.session.clock.monotonic_ms();
@@ -1045,7 +1052,11 @@ impl RemoteDriver {
     /// not continue, then let the push lane send its next batch, timed on the tick.
     async fn settle_and_dispatch(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         let started = self.session.clock.monotonic_ms();
-        tick.merge(self.pushes.settle(&mut self.session)?);
+        let pushed = self.pushes.settle(&mut self.session)?;
+        if pushed.push_accepted + pushed.push_failed > 0 {
+            tick.merge(self.subscriptions.feeds.drain(&mut self.session, None)?);
+        }
+        tick.merge(pushed);
         tick.merge(self.subscriptions.feeds.take_up(&mut self.session)?);
         let settled = self.session.clock.monotonic_ms();
         tick.settle_ms += settled.saturating_sub(started);
@@ -1142,7 +1153,13 @@ impl RemoteDriver {
             RemoteCommand::Identity { response } => {
                 let identity: rows::Step<'_, session::AcceptedIdentity> =
                     Box::pin(self.session.identity(&mut self.pushes));
-                response.send(identity.await).ok();
+                let identity = identity.await;
+                if let Ok(accepted) = &identity {
+                    self.subscriptions
+                        .feeds
+                        .moved(&mut self.session, &accepted.identity_key);
+                }
+                response.send(identity).ok();
             }
             RemoteCommand::Close { response } => {
                 let closed: rows::Step<'_, ()> = Box::pin(self.close());

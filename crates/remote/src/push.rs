@@ -136,25 +136,6 @@ impl PushEnvelope {
     /// claim names, the replica's merged records still `pending` (what each field's `B` folds on),
     /// the rows its run read and wrote, by hosted id, and the seq each field it wrote stood on.
     pub(crate) fn pushed<'a>(&'a self, record: &Record, pending: &[u64]) -> Json<'a> {
-        let rows = |rows: Vec<(&'a str, &'a str)>| {
-            Json::List(
-                rows.into_iter()
-                    .map(|(table, row_id)| {
-                        Json::Object(vec![
-                            ("table", Json::Text(table)),
-                            ("rowId", Json::Text(row_id)),
-                        ])
-                    })
-                    .collect(),
-            )
-        };
-        let ordinals = |count: usize| {
-            Json::List(
-                (0..count)
-                    .map(|at| Json::Object(vec![("ordinal", Json::Owned(ordinal(at)))]))
-                    .collect(),
-            )
-        };
         let written = self
             .after_images
             .iter()
@@ -181,20 +162,13 @@ impl PushEnvelope {
                 ])
             })
             .collect();
-        Json::Object(vec![
-            ("functionName", Json::Text(&self.function)),
+        let mut fields = self.named(record, pending);
+        fields.extend([
             ("args", Json::Value(&self.args)),
-            ("record", Json::Owned(Value::Bytes(record.encode()))),
-            ("logicalFingerprint", Json::Text(&self.logical_fingerprint)),
             (
                 "idPaths",
                 Json::List(self.id_paths.iter().map(|path| Json::Text(path)).collect()),
             ),
-            (
-                "mutationTime",
-                Json::Owned(Value::Float64(self.mutation_time_hlc)),
-            ),
-            ("randomSeed", Json::Text(&self.rng_seed)),
             (
                 "inserts",
                 Json::List(
@@ -216,6 +190,60 @@ impl PushEnvelope {
                         .collect(),
                 ),
             ),
+            ("reads", rows(read)),
+            ("bases", Json::List(bases)),
+            ("written", rows(written)),
+        ]);
+        Json::Object(fields)
+    }
+
+    /// The entry of a record no call can carry: a call carrying it alone measures `bytes`, past
+    /// Convex's argument bound. It names the record's counter and first clock and the mutation,
+    /// with no edits, arguments or effects, and `oversize`, which the deployment answers
+    /// `limitExceeded` in Convex's words, spending the counter, so the device archives the record
+    /// as it archives any refusal.
+    pub(crate) fn oversize<'a>(
+        &'a self,
+        record: &Record,
+        pending: &[u64],
+        bytes: usize,
+    ) -> Json<'a> {
+        let header = Record {
+            counter: record.counter,
+            clock: record.clock,
+            fields: Vec::new(),
+        };
+        let mut fields = self.named(&header, pending);
+        fields.extend([
+            ("args", Json::Owned(Value::Object(value::Object::default()))),
+            ("idPaths", Json::List(Vec::new())),
+            ("inserts", Json::List(Vec::new())),
+            ("schedules", Json::List(Vec::new())),
+            ("uploads", Json::List(Vec::new())),
+            ("revisionCheckpoints", Json::List(Vec::new())),
+            ("reads", Json::List(Vec::new())),
+            ("bases", Json::List(Vec::new())),
+            ("written", Json::List(Vec::new())),
+            (
+                "oversize",
+                Json::Owned(count(u64::try_from(bytes).unwrap_or(u64::MAX))),
+            ),
+        ]);
+        Json::Object(fields)
+    }
+
+    /// What every entry of the record carries: the function, the record's bytes, the mutation's
+    /// fingerprint, time and seed, and the records `pending` before it.
+    fn named<'a>(&'a self, record: &Record, pending: &[u64]) -> Vec<(&'static str, Json<'a>)> {
+        vec![
+            ("functionName", Json::Text(&self.function)),
+            ("record", Json::Owned(Value::Bytes(record.encode()))),
+            ("logicalFingerprint", Json::Text(&self.logical_fingerprint)),
+            (
+                "mutationTime",
+                Json::Owned(Value::Float64(self.mutation_time_hlc)),
+            ),
+            ("randomSeed", Json::Text(&self.rng_seed)),
             (
                 "pending",
                 Json::List(
@@ -225,11 +253,31 @@ impl PushEnvelope {
                         .collect(),
                 ),
             ),
-            ("reads", rows(read)),
-            ("bases", Json::List(bases)),
-            ("written", rows(written)),
-        ])
+        ]
     }
+}
+
+/// Rows as an entry names them, by table and hosted id.
+fn rows<'a>(rows: Vec<(&'a str, &'a str)>) -> Json<'a> {
+    Json::List(
+        rows.into_iter()
+            .map(|(table, row_id)| {
+                Json::Object(vec![
+                    ("table", Json::Text(table)),
+                    ("rowId", Json::Text(row_id)),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// One ordinal a scheduled function or upload URL its run made.
+fn ordinals<'a>(count: usize) -> Json<'a> {
+    Json::List(
+        (0..count)
+            .map(|at| Json::Object(vec![("ordinal", Json::Owned(ordinal(at)))]))
+            .collect(),
+    )
 }
 
 /// A batch call's arguments: `embedded:push`'s `{ request }`, the replica's records in counter
@@ -243,19 +291,31 @@ pub(crate) struct Batch<'a> {
     pub records: Vec<Json<'a>>,
 }
 
-impl Batch<'_> {
-    pub(crate) fn args(self) -> SerializedArgs {
+impl<'a> Batch<'a> {
+    fn request(self) -> Json<'a> {
         let acked = self.acked.map_or(Value::Float64(-1.0), count);
-        let request = Json::Object(vec![
-            ("kind", Json::Text("batch")),
-            ("deployment", Json::Text(self.deployment)),
-            ("replicaId", Json::Text(self.replica.as_str())),
-            ("runtime", Json::Owned(self.runtime.value())),
-            ("acked", Json::Owned(acked)),
-            ("records", Json::List(self.records)),
-        ]);
+        Json::Object(vec![(
+            "request",
+            Json::Object(vec![
+                ("kind", Json::Text("batch")),
+                ("deployment", Json::Text(self.deployment)),
+                ("replicaId", Json::Text(self.replica.as_str())),
+                ("runtime", Json::Owned(self.runtime.value())),
+                ("acked", Json::Owned(acked)),
+                ("records", Json::List(self.records)),
+            ]),
+        )])
+    }
+
+    /// The call's arguments as Convex measures them against its bound: the arguments array and
+    /// the request in it. Each record adds its entry's [`Json::measure`] to it.
+    pub(crate) fn measure(self) -> usize {
+        2 + self.request().measure()
+    }
+
+    pub(crate) fn args(self) -> SerializedArgs {
         // The wire carries a function's arguments `{ request }` as a one-element array.
-        let json = Json::Object(vec![("request", request)]);
+        let json = self.request();
         let mut out = String::with_capacity(json.size() + 2);
         out.push('[');
         json.write(&mut out);

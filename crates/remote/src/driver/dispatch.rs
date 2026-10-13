@@ -37,16 +37,26 @@ struct Call {
     answers: Option<VecDeque<RecordAnswer>>,
 }
 
+/// One queued mutation the next call carries: its record, the replica's records before it still
+/// pending, which `B` folds on, and, for a record no call can carry, what a call carrying it
+/// alone measures.
+struct Ready {
+    envelope: PushEnvelope,
+    record: Record,
+    pending: Vec<u64>,
+    oversize: Option<usize>,
+}
+
 /// What the store holds to send now.
 enum Next {
     /// A merged record awaits its entries through the feed: the next batch is authored once
-    /// they are back, on the view they make.
+    /// they are back, on the view they make. Or the queue's front waits for its upload.
     Hold,
     /// No mutation is queued.
     Drained,
-    /// Each queued mutation with its record, and the replica's records before it still pending,
-    /// which `B` folds on.
-    Send(Vec<(PushEnvelope, Record, Vec<u64>)>),
+    /// The queued mutations the next call carries, oldest first, and whether Convex's bounds on
+    /// one call (its arguments' bytes, an array's items) held back records that could go now.
+    Send { ready: Vec<Ready>, cut: bool },
 }
 
 #[derive(Default)]
@@ -240,26 +250,41 @@ impl PushLane {
         let writer = Writer::replica(session.config.deployment_url.origin(), replica.as_str());
         let remainder = self.remainder;
         let current = session.config.runtime.clone();
-        let ready = match session
+        let frame = Batch {
+            deployment: session.config.deployment_url.origin(),
+            replica: &replica,
+            runtime: &session.config.runtime,
+            acked: self.acked,
+            records: Vec::new(),
+        }
+        .measure();
+        let (ready, cut) = match session
             .store
-            .write(move |store| Self::next(store, writer, remainder, &current))?
+            .write(move |store| Self::next(store, writer, remainder, &current, frame))?
         {
             Next::Hold => return Ok(tick),
             Next::Drained => {
                 self.remainder = false;
                 return Ok(tick);
             }
-            Next::Send(ready) => ready,
+            Next::Send { ready, cut } => (ready, cut),
         };
         self.wait = None;
-        self.remainder = false;
-        let envelopes = ready
+        self.remainder = cut;
+        let ready = ready
             .into_iter()
-            .map(|(envelope, record, pending)| (Arc::new(envelope), record, pending))
+            .map(|ready| {
+                (
+                    Arc::new(ready.envelope),
+                    ready.record,
+                    ready.pending,
+                    ready.oversize,
+                )
+            })
             .collect::<Vec<_>>();
-        let sent = envelopes
+        let sent = ready
             .iter()
-            .map(|(envelope, record, _)| Sent {
+            .map(|(envelope, record, _, _)| Sent {
                 envelope: Arc::clone(envelope),
                 counter: record.counter,
             })
@@ -270,9 +295,12 @@ impl PushLane {
             replica: &replica,
             runtime: &session.config.runtime,
             acked: self.acked,
-            records: envelopes
+            records: ready
                 .iter()
-                .map(|(envelope, record, pending)| envelope.pushed(record, pending))
+                .map(|(envelope, record, pending, oversize)| match oversize {
+                    Some(bytes) => envelope.oversize(record, pending, *bytes),
+                    None => envelope.pushed(record, pending),
+                })
                 .collect(),
         }
         .args();
@@ -290,23 +318,29 @@ impl PushLane {
         Ok(tick)
     }
 
-    /// The batch the store holds: each queued mutation, oldest first, paired with its record by
-    /// the mutation id the record was authored under, and bound to the hosted ids the store
-    /// knows. The records are marked sent, those whose field moved authored again on the view as
-    /// it stands. A record naming a row an earlier record of the batch inserts, or a file whose
-    /// upload the store holds, ends the batch before it: it goes once those are mapped. A batch
-    /// is at most as long as one Convex array.
+    /// The batch the store holds: each queued mutation, oldest first, bound to the hosted ids
+    /// the store knows and paired with its record by the mutation id the record was authored
+    /// under, authored again where its field moved. A record naming a row an earlier record of the
+    /// batch inserts, or a file whose upload the store holds, ends the batch before it: it goes
+    /// once those are mapped. A batch holds as many records as one Convex array and as many as
+    /// the call's arguments hold within Convex's bound, `frame` being the call's without them; a
+    /// record that alone crosses it goes as its `oversize` entry. Only the records the call carries
+    /// are marked sent: one held back is authored again when it goes.
     fn next(
         store: &EmbeddedStore,
         writer: Writer,
         remainder: bool,
         runtime: &RuntimeWireIdentity,
+        frame: usize,
     ) -> RemoteResult<Next> {
         let fields = store.fields();
         if !remainder && fields.records()?.iter().any(|authored| authored.answered) {
             return Ok(Next::Hold);
         }
-        let envelopes = store.remote().envelope().list(Limits::ARRAY_ITEMS)?;
+        let envelopes = store
+            .remote()
+            .envelope()
+            .list(Limits::ARRAY_ITEMS.saturating_add(1))?;
         if envelopes.is_empty() {
             return Ok(Next::Drained);
         }
@@ -319,6 +353,31 @@ impl PushLane {
                 ))
             }
         }
+        let mut cut = false;
+        let mut bound = Vec::with_capacity(envelopes.len());
+        for (at, queued) in envelopes.into_iter().enumerate() {
+            if at == Limits::ARRAY_ITEMS {
+                cut = true;
+                break;
+            }
+            let mut envelope = PushEnvelope::decode(queued)?;
+            if envelope.runtime.contract_id != runtime.contract_id {
+                return Err(RemoteError::DeploymentMismatch(format!(
+                    "queued mutation {} uses wire contract {} (this app uses {}); local data was preserved, so update the app before replaying it",
+                    envelope.mutation_id, envelope.runtime.contract_id, runtime.contract_id
+                )));
+            }
+            envelope.runtime.clone_from(runtime);
+            match bind(store, &mut envelope)? {
+                Bound::Ready => {}
+                Bound::Unresolved if bound.is_empty() => {}
+                Bound::Unresolved | Bound::Uploading => break,
+            }
+            bound.push(envelope);
+        }
+        if bound.is_empty() {
+            return Ok(Next::Hold);
+        }
         fields.batch()?;
         let mut pending = Vec::new();
         let mut unanswered = BTreeMap::new();
@@ -329,16 +388,10 @@ impl PushLane {
                 unanswered.insert(authored.mutation, authored.record);
             }
         }
-        let mut ready: Vec<(PushEnvelope, Record, Vec<u64>)> = Vec::with_capacity(envelopes.len());
-        for queued in envelopes {
-            let mut envelope = PushEnvelope::decode(queued)?;
-            if envelope.runtime.contract_id != runtime.contract_id {
-                return Err(RemoteError::DeploymentMismatch(format!(
-                    "queued mutation {} uses wire contract {} (this app uses {}); local data was preserved, so update the app before replaying it",
-                    envelope.mutation_id, envelope.runtime.contract_id, runtime.contract_id
-                )));
-            }
-            envelope.runtime.clone_from(runtime);
+        let room = Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(frame);
+        let mut used = 0;
+        let mut ready: Vec<Ready> = Vec::with_capacity(bound.len());
+        for envelope in bound {
             let record = unanswered.remove(&envelope.mutation_id).ok_or_else(|| {
                 RemoteError::Protocol(format!(
                     "queued mutation {} has no record: every replicated mutation authors one in \
@@ -348,26 +401,38 @@ impl PushLane {
             })?;
             if ready
                 .last()
-                .is_some_and(|(_, last, _)| last.counter >= record.counter)
+                .is_some_and(|last| last.record.counter >= record.counter)
             {
                 return Err(RemoteError::protocol(
                     "queued mutations' records are not in counter order",
                 ));
             }
-            match bind(store, &mut envelope)? {
-                Bound::Ready => {}
-                Bound::Unresolved if ready.is_empty() => {}
-                Bound::Unresolved | Bound::Uploading => break,
+            let mut bytes = envelope.pushed(&record, &pending).measure();
+            let mut oversize = None;
+            if used + bytes > room {
+                if !ready.is_empty() {
+                    cut = true;
+                    break;
+                }
+                oversize = Some(frame + bytes);
+                bytes = envelope
+                    .oversize(&record, &pending, frame + bytes)
+                    .measure();
             }
+            used += bytes;
             let before = pending.clone();
             pending.push(record.counter);
-            ready.push((envelope, record, before));
+            ready.push(Ready {
+                envelope,
+                record,
+                pending: before,
+                oversize,
+            });
         }
-        Ok(if ready.is_empty() {
-            Next::Hold
-        } else {
-            Next::Send(ready)
-        })
+        if let Some(last) = ready.last() {
+            fields.send(last.record.counter)?;
+        }
+        Ok(Next::Send { ready, cut })
     }
 }
 

@@ -34,6 +34,12 @@ export const LIMITS_DECLARATION = {
   bytesWritten: 16_777_216,
   functionsScheduled: 1000,
   scheduledArgumentBytes: 16_777_216,
+  /**
+   * The arguments one function call takes, as Convex measures them (convex-backend
+   * `common/src/knobs.rs` `FUNCTION_MAX_ARGS_SIZE`, checked on the arguments array's size in
+   * `udf/src/helpers.rs`): what bounds a device's batch push.
+   */
+  functionArgumentBytes: 16_777_216,
   /** The rows a search ranks and the filters it takes (convex-backend `MAX_CANDIDATE_REVISIONS`). */
   searchResults: 1024,
   searchFilters: 8,

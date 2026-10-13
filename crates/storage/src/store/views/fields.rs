@@ -2,7 +2,7 @@ use sequence::{Answer, Entry, Kind, Record, Writer};
 use value::Value;
 
 use super::scoped;
-use crate::fields::{Authored, Fed, Field, Flight, Replica, Shown};
+use crate::fields::{Authored, Disclosed, Fed, Field, Flight, Replica, Shown};
 use crate::store::StorageError;
 
 scoped! {
@@ -76,9 +76,29 @@ impl Fields<'_> {
         self.store.lock().fields_flight()
     }
 
-    /// Author on send (§4.4): every unsent record, oldest first, now sent.
+    /// Author on send (§4.4): every record not in flight, oldest first, authored again where its
+    /// field moved, as it would go now. None is marked sent: [`Self::send`] marks the prefix the
+    /// replica sends, and a record it holds back is authored again when it goes.
     pub fn batch(&self) -> Result<Vec<Record>, StorageError> {
         self.store.lock().fields_batch()
+    }
+
+    /// The replica sends the records [`Self::batch`] answered through counter `through`: each is
+    /// marked sent.
+    pub fn send(&self, through: u64) -> Result<(), StorageError> {
+        self.store.lock().fields_send(through)
+    }
+
+    /// Every field held under a capability a page disclosed, which the replica follows again
+    /// after a restart.
+    pub fn list(&self) -> Result<Vec<Disclosed>, StorageError> {
+        self.store.lock().fields_list()
+    }
+
+    /// Forgets a field no held page discloses any more: whether it left the store. One that this
+    /// replica's records are still pending in stays until they resolve.
+    pub fn release(&self, field: &Field<'_>) -> Result<bool, StorageError> {
+        self.store.lock().fields_release(field)
     }
 
     /// A push's answer for one record: a merge waits for the feed; Head, `none` and a refusal

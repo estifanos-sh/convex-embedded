@@ -27,7 +27,7 @@ pub use field::{
     MergeAuthorPlan, MergeFieldAuthorRequest, MergeObjectEntry, MergeRead, MergeReadAnswer,
     MergeReadMethod, MergeReadScalarId, MergeReadTextScalar, MergeToken, MergeValue,
 };
-pub use fields::{Authored, Fed, Field, Flight, Kinds, Replica, Shown};
+pub use fields::{Authored, Disclosed, Fed, Field, Flight, Kinds, Replica, Shown};
 pub use merge::protocol::ContainerKind;
 pub use merge::Refusal;
 pub use store::views::fields::Fields;

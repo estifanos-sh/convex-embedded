@@ -20,6 +20,7 @@ impl Limits {
     pub const BYTES_WRITTEN: usize = 16_777_216;
     pub const FUNCTIONS_SCHEDULED: usize = 1_000;
     pub const SCHEDULED_ARGUMENT_BYTES: usize = 16_777_216;
+    pub const FUNCTION_ARGUMENT_BYTES: usize = 16_777_216;
     pub const SEARCH_RESULTS: usize = 1_024;
     pub const SEARCH_FILTERS: usize = 8;
     pub const GROUP_COMMANDS: usize = 256;

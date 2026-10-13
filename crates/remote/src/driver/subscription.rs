@@ -286,11 +286,12 @@ impl PullLane {
         });
     }
 
-    /// The tick a page write's completion reports, and the fields the page it landed discloses.
+    /// The tick a page write's completion reports, and, when the write landed, the fields its
+    /// page discloses: none for a page that left, or holds no rows.
     pub(crate) fn complete_write(
         &mut self,
         apply: Result<storage::RemotePageWriteResult, storage::StorageError>,
-    ) -> RemoteResult<(RemoteTick, Vec<pull::PullMerge>)> {
+    ) -> RemoteResult<(RemoteTick, Option<Vec<pull::PullMerge>>)> {
         let active =
             self.writes.active.take().ok_or_else(|| {
                 RemoteError::protocol("remote write completed without active work")
@@ -305,7 +306,7 @@ impl PullLane {
             {
                 let mut tick = RemoteTick::default();
                 tick.diagnostic(RemoteError::from(error).describe());
-                return Ok((tick, Vec::new()));
+                return Ok((tick, None));
             }
             Err(error) => return Err(error.into()),
         };
@@ -327,13 +328,6 @@ impl PullLane {
         if let Some(key) = apply.result_changed {
             tick.result(key);
         }
-        Ok((
-            tick,
-            if apply.stale {
-                Vec::new()
-            } else {
-                active.fields
-            },
-        ))
+        Ok((tick, (!apply.stale).then_some(active.fields)))
     }
 }

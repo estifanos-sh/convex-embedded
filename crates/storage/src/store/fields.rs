@@ -4,7 +4,7 @@
 //! fails or a page it answers does not hold, which drops it, so the next use reads it again from
 //! what the store committed.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
@@ -14,8 +14,8 @@ use value::Value;
 use super::Txn;
 use crate::error::StorageError;
 use crate::fields::{
-    Authored, Fed, Field, Flight, Held, Kinds, Meta, Prefix, Renames, Replica, Shown, Status,
-    Unsent, Writes,
+    Authored, Disclosed, Fed, Field, Flight, Held, Kinds, Meta, Prefix, Renames, Replica, Shown,
+    Status, Unsent, Writes,
 };
 use crate::keyspace::merge::Place;
 use crate::keyspace::Keys;
@@ -210,7 +210,11 @@ impl Txn<'_> {
                 .held(&key)
                 .ok_or_else(|| broken("a field just opened"))?;
             let meta = held.meta_mut();
-            meta.cap = cap.or(meta.cap);
+            // The capability kept is the one of the newest seq disclosed, which a feed reads
+            // under after a restart.
+            if seq >= meta.due {
+                meta.cap = cap.or(meta.cap);
+            }
             meta.due = meta.due.max(seq);
             meta.ready |= meta.seq >= meta.due;
             let at = meta.seq;
@@ -386,13 +390,15 @@ impl Txn<'_> {
         })
     }
 
-    /// Author on send (§4.4): every record not in flight, oldest first, now sent. One answered
-    /// `OutOfOrder` or `Clock` goes again as it stands. One never sent stands on the seq its
-    /// fields hold now; when its field moved under it (another writer's entry merged since it
-    /// was authored), it is authored again on the overlay as it stands, with every record after
-    /// it, their clocks minted again in order from its own, when each of them writes only plain
-    /// texts, whose ids no handler reads; otherwise each keeps the seq it was authored on, and
-    /// the deployment rebuilds its base there.
+    /// Author on send (§4.4): every record not in flight, oldest first, as it would go now; none
+    /// is marked sent, `fields_send` marks what the replica sends. One answered `OutOfOrder` or
+    /// `Clock` goes again as it stands. One never sent stands on the seq its fields hold now; when
+    /// its field moved under it (another writer's entry merged since it was authored), it is
+    /// authored again on the overlay as it stands, with every record after it, their clocks
+    /// minted again in order from its own, when each of them writes only plain texts, whose ids no
+    /// handler reads; otherwise each keeps the seq it was authored on, and the deployment rebuilds
+    /// its base there. A field stays moved while a record of it that was not authored again stands
+    /// unsent, so one the replica holds back is authored again, or keeps its seq, when it goes.
     pub(crate) fn fields_batch(&self) -> Result<Vec<Record>, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |txn, keys, touched| {
@@ -423,7 +429,9 @@ impl Txn<'_> {
                 .filter(|first| texts[*first..].iter().all(|text| *text));
             let mut clock = again.map(|first| unsent[first].record.clock);
             let mut staged = Writes::default();
-            let mut fields = BTreeSet::new();
+            // Each field a held record writes, and whether one of them still stands on a view the
+            // field has moved past.
+            let mut fields = BTreeMap::<Owned, bool>::new();
             let mut batch = Vec::with_capacity(unsent.len());
             for (at, mut unsent) in unsent.into_iter().enumerate() {
                 let counter = unsent.record.counter;
@@ -445,7 +453,7 @@ impl Txn<'_> {
                     }
                     write.cap = field.meta().cap;
                     if held {
-                        fields.insert(place.clone());
+                        *fields.entry(place.clone()).or_default() |= moved[at] && !rewrite;
                     }
                 }
                 if rewrite {
@@ -453,24 +461,120 @@ impl Txn<'_> {
                     clock = Some(end);
                     replica.clock = replica.clock.max(end);
                 }
-                unsent.status = Status::Sent;
                 keys.field_record_write(&identity, &unsent)?;
                 batch.push(unsent.record);
             }
-            for place in &fields {
+            for (place, stale) in &fields {
                 let prefix = Self::prefix(keys, &identity, Self::borrowed(place))?;
                 if let Some(held) =
                     txn.take(keys, touched, &identity, Self::borrowed(place), &prefix)?
                 {
                     let meta = held.meta_mut();
-                    meta.moved = false;
-                    meta.unsent = 0;
+                    meta.moved &= *stale;
                     held.finish(&prefix, &mut staged);
                 }
             }
             staged.apply(keys);
             keys.field_replica_write(&identity, &replica)?;
             Ok(batch)
+        })
+    }
+
+    /// The replica sends its records through counter `through`, as `fields_batch` last answered
+    /// them: each is marked sent, and stops counting as unsent in the fields it writes. A field
+    /// with no unsent record left is no longer moved.
+    pub(crate) fn fields_send(&self, through: u64) -> Result<(), StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |txn, keys, touched| {
+            let mut staged = Writes::default();
+            let mut fields = BTreeMap::<Owned, u32>::new();
+            for mut unsent in keys.field_records(&identity, 0)? {
+                if unsent.record.counter > through {
+                    break;
+                }
+                if unsent.status == Status::Sent {
+                    continue;
+                }
+                if unsent.status == Status::Held {
+                    for place in &unsent.places {
+                        *fields.entry(place.clone()).or_default() += 1;
+                    }
+                }
+                unsent.status = Status::Sent;
+                keys.field_record_write(&identity, &unsent)?;
+            }
+            for (place, sent) in &fields {
+                let prefix = Self::prefix(keys, &identity, Self::borrowed(place))?;
+                if let Some(held) =
+                    txn.take(keys, touched, &identity, Self::borrowed(place), &prefix)?
+                {
+                    let meta = held.meta_mut();
+                    meta.unsent = meta.unsent.saturating_sub(*sent);
+                    if meta.unsent == 0 {
+                        meta.moved = false;
+                    }
+                    held.finish(&prefix, &mut staged);
+                }
+            }
+            staged.apply(keys);
+            Ok(())
+        })
+    }
+
+    /// Every field this partition holds under a page's capability: where it is filed, its name
+    /// and kind, the seq it holds, and the capability of the newest seq a page disclosed.
+    pub(crate) fn fields_list(&self) -> Result<Vec<Disclosed>, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| {
+            Ok(keys
+                .field_metas(&identity)?
+                .into_iter()
+                .filter_map(|((table, row, field), meta)| {
+                    Some(Disclosed {
+                        table,
+                        row,
+                        field,
+                        cap: meta.cap?,
+                        due: meta.due,
+                        seq: meta.seq,
+                        kind: meta.kind,
+                        name: meta.name,
+                    })
+                })
+                .collect())
+        })
+    }
+
+    /// Forgets a field no held page discloses any more (the Held law): its meta, pages, copy,
+    /// events, state and records leave the store, and the after-images of its refused writes
+    /// stay. A field one of this replica's records is still pending in is kept, and answers
+    /// `false`: it is released once they resolve.
+    pub(crate) fn fields_release(&self, field: &Field<'_>) -> Result<bool, StorageError> {
+        let identity = self.identity();
+        let place = Self::place(field);
+        self.fields_run(&mut |txn, keys, touched| {
+            let prefix = Self::prefix(keys, &identity, place)?;
+            let Some(held) = txn.take(keys, touched, &identity, place, &prefix)? else {
+                return Ok(true);
+            };
+            if held.records().count() > 0 {
+                return Ok(false);
+            }
+            touched.0.clear();
+            keys.delete(prefix.meta.clone());
+            for range in [
+                &prefix.pages,
+                &prefix.copy,
+                &prefix.events,
+                &prefix.state,
+                &prefix.rows,
+                &prefix.bases,
+                &prefix.pending,
+                &prefix.anchor,
+            ] {
+                keys.delete_range(range.clone(), Prefix::end(range));
+            }
+            Ok(true)
         })
     }
 
