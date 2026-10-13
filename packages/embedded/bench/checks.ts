@@ -180,6 +180,7 @@ type Report =
       errors: string[];
       /** The first archive that matched no image the device showed. */
       sample: string | undefined;
+      bounded: number;
     }
   | { done: "closed" };
 
@@ -249,6 +250,13 @@ async function device(index: number): Promise<void> {
   const len = (note: number) => Array.from(shown[note] ?? "").length;
   /** Every after-image this device showed, as many times as it showed it. */
   const images = new Map<string, number>();
+  /**
+   * Every row a `kinds` edit showed. A rejected revision holds the fields its write changed, so
+   * it matches a row that holds each of them as it does.
+   */
+  const rows: Record<string, unknown>[] = [];
+  /** Writes the device's own run refused as crossing a Convex bound, as the deployment would. */
+  let bounded = 0;
   const typeAll = async (startedAt: number) => {
     const born: [number, number][] = [];
     const removed: number[] = [];
@@ -282,10 +290,14 @@ async function device(index: number): Promise<void> {
           replica.mutation(kindsEdit, { run, kind, params }).then(
             (row) => {
               local.push(now() - arrived);
-              const after = image(row);
-              images.set(after, (images.get(after) ?? 0) + 1);
+              rows.push(row as Record<string, unknown>);
             },
-            (error: unknown) => void errors.push(String(error).slice(0, 200)),
+            (error: unknown) => {
+              // The mix nests a tree past Convex's 16 levels now and then: input the deployment
+              // refuses too, so a refusal of it is the product's answer, not a failure.
+              if (String(error).includes("too nested")) bounded += 1;
+              else errors.push(String(error).slice(0, 200));
+            },
           ),
         );
         continue;
@@ -350,7 +362,21 @@ async function device(index: number): Promise<void> {
     try {
       if (spec!.kinds) {
         values.push(JSON.stringify(await replica.query(kindsGet, { run })));
-        archives.push(...((await replica.query(kindsArchive, { run })) as unknown[]).map(image));
+        for (const value of (await replica.query(kindsArchive, { run })) as Record<
+          string,
+          unknown
+        >[]) {
+          archived += 1;
+          const keys = Object.keys(value);
+          const at = rows.findIndex((row) =>
+            keys.every((key) => image(row[key]) === image(value[key])),
+          );
+          if (at >= 0) rows.splice(at, 1);
+          else {
+            unmatched += 1;
+            sample ??= image(value).slice(0, 300);
+          }
+        }
       } else
         for (const note of into) {
           values.push((await replica.query(text, { id: ids[note]! })) as string);
@@ -367,7 +393,7 @@ async function device(index: number): Promise<void> {
         if (sample === undefined) sample = archivedText.slice(0, 300);
       } else images.set(archivedText, held - 1);
     }
-    send({ done: "shown", values, archived, unmatched, errors, sample });
+    send({ done: "shown", values, archived, unmatched, errors, sample, bounded });
   };
   process.on("message", (order: Order) => {
     void (async () => {
@@ -609,6 +635,7 @@ async function parent(): Promise<void> {
       ...(report.sample === undefined ? {} : { unmatchedSample: report.sample }),
       errors: [...typed[index]!.errors, ...report.errors].slice(0, 3),
       localErrors: typed[index]!.errors.length,
+      bounded: report.bounded,
       ...(settled[index]!.idle ? {} : { state: settled[index]!.state }),
     };
   });
