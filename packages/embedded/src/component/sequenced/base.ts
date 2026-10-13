@@ -1,10 +1,10 @@
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Hasher, Hex } from "../../lib/digest";
 import { Keyed } from "../../lib/domain";
-import { scalars } from "../../sequence/proto/delta";
-import { Writer } from "../../sequence/proto/id";
-import { Record } from "../../sequence/proto/op";
-import { type Pending, Push } from "../../sequence/proto/push";
+import { scalars } from "../../sequence/text/delta";
+import { Writer } from "../../sequence/id";
+import { Record } from "../../sequence/text/push";
+import { type Pending, Push } from "../../sequence/text/push";
 import type { QueryCtx } from "../server";
 import type { Based } from "./answers";
 import { Bytes } from "./bytes";

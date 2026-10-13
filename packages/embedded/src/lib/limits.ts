@@ -24,6 +24,7 @@ export const LIMITS = {
   witnessChanges: 1024,
   mergeWitnesses: 8192,
   fieldDepth: 16,
+  recordCommands: 256,
   sequencerBatch: 32,
   sequencerListing: 1024,
   sequencerRelay: 2000,

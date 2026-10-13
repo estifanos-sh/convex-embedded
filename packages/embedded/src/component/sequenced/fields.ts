@@ -1,8 +1,9 @@
-import { EmbeddedInvariantError } from "../../lib/error";
-import { Page, Tree } from "../../sequence/proto/pages";
-import type { Logged } from "../../sequence/proto/push";
-import type { Doc, Id, QueryCtx } from "../server";
+import type { Pages } from "../../sequence/store";
+import { Tree } from "../../sequence/text/pages";
+import type { Logged } from "../../sequence/text/push";
+import type { Doc, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
+import { TreePages } from "./pages";
 
 export type Head = Doc<"heads">;
 export type Row = Doc<"logPages">["rows"][number];
@@ -12,9 +13,6 @@ export type Row = Doc<"logPages">["rows"][number];
  * its copy's state and its floor. Only the sequencer writes the row, so pushes never conflict.
  */
 export class Fields {
-  /** The document of each stored page this call loaded, by its hex id. */
-  protected readonly loaded = new Map<string, Id<"treePages">>();
-
   constructor(protected readonly db: QueryCtx["db"]) {}
 
   async row(field: string): Promise<Head | null> {
@@ -26,7 +24,7 @@ export class Fields {
 
   /**
    * The tree whose top is `top`, its page held inline as `head`: the field's head, or a snapshot's
-   * held root.
+   * held root, read through the component's page store.
    */
   tree(
     field: string,
@@ -34,19 +32,24 @@ export class Fields {
     count: number,
     head: ArrayBuffer | undefined,
   ): Tree {
-    const inline = head === undefined ? undefined : Page.decode(Bytes.of(head));
+    return Fields.over(
+      new TreePages(this.db, field, head, top === undefined ? undefined : Bytes.of(top.id)),
+      field,
+      top,
+      count,
+    );
+  }
+
+  protected static over(
+    this: void,
+    pages: Pages,
+    field: string,
+    top: { id: ArrayBuffer; level: number } | undefined,
+    count: number,
+  ): Tree {
     return new Tree(
-      async (id) => {
-        if (inline !== undefined && Bytes.equal(id, inline.id)) return inline;
-        const page = await this.db
-          .query("treePages")
-          .withIndex("by_field_and_id", (q) => q.eq("field", field).eq("id", Bytes.buffer(id)))
-          .first();
-        if (page === null) throw new EmbeddedInvariantError("sequencer: a page the tree names");
-        const decoded = Page.decode(Bytes.of(page.data));
-        this.loaded.set(decoded.key, page._id);
-        return decoded;
-      },
+      pages,
+      { field: new TextEncoder().encode(field) },
       top === undefined ? undefined : { id: Bytes.of(top.id), level: top.level },
       count,
     );

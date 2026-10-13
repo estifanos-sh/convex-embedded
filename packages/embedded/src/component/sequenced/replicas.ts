@@ -1,9 +1,9 @@
 import { ConvexError } from "convex/values";
 
-import { Record } from "../../sequence/proto/op";
+import { Record } from "../../sequence/text/push";
 import type { Doc, MutationCtx } from "../server";
 import type { Answered, Settled } from "./answers";
-import { Writer } from "../../sequence/proto/id";
+import { Writer } from "../../sequence/id";
 import { Bytes } from "./bytes";
 import { Capabilities } from "./capabilities";
 import { Claim, type Envelope } from "./claim";
@@ -49,9 +49,7 @@ export class Replicas {
         code: "EMBEDDED_INVALID_ARGUMENT",
         message: `a push names mutation ${push.push.mutationId} for record ${record.counter}`,
       });
-    const claim = Claim.of(push.push, [
-      { fieldRef: push.field, base: record.base, ops: Record.changes(record.changes) },
-    ]);
+    const claim = Claim.of(push.push, Bytes.of(push.record));
     const hex = new Writer(Bytes.of(push.writer)).hex;
     // A replica writes only as the writer its deployment and replica id derive (§2.1), so no push
     // admits, clocks or settles another replica's records.

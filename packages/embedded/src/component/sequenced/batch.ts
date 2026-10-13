@@ -28,7 +28,7 @@ export class Batch {
     const doc = await writes.row(field);
     if (doc === null || doc.spans === undefined)
       throw new EmbeddedInvariantError("sequencer: a queue for no field");
-    const tree = writes.tree(doc.field, doc.top, doc.count, doc.head);
+    const tree = writes.head(doc);
     const sequencer = new Sequencer(ctx.db, doc, tree);
     const appended: Row[] = [];
     const records = await Promise.all(waiting.map((entry) => ctx.db.get(entry.record)));

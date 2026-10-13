@@ -1,11 +1,12 @@
 import { v } from "convex/values";
 import { EmbeddedInvariantError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
-import { Diff } from "../sequence/proto/diff";
-import { Scalar, Writer } from "../sequence/proto/id";
-import { Record } from "../sequence/proto/op";
-import { Push } from "../sequence/proto/push";
-import { Digest, Run } from "../sequence/proto/visible";
+import { Diff } from "../sequence/diff";
+import { Id as Scalar, Writer } from "../sequence/id";
+import { Record } from "../sequence/text/push";
+import { Push } from "../sequence/text/push";
+import { Digest } from "../sequence/digest";
+import { Run } from "../sequence/text/visible";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { Meter } from "./meter";
@@ -410,7 +411,7 @@ export const open = mutation({
     return {
       hold,
       seq: doc.seq,
-      root: Bytes.buffer(Digest.root(top)),
+      root: Bytes.buffer(Digest.text(top)),
       count: doc.count,
       held: kept,
       capability: { seq: doc.seq, cap: capabilities.cap(identity, field, doc.seq) },
@@ -531,7 +532,7 @@ export const seed = mutation({
       runs.push(new Run(new Scalar(writer, first + Math.floor(first / run)), piece));
       text += piece;
     }
-    const tree = writes.tree(doc.field, doc.top, doc.count, doc.head);
+    const tree = writes.head(doc);
     await tree.replace(doc.count, doc.count, runs);
     const patch = await writes.pages(doc, tree);
     const whole = ((await new Copy(ctx.db, field).text(0)) ?? "") + text;
@@ -578,7 +579,7 @@ export const stats = query({
       floor: doc.floor,
       dropped: doc.dropped,
       root: Bytes.buffer(
-        Digest.root(
+        Digest.text(
           doc.top === undefined ? undefined : { id: Bytes.of(doc.top.id), level: doc.top.level },
         ),
       ),

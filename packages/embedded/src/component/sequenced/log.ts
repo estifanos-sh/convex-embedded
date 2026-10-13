@@ -1,4 +1,4 @@
-import type { Logged } from "../../sequence/proto/push";
+import type { Logged } from "../../sequence/text/push";
 import type { Meter } from "../meter";
 import type { QueryCtx } from "../server";
 import { Fields, type Row } from "./fields";

@@ -1,72 +1,56 @@
 import { EmbeddedInvariantError } from "../../lib/error";
-import { Page, type Tree } from "../../sequence/proto/pages";
+import { Page, type Tree } from "../../sequence/text/pages";
 import type { Meter } from "../meter";
 import type { MutationCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Fields, type Head } from "./fields";
+import { TreeWrites } from "./treewrites";
 
 /** What a batch, a seed or a collection writes of a field's pages and log. */
 export class Writes extends Fields {
+  /** The store each head's tree this call opened writes through, by field. */
+  readonly #stores = new Map<string, TreeWrites>();
+
   constructor(protected override readonly db: MutationCtx["db"]) {
     super(db);
   }
 
+  /** The field's head tree, whose pages `pages` writes. */
+  head(doc: Head): Tree {
+    const store = new TreeWrites(
+      this.db,
+      doc.field,
+      doc.head,
+      doc.top === undefined ? undefined : Bytes.of(doc.top.id),
+      doc.holds,
+    );
+    this.#stores.set(doc.field, store);
+    return Fields.over(store, doc.field, doc.top, doc.count);
+  }
+
   /**
-   * Write the pages `tree` made that are not stored, and collect the stored pages it no longer
-   * reaches: deleted in this transaction when no snapshot holds the tree, else queued until the
-   * last hold closes. Only the head and held snapshots name pages, so a page the head drops and
-   * no hold pins is garbage. The top page is never a document: every edit rewrites it, so it is
-   * held inline in the head row (`head`), and a top that becomes a child when the tree grows
-   * becomes a document then, as a stored page that becomes the top when it shrinks stops being
-   * one. Answers what changed in the row.
+   * Write the pages `tree` (the head's, from `head`) made that are not stored, and collect the
+   * stored pages it no longer reaches, through its page store. The top page is never a document:
+   * every edit rewrites it, so it is held inline in the head row (`head`), and a top that becomes
+   * a child when the tree grows becomes a document then, as a stored page that becomes the top
+   * when it shrinks stops being one. Answers what changed in the row.
    */
   async pages(doc: Head, tree: Tree): Promise<Partial<Head>> {
+    const store = this.#stores.get(doc.field);
+    if (store === undefined) throw new EmbeddedInvariantError("sequencer: pages of no head tree");
     const { written, dropped } = tree.changes();
     const was = doc.top === undefined ? undefined : Bytes.hex(Bytes.of(doc.top.id));
     const top = tree.top === undefined ? undefined : await tree.page(tree.top.id);
     const now = top?.key;
     const fresh = new Set(written.map((page) => page.key));
     const gone = new Set(dropped.map((id) => Bytes.hex(id)));
-    let created = 0;
-    let reused = 0;
-    let stored = doc.stored;
+    const scope = { field: new TextEncoder().encode(doc.field) };
+    const keep = (page: Page) => store.write({ scope, id: page.id }, page.encode());
+    const unstore = (id: Uint8Array) => store.delete({ scope, id });
     let pages = doc.pages;
-    const store = async (page: Page) => {
-      const found = await this.db
-        .query("treePages")
-        .withIndex("by_field_and_id", (q) =>
-          q.eq("field", doc.field).eq("id", Bytes.buffer(page.id)),
-        )
-        .first();
-      if (found !== null) {
-        reused++;
-        // A page queued while a hold was open stays queued after the last hold closes, until its
-        // scheduled collection runs; a page written again is live, whatever the holds now.
-        await this.#revive(doc.field, page.id);
-      } else {
-        created++;
-        stored++;
-        await this.db.insert("treePages", {
-          field: doc.field,
-          id: Bytes.buffer(page.id),
-          data: Bytes.buffer(page.encode()),
-        });
-      }
-    };
-    const unstore = async (id: Uint8Array) => {
-      const row = this.loaded.get(Bytes.hex(id));
-      if (row === undefined)
-        throw new EmbeddedInvariantError("sequencer: a dropped page not loaded");
-      if (doc.holds > 0)
-        await this.db.insert("garbage", { field: doc.field, id: Bytes.buffer(id), page: row });
-      else {
-        await this.db.delete(row);
-        stored--;
-      }
-    };
     for (const page of written)
       if (page.key !== now) {
-        await store(page);
+        await keep(page);
         pages++;
       }
     for (const id of dropped)
@@ -76,7 +60,7 @@ export class Writes extends Fields {
       }
     if (now !== was) {
       if (was !== undefined && !gone.has(was) && doc.head !== undefined) {
-        await store(Page.decode(Bytes.of(doc.head)));
+        await keep(Page.decode(Bytes.of(doc.head)));
         pages++;
       }
       if (top !== undefined && now !== undefined && !fresh.has(now)) {
@@ -92,19 +76,10 @@ export class Writes extends Fields {
       head: top === undefined ? undefined : Bytes.buffer(top.encode()),
       count: tree.count,
       pages,
-      written: doc.written + created,
-      reused: doc.reused + reused,
-      stored,
+      written: doc.written + store.created,
+      reused: doc.reused + store.reused,
+      stored: doc.stored + store.created - store.deleted,
     };
-  }
-
-  /** A page a push writes again is live again: it leaves the garbage queue. */
-  async #revive(field: string, id: Uint8Array): Promise<void> {
-    for (const row of await this.db
-      .query("garbage")
-      .withIndex("by_field_and_id", (q) => q.eq("field", field).eq("id", Bytes.buffer(id)))
-      .collect())
-      await this.db.delete(row._id);
   }
 
   /**

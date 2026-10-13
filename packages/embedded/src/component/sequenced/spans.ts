@@ -1,5 +1,5 @@
 import { LIMITS } from "../../lib/limits";
-import { Delta } from "../../sequence/proto/delta";
+import { Delta } from "../../sequence/text/delta";
 import type { Meter } from "../meter";
 import type { MutationCtx } from "../server";
 import { Bytes } from "./bytes";

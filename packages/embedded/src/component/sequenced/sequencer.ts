@@ -1,9 +1,9 @@
 import { EmbeddedInvariantError } from "../../lib/error";
-import { Delta } from "../../sequence/proto/delta";
-import { Writer } from "../../sequence/proto/id";
-import { Record } from "../../sequence/proto/op";
-import type { Tree } from "../../sequence/proto/pages";
-import { type Branch, type Logged, Push } from "../../sequence/proto/push";
+import { Delta } from "../../sequence/text/delta";
+import { Writer } from "../../sequence/id";
+import { Record } from "../../sequence/text/push";
+import type { Tree } from "../../sequence/text/pages";
+import { type Branch, type Logged, Push } from "../../sequence/text/push";
 import type { Doc, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import type { Head } from "./fields";

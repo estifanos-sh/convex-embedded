@@ -1,9 +1,9 @@
 import { Hasher } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
 import { EmbeddedInvariantError } from "../../lib/error";
-import { Diff } from "../../sequence/proto/diff";
-import { Writer } from "../../sequence/proto/id";
-import { Record } from "../../sequence/proto/op";
+import { Diff } from "../../sequence/diff";
+import { Writer } from "../../sequence/id";
+import { Record } from "../../sequence/text/push";
 import { internal } from "../_generated/api";
 import type { MutationCtx, QueryCtx } from "../server";
 import type { Based } from "./answers";
@@ -74,7 +74,7 @@ export class Hosted {
   /** Queue the run's write `written`, compiled against `read`: nothing when it changes nothing. */
   async write(ctx: MutationCtx, read: HostedBase, written: string): Promise<"merge" | "none"> {
     (await Base.open(ctx.db)).verify(this.writer.bytes, this.field, read.seq, read);
-    const changes = Diff.changes(read.text, written);
+    const changes = Diff.textChanges(read.text, written);
     if (changes.length === 0) return "none";
     const admission = await this.#admission(ctx.db);
     const counter = (admission?.readyThrough ?? -1) + 1;

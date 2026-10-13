@@ -1,8 +1,8 @@
 import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
-import { Delta } from "../../sequence/proto/delta";
-import { Entry } from "../../sequence/proto/op";
-import { Push } from "../../sequence/proto/push";
+import { Delta } from "../../sequence/text/delta";
+import { decodeEntry } from "../../sequence/op";
+import { Push } from "../../sequence/text/push";
 import type { Doc, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Log } from "./log";
@@ -108,7 +108,7 @@ export class Copy {
     // The batch holding `seq` is one log page.
     if (holding.to !== seq)
       for (const row of await new Log(this.db, this.field).range(holding.from, seq))
-        for (const change of Push.changes(Entry.decode(row.entry).ops))
+        for (const change of Push.changes(decodeEntry(row.entry).ops))
           delta = delta.compose(Delta.of(change));
     return delta.apply(base.text);
   }

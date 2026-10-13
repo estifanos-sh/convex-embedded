@@ -28,6 +28,7 @@ impl Limits {
     pub const WITNESS_CHANGES: usize = 1_024;
     pub const MERGE_WITNESSES: usize = 8_192;
     pub const FIELD_DEPTH: usize = 16;
+    pub const RECORD_COMMANDS: usize = 256;
     pub const SEQUENCER_BATCH: usize = 32;
     pub const SEQUENCER_LISTING: usize = 1_024;
     pub const SEQUENCER_RELAY: usize = 2_000;
