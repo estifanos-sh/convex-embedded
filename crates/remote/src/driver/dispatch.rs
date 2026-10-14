@@ -20,23 +20,26 @@ use crate::{
     protocol,
     pull::Capability,
     push::{
-        Batch, Outcome, Pin, Pinned, PushEnvelope, RecordAnswer, ReplicaId, RuntimeWireIdentity,
+        Batch, Outcome, Pin, Pinned, PushEnvelope, RecordAnswer, RejectionCode, ReplicaId,
+        RuntimeWireIdentity,
     },
     sync::{FunctionResult, SessionRequestSeqNumber},
     RemoteError, RemoteResult, RemoteTick,
 };
 
-/// One record a call carries, beside the mutation it is the record of.
+/// One record a call carries, beside the mutation it is the record of, by the counter the device
+/// keeps it under.
 struct Sent {
     envelope: Arc<PushEnvelope>,
     counter: u64,
 }
 
-/// The one batch call on the wire, the replica it went under, the pins it carries, and the answers
-/// read from it that have yet to settle.
+/// The one batch call on the wire, the replica it went under and the counter its writer's first
+/// record took (`base`), the pins it carries, and the answers read from it that have yet to settle.
 struct Call {
     sent: VecDeque<Sent>,
     replica: ReplicaId,
+    base: u64,
     pins: Vec<Pin>,
     request_id: SessionRequestSeqNumber,
     result: oneshot::Receiver<FunctionResult>,
@@ -44,10 +47,12 @@ struct Call {
     answers: Option<VecDeque<RecordAnswer>>,
 }
 
-/// One queued mutation the next call carries: its record and, for a record no call can carry,
-/// what a call carrying it alone measures.
+/// One queued mutation the next call carries: the counter the device keeps its record under, the
+/// record as the wire counts it (from its writer's first record), and, for a record no call can
+/// carry, what a call carrying it alone measures.
 struct Ready {
     envelope: PushEnvelope,
+    counter: u64,
     record: Record,
     oversize: Option<usize>,
 }
@@ -60,21 +65,39 @@ enum Next {
     /// No mutation is queued.
     Drained,
     /// The queued mutations the next call carries, oldest first, the replica's merged records
-    /// still pending before them, and whether Convex's bounds on one call (its arguments' bytes,
-    /// an array's items) held back records that could go now.
+    /// still pending before them, on the wire, the counter its writer's first record took, and
+    /// whether Convex's bounds on one call (its arguments' bytes, an array's items) held back
+    /// records that could go now.
     Send {
         ready: Vec<Ready>,
         pending: Vec<u64>,
+        base: u64,
         cut: bool,
     },
+}
+
+/// Where a replica a push of which was answered reclaimed stands.
+enum Reclaim {
+    /// A record at or below the counter the deployment settled through is unanswered: it goes
+    /// under the writer it was authored by, to be answered.
+    Behind,
+    /// A record its push answered awaits its entries, which only its writer takes as its own.
+    Held,
+    /// The store took a fresh replica, and its records go again under its writer.
+    Rotated,
 }
 
 #[derive(Default)]
 pub(crate) struct PushLane {
     call: Option<Call>,
-    /// The newest counter whose answer the device holds durably, which the next call names so
-    /// the deployment retires its receipts through it.
+    /// The newest counter whose answer the device holds durably, as the wire counts it, which the
+    /// next call names so the deployment retires its receipts through it.
     acked: Option<u64>,
+    /// The counter, as the device keeps it, through which the deployment settled a replica a push
+    /// of which it answered reclaimed or acked: a copy of this store pushed under this replica
+    /// (a store restored from an older copy of itself, §P6). Once every record through it is
+    /// answered, the store takes a fresh replica and the rest go under it.
+    reclaimed: Option<u64>,
     /// The records past what the last call answered go at once, ahead of the feed: a split at a
     /// record boundary, a resend from `readyThrough + 1`, or a record authored again past a clock.
     remainder: bool,
@@ -106,6 +129,11 @@ impl PushLane {
     /// When a call the deployment failed untyped may go again.
     pub(crate) const fn due(&self) -> Option<u64> {
         self.due
+    }
+
+    /// The replica whose pins the lane holds: the one its calls go under.
+    pub(crate) const fn replica(&self) -> Option<&ReplicaId> {
+        self.replica.as_ref()
     }
 
     /// The records the call on the wire carries.
@@ -140,24 +168,27 @@ impl PushLane {
         let hosted_ms = session.clock.monotonic_ms().saturating_sub(call.sent_at);
         tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
         let committed_at = session.mutation_ts.get(&call.request_id).copied();
+        let base = call.base;
+        let mut reclaimed = None;
         let mut stopped = false;
         let mut first = true;
         while let Some(answer) = call.answers.as_mut().and_then(VecDeque::pop_front) {
             let Some(sent) = call.sent.front() else {
                 break;
             };
+            let wire = sent.counter.saturating_sub(base);
             let written = match answer.outcome {
                 // A counter past the next the deployment admits, at the front of a call, is one
                 // the device never sent: it holds a record for every counter, so none can fill
                 // the gap.
                 Outcome::OutOfOrder
                     if first
-                        && i64::try_from(sent.counter)
+                        && i64::try_from(wire)
                             .is_ok_and(|counter| counter > answer.ready_through + 1) =>
                 {
                     return Err(RemoteError::Protocol(format!(
-                        "embedded:push admits counters through {} and the replica's next is {}",
-                        answer.ready_through, sent.counter
+                        "embedded:push admits counters through {} and the replica's next is {wire}",
+                        answer.ready_through
                     )));
                 }
                 // The deployment admits nothing past a counter it did not admit: every later
@@ -199,11 +230,15 @@ impl PushLane {
                 stopped = true;
                 break;
             }
+            if matches!(
+                answer.outcome,
+                Outcome::Acked | Outcome::Rejected(RejectionCode::Reclaimed)
+            ) {
+                let through = u64::try_from(answer.ready_through).unwrap_or(0) + base;
+                reclaimed = Some(reclaimed.map_or(through, |held: u64| held.max(through)));
+            }
             first = false;
-            self.acked = Some(
-                self.acked
-                    .map_or(sent.counter, |acked| acked.max(sent.counter)),
-            );
+            self.acked = Some(self.acked.map_or(wire, |acked| acked.max(wire)));
             if answer.outcome != Outcome::Merge {
                 if let Some(at) = committed_at {
                     self.wait = Some(self.wait.map_or(at, |wait| wait.max(at)));
@@ -217,6 +252,15 @@ impl PushLane {
         session.mutation_ts.remove(&call.request_id);
         self.remainder |= stopped;
         self.call = None;
+        if let Some(through) = reclaimed {
+            self.reclaimed = Some(self.reclaimed.map_or(through, |held| held.max(through)));
+            if let Err(error) = session
+                .store
+                .write(move |store| Ok(store.fields().reclaimed(through)?))
+            {
+                return Self::failed(session, tick, error);
+            }
+        }
         Ok(tick)
     }
 
@@ -339,6 +383,40 @@ impl PushLane {
             .is_some_and(|wait| session.results_ts.is_none_or(|at| at < wait))
     }
 
+    /// A push of the replica was answered reclaimed or acked: a copy of this store pushed under it.
+    /// Its records through the counter the deployment settled go under it until each is answered
+    /// (a receipt for one the copy pushed as this store holds it, `reclaimed` or `acked` for any
+    /// other, which settles rejected and is archived). Then, once every record its push answered
+    /// has its entries, the store takes a fresh replica in one transaction: the replica it left
+    /// is retired, so the deployment releases its pages and pins, every record the store holds
+    /// unresolved goes again under the fresh writer from counter 0, and the lane holds no pin, so
+    /// it pins every field it holds again.
+    fn reclaim(&mut self, session: &Session) -> RemoteResult<Reclaim> {
+        let Some(through) = self.reclaimed else {
+            return Ok(Reclaim::Behind);
+        };
+        let reclaim = session.store.write(move |store| {
+            let records = store.fields().records()?;
+            if records
+                .iter()
+                .any(|authored| !authored.answered && authored.record.counter <= through)
+            {
+                return Ok(Reclaim::Behind);
+            }
+            if records.iter().any(|authored| authored.answered) {
+                return Ok(Reclaim::Held);
+            }
+            store.replica().rotate()?;
+            Ok(Reclaim::Rotated)
+        })?;
+        if matches!(reclaim, Reclaim::Rotated) {
+            self.reclaimed = None;
+            self.acked = None;
+            self.remainder = false;
+        }
+        Ok(reclaim)
+    }
+
     /// Take the fields whose pin the feeds marked, and, once the feeds stand restored, the pins the
     /// replica's earlier sessions left with the deployment, as the store keeps them: each field
     /// the device no longer holds is looked at, so its pin is released. A field it holds is looked
@@ -357,6 +435,9 @@ impl PushLane {
             self.blocked.clear();
             self.refused.clear();
             self.loaded = false;
+            self.reclaimed = session
+                .store
+                .read(|store| Ok(store.fields().replica()?.reclaimed))?;
             self.replica = Some(replica);
         }
         feeds.refused(std::mem::take(&mut self.refused));
@@ -492,6 +573,7 @@ impl PushLane {
         self.call = Some(Call {
             sent: VecDeque::new(),
             replica,
+            base: 0,
             pins,
             request_id,
             result,
@@ -516,6 +598,18 @@ impl PushLane {
             return Ok(tick);
         }
         self.load(session, feeds)?;
+        // A reclaimed replica sends nothing until it takes a fresh one, unless a record the
+        // deployment settled through is still to be answered under it.
+        if self.reclaimed.is_some() {
+            if self.held(session, feeds) {
+                return Ok(tick);
+            }
+            match self.reclaim(session)? {
+                Reclaim::Behind => {}
+                Reclaim::Held => return Ok(tick),
+                Reclaim::Rotated => self.load(session, feeds)?,
+            }
+        }
         let pins = self.carry(session, feeds)?;
         if self.held(session, feeds)
             || (!self.remainder
@@ -533,7 +627,7 @@ impl PushLane {
         }
         let replica = session.replica()?;
         let writer = Writer::replica(replica.as_str());
-        let remainder = self.remainder;
+        let remainder = self.remainder || feeds.waiting();
         let current = session.config.runtime.clone();
         let frame = Batch {
             deployment: session.config.deployment_url.origin(),
@@ -545,7 +639,7 @@ impl PushLane {
             records: Vec::new(),
         }
         .measure();
-        let (ready, pending, cut) = match session
+        let (ready, pending, base, cut) = match session
             .store
             .write(move |store| Self::next(store, writer, remainder, &current, frame))?
         {
@@ -561,20 +655,46 @@ impl PushLane {
             Next::Send {
                 ready,
                 pending,
+                base,
                 cut,
-            } => (ready, pending, cut),
+            } => (ready, pending, base, cut),
         };
         self.wait = None;
         self.remainder = cut;
+        tick.merge(
+            self.send(session, replica, pins, ready, &pending, base)
+                .await?,
+        );
+        Ok(tick)
+    }
+
+    /// Put the call carrying `ready` on the wire, under `replica` and its writer's `base`.
+    async fn send(
+        &mut self,
+        session: &mut Session,
+        replica: ReplicaId,
+        pins: Vec<Pin>,
+        ready: Vec<Ready>,
+        pending: &[u64],
+        base: u64,
+    ) -> RemoteResult<RemoteTick> {
+        let mut tick = RemoteTick::default();
         let ready = ready
             .into_iter()
-            .map(|ready| (Arc::new(ready.envelope), ready.record, ready.oversize))
+            .map(|ready| {
+                (
+                    Arc::new(ready.envelope),
+                    ready.counter,
+                    ready.record,
+                    ready.oversize,
+                )
+            })
             .collect::<Vec<_>>();
         let sent = ready
             .iter()
-            .map(|(envelope, record, _)| Sent {
+            .map(|(envelope, counter, _, _)| Sent {
                 envelope: Arc::clone(envelope),
-                counter: record.counter,
+                counter: *counter,
             })
             .collect::<VecDeque<_>>();
         tick.push_attempted += sent.len();
@@ -583,11 +703,11 @@ impl PushLane {
             replica: &replica,
             runtime: &session.config.runtime,
             acked: self.acked,
-            pending: &pending,
+            pending,
             pins: &pins,
             records: ready
                 .iter()
-                .map(|(envelope, record, oversize)| match oversize {
+                .map(|(envelope, _, record, oversize)| match oversize {
                     Some(bytes) => envelope.oversize(record, *bytes),
                     None => envelope.pushed(record),
                 })
@@ -600,6 +720,7 @@ impl PushLane {
         self.call = Some(Call {
             sent,
             replica,
+            base,
             pins,
             request_id,
             result,
@@ -671,17 +792,38 @@ impl PushLane {
             return Ok(Next::Hold);
         }
         fields.batch()?;
+        let base = fields.replica()?.base;
         let mut pending = Vec::new();
         let mut unanswered = BTreeMap::new();
         for authored in fields.records()? {
             if authored.answered {
-                pending.push(authored.record.counter);
+                pending.push(authored.record.counter.saturating_sub(base));
             } else {
                 unanswered.insert(authored.mutation, authored.record);
             }
         }
-        let listed = listed(&pending);
-        let room = Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(frame + listed);
+        let (ready, bounded) = Self::ready(bound, unanswered, base, frame + listed(&pending))?;
+        if let Some(last) = ready.last() {
+            fields.send(last.counter)?;
+        }
+        Ok(Next::Send {
+            ready,
+            pending,
+            base,
+            cut: cut || bounded,
+        })
+    }
+
+    /// Each of the `bound` mutations paired with its record, as many as a call's arguments hold
+    /// past `frame`, and whether the bound held back the rest. A record that alone crosses it
+    /// goes as its `oversize` entry.
+    fn ready(
+        bound: Vec<PushEnvelope>,
+        mut unanswered: BTreeMap<String, Record>,
+        base: u64,
+        frame: usize,
+    ) -> RemoteResult<(Vec<Ready>, bool)> {
+        let room = Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(frame);
         let mut used = 0;
         let mut ready: Vec<Ready> = Vec::with_capacity(bound.len());
         for envelope in bound {
@@ -694,37 +836,35 @@ impl PushLane {
             })?;
             if ready
                 .last()
-                .is_some_and(|last| last.record.counter >= record.counter)
+                .is_some_and(|last| last.counter >= record.counter)
             {
                 return Err(RemoteError::protocol(
                     "queued mutations' records are not in counter order",
                 ));
             }
+            let counter = record.counter;
+            let record = Record {
+                counter: counter.saturating_sub(base),
+                ..record
+            };
             let mut bytes = envelope.pushed(&record).measure();
             let mut oversize = None;
             if used + bytes > room {
                 if !ready.is_empty() {
-                    cut = true;
-                    break;
+                    return Ok((ready, true));
                 }
-                oversize = Some(frame + listed + bytes);
-                bytes = envelope.oversize(&record, frame + listed + bytes).measure();
+                oversize = Some(frame + bytes);
+                bytes = envelope.oversize(&record, frame + bytes).measure();
             }
             used += bytes;
             ready.push(Ready {
                 envelope,
+                counter,
                 record,
                 oversize,
             });
         }
-        if let Some(last) = ready.last() {
-            fields.send(last.record.counter)?;
-        }
-        Ok(Next::Send {
-            ready,
-            pending,
-            cut,
-        })
+        Ok((ready, false))
     }
 }
 

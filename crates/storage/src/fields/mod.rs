@@ -52,6 +52,11 @@ impl<'a> Field<'a> {
 /// What applying one feed answer page did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fed {
+    /// The page holds an entry of this replica's writer for record `counter`, which its push has
+    /// not answered: whether the entry is that record or another store's under the same writer
+    /// (a copy of this store restored, §P6) only the answer tells. Nothing was written; the page
+    /// applies once the record is answered.
+    Wait(u64),
     /// Applied through `seq`; `own` are this replica's records the page made canonical.
     Applied { seq: u64, own: Vec<u64> },
     /// The page does not continue the seq the device holds: it installs a snapshot.
@@ -94,13 +99,18 @@ pub struct Authored {
     pub answered: bool,
 }
 
-/// The replica as its records name it: its writer, the counter its next record takes, and the
-/// clock its next insert mints.
+/// The replica as its records name it: its writer, the counter its next record takes, the clock
+/// its next insert mints, and `base`, the counter of its writer's first record. A record's counter
+/// on the wire, and in what the deployment answers of its writer, is its counter less `base`.
+/// `reclaimed` is the counter the deployment settled the replica through once a push of it was
+/// answered reclaimed: the store takes a fresh replica once every record through it is answered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Replica {
     pub writer: Option<Writer>,
     pub next: u64,
     pub clock: u64,
+    pub base: u64,
+    pub reclaimed: Option<u64>,
 }
 
 /// A field as the device holds it, for a check against the deployment: the overlay, the

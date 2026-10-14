@@ -4,6 +4,7 @@
 //! fails or a page it answers does not hold, which drops it, so the next use reads it again from
 //! what the store committed.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -208,6 +209,78 @@ impl Txn<'_> {
         self.fields_run(&mut |_, keys, _| {
             let mut replica = keys.field_replica_read(&identity)?;
             replica.writer = Some(writer);
+            keys.field_replica_write(&identity, &replica)
+        })
+    }
+
+    /// The replica takes writer `to` (a reclaim, §P6): every record it holds unresolved, none of
+    /// which the deployment answered, goes again under `to`, its counter on the wire counted from
+    /// the oldest of them, its clocks kept, and every id it minted renamed to `to`'s wherever the
+    /// records and their fields' pending state name it. Each is held for the next batch. The
+    /// replica holds no pin: `to`'s are taken again.
+    pub(crate) fn fields_rotate(&self, to: Writer) -> Result<(), StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |txn, keys, touched| {
+            let mut replica = keys.field_replica_read(&identity)?;
+            let mut records = keys.field_records(&identity, 0)?;
+            if records.iter().any(|unsent| unsent.answered) {
+                return Err(broken("a reclaim with a record its push answered"));
+            }
+            replica.base = records
+                .first()
+                .map_or(replica.next, |unsent| unsent.record.counter);
+            if let Some(from) = replica.writer {
+                let mut renames = Renames::new(from, to);
+                for unsent in &records {
+                    renames.add(
+                        unsent.record.clock,
+                        unsent.record.minted(),
+                        unsent.record.clock,
+                    );
+                }
+                let mut fields: BTreeMap<Owned, Vec<(u64, u64)>> = BTreeMap::new();
+                for unsent in &mut records {
+                    for write in &mut unsent.record.fields {
+                        renames.edits(&mut write.edits);
+                    }
+                    for (place, first) in unsent.places.iter().zip(unsent.record.clocks()) {
+                        fields
+                            .entry(place.clone())
+                            .or_default()
+                            .push((unsent.record.counter, first));
+                    }
+                    unsent.status = Status::Held;
+                    keys.field_record_write(&identity, unsent)?;
+                }
+                let mut staged = Writes::default();
+                for (place, moved) in &fields {
+                    let prefix = Self::prefix(keys, &identity, Self::borrowed(place))?;
+                    if let Some(held) =
+                        txn.take(keys, touched, &identity, Self::borrowed(place), &prefix)?
+                    {
+                        held.reclock(&prefix, &mut staged, Some(to), moved, &renames)?;
+                        held.finish(&prefix, &mut staged);
+                    }
+                }
+                staged.apply(keys);
+            }
+            replica.writer = Some(to);
+            replica.reclaimed = None;
+            keys.field_replica_write(&identity, &replica)?;
+            keys.field_pins_clear(&identity)
+        })?;
+        // Every resident field was opened under the writer the replica left.
+        self.fields_forget();
+        Ok(())
+    }
+
+    /// A push of the replica was answered reclaimed: the deployment settled it through counter
+    /// `through`.
+    pub(crate) fn fields_reclaimed(&self, through: u64) -> Result<(), StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| {
+            let mut replica = keys.field_replica_read(&identity)?;
+            replica.reclaimed = Some(replica.reclaimed.map_or(through, |held| held.max(through)));
             keys.field_replica_write(&identity, &replica)
         })
     }
@@ -556,14 +629,21 @@ impl Txn<'_> {
         let place = Self::place(field);
         let mut dropped = false;
         let fed = self.fields_run(&mut |txn, keys, touched| {
-            let author = keys.field_replica_read(&identity)?.writer;
+            let replica = keys.field_replica_read(&identity)?;
+            let author = replica.writer;
             let prefix = Self::prefix(keys, &identity, place)?;
             let mut staged = Writes::default();
             let held = txn
                 .take(keys, touched, &identity, place, &prefix)?
                 .ok_or_else(|| pending(field))?;
+            let (entries, heads) = Self::local(&replica, entries, heads);
+            if let Some(counter) =
+                Self::unanswered(keys, &identity, author, held.meta().seq, &entries)?
+            {
+                return Ok(Fed::Wait(counter));
+            }
             let searched = txn.searched(held, place.0, place.2)?;
-            let fed = held.answer(keys, &prefix, &mut staged, author, entries, heads)?;
+            let fed = held.answer(keys, &prefix, &mut staged, author, &entries, &heads)?;
             let Fed::Applied { own, .. } = &fed else {
                 touched.0.clear();
                 dropped = true;
@@ -586,6 +666,80 @@ impl Txn<'_> {
                 .remove(&Self::resident(&identity, place));
         }
         Ok(fed)
+    }
+
+    /// The page's entries and Head records with this replica's writer's counters as the device
+    /// keeps them: the wire counts the writer's records from its first, the device from its own.
+    fn local<'e>(
+        replica: &crate::fields::Stored,
+        entries: &'e [Entry],
+        heads: &'e BTreeMap<u64, Own>,
+    ) -> (Cow<'e, [Entry]>, Cow<'e, BTreeMap<u64, Own>>) {
+        let (Some(writer), base @ 1..) = (replica.writer, replica.base) else {
+            return (Cow::Borrowed(entries), Cow::Borrowed(heads));
+        };
+        let entries = entries
+            .iter()
+            .map(|entry| {
+                let mut entry = entry.clone();
+                if entry.writer == writer {
+                    entry.counter += base;
+                }
+                if let Some((of, counter)) = &mut entry.head_of {
+                    if *of == writer {
+                        *counter += base;
+                    }
+                }
+                entry
+            })
+            .collect();
+        let heads = heads
+            .iter()
+            .map(|(seq, own)| {
+                let mut own = own.clone();
+                if own.writer == writer {
+                    own.counter += base;
+                    for fix in &mut own.fixes {
+                        fix.after += base;
+                    }
+                }
+                (*seq, own)
+            })
+            .collect();
+        (Cow::Owned(entries), Cow::Owned(heads))
+    }
+
+    /// The first record of this replica's writer an entry past `seq` names, merged or Head'ed,
+    /// that its push has not answered: the entry may be another store's record under the same
+    /// writer and counter, which only the answer (a receipt, or `reclaimed`) tells apart.
+    fn unanswered(
+        keys: &Keys<'_>,
+        identity: &str,
+        author: Option<Writer>,
+        seq: u64,
+        entries: &[Entry],
+    ) -> Result<Option<u64>, StorageError> {
+        let Some(writer) = author else {
+            return Ok(None);
+        };
+        for entry in entries.iter().filter(|entry| entry.seq > seq) {
+            let named = [
+                (entry.writer == writer).then_some(entry.counter),
+                entry
+                    .head_of
+                    .filter(|(of, _)| *of == writer)
+                    .map(|(_, counter)| counter),
+            ];
+            for counter in named.into_iter().flatten() {
+                if keys
+                    .field_record_read(identity, counter)?
+                    .is_some_and(|unsent| !unsent.answered)
+                {
+                    return Ok(Some(counter));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// One field resolved record `counter`: the record leaves once every field it wrote has and
@@ -685,7 +839,7 @@ impl Txn<'_> {
             .writer
             .ok_or_else(|| StorageError::Unsatisfiable("the replica has no writer".into()))?;
         let mut suffix = keys.field_records(identity, counter)?;
-        let mut renames = Renames::new(writer);
+        let mut renames = Renames::new(writer, writer);
         let mut next = replica.clock.max(clock);
         for unsent in &mut suffix {
             let minted = unsent.record.minted();
@@ -740,7 +894,12 @@ impl Txn<'_> {
         let place = Self::place(field);
         let mut dropped = false;
         let staged = self.fields_run(&mut |txn, keys, touched| {
-            let writer = keys.field_replica_read(&identity)?.writer;
+            let replica = keys.field_replica_read(&identity)?;
+            let writer = replica.writer;
+            let held = &held
+                .iter()
+                .map(|counter| counter + replica.base)
+                .collect::<Vec<_>>();
             let prefix = Self::prefix(keys, &identity, place)?;
             let mut staged = Writes::default();
             let held_field = txn

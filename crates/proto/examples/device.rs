@@ -186,6 +186,7 @@ impl Device {
             Fed::Gap { holds, answer } => {
                 json!({ "ok": false, "gap": true, "holds": holds, "answer": answer })
             }
+            Fed::Wait(counter) => json!({ "ok": false, "wait": counter }),
             Fed::Mismatch(what) => json!({ "ok": false, "error": what }),
         })
     }

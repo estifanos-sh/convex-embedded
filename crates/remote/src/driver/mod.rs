@@ -588,6 +588,10 @@ impl RemoteDriver {
             .store
             .read(|store| Ok(store.remote().pending().read()?))?;
         let (waiting, refused) = self.rows.pending();
+        let retiring = self
+            .pushes
+            .replica()
+            .is_some_and(|replica| self.rows.retiring(replica.as_str()));
         let writes = &self.subscriptions.writes;
         Ok(RemotePending {
             inflight: self.pushes.inflight()
@@ -595,7 +599,10 @@ impl RemoteDriver {
                 + self.subscriptions.feeds.unpinned(),
             mutations: durable.mutations,
             refused,
-            scope: waiting + writes.pending.len() + usize::from(writes.active.is_some()),
+            scope: waiting
+                + usize::from(retiring)
+                + writes.pending.len()
+                + usize::from(writes.active.is_some()),
             settlements: durable.settlements,
             uploads: durable.uploads,
         })
@@ -1099,6 +1106,15 @@ impl RemoteDriver {
 
     async fn complete_actor_turn(&mut self, mut tick: RemoteTick) -> RemoteResult<RemoteTick> {
         tick.merge(self.complete_actor_io(RemoteTick::default()).await?);
+        // A replica the push lane took on (a reclaim) has none of its predecessor's pages, and no
+        // host pull follows it: the rows lane opens them again under it now.
+        if self
+            .pushes
+            .replica()
+            .is_some_and(|replica| self.rows.retiring(replica.as_str()))
+        {
+            tick.merge(self.rows_sync().await?);
+        }
         let started = self.session.clock.monotonic_ms();
         tick.merge(self.queue_changed_results(WriteAdmission::Next).await?);
         tick.plan_ms += self.session.clock.monotonic_ms().saturating_sub(started);

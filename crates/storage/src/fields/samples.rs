@@ -84,13 +84,17 @@ impl Samples {
             Table::FieldState | Table::FieldRows | Table::FieldBases => Self::whole(keys, table),
             Table::FieldPins => keys.field_pin_write(IDENTITY, "body", Some(7)),
             Table::FieldReplica => {
-                for writer in [Some(Writer::replica("replica")), None] {
+                for (writer, reclaimed) in
+                    [(Some(Writer::replica("replica")), Some(3)), (None, None)]
+                {
                     keys.field_replica_write(
                         IDENTITY,
                         &Replica {
                             writer,
                             next: 4,
                             clock: 9,
+                            base: 2,
+                            reclaimed,
                         },
                     )?;
                 }

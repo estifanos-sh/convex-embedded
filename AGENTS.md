@@ -620,7 +620,11 @@ the deployment, never of delivery order or of the path it arrives by (`component
 - Claim: a record's claim is `record-claim` (protocol §P6) over the record and its mutation's
   envelope (function, arguments, time, seed, inserts, schedules, uploads, revisions). A resend of
   a settled counter with the same claim is answered its receipt; with another, `reclaimed`
-  (`EMBEDDED_REPLAY_RECLAIMED`); at or below the counter its device acknowledged, `acked`.
+  (`EMBEDDED_REPLAY_RECLAIMED`); at or below the counter its device acknowledged, `acked`. A
+  device that keeps its word is answered neither: either names a copy of its store that pushed
+  under its replica, so once a record of a batch is answered either, every later record of the
+  batch past `readyThrough` is answered `out-of-order`, writing nothing, and goes again under the
+  fresh replica its device takes ("Retention and recovery").
 - Receipts: a replica's receipts live on its admission row (`admissions`) above the newest counter
   its device acknowledged (`acked`), each with its outcome, what its run did besides (the rows its
   inserts took, the functions it scheduled, the upload URLs and revisions it made) and a refused
@@ -932,7 +936,10 @@ A replica pushes over its one session, one batch call at a time (`crates/remote`
 it sends the next only once the last is answered and no merged record of it awaits its entries
 through the feed, but for the records past what a call answered (a split at a record boundary, an
 `out-of-order` answer, which it sends again from `readyThrough + 1`, or a `clock` answer, after
-which the record is authored again from the clock named), which go at once. A call carries the
+which the record is authored again from the clock named), which go at once, as every queued record
+does while a feed page or a snapshot waits for one of the replica's records to be answered. A
+replica answered `reclaimed` or `acked` takes a fresh one before it sends past what the deployment
+settled ("Retention and recovery"). A call carries the
 queued mutations, oldest first, each with the record its mutation authored, in the replica's counter
 order, as many as one Convex array holds and its arguments hold within Convex's bound on a
 function's arguments (`functionArgumentBytes`, measured as Convex measures them), and names the
@@ -1269,7 +1276,7 @@ table of their own that only the replica's pushes write, and a batch reads them 
 its floor would move, so no push meets a batch. A pin moves only up, and only by an event, never by
 time: its device raises it once the feed's `kept` (the oldest seq the field keeps but for pins)
 passes it, a field leaving the device releases it, and every pin of a replica that will never push
-again goes with it: one a push of whose writer is answered `reclaimed`, and one its device retired
+again goes with it: one a push of whose writer is answered `reclaimed` or `acked`, and one its device retired
 (a cleared store), whose removal (`rows.remove`) the device sends from the store's record of the
 replicas it left, kept until the deployment takes it, so a retired replica's pins never hold a
 floor. A first pin shows the capability a page or feed handed the device, so a replica pins only
@@ -1308,7 +1315,38 @@ revision carries is admitted as a group of its own.
 
 A replica restored from an older copy of its store can push below its reclaimed sequence; that push
 is refused as `EMBEDDED_REPLAY_RECLAIMED`, and the replica settles those envelopes as rejected, takes
-a fresh `replicaId`, and pushes the rest.
+a fresh `replicaId`, and pushes the rest. Precisely (`driver/dispatch.rs` `reclaim`,
+`store/fields.rs` `fields_rotate`), each record the copy holds unresolved under the old writer ends
+one way, and none is lost or pushed twice:
+
+- At or below the counter the deployment settled the replica through (`readyThrough`), a record
+  is sent under the old writer until it is answered: a receipt when the copy pushed it as this store
+  holds it (its true outcome, settled as any answer), and otherwise `reclaimed`, or `acked` once
+  its receipt retired, both `EMBEDDED_REPLAY_RECLAIMED`: settled rejected, its write archived as a
+  `rejected` revision, never sent again. The counter is marked on the replica in the store
+  (`reclaimed`), so a restart before the rotation still takes it.
+- Past it, a record the batch carried is answered `out-of-order` and is not settled; one the batch
+  did not carry is held. Once none at or below the counter is unanswered and no record a push
+  answered awaits its entries (only the writer that pushed it takes them as its own), the store
+  takes a fresh replica in one transaction (`Replica::rotate`): a fresh id under the root it keeps
+  (`ReplicaRecord`), the writer that id derives, and every unresolved record moved to it, its clocks
+  kept, each id it minted renamed to the fresh writer's in the record and in its fields' pending
+  state, and held for the next batch. The device keeps counting its records where it was; the wire
+  counts the fresh writer's from 0 (`Replica.base`, the counter of its first record, which a push,
+  a snapshot's `pending` and `held`, and a feed's entries of the writer are translated by). A
+  moved record whose view named the old writer's ids of the records before it settles Head when
+  its base no longer reads as that view: the deployment's run of its handler stands and its
+  after-image is archived.
+- The replica it left is retired: the rows lane opens every page again under the fresh one and asks
+  the deployment to remove the old one's pages, holders and pins (`rows.remove`, which the
+  deployment also starts at the answer). The store holds no pin of the fresh replica (`FieldPins`
+  cleared), so the push lane pins every field it holds again.
+
+Until the answer, the device cannot tell its own record from the copy's under the same writer and
+counter, so a feed page holding an entry of the replica's writer for a record its push has not
+answered waits unread (`Fed::Wait`), and a snapshot whose `pending` would name one is not opened,
+until the push answers it; the push lane sends meanwhile, whatever records await their entries.
+Two live copies of one store each rotate on their first reclaimed answer.
 
 ### Identities
 

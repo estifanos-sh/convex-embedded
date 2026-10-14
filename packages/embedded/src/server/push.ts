@@ -151,8 +151,10 @@ export class Push {
    * since no fresher transaction would hold it. A record's run starts no nested call past what
    * Convex reads before the call's handler (`Meter.guard`), so every crossing is typed. The
    * replica's pins go first, under half of what the call has left, each answered taken or refused
-   * in order; a reclaimed record releases every pin of its writer, whose device takes a fresh
-   * replica.
+   * in order. A record answered `reclaimed` or `acked` was pushed by a copy of its device's store
+   * (a store restored from an older copy, §P6): every record after it past the counter the
+   * replica is settled through is answered `out-of-order`, writing nothing, so its device sends it
+   * again under the fresh replica it takes, and every pin of the writer is released.
    */
   private async batch(ctx: Ctx, request: Batch): Promise<BatchAnswer> {
     const { component, manifest } = this.installation;
@@ -175,6 +177,8 @@ export class Push {
     let woken = false;
     /** The most any record of this call spent, by metric. */
     let costliest: Partial<Usage> = {};
+    /** The counter the replica is settled through, once a record of this call was reclaimed. */
+    let reclaimed: number | undefined;
     for (const [at, pushed] of request.records.entries()) {
       const push = envelopes[at];
       if (
@@ -187,6 +191,12 @@ export class Push {
       if (answered !== null && answered !== undefined) {
         predicted = false;
         answers.push({ ...answered, rows: [] });
+        if (answered.outcome === "reclaimed" || answered.outcome === "acked")
+          reclaimed = Math.max(reclaimed ?? answered.readyThrough, answered.readyThrough);
+        continue;
+      }
+      if (reclaimed !== undefined) {
+        answers.push({ outcome: "out-of-order", seq: 0, readyThrough: reclaimed, rows: [] });
         continue;
       }
       if (at > 0 && !(await meter.reserve(Meter.plus(Meter.SETTLE, costliest)))) break;
@@ -260,8 +270,7 @@ export class Push {
       }
       costliest = Meter.most(costliest, before, await meter.used());
     }
-    if (answers.some((answer) => answer.outcome === "reclaimed"))
-      await ctx.runMutation(component.sequencer.unpin, { replicaId });
+    if (reclaimed !== undefined) await ctx.runMutation(component.sequencer.unpin, { replicaId });
     return { answers, pinned };
   }
 

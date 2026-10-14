@@ -316,12 +316,17 @@ impl Pinned {
     }
 }
 
-/// The replica's writer, the counter its next record takes and the clock its next insert mints.
+/// The replica's writer, the counter its next record takes, the clock its next insert mints, the
+/// counter its writer's first record took (a reclaim's fresh writer counts from 0 on the wire while
+/// the device's own counters run on, so no counter it keeps a record under is reused), and, once a
+/// push of it was answered reclaimed, the counter the deployment settled it through.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Replica {
     pub(crate) writer: Option<Writer>,
     pub(crate) next: u64,
     pub(crate) clock: u64,
+    pub(crate) base: u64,
+    pub(crate) reclaimed: Option<u64>,
 }
 
 impl Replica {
@@ -330,6 +335,10 @@ impl Replica {
         out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
         out.u64(self.next);
         out.u64(self.clock);
+        out.u64(self.base);
+        out.option(self.reclaimed.as_ref(), &mut |out, through| {
+            out.u64(*through);
+        });
         out.finish()
     }
 
@@ -338,11 +347,15 @@ impl Replica {
         let writer = reader.option(&mut |reader| Ok(Writer(reader.array::<WRITER>()?)))?;
         let next = reader.u64()?;
         let clock = reader.u64()?;
+        let base = reader.u64()?;
+        let reclaimed = reader.option(&mut |reader| reader.u64())?;
         reader.finish()?;
         Ok(Self {
             writer,
             next,
             clock,
+            base,
+            reclaimed,
         })
     }
 }
@@ -354,6 +367,8 @@ impl From<Replica> for super::Replica {
             writer: stored.writer,
             next: stored.next,
             clock: stored.clock,
+            base: stored.base,
+            reclaimed: stored.reclaimed,
         }
     }
 }

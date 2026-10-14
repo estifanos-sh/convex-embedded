@@ -937,6 +937,13 @@ impl RowsLane {
         (self.waiting, self.refused)
     }
 
+    /// Whether the store took on `replica` while this session runs and the lane has not taken it
+    /// up yet: its pages open again under it, and the one it left is removed, on the next turn.
+    #[must_use]
+    pub(crate) fn retiring(&self, replica: &str) -> bool {
+        self.retiring.as_deref().is_some_and(|held| held != replica)
+    }
+
     /// Whether the inbox or a watch holds a result, or a listed page, this lane has not taken up.
     #[must_use]
     pub(crate) fn unobserved(&self, session: &Session) -> bool {
@@ -1078,7 +1085,9 @@ impl RowsLane {
     }
 
     /// Asks the deployment to remove the pages of every replica this store left, once for each
-    /// replica the store takes on.
+    /// replica the store takes on. A replica taken on while this session runs (a reclaim) holds
+    /// none of the pages its predecessor opened: every page is opened again under it, the old
+    /// ones kept until the new ones land, as a rebase does.
     fn retire<'a>(
         &'a mut self,
         session: &'a mut Session,
@@ -1089,6 +1098,9 @@ impl RowsLane {
             let replica = session.replica()?;
             if self.retiring.as_deref() == Some(replica.as_str()) {
                 return Ok(tick);
+            }
+            if self.retiring.is_some() {
+                self.rebase(session, self.epoch);
             }
             loop {
                 let left = session

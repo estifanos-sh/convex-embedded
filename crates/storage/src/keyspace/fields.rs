@@ -200,6 +200,14 @@ impl Keys<'_> {
         }
     }
 
+    /// Forgets every pin `identity`'s replica holds: a replica it takes on holds none of them.
+    pub(crate) fn field_pins_clear(&mut self, identity: &str) -> Result<(), StorageError> {
+        let prefix = self.scoped(Table::FieldPins, identity)?;
+        let end = prefix.end();
+        self.delete_range(prefix.into_bytes(), end);
+        Ok(())
+    }
+
     /// Keep `pinned` as the deployment took it, or forget its field's pin when it has no seq.
     pub(crate) fn field_pin_write(
         &mut self,

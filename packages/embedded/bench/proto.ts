@@ -638,6 +638,9 @@ class Device {
   #client: ConvexClient | undefined;
   #applying = Promise.resolve();
   readonly #fields = new Map<string, Held>();
+  /** The counters whose push answered, and what waits for one to be answered. */
+  readonly #answered = new Set<number>();
+  readonly #unanswered = new Map<number, (() => void)[]>();
 
   constructor(
     readonly dir: string,
@@ -765,6 +768,11 @@ class Device {
       }
     } else if (answered.gap === true) {
       await this.install(held.name);
+    } else if (typeof answered.wait === "number") {
+      // An entry names a record of this replica its push has not answered: the device applies
+      // the page once the answer says whether the entry is that record.
+      await this.#settled(answered.wait);
+      return await this.#answer(held, entries);
     } else {
       throw new Error(`proto device ${this.replica}: ${String(answered.error)}`);
     }
@@ -1014,6 +1022,14 @@ class Device {
     };
   }
 
+  /** Resolves once the push of record `counter` has been answered. */
+  #settled(counter: number): Promise<void> {
+    if (this.#answered.has(counter)) return Promise.resolve();
+    return new Promise((resolve) =>
+      this.#unanswered.set(counter, [...(this.#unanswered.get(counter) ?? []), resolve]),
+    );
+  }
+
   /** Settle a record by its push's answer, in the order the records were authored. */
   async #settle(record: Authored, settled: Settled): Promise<Settled> {
     const { counter, unsent } = record;
@@ -1041,6 +1057,9 @@ class Device {
         reauthored ? undefined : record.text,
       ]);
     held.len = Number(answered.len);
+    this.#answered.add(counter);
+    for (const resolve of this.#unanswered.get(counter) ?? []) resolve();
+    this.#unanswered.delete(counter);
     if (!merged) {
       this.#born.delete(counter);
       this.#flying.delete(counter);

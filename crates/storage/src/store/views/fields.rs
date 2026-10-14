@@ -20,6 +20,13 @@ impl Fields<'_> {
         self.store.lock().fields_bind(writer)
     }
 
+    /// A push of the replica was answered reclaimed or acked: the deployment settled it through
+    /// counter `through`, as the device keeps its counters. The store takes a fresh replica
+    /// (`Replica::rotate`) once every record through it is answered.
+    pub fn reclaimed(&self, through: u64) -> Result<(), StorageError> {
+        self.store.lock().fields_reclaimed(through)
+    }
+
     /// The replica's pins as the deployment took them from its pushes, by field name.
     pub fn pins(&self) -> Result<Vec<Pinned>, StorageError> {
         self.store.lock().fields_pins()

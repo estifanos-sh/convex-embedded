@@ -103,6 +103,11 @@ pub(crate) struct Feeds {
     /// The fields whose first pin the deployment refused, with the capability it refused: each is
     /// pinned again once a page discloses it under another.
     redisclosing: BTreeMap<String, Capability>,
+    /// The fields whose feed answer, or whose snapshot, waits for the push of a record of this
+    /// replica its entries name, or that the snapshot would name, to be answered: whether the
+    /// deployment's record under this writer and counter is this store's only the answer tells.
+    /// The answer stays unread until then, and the push lane sends meanwhile.
+    waiting: BTreeSet<String>,
 }
 
 impl Feeds {
@@ -110,6 +115,11 @@ impl Feeds {
     /// authors the device's pending records again on what it installs (§2.7).
     pub(crate) fn installing(&self) -> bool {
         self.installing
+    }
+
+    /// Whether a field's feed answer or snapshot waits for a record's push to be answered.
+    pub(crate) fn waiting(&self) -> bool {
+        !self.waiting.is_empty()
     }
 
     /// Whether the feeds stand rebuilt from what the store holds.
@@ -391,6 +401,7 @@ impl Feeds {
         self.due.remove(reference);
         self.draining.remove(reference);
         self.redisclosing.remove(reference);
+        self.waiting.remove(reference);
         if let Some(feed) = self.held.remove(reference) {
             self.pinning.insert(reference.to_owned());
             tick.row(feed.place.changed());
@@ -459,11 +470,16 @@ impl Feeds {
     pub(crate) fn take_up(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let results = session.base.latest_results();
-        let changed = results
+        let mut changed = results
             .since(self.seen)
             .filter_map(|query| self.queries.get(&query).cloned())
             .collect::<Vec<_>>();
         self.seen = results.latest();
+        for reference in std::mem::take(&mut self.waiting) {
+            if !changed.contains(&reference) && !self.due.contains(&reference) {
+                changed.push(reference);
+            }
+        }
         for reference in changed {
             let Some(subscriber) = self.held.get(&reference).and_then(|feed| feed.subscriber)
             else {
@@ -472,12 +488,15 @@ impl Feeds {
             let Some(result) = session.base.latest_results().get(&subscriber).cloned() else {
                 continue;
             };
-            session.base.settle(subscriber);
             match result {
                 FunctionResult::Value(value) => {
                     self.answer(session, &mut tick, &reference, FeedPage::decode(value)?)?;
+                    if !self.waiting.contains(&reference) {
+                        session.base.settle(subscriber);
+                    }
                 }
                 refused => {
+                    session.base.settle(subscriber);
                     tick.diagnostic(function_result_error(WIRE_ENDPOINT_PULL, &refused).describe());
                     self.unsubscribe(session, &reference);
                     self.stale.extend(
@@ -528,6 +547,9 @@ impl Feeds {
                     tick.merge(self.drain(session, Some(reference))?);
                 }
             }
+            Fed::Wait(_) => {
+                self.waiting.insert(reference.to_owned());
+            }
             Fed::Gap { .. } => {
                 self.unsubscribe(session, reference);
                 self.due.insert(reference.to_owned());
@@ -552,7 +574,19 @@ impl Feeds {
         pushes: &mut PushLane,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        while let Some(reference) = self.due.first().cloned() {
+        let mut deferred = BTreeSet::new();
+        while let Some(reference) = self
+            .due
+            .iter()
+            .find(|reference| !deferred.contains(*reference))
+            .cloned()
+        {
+            if self.unanswered(session, &reference)? {
+                self.waiting.insert(reference.clone());
+                deferred.insert(reference);
+                continue;
+            }
+            self.waiting.remove(&reference);
             self.installing = true;
             let installed = self.install_one(session, pushes, &reference).await;
             self.installing = false;
@@ -573,6 +607,27 @@ impl Feeds {
         Ok(tick)
     }
 
+    /// Whether a record of this replica pending in `reference` is one its push has not answered:
+    /// a snapshot answers which of the records it names the deployment placed under this writer,
+    /// which may be another store's under the same counter until the push answers this one.
+    fn unanswered(&self, session: &Session, reference: &str) -> RemoteResult<bool> {
+        let Some(feed) = self.held.get(reference) else {
+            return Ok(false);
+        };
+        let place = feed.place.clone();
+        session.store.read(move |store| {
+            let fields = store.fields();
+            let pending = fields.pending(&place.field())?;
+            if pending.is_empty() {
+                return Ok(false);
+            }
+            Ok(fields
+                .records()?
+                .iter()
+                .any(|authored| !authored.answered && pending.contains(&authored.record.counter)))
+        })
+    }
+
     /// One snapshot (§3.4): `open` names the device's pending records in the field, each answer
     /// page is staged in a transaction of its own, the last checks the root and installs it, and
     /// `close` releases the hold. Every request goes on the session the replica's pushes go on,
@@ -590,9 +645,15 @@ impl Feeds {
         let place = feed.place.clone();
         let capability = feed.capability.clone();
         let held = place.clone();
-        let pending = session
-            .store
-            .read(move |store| Ok(store.fields().pending(&held.field())?))?;
+        let pending = session.store.read(move |store| {
+            let fields = store.fields();
+            let base = fields.replica()?.base;
+            Ok(fields
+                .pending(&held.field())?
+                .into_iter()
+                .map(|counter| counter.saturating_sub(base))
+                .collect::<Vec<_>>())
+        })?;
         let replica = session.replica()?;
         let runtime = session.config.runtime.clone();
         let deployment = session.config.deployment_url.origin().to_owned();

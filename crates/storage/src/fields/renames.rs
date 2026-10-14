@@ -1,18 +1,21 @@
 use sequence::{Change, Edit, Fix, Id, Step, Writer};
 
-/// The clocks a `Clock` answer moves (§2.1): each record of the retried suffix mints from a new
-/// first clock, and every id it minted moves with it. The old ranges are disjoint, so each id is
-/// renamed by one lookup.
+/// The ids a `Clock` answer or a reclaim moves (§2.1): each record of the retried suffix mints from
+/// a new first clock, and every id it minted moves with it, from writer `from` to `to` (the same
+/// writer for a `Clock` answer; the fresh replica's for a reclaim). The old ranges are disjoint,
+/// so each id is renamed by one lookup.
 pub(crate) struct Renames {
-    writer: Writer,
+    from: Writer,
+    to: Writer,
     /// Each moved range as its old first clock, its length and its new first clock, ascending.
     moved: Vec<(u64, u64, u64)>,
 }
 
 impl Renames {
-    pub(crate) const fn new(writer: Writer) -> Self {
+    pub(crate) const fn new(from: Writer, to: Writer) -> Self {
         Self {
-            writer,
+            from,
+            to,
             moved: Vec::new(),
         }
     }
@@ -32,11 +35,14 @@ impl Renames {
     }
 
     pub(crate) fn id(&self, id: &mut Id) {
-        if id.writer != self.writer {
+        if id.writer != self.from {
             return;
         }
         if let Some((clock, _)) = self.at(id.clock) {
-            id.clock = clock;
+            *id = Id {
+                writer: self.to,
+                clock,
+            };
         }
     }
 
@@ -62,20 +68,39 @@ impl Renames {
             let mut clock = first.clock;
             let mut left = u64::from(count);
             while left > 0 {
-                let (to, span) = if first.writer == self.writer {
-                    self.at(clock).unwrap_or_else(|| {
-                        let next = self.moved.partition_point(|(old, _, _)| *old <= clock);
-                        let span = self.moved.get(next).map_or(left, |(old, _, _)| old - clock);
-                        (clock, span)
-                    })
+                let (id, span) = if first.writer == self.from {
+                    self.at(clock).map_or_else(
+                        || {
+                            let next = self.moved.partition_point(|(old, _, _)| *old <= clock);
+                            let span = self.moved.get(next).map_or(left, |(old, _, _)| old - clock);
+                            (
+                                Id {
+                                    writer: self.from,
+                                    clock,
+                                },
+                                span,
+                            )
+                        },
+                        |(to, span)| {
+                            (
+                                Id {
+                                    writer: self.to,
+                                    clock: to,
+                                },
+                                span,
+                            )
+                        },
+                    )
                 } else {
-                    (clock, left)
+                    (
+                        Id {
+                            writer: first.writer,
+                            clock,
+                        },
+                        left,
+                    )
                 };
                 let span = span.min(left);
-                let id = Id {
-                    writer: first.writer,
-                    clock: to,
-                };
                 let span32 = u32::try_from(span).unwrap_or(u32::MAX);
                 match out.last_mut() {
                     Some((last, held))

@@ -15,9 +15,13 @@ impl Replica<'_> {
         self.store.lock().replica_root()
     }
 
-    /// Replace this identity's replica id with a fresh one. The deployment scopes commit
-    /// sequences and reclamation by replica, so a store restored from an older copy of itself
-    /// takes a new id rather than reuse sequences the deployment has already consumed.
+    /// Replace this identity's replica id with a fresh one, keeping its root. The deployment
+    /// scopes counters and reclamation by replica, so a store restored from an older copy of
+    /// itself takes a new id once a push of it is answered reclaimed, rather than reuse counters
+    /// the deployment has already consumed: every record it holds unresolved goes again under the
+    /// fresh id's writer, counted from 0 on the wire, and it holds no pin. It is refused while a
+    /// record its push answered awaits its entries, which only the writer that pushed it can take
+    /// as its own.
     pub fn rotate(&self) -> Result<[u8; 16], StorageError> {
         self.store.lock().replica_rotate()
     }
