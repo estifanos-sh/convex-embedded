@@ -1,5 +1,5 @@
 use super::{
-    origin_key, push_decode, push_encode, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow,
+    origin_key, push_decode, push_encode, AuthoritativeApplyResult, AuthoritativeRow,
     CommitOptions, CommitResult, CommitSource, DeleteIn, DocWrite, EmbeddedStore, FxHashSet,
     IdMapping, IdMappingContent, Ident, OriginKind, ProjectionRemoteIdMapping, RemoteMember,
     RemotePageWrite, RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
@@ -246,8 +246,6 @@ impl Txn<'_> {
         RowHead {
             current_rev_id,
             server_base: Some(record.plain_hash.clone()),
-            current_node_id: record.current_node_id.clone(),
-            current_root_id: record.current_root_id.clone(),
             local_document_id: local_id.to_owned(),
             projection_hash: record.projection_hash,
             server_document_id: record.server_document_id.clone(),
@@ -551,38 +549,23 @@ impl Txn<'_> {
             };
             return Ok((reroot, None));
         }
-        let Some(dirty) = self.read_pending_local_edit(table, local_id)? else {
+        if !self.row_has_pending_edit(table, local_id)? {
             return Ok((None, None));
-        };
+        }
         let projection = self.remote_doc_read(table, local_id)?;
         let accepted_row = if projection.is_some() {
             self.origin_accepted_row(table, local_id)?
         } else {
             None
         };
-        let current_root_id = projection
-            .as_ref()
-            .and_then(|state| state.current_root_id.clone());
-        let base_root_id = dirty.root_id.or_else(|| current_root_id.clone());
-        let base_node_id = dirty.node_id;
         let reroot = if retain {
             self.materialize_dirty_head_for_row(table, local_id)?;
-            self.archive_current_rev(
-                table,
-                local_id,
-                Some(mutation_id),
-                ArchivedRev {
-                    base_root_id,
-                    base_node_id,
-                    ..ArchivedRev::default()
-                },
-                now_ms,
-            )?
-            .map(|archived_rev_id| crate::types::RetainedRevision {
-                table: table.to_owned(),
-                local_document_id: local_id.to_owned(),
-                archived_rev_id,
-            })
+            self.archive_current_rev(table, local_id, Some(mutation_id), now_ms)?
+                .map(|archived_rev_id| crate::types::RetainedRevision {
+                    table: table.to_owned(),
+                    local_document_id: local_id.to_owned(),
+                    archived_rev_id,
+                })
         } else {
             None
         };
@@ -692,10 +675,9 @@ impl Txn<'_> {
                     rev_id: archived_rev_id.clone(),
                     row: key,
                 },
-                lifecycle: crate::types::RevLifecycle::Archived(ArchivedRev {
+                lifecycle: crate::types::RevLifecycle::Archived {
                     parent: "main".to_owned(),
-                    ..ArchivedRev::default()
-                }),
+                },
                 ..state
             },
             now_ms,
@@ -741,10 +723,7 @@ impl Txn<'_> {
             let order = record.order(existing.as_ref());
             // A pending local write stands over the row until its own settlement replaces it,
             // as a Convex optimistic update does: the deployment's row becomes its base.
-            if self
-                .read_pending_local_edit(&record.table, &local_id)?
-                .is_some()
-            {
+            if self.row_has_pending_edit(&record.table, &local_id)? {
                 if !matches!(order, RecordOrder::Stale) {
                     self.remote_doc_base_write(&record, &local_id)?;
                 }
@@ -1032,19 +1011,11 @@ impl Txn<'_> {
         else {
             return Ok(false);
         };
-        if let Some(dirty) = self.read_pending_local_edit(&member.table, &local_id)? {
+        if self.row_has_pending_edit(&member.table, &local_id)? {
             self.materialize_dirty_head_for_row(&member.table, &local_id)?;
-            if let Some(archived_rev_id) = self.archive_current_rev(
-                &member.table,
-                &local_id,
-                None,
-                ArchivedRev {
-                    base_root_id: dirty.root_id,
-                    base_node_id: dirty.node_id,
-                    ..ArchivedRev::default()
-                },
-                now_ms,
-            )? {
+            if let Some(archived_rev_id) =
+                self.archive_current_rev(&member.table, &local_id, None, now_ms)?
+            {
                 projection.reroots.push(crate::types::RetainedRevision {
                     table: member.table.clone(),
                     local_document_id: local_id.clone(),
@@ -1420,10 +1391,7 @@ impl Txn<'_> {
                 self.remote_doc_base_write(projection, &local_id)?;
                 continue;
             }
-            if self
-                .read_pending_local_edit(&projection.table, &local_id)?
-                .is_some()
-            {
+            if self.row_has_pending_edit(&projection.table, &local_id)? {
                 self.clear_pending_row(&projection.table, &local_id)?;
                 let existing = self.remote_doc_read(&projection.table, &local_id)?;
                 if existing.is_some()
@@ -1468,8 +1436,6 @@ impl Txn<'_> {
             projection_hash: existing
                 .as_ref()
                 .map_or(record.projection_hash, |state| state.projection_hash),
-            current_root_id: record.current_root_id.clone(),
-            current_node_id: record.current_node_id.clone(),
             server_base: Some(record.plain_hash.clone()),
             logical_clock,
             updated_time: record.received_time,
@@ -1519,19 +1485,13 @@ impl Txn<'_> {
     /// live row whose adopted hash still matches, one document probe.
     pub(super) fn remote_projection_held(&self, held: &HeldRow<'_>) -> Result<bool, StorageError> {
         Ident::decode(held.table)?;
-        let Some((document_id, root, base)) = self
+        let Some((document_id, base)) = self
             .remote_projection_read(held.table, held.server_document_id)?
-            .map(|head| {
-                (
-                    head.local_document_id,
-                    head.current_root_id,
-                    head.server_base,
-                )
-            })
+            .map(|head| (head.local_document_id, head.server_base))
         else {
             return Ok(false);
         };
-        if root.is_some() || base.as_deref() != Some(held.plain_hash) {
+        if base.as_deref() != Some(held.plain_hash) {
             return Ok(false);
         }
         if !held.live {

@@ -1,7 +1,6 @@
 use super::{
-    origin_key, ArchivedRev, AuthoritativeRow, CommitOptions, CommitResult, CommitSource, DocWrite,
-    FxHashMap, FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey, StorageError, Txn,
-    WriteBatch,
+    origin_key, AuthoritativeRow, CommitOptions, CommitResult, CommitSource, DocWrite, FxHashMap,
+    FxHashSet, OriginKind, RevKey, RevState, RowKey, StorageError, Txn, WriteBatch,
 };
 use crate::data::Fields;
 use crate::push::{Image, Push};
@@ -197,8 +196,6 @@ impl Txn<'_> {
                 server_document_id: head.server_document_id.clone(),
                 plain_hash: head.server_base.clone().unwrap_or_default(),
                 projection_hash: head.projection_hash,
-                current_root_id: head.current_root_id.clone(),
-                current_node_id: head.current_node_id.clone(),
                 row: row_value,
                 logical_clock: Some(head.logical_clock),
                 received_time: now_ms,
@@ -347,7 +344,6 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
         write: Option<&str>,
-        archived: ArchivedRev,
         now_ms: i64,
     ) -> Result<Option<String>, StorageError> {
         let current_key = RevKey {
@@ -372,10 +368,9 @@ impl Txn<'_> {
                 },
                 snapshot: current.snapshot,
                 frontier: current.frontier,
-                lifecycle: crate::types::RevLifecycle::Archived(ArchivedRev {
+                lifecycle: crate::types::RevLifecycle::Archived {
                     parent: current.key.rev_id,
-                    ..archived
-                }),
+                },
                 updated_time: now_ms,
             },
             now_ms,
@@ -389,18 +384,11 @@ impl Txn<'_> {
         stale_id: &str,
         reroots: &mut Vec<crate::types::RetainedRevision>,
     ) -> Result<(), StorageError> {
-        if self
-            .read_pending_local_edit(&record.table, stale_id)?
-            .is_some()
-        {
+        if self.row_has_pending_edit(&record.table, stale_id)? {
             self.materialize_dirty_head_for_row(&record.table, stale_id)?;
-            if let Some(archived_rev_id) = self.archive_current_rev(
-                &record.table,
-                stale_id,
-                None,
-                ArchivedRev::default(),
-                record.received_time,
-            )? {
+            if let Some(archived_rev_id) =
+                self.archive_current_rev(&record.table, stale_id, None, record.received_time)?
+            {
                 reroots.push(crate::types::RetainedRevision {
                     table: record.table.clone(),
                     local_document_id: stale_id.to_owned(),
@@ -464,18 +452,6 @@ impl Txn<'_> {
         };
         self.driver
             .keys(&mut |keys| keys.dirty_has(&identity, &row))
-    }
-
-    pub(super) fn read_pending_local_edit(
-        &self,
-        table: &str,
-        document_id: &str,
-    ) -> Result<Option<LocalEditBase>, StorageError> {
-        let head = self.read_dirty_head(table, document_id)?;
-        Ok(head.map(|head| LocalEditBase {
-            root_id: head.base_root_id,
-            node_id: head.base_node_id,
-        }))
     }
 
     pub(super) fn rev_delete_current(

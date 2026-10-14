@@ -23,8 +23,6 @@ pub(crate) struct Dirty {
     pub(crate) updated_time: i64,
     pub(crate) server_document_id: Option<String>,
     pub(crate) base_projection_hash: Option<String>,
-    pub(crate) base_root_id: Option<String>,
-    pub(crate) base_node_id: Option<String>,
     pub(crate) logical_clock: f64,
 }
 
@@ -32,8 +30,6 @@ pub(crate) struct Dirty {
 pub(crate) struct Base {
     pub(crate) server_document_id: Option<String>,
     pub(crate) projection_hash: Option<String>,
-    pub(crate) root_id: Option<String>,
-    pub(crate) node_id: Option<String>,
 }
 
 #[cold]
@@ -56,8 +52,6 @@ impl Dirty {
             .int(self.updated_time)
             .opt_text(self.server_document_id.as_deref())
             .opt_text(self.base_projection_hash.as_deref())
-            .opt_text(self.base_root_id.as_deref())
-            .opt_text(self.base_node_id.as_deref())
             .real(self.logical_clock)
             .into_bytes()
     }
@@ -75,8 +69,6 @@ impl Dirty {
             updated_time: values.int()?,
             server_document_id: values.opt_text()?,
             base_projection_hash: values.opt_text()?,
-            base_root_id: values.opt_text()?,
-            base_node_id: values.opt_text()?,
             logical_clock: values.real()?,
         })
     }
@@ -95,14 +87,11 @@ impl Keys<'_> {
         state: &RevState,
         now_ms: i64,
     ) -> Result<(), StorageError> {
-        let archived = state.lifecycle.archived();
         let record = Record::default()
             .bytes(&state.snapshot)
             .bytes(&state.frontier)
             .text(state.lifecycle.as_str())
-            .opt_text(archived.map(|value| value.parent.as_str()))
-            .opt_text(archived.and_then(|value| value.base_root_id.as_deref()))
-            .opt_text(archived.and_then(|value| value.base_node_id.as_deref()))
+            .opt_text(state.lifecycle.parent())
             .int(now_ms);
         let key = self.rev_key(identity, &state.key)?.into_bytes();
         self.write(key, record.into_bytes());
@@ -121,13 +110,8 @@ impl Keys<'_> {
         let snapshot = values.bytes()?.to_vec();
         let frontier = values.bytes()?.to_vec();
         let lifecycle = values.text()?;
-        let lifecycle_state = RevLifecycle::decode(
-            &lifecycle,
-            values.opt_text()?,
-            values.opt_text()?,
-            values.opt_text()?,
-        )
-        .ok_or_else(|| undecodable("revision lifecycle", &lifecycle))?;
+        let lifecycle_state = RevLifecycle::decode(&lifecycle, values.opt_text()?)
+            .ok_or_else(|| undecodable("revision lifecycle", &lifecycle))?;
         Ok(Some(RevState {
             key: key.clone(),
             snapshot,
@@ -200,8 +184,6 @@ impl Keys<'_> {
             updated_time: now_ms,
             server_document_id: None,
             base_projection_hash: None,
-            base_root_id: None,
-            base_node_id: None,
             logical_clock,
         });
         dirty.op = op;
@@ -211,8 +193,6 @@ impl Keys<'_> {
         if let Some(base) = base {
             dirty.server_document_id = base.server_document_id;
             dirty.base_projection_hash = base.projection_hash;
-            dirty.base_root_id = base.root_id;
-            dirty.base_node_id = base.node_id;
         }
         let index = self.dirty_seq_key(identity, &dirty)?;
         self.write(index, Vec::new());

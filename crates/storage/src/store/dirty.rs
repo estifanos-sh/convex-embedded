@@ -111,9 +111,7 @@ impl Txn<'_> {
             let head = self.remote_doc_read(&row.table, &row.document_id)?;
             Some(Base {
                 server_document_id: head.as_ref().map(|head| head.server_document_id.clone()),
-                projection_hash: head.as_ref().and_then(|head| head.server_base.clone()),
-                root_id: head.as_ref().and_then(|head| head.current_root_id.clone()),
-                node_id: head.and_then(|head| head.current_node_id),
+                projection_hash: head.and_then(|head| head.server_base),
             })
         };
         self.driver.keys(&mut |keys| {

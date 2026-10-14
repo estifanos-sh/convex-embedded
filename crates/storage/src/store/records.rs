@@ -33,7 +33,7 @@ use crate::keyspace::revisions::Base;
 use crate::keyspace::table::{Entry, Table};
 use crate::keyspace::Keys;
 use crate::types::{
-    ArchivedRev, ColumnDef, FileMetadata, HostedFile, IdMapping, IdMappingContent, IndexDef, Lease,
+    ColumnDef, FileMetadata, HostedFile, IdMapping, IdMappingContent, IndexDef, Lease,
     MergeFieldDef, MergeFieldKind, MutationStatus, Origin, OriginCursor, OriginDisposition,
     OriginKind, OriginRecord, PendingDownload, PendingUpload, RemoteHeldPage, RemoteMember,
     RemotePageAttempt, ResultEntry, ResultRow, RevKey, RevLifecycle, RevState, RowChangeOp,
@@ -137,22 +137,10 @@ fn mappings() -> impl Iterator<Item = IdMappingContent> {
 
 fn lifecycles() -> impl Iterator<Item = RevLifecycle> {
     successors(Some(RevLifecycle::Current), |lifecycle| match lifecycle {
-        RevLifecycle::Current => Some(RevLifecycle::Archived(ArchivedRev {
+        RevLifecycle::Current => Some(RevLifecycle::Archived {
             parent: "parent".to_owned(),
-            base_root_id: Some("root".to_owned()),
-            base_node_id: Some("node".to_owned()),
-        })),
-        RevLifecycle::Archived(ArchivedRev {
-            base_root_id: Some(_),
-            ..
-        }) => Some(RevLifecycle::Archived(ArchivedRev {
-            parent: "parent".to_owned(),
-            base_root_id: None,
-            base_node_id: None,
-        })),
-        RevLifecycle::Archived(ArchivedRev {
-            base_root_id: None, ..
-        }) => None,
+        }),
+        RevLifecycle::Archived { .. } => None,
     })
 }
 
@@ -268,8 +256,6 @@ fn head(full: bool) -> RowHead {
         current_rev_id: "rev".to_owned(),
         server_document_id: format!("hosted:{full}"),
         projection_hash: [5; 32],
-        current_root_id: text(full, "root"),
-        current_node_id: text(full, "node"),
         server_base: text(full, "base"),
         logical_clock: 1.5,
         updated_time: 2,
@@ -691,8 +677,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     full.then(|| Base {
                         server_document_id: Some("hosted".to_owned()),
                         projection_hash: Some("projection".to_owned()),
-                        root_id: Some("root".to_owned()),
-                        node_id: Some("node".to_owned()),
                     }),
                 )?;
             }

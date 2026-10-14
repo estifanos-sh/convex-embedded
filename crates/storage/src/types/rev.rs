@@ -32,14 +32,7 @@ pub(crate) enum RevLifecycle {
     Current,
     /// A retained history: a re-rooted conflict loser (carrying its stamped server identity),
     /// a savepoint fork, or an unpromoted import.
-    Archived(ArchivedRev),
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ArchivedRev {
-    pub(crate) parent: String,
-    pub(crate) base_root_id: Option<String>,
-    pub(crate) base_node_id: Option<String>,
+    Archived { parent: String },
 }
 
 impl RevLifecycle {
@@ -47,34 +40,23 @@ impl RevLifecycle {
     pub(crate) fn as_str(&self) -> &'static str {
         match self {
             RevLifecycle::Current => "current",
-            RevLifecycle::Archived(_) => "archived",
+            RevLifecycle::Archived { .. } => "archived",
         }
     }
 
     #[must_use]
-    pub(crate) fn decode(
-        value: &str,
-        parent: Option<String>,
-        base_root_id: Option<String>,
-        base_node_id: Option<String>,
-    ) -> Option<Self> {
+    pub(crate) fn decode(value: &str, parent: Option<String>) -> Option<Self> {
         match (value, parent) {
-            ("current", None) if base_root_id.is_none() && base_node_id.is_none() => {
-                Some(Self::Current)
-            }
-            ("archived", Some(parent)) => Some(Self::Archived(ArchivedRev {
-                parent,
-                base_root_id,
-                base_node_id,
-            })),
+            ("current", None) => Some(Self::Current),
+            ("archived", Some(parent)) => Some(Self::Archived { parent }),
             _ => None,
         }
     }
 
     #[must_use]
-    pub(crate) fn archived(&self) -> Option<&ArchivedRev> {
+    pub(crate) fn parent(&self) -> Option<&str> {
         match self {
-            Self::Archived(archived) => Some(archived),
+            Self::Archived { parent } => Some(parent),
             Self::Current => None,
         }
     }

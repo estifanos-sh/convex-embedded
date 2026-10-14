@@ -209,8 +209,6 @@ fn authoritative_projections(
             plain_hash: plain_hash.clone(),
             server_document_id: server_id.clone(),
             projection_hash: codec::projection_hash(table, server_id, fields),
-            current_root_id: None,
-            current_node_id: None,
             row: fields.cloned(),
             logical_clock: committed_at,
             received_time: now_ms,

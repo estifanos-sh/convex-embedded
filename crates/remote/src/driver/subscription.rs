@@ -170,8 +170,6 @@ impl PullLane {
                 server_document_id: change.row.id,
                 plain_hash: change.plain_hash,
                 row: change.row.row,
-                current_root_id: None,
-                current_node_id: None,
                 local_document_id: change.lineage,
                 logical_clock: authoritative_at,
                 received_time: pulled_at,

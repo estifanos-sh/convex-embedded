@@ -18,8 +18,6 @@ fn head_encode(head: &RowHead) -> Vec<u8> {
         .text(&head.current_rev_id)
         .text(&head.server_document_id)
         .bytes(&head.projection_hash)
-        .opt_text(head.current_root_id.as_deref())
-        .opt_text(head.current_node_id.as_deref())
         .opt_text(head.server_base.as_deref())
         .int(head.updated_time)
         .real(head.logical_clock)
@@ -46,8 +44,6 @@ fn head_decode(
         current_rev_id: values.text()?,
         server_document_id: values.text()?,
         projection_hash: digest(values.bytes()?)?,
-        current_root_id: values.opt_text()?,
-        current_node_id: values.opt_text()?,
         server_base: values.opt_text()?,
         updated_time: values.int()?,
         logical_clock: values.real()?,

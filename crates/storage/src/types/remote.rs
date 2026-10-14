@@ -21,8 +21,6 @@ pub struct RowHead {
     pub server_document_id: String,
     /// A digest of the row as the server last delivered it.
     pub projection_hash: Digest,
-    pub current_root_id: Option<String>,
-    pub current_node_id: Option<String>,
     /// The last server-adopted projection hash. `None` means this row was never confirmed by the
     /// server (locally-created and not yet round-tripped) — the DIRTY/CLEAN deletion guard key.
     /// The row the server last accepted is kept once, in the row's origin record
@@ -50,8 +48,6 @@ pub struct AuthoritativeRow {
     /// Stable hash of the app-visible plain fields, excluding ids, creation time, and merge fields.
     pub plain_hash: String,
     pub projection_hash: Digest,
-    pub current_root_id: Option<String>,
-    pub current_node_id: Option<String>,
     /// The row as the deployment holds it, its id and creation time among its fields.
     pub row: Option<value::Value>,
     pub logical_clock: Option<f64>,
@@ -561,8 +557,6 @@ impl AuthoritativeRow {
             server_document_id: self.server_document_id.clone(),
             plain_hash: self.plain_hash.clone(),
             projection_hash: self.projection_hash,
-            current_root_id: self.current_root_id.clone(),
-            current_node_id: self.current_node_id.clone(),
             row,
             logical_clock: self.logical_clock,
             received_time: self.received_time,

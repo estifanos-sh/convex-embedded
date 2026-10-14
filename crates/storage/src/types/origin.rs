@@ -160,8 +160,6 @@ impl Origin {
             .text(&head.current_rev_id)
             .text(&head.server_document_id)
             .bytes(&head.projection_hash)
-            .opt_text(head.current_root_id.as_deref())
-            .opt_text(head.current_node_id.as_deref())
             .opt_text(head.server_base.as_deref())
             .opt_value(row)
             .real(head.logical_clock)
@@ -269,8 +267,6 @@ impl Origin {
             .bytes()?
             .try_into()
             .map_err(|_| invalid("projection digest"))?;
-        let current_root_id = values.opt_text()?;
-        let current_node_id = values.opt_text()?;
         let server_base = values.opt_text()?;
         let row = values.opt_value()?;
         Ok(Self::RemoteProjection {
@@ -280,8 +276,6 @@ impl Origin {
                 current_rev_id,
                 server_document_id,
                 projection_hash,
-                current_root_id,
-                current_node_id,
                 server_base,
                 logical_clock: values.real()?,
                 updated_time: values.int()?,

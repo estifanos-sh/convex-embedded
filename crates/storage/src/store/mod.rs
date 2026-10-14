@@ -13,17 +13,17 @@ pub(crate) const READ_CAP: usize = 32_768;
 
 pub(crate) const DEFAULT_READ_PAGE: usize = 1_024;
 use crate::types::{
-    ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, ColValue, CommitMutation,
-    CommitOptions, CommitResult, CommitSource, CountSpec, DeleteIn, DocWrite, FileMetadata,
-    FileStoreInput, HostedFile, IdMapping, IdMappingContent, Lease, MigrationCandidate,
-    MigrationStep, MutationCall, MutationRecord, MutationStatus, OriginCursor, OriginKind,
-    OriginPage, OriginRecord, Page, PendingDownload, PendingUpload, ReadSpec, RemoteFile,
-    RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
-    RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemotePending,
-    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
-    ResultSince, RevKey, RevState, RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind,
-    ScheduledJob, ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement,
-    UploadLeaseWrite, WriteBatch, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    AuthoritativeApplyResult, AuthoritativeRow, ColValue, CommitMutation, CommitOptions,
+    CommitResult, CommitSource, CountSpec, DeleteIn, DocWrite, FileMetadata, FileStoreInput,
+    HostedFile, IdMapping, IdMappingContent, Lease, MigrationCandidate, MigrationStep,
+    MutationCall, MutationRecord, MutationStatus, OriginCursor, OriginKind, OriginPage,
+    OriginRecord, Page, PendingDownload, PendingUpload, ReadSpec, RemoteFile, RemoteHeldPage,
+    RemoteMember, RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt,
+    RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, ResultSince, RevKey, RevState,
+    RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState,
+    StoreContract, StoreSchema, TableDef, TablePlacement, UploadLeaseWrite, WriteBatch,
+    ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 
 mod batch;
@@ -88,8 +88,6 @@ struct DirtyHead {
     change: RowChange,
     updated_commit_seq: i64,
     updated_time: i64,
-    base_root_id: Option<String>,
-    base_node_id: Option<String>,
     logical_clock: f64,
 }
 
@@ -105,17 +103,9 @@ impl DirtyHead {
             row: dirty.row,
             updated_commit_seq: dirty.updated_commit_seq,
             updated_time: dirty.updated_time,
-            base_root_id: dirty.base_root_id,
-            base_node_id: dirty.base_node_id,
             logical_clock: dirty.logical_clock,
         }
     }
-}
-
-/// The server-confirmed state a visible local edit was made on.
-struct LocalEditBase {
-    root_id: Option<String>,
-    node_id: Option<String>,
 }
 
 pub struct EmbeddedStore {
