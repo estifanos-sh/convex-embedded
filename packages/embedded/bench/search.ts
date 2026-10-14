@@ -74,7 +74,9 @@ export interface Setting {
 /**
  * The `search` product check: three devices, each a process of its own on the addon, edit the
  * words of a run's titles (`linear/convex/titles.ts`), a collaborative text a search index names,
- * at random places, concurrently, each an edit every 150–450 ms. Once every device's titles equal the deployment's, each device
+ * at random places, concurrently, each an edit every 30–90 ms (about 16 a second, as fast as a
+ * typist): the batch writes each searched row, so a push reading one races it, and the device
+ * sends a push Convex rolled back again. Once every device's titles equal the deployment's, each device
  * runs a set of searches from its store alone (offline), and the deployment runs them over the
  * copy its sequencer wrote into each row: a device's ranking reads the index its field store keeps
  * as the text moves, the deployment's Convex's own index. Every device holds every title, so both
@@ -114,7 +116,7 @@ export class SearchCheck {
       const errors: string[] = [];
       const typed: Promise<void>[] = [];
       for (let at = 0; at < operations; at += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 150 + pick(300)));
+        await new Promise((resolve) => setTimeout(resolve, 30 + pick(60)));
         const row = held[pick(held.length - 1)];
         if (row === undefined) continue;
         const chars = Array.from(row.title);
