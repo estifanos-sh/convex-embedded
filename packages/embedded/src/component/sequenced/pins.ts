@@ -17,6 +17,9 @@ export const pinValidator = v.object({
 });
 export type Pin = Infer<typeof pinValidator>;
 
+/** What one pin spends before its floor's walk: its own row read and written. */
+const PIN = { databaseQueries: 2, documentsRead: 2, documentsWritten: 1 };
+
 /**
  * The deployment's answer to one pin a push carried, in the order carried: `null` once it took
  * it (raised, released or started), or the typed refusal of a first pin whose capability is not
@@ -59,12 +62,12 @@ export class Pins {
   }
 
   /**
-   * Apply `writer`'s carried pins in order, as many as the transaction holds room for past a
-   * step's reserve; answers each one it took up, in order, and the device carries the rest again.
-   * A pin raises the writer's own, releases it, or, for a field the writer holds no pin of, starts
-   * one once its capability is this deployment's for `identity`: a replica pins only a field a
-   * page disclosed to it. A first pin the capability does not prove pins nothing and is answered
-   * with its refusal.
+   * Apply `writer`'s carried pins in order, one at a time while the transaction holds room for
+   * one past a step's reserve; answers each one it took up, in order, and the device carries the
+   * rest again, so no call reads past what it holds. A pin raises the writer's own, releases it,
+   * or, for a field the writer holds no pin of, starts one once its capability is this
+   * deployment's for `identity`: a replica pins only a field a page disclosed to it. A first pin
+   * the capability does not prove pins nothing and is answered with its refusal.
    */
   static async apply(
     this: void,
@@ -75,34 +78,36 @@ export class Pins {
     pins: readonly Pin[],
   ): Promise<PinAnswer[]> {
     const db = ctx.db;
-    const left = await new Meter(ctx).residual(Meter.STEP);
-    const taken = pins.slice(
-      0,
-      Math.max(0, Math.min(left.databaseQueries, left.documentsRead, left.documentsWritten)),
-    );
+    const meter = new Meter(ctx);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
-    return await Promise.all(
-      taken.map(async ({ field, seq, capability }): Promise<PinAnswer> => {
-        const held = await db
-          .query("pins")
-          .withIndex("by_writer_and_field", (q) => q.eq("writer", writer).eq("field", field))
-          .unique();
-        if (seq === undefined) {
-          if (held !== null) await db.delete(held._id);
-          return null;
+    const answers: PinAnswer[] = [];
+    for (const { field, seq, capability } of pins) {
+      if (!(await meter.reserve(Meter.plus(Meter.STEP, PIN)))) break;
+      const held = await db
+        .query("pins")
+        .withIndex("by_writer_and_field", (q) => q.eq("writer", writer).eq("field", field))
+        .unique();
+      if (seq === undefined) {
+        if (held !== null) await db.delete(held._id);
+        answers.push(null);
+        continue;
+      }
+      if (held === null) {
+        const refusal = Pins.#refusal(capabilities, identity, field, capability);
+        if (refusal !== undefined) {
+          answers.push({ code: "EMBEDDED_INVALID_ARGUMENT", refusal });
+          continue;
         }
-        if (held === null) {
-          const refusal = Pins.#refusal(capabilities, identity, field, capability);
-          if (refusal !== undefined) return { code: "EMBEDDED_INVALID_ARGUMENT", refusal };
-        }
-        // A record the device still holds folds the writer's own entries placed past its base,
-        // and the branch loads from the oldest base among them: the pin covers those too.
-        const floor = await new Placements(db).floor(field, writer, seq);
-        if (held === null) await db.insert("pins", { field, writer, seq: floor });
-        else if (floor > held.seq) await db.patch(held._id, { seq: floor });
-        return null;
-      }),
-    );
+      }
+      // A record the device still holds folds the writer's own entries placed past its base,
+      // and the branch loads from the oldest base among them: the pin covers those too.
+      const floor = await new Placements(db).floor(field, writer, seq, meter);
+      if (floor === undefined) break;
+      if (held === null) await db.insert("pins", { field, writer, seq: floor });
+      else if (floor > held.seq) await db.patch(held._id, { seq: floor });
+      answers.push(null);
+    }
+    return answers;
   }
 
   /** Why `capability` does not show `field` disclosed to `identity`; nothing when it does. */

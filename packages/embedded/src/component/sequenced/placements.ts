@@ -1,4 +1,4 @@
-import type { Meter } from "../meter";
+import { Meter } from "../meter";
 import type { MutationCtx, QueryCtx } from "../server";
 
 /** Where each replica record's write of a field was placed (`placements`). */
@@ -47,18 +47,33 @@ export class Placements {
   /**
    * The lowest seq a branch of `hex` in `field` loads from for a record standing at or past
    * `seq`: `seq`, or lower, where an entry of the writer placed past it stands on an older base,
-   * which a `B` folds with the entries placed past that base in turn (§4.4's fixpoint).
+   * which a `B` folds with the entries placed past that base in turn (§4.4's fixpoint). Read in
+   * ranges that double, each only while `meter` holds room for it past a step's reserve; nothing
+   * once it does not, and the caller tries again in a later transaction.
    */
-  async floor(field: string, hex: string, seq: number): Promise<number> {
+  async floor(field: string, hex: string, seq: number, meter: Meter): Promise<number | undefined> {
     let floor = seq;
-    for await (const placed of this.db
-      .query("placements")
-      .withIndex("by_field_and_hex_and_counter", (q) => q.eq("field", field).eq("hex", hex))
-      .order("desc")) {
-      if (placed.seq <= floor) break;
-      floor = Math.min(floor, placed.base);
+    let below = Number.POSITIVE_INFINITY;
+    for (let size = 2; ; size *= 2) {
+      const left = await meter.residual(Meter.STEP);
+      const take = Math.min(size, left.documentsRead);
+      if (left.databaseQueries < 1 || take < 1) return undefined;
+      const page = await this.db
+        .query("placements")
+        .withIndex("by_field_and_hex_and_counter", (q) =>
+          Number.isFinite(below)
+            ? q.eq("field", field).eq("hex", hex).lt("counter", below)
+            : q.eq("field", field).eq("hex", hex),
+        )
+        .order("desc")
+        .take(take);
+      for (const placed of page) {
+        if (placed.seq <= floor) return floor;
+        floor = Math.min(floor, placed.base);
+        below = placed.counter;
+      }
+      if (page.length < take) return floor;
     }
-    return floor;
   }
 
   /** Record where a batch placed each replica record's write of `field`. */
