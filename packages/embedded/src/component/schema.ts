@@ -77,9 +77,11 @@ export default defineSchema({
   }).index("by_field", ["field"]),
   /**
    * Each replicated row's collaborative fields as a hosted read renders them (AGENTS.md "App tables
-   * and the component", `sequenced/rendered.ts`): a field's head seq and value, in parts a document
-   * holds, written by the transaction that starts the field and by each batch that moves it; and,
-   * for a row a replica inserted, the lineage id it minted. A row's documents are one index range.
+   * and the component", `sequenced/rendered.ts`): a field's value as a string (a text's own, any
+   * other value's Convex JSON) in the nodes of a tree (`sequenced/rope.ts`), each a leaf of its
+   * scalars or an interior node naming its children's parts and scalar counts, its root (part 0)
+   * holding the head's seq and the next free part; and, for a row a replica inserted, the lineage
+   * id it minted. A row's documents are one index range.
    */
   rendered: defineTable(
     v.union(
@@ -90,8 +92,12 @@ export default defineSchema({
         field: v.string(),
         part: v.number(),
         ref: v.string(),
-        seq: v.number(),
-        value: v.any(),
+        seq: v.optional(v.number()),
+        next: v.optional(v.number()),
+        json: v.optional(v.boolean()),
+        text: v.optional(v.string()),
+        parts: v.optional(v.array(v.number())),
+        counts: v.optional(v.array(v.number())),
       }),
     ),
   )

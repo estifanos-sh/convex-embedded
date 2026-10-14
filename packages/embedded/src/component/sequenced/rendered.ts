@@ -1,14 +1,20 @@
-import { type Infer, v, type Value } from "convex/values";
+import {
+  convexToJson,
+  type Infer,
+  type JSONValue,
+  jsonToConvex,
+  v,
+  type Value,
+} from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
-import type { Doc, MutationCtx, QueryCtx } from "../server";
-import { Spans } from "./spans";
+import type { MutationCtx, QueryCtx } from "../server";
+import { type Node, Rope } from "./rope";
+import { Splices } from "./splices";
 
 /** The row a field belongs to and the field's name in it: where its rendered value is filed. */
 export const placeValidator = v.object({ table: v.string(), rowId: v.string(), field: v.string() });
 export type Place = Infer<typeof placeValidator>;
-
-type Part = Extract<Doc<"rendered">, { ref: string }>;
 
 /** One field as its rendered documents hold it: its `fieldRef`, its head's seq and its value. */
 export interface Shown {
@@ -17,10 +23,13 @@ export interface Shown {
   readonly value: Value;
 }
 
-/** A field's rendered documents, and what they hold, as a batch rewrites them. */
+/** A field's rendered documents, every one read, and the value they hold, as a seed rewrites it. */
 export interface Held extends Shown {
-  readonly parts: readonly Part[];
+  readonly rope: Rope;
 }
+
+type Db = QueryCtx["db"];
+type Writer = MutationCtx["db"];
 
 const missing = () => new EmbeddedInvariantError("sequencer: a field's rendered value");
 
@@ -28,13 +37,11 @@ const missing = () => new EmbeddedInvariantError("sequencer: a field's rendered 
  * Each replicated row's collaborative fields as a hosted read renders them (AGENTS.md "App tables
  * and the component"): a field's head seq and value, written beside the head by the transaction
  * that starts the field and by every sequencer batch that moves it, and, for a row a replica
- * inserted, the lineage id it minted. A row's documents are one index range, so a hosted read of
- * a row is one range whatever its fields; no push reads them. A string is held in parts a
- * document holds, as the text copy's bases are; any other value is one part.
+ * inserted, the lineage id it minted. A field's value is a string in the nodes of a tree
+ * (`Rope`), a text's own and any other value's Convex JSON, so a batch rewrites the nodes its
+ * change touches and no value is bounded by a document. A row's documents are one index range,
+ * so a hosted read of a row is one range whatever its fields; no push reads them.
  */
-type Db = QueryCtx["db"];
-type Writer = MutationCtx["db"];
-
 export class Rendered<D extends Db = Db> {
   constructor(private readonly db: D) {}
 
@@ -44,7 +51,7 @@ export class Rendered<D extends Db = Db> {
     rowId: string,
   ): Promise<{ lineage: string | undefined; fields: Map<string, Shown> }> {
     let lineage: string | undefined;
-    const fields = new Map<string, Part[]>();
+    const fields = new Map<string, Map<number, Node>>();
     for (const doc of await this.db
       .query("rendered")
       .withIndex("by_table_and_rowid_and_field_and_part", (q) =>
@@ -52,23 +59,16 @@ export class Rendered<D extends Db = Db> {
       )
       .collect()) {
       if (!("ref" in doc)) lineage = doc.lineage;
-      else fields.set(doc.field, [...(fields.get(doc.field) ?? []), doc]);
+      else {
+        const nodes = fields.get(doc.field) ?? new Map<number, Node>();
+        nodes.set(doc.part, doc);
+        fields.set(doc.field, nodes);
+      }
     }
     return {
       lineage,
-      fields: new Map([...fields].map(([field, parts]) => [field, Rendered.#joined(parts)])),
+      fields: new Map([...fields].map(([field, nodes]) => [field, Rendered.#shown(nodes)])),
     };
-  }
-
-  /** The rendered documents of the field `ref` names, which its start wrote. */
-  async field(ref: string): Promise<Held> {
-    const parts = (
-      await this.db
-        .query("rendered")
-        .withIndex("by_ref_and_part", (q) => q.eq("ref", ref))
-        .collect()
-    ).filter((part): part is Part => "ref" in part);
-    return { ...Rendered.#joined(parts), parts };
   }
 
   /** File a row a replica inserted under the lineage id it minted. */
@@ -76,46 +76,54 @@ export class Rendered<D extends Db = Db> {
     await this.db.insert("rendered", { table, rowId, lineage });
   }
 
-  /** Start the field `ref` names at `place` with `value`, at seq 0, as its head starts. */
-  async start(this: Rendered<Writer>, place: Place, ref: string, value: Value) {
-    await this.#write(place, ref, [], 0, value);
+  /**
+   * Start the field `ref` names at `place` with `value`, at seq 0, as its head starts: a text's
+   * own string, or any other kind's value.
+   */
+  async start(this: Rendered<Writer>, place: Place, ref: string, value: Value, text: boolean) {
+    const rope = Rope.fresh(this.db, place, ref, !text);
+    await rope.apply(Splices.of("", Rendered.#string(value, !text)));
+    await rope.write(0);
   }
 
-  /** Rewrite the field `held` holds as its head stands at `seq`. */
+  /** The field `ref` names, every document of it read. */
+  async field(this: Rendered<Writer>, ref: string): Promise<Held> {
+    const rope = await Rope.open(this.db, ref);
+    return { ref, seq: rope.seq, value: Rendered.#value(await rope.value(), rope.json), rope };
+  }
+
+  /** Rewrite the field `held` holds as its head stands at `seq`: what changed of it alone. */
   async write(this: Rendered<Writer>, held: Held, seq: number, value: Value) {
-    const [first] = held.parts;
-    if (first === undefined) throw missing();
-    await this.#write(first, held.ref, held.parts, seq, value);
+    const json = held.rope.json;
+    await held.rope.apply(
+      Splices.of(Rendered.#string(held.value, json), Rendered.#string(value, json)),
+    );
+    await held.rope.write(seq);
   }
 
-  async #write(
-    this: Rendered<Writer>,
-    { table, rowId, field }: Place,
-    ref: string,
-    parts: readonly Part[],
-    seq: number,
-    value: Value,
-  ): Promise<void> {
-    const pieces = typeof value === "string" ? Spans.parts(value) : [value];
-    for (const [part, piece] of pieces.entries()) {
-      const doc = parts[part];
-      if (doc === undefined)
-        await this.db.insert("rendered", { table, rowId, field, part, ref, seq, value: piece });
-      else await this.db.patch(doc._id, { seq, value: piece });
-    }
-    for (const doc of parts.slice(pieces.length)) await this.db.delete(doc._id);
+  /** A value as its rendered documents hold it: a text's own string, or its Convex JSON. */
+  static encode(this: void, value: Value): string {
+    return JSON.stringify(convexToJson(value));
   }
 
-  /** A field's parts as one value: a string's pieces joined, or the one part's value. */
-  static #joined(this: void, parts: readonly Part[]): Shown {
-    const [first] = parts;
-    if (first === undefined) throw missing();
-    if (parts.length === 1) return { ref: first.ref, seq: first.seq, value: first.value };
-    let value = "";
-    for (const part of parts) {
-      if (typeof part.value !== "string") throw missing();
-      value += part.value;
-    }
-    return { ref: first.ref, seq: first.seq, value };
+  static #string(this: void, value: Value, json: boolean): string {
+    if (json) return Rendered.encode(value);
+    if (typeof value !== "string") throw missing();
+    return value;
+  }
+
+  static #value(this: void, held: string, json: boolean): Value {
+    return json ? jsonToConvex(JSON.parse(held) as JSONValue) : held;
+  }
+
+  /** A field as its documents hold it. */
+  static #shown(this: void, nodes: ReadonlyMap<number, Node>): Shown {
+    const root = nodes.get(0);
+    if (root === undefined) throw missing();
+    const held = Rope.join((part) => {
+      const node = nodes.get(part);
+      return node === undefined ? undefined : Rope.body(node);
+    });
+    return { ref: root.ref, seq: root.seq ?? 0, value: Rendered.#value(held, root.json === true) };
   }
 }

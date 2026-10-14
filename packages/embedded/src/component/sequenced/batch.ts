@@ -3,6 +3,7 @@ import type { Value } from "convex/values";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { decodeEdits } from "../../sequence/op";
+import { scalars } from "../../sequence/text/delta";
 import type { Kind } from "../../sequence/schema";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx } from "../server";
@@ -11,10 +12,12 @@ import { Copy } from "./copy";
 import { Fields, type Head, type Row } from "./fields";
 import { Pins } from "./pins";
 import { Placer } from "./placer";
-import { type Held, Rendered } from "./rendered";
+import { Rendered } from "./rendered";
+import { Rope } from "./rope";
 import { Search } from "./search";
 import { Sequencer } from "./sequencer";
 import { Spans } from "./spans";
+import { Splices } from "./splices";
 import { Placements } from "./placements";
 import { Bases } from "./versions";
 import { Writes } from "./writes";
@@ -26,7 +29,8 @@ import { Writes } from "./writes";
 interface Placed {
   oldest: number;
   seq: number;
-  value: Value;
+  /** The value it renders there, when a search needs it. */
+  value: Value | undefined;
   patch: Partial<Head>;
 }
 
@@ -52,18 +56,17 @@ export class Batch {
     );
     if (waiting.length === 0) return;
     const writes = new Writes(ctx.db);
-    const rendered = new Rendered(ctx.db);
     const [doc, records] = await Promise.all([
       writes.row(field),
       Promise.all(waiting.map((entry) => ctx.db.get(entry.record))),
     ]);
     if (doc === null) return await this.#absent(waiting, records);
-    const held = await rendered.field(field);
+    const rope = await Rope.open(ctx.db, field);
     const kind: Kind | undefined = doc.kind;
     const placed =
       kind === undefined || kind.kind === "text"
-        ? await this.#text(doc, held, writes, waiting, records, meter)
-        : await this.#state(doc, kind, waiting, records, meter);
+        ? await this.#text(doc, rope, writes, waiting, records, meter)
+        : await this.#state(doc, kind, rope, waiting, records, meter);
     // No queued record's branch may start below the log, nor any record a device may still push:
     // the floor stops at the oldest base a queued record still needs (its own, or its writer's
     // pending records' its push read), at the seq a snapshot open on the field reads canonical of,
@@ -101,9 +104,9 @@ export class Batch {
     const log = await writes.drop(doc, floor, meter);
     await Placements.sweep(ctx.db, field, floor, meter);
     await ctx.db.patch(doc._id, { ...placed.patch, ...log });
-    await rendered.write(held, placed.seq, placed.value);
+    await rope.write(placed.seq);
     if (doc.search !== undefined) {
-      const text = Batch.#searched(placed.value);
+      const text = placed.value === undefined ? undefined : Batch.#searched(placed.value);
       if (text === undefined)
         throw new EmbeddedInvariantError("sequencer: a searched field's text");
       await new Search(ctx).write(doc.search, text);
@@ -166,7 +169,7 @@ export class Batch {
 
   async #text(
     doc: Head,
-    held: Held,
+    rope: Rope,
     writes: Writes,
     waiting: readonly Doc<"queue">[],
     records: readonly (Doc<"records"> | null)[],
@@ -186,11 +189,14 @@ export class Batch {
     const pages = await writes.pages(doc, tree);
     const spans = new Spans(ctx.db, field);
     const weight = state.weight + (await spans.append(state.batches, doc.seq, seq, delta));
-    if (typeof held.value !== "string")
-      throw new EmbeddedInvariantError("sequencer: a text rendered as no string");
-    const text = delta.apply(held.value);
+    // Only a new base and a searched text's copy read the whole text, so only they read every
+    // rendered node; a batch otherwise reads the paths its change takes.
+    const due = weight >= Math.max(tree.count, LIMITS.copyRebase);
+    if (due || doc.search !== undefined) await rope.load();
+    await rope.apply(Splices.delta(delta));
+    const text = due || doc.search !== undefined ? await rope.value() : undefined;
     let bases = state.bases;
-    if (weight >= Math.max(tree.count, LIMITS.copyRebase)) {
+    if (due && text !== undefined) {
       await spans.base(seq, state.batches + 1, text);
       bases = [...bases, { seq, batch: state.batches + 1 }].slice(-2);
     }
@@ -215,6 +221,7 @@ export class Batch {
   async #state(
     doc: Head,
     kind: Kind,
+    rope: Rope,
     waiting: readonly Doc<"queue">[],
     records: readonly (Doc<"records"> | null)[],
     meter: Meter,
@@ -226,6 +233,7 @@ export class Batch {
     const bases = new Bases(ctx.db, field, kind);
     const head = await bases.state(doc.seq);
     if (head === undefined) throw new EmbeddedInvariantError("sequencer: the head's state");
+    const before = Rendered.encode(head.render([]));
     const placer = new Placer(doc, bases, head);
     const appended = await this.#each(waiting, records, meter, (record) => placer.place(record));
     const { seq, last, prior, fixed } = placer;
@@ -236,10 +244,14 @@ export class Batch {
       kept = [...kept, { seq, bytes: await bases.write(seq, head) }].slice(-2);
       weight = 0;
     }
+    const value = head.render([]);
+    if ((await rope.count()) !== scalars(before))
+      throw new EmbeddedInvariantError("sequencer: a rendered value apart from its head");
+    await rope.apply(Splices.of(before, Rendered.encode(value)));
     return {
       oldest: kept[0]?.seq ?? 0,
       seq,
-      value: head.render([]),
+      value,
       patch: { seq, last, prior, state: { weight, bases: kept, fixed } },
     };
   }

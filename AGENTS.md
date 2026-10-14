@@ -671,12 +671,19 @@ Nothing is added to an app table's schema.
   row.
 - Beside each field's head, the component keeps what a hosted read of its row renders
   (`rendered`, `component/sequenced/rendered.ts`): the field's `fieldRef`, its head's seq and its
-  value, filed under its row's table, hosted id and field name, a string in parts a document
-  holds and any other value whole, and, for a row a replica inserted, the lineage id it minted.
-  The transaction that starts a field writes its first (empty at seq 0), every sequencer batch
-  that moves it rewrites it in the batch's transaction (a text's from the batch's own change), and
-  the insert of a minted row files its lineage. No push reads them, so they meet only the batch
-  of their own field and the hosted reads.
+  value, filed under its row's table, hosted id and field name, and, for a row a replica inserted,
+  the lineage id it minted. The value is a string (a text's own, any other kind's Convex JSON)
+  held in the documents of a tree (`sequenced/rope.ts`): leaves of at most 1,024 scalars under
+  interior nodes naming at most 32 children and their scalar counts, every leaf at one depth, so no
+  value is bounded by a document. The transaction that starts a field writes its first (empty at
+  seq 0), and every sequencer batch that moves it splices what changed in the batch's
+  transaction: a text's own change, any other kind's the splices between its JSON before and after
+  (content-defined chunks matched by patience diff, `sequenced/splices.ts`), each reading the
+  nodes on its path and rewriting those it changes, so a batch writes what it changed and a
+  logarithmic path, never the whole value. A batch reads every node only where it needs the whole
+  text (a new base of the text's copy, a searched text's copy). The insert of a minted row files
+  its lineage. No push reads them, so they meet only the batch of their own field and the hosted
+  reads.
 - A hosted read of replicated rows (a query, a page run) reads every collaborative field of its
   rows at its head from those documents, one call a read batch of rows (`sequencer.render`) and
   one index range a row whatever its fields: each row's lineage, and each field's `fieldRef`,

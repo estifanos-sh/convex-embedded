@@ -72,7 +72,7 @@ export class Writes extends Fields {
         spans: { batches: 0, weight: 0, bases: [{ seq: 0, batch: 0 }] },
       });
       await new Spans(this.db, field).base(0, 0, "");
-      await new Rendered(this.db).start(place, field, "");
+      await new Rendered(this.db).start(place, field, "", true);
     } else {
       const empty = new State(kind);
       const bytes = await new Bases(this.db, field, kind).write(0, empty);
@@ -81,7 +81,7 @@ export class Writes extends Fields {
         kind,
         state: { weight: 0, bases: [{ seq: 0, bytes }], fixed: 0 },
       });
-      await new Rendered(this.db).start(place, field, empty.render([]));
+      await new Rendered(this.db).start(place, field, empty.render([]), false);
     }
     if (this.#shared) return;
     this.#shared = true;
