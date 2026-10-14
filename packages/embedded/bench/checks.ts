@@ -14,6 +14,7 @@ import { WsDialer } from "../src/node/socket";
 import type { Dialer } from "../src/storage/socket";
 import { FilesCheck } from "./files";
 import { linearSizes } from "./linear/sizes";
+import { PinsCheck } from "./pins";
 import { SearchCheck } from "./search";
 
 /**
@@ -48,6 +49,9 @@ import { SearchCheck } from "./search";
  * - `files`: one device stores files offline and names them in rows, reconnects, then stores one
  *   online and names it at once, and every device and the deployment agree on every row and every
  *   file's bytes (`files.ts`).
+ * - `pins`: protocol §6's pins: a first pin refused for its capability holds nothing and one taken
+ *   holds the floor until released, and a cleared device's retired replica releases its pins
+ *   (`pins.ts`).
  * - `kinds`: three devices apply `crates/sequence/examples/kinds/apps.rs`'s edit mix to one row holding every
  *   kind: rich text, text, count, set, map, a document with a list, a tree, a cell and a list of
  *   row ids, and a page of blocks.
@@ -128,9 +132,11 @@ const SPECS: Record<string, Spec> = {
   hosted: { devices: 2, notes: 1, into: one, hosted: true },
   "hosted-read": { devices: 2, notes: 1, into: one, hosted: true, readBack: true },
   kinds: { devices: 3, notes: 6, into: one, kinds: true },
-  // Each its own devices and rows (`search.ts`, `files.ts`): the rest of this file never reads them.
+  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`): the rest of this file
+  // never reads them.
   search: { devices: 3, notes: 0, into: one },
   files: { devices: 3, notes: 0, into: one },
+  pins: { devices: 1, notes: 0, into: one },
 };
 const spec: Spec | undefined =
   spread === null
@@ -251,6 +257,8 @@ if (workload === "search") {
   if (role === undefined)
     await check.parent(fileURLToPath(import.meta.url), linearSizes(env).fileBytes);
   else await check.device(Number(role), env.EMBEDDED_CHECKS_RUN!);
+} else if (workload === "pins") {
+  await new PinsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (role === undefined) await parent();
 else await device(Number(role));
 

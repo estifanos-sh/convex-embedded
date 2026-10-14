@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 
 import { hostedError } from "../lib/error";
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { Meter } from "./meter";
 import { Collection } from "./collection";
 import { Fan, fanCursorValidator } from "./fan";
@@ -213,12 +213,17 @@ export const rotate = mutation({
   },
 });
 
-/** Removes a replica a cleared store left: its pages and holders, in slices. */
+/**
+ * Removes a replica a cleared store left: its pages and holders, and its pins (`sequencer.unpin`),
+ * in slices. It never pushes again, so nothing else would release a pin that holds a field's
+ * floor.
+ */
 export const remove = mutation({
   args: { identity: v.optional(v.string()), replicaId: v.string() },
   returns: v.null(),
   handler: async (ctx, selection) => {
     await new Pass(ctx).start({ pass: "release", selection });
+    await ctx.scheduler.runAfter(0, api.sequencer.unpin, { replicaId: selection.replicaId });
     return null;
   },
 });

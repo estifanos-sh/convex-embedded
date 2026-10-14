@@ -100,6 +100,9 @@ pub(crate) struct Feeds {
     /// The fields whose pin the push lane looks at again: held or released since it last took
     /// them, or whose feed answered a `kept` past the one before.
     pinning: BTreeSet<String>,
+    /// The fields whose first pin the deployment refused, with the capability it refused: each is
+    /// pinned again once a page discloses it under another.
+    redisclosing: BTreeMap<String, Capability>,
 }
 
 impl Feeds {
@@ -117,6 +120,29 @@ impl Feeds {
     /// The fields whose pin may have moved since the push lane last took them.
     pub(crate) fn pinning(&mut self) -> BTreeSet<String> {
         std::mem::take(&mut self.pinning)
+    }
+
+    /// Every field the device holds, for a replica the store took on, which pins none of them.
+    pub(crate) fn repin(&mut self) {
+        self.pinning.extend(self.held.keys().cloned());
+    }
+
+    /// The deployment refused the first pin of each of `refused` under the capability named: each
+    /// page that discloses the field is read again, and its pin is looked at once a page discloses
+    /// it under another capability, so a refusal costs a page's read, never a pin a turn.
+    pub(crate) fn refused(&mut self, refused: BTreeMap<String, Capability>) {
+        for (reference, capability) in refused {
+            if !self.held.contains_key(&reference) {
+                continue;
+            }
+            self.stale.extend(
+                self.pages
+                    .iter()
+                    .filter(|(_, references)| references.contains(&reference))
+                    .map(|(page, _)| page.clone()),
+            );
+            self.redisclosing.insert(reference, capability);
+        }
     }
 
     /// How many fields' pins wait for the push lane to look at them.
@@ -275,8 +301,16 @@ impl Feeds {
         for Held { reference, feed } in held {
             references.insert(reference.clone());
             if let Some(known) = self.held.get_mut(&reference) {
-                if feed.capability.seq > known.capability.seq {
+                if feed.capability.seq >= known.capability.seq {
                     known.capability = feed.capability;
+                }
+                if self
+                    .redisclosing
+                    .get(&reference)
+                    .is_some_and(|refused| *refused != known.capability)
+                {
+                    self.redisclosing.remove(&reference);
+                    self.pinning.insert(reference.clone());
                 }
             } else {
                 self.pinning.insert(reference.clone());
@@ -356,6 +390,7 @@ impl Feeds {
         self.unsubscribe(session, reference);
         self.due.remove(reference);
         self.draining.remove(reference);
+        self.redisclosing.remove(reference);
         if let Some(feed) = self.held.remove(reference) {
             self.pinning.insert(reference.to_owned());
             tick.row(feed.place.changed());

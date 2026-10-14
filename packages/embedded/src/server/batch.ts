@@ -2,7 +2,7 @@ import { type Infer, v } from "convex/values";
 
 import { answerValidator } from "../component/sequenced/answers";
 import type { Envelope } from "../component/sequenced/claim";
-import { pinValidator } from "../component/sequenced/pins";
+import { pinAnswerValidator, pinValidator } from "../component/sequenced/pins";
 import { basesValidator, readValidator } from "../component/sequenced/reads";
 import { revisionValidator } from "../contract/revision";
 import { decodeRecord } from "../sequence/op";
@@ -107,10 +107,13 @@ export const recordAnswerValidator = v.object({
 });
 export type RecordAnswer = Infer<typeof recordAnswerValidator>;
 
-/** A batch's answer: each record it ran, in order, and how many of its pins it took, in order. */
+/**
+ * A batch's answer: each record it ran, in order, and each of its pins it took up, in order,
+ * taken or refused (`pinAnswerValidator`); the device carries the pins past those again.
+ */
 export const batchAnswerValidator = v.object({
   answers: v.array(recordAnswerValidator),
-  pinned: v.number(),
+  pinned: v.array(pinAnswerValidator),
 });
 export type BatchAnswer = Infer<typeof batchAnswerValidator>;
 

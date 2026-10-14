@@ -12,6 +12,7 @@ import { Meter } from "../component/meter";
 import type { Answered, Refused } from "../component/sequenced/answers";
 import type { Read } from "../component/sequenced/reads";
 import { capabilityValidator } from "../component/sequenced/capabilities";
+import type { PinAnswer } from "../component/sequenced/pins";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import { currentRuntime } from "../contract/wire";
 import { unbase64 } from "../lib/base64";
@@ -149,8 +150,9 @@ export class Push {
    * record boundary. The first record of a call that crosses a limit is refused `limitExceeded`,
    * since no fresher transaction would hold it. A record's run starts no nested call past what
    * Convex reads before the call's handler (`Meter.guard`), so every crossing is typed. The
-   * replica's pins go first, under half of what the call has left; a reclaimed record releases
-   * every pin of its writer, whose device takes a fresh replica.
+   * replica's pins go first, under half of what the call has left, each answered taken or refused
+   * in order; a reclaimed record releases every pin of its writer, whose device takes a fresh
+   * replica.
    */
   private async batch(ctx: Ctx, request: Batch): Promise<BatchAnswer> {
     const { component, manifest } = this.installation;
@@ -264,8 +266,8 @@ export class Push {
   }
 
   /** The batch's pins, as many as half of what the call has left holds, so its records keep the rest. */
-  async #pin(ctx: Ctx, writer: ArrayBuffer, request: Batch, meter: Meter): Promise<number> {
-    if (request.pins.length === 0) return 0;
+  async #pin(ctx: Ctx, writer: ArrayBuffer, request: Batch, meter: Meter): Promise<PinAnswer[]> {
+    if (request.pins.length === 0) return [];
     const identity = await Identities.of(ctx);
     return await ctx.runMutation(
       this.installation.component.sequencer.pin,

@@ -14,6 +14,7 @@ import type { Dialer } from "../../src/storage/socket";
 import type { Transfer } from "../../src/storage/transfer";
 import type { LocalFunctionReturns, PublicLocalAction } from "../../src/local/types";
 import { EmbeddedClient, type LocalArgs, type Watch } from "../../src/runtime/client";
+import { handle } from "../../src/runtime/handle";
 import { NativeStore } from "../../src/storage/native";
 import type { Span } from "../../src/runtime/trace";
 import { Store } from "../../src/storage/store";
@@ -147,6 +148,14 @@ export class Replica {
     const stop = watch.onUpdate(check);
     check();
     return stop;
+  }
+
+  /**
+   * Clears the store as the devtools panel does: the partition's rows go, and the store takes a
+   * fresh replica, keeping the one it left for the deployment to retire.
+   */
+  clear(): Promise<void> {
+    return this.opened()[handle].store.clear();
   }
 
   /** The client's connection state, for a workload that reports where it stalled. */

@@ -27,7 +27,7 @@ import { Fields } from "./sequenced/fields";
 import { Hosted } from "./sequenced/hosted";
 import { Insertions, Lineage } from "./sequenced/lineage";
 import { Log } from "./sequenced/log";
-import { Pins, pinValidator } from "./sequenced/pins";
+import { Pins, pinAnswerValidator, pinValidator } from "./sequenced/pins";
 import { Release } from "./sequenced/release";
 import { Render } from "./sequenced/render";
 import { basesValidator, type Read, readValidator, Reads, rowsValidator } from "./sequenced/reads";
@@ -264,8 +264,9 @@ export const refuse = mutation({
 
 /**
  * A replica's pins (`Pins`), as its push carries them, as many as the call holds room for: each
- * raises or releases the replica's own, or starts one a page disclosed the field for. Answers how
- * many it took; the device carries the rest again. It writes only the replica's own pins.
+ * raises or releases the replica's own, or starts one a page disclosed the field for. Answers each
+ * it took up, taken or refused, in order; the device carries the rest again. It writes only the
+ * replica's own pins.
  */
 export const pin = mutation({
   args: {
@@ -273,7 +274,7 @@ export const pin = mutation({
     identity: v.optional(v.string()),
     pins: v.array(pinValidator),
   },
-  returns: v.number(),
+  returns: v.array(pinAnswerValidator),
   handler: async (ctx, { writer, identity, pins }) =>
     await Pins.apply(
       ctx,
@@ -285,9 +286,9 @@ export const pin = mutation({
 });
 
 /**
- * Release every pin of a writer a push of which was reclaimed (`EMBEDDED_REPLAY_RECLAIMED`): its
- * device takes a fresh replica, whose pushes pin what it holds again. A slice the meter allows at
- * a time.
+ * Release every pin of a replica that will never push again: one a push of which was reclaimed
+ * (`EMBEDDED_REPLAY_RECLAIMED`), or one its device retired (a cleared store, whose removal `rows`
+ * takes). Its device's fresh replica pins what it holds again. A slice the meter allows at a time.
  */
 export const unpin = mutation({
   args: { replicaId: v.string() },
@@ -836,7 +837,10 @@ export const seed = mutation({
   },
 });
 
-/** The field's counts: its pages live, written and reused, and its text copy's shape. */
+/**
+ * The field's counts: its pages live, written and reused, its text copy's shape, its floor and
+ * the lowest pin any replica holds of it.
+ */
 export const stats = query({
   args: { field: v.string() },
   returns: v.union(
@@ -850,6 +854,7 @@ export const stats = query({
       reused: v.number(),
       stored: v.number(),
       floor: v.number(),
+      pin: v.union(v.null(), v.number()),
       dropped: v.number(),
       root: v.bytes(),
     }),
@@ -866,6 +871,13 @@ export const stats = query({
       reused: doc.reused,
       stored: doc.stored,
       floor: doc.floor,
+      pin:
+        (
+          await ctx.db
+            .query("pins")
+            .withIndex("by_field_and_seq", (q) => q.eq("field", field))
+            .first()
+        )?.seq ?? null,
       dropped: doc.dropped,
       root: Bytes.buffer(
         doc.kind !== undefined && doc.kind.kind !== "text"

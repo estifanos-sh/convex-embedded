@@ -59,9 +59,28 @@ export class Capabilities {
   }
 
   /**
-   * Refuses `cap` unless it is this deployment's for `identity`, `field` and `seq`, and `seq` is
-   * at or past `floor`, below which the log is gone and the disclosure with it.
+   * Why `cap` is not this deployment's for `identity`, `field` and `seq` at or past `floor`, below
+   * which the log is gone and the disclosure with it; nothing when it is.
    */
+  refusal(
+    identity: string | undefined,
+    field: string,
+    seq: number,
+    cap: string | undefined,
+    floor = 0,
+  ): CapabilityCode | undefined {
+    if (cap === undefined) return "capabilityMissing";
+    const expected = this.cap(identity, field, seq);
+    // Compared in constant time: how far a forged capability matches says nothing.
+    let difference = expected.length ^ cap.length;
+    for (let at = 0; at < expected.length; at += 1)
+      difference |= expected.charCodeAt(at) ^ cap.charCodeAt(at);
+    if (difference !== 0) return "capabilityForeign";
+    if (seq < floor) return "capabilityStale";
+    return undefined;
+  }
+
+  /** Refuses `cap` with its typed refusal unless it is this deployment's (`refusal`). */
   check(
     identity: string | undefined,
     field: string,
@@ -69,23 +88,22 @@ export class Capabilities {
     cap: string | undefined,
     floor = 0,
   ): void {
-    if (cap === undefined)
-      throw Capabilities.#refusal("capabilityMissing", "no capability was handed");
-    const expected = this.cap(identity, field, seq);
-    // Compared in constant time: how far a forged capability matches says nothing.
-    let difference = expected.length ^ cap.length;
-    for (let at = 0; at < expected.length; at += 1)
-      difference |= expected.charCodeAt(at) ^ cap.charCodeAt(at);
-    if (difference !== 0)
-      throw Capabilities.#refusal(
-        "capabilityForeign",
-        "the capability is not this field's for its caller",
-      );
-    if (seq < floor)
-      throw Capabilities.#refusal(
-        "capabilityStale",
-        `the capability's seq ${seq} is below the field's log floor ${floor}; disclose it again`,
-      );
+    switch (this.refusal(identity, field, seq, cap, floor)) {
+      case undefined:
+        return;
+      case "capabilityMissing":
+        throw Capabilities.#refusal("capabilityMissing", "no capability was handed");
+      case "capabilityForeign":
+        throw Capabilities.#refusal(
+          "capabilityForeign",
+          "the capability is not this field's for its caller",
+        );
+      case "capabilityStale":
+        throw Capabilities.#refusal(
+          "capabilityStale",
+          `the capability's seq ${seq} is below the field's log floor ${floor}; disclose it again`,
+        );
+    }
   }
 
   static #refusal(

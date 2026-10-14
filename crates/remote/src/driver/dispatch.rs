@@ -18,7 +18,10 @@ use super::{
 };
 use crate::{
     protocol,
-    push::{Batch, Outcome, Pin, PushEnvelope, RecordAnswer, RuntimeWireIdentity},
+    pull::Capability,
+    push::{
+        Batch, Outcome, Pin, Pinned, PushEnvelope, RecordAnswer, ReplicaId, RuntimeWireIdentity,
+    },
     sync::{FunctionResult, SessionRequestSeqNumber},
     RemoteError, RemoteResult, RemoteTick,
 };
@@ -29,10 +32,11 @@ struct Sent {
     counter: u64,
 }
 
-/// The one batch call on the wire, the pins it carries, and the answers read from it that have yet
-/// to settle.
+/// The one batch call on the wire, the replica it went under, the pins it carries, and the answers
+/// read from it that have yet to settle.
 struct Call {
     sent: VecDeque<Sent>,
+    replica: ReplicaId,
     pins: Vec<Pin>,
     request_id: SessionRequestSeqNumber,
     result: oneshot::Receiver<FunctionResult>,
@@ -81,6 +85,9 @@ pub(crate) struct PushLane {
     /// Calls the deployment failed in a row without a typed answer, and when the next may go.
     retry: Retry,
     due: Option<u64>,
+    /// The replica whose pins `pins` holds: a cleared store or a partition move takes on another,
+    /// which holds none of them.
+    replica: Option<ReplicaId>,
     /// Each field's pin as the deployment took it from the replica's calls, kept in the store, so a
     /// reopened replica raises or releases what it pinned before.
     pins: BTreeMap<String, u64>,
@@ -90,6 +97,9 @@ pub(crate) struct PushLane {
     /// records of the field to resolve before it can rise.
     unpinned: BTreeSet<String>,
     blocked: BTreeSet<String>,
+    /// The fields whose first pin the deployment refused, with the capability it refused, for the
+    /// feeds to disclose again.
+    refused: BTreeMap<String, Capability>,
 }
 
 impl PushLane {
@@ -117,10 +127,11 @@ impl PushLane {
 
     /// Settle what the call on the wire answered, in counter order. A settlement the store could
     /// not write leaves its answer at the front for the next turn, so a record the deployment
-    /// answered is never sent again for want of a local write.
+    /// answered is never sent again for want of a local write. A pin is kept only as the
+    /// deployment took it: a refused first pin is not held, and its field is disclosed again.
     pub(crate) fn settle(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        if !self.receive(session)? {
+        if !self.receive(session, &mut tick)? {
             return Ok(tick);
         }
         let Some(call) = self.call.as_mut() else {
@@ -210,7 +221,7 @@ impl PushLane {
     }
 
     /// Takes up the call's result once it arrives: whether the call holds answers to settle.
-    fn receive(&mut self, session: &mut Session) -> RemoteResult<bool> {
+    fn receive(&mut self, session: &mut Session, tick: &mut RemoteTick) -> RemoteResult<bool> {
         let Some(call) = self.call.as_mut() else {
             return Ok(false);
         };
@@ -249,22 +260,50 @@ impl PushLane {
         };
         self.retry.reset();
         let (answers, pinned) = RecordAnswer::decode_batch(value)?;
-        let mut taken = Vec::with_capacity(pinned);
-        for (at, pin) in call.pins.drain(..).enumerate() {
-            if at >= pinned {
-                self.unpinned.insert(pin.field);
+        if pinned.len() > call.pins.len() {
+            return Err(RemoteError::protocol(
+                "embedded:push answered more pins than its batch carried",
+            ));
+        }
+        // A call that went under another replica than the one the lane holds pins for answers
+        // pins the lane does not hold: `load` looks at every field again for the store's replica.
+        let current = self.replica.as_ref() == Some(&call.replica);
+        let mut taken = Vec::with_capacity(pinned.len());
+        let mut carried = std::mem::take(&mut call.pins).into_iter();
+        for (pin, answer) in carried.by_ref().zip(pinned) {
+            if !current {
                 continue;
             }
-            match pin.seq {
-                Some(seq) => self.pins.insert(pin.field.clone(), seq),
-                None => self.pins.remove(&pin.field),
-            };
-            taken.push((pin.field, pin.seq));
+            match answer {
+                Pinned::Taken => {
+                    match pin.seq {
+                        Some(seq) => self.pins.insert(pin.field.clone(), seq),
+                        None => self.pins.remove(&pin.field),
+                    };
+                    taken.push((pin.field, pin.seq));
+                }
+                Pinned::Refused(refusal) => {
+                    tick.diagnostic(format!(
+                        "field {}: its pin was refused ({refusal}); disclosing it again",
+                        pin.field
+                    ));
+                    if let Some(capability) = pin.capability {
+                        self.refused.insert(pin.field, capability);
+                    }
+                }
+            }
+        }
+        if current {
+            self.unpinned.extend(carried.map(|pin| pin.field));
         }
         if !taken.is_empty() {
-            session
-                .store
-                .write(move |store| Ok(store.fields().pinned(&taken)?))?;
+            let replica = call.replica.clone();
+            session.store.write(move |store| {
+                if ReplicaId::decode(store.replica().id()?).as_ref() == Some(&replica) {
+                    store.fields().pinned(&taken)?;
+                }
+                Ok(())
+            })?;
         }
         if answers.len() > call.sent.len() {
             return Err(RemoteError::protocol(
@@ -303,8 +342,24 @@ impl PushLane {
     /// Take the fields whose pin the feeds marked, and, once the feeds stand restored, the pins the
     /// replica's earlier sessions left with the deployment, as the store keeps them: each field
     /// the device no longer holds is looked at, so its pin is released. A field it holds is looked
-    /// at by the feeds' restore, which marks it.
+    /// at by the feeds' restore, which marks it. A replica the store took on since (a clear, or a
+    /// partition move) holds none of the pins the lane held: it reads its own and looks at every
+    /// field the feeds hold. Each field whose first pin was refused goes to the feeds to disclose
+    /// again.
     fn load(&mut self, session: &Session, feeds: &mut Feeds) -> RemoteResult<()> {
+        let replica = session.replica()?;
+        if self.replica.as_ref() != Some(&replica) {
+            if self.replica.is_some() {
+                feeds.repin();
+            }
+            self.pins.clear();
+            self.unpinned.clear();
+            self.blocked.clear();
+            self.refused.clear();
+            self.loaded = false;
+            self.replica = Some(replica);
+        }
+        feeds.refused(std::mem::take(&mut self.refused));
         self.unpinned.append(&mut feeds.pinning());
         if self.loaded || !feeds.restored() {
             return Ok(());
@@ -436,6 +491,7 @@ impl PushLane {
             .mutation_with_request_id(protocol::push_function()?.into_udf_path(), args);
         self.call = Some(Call {
             sent: VecDeque::new(),
+            replica,
             pins,
             request_id,
             result,
@@ -456,10 +512,10 @@ impl PushLane {
         feeds: &mut Feeds,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        self.load(session, feeds)?;
         if self.busy(session) {
             return Ok(tick);
         }
+        self.load(session, feeds)?;
         let pins = self.carry(session, feeds)?;
         if self.held(session, feeds)
             || (!self.remainder
@@ -543,6 +599,7 @@ impl PushLane {
             .mutation_with_request_id(protocol::push_function()?.into_udf_path(), args);
         self.call = Some(Call {
             sent,
+            replica,
             pins,
             request_id,
             result,

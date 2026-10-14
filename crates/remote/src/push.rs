@@ -15,6 +15,7 @@ use crate::{
 };
 
 /// A replica's delivery identity as the wire carries it: 32 lowercase hex digits, nonzero.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ReplicaId(String);
 
 impl ReplicaId {
@@ -301,6 +302,37 @@ impl Pin {
             ));
         }
         Json::Object(out)
+    }
+}
+
+/// Why the deployment refused a capability (`CAPABILITY_CODES`), each `EMBEDDED_INVALID_ARGUMENT`.
+const CAPABILITY_REFUSALS: [&str; 3] =
+    ["capabilityMissing", "capabilityForeign", "capabilityStale"];
+
+/// What the deployment did with one pin a call carried (`component/sequenced/pins.ts`
+/// `pinAnswerValidator`): took it, or refused a first pin whose capability is not its own for the
+/// caller and field, naming the refusal; a refused pin pins nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pinned {
+    Taken,
+    Refused(&'static str),
+}
+
+impl Pinned {
+    fn decode(value: Value) -> RemoteResult<Self> {
+        if matches!(value, Value::Null) {
+            return Ok(Self::Taken);
+        }
+        let mut refused = Fields::exact(value, "pin refusal", &["code", "refusal"])?;
+        if refused.string("code")? != "EMBEDDED_INVALID_ARGUMENT" {
+            return Err(refused.invalid("code", "EMBEDDED_INVALID_ARGUMENT"));
+        }
+        let refusal = refused.string("refusal")?;
+        CAPABILITY_REFUSALS
+            .iter()
+            .find(|known| **known == refusal)
+            .map(|known| Self::Refused(known))
+            .ok_or_else(|| refused.invalid("refusal", "a capability refusal"))
     }
 }
 
@@ -594,17 +626,20 @@ pub struct RecordAnswer {
 }
 
 impl RecordAnswer {
-    /// A batch call's answers, one per record it ran, in order, and how many of its pins the
-    /// deployment took, in order.
-    pub fn decode_batch(value: Value) -> RemoteResult<(Vec<Self>, usize)> {
+    /// A batch call's answers, one per record it ran, in order, and the deployment's answer to
+    /// each of its pins it took up, in order; the pins past those it did not reach.
+    pub(crate) fn decode_batch(value: Value) -> RemoteResult<(Vec<Self>, Vec<Pinned>)> {
         let mut batch = Fields::exact(value, "batch answer", &["answers", "pinned"])?;
         let answers = batch
             .array("answers")?
             .into_iter()
             .map(Self::decode)
             .collect::<RemoteResult<_>>()?;
-        let pinned = usize::try_from(batch.count("pinned")?)
-            .map_err(|_| RemoteError::protocol("batch answer: pinned past usize"))?;
+        let pinned = batch
+            .array("pinned")?
+            .into_iter()
+            .map(Pinned::decode)
+            .collect::<RemoteResult<_>>()?;
         Ok((answers, pinned))
     }
 

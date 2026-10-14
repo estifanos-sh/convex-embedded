@@ -583,7 +583,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
           writer: ArrayBuffer;
         },
-        number,
+        Array<null | {
+          code: "EMBEDDED_INVALID_ARGUMENT";
+          refusal:
+            "capabilityMissing" | "capabilityForeign" | "capabilityStale";
+        }>,
         Name
       >;
       prepare: FunctionReference<
@@ -778,6 +782,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           floor: number;
           level: null | number;
           pages: number;
+          pin: null | number;
           reused: number;
           root: ArrayBuffer;
           seq: number;
