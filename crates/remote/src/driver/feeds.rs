@@ -92,6 +92,9 @@ pub(crate) struct Feeds {
     draining: BTreeSet<String>,
     /// The identity partition the feeds were rebuilt in from the store, once they were.
     partition: Option<String>,
+    /// The pages to read again: each discloses a field whose feed the deployment refused under
+    /// the capability the device holds (its log moved past it), so it discloses a newer one.
+    stale: BTreeSet<String>,
 }
 
 impl Feeds {
@@ -104,6 +107,11 @@ impl Feeds {
     /// Whether a field waits for its snapshot.
     pub(crate) fn owed(&self) -> bool {
         !self.due.is_empty()
+    }
+
+    /// The pages whose fields' feeds were refused since the last call, by store subscription.
+    pub(crate) fn stale(&mut self) -> BTreeSet<String> {
+        std::mem::take(&mut self.stale)
     }
 
     /// Rebuilds the feeds, once per partition, from what the store holds: every field it keeps
@@ -404,6 +412,12 @@ impl Feeds {
                 refused => {
                     tick.diagnostic(function_result_error(WIRE_ENDPOINT_PULL, &refused).describe());
                     self.unsubscribe(session, &reference);
+                    self.stale.extend(
+                        self.pages
+                            .iter()
+                            .filter(|(_, references)| references.contains(&reference))
+                            .map(|(page, _)| page.clone()),
+                    );
                 }
             }
         }

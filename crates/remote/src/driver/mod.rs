@@ -1066,6 +1066,9 @@ impl RemoteDriver {
         }
         tick.merge(pushed);
         tick.merge(self.subscriptions.feeds.take_up(&mut self.session)?);
+        for page in self.subscriptions.feeds.stale() {
+            self.rows.stale(&page);
+        }
         let settled = self.session.clock.monotonic_ms();
         tick.settle_ms += settled.saturating_sub(started);
         if self.subscriptions.feeds.owed() {
