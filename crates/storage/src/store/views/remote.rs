@@ -52,7 +52,6 @@ impl Subscription<'_> {
                     subscription,
                     &[],
                     &ResultDisclosure::default(),
-                    now_ms,
                     &mut projection,
                 )?;
                 // The page's part of its query's result stays, disclosing its rows, until the
@@ -610,9 +609,8 @@ impl Settled<'_> {
         &self,
         through: f64,
         limit: usize,
-        now_ms: i64,
     ) -> Result<(AuthoritativeApplyResult, bool), StorageError> {
         self.store
-            .read(|txn| txn.atomic(|| txn.remote_settled_release(through, limit, now_ms)))
+            .read(|txn| txn.atomic(|| txn.remote_settled_release(through, limit)))
     }
 }

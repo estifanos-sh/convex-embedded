@@ -112,6 +112,11 @@ export const embeddedManifest = {
       placement: "replicated",
       visibility: "public",
     },
+    move: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
     pad: {
       kind: "mutation",
       placement: "replicated",

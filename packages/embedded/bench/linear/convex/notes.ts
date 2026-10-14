@@ -93,6 +93,15 @@ export const flag = replicated.mutation({
   },
 });
 
+/** The note moved to `run`: it leaves every page of its old run's notes. */
+export const move = replicated.mutation({
+  args: { id: v.id("notes"), run: v.string() },
+  handler: async (ctx, { id, run }) => {
+    await ctx.db.patch(id, { run });
+    return null;
+  },
+});
+
 /** `count` rows of `pad` under `run`, from `from` on. */
 export const pad = replicated.mutation({
   args: { run: v.string(), from: v.number(), count: v.number() },

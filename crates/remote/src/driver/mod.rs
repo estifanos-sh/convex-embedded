@@ -675,13 +675,10 @@ impl RemoteDriver {
         {
             return Ok(());
         }
-        let now = self.session.clock.now_ms()?;
-        let (released, remaining) = self.session.store.write(move |store| {
-            Ok(store
-                .remote()
-                .settled()
-                .release(through, SETTLED_BATCH, now)?)
-        })?;
+        let (released, remaining) = self
+            .session
+            .store
+            .write(move |store| Ok(store.remote().settled().release(through, SETTLED_BATCH)?))?;
         self.settled_waiting = remaining;
         tick.rows_applied += released.committed.len();
         tick.revisions(released.reroots);

@@ -327,6 +327,10 @@ pub(crate) struct RowsLane {
     /// pages ordered by it: the earliest is the time every held page has answered at or after.
     answered: BTreeMap<String, u64>,
     answered_order: BTreeSet<(u64, String)>,
+    /// Held pages whose watch's latest answer is taken up, which `answered_order` leaves out: each
+    /// stands at every transition since, however long ago it last changed, since Convex sends a
+    /// query's result only when it changes.
+    current: BTreeSet<String>,
     /// Whether history that went stale dropped pages the turn must open again.
     reopening: bool,
     /// Each page a re-run registered, with the newest commit the lane had observed then: its
@@ -350,9 +354,11 @@ pub(crate) struct RowsLane {
     /// Pages to release on the deployment: listed by the inbox but unknown here, dropped because
     /// the store could not hold what they answered, or whose entry left the scope.
     closing: BTreeSet<String>,
-    /// The store subscriptions of pages held at an epoch the deployment has left, or dropped for
-    /// history that went stale. Their rows stay until every scope entry holds a page again, so
-    /// neither a rebase nor a restart empties a query.
+    /// The store subscriptions of pages held at an epoch the deployment has left, dropped for
+    /// history that went stale, or closed. Their rows stay until every scope entry holds a page
+    /// again, whose writes are staged ahead of the release, so neither a rebase, a restart nor a
+    /// query swapped for another in one scope write takes a row out from under the page that
+    /// discloses it next.
     superseded: Vec<String>,
     /// Superseded pages whose records still stand: each is forgotten (`RemoteWrite::Supersede`)
     /// before any page write staged after it, so a restart restores only the live pages.
@@ -442,6 +448,7 @@ impl RowsLane {
         if let Some(at) = self.answered.remove(page_id) {
             self.answered_order.remove(&(at, page_id.to_owned()));
         }
+        self.current.remove(page_id);
         let Some(held) = self.pages.remove(page_id) else {
             return false;
         };
@@ -928,7 +935,9 @@ impl RowsLane {
             if let Some(before) = self.answered.insert(page_id.to_owned(), at) {
                 self.answered_order.remove(&(before, page_id.to_owned()));
             }
-            self.answered_order.insert((at, page_id.to_owned()));
+            if !self.current.contains(page_id) {
+                self.answered_order.insert((at, page_id.to_owned()));
+            }
         }
         self.rereading.remove(&page.scope);
         let entry = page.scope.clone();
@@ -1002,6 +1011,11 @@ impl RowsLane {
         for watch in std::mem::take(&mut self.watches).into_values() {
             session.base.unsubscribe(watch.subscriber_id);
         }
+        for page_id in std::mem::take(&mut self.current) {
+            if let Some(at) = self.answered.get(&page_id) {
+                self.answered_order.insert((*at, page_id));
+            }
+        }
         self.watching.clear();
         self.unheld.clear();
         self.untaken.clear();
@@ -1011,7 +1025,8 @@ impl RowsLane {
     }
 
     /// The deployment time every held page has answered at or after, or `None` while one has not
-    /// answered since it was opened or restored: `latest` when no page is held.
+    /// answered since it was opened or restored: `latest` when no page is held, or when every
+    /// held page's watch has its latest answer taken up.
     #[must_use]
     pub(crate) fn answered_through(&self, latest: f64) -> Option<f64> {
         if self.pages.is_empty() {
@@ -1020,9 +1035,11 @@ impl RowsLane {
         if self.answered.len() != self.pages.len() {
             return None;
         }
-        self.answered_order
-            .first()
-            .map(|(at, _)| f64::from_bits(*at).min(latest))
+        Some(
+            self.answered_order
+                .first()
+                .map_or(latest, |(at, _)| f64::from_bits(*at).min(latest)),
+        )
     }
 
     /// Whether every page the scope holds has landed the latest answer the deployment gave it,
@@ -1359,6 +1376,7 @@ impl RowsLane {
                 session.base.unsubscribe(watch.subscriber_id);
                 self.watching.remove(&watch.subscriber_id.query());
                 self.untaken.remove(&page_id);
+                self.current.remove(&page_id);
                 changed = true;
             }
         }
@@ -1503,6 +1521,11 @@ impl RowsLane {
                 watch.taken = Some(result);
                 if session.base.latest_results().stamp(&watch.subscriber_id) == Some(result) {
                     session.base.settle(watch.subscriber_id);
+                }
+                if self.current.insert(page_id.clone()) {
+                    if let Some(at) = self.answered.get(&page_id) {
+                        self.answered_order.remove(&(*at, page_id.clone()));
+                    }
                 }
             }
             self.untaken.remove(&page_id);
@@ -1746,8 +1769,8 @@ impl RowsLane {
         Ok(tick)
     }
 
-    /// Releases a page: the deployment forgets it and its rows leave the store unless another
-    /// page holds them.
+    /// Releases a page: the deployment forgets it at once, and its rows leave the store, unless
+    /// another page holds them, once every scope entry holds a page (`settle`).
     fn close<'a>(
         &'a mut self,
         session: &'a mut Session,
@@ -1769,7 +1792,7 @@ impl RowsLane {
                 .filter(|held| !self.standings.contains_key(&held.scope))
                 .map(|held| (held.scope.clone(), held.result_key.clone()));
             if self.forget(page_id) {
-                Self::release(session, pulls, Self::key(page_id))?;
+                self.superseded.push(Self::key(page_id));
             }
             if let Some((scope, key)) = left {
                 if !key.is_empty()
@@ -2071,7 +2094,7 @@ impl RowsLane {
                 }
                 PageAnswer::Closed { page_id } => {
                     if self.forget(&page_id) {
-                        Self::release(session, pulls, Self::key(&page_id))?;
+                        self.superseded.push(Self::key(&page_id));
                     } else if held.primary() {
                         // An open the deployment did not grant (its first, before it has a key)
                         // holds nothing; the entry opens again and reads granted.

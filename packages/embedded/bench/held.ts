@@ -1,0 +1,274 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+
+import { ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+import type { GenericId } from "convex/values";
+
+import { Footprint } from "./linear/footprint";
+import * as files from "./linear/local/files";
+import type { Row } from "./linear/measure";
+import { Replica } from "./linear/replica";
+import type { Setting } from "./search";
+
+const seed = makeFunctionReference<"mutation">("notes:seed");
+const edit = makeFunctionReference<"mutation">("notes:edit");
+const flag = makeFunctionReference<"mutation">("notes:flag");
+const pad = makeFunctionReference<"mutation">("notes:pad");
+const move = makeFunctionReference<"mutation">("notes:move");
+const list = makeFunctionReference<"query">("notes:list");
+const text = makeFunctionReference<"query">("notes:text");
+const archive = makeFunctionReference<"query">("notes:archive");
+const attach = makeFunctionReference<"mutation">("attachments:attach");
+const attachments = makeFunctionReference<"query">("attachments:list");
+
+/** The run's notes: `HEAVY` written slowly on the deployment, then `FAIL` refused there, then
+ * the rest, which stay in the run. */
+const HEAVY = 3;
+const FAIL = 3;
+const NOTES = HEAVY + FAIL + 2;
+const MOVED = HEAVY + FAIL;
+/** The `pad` rows a `heavy` edit reads on the deployment (`notes.ts`), so its push is slow. */
+const PAD = 4000;
+/**
+ * The file a row names ahead of the writes: its replay waits for the upload, and the writes behind
+ * it wait with it, pending but not in flight, so page writes land meanwhile.
+ */
+const FILE_BYTES = 32 * 1024 * 1024;
+/** How long a read loop runs before it lets the event loop turn. */
+const SPIN_MS = 2;
+
+type Listed = { page: { _id: GenericId<"notes"> }[] };
+
+/**
+ * The `held` product check: AGENTS.md "Pages" (Held) on one device (on the addon, in this
+ * process), against the private backend `tool bench --venue backend` deployed the bench's
+ * application to. The device's store is read directly and continually (`Replica.holds`), as
+ * devtools reads it, so a row that leaves and comes back between two writes is seen.
+ *
+ * 1. `swap`: the device's watch of its run's notes stops while a watch of one note's text starts,
+ *    as an application moving from a list to a detail does: the note never leaves the store.
+ * 2. `pending`: offline, the device stores a file and names it in a row, then types into six
+ *    notes (three through a handler the deployment runs slowly, three through one it refuses),
+ *    the deployment moves those notes out of the run, and the device comes back online: its
+ *    writes wait behind the file's upload, so its list's page drops the notes while they are
+ *    pending and not in flight.
+ *    Each stays held by its write: the slow writes apply and keep every keystroke, the refused
+ *    ones are archived once as `rejected` revisions, nothing else is archived, and once every
+ *    held page has answered after the writes settled the moved notes leave the store while the
+ *    notes still listed stay.
+ *
+ * Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run by `EMBEDDED_BENCH_GUARD_MS`.
+ * It writes `PREFIX.backend.SCALE.held.json` and exits 1 when red.
+ */
+export class HeldCheck {
+  constructor(private readonly setting: Setting) {}
+
+  async run(): Promise<void> {
+    const { url, scale, out, stores, settleMs, guardMs } = this.setting;
+    let stage = "start";
+    const guard = setTimeout(() => {
+      console.error(`bench stalled past its guard at: ${stage}`);
+      process.exit(2);
+    }, guardMs);
+    const hosted = new ConvexHttpClient(url);
+    const failures: string[] = [];
+    const started = performance.now();
+    const run = crypto.randomUUID().slice(0, 8);
+    const away = `${run}-away`;
+    stage = "seed";
+    const hostedIds = (await hosted.mutation(seed, { run, count: NOTES })) as GenericId<"notes">[];
+    await hosted.mutation(flag, { run: away });
+    for (let from = 0; from < PAD; from += 500)
+      await hosted.mutation(pad, { run: away, from, count: 500 });
+    const page = { run, paginationOpts: { numItems: NOTES, cursor: null } };
+
+    const device = new Replica(join(stores, `held-${run}.db`), url);
+    await device.open(true);
+
+    stage = "swap";
+    const listed = await device.until<Listed>(list, page, (answer) => answer.page.length === NOTES);
+    const ids = listed.page.map((note) => note._id);
+    const control = ids[NOTES - 1]!;
+    let detailed = false;
+    const stopText = device.watch<string | null>(text, { id: control }, (answer) => {
+      if (answer !== null) detailed = true;
+    });
+    const swap = await HeldCheck.#spin(settleMs, () => detailed, [control], device);
+    if (!detailed) failures.push(`swap: the note's text to show within ${settleMs} ms`);
+    if (swap.left > 0)
+      failures.push(
+        `swap: the note was missing from the store in ${swap.left} of ${swap.reads} reads while one watch handed it to the next`,
+      );
+
+    stage = "pending";
+    let shown = 0;
+    const moved = ids.slice(0, MOVED);
+    const stopList = device.watch<Listed>(list, page, (answer) => (shown = answer.page.length));
+    await HeldCheck.#spin(settleMs, () => shown === NOTES, [], device);
+    stopText();
+    await device.idle();
+    await device.close();
+    await device.open(false);
+    const file = await device.action(files.fileSalted, { bytes: FILE_BYTES, salt: run });
+    await device.mutation(attach, { run, n: 0, file });
+    for (const [at, id] of moved.entries())
+      await device.mutation(edit, {
+        id,
+        pos: 1_000_000,
+        remove: 0,
+        text: at < HEAVY ? "H" : "F",
+        mode: at < HEAVY ? "heavy" : "fail",
+      });
+    for (const id of hostedIds.slice(0, MOVED)) await hosted.mutation(move, { id, run: away });
+    stopList();
+    await device.close();
+    await device.open(true);
+    const stopAgain = device.watch<Listed>(list, page, () => {});
+    // The device's writes replay in the order it made them, the file's row first, which waits
+    // for the upload: while the deployment holds no such row, none of the notes' writes has
+    // reached it, so a moved note that leaves the store then left while its write was pending.
+    const reached = async () =>
+      ((await hosted.query(attachments, { run })) as unknown[]).length > 0;
+    const left = new Map<number, Promise<boolean>>();
+    let reads = 0;
+    const deadline = performance.now() + settleMs;
+    while (performance.now() < deadline && left.size < MOVED) {
+      const slice = performance.now() + SPIN_MS;
+      while (performance.now() < slice)
+        for (const [at, id] of moved.entries()) {
+          reads += 1;
+          if (!left.has(at) && !device.holds("notes", id)) left.set(at, reached());
+        }
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    const early = (await Promise.all(left.values())).filter((after) => !after).length;
+    if (early > 0)
+      failures.push(
+        `pending: ${early} of ${MOVED} notes left the store while their writes were pending`,
+      );
+    if (left.size < MOVED)
+      failures.push(
+        `release: ${MOVED - left.size} moved notes still held ${settleMs} ms after the device came back`,
+      );
+    const idle = await Promise.race([
+      device.idle().then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), settleMs)),
+    ]);
+    if (!idle) failures.push(`pending: the device to settle its writes within ${settleMs} ms`);
+    // An applied keystroke renders on the deployment once its record is placed, which may follow
+    // the device's settlement.
+    const read = () =>
+      Promise.all(
+        hostedIds
+          .slice(0, HEAVY)
+          .map(async (id) => ((await hosted.query(text, { id })) as string | null) ?? ""),
+      );
+    let applied = await read();
+    const placed = performance.now() + settleMs;
+    while (applied.some((value) => !value.endsWith("H")) && performance.now() < placed) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      applied = await read();
+    }
+    for (const [at, value] of applied.entries())
+      if (!value.endsWith("H")) failures.push(`pending: slow note ${at} lost its keystroke`);
+    for (const [at, id] of hostedIds.slice(HEAVY, MOVED).entries()) {
+      const value = ((await hosted.query(text, { id })) as string | null) ?? "";
+      if (value.includes("F")) failures.push(`pending: refused note ${at} applied its keystroke`);
+    }
+    const kept = ids.slice(MOVED).filter((id) => device.holds("notes", id)).length;
+    if (kept !== NOTES - MOVED)
+      failures.push(`release: ${NOTES - MOVED - kept} notes the list still holds left the store`);
+    stopAgain();
+
+    stage = "archives";
+    await device.close();
+    await device.open(false);
+    for (const [at, id] of moved.entries()) {
+      const texts = (await device.query(archive, { id })) as string[];
+      const heavy = at < HEAVY;
+      if (heavy && texts.length > 0)
+        failures.push(`archives: applied note ${at} archived ${texts.length} revisions`);
+      if (!heavy && (texts.length !== 1 || !texts[0]!.endsWith("F")))
+        failures.push(
+          `archives: refused note ${at - HEAVY} archived ${JSON.stringify(texts).slice(0, 200)}`,
+        );
+    }
+    await device.destroy();
+    const ended = performance.now();
+    clearTimeout(guard);
+
+    const row: Row = {
+      browser: "node",
+      scale,
+      subject: "embedded",
+      workload: "held",
+      phase: "once",
+      ops: MOVED,
+      ms: ended - started,
+      io: undefined,
+      memory: { process: Footprint.read() },
+    };
+    const report = {
+      browser: "node",
+      rows: [row],
+      timed: [(performance.timeOrigin + started) / 1000, (performance.timeOrigin + ended) / 1000],
+      check: {
+        pass: failures.length === 0,
+        failures,
+        root: "not exposed by the product",
+        lost: applied.filter((value) => !value.endsWith("H")).length,
+        intended: { heads: 0, rejected: FAIL },
+        happened: { heads: 0, rejected: FAIL },
+        cascade: { count: 0, records: 0, fraction: 0 },
+        devices: [{ device: 0, idle, valuesMatch: failures.length === 0 }],
+      },
+      stats: { swap, pending: { reads, left: left.size, early } },
+    };
+    console.log(
+      `held: swap ${swap.left}/${swap.reads} reads missing; pending ${early} of ${left.size} left early in ${reads} reads`,
+    );
+    for (const failure of failures) console.error(`held: ${failure}`);
+    if (out !== undefined) {
+      const path = `${out}.backend.${scale}.held.json`;
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, JSON.stringify(report, null, 2));
+    }
+    process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /**
+   * Reads whether the store holds each of `rows` as often as it can, a few milliseconds at a time
+   * between turns of the event loop, until `done` or `settleMs`, then as long again as it took,
+   * so a row that leaves late is seen too; answers how many reads found one missing.
+   */
+  static async #spin(
+    this: void,
+    settleMs: number,
+    done: () => boolean,
+    rows: string[],
+    device: Replica,
+  ): Promise<{ reads: number; left: number }> {
+    let reads = 0;
+    let left = 0;
+    const start = performance.now();
+    let until = start + settleMs;
+    let finished = false;
+    while (performance.now() < until) {
+      const slice = performance.now() + SPIN_MS;
+      while (performance.now() < slice) {
+        for (const id of rows) {
+          reads += 1;
+          if (!device.holds("notes", id)) left += 1;
+        }
+        if (rows.length === 0) break;
+      }
+      if (!finished && done()) {
+        finished = true;
+        until = Math.min(until, performance.now() + Math.max(200, performance.now() - start));
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    return { reads, left };
+  }
+}

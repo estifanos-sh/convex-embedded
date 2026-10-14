@@ -156,6 +156,7 @@ class Bench(Command):
         "parts",
         "unread",
         "reclaim",
+        "held",
         "typists-2",
         "typists-10",
         "typists-10-fields-5",
@@ -265,7 +266,7 @@ class Bench(Command):
                     "remote-edits, remote-edits-hidden, catch-up, push and push-refused, the "
                     "product checks (converge, head, refuse, split, install, fields, drain, "
                     "drain-text, late, hosted, hosted-read, kinds, search, files, pins, parts, "
-                    "unread, reclaim, typists-N, typists-N-fields-F)."
+                    "unread, reclaim, held, typists-N, typists-N-fields-F)."
                 ),
                 show_default="all",
             ),

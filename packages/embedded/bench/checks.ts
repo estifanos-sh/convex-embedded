@@ -13,6 +13,7 @@ import { Replica } from "./linear/replica";
 import { WsDialer } from "../src/node/socket";
 import type { Dialer } from "../src/storage/socket";
 import { FilesCheck } from "./files";
+import { HeldCheck } from "./held";
 import { linearSizes } from "./linear/sizes";
 import { PartsCheck } from "./parts";
 import { PinsCheck } from "./pins";
@@ -62,6 +63,9 @@ import { UnreadCheck } from "./unread";
  * - `reclaim`: a device's store restored from an older copy of itself pushes under counters its
  *   copy already spent: the deployment answers it reclaimed, the device takes a fresh replica and
  *   pushes the rest, and nothing is lost or lands twice (`reclaim.ts`).
+ * - `held`: AGENTS.md "Pages" (Held): a note never leaves the store while one watch hands it to
+ *   the next, nor while the device's own write to it is pending after its page drops it, and it
+ *   leaves once that write settled and no held query lists it (`held.ts`).
  * - `kinds`: three devices apply `crates/sequence/examples/kinds/apps.rs`'s edit mix to one row holding every
  *   kind: rich text, text, count, set, map, a document with a list, a tree, a cell and a list of
  *   row ids, and a page of blocks.
@@ -144,7 +148,7 @@ const SPECS: Record<string, Spec> = {
   hosted: { devices: 2, notes: 1, into: one, hosted: true },
   "hosted-read": { devices: 2, notes: 1, into: one, hosted: true, readBack: true },
   kinds: { devices: 3, notes: 6, into: one, kinds: true },
-  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `parts.ts`, `unread.ts`): the rest of this file
+  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `parts.ts`, `unread.ts`, `held.ts`): the rest of this file
   // never reads them.
   search: { devices: 3, notes: 0, into: one },
   files: { devices: 3, notes: 0, into: one },
@@ -152,6 +156,7 @@ const SPECS: Record<string, Spec> = {
   parts: { devices: 1, notes: 0, into: one },
   unread: { devices: 1, notes: 0, into: one },
   reclaim: { devices: 1, notes: 0, into: one },
+  held: { devices: 1, notes: 0, into: one },
 };
 const spec: Spec | undefined =
   spread === null
@@ -280,6 +285,8 @@ if (workload === "search") {
   await new UnreadCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reclaim") {
   await new ReclaimCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "held") {
+  await new HeldCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (role === undefined) await parent();
 else await device(Number(role));
 

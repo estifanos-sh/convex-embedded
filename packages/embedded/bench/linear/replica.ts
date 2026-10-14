@@ -27,6 +27,8 @@ import { Store } from "../../src/storage/store";
 export class Replica {
   private readonly artifact = NativeHost.artifact();
   private client: EmbeddedClient | undefined;
+  /** The store the client opened, which `holds` reads directly. */
+  private store: Store | undefined;
 
   /** `path` is the store's file; its engine keeps its other files beside it. */
   constructor(
@@ -49,8 +51,8 @@ export class Replica {
         modules,
         schema: embeddedSchema.runtimeStoreSchema,
         delete: () => this.delete(),
-        open: async () =>
-          new Store(
+        open: async () => {
+          this.store = new Store(
             await NativeStore.open(
               artifact.module.Store,
               this.transfer,
@@ -59,7 +61,9 @@ export class Replica {
               path,
               EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
             ),
-          ),
+          );
+          return this.store;
+        },
       },
     });
     client.trace.subscribe((span) => this.count(span));
@@ -158,6 +162,15 @@ export class Replica {
     return this.opened()[handle].store.clear();
   }
 
+  /**
+   * Whether the store holds the row, read at once from its current state as devtools reads rows:
+   * no query runs, so the read holds nothing and waits for nothing.
+   */
+  holds(table: string, id: string): boolean {
+    if (this.store === undefined) throw new Error("replica is not open");
+    return this.store.doc.read(table, [id])[0] !== undefined;
+  }
+
   /** The client's connection state, for a workload that reports where it stalled. */
   state(): unknown {
     return this.opened().connection.get();
@@ -187,6 +200,7 @@ export class Replica {
   async close(): Promise<void> {
     await this.client?.close();
     this.client = undefined;
+    this.store = undefined;
   }
 
   async destroy(): Promise<void> {
