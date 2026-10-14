@@ -158,10 +158,16 @@ if (workload === "remote-edits") {
   }
   await replica.close();
   expected = operations;
-  // The deployment's own subscription answers each time what it reads changes.
+  // The deployment's own subscription answers each time what it reads changes. It lists only
+  // the notes the device typed into, the first in the list's order: a hosted read of every
+  // note's collaborative fields crosses a query's 4,096 reads at 1,000 notes.
   const watcher = new ConvexClient(url);
+  const typedInto = {
+    run,
+    paginationOpts: { numItems: Math.min(notes, operations), cursor: null },
+  };
   const landed = new Promise<void>((resolve) => {
-    const stop = watcher.onUpdate(list, listArgs, (answer) => {
+    const stop = watcher.onUpdate(list, typedInto, (answer) => {
       if (typed(answer as Listed) !== expected) return;
       stop();
       resolve();
