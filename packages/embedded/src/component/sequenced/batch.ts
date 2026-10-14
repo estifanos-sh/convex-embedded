@@ -85,6 +85,7 @@ export class Batch {
       await bases.sweep(floor, meter);
     }
     const log = await writes.drop(doc, floor, meter);
+    await Placements.sweep(ctx.db, field, floor, meter);
     await ctx.db.patch(doc._id, { ...placed.patch, ...log });
     if (doc.search !== undefined) {
       if (placed.text === undefined)
@@ -120,7 +121,7 @@ export class Batch {
     place: (record: Doc<"records">) => Promise<Row>,
   ): Promise<Row[]> {
     const appended: Row[] = [];
-    const placed: { hex: string; counter: number; seq: number }[] = [];
+    const placed: { hex: string; counter: number; seq: number; base: number }[] = [];
     for (const [at, entry] of waiting.entries()) {
       if (at > 0 && !(await meter.reserve(Meter.STEP))) break;
       const record = records[at];
@@ -130,7 +131,7 @@ export class Batch {
       appended.push(row);
       await this.ctx.db.delete(entry._id);
       if (Batch.#pending(record))
-        placed.push({ hex: record.hex, counter: record.counter, seq: row.seq });
+        placed.push({ hex: record.hex, counter: record.counter, seq: row.seq, base: record.base });
       else await this.ctx.db.delete(record._id);
     }
     const field = records[0]?.field;

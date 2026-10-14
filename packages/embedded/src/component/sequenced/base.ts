@@ -8,10 +8,11 @@ import type { Kind } from "../../sequence/schema";
 import { State } from "../../sequence/state";
 import { Delta, scalars } from "../../sequence/text/delta";
 import { type Pending, Push, Record } from "../../sequence/text/push";
-import type { QueryCtx } from "../server";
+import type { Doc, QueryCtx } from "../server";
 import type { Based } from "./answers";
 import { Bytes } from "./bytes";
 import { Copy } from "./copy";
+import { Fields, type Row } from "./fields";
 import { Log } from "./log";
 import { Owns } from "./owns";
 import { Rows } from "./rows";
@@ -111,11 +112,13 @@ export class Base {
     pending: readonly number[],
     batch: ReadonlyMap<string, Batched>,
   ): Promise<Based> {
+    const more = this.#more(field, base, pending, batch);
     const unsealed =
-      this.#more(field, base, pending, batch) ??
+      more ??
       (kind === undefined || kind.kind === "text"
         ? await this.#text(field, writer, base, pending, batch)
         : await this.#state(field, kind, writer, base, pending, batch));
+
     return { ...unsealed, token: this.seal(writer, field, unsealed) };
   }
 
@@ -176,54 +179,53 @@ export class Base {
   }
 
   /**
-   * The seq of `writer`'s newest entry in `field` its device may have taken off its pending list:
-   * among its records below the lowest pending one that writes the field (`held`, by position in
-   * `pending`, or a batch-mate), whose entries reach the device in seq order.
+   * `writer`'s own entries in `field` past `after` that its device may have taken off its pending
+   * list, oldest first: among its records below the lowest pending one that writes the field
+   * (`held`, by position in `pending`, or a batch-mate), whose entries reach the device in seq
+   * order. They are read by where each was placed, so the read costs those entries and the pages
+   * holding them, never the other writers' entries between them.
    */
-  async #tail(
+  async #past(
     field: string,
     writer: Uint8Array,
     pending: readonly number[],
     held: readonly (unknown | undefined)[],
     batch: ReadonlyMap<string, Batched>,
-  ): Promise<number> {
+    after: number,
+  ): Promise<Row[]> {
     const writes = pending.filter(
       (counter, at) => held[at] !== undefined || batch.has(batchedKey(counter, field)),
     );
     const below = writes.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...writes);
-    return await new Placements(this.db).tail(field, new Writer(writer).hex, below);
+    const seqs = await new Placements(this.db).past(field, new Writer(writer).hex, below, after);
+    return await new Log(this.db, field).at(seqs);
   }
 
   /**
-   * The writer's write of `field` under `counter` as it settled, as a record row holds it: merged
-   * as authored, or the Head the deployment wrote for it.
-   */
-  async #record(writer: Uint8Array, counter: number, field: string) {
-    const record = await this.db
-      .query("records")
-      .withIndex("by_hex_and_counter_and_field", (q) =>
-        q.eq("hex", new Writer(writer).hex).eq("counter", counter).eq("field", field),
-      )
-      .unique();
-    return record ?? undefined;
-  }
-
-  /**
-   * The writer's settled writes of `field` under each of `pending` the batch does not hold, read
-   * at once, by position.
+   * The writer's settled writes of `field` under each of `pending` the batch does not hold, by
+   * position: merged as authored, or the Head the deployment wrote for it, as its record row holds
+   * it. They are read in one range of the writer's records, never one read a counter.
    */
   async #records(
     writer: Uint8Array,
     field: string,
     pending: readonly number[],
     batch: ReadonlyMap<string, Batched>,
-  ) {
-    return await Promise.all(
-      pending.map(async (counter) =>
-        batch.has(batchedKey(counter, field))
-          ? undefined
-          : await this.#record(writer, counter, field),
-      ),
+  ): Promise<(Doc<"records"> | undefined)[]> {
+    const wanted = pending.filter((counter) => !batch.has(batchedKey(counter, field)));
+    if (wanted.length === 0) return pending.map(() => undefined);
+    const held = new Map<number, Doc<"records">>();
+    for await (const record of this.db
+      .query("records")
+      .withIndex("by_hex_and_counter_and_field", (q) =>
+        q
+          .eq("hex", new Writer(writer).hex)
+          .gte("counter", Math.min(...wanted))
+          .lte("counter", Math.max(...wanted)),
+      ))
+      if (record.field === field) held.set(record.counter, record);
+    return pending.map((counter) =>
+      batch.has(batchedKey(counter, field)) ? undefined : held.get(counter),
     );
   }
 
@@ -254,8 +256,9 @@ export class Base {
       text = await copy.text(at);
       if (text === undefined) throw new EmbeddedInvariantError("sequencer: the copy's oldest base");
     }
-    const tail = await this.#tail(field, writer, pending, held, batch);
-    const past = tail > at ? await new Log(db, field).range(at, tail) : [];
+    const past = (await this.#past(field, writer, pending, held, batch, base))
+      .filter((row) => row.seq > at)
+      .map(Fields.logged);
     const records: Pending[] = [];
     const settled = new Set<number>();
     for (const logged of past)
@@ -338,11 +341,11 @@ export class Base {
           fixes: record.fixes === undefined ? [] : Owns.parse(Bytes.of(record.fixes)),
         });
     }
-    const tail = await this.#tail(field, writer, pending, rows, batch);
+    const past = await this.#past(field, writer, pending, rows, batch, base);
     const viewed = await new View(new Versions(this.db, field, kind)).read(
       author,
       base,
-      tail,
+      past,
       owns,
     );
     return this.#hold(field, pending, base, { pending, folded: 0, base, kind: "state", viewed });

@@ -12,15 +12,16 @@
 //! - anchor (a plain text whose prediction may part): `[FieldAnchor]…[chunk key]` → the events'
 //!   text at the version the meta names, in the copy's chunks;
 //!
-//! and per identity, the replica's records not yet resolved, `[FieldRecords][counter]`, and the
-//! replica itself, `[FieldReplica]`.
+//! and per identity, the replica's records not yet resolved, `[FieldRecords][counter]`, the
+//! replica itself, `[FieldReplica]`, and each field's pin as the deployment took it,
+//! `[FieldPins][field name]`.
 
 use super::documents::{id_field, read_id};
 use super::key::Key;
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
-use crate::fields::{Meta, Prefix, Stored, Unsent};
+use crate::fields::{Meta, Pinned, Prefix, Stored, Unsent};
 
 /// Where a field's records sit: its identity, table, row and field.
 #[derive(Clone, Copy)]
@@ -178,6 +179,51 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let key = self.scoped(Table::FieldReplica, identity)?.into_bytes();
         self.write(key, replica.encode());
+        Ok(())
+    }
+
+    /// `identity`'s pins as the deployment took them, by field name.
+    pub(crate) fn field_pins(&self, identity: &str) -> Result<Vec<Pinned>, StorageError> {
+        let prefix = self.scoped(Table::FieldPins, identity)?;
+        let mut pins = Vec::new();
+        let mut failed = None;
+        self.visit(
+            std::ops::Bound::Excluded(prefix.as_bytes()),
+            std::ops::Bound::Excluded(prefix.end().as_slice()),
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |_, value| match Pinned::decode(value) {
+                Ok(pinned) => pins.push(pinned),
+                Err(refusal) => failed = Some(corrupt("a pin", &refusal)),
+            },
+        )?;
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(pins),
+        }
+    }
+
+    /// Keep `pinned` as the deployment took it, or forget its field's pin when it has no seq.
+    pub(crate) fn field_pin_write(
+        &mut self,
+        identity: &str,
+        field: &str,
+        seq: Option<u64>,
+    ) -> Result<(), StorageError> {
+        let key = self
+            .keyed(Table::FieldPins, identity, &[field])?
+            .into_bytes();
+        match seq {
+            Some(seq) => self.write(
+                key,
+                Pinned {
+                    field: field.to_owned(),
+                    seq,
+                }
+                .encode(),
+            ),
+            None => self.delete(key),
+        }
         Ok(())
     }
 }

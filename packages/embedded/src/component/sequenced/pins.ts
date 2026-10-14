@@ -3,6 +3,7 @@ import { type Infer, v } from "convex/values";
 import { Meter } from "../meter";
 import type { MutationCtx, QueryCtx } from "../server";
 import { Capabilities, capabilityValidator } from "./capabilities";
+import { Placements } from "./placements";
 
 /**
  * One field's pin as a replica's push carries it: the seq every record its device may still push
@@ -67,10 +68,15 @@ export class Pins {
           .unique();
         if (seq === undefined) {
           if (held !== null) await db.delete(held._id);
-        } else if (held !== null) {
-          if (seq > held.seq) await db.patch(held._id, { seq });
+          return;
+        }
+        // A record the device still holds folds the writer's own entries placed past its base,
+        // and the branch loads from the oldest base among them: the pin covers those too.
+        const floor = await new Placements(db).floor(field, writer, seq);
+        if (held !== null) {
+          if (floor > held.seq) await db.patch(held._id, { seq: floor });
         } else if (Pins.#proven(capabilities, identity, field, capability))
-          await db.insert("pins", { field, writer, seq });
+          await db.insert("pins", { field, writer, seq: floor });
       }),
     );
     return taken.length;

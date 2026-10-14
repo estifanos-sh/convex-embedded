@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { EmbeddedInvariantError } from "../lib/error";
+import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { Id as Scalar, Writer } from "../sequence/id";
 import type { Canon } from "../sequence/op";
@@ -54,11 +55,12 @@ import { internalAction, internalMutation, internalQuery, mutation, query } from
 /**
  * A device batch's records before their handlers run, in order (D43): what each gets without
  * running (`admit`: a receipt, an acknowledged, out-of-order or clock-refused counter), and,
- * while the transaction holds room, the `B` of every field each admitted record's run read, as it
- * stands once the records before it in the batch merged as they were authored, which is exactly
- * the record rows each one's push writes when it merges (finding 62). A later record's `B` holds
- * only while every record before it merged; past one that did not, its handler reads `ahead`.
- * It reads only the fields each record names a base for, so it reads no head row a batch writes.
+ * while the transaction holds room for one more record as costly as the costliest before it, the
+ * `B` of every field of each row the admitted record's run reads, as it stands once the records
+ * before it in the batch merged as they were authored, which is exactly the record rows each
+ * one's push writes when it merges (finding 62). A later record's `B` holds only while every
+ * record before it merged; past one that did not, its handler reads `ahead`. A field the device's
+ * run never read stands at its head, as the run that builds the row reads it.
  */
 export const prepare = query({
   args: {
@@ -101,12 +103,17 @@ export const prepare = query({
     // and the records before it, and a field's `B` folds on only the batch-mates since its last.
     const pending = [...before];
     const lineages = new Map<string, string>();
+    const heads = new Map<string, number | null>();
+    let costliest: Partial<Usage> = {};
     for (const [at, { rows, bases }] of records.entries()) {
       const record = claimed[at]?.record;
-      if (answers[at] !== null || record === undefined || (await meter.spent())) break;
+      if (answers[at] !== null || record === undefined) break;
+      if (at > 0 && !(await meter.reserve(Meter.plus(Meter.STEP, costliest)))) break;
       const bound = new Map(bases.map(({ ref, base: seq }) => [ref, seq]));
-      const reader = new Reads(ctx.db, base, author, bound, pending, batch, lineages);
-      const read = await reader.read(rows, true);
+      const reader = new Reads(ctx.db, base, author, bound, pending, batch, lineages, heads);
+      const before = await meter.used();
+      const read = await reader.read(rows);
+      costliest = Meter.most(costliest, before, await meter.used());
       reads.push(read);
       reader.merged(record, read);
       pending.push(record.counter);

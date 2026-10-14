@@ -81,8 +81,11 @@ pub(crate) struct PushLane {
     /// Calls the deployment failed in a row without a typed answer, and when the next may go.
     retry: Retry,
     due: Option<u64>,
-    /// Each field's pin as the deployment took it from this lane's calls.
+    /// Each field's pin as the deployment took it from the replica's calls, kept in the store, so a
+    /// reopened replica raises or releases what it pinned before.
     pins: BTreeMap<String, u64>,
+    /// Whether `pins` was read from the store, once the feeds stand restored.
+    loaded: bool,
     /// The fields whose pin the next call looks at, and those whose pin waits for the device's
     /// records of the field to resolve before it can rise.
     unpinned: BTreeSet<String>,
@@ -246,18 +249,22 @@ impl PushLane {
         };
         self.retry.reset();
         let (answers, pinned) = RecordAnswer::decode_batch(value)?;
+        let mut taken = Vec::with_capacity(pinned);
         for (at, pin) in call.pins.drain(..).enumerate() {
-            match pin.seq {
-                _ if at >= pinned => {
-                    self.unpinned.insert(pin.field);
-                }
-                Some(seq) => {
-                    self.pins.insert(pin.field, seq);
-                }
-                None => {
-                    self.pins.remove(&pin.field);
-                }
+            if at >= pinned {
+                self.unpinned.insert(pin.field);
+                continue;
             }
+            match pin.seq {
+                Some(seq) => self.pins.insert(pin.field.clone(), seq),
+                None => self.pins.remove(&pin.field),
+            };
+            taken.push((pin.field, pin.seq));
+        }
+        if !taken.is_empty() {
+            session
+                .store
+                .write(move |store| Ok(store.fields().pinned(&taken)?))?;
         }
         if answers.len() > call.sent.len() {
             return Err(RemoteError::protocol(
@@ -291,6 +298,25 @@ impl PushLane {
         }
         self.wait
             .is_some_and(|wait| session.results_ts.is_none_or(|at| at < wait))
+    }
+
+    /// Take the fields whose pin the feeds marked, and, once the feeds stand restored, the pins the
+    /// replica's earlier sessions left with the deployment, as the store keeps them: each field
+    /// the device no longer holds is looked at, so its pin is released. A field it holds is looked
+    /// at by the feeds' restore, which marks it.
+    fn load(&mut self, session: &Session, feeds: &mut Feeds) -> RemoteResult<()> {
+        self.unpinned.append(&mut feeds.pinning());
+        if self.loaded || !feeds.restored() {
+            return Ok(());
+        }
+        for pinned in session.store.read(|store| Ok(store.fields().pins()?))? {
+            if feeds.pin(&pinned.field).is_none() {
+                self.unpinned.insert(pinned.field.clone());
+            }
+            self.pins.insert(pinned.field, pinned.seq);
+        }
+        self.loaded = true;
+        Ok(())
     }
 
     /// Whether no call may go: one is on the wire, or one the deployment failed untyped waits out
@@ -430,7 +456,7 @@ impl PushLane {
         feeds: &mut Feeds,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        self.unpinned.append(&mut feeds.pinning());
+        self.load(session, feeds)?;
         if self.busy(session) {
             return Ok(tick);
         }

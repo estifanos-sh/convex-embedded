@@ -14,8 +14,8 @@ use value::Value;
 use super::Txn;
 use crate::error::StorageError;
 use crate::fields::{
-    Authored, Disclosed, Fed, Field, Flight, Held, Kinds, Meta, Prefix, Renames, Replica, Shown,
-    Status, Unsent, Writes,
+    Authored, Disclosed, Fed, Field, Flight, Held, Kinds, Meta, Pinned, Prefix, Renames, Replica,
+    Shown, Status, Unsent, Writes,
 };
 use crate::keyspace::fields::Place;
 use crate::keyspace::Keys;
@@ -209,6 +209,21 @@ impl Txn<'_> {
             let mut replica = keys.field_replica_read(&identity)?;
             replica.writer = Some(writer);
             keys.field_replica_write(&identity, &replica)
+        })
+    }
+
+    pub(crate) fn fields_pins(&self) -> Result<Vec<Pinned>, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| keys.field_pins(&identity))
+    }
+
+    pub(crate) fn fields_pinned(&self, pins: &[(String, Option<u64>)]) -> Result<(), StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| {
+            for (field, seq) in pins {
+                keys.field_pin_write(&identity, field, *seq)?;
+            }
+            Ok(())
         })
     }
 

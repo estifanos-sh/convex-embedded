@@ -109,6 +109,11 @@ impl Feeds {
         self.installing
     }
 
+    /// Whether the feeds stand rebuilt from what the store holds.
+    pub(crate) fn restored(&self) -> bool {
+        self.partition.is_some()
+    }
+
     /// The fields whose pin may have moved since the push lane last took them.
     pub(crate) fn pinning(&mut self) -> BTreeSet<String> {
         std::mem::take(&mut self.pinning)

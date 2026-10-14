@@ -26,6 +26,7 @@ use crate::store::FieldAt;
 
 pub(crate) use held::Held;
 pub use kinds::Kinds;
+pub use meta::Pinned;
 pub(crate) use meta::{Meta, Replica as Stored, Status, Unsent};
 pub(crate) use renames::Renames;
 pub(crate) use samples::Samples;

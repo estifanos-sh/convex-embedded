@@ -9,7 +9,8 @@ import {
 
 import { ReplicaId } from "../component/replicas";
 import { Meter } from "../component/meter";
-import type { Refused } from "../component/sequenced/answers";
+import type { Answered, Refused } from "../component/sequenced/answers";
+import type { Read } from "../component/sequenced/reads";
 import { capabilityValidator } from "../component/sequenced/capabilities";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import { currentRuntime } from "../contract/wire";
@@ -17,6 +18,7 @@ import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
 import { hostedError, redacted } from "../lib/error";
 import { Limit, type Usage } from "../lib/limit";
+import { LIMITS } from "../lib/limits";
 import { record as recordOf } from "../lib/record";
 import { Writer } from "../sequence/id";
 import {
@@ -89,6 +91,13 @@ type Opened = Infer<typeof openedValidator>;
 
 type Request = Infer<typeof pushRequestValidator>;
 
+/** One segment of a call's records read ahead: from where, each one's admission, and their reads. */
+interface Prepared {
+  readonly from: number;
+  readonly answers: readonly (Answered | null)[];
+  readonly reads: readonly Read[];
+}
+
 /** The endpoint as Convex names it in a refusal of its arguments. */
 const PUSH = "embedded:push";
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -155,7 +164,7 @@ export class Push {
     const meter = new Meter(ctx);
     const pinned = await this.#pin(ctx, writer, request, meter);
     if (request.records.length === 0) return { answers: [], pinned };
-    const prepared = await this.#prepare(ctx, request, writer, envelopes, meter);
+    let prepared: Prepared = { from: 0, answers: [], reads: [] };
     const answers: RecordAnswer[] = [];
     /** Whether the reads `prepare` read ahead hold: every record so far merged as authored. */
     let predicted = true;
@@ -166,7 +175,12 @@ export class Push {
     let costliest: Partial<Usage> = {};
     for (const [at, pushed] of request.records.entries()) {
       const push = envelopes[at];
-      const answered = prepared.answers[at];
+      if (
+        at >= prepared.from + prepared.answers.length ||
+        (predicted && prepared.reads.length > 0 && at === prepared.from + prepared.reads.length)
+      )
+        prepared = await this.#prepare(ctx, request, writer, envelopes, meter, at, predicted);
+      const answered = prepared.answers[at - prepared.from];
       if (push === undefined) break;
       if (answered !== null && answered !== undefined) {
         predicted = false;
@@ -194,7 +208,7 @@ export class Push {
         continue;
       }
       const { args, ...rest } = pushed;
-      const ahead = predicted ? prepared.reads[at] : undefined;
+      const ahead = predicted ? prepared.reads[at - prepared.from] : undefined;
       try {
         assertReplicated(manifest, pushed.functionName, "mutation");
         const authored = recordOf(args) ?? {};
@@ -268,8 +282,12 @@ export class Push {
   }
 
   /**
-   * The batch's admission and reads ahead, the reads held to half of what the call has left, so
-   * the records keep the rest; past it, admission alone, and each record reads its own.
+   * The admission and reads ahead of one sequencer batch of the call's records from `from`
+   * (`LIMITS.sequencerBatch`, as many as the sequencer places of a field at once), as they stand
+   * once the records before them merged, the reads held to half of what the call has left, so the
+   * records keep the rest; past it, or once a record did not merge (`predicted` false), admission
+   * alone, and each record reads its own. Each segment is one query, so none folds more records
+   * than one batch, and the call reads ahead again as it reaches the end of the last.
    */
   async #prepare(
     ctx: Ctx,
@@ -277,29 +295,41 @@ export class Push {
     writer: ArrayBuffer,
     envelopes: ReturnType<typeof Envelopes.of>[],
     meter: Meter,
-  ) {
+    from: number,
+    predicted: boolean,
+  ): Promise<Prepared> {
     const { component } = this.installation;
-    const records = request.records.map((pushed, at) => ({
+    const records = request.records.slice(from, from + LIMITS.sequencerBatch).map((pushed, at) => ({
       record: pushed.record,
-      push: envelopes[at] as ReturnType<typeof Envelopes.of>,
-      rows: pushed.reads.flatMap(({ table, rowId }) =>
-        Heads.rows(this.installation, table, [rowId]),
-      ),
+      push: envelopes[from + at] as ReturnType<typeof Envelopes.of>,
+      rows: predicted
+        ? pushed.reads.flatMap(({ table, rowId }) => Heads.rows(this.installation, table, [rowId]))
+        : [],
       bases: pushed.bases,
     }));
+    const pending = [
+      ...request.pending,
+      ...envelopes.slice(0, from).map((envelope) => envelope.mutationId),
+    ];
     const half = Push.#half(await meter.residual(Meter.SETTLE));
     try {
-      return await ctx.runQuery(
-        component.sequencer.prepare,
-        { writer, pending: request.pending, records },
-        { transactionLimits: half },
-      );
+      return {
+        from,
+        ...(await ctx.runQuery(
+          component.sequencer.prepare,
+          { writer, pending, records },
+          { transactionLimits: half },
+        )),
+      };
     } catch {
-      return await ctx.runQuery(component.sequencer.prepare, {
-        writer,
-        pending: request.pending,
-        records: records.map((record) => ({ ...record, rows: [] })),
-      });
+      return {
+        from,
+        ...(await ctx.runQuery(component.sequencer.prepare, {
+          writer,
+          pending,
+          records: records.map((record) => ({ ...record, rows: [] })),
+        })),
+      };
     }
   }
 

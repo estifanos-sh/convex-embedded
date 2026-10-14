@@ -56,10 +56,12 @@ export class Reads {
     private readonly batch: Map<string, Batched> = new Map(),
     /** Each row's lineage id the batch read before, by table and row id. */
     private readonly lineages: Map<string, string> = new Map(),
+    /** The head's seq of each field the batch read at its head, by `fieldRef`. */
+    private readonly heads: Map<string, number | null> = new Map(),
   ) {}
 
-  /** The `B` of each field of `rows`; `named`, only of those the device's run read. */
-  async read(rows: Rows, named = false): Promise<Read> {
+  /** The `B` of each field of `rows`. */
+  async read(rows: Rows): Promise<Read> {
     const key = (table: string, rowId: string) => `${table}\u0000${rowId}`;
     const unread = rows.filter(({ table, rowId }) => !this.lineages.has(key(table, rowId)));
     const found = await new Lineage(this.db).of(
@@ -71,9 +73,11 @@ export class Reads {
     return await Promise.all(
       rows.map(async ({ table, rowId, fields }) => {
         const lineage = this.lineages.get(key(table, rowId)) ?? rowId;
-        const read = fields
-          .map(({ field, kind }) => ({ field, kind, ref: Lineage.ref(table, lineage, field) }))
-          .filter(({ ref }) => !named || this.bases.has(ref));
+        const read = fields.map(({ field, kind }) => ({
+          field,
+          kind,
+          ref: Lineage.ref(table, lineage, field),
+        }));
         return {
           table,
           rowId,
@@ -93,9 +97,13 @@ export class Reads {
   async #field(ref: string, kind: Kind | undefined): Promise<Based> {
     let base = this.bases.get(ref);
     if (base === undefined) {
-      const doc = await new Fields(this.db).row(ref);
-      if (doc === null) return Base.empty(kind);
-      base = doc.seq;
+      let head = this.heads.get(ref);
+      if (head === undefined) {
+        head = (await new Fields(this.db).row(ref))?.seq ?? null;
+        this.heads.set(ref, head);
+      }
+      if (head === null) return Base.empty(kind);
+      base = head;
     }
     return await this.base.read(ref, kind, this.writer.bytes, base, this.pending, this.batch);
   }

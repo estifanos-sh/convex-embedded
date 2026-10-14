@@ -1,3 +1,4 @@
+import type { Meter } from "../meter";
 import type { MutationCtx, QueryCtx } from "../server";
 
 /** Where each replica record's write of a field was placed (`placements`). */
@@ -22,42 +23,74 @@ export class Placements {
     return placed?.seq ?? 0;
   }
 
+  /**
+   * The seqs of `hex`'s entries in `field` past `after`, among its records below counter
+   * `below`, oldest first: the writer's own entries a `B` folds past its base through its tail,
+   * found without reading the other writers' entries between them.
+   */
+  async past(field: string, hex: string, below: number, after: number): Promise<number[]> {
+    const seqs: number[] = [];
+    for await (const placed of this.db
+      .query("placements")
+      .withIndex("by_field_and_hex_and_counter", (q) =>
+        Number.isFinite(below)
+          ? q.eq("field", field).eq("hex", hex).lt("counter", below)
+          : q.eq("field", field).eq("hex", hex),
+      )
+      .order("desc")) {
+      if (placed.seq <= after) break;
+      seqs.push(placed.seq);
+    }
+    return seqs.reverse();
+  }
+
+  /**
+   * The lowest seq a branch of `hex` in `field` loads from for a record standing at or past
+   * `seq`: `seq`, or lower, where an entry of the writer placed past it stands on an older base,
+   * which a `B` folds with the entries placed past that base in turn (§4.4's fixpoint).
+   */
+  async floor(field: string, hex: string, seq: number): Promise<number> {
+    let floor = seq;
+    for await (const placed of this.db
+      .query("placements")
+      .withIndex("by_field_and_hex_and_counter", (q) => q.eq("field", field).eq("hex", hex))
+      .order("desc")) {
+      if (placed.seq <= floor) break;
+      floor = Math.min(floor, placed.base);
+    }
+    return floor;
+  }
+
   /** Record where a batch placed each replica record's write of `field`. */
   static async write(
     this: void,
     db: MutationCtx["db"],
     field: string,
-    placed: readonly { readonly hex: string; readonly counter: number; readonly seq: number }[],
+    placed: readonly {
+      readonly hex: string;
+      readonly counter: number;
+      readonly seq: number;
+      readonly base: number;
+    }[],
   ): Promise<void> {
     await Promise.all(placed.map((at) => db.insert("placements", { field, ...at })));
   }
 
   /**
-   * Collect where record `counter` of `hex` was placed in `field` once a newer record of the field
-   * below `released` was placed: no push of the writer reads past that one.
+   * Collect the placements of `field` below its floor, as many as `meter` leaves room for: the
+   * log below it is gone, so no `B` folds them.
    */
-  static async release(
+  static async sweep(
     this: void,
     db: MutationCtx["db"],
     field: string,
-    hex: string,
-    counter: number,
-    released: number,
+    floor: number,
+    meter: Meter,
   ): Promise<void> {
-    const [held, newer] = await Promise.all([
-      db
-        .query("placements")
-        .withIndex("by_field_and_hex_and_counter", (q) =>
-          q.eq("field", field).eq("hex", hex).eq("counter", counter),
-        )
-        .unique(),
-      db
-        .query("placements")
-        .withIndex("by_field_and_hex_and_counter", (q) =>
-          q.eq("field", field).eq("hex", hex).gt("counter", counter).lt("counter", released),
-        )
-        .first(),
-    ]);
-    if (held !== null && newer !== null) await db.delete(held._id);
+    const dead = await db
+      .query("placements")
+      .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", floor))
+      .take(await meter.room(Number.POSITIVE_INFINITY));
+    await Promise.all(dead.map((placed) => db.delete(placed._id)));
   }
 }

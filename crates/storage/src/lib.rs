@@ -21,7 +21,7 @@ pub use contract::{
     WIRE_REASON_CHARS,
 };
 pub use error::{panic_message, StorageError};
-pub use fields::{Authored, Disclosed, Fed, Field, Flight, Kinds, Replica, Shown};
+pub use fields::{Authored, Disclosed, Fed, Field, Flight, Kinds, Pinned, Replica, Shown};
 pub use store::views::fields::Fields;
 pub use store::walk;
 pub use store::{EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, Samples, StoreJob};

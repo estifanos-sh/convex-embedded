@@ -889,9 +889,11 @@ revision as it does for any refusal.
 A device pushes its writes in batches (protocol §4.4, D43): while any record it sent is in flight it
 holds the mutations it runs, and when the last comes back it authors every one held, in order, on
 its view at that moment (author on send), and sends them as one call of `embedded:push`. The call
-first admits every record ("Admission laws") and reads ahead the `B` of every field each reads, as
-it stands once the records before it merged as authored (one component call, `sequencer.prepare`,
-under half of what the call holds); then each admitted record runs its replicated mutation once,
+first admits every record ("Admission laws") and reads ahead the `B` of every field of each row each
+reads, as it stands once the records before it merged as authored (`sequencer.prepare`, one query a
+sequencer batch of records, `LIMITS.sequencerBatch`, under half of what the call holds, read again as
+the call reaches the end of the last, so no query folds more records than one batch); then each
+admitted record runs its replicated mutation once,
 under the reserved argument `embeddedReplay`, in a nested `ctx.runMutation` of its own, under what
 the call has left less what settling a refusal spends (`Meter.SETTLE`). A record applies or is
 refused alone, and the batch commits as if its records ran back to back, in the order the device
@@ -1248,9 +1250,17 @@ time: its device raises it once the feed's `kept` (the oldest seq the field keep
 passes it, a field leaving the device releases it, and a push of its writer answered `reclaimed`
 releases every pin of the writer. A first pin shows the capability a page or feed handed the
 device, so a replica pins only what was disclosed to it; a push takes as many pins as half of what
-it has left holds and answers how many, and the device carries the rest again. An offline replica
-so holds the floor where it left it: the field keeps the log, spans and bases written past its pin
-until it returns. A branch never loads below the floor: a writer's entry standing on an older base,
+it has left holds and answers how many, and the device carries the rest again. The device keeps
+the pins the deployment took in its store (`FieldPins`), so a reopened replica raises or releases a
+pin of a field it no longer holds, and no pin stays behind its replica. A pin the deployment
+takes covers the branch a later `B` loads: it stands no higher than the base of any of its writer's
+entries placed past it, and of those placed past that base in turn (§4.4's fixpoint over
+`placements`, which record each entry's base). An offline replica so holds the floor where it left
+it: the field keeps the log, spans and bases written past its pin until it returns. A `B` reads its
+writer's own entries past its base by where each was placed (`placements`, kept with the log and
+collected below the floor), never the other writers' entries between them, and a batch places a
+writer's consecutive records on one branch, replaying the log past the branch's floor once. A
+branch never loads below the floor: a writer's entry standing on an older base,
 or a record whose pin was released or never landed, stands on the floor's state, so a device naming
 its pending records wrongly changes only its own outcome, never what the sequencer can place. A plain text's visible tree is content-addressed
 pages (`treePages`, its top page inline in the head row): a batch writes the pages its records

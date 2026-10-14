@@ -89,6 +89,7 @@ impl Samples {
                 Ok(())
             }
             Table::FieldState | Table::FieldRows | Table::FieldBases => Self::whole(keys, table),
+            Table::FieldPins => keys.field_pin_write(IDENTITY, "body", Some(7)),
             Table::FieldReplica => {
                 for writer in [Some(Writer::replica("replica")), None] {
                     keys.field_replica_write(

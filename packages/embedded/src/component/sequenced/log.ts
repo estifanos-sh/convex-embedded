@@ -36,6 +36,22 @@ export class Log {
     return out;
   }
 
+  /** The rows at `seqs` (ascending), each read with the page that holds it, a page once. */
+  async at(seqs: readonly number[]): Promise<Row[]> {
+    const out: Row[] = [];
+    let page: { last: number; rows: Row[] } | null = null;
+    for (const seq of seqs) {
+      if (page === null || page.last < seq)
+        page = await this.db
+          .query("logPages")
+          .withIndex("by_field_and_last", (q) => q.eq("field", this.field).gte("last", seq))
+          .first();
+      const row = page?.rows.find((held) => held.seq === seq);
+      if (row !== undefined) out.push(row);
+    }
+    return out;
+  }
+
   /**
    * The entries past `after`, at most `limit`, as the feed answers them: a page at least, and no
    * page once the transaction cannot read a whole document more.

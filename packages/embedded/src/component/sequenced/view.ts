@@ -2,6 +2,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Writer } from "../../sequence/id";
 import { type Fix, Lanes, type Own } from "../../sequence/lanes";
 import { type State, VIEW } from "../../sequence/state";
+import type { Row } from "./fields";
 import { Versions } from "./versions";
 
 /** `B` for a record of a kind other than text: the state, and the repairs it made. */
@@ -55,17 +56,22 @@ export class View {
   }
 
   /**
-   * `B` at `base`, folding the writer's entries through its tail `tail` and then `pending`. A
+   * `B` at `base`, folding the writer's own entries `past` it (through its tail) and then `pending`. A
    * base, or a pending record's, below the oldest state the field keeps (its device fell that far
    * behind) is read at that oldest state instead, as the deployment rebuilds there, so the
    * record's compile stands on what the field still holds.
    */
-  async read(writer: Writer, base: number, tail: number, pending: readonly Own[]): Promise<Viewed> {
-    const read = await this.#read(writer, base, tail, pending, Number.NEGATIVE_INFINITY);
+  async read(
+    writer: Writer,
+    base: number,
+    past: readonly Row[],
+    pending: readonly Own[],
+  ): Promise<Viewed> {
+    const read = await this.#read(writer, base, past, pending, Number.NEGATIVE_INFINITY);
     if (read !== undefined) return read;
     const kept = await this.versions.kept();
     const held =
-      kept === undefined ? undefined : await this.#read(writer, base, tail, pending, kept);
+      kept === undefined ? undefined : await this.#read(writer, base, past, pending, kept);
     if (held === undefined) throw View.#below();
     return held;
   }
@@ -73,17 +79,15 @@ export class View {
   async #read(
     writer: Writer,
     base: number,
-    tail: number,
+    past: readonly Row[],
     pending: readonly Own[],
     kept: number,
   ): Promise<Viewed | undefined> {
     const versions = this.versions;
     const at = Math.max(base, kept);
-    const past = tail > at ? await versions.held(at, tail) : [];
-    if (past === undefined) return undefined;
     const owns: Own[] = [];
     for (const row of past)
-      if (Versions.mine(row, writer)) {
+      if (row.seq > at && Versions.mine(row, writer)) {
         const own = Versions.placed(row).own;
         if (own !== undefined) owns.push(own);
       }

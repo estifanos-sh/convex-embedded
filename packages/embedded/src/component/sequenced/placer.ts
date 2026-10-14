@@ -31,6 +31,12 @@ export class Placer {
   weight = 0;
   /** The head's digest as the entries before rehashed it: each entry rehashes what its ops touch. */
   readonly #pager = new Pager();
+  /**
+   * The branch the last placement on a writer's branch built, and the seq it holds the log
+   * through: a later record of the same writer on the same floor goes on with it, reading only
+   * the rows placed since, so a batch replays the log past a branch's floor once, not once a record.
+   */
+  #branch: { writer: string; floor: number; lanes: Lanes; through: number } | undefined;
 
   constructor(
     doc: Head,
@@ -59,13 +65,24 @@ export class Placer {
     const ops: Canon[] = [];
     if (own.edits.length > 0 && Math.max(foreign, this.fixed) > record.base) {
       const floor = await View.floor(this.versions, writer, record.base, this.seq, this.#kept);
-      const pinned = floor === undefined ? undefined : await this.versions.state(floor - 1);
-      if (floor === undefined || pinned === undefined)
+      if (floor === undefined)
         throw new EmbeddedInvariantError("sequencer: a queued record's branch below the log");
-      const lanes = new Lanes(pinned, writer);
-      for (const row of await this.versions.rows(floor - 1, this.seq))
-        lanes.row(Versions.placed(row));
-      lanes.integrate(this.head, own, seq, false, { seq }, ops, []);
+      let branch = this.#branch;
+      if (branch === undefined || branch.writer !== record.hex || branch.floor !== floor) {
+        const pinned = await this.versions.state(floor - 1);
+        if (pinned === undefined)
+          throw new EmbeddedInvariantError("sequencer: a queued record's branch below the log");
+        branch = {
+          writer: record.hex,
+          floor,
+          lanes: new Lanes(pinned, writer),
+          through: floor - 1,
+        };
+      }
+      for (const row of await this.versions.rows(branch.through, this.seq))
+        branch.lanes.row(Versions.placed(row));
+      branch.lanes.integrate(this.head, own, seq, false, { seq }, ops, []);
+      this.#branch = { ...branch, through: seq };
     } else direct(this.head, own, seq, ops);
     const head = record.merged ? undefined : { writer, counter: record.counter };
     const entry: Entry = {

@@ -312,6 +312,30 @@ impl Unsent {
     }
 }
 
+/// One field's pin as the deployment took it from the replica's push: its name and seq.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pinned {
+    pub field: String,
+    pub seq: u64,
+}
+
+impl Pinned {
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut out = Bytes::new();
+        out.str(&self.field);
+        out.u64(self.seq);
+        out.finish()
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let field = reader.str()?;
+        let seq = reader.u64()?;
+        reader.finish()?;
+        Ok(Self { field, seq })
+    }
+}
+
 /// The replica's writer, the counter its next record takes and the clock its next insert mints.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Replica {

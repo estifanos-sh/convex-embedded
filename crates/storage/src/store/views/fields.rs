@@ -4,7 +4,7 @@ use sequence::{Answer, Entry, Kind, Own, Record, Writer};
 use value::Value;
 
 use super::scoped;
-use crate::fields::{Authored, Disclosed, Fed, Field, Flight, Replica, Shown};
+use crate::fields::{Authored, Disclosed, Fed, Field, Flight, Pinned, Replica, Shown};
 use crate::store::StorageError;
 
 scoped! {
@@ -18,6 +18,16 @@ impl Fields<'_> {
     /// The writer this partition's records are named by.
     pub fn bind(&self, writer: Writer) -> Result<(), StorageError> {
         self.store.lock().fields_bind(writer)
+    }
+
+    /// The replica's pins as the deployment took them from its pushes, by field name.
+    pub fn pins(&self) -> Result<Vec<Pinned>, StorageError> {
+        self.store.lock().fields_pins()
+    }
+
+    /// The deployment took these pins: each field's pin is kept, or forgotten with no seq.
+    pub fn pinned(&self, pins: &[(String, Option<u64>)]) -> Result<(), StorageError> {
+        self.store.lock().fields_pinned(pins)
     }
 
     /// The replica: its writer, the counter its next record takes, and its clock.
