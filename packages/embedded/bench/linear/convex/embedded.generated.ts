@@ -186,6 +186,11 @@ export const embeddedManifest = {
       placement: "remote",
       visibility: "public",
     },
+    kept: {
+      kind: "query",
+      placement: "remote",
+      visibility: "public",
+    },
     stats: {
       kind: "query",
       placement: "remote",

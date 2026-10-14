@@ -3,6 +3,7 @@ import { type Infer, v } from "convex/values";
 import { Meter } from "../meter";
 import type { MutationCtx, QueryCtx } from "../server";
 import { Capabilities, type CapabilityCode, capabilityValidator } from "./capabilities";
+import { Detached } from "./detached";
 import { Placements } from "./placements";
 
 /**
@@ -88,7 +89,10 @@ export class Pins {
         .withIndex("by_writer_and_field", (q) => q.eq("writer", writer).eq("field", field))
         .unique();
       if (seq === undefined) {
-        if (held !== null) await db.delete(held._id);
+        if (held !== null) {
+          await db.delete(held._id);
+          await new Detached(ctx).wake(field);
+        }
         answers.push(null);
         continue;
       }
@@ -124,19 +128,28 @@ export class Pins {
     return capabilities.refusal(identity, field, capability.seq, capability.cap);
   }
 
-  /** Release as many of `writer`'s pins as `meter` leaves room for; whether more remain. */
+  /**
+   * Release as many of `writer`'s pins as `meter` leaves room for, waking each field whose
+   * collection waits on them (`Detached`); whether more remain.
+   */
   static async release(
     this: void,
-    db: MutationCtx["db"],
+    ctx: MutationCtx,
     writer: string,
     meter: Meter,
   ): Promise<boolean> {
     const room = await meter.room(Number.POSITIVE_INFINITY);
-    const held = await db
+    const held = await ctx.db
       .query("pins")
       .withIndex("by_writer_and_field", (q) => q.eq("writer", writer))
       .take(room);
-    await Promise.all(held.map((pin) => db.delete(pin._id)));
+    const detached = new Detached(ctx);
+    await Promise.all(
+      held.map(async (pin) => {
+        await ctx.db.delete(pin._id);
+        await detached.wake(pin.field);
+      }),
+    );
     return room > 0 && held.length === room;
   }
 }

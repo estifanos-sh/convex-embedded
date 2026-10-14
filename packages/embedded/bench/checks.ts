@@ -12,6 +12,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { WsDialer } from "../src/node/socket";
 import type { Dialer } from "../src/storage/socket";
+import { CollectCheck } from "./collect";
 import { FilesCheck } from "./files";
 import { HeldCheck } from "./held";
 import { linearSizes } from "./linear/sizes";
@@ -68,6 +69,9 @@ import { UnreadCheck } from "./unread";
  *   leaves once that write settled and no held query lists it; the settlement of a write of a
  *   collaborative field alone carries its row, and a row the device inserted that the deployment's
  *   run did not make leaves once its writes settle (`held.ts`).
+ * - `collect`: a hosted mutation deletes notes a device holds whole: once the device releases its
+ *   pins, every document of their fields is collected, the kept note's fields stay, and a
+ *   retained revision still restores (`collect.ts`).
  * - `kinds`: three devices apply `crates/sequence/examples/kinds/apps.rs`'s edit mix to one row holding every
  *   kind: rich text, text, count, set, map, a document with a list, a tree, a cell and a list of
  *   row ids, and a page of blocks.
@@ -150,7 +154,7 @@ const SPECS: Record<string, Spec> = {
   hosted: { devices: 2, notes: 1, into: one, hosted: true },
   "hosted-read": { devices: 2, notes: 1, into: one, hosted: true, readBack: true },
   kinds: { devices: 3, notes: 6, into: one, kinds: true },
-  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `parts.ts`, `unread.ts`, `held.ts`): the rest of this file
+  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `parts.ts`, `unread.ts`, `held.ts`, `collect.ts`): the rest of this file
   // never reads them.
   search: { devices: 3, notes: 0, into: one },
   files: { devices: 3, notes: 0, into: one },
@@ -159,6 +163,7 @@ const SPECS: Record<string, Spec> = {
   unread: { devices: 1, notes: 0, into: one },
   reclaim: { devices: 1, notes: 0, into: one },
   held: { devices: 1, notes: 0, into: one },
+  collect: { devices: 1, notes: 0, into: one },
 };
 const spec: Spec | undefined =
   spread === null
@@ -289,6 +294,8 @@ if (workload === "search") {
   await new ReclaimCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "held") {
   await new HeldCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "collect") {
+  await new CollectCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (role === undefined) await parent();
 else await device(Number(role));
 

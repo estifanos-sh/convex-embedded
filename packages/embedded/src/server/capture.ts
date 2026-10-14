@@ -403,6 +403,21 @@ export class Capture implements HostedWriter {
     return rows;
   }
 
+  /**
+   * Each row of a table with collaborative fields that this mutation deleted and that stood
+   * before it, with those fields: the component collects them once nothing needs them.
+   */
+  async deleted(): Promise<{ table: string; rowId: string; fields: string[] }[]> {
+    const rows = [];
+    for (const touched of this.touched.values()) {
+      const fields = this.installation.mergeFields.get(touched.table);
+      if (!touched.plain || touched.inserted || fields === undefined) continue;
+      if ((await this.known(touched.table, touched.id)) === null)
+        rows.push({ table: touched.table, rowId: touched.id, fields: [...fields.keys()] });
+    }
+    return rows;
+  }
+
   initializers(): Array<Address & { field: string; value: unknown }> {
     return [...this.initialMerge].flatMap(([key, fields]) => {
       const [table = "", rowId = ""] = key.split("\u0000");

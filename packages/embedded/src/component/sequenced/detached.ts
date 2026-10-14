@@ -1,0 +1,231 @@
+import { v } from "convex/values";
+
+import { internal } from "../_generated/api";
+import { Meter } from "../meter";
+import type { Id, MutationCtx, QueryCtx } from "../server";
+import { Hosted } from "./hosted";
+import { Lineage } from "./lineage";
+
+/** The rows a mutation deleted, each with the collaborative fields its table declares. */
+export const deletedValidator = v.array(
+  v.object({ table: v.string(), rowId: v.string(), fields: v.array(v.string()) }),
+);
+
+/** The documents a field holds, as a collection slice takes them. */
+type Range = (take: number) => Promise<readonly { _id: Id<Held> }[]>;
+type Held =
+  | "heads"
+  | "logPages"
+  | "placements"
+  | "states"
+  | "spans"
+  | "bases"
+  | "garbage"
+  | "treePages"
+  | "rendered"
+  | "admissions";
+
+/**
+ * The fields of deleted rows (AGENTS.md "Identity and lifecycle laws", Row deletion; "Retention
+ * and recovery"): the mutation that deletes a row detaches each of its collaborative fields, and
+ * a pass deletes what the field holds (its head, log, copy, tree pages, placements, rendered rope
+ * and its hosted writer's admission) in bounded slices, each scheduling the next. The pass waits
+ * while a pin or a snapshot hold of the field stands or a record of it is queued, with nothing
+ * scheduled, until the event that ends the last of them wakes it: a pin released, a hold closed,
+ * a batch placed. A revision holds its row's values, never a field's documents, and a restore
+ * writes them over a row that stands, so no revision holds a field back. The marker (`detached`)
+ * names the field until its last slice, and says whether a step is scheduled (`running`), so two
+ * wakes schedule one step.
+ */
+export class Detached {
+  constructor(private readonly ctx: MutationCtx) {}
+
+  /** Detach every collaborative field of `rows`, which the calling mutation deleted. */
+  async rows(rows: readonly { table: string; rowId: string; fields: readonly string[] }[]) {
+    const lineages = await new Lineage(this.ctx.db).of(
+      rows.map(({ table, rowId }) => ({ table, id: rowId })),
+    );
+    for (const [at, { table, rowId, fields }] of rows.entries())
+      for (const field of fields)
+        await this.#start(Lineage.ref(table, lineages[at] ?? rowId, field));
+  }
+
+  /** Schedule a step of `field`'s pass, if it is detached and none is scheduled. */
+  async wake(field: string): Promise<void> {
+    const marker = await this.#marker(field);
+    if (marker === null || marker.running) return;
+    await this.ctx.db.patch(marker._id, { running: true });
+    await this.ctx.scheduler.runAfter(0, internal.sequencer.reap, { field });
+  }
+
+  /** One slice of `field`'s pass, or none while something still needs the field. */
+  async step(field: string): Promise<void> {
+    const marker = await this.#marker(field);
+    if (marker === null) return;
+    if (await this.#needed(field)) {
+      await this.ctx.db.patch(marker._id, { running: false });
+      return;
+    }
+    const meter = new Meter(this.ctx);
+    for (const [, range] of Detached.#held(this.ctx.db, field))
+      for (;;) {
+        const room = await meter.room(Number.POSITIVE_INFINITY);
+        if (room === 0) {
+          await this.ctx.scheduler.runAfter(0, internal.sequencer.reap, { field });
+          return;
+        }
+        const held = await range(room);
+        for (const doc of held) await this.ctx.db.delete(doc._id);
+        if (held.length < room) break;
+      }
+    await this.ctx.db.delete(marker._id);
+  }
+
+  /** The tables still holding a document of `field`, its marker among them while it is detached. */
+  static async kept(this: void, db: QueryCtx["db"], field: string): Promise<string[]> {
+    const marker = await db
+      .query("detached")
+      .withIndex("by_field", (q) => q.eq("field", field))
+      .unique();
+    const kept = await Promise.all(
+      Detached.#held(db, field).map(async ([name, range]) =>
+        (await range(1)).length > 0 ? [name] : [],
+      ),
+    );
+    return [...(marker === null ? [] : ["detached"]), ...kept.flat()];
+  }
+
+  async #start(field: string): Promise<void> {
+    if ((await this.#marker(field)) !== null) return;
+    const [head, rendered] = await Promise.all([
+      this.ctx.db
+        .query("heads")
+        .withIndex("by_field", (q) => q.eq("field", field))
+        .unique(),
+      this.ctx.db
+        .query("rendered")
+        .withIndex("by_ref_and_part", (q) => q.eq("ref", field))
+        .first(),
+    ]);
+    if (head === null && rendered === null) return;
+    await this.ctx.db.insert("detached", { field, running: true });
+    await this.ctx.scheduler.runAfter(0, internal.sequencer.reap, { field });
+  }
+
+  async #marker(field: string) {
+    return await this.ctx.db
+      .query("detached")
+      .withIndex("by_field", (q) => q.eq("field", field))
+      .unique();
+  }
+
+  /** Whether a pin or a snapshot hold of `field` stands, or a record of it waits in the queue. */
+  async #needed(field: string): Promise<boolean> {
+    const db = this.ctx.db;
+    const [pin, hold, queued] = await Promise.all([
+      db
+        .query("pins")
+        .withIndex("by_field_and_seq", (q) => q.eq("field", field))
+        .first(),
+      db
+        .query("snapshots")
+        .withIndex("by_field_and_seq", (q) => q.eq("field", field))
+        .first(),
+      db
+        .query("queue")
+        .withIndex("by_field", (q) => q.eq("field", field))
+        .first(),
+    ]);
+    return pin !== null || hold !== null || queued !== null;
+  }
+
+  /**
+   * Every range of documents `field` holds, by table, its head first, so a field a slice has begun
+   * reads as gone to every path that finds it by its head.
+   */
+  static #held(this: void, db: QueryCtx["db"], field: string): [Held, Range][] {
+    const hosted = new Hosted(field, undefined).writer.hex;
+    return [
+      [
+        "heads",
+        (take) =>
+          db
+            .query("heads")
+            .withIndex("by_field", (q) => q.eq("field", field))
+            .take(take),
+      ],
+      [
+        "logPages",
+        (take) =>
+          db
+            .query("logPages")
+            .withIndex("by_field_and_last", (q) => q.eq("field", field))
+            .take(take),
+      ],
+      [
+        "placements",
+        (take) =>
+          db
+            .query("placements")
+            .withIndex("by_field_and_seq", (q) => q.eq("field", field))
+            .take(take),
+      ],
+      [
+        "states",
+        (take) =>
+          db
+            .query("states")
+            .withIndex("by_field_and_seq_and_part", (q) => q.eq("field", field))
+            .take(take),
+      ],
+      [
+        "spans",
+        (take) =>
+          db
+            .query("spans")
+            .withIndex("by_field_and_level_and_index", (q) => q.eq("field", field))
+            .take(take),
+      ],
+      [
+        "bases",
+        (take) =>
+          db
+            .query("bases")
+            .withIndex("by_field_and_seq_and_part", (q) => q.eq("field", field))
+            .take(take),
+      ],
+      [
+        "garbage",
+        (take) =>
+          db
+            .query("garbage")
+            .withIndex("by_field", (q) => q.eq("field", field))
+            .take(take),
+      ],
+      [
+        "treePages",
+        (take) =>
+          db
+            .query("treePages")
+            .withIndex("by_field_and_id", (q) => q.eq("field", field))
+            .take(take),
+      ],
+      [
+        "rendered",
+        (take) =>
+          db
+            .query("rendered")
+            .withIndex("by_ref_and_part", (q) => q.eq("ref", field))
+            .take(take),
+      ],
+      [
+        "admissions",
+        (take) =>
+          db
+            .query("admissions")
+            .withIndex("by_writer", (q) => q.eq("writer", hosted))
+            .take(take),
+      ],
+    ];
+  }
+}

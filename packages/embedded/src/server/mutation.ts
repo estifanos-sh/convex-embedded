@@ -266,9 +266,16 @@ export class Mutation {
   }
 
   /** Hands the rows the mutation wrote to the fan, which finds the pages they reach. */
+  /**
+   * The pages the run's plain writes reach, dirtied, and the collaborative fields of each row it
+   * deleted, detached for collection.
+   */
   async #fan(ctx: Ctx, capture: Capture): Promise<void> {
+    const { component } = this.installation;
     const rows = await capture.changed();
-    if (rows.length > 0) await ctx.runMutation(this.installation.component.rows.changed, { rows });
+    if (rows.length > 0) await ctx.runMutation(component.rows.changed, { rows });
+    const deleted = await capture.deleted();
+    if (deleted.length > 0) await ctx.runMutation(component.sequencer.detach, { rows: deleted });
   }
 
   #storage(ctx: Ctx): MutationCtx["storage"] {

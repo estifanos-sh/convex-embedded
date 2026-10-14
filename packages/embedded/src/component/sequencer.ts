@@ -21,6 +21,7 @@ import { Bytes } from "./sequenced/bytes";
 import { Capabilities, capabilityValidator } from "./sequenced/capabilities";
 import { envelopeValidator } from "./sequenced/claim";
 import { Compile, type Written } from "./sequenced/compile";
+import { deletedValidator, Detached } from "./sequenced/detached";
 import { Driver } from "./sequenced/driver";
 import { Fields } from "./sequenced/fields";
 import { Hosted } from "./sequenced/hosted";
@@ -307,7 +308,7 @@ export const unpin = mutation({
   args: { replicaId: v.string() },
   returns: v.null(),
   handler: async (ctx, { replicaId }) => {
-    if (await Pins.release(ctx.db, Writer.replica(replicaId).hex, new Meter(ctx)))
+    if (await Pins.release(ctx, Writer.replica(replicaId).hex, new Meter(ctx)))
       await ctx.scheduler.runAfter(0, api.sequencer.unpin, { replicaId });
     return null;
   },
@@ -520,6 +521,7 @@ export const sequence = internalMutation({
   returns: v.null(),
   handler: async (ctx, { field, ids }) => {
     await new Batch(ctx).place(field, ids);
+    await new Detached(ctx).wake(field);
     return null;
   },
 });
@@ -771,10 +773,13 @@ export const close = mutation({
     const doc = await new Fields(ctx.db).row(hold.field);
     if (doc === null) {
       await ctx.db.delete(hold._id);
+      await new Detached(ctx).wake(hold.field);
       return null;
     }
-    if ((await Snapshots.close(ctx.db, doc, hold)) === 0)
+    if ((await Snapshots.close(ctx.db, doc, hold)) === 0) {
       await ctx.scheduler.runAfter(0, internal.sequencer.collect, { field: hold.field });
+      await new Detached(ctx).wake(hold.field);
+    }
     return null;
   },
 });
@@ -790,6 +795,36 @@ export const collect = internalMutation({
       await ctx.scheduler.runAfter(0, internal.sequencer.collect, { field });
     return null;
   },
+});
+
+/**
+ * Detach the collaborative fields of `rows`, which the calling mutation deleted: each field's
+ * documents are collected by its own pass (`Detached`) once nothing needs them.
+ */
+export const detach = mutation({
+  args: { rows: deletedValidator },
+  returns: v.null(),
+  handler: async (ctx, { rows }) => {
+    await new Detached(ctx).rows(rows);
+    return null;
+  },
+});
+
+/** One slice of a detached field's collection (`Detached`). */
+export const reap = internalMutation({
+  args: { field: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { field }) => {
+    await new Detached(ctx).step(field);
+    return null;
+  },
+});
+
+/** The tables still holding a document of `field`: none once a detached field is collected. */
+export const kept = query({
+  args: { field: v.string() },
+  returns: v.array(v.string()),
+  handler: async (ctx, { field }) => await Detached.kept(ctx.db, field),
 });
 
 /**

@@ -182,6 +182,12 @@ export default defineSchema({
     part: v.number(),
     text: v.string(),
   }).index("by_field_and_seq_and_part", ["field", "seq", "part"]),
+  /**
+   * A field whose row was deleted, until its pass has deleted what the field holds
+   * (`sequenced/detached.ts`): whether a step of the pass is scheduled, or it waits for the last
+   * pin, snapshot hold or queued record of the field to go.
+   */
+  detached: defineTable({ field: v.string(), running: v.boolean() }).index("by_field", ["field"]),
   /** Pages superseded while a snapshot held the tree, collected once no hold remains. */
   garbage: defineTable({
     field: v.string(),

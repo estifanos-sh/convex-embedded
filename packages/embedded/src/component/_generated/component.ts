@@ -384,6 +384,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null,
         Name
       >;
+      detach: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          rows: Array<{ fields: Array<string>; rowId: string; table: string }>;
+        },
+        null,
+        Name
+      >;
       disclose: FunctionReference<
         "query",
         "internal",
@@ -531,6 +540,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           rowId: string;
           table: string;
         }>,
+        Name
+      >;
+      kept: FunctionReference<
+        "query",
+        "internal",
+        { field: string },
+        Array<string>,
         Name
       >;
       lineages: FunctionReference<

@@ -33,6 +33,7 @@ import type * as sequenced_capabilities from "../sequenced/capabilities.js";
 import type * as sequenced_claim from "../sequenced/claim.js";
 import type * as sequenced_compile from "../sequenced/compile.js";
 import type * as sequenced_copy from "../sequenced/copy.js";
+import type * as sequenced_detached from "../sequenced/detached.js";
 import type * as sequenced_driver from "../sequenced/driver.js";
 import type * as sequenced_fields from "../sequenced/fields.js";
 import type * as sequenced_hosted from "../sequenced/hosted.js";
@@ -100,6 +101,7 @@ const fullApi: ApiFromModules<{
   "sequenced/claim": typeof sequenced_claim;
   "sequenced/compile": typeof sequenced_compile;
   "sequenced/copy": typeof sequenced_copy;
+  "sequenced/detached": typeof sequenced_detached;
   "sequenced/driver": typeof sequenced_driver;
   "sequenced/fields": typeof sequenced_fields;
   "sequenced/hosted": typeof sequenced_hosted;

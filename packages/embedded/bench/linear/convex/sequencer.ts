@@ -3,8 +3,8 @@ import { v } from "convex/values";
 
 import { components } from "../../../../../demos/app/convex/_generated/api";
 
-// The component's sequencer as the product checks read it: a field's counts and floor, what a page
-// discloses of it, and a replica's pins released. The functions use the generic builders, as the
+// The component's sequencer as the product checks read it: a field's counts and floor, the tables
+// still holding its documents, what a page discloses of it, and a replica's pins released. The functions use the generic builders, as the
 // bench app deploys without codegen.
 
 /**
@@ -19,6 +19,12 @@ export const unpin = mutationGeneric({
 export const stats = queryGeneric({
   args: { field: v.string() },
   handler: (ctx, args) => ctx.runQuery(components.embedded.sequencer.stats, args),
+});
+
+/** The tables still holding a document of the field: none once a deleted row's is collected. */
+export const kept = queryGeneric({
+  args: { field: v.string() },
+  handler: (ctx, args) => ctx.runQuery(components.embedded.sequencer.kept, args),
 });
 
 /** What a page that read the field discloses of it: the bench's devices are signed out. */
