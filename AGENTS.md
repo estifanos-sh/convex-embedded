@@ -1126,7 +1126,10 @@ a settlement never overwrites the settled row.
 A paginated query's retained result is held on the device a part per page: each page's own
 result and the rows it holds, written with the page (the parts of every page of a query one turn
 answers land in one write, so no read joins one page's new part beside another's old one), and
-joined in page order on read (`ResultEntry::join`). A page that leaves keeps its part, and the rows
+joined in page order on read (`ResultEntry::join`). A page the deployment has not answered yet
+(a tiling's pending piece, or one refused and asked again) holds a part with no page, and parts that
+do not join are no result: the query's watch loads, and pins nothing, until every page of it has
+answered. A page that leaves keeps its part, and the rows
 it discloses, until the next write of its query's result replaces or drops it in that write's
 transaction, so a reopened entry's result never shrinks before it grows. The page's record keeps
 only whether it answered and where a later page continues it, never a second copy of its part. A

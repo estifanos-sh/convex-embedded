@@ -219,13 +219,17 @@ pub(crate) enum InboxState {
 struct Standing {
     /// Its first page's rows are in the store.
     landed: bool,
+    /// Its pages the deployment has not answered yet.
+    pending: usize,
     /// Why it is held back, when it is.
     back: Option<Mark>,
 }
 
 impl Standing {
+    /// Whether it has yet to land: its first page, and every page after it, answered and in the
+    /// store.
     fn waiting(self) -> bool {
-        self.back.is_none() && !self.landed
+        self.back.is_none() && !(self.landed && self.pending == 0)
     }
 
     /// Whether its query is refused on its own watch.
@@ -395,6 +399,7 @@ impl RowsLane {
         if !page.answered {
             self.pendings
                 .insert((page.function.clone(), page_id.to_owned()));
+            self.pend(&page.scope, true);
         }
         if let Some((cursor, last)) = page.end() {
             if !self.orphans.is_empty() {
@@ -479,6 +484,21 @@ impl RowsLane {
         changed
     }
 
+    /// Counts one more, or one fewer, of an entry's pages pending.
+    fn pend(&mut self, key: &str, on: bool) {
+        let Some(standing) = self.standings.get_mut(key) else {
+            return;
+        };
+        let before = *standing;
+        standing.pending = if on {
+            standing.pending + 1
+        } else {
+            standing.pending.saturating_sub(1)
+        };
+        let after = *standing;
+        self.count(Some(before), Some(after));
+    }
+
     fn count(&mut self, before: Option<Standing>, after: Option<Standing>) {
         for (standing, add) in [(before, false), (after, true)] {
             let Some(standing) = standing else {
@@ -539,6 +559,12 @@ impl RowsLane {
                     .entries
                     .get(&Self::entry(key, ""))
                     .is_some_and(|page_id| self.landed.contains(page_id)),
+                pending: self
+                    .entry_pages(key)
+                    .filter(|(_, page_id)| {
+                        self.pages.get(*page_id).is_some_and(|page| !page.answered)
+                    })
+                    .count(),
                 back: (!subscription.paged()).then_some(Mark::Invalid),
             };
             self.count(None, Some(standing));
@@ -567,6 +593,7 @@ impl RowsLane {
         if !held.answered {
             self.pendings
                 .remove(&(held.function.clone(), page_id.to_owned()));
+            self.pend(&held.scope, false);
         }
         if let Some((cursor, last)) = held.end() {
             self.ends
@@ -1015,6 +1042,7 @@ impl RowsLane {
             let before = *standing;
             *standing = Standing {
                 landed: false,
+                pending: 0,
                 back: standing.back.filter(|back| *back == Mark::Invalid),
             };
             if before.refuses() && !standing.refuses() {
@@ -1602,8 +1630,7 @@ impl RowsLane {
             },
             Vec::new(),
         );
-        let (write, _, fields) =
-            PullLane::prepare_page(session, page, &key, vec![part], Vec::new())?;
+        let (write, _, fields) = PullLane::prepare_page(session, page, &key, vec![part])?;
         pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
             read_at: None,
@@ -2103,7 +2130,7 @@ impl RowsLane {
                 Some(&restored)
             }
         };
-        let (mut results, mut dropped) = (Vec::new(), Vec::new());
+        let mut results = Vec::new();
         if let Some(descriptor) = descriptor {
             for Part {
                 position,
@@ -2111,12 +2138,13 @@ impl RowsLane {
                 members,
             } in carried
             {
-                match result {
-                    Some(result) => {
-                        results.push(PullLane::result_part(descriptor, position, result, members));
-                    }
-                    None => dropped.push((descriptor.result_cache_key.clone(), position)),
-                }
+                // A pending page's part holds no page, so its query's result does not join until
+                // the deployment answers it.
+                let result = result.unwrap_or(pull::PullResult {
+                    skeleton: Value::Null,
+                    rows: Vec::new(),
+                });
+                results.push(PullLane::result_part(descriptor, position, result, members));
             }
         }
         if held.fresh.is_none() {
@@ -2135,8 +2163,7 @@ impl RowsLane {
             result_key: held.result_key.clone(),
         };
         let read_at = page.read_at;
-        let (write, pull_changes, fields) =
-            PullLane::prepare_page(session, page, &key, results, dropped)?;
+        let (write, pull_changes, fields) = PullLane::prepare_page(session, page, &key, results)?;
         let receipt = WriteQueue::receipt();
         Ok(pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes,

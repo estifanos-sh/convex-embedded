@@ -133,14 +133,12 @@ pub(crate) struct PullLane {
 
 impl PullLane {
     /// The store write a pulled page becomes under `subscription`, how many rows it changes, and
-    /// the fields it discloses, landing the result parts `results` and removing those `dropped`
-    /// names.
+    /// the fields it discloses, landing the result parts `results`.
     pub(crate) fn prepare_page(
         session: &Session,
         page: pull::PullPage,
         subscription: &str,
         results: Vec<storage::ResultEntry>,
-        dropped: Vec<(String, String)>,
     ) -> RemoteResult<(storage::RemotePageWrite, usize, Vec<pull::PullMerge>)> {
         let members = page
             .members
@@ -183,7 +181,6 @@ impl PullLane {
             files: page.files,
             received_time: pulled_at,
             results,
-            dropped,
         };
         Ok((write, pull_changes, page.merge))
     }

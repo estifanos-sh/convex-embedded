@@ -373,7 +373,6 @@ impl RemotePage<'_> {
             txn.validate_remote_pull(&pull)?;
             let results = std::mem::take(&mut pull.results);
             let projections = std::mem::take(&mut pull.projections);
-            let dropped = std::mem::take(&mut pull.dropped);
             let result = txn.atomic(|| {
                 if let Some(receipt) = receipt {
                     let attempt = txn.page_attempt_read(&pull.subscription)?.ok_or_else(|| {
@@ -397,8 +396,7 @@ impl RemotePage<'_> {
                         ));
                     }
                 }
-                let result =
-                    txn.remote_page_write(&pull, projections, &results, dropped, held.is_none())?;
+                let result = txn.remote_page_write(&pull, projections, &results, held.is_none())?;
                 if result.stale {
                     if receipt.is_some() {
                         let identity = txn.identity_key.read();

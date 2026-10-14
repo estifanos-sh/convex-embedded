@@ -287,7 +287,8 @@ impl Keys<'_> {
 
     /// The retained result at `key` as its digest, combined from each part's position and the
     /// digest stored beside it, and the joined entry decoded only when that digest is not
-    /// `known`: an unchanged result reads its parts' digests and nothing else.
+    /// `known`: an unchanged result reads its parts' digests and nothing else. Parts that do not
+    /// join answer nothing; a reader only ever holds the digest of parts that did.
     pub(crate) fn result_since(
         &mut self,
         identity: &str,
@@ -320,9 +321,9 @@ impl Keys<'_> {
             }));
         }
         let parts = self.result_parts(identity, key)?;
-        Ok(Some(ResultSince {
+        Ok(Self::result_decode(key, parts)?.map(|entry| ResultSince {
             digest,
-            entry: Self::result_decode(key, parts)?,
+            entry: Some(entry),
         }))
     }
 

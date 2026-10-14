@@ -126,14 +126,20 @@ impl ResultEntry {
     /// The result `parts`, in position order, read as one: a paginated result's `page` arrays
     /// joined, each row path moved past the items of the parts before it, and `isDone` and
     /// `continueCursor` the last part's; any other result is the first part's. Its digest covers
-    /// every part's.
+    /// every part's. A part that holds no page beside others is a page the deployment has not
+    /// answered yet (pending, or refused and asked again): the parts are then not the
+    /// deployment's copy of the result, and there is none to join.
     pub(crate) fn join(key: String, parts: Vec<Self>) -> Option<Self> {
+        let whole = parts.len() == 1;
         let mut parts = parts.into_iter();
         let mut first = parts.next()?;
         let Some(mut items) = (match first.skeleton.get_mut("page") {
             Some(value::Value::Array(items)) => Some(std::mem::take(items)),
             _ => None,
         }) else {
+            if !whole {
+                return None;
+            }
             first.key = key;
             first.position = String::new();
             return Some(first);
@@ -146,7 +152,7 @@ impl ResultEntry {
             hash.fixed(&part.skeleton_hash);
             members.append(&mut part.members);
             let Some(value::Value::Array(more)) = part.skeleton.get_mut("page") else {
-                continue;
+                return None;
             };
             let mut more = std::mem::take(more);
             let offset = items.len();
@@ -259,9 +265,6 @@ pub struct RemotePageWrite {
     /// membership and projection: a write carries the parts of every page of its query a
     /// turn answered, so a reader never joins one page's new part beside another's old one.
     pub results: Vec<ResultEntry>,
-    /// The parts of retained results this write removes, by key and position: a page whose answer
-    /// holds no result.
-    pub dropped: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

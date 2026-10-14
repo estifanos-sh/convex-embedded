@@ -1109,9 +1109,9 @@ impl Txn<'_> {
         pull: &RemotePageWrite,
         projections: Vec<AuthoritativeRow>,
         results: &[ResultEntry],
-        mut dropped: Vec<(String, String)>,
         whole: bool,
     ) -> Result<RemotePageWriteResult, StorageError> {
+        let mut dropped = Vec::new();
         // Whether the store already holds a carried row is judged here, in the page's own
         // transaction: a write that committed after the page was prepared may have released it.
         // The rows the page carries, by hosted id, before they move into the writes.
