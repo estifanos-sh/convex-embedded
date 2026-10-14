@@ -87,6 +87,11 @@ export const embeddedManifest = {
       placement: "replicated",
       visibility: "public",
     },
+    notes: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
     seed: {
       kind: "mutation",
       placement: "replicated",

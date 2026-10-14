@@ -39,6 +39,19 @@ export const get = replicated.query({
 });
 
 /**
+ * The run's notes whole, as an `ids` edit reads them: a device holding this query holds the notes
+ * and every collaborative field of theirs, which a mutation reading a note builds.
+ */
+export const notes = replicated.query({
+  args: { run: v.string() },
+  handler: (ctx, { run }) =>
+    ctx.db
+      .query("notes")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(6),
+});
+
+/**
  * One edit of `kind` with the mix's four numbers; answers the row as it wrote it. `ids` is the
  * plain-value list of the run's note ids (`e.list(v.id("notes"))`): the mix's values `b0`..`b5`
  * name the run's notes in order.

@@ -152,6 +152,7 @@ const kindsSeed = makeFunctionReference<"mutation">("kinds:seed");
 const kindsEdit = makeFunctionReference<"mutation">("kinds:edit");
 const kindsGet = makeFunctionReference<"query">("kinds:get");
 const kindsArchive = makeFunctionReference<"query">("kinds:archive");
+const kindsNotes = makeFunctionReference<"query">("kinds:notes");
 
 /** The first marker; device d's keystroke k types `MARKS + d * operations + k`. */
 const MARKS = 0x4e00;
@@ -268,8 +269,24 @@ async function device(index: number): Promise<void> {
     );
     ids = held.page.map((note) => note._id);
     if (spec!.kinds) {
+      // An `ids` edit reads the run's notes, and a mutation builds every field of a row it reads:
+      // the device holds them, fields loaded, for as long as it edits.
       await new Promise<void>((ready) => {
-        stops.push(replica.watch<unknown>(kindsGet, { run }, (row) => row !== null && ready()));
+        stops.push(
+          replica.watch<unknown[]>(kindsNotes, { run }, (answer) => {
+            if (answer.length === spec!.notes) ready();
+          }),
+        );
+      });
+      await new Promise<void>((ready) => {
+        stops.push(
+          replica.watch<unknown>(kindsGet, { run }, (row) => {
+            if (row === null) return;
+            shown = [JSON.stringify(row)];
+            if (showing) send({ done: "showing", shown, seen: [] });
+            ready();
+          }),
+        );
       });
       return;
     }
@@ -726,39 +743,56 @@ async function parent(): Promise<void> {
     spec!.kinds
       ? [JSON.stringify(await hosted.query(kindsGet, { run }))]
       : ((await Promise.all(hostedIds.map((id) => hosted.query(text, { id, ...on })))) as string[]);
+  const normalize = (value: string, ids: readonly string[]): string => {
+    if (!spec!.kinds) return value;
+    const row = JSON.parse(value) as Record<string, unknown> | null;
+    if (row === null) return "null";
+    const fields = Object.fromEntries(
+      Object.entries(row).filter(([key]) => key !== "_id" && key !== "_creationTime"),
+    );
+    const nested = (fields.nested ?? {}) as Record<string, unknown>;
+    const held = nested.ids as string[] | undefined;
+    if (held !== undefined) fields.nested = { ...nested, ids: held.map((id) => ids.indexOf(id)) };
+    return JSON.stringify(fields, sorted);
+  };
+  const ready = await all("ready");
   const latest = new Map<number, string[]>();
   let target = await deployed();
   let poll: ReturnType<typeof setInterval> | undefined;
-  const agree = spec!.kinds
-    ? Promise.resolve(true)
-    : new Promise<boolean>((resolve) => {
-        const taken = new Set(typed.flatMap((report) => report.removed));
-        const check = () => {
-          const shows = (code: number) =>
-            Array.from(target[0] ?? "").some((ch) => ch.codePointAt(0) === code);
-          const landed =
-            hostedLast === undefined ||
-            (hostedLast.present
-              ? shows(hostedLast.code) || taken.has(hostedLast.code)
-              : !shows(hostedLast.code));
-          const agreed = children.every((_, index) =>
-            spec!.into(index).every((note) => latest.get(index)?.[note] === target[note]),
-          );
-          if (landed && agreed) resolve(true);
-        };
-        listeners.push((index, report) => {
-          if (report.done !== "showing") return;
-          latest.set(index, [...report.shown]);
-          check();
-        });
-        // The deployment may still move after the devices settle: read it again until they agree.
-        poll = setInterval(() => {
-          void deployed().then((read) => {
-            target = read;
-            check();
-          });
-        }, 500);
+  // A device is idle once every push it sent is answered; the sequencer may still be placing
+  // records and the feeds bringing them, so every check waits until the values agree.
+  const agree = new Promise<boolean>((resolve) => {
+    const taken = new Set(typed.flatMap((report) => report.removed));
+    const check = () => {
+      const shows = (code: number) =>
+        Array.from(target[0] ?? "").some((ch) => ch.codePointAt(0) === code);
+      const landed =
+        hostedLast === undefined ||
+        (hostedLast.present
+          ? shows(hostedLast.code) || taken.has(hostedLast.code)
+          : !shows(hostedLast.code));
+      const agreed = children.every((_, index) =>
+        spec!.kinds
+          ? latest.get(index)?.[0] !== undefined &&
+            normalize(latest.get(index)![0]!, ready[index]!.ids) ===
+              normalize(target[0]!, hostedIds)
+          : spec!.into(index).every((note) => latest.get(index)?.[note] === target[note]),
+      );
+      if (landed && agreed) resolve(true);
+    };
+    listeners.push((index, report) => {
+      if (report.done !== "showing") return;
+      latest.set(index, [...report.shown]);
+      check();
+    });
+    // The deployment may still move after the devices settle: read it again until they agree.
+    poll = setInterval(() => {
+      void deployed().then((read) => {
+        target = read;
+        check();
       });
+    }, 500);
+  });
   stage.detail = () =>
     JSON.stringify([...latest].map(([index, shown]) => [index, shown.map((t) => t.length)]));
   const showing = all("showing");
@@ -824,19 +858,6 @@ async function parent(): Promise<void> {
     fraction: records === 0 ? 0 : unintended / records,
   };
 
-  const normalize = (value: string, ids: readonly string[]): string => {
-    if (!spec!.kinds) return value;
-    const row = JSON.parse(value) as Record<string, unknown> | null;
-    if (row === null) return "null";
-    const fields = Object.fromEntries(
-      Object.entries(row).filter(([key]) => key !== "_id" && key !== "_creationTime"),
-    );
-    const nested = (fields.nested ?? {}) as Record<string, unknown>;
-    const held = nested.ids as string[] | undefined;
-    if (held !== undefined) fields.nested = { ...nested, ids: held.map((id) => ids.indexOf(id)) };
-    return JSON.stringify(fields, sorted);
-  };
-  const ready = await all("ready");
   const deployedValues = final.map((value) => normalize(value, hostedIds));
   const checks = shown.map((report, index) => {
     const notesHeld = spec!.kinds ? [0] : spec!.into(index);
