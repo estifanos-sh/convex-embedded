@@ -70,11 +70,17 @@ export class Compile {
     const authored = compiled.filter(({ edits }) => edits.length > 0);
     if (authored.length === 0) return { outcome: "none", queued: [] };
     const written = new Set(authored.map(({ write }) => write.field));
+    // A `B` read at a later seq than the record's base (the field no longer keeps the state its
+    // device stood on) is not what the device saw: equal bytes there mean other edits.
     const merged =
       [...carried.keys()].every((field) => written.has(field)) &&
       authored.every(({ write, edits }) => {
         const held = carried.get(write.field);
-        return held !== undefined && Bytes.equal(editBytes(edits), editBytes(held.edits));
+        return (
+          held !== undefined &&
+          held.base === write.base.base &&
+          Bytes.equal(editBytes(edits), editBytes(held.edits))
+        );
       });
     if (merged)
       return {
