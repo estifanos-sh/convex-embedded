@@ -158,9 +158,13 @@ export class Push {
    */
   private async batch(ctx: Ctx, request: Batch): Promise<BatchAnswer> {
     const { component, manifest } = this.installation;
-    if (ReplicaId.decode(request.replicaId) === undefined) throw Push.#replicaIdRefused();
+    if (
+      ReplicaId.decode(request.replicaId) === undefined ||
+      ReplicaId.decode(request.replicaRoot) === undefined
+    )
+      throw Push.#replicaIdRefused();
     const runtime = currentRuntime(request.runtime);
-    const { deployment, replicaId, acked } = request;
+    const { deployment, replicaId, replicaRoot, acked } = request;
     const writer = Writer.replica(replicaId).bytes.slice().buffer;
     const envelopes = request.records.map((pushed) =>
       Envelopes.of(deployment, replicaId, runtime.contractId, pushed),
@@ -239,6 +243,7 @@ export class Push {
               [REPLAY_FIELD]: {
                 deployment,
                 replicaId,
+                replicaRoot,
                 contractId: runtime.contractId,
                 acked,
                 pushed: rest,

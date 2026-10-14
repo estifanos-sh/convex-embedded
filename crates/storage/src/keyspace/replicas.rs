@@ -7,9 +7,8 @@ use super::Keys;
 use crate::error::StorageError;
 
 /// An identity's replica: the id it pushes under now, and the root it was first minted as. A
-/// rotation (a reclaim) changes the id and keeps the root, and the deployment binds the actors
-/// and id prefixes a replica authors under to its identity and root, so they keep authoring
-/// across a reclaim.
+/// rotation (a reclaim) changes the id and keeps the root, and the deployment binds the id
+/// prefixes a replica inserts under to its root, so they keep authoring across a reclaim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ReplicaRecord {
     pub(crate) id: [u8; 16],

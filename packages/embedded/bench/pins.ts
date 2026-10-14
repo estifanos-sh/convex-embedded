@@ -108,6 +108,7 @@ export class PinsCheck {
             kind: "batch",
             deployment: url,
             replicaId,
+            replicaRoot: replicaId,
             runtime: { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID },
             acked: -1,
             pending: [],

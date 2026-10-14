@@ -427,6 +427,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           };
           record: ArrayBuffer;
           released: number;
+          root: string;
           wake: boolean;
           writer: ArrayBuffer;
           writes: Array<{

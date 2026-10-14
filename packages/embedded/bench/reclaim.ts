@@ -16,6 +16,7 @@ const seed = makeFunctionReference<"mutation">("notes:seed");
 const type = makeFunctionReference<"mutation">("notes:type");
 const text = makeFunctionReference<"query">("notes:text");
 const archive = makeFunctionReference<"query">("notes:archive");
+const ids = makeFunctionReference<"query">("notes:ids");
 
 /** Keystrokes typed before the copy, by the copy's twin, and by the restored copy offline. */
 const BEFORE = 3;
@@ -26,8 +27,11 @@ const MARKS = 0x4e00;
 
 /** What the device's socket carried while it was watched. */
 interface Wire {
-  /** The replica of each push batch it sent, in order, and whether it carried records and pins. */
-  batches: { replicaId: string; records: number; pins: number }[];
+  /**
+   * The replica and root of each push batch it sent, in order, and whether it carried records and
+   * pins.
+   */
+  batches: { replicaId: string; replicaRoot: string; records: number; pins: number }[];
   /** The replicas whose removal it asked for. */
   removed: string[];
   /** How the deployment answered the records of its batches, by outcome. */
@@ -39,10 +43,11 @@ interface Wire {
  * the private backend `tool bench --venue backend` deployed the bench's application to. One device
  * (on the addon, in this process):
  *
- * 1. types `BEFORE` keystrokes online and settles; its store is copied while it is closed;
+ * 1. types `BEFORE` keystrokes and inserts a note online, which binds the prefix of the ids it
+ *    mints to its replica's root, and settles; its store is copied while it is closed;
  * 2. types `TWIN` more online, which land, and closes: the copy's twin, gone once restored;
- * 3. has the copy restored over its store, and types `RESTORED` keystrokes offline under the
- *    replica and counters the twin already spent;
+ * 3. has the copy restored over its store, and types `RESTORED` keystrokes and inserts a second
+ *    note offline under the replica and counters the twin already spent;
  * 4. reconnects.
  *
  * The deployment answers the restored records at the twin's counters `reclaimed` (or `acked`, once
@@ -52,7 +57,9 @@ interface Wire {
  * restored keystroke is in it once or else in a rejected revision the device archived (the
  * after-image it showed for that keystroke), every archived revision is one of those after-images,
  * no keystroke is in it twice (nothing pushed twice), and the device shows what the deployment
- * holds. Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run by
+ * holds. The second note's record is past the twin's counters, so the device moves it to its fresh
+ * replica, and it lands under the prefix the first note bound: every batch names one root, and the
+ * deployment holds both notes. Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run by
  * `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.reclaim.json` and exits 1 when red.
  */
 export class ReclaimCheck {
@@ -83,6 +90,12 @@ export class ReclaimCheck {
     if (id === undefined) throw new Error("reclaim: the seed made no note");
     const deployed = async () =>
       ((await hosted.query(text, { id, plain: true })) as string | null) ?? "";
+    const notes = async () =>
+      (
+        (await hosted.query(ids, { run, paginationOpts: { numItems: 8, cursor: null } })) as {
+          page: string[];
+        }
+      ).page.length;
 
     const wire: Wire = { batches: [], removed: [], outcomes: new Map() };
     const ws = new WsDialer();
@@ -131,10 +144,11 @@ export class ReclaimCheck {
       before.push(next());
       await device.mutation(type, { id, text: before.at(-1)!, plain: true });
     }
+    await device.mutation(seed, { run, count: 1 });
     let idle = await settles();
-    await wait("the keystrokes before the copy to land", async () => {
+    await wait("the keystrokes and the note before the copy to land", async () => {
       const shown = await deployed();
-      return before.every((ch) => shown.includes(ch));
+      return before.every((ch) => shown.includes(ch)) && (await notes()) === 2;
     });
     await device.close();
     await ReclaimCheck.files(path, copy, false);
@@ -161,6 +175,7 @@ export class ReclaimCheck {
       await device.mutation(type, { id, text: restored.at(-1)!, plain: true });
       images.push(((await device.query(text, { id, plain: true })) as string | null) ?? "");
     }
+    await device.mutation(seed, { run, count: 1 });
     await device.close();
 
     stage = "reconnect";
@@ -173,6 +188,10 @@ export class ReclaimCheck {
       const shown = (await device.query(text, { id, plain: true })) as string | null;
       return shown === (await deployed());
     });
+    const inserted = await wait(
+      "the note inserted offline under the old prefix to land",
+      async () => (await notes()) === 3,
+    );
     const final = await deployed();
     const archives = (await device.query(archive, { id, plain: true })) as string[];
     await device.destroy();
@@ -190,6 +209,8 @@ export class ReclaimCheck {
       if (!after.some((batch) => batch.replicaId === taken.replicaId && batch.pins > 0))
         failures.push("the fresh replica pinned nothing");
     }
+    const roots = new Set(wire.batches.map((batch) => batch.replicaRoot));
+    if (roots.size !== 1) failures.push(`the device's batches named ${roots.size} replica roots`);
     if (left !== undefined && !wire.removed.includes(left))
       failures.push("the device never asked the deployment to remove the replica it left");
     const count = (ch: string) => Array.from(final).filter((held) => held === ch).length;
@@ -242,6 +263,7 @@ export class ReclaimCheck {
         landed,
         archived: archives.length,
         replicas: [...new Set(after.map((batch) => batch.replicaId))].length,
+        inserted,
         final: Array.from(final).length,
       },
     };
@@ -275,13 +297,22 @@ export class ReclaimCheck {
     if (parsed?.type !== "Mutation") return;
     const args = parsed.args;
     const request = (Array.isArray(args) ? args[0] : undefined) as
-      | { request?: { kind?: string; replicaId?: string; records?: unknown[]; pins?: unknown[] } }
+      | {
+          request?: {
+            kind?: string;
+            replicaId?: string;
+            replicaRoot?: string;
+            records?: unknown[];
+            pins?: unknown[];
+          };
+        }
       | undefined;
     const sent = request?.request;
     if (sent?.replicaId === undefined) return;
     if (sent.kind === "batch")
       wire.batches.push({
         replicaId: sent.replicaId,
+        replicaRoot: sent.replicaRoot ?? "",
         records: sent.records?.length ?? 0,
         pins: sent.pins?.length ?? 0,
       });

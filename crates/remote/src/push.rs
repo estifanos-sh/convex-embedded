@@ -336,14 +336,16 @@ impl Pinned {
     }
 }
 
-/// A batch call's arguments: `embedded:push`'s `{ request }`, the replica's records in counter
-/// order, `acked`, the newest counter whose answer the device holds, through which the
+/// A batch call's arguments: `embedded:push`'s `{ request }`, the replica and the root it was
+/// first minted as, which the id prefixes it inserts under belong to, the replica's records in
+/// counter order, `acked`, the newest counter whose answer the device holds, through which the
 /// deployment retires its receipts, `pending`, the replica's merged records still pending
 /// before the batch, which each field's `B` folds on with the batch's records before each one,
 /// and `pins`, the replica's pins the deployment holds otherwise.
 pub(crate) struct Batch<'a> {
     pub deployment: &'a str,
     pub replica: &'a ReplicaId,
+    pub root: &'a ReplicaId,
     pub runtime: &'a RuntimeWireIdentity,
     pub acked: Option<u64>,
     pub pending: &'a [u64],
@@ -360,6 +362,7 @@ impl<'a> Batch<'a> {
                 ("kind", Json::Text("batch")),
                 ("deployment", Json::Text(self.deployment)),
                 ("replicaId", Json::Text(self.replica.as_str())),
+                ("replicaRoot", Json::Text(self.root.as_str())),
                 ("runtime", Json::Owned(self.runtime.value())),
                 ("acked", Json::Owned(acked)),
                 (

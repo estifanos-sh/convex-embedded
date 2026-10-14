@@ -472,10 +472,14 @@ they hold, so no op lands by position alone.
   bytes (`Writer::replica`), which names no deployment, so a store authors before it learns one: its
   one counter numbers its records and its one clock names the scalars and items they mint, across
   its fields. The deployment's writers (`0x02`) name Head outcomes and hosted writes, and no replica
-  writes as one. The first insert under an id prefix binds the prefix to the writer that inserted
-  it (`minters`), and a replay claiming an id under another writer's prefix, a lineage another row
-  holds, or a counter another row holds, is `EMBEDDED_INVALID_ARGUMENT`. Two signed-out replicas
-  never share a writer.
+  writes as one. A replica's owner is its root, the replica id its partition was first minted
+  with, which a reclaim's fresh replica id keeps (`ReplicaRecord`, `Replica::root`); a push
+  carries both ids (`replicaId`, `replicaRoot`). The first insert under an id prefix binds the
+  prefix to the owner of the replica that inserted it (`minters`), and a replay claiming an id
+  under another owner's prefix, a lineage another row holds, or a counter another row holds, is
+  `EMBEDDED_INVALID_ARGUMENT`. So a reclaim leaves every prefix authoring: a record it moves to
+  the fresh writer inserts under the prefixes its replica already holds. Two signed-out replicas
+  never share a writer or an owner.
 - Field scope: a record names each field it writes (its `fieldRef`), and one record writes
   several fields under one counter. A feed or a snapshot answers one field: the device applies an
   entry only to the field whose feed delivered it, checks every op's expected ids and the field's

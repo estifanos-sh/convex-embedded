@@ -78,11 +78,16 @@ export const pushedValidator = v.object({
 });
 export type Pushed = Infer<typeof pushedValidator>;
 
-/** A device's batch: its replica, the newest counter whose answer it holds, and its records. */
+/**
+ * A device's batch: its replica and the root that replica was first minted as, which a reclaim's
+ * fresh replica keeps and every id prefix it inserts under belongs to, the newest counter whose
+ * answer it holds, and its records.
+ */
 export const batchValidator = v.object({
   kind: v.literal("batch"),
   deployment: v.string(),
   replicaId: v.string(),
+  replicaRoot: v.string(),
   runtime: runtimeRequestValidator,
   acked: v.number(),
   /**
@@ -121,6 +126,7 @@ export type BatchAnswer = Infer<typeof batchAnswerValidator>;
 export const replayValidator = v.object({
   deployment: v.string(),
   replicaId: v.string(),
+  replicaRoot: v.string(),
   contractId: v.string(),
   acked: v.number(),
   /** The record as its device pushed it, but its arguments, which the call itself carries. */

@@ -569,9 +569,11 @@ impl PushLane {
             return Ok(());
         }
         let replica = session.replica()?;
+        let root = session.root()?;
         let args = Batch {
             deployment: session.config.deployment_url.origin(),
             replica: &replica,
+            root: &root,
             runtime: &session.config.runtime,
             acked: self.acked,
             pending: &[],
@@ -638,12 +640,14 @@ impl PushLane {
             return Ok(tick);
         }
         let replica = session.replica()?;
+        let root = session.root()?;
         let writer = Writer::replica(replica.as_str());
         let remainder = self.remainder || feeds.waiting();
         let current = session.config.runtime.clone();
         let frame = Batch {
             deployment: session.config.deployment_url.origin(),
             replica: &replica,
+            root: &root,
             runtime: &session.config.runtime,
             acked: self.acked,
             pending: &[],
@@ -710,9 +714,11 @@ impl PushLane {
             })
             .collect::<VecDeque<_>>();
         tick.push_attempted += sent.len();
+        let root = session.root()?;
         let args = Batch {
             deployment: session.config.deployment_url.origin(),
             replica: &replica,
+            root: &root,
             runtime: &session.config.runtime,
             acked: self.acked,
             pending,

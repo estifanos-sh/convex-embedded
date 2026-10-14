@@ -167,6 +167,12 @@ impl Session {
             .ok_or_else(|| RemoteError::protocol("the store has no replica identity"))
     }
 
+    /// The root the replica was first minted as, which a reclaim's fresh replica keeps.
+    pub(crate) fn root(&self) -> RemoteResult<ReplicaId> {
+        ReplicaId::decode(self.store.read(|store| Ok(store.replica().root()?))?)
+            .ok_or_else(|| RemoteError::protocol("the store has no replica root"))
+    }
+
     pub(crate) fn record_store_jobs(&self, tick: &mut RemoteTick, before: usize) {
         tick.store_jobs += self.store.jobs().count.saturating_sub(before);
     }

@@ -216,6 +216,7 @@ export class Mutation {
       writer,
       ...(identity === undefined ? {} : { identity }),
       record: pushed.record,
+      root: replay.replicaRoot,
       push: Envelopes.of(replay.deployment, replay.replicaId, runtime.contractId, {
         ...pushed,
         args: authored,

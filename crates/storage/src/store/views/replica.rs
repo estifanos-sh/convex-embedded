@@ -9,8 +9,8 @@ impl Replica<'_> {
         self.store.lock().replica_id()
     }
 
-    /// The root this identity's replica was first minted as, which every rotation keeps: the
-    /// deployment binds the actors and id prefixes the replica authors under to it.
+    /// The root this identity's replica was first minted as, which every rotation keeps: every
+    /// push carries it, and the deployment binds the id prefixes the replica inserts under to it.
     pub fn root(&self) -> Result<[u8; 16], StorageError> {
         self.store.lock().replica_root()
     }

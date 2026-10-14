@@ -163,6 +163,8 @@ export const enqueue = mutation({
     writer: v.bytes(),
     identity: v.optional(v.string()),
     record: v.bytes(),
+    /** The root the replica was first minted as: the owner of every id prefix it inserts under. */
+    root: v.string(),
     push: envelopeValidator,
     acked: v.number(),
     /** The lowest counter the replica's device still names pending, or the batch's first. */
@@ -204,7 +206,7 @@ export const enqueue = mutation({
     const hex = new Writer(writer).hex;
     const insertions = new Insertions(ctx.db);
     for (const { table, id, ordinal, lineage } of args.inserted)
-      await insertions.insert({ table, id, ordinal }, replicas.record.counter, hex, lineage);
+      await insertions.insert({ table, id, ordinal }, replicas.record.counter, args.root, lineage);
     // A field the run's insert starts, or one its read found no head of, starts empty at seq 0.
     const fields = new Writes(ctx.db);
     const writes: Written[] = [];

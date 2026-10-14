@@ -418,7 +418,7 @@ export default defineSchema({
   /**
    * A row a replica inserted offline (AGENTS.md "Identity and lifecycle laws", Row lineage): the id
    * the replica minted for it, its lineage id, which names it inside collaborative values and names
-   * its fields, and the writer and record whose run inserted it.
+   * its fields, the root of the replica whose record's run inserted it, and that record's counter.
    */
   insertions: defineTable({
     table: v.string(),
@@ -444,8 +444,9 @@ export default defineSchema({
   }).index("by_table_and_prefix_and_page", ["table", "prefix", "page"]),
 
   /**
-   * The writer each id prefix belongs to: the one whose record first inserted a row under it. No
-   * other may claim an id under it.
+   * The replica root each id prefix belongs to: the root of the replica whose record first
+   * inserted a row under it, which every replica a reclaim rotates it to keeps. No other may claim
+   * an id under it.
    */
   minters: defineTable({
     prefix: v.string(),

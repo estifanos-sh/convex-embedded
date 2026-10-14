@@ -31,7 +31,8 @@ const claimRefused = (message: string) => hostedError("EMBEDDED_INVALID_ARGUMENT
  * row a replica inserted offline is named by the id that replica minted for it, every other row
  * by its hosted id, and a collaborative field by its `fieldRef`, the lineage key of its table,
  * its row's lineage id and its name, which never changes for the field's life. Each insert of a
- * replica-minted id files its row, and binds the id's prefix to the writer that minted it.
+ * replica-minted id files its row, and binds the id's prefix to the root of the replica that
+ * minted it, which a reclaim's fresh replica keeps, so the records it moves still insert there.
  */
 export class Lineage {
   constructor(protected readonly db: QueryCtx["db"]) {}
@@ -136,9 +137,9 @@ export class Insertions extends Lineage {
 
   /**
    * File the row a replay's insert made under the id its replica minted, once. That id must be one
-   * the replica's writer minted for the row's table and name no other row: each `(table, lineage)`
-   * and each `(table, prefix, counter)` names one row, and each prefix belongs to the writer that
-   * first inserted under it.
+   * minted for the row's table and name no other row: each `(table, lineage)` and each
+   * `(table, prefix, counter)` names one row, and each prefix belongs to `owner`, the root of the
+   * replica that first inserted under it.
    */
   async insert(
     row: { table: string; id: string; ordinal: number },
