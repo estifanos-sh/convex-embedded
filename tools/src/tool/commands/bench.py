@@ -147,6 +147,7 @@ class Bench(Command):
         "drain-text",
         "late",
         "hosted",
+        "hosted-read",
         "kinds",
         "revisions",
         "search",
@@ -275,7 +276,7 @@ class Bench(Command):
                     "point, detail, write, text, items, files; with --venue backend, "
                     "remote-edits, remote-edits-hidden, catch-up, push and push-refused, the "
                     "product checks (converge, head, refuse, split, install, fields, drain, "
-                    "drain-text, late, hosted, kinds, search, files, typists-N, "
+                    "drain-text, late, hosted, hosted-read, kinds, search, files, typists-N, "
                     "typists-N-fields-F) and protocol "
                     "v19's proto-*."
                 ),

@@ -41,6 +41,8 @@ import { SearchCheck } from "./search";
  *   types into it offline, then starts replicating, and every keystroke reaches the deployment.
  * - `hosted`: two devices type while the deployment types too, through the same replicated
  *   mutation run by no device (the hosted writer), so its writes reach the devices by sync.
+ * - `hosted-read`: `hosted`, with the deployment querying the note right after each of its own
+ *   writes, which must show it (Convex's read-your-writes).
  * - `search`: three devices edit the words of titles a search index names, then search them from
  *   their stores alone, against the deployment's search over the same titles (`search.ts`).
  * - `files`: one device stores files offline and names them in rows, reconnects, then stores one
@@ -107,6 +109,8 @@ interface Spec {
   readonly kinds?: boolean;
   /** The deployment types beside the devices, as writer `devices`. */
   readonly hosted?: boolean;
+  /** The deployment reads the note right after each of its own writes. */
+  readonly readBack?: boolean;
 }
 
 const one = () => [0];
@@ -122,6 +126,7 @@ const SPECS: Record<string, Spec> = {
   "drain-text": { devices: 2, notes: 1, into: one, drain: true, plain: true },
   late: { devices: 1, notes: 1, into: one, late: true },
   hosted: { devices: 2, notes: 1, into: one, hosted: true },
+  "hosted-read": { devices: 2, notes: 1, into: one, hosted: true, readBack: true },
   kinds: { devices: 3, notes: 6, into: one, kinds: true },
   // Each its own devices and rows (`search.ts`, `files.ts`): the rest of this file never reads them.
   search: { devices: 3, notes: 0, into: one },
@@ -654,6 +659,8 @@ async function parent(): Promise<void> {
    * agree only with a deployment that shows it.
    */
   let hostedLast: { code: number; present: boolean } | undefined;
+  /** `hosted-read`'s reads after each hosted write: how long each took, and those that missed it. */
+  const readBack = { ms: [] as number[], unseen: [] as number[] };
   const typeHosted = async (startedAt: number): Promise<Extract<Report, { done: "typed" }>> => {
     const born: [number, number][] = [];
     const removed: number[] = [];
@@ -694,6 +701,13 @@ async function parent(): Promise<void> {
             ? undefined
             : { code: took.codePointAt(0)!, present: false }
           : { code: typedMarker, present: true };
+        if (spec!.readBack && hostedLast !== undefined) {
+          const asked = now();
+          const read = (await hosted.query(text, { id: hostedIds[0]!, ...on })) as string | null;
+          readBack.ms.push(now() - asked);
+          const shows = Array.from(read ?? "").some((ch) => ch.codePointAt(0) === hostedLast!.code);
+          if (shows !== hostedLast.present) readBack.unseen.push(hostedLast.code);
+        }
       } catch (error) {
         errors.push(String(error).slice(0, 200));
         if (!back) born.pop();
@@ -943,7 +957,18 @@ async function parent(): Promise<void> {
     ...(hostedTyped === undefined || hostedTyped.errors.length === 0
       ? []
       : [`the deployment's own writer failed ${hostedTyped.errors.length} keystrokes`]),
+    ...(readBack.unseen.length === 0
+      ? []
+      : [
+          `${readBack.unseen.length} of ${readBack.ms.length} of the deployment's own writes did not show in the query after it`,
+        ]),
   ];
+  if (spec!.readBack)
+    extra.readBack = {
+      writes: readBack.ms.length,
+      unseen: readBack.unseen.length,
+      ms: quantiles(readBack.ms),
+    };
 
   const born = new Map<number, number>();
   for (const report of writes)
