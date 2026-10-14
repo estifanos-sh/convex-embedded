@@ -31,21 +31,19 @@ export class Position {
 
   /** The position `text` names, or `undefined` for text that is not one. */
   static decode(text: string): Position | undefined {
-    let parsed: unknown;
     try {
-      parsed = JSON.parse(text);
+      const fields = record(JSON.parse(text));
+      if (fields === undefined) return undefined;
+      const { k: key, x: exact } = fields;
+      if (!Array.isArray(key) || typeof exact !== "boolean") return undefined;
+      const values: unknown[] = [];
+      for (const entry of key) {
+        if (!Array.isArray(entry) || entry.length > 1) return undefined;
+        values.push(entry.length === 0 ? undefined : Value.convex(entry[0]));
+      }
+      return new Position(values, exact);
     } catch {
       return undefined;
     }
-    const fields = record(parsed);
-    if (fields === undefined) return undefined;
-    const { k: key, x: exact } = fields;
-    if (!Array.isArray(key) || typeof exact !== "boolean") return undefined;
-    const values: unknown[] = [];
-    for (const entry of key) {
-      if (!Array.isArray(entry) || entry.length > 1) return undefined;
-      values.push(entry.length === 0 ? undefined : Value.convex(entry[0]));
-    }
-    return new Position(values, exact);
   }
 }

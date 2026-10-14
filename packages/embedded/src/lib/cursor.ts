@@ -67,26 +67,24 @@ export class Cursor {
   /** The cursor `value` spells, or `undefined` for anything that is not one. */
   static decode(value: unknown): Cursor | undefined {
     if (typeof value !== "string") return undefined;
-    let parsed: unknown;
     try {
-      parsed = Value.parse(unbase64url(value));
+      const body = record(Value.parse(unbase64url(value)));
+      if (body === undefined || typeof body.s !== "string") return undefined;
+      const { s: scope, k: entries, p: pin } = body;
+      if (pin !== undefined && typeof pin !== "string") return undefined;
+      if (entries === undefined) return new Cursor(scope, undefined, pin);
+      if (!Array.isArray(entries) || pin !== undefined) return undefined;
+      const position: CursorEntry[] = [];
+      for (const entry of entries) {
+        if (!Array.isArray(entry) || typeof entry[0] !== "string" || entry.length > 2)
+          return undefined;
+        const [field, json] = entry as [string, JSONValue?];
+        position.push({ field, value: json === undefined ? undefined : Value.convex(json) });
+      }
+      return new Cursor(scope, position, undefined);
     } catch {
       return undefined;
     }
-    const body = record(parsed);
-    if (body === undefined || typeof body.s !== "string") return undefined;
-    const { s: scope, k: entries, p: pin } = body;
-    if (pin !== undefined && typeof pin !== "string") return undefined;
-    if (entries === undefined) return new Cursor(scope, undefined, pin);
-    if (!Array.isArray(entries) || pin !== undefined) return undefined;
-    const position: CursorEntry[] = [];
-    for (const entry of entries) {
-      if (!Array.isArray(entry) || typeof entry[0] !== "string" || entry.length > 2)
-        return undefined;
-      const [field, json] = entry as [string, JSONValue?];
-      position.push({ field, value: json === undefined ? undefined : Value.convex(json) });
-    }
-    return new Cursor(scope, position, undefined);
   }
 
   /**
