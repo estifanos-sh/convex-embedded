@@ -204,6 +204,8 @@ interface Run {
   isDone: boolean;
   /** The handler's error, when it threw. */
   refused?: string;
+  /** Whether it threw for crossing the limits a run is handed (`PAGE_LIMITS`). */
+  limited?: boolean;
   /** Where the span's boundary resolved to, when the run resolved one. */
   start?: Start;
   /** Its rows up to the boundary it measured, when it measured one. */
@@ -518,7 +520,10 @@ export class Page {
     let left = rows;
     let last: Run | undefined;
     const asked = record(span.args.paginationOpts)?.numItems;
-    const size = typeof asked === "number" ? Math.min(asked, PAGE_ROWS) : PAGE_ROWS;
+    let size = typeof asked === "number" ? Math.min(asked, PAGE_ROWS) : PAGE_ROWS;
+    // The rows a final piece may hold: twice a run's, until a run past the limits a run is handed
+    // halves the runs, and then one run's, which is all such rows were measured to fit.
+    let merges = 2 * PAGE_ROWS;
     const meter = new Meter(ctx);
     let before = await meter.used();
     let most: Partial<Usage> = {};
@@ -536,6 +541,18 @@ export class Page {
       const after = await meter.used();
       most = Meter.most(most, before, after);
       before = after;
+      // Rows too costly for a run of this many are read in runs of half as many, while the
+      // transaction holds another run as costly as any so far; past that, the first run stands
+      // refused and any later one leaves the rest pending.
+      if (run.limited === true && numItems > 1) {
+        if (await meter.reserve(Meter.plus(most, Meter.CALL))) {
+          size = Math.ceil(numItems / 2);
+          merges = size;
+          continue;
+        }
+        if (runs.length === 0) last = run;
+        break;
+      }
       const { paged, continueCursor } = run;
       if (
         paged === undefined ||
@@ -578,7 +595,7 @@ export class Page {
         (left !== undefined && last.count >= left));
     let tail = runs.length;
     let rest = last.count;
-    while (tail > 0 && rest + (runs[tail - 1]?.run.count ?? 0) <= 2 * PAGE_ROWS) {
+    while (tail > 0 && rest + (runs[tail - 1]?.run.count ?? 0) <= merges) {
       tail -= 1;
       rest += runs[tail]?.run.count ?? 0;
     }
@@ -596,7 +613,7 @@ export class Page {
     if (end === undefined || (exact && tail === runs.length)) {
       // A tail that reaches the range's end has no end to pin, so it merges only into one run the
       // device's own `numItems` reads to that end; otherwise its pieces stay as they were read.
-      const most = Math.min(2 * PAGE_ROWS + 1, typeof asked === "number" ? asked : Infinity);
+      const most = Math.min(merges + 1, typeof asked === "number" ? asked : Infinity);
       if (tail < runs.length && rest <= most) {
         const merged = runs[tail]?.span ?? at;
         const final = await this.run(ctx, merged, most);
@@ -771,7 +788,7 @@ export class Page {
                 : { endCursor: StartCursor.decode(span.end.endCursor).cursor }),
             },
           };
-    const { rows, reads, refused, start, measured, ...ran } = await invokeQueryCapture(
+    const { rows, reads, refused, limited, start, measured, ...ran } = await invokeQueryCapture(
       ctx,
       this.installation.component,
       span.query,
@@ -845,6 +862,7 @@ export class Page {
       continueCursor,
       isDone,
       ...(refused === undefined ? {} : { refused }),
+      ...(limited === true ? { limited } : {}),
       ...(start === undefined ? {} : { start }),
       ...(measured === undefined ? {} : { measured }),
     };
