@@ -12,23 +12,29 @@ const history = revisions("notes");
 /** A note with an empty rich text and an empty list, which the field workloads then grow. */
 export const create = replicated.mutation({
   args: {},
-  handler: (ctx) => ctx.db.insert("notes", { body: { text: "", marks: [] }, doc: {} }),
+  handler: (ctx) => ctx.db.insert("notes", { body: { text: "", marks: [] }, plain: "", doc: {} }),
 });
 
-/** One keystroke: `text` typed at the end of the note's rich text. */
+/** One keystroke: `text` typed at the end of the note's rich text, or its plain text. */
 export const type = replicated.mutation({
-  args: { id: v.id("notes"), text: v.string() },
-  handler: async (ctx, { id, text }) => {
+  args: { id: v.id("notes"), text: v.string(), plain: v.optional(v.boolean()) },
+  handler: async (ctx, { id, text, plain }) => {
     const note = await ctx.db.get(id);
     if (note === null) throw new Error(`note ${id} not found`);
-    await ctx.db.patch(id, { body: { text: note.body.text + text, marks: note.body.marks } });
+    await ctx.db.patch(
+      id,
+      plain === true
+        ? { plain: note.plain + text }
+        : { body: { text: note.body.text + text, marks: note.body.marks } },
+    );
     return null;
   },
 });
 
 /**
- * One keystroke anywhere: `remove` scalars at `pos` replaced by `text` in the note's rich text.
- * Answers the text it wrote and the scalars it removed, so a device knows what it showed.
+ * One keystroke anywhere: `remove` scalars at `pos` replaced by `text` in the note's rich text, or
+ * its plain text (`plain`). Answers the text it wrote and the scalars it removed, so a device knows
+ * what it showed.
  *
  * `mode` is how the product checks (`bench/checks.ts`) part the device's run from the
  * deployment's: each other than `type` reads its run's flag, which only the deployment holds.
@@ -44,8 +50,9 @@ export const edit = replicated.mutation({
     mode: v.optional(
       v.union(v.literal("type"), v.literal("shout"), v.literal("fail"), v.literal("heavy")),
     ),
+    plain: v.optional(v.boolean()),
   },
-  handler: async (ctx, { id, pos, remove, text, mode }) => {
+  handler: async (ctx, { id, pos, remove, text, mode, plain }) => {
     const note = await ctx.db.get(id);
     if (note === null) throw new Error(`note ${id} not found`);
     const flagged =
@@ -66,10 +73,13 @@ export const edit = replicated.mutation({
       flagged && mode === "shout"
         ? Array.from(text, (ch) => String.fromCodePoint(ch.codePointAt(0)! + SHIFT)).join("")
         : text;
-    const chars = Array.from(note.body.text);
+    const chars = Array.from(plain === true ? note.plain : note.body.text);
     const removed = chars.splice(Math.min(pos, chars.length), remove, ...Array.from(written));
     const after = chars.join("");
-    await ctx.db.patch(id, { body: { text: after, marks: note.body.marks } });
+    await ctx.db.patch(
+      id,
+      plain === true ? { plain: after } : { body: { text: after, marks: note.body.marks } },
+    );
     return { after, removed: removed.join("") };
   },
 });
@@ -92,15 +102,19 @@ export const pad = replicated.mutation({
   },
 });
 
-/** The text of each rejected revision of the note: the after-images its device archived. */
+/**
+ * The text of each rejected revision of the note, its rich text's or its plain text's: the
+ * after-images its device archived.
+ */
 export const archive = replicated.query({
-  args: { id: v.id("notes") },
-  handler: async (ctx, { id }) => {
+  args: { id: v.id("notes"), plain: v.optional(v.boolean()) },
+  handler: async (ctx, { id, plain }) => {
     const texts: string[] = [];
     for (let cursor: string | null = null, done = false; !done;) {
       const listed = await history.list(ctx, id, { numItems: 256, cursor });
       for (const revision of listed.page)
-        if (revision.origin === "rejected") texts.push(revision.value?.body.text ?? "");
+        if (revision.origin === "rejected")
+          texts.push((plain === true ? revision.value?.plain : revision.value?.body.text) ?? "");
       cursor = listed.continueCursor;
       done = listed.isDone;
     }
@@ -108,10 +122,13 @@ export const archive = replicated.query({
   },
 });
 
-/** The note's text. */
+/** The note's rich text, or its plain text. */
 export const text = replicated.query({
-  args: { id: v.id("notes") },
-  handler: async (ctx, { id }) => (await ctx.db.get(id))?.body.text ?? null,
+  args: { id: v.id("notes"), plain: v.optional(v.boolean()) },
+  handler: async (ctx, { id, plain }) => {
+    const note = await ctx.db.get(id);
+    return (plain === true ? note?.plain : note?.body.text) ?? null;
+  },
 });
 
 /** One item appended to the note's list. */
@@ -131,7 +148,9 @@ export const seed = replicated.mutation({
   handler: async (ctx, { run, count }) => {
     const ids = [];
     for (let at = 0; at < count; at += 1) {
-      ids.push(await ctx.db.insert("notes", { body: { text: "", marks: [] }, doc: {}, run }));
+      ids.push(
+        await ctx.db.insert("notes", { body: { text: "", marks: [] }, plain: "", doc: {}, run }),
+      );
     }
     return ids;
   },

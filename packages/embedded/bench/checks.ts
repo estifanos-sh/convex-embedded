@@ -33,6 +33,8 @@ import { SearchCheck } from "./search";
  * - `typists-N`, `typists-N-fields-F`: N devices, typist i in note i mod F.
  * - `drain`: one device offline for `operations` writes while another types, then back online;
  *   timed from its return until every device agrees.
+ * - `drain-text`: `drain` on the notes' plain text: the returning device's base is collected while
+ *   it is away, so its records settle Head on the oldest base the field keeps.
  * - `late`: one device whose store first opens with no deployment URL: it inserts its note and
  *   types into it offline, then starts replicating, and every keystroke reaches the deployment.
  * - `hosted`: two devices type while the deployment types too, through the same replicated
@@ -96,6 +98,8 @@ interface Spec {
   readonly heavy?: boolean;
   readonly reopen?: number;
   readonly drain?: boolean;
+  /** The devices type into the notes' plain text rather than their rich text. */
+  readonly plain?: boolean;
   /** The one device opens with no deployment, inserts the note and types before it replicates. */
   readonly late?: boolean;
   readonly kinds?: boolean;
@@ -113,6 +117,7 @@ const SPECS: Record<string, Spec> = {
   install: { devices: 3, notes: 1, into: one, reopen: 25 },
   fields: { devices: 2, notes: 2, into: (device) => (device === 0 ? [0, 1] : [0]) },
   drain: { devices: 2, notes: 1, into: one, drain: true },
+  "drain-text": { devices: 2, notes: 1, into: one, drain: true, plain: true },
   late: { devices: 1, notes: 1, into: one, late: true },
   hosted: { devices: 2, notes: 1, into: one, hosted: true },
   kinds: { devices: 3, notes: 6, into: one, kinds: true },
@@ -128,6 +133,8 @@ const spec: Spec | undefined =
         notes: Number(spread[2] ?? 1),
         into: (device) => [device % Number(spread[2] ?? 1)],
       };
+/** The field a check's keystrokes, reads and archives name: the plain text where its spec says. */
+const on: Record<string, boolean> = spec?.plain === true ? { plain: true } : {};
 if (url === undefined || spec === undefined)
   throw new Error(
     `the product checks need EMBEDDED_BENCH_URL and EMBEDDED_LINEAR_PHASE, one of ${Object.keys(SPECS).join(", ")}, typists-N or typists-N-fields-F`,
@@ -148,6 +155,8 @@ const kindsArchive = makeFunctionReference<"query">("kinds:archive");
 
 /** The first marker; device d's keystroke k types `MARKS + d * operations + k`. */
 const MARKS = 0x4e00;
+/** Characters drain-text's rewrites hold at least: past `copyRebase`'s span bytes. */
+const BULK = 4096;
 /** How far `shout` shifts a scalar on the deployment (`notes.ts`). */
 const SHIFT = 0x10000;
 const PAD = 4000;
@@ -270,7 +279,7 @@ async function device(index: number): Promise<void> {
         (note) =>
           new Promise<void>((ready) => {
             stops.push(
-              replica.watch<string | null>(text, { id: ids[note]! }, (answer) => {
+              replica.watch<string | null>(text, { id: ids[note]!, ...on }, (answer) => {
                 if (answer === null) return;
                 const at = now();
                 shown[note] = answer;
@@ -388,6 +397,7 @@ async function device(index: number): Promise<void> {
             remove: back ? 1 : 0,
             text: back ? "" : String.fromCodePoint(record),
             mode,
+            ...on,
           })
           .then(
             (answer) => {
@@ -440,8 +450,8 @@ async function device(index: number): Promise<void> {
         }
       } else
         for (const note of into) {
-          values.push((await replica.query(text, { id: ids[note]! })) as string);
-          archives.push(...((await replica.query(archive, { id: ids[note]! })) as string[]));
+          values.push((await replica.query(text, { id: ids[note]!, ...on })) as string);
+          archives.push(...((await replica.query(archive, { id: ids[note]!, ...on })) as string[]));
         }
     } catch (error) {
       errors.push(String(error).slice(0, 200));
@@ -528,6 +538,7 @@ async function parent(): Promise<void> {
       await hosted.mutation(type, {
         id,
         text: "abcdefghijklmnopqrstuvwxyz ".repeat(1852).slice(0, Math.min(50_000, prefill - at)),
+        ...on,
       });
   if (spec!.shout !== undefined || spec!.fail !== undefined || spec!.heavy)
     await hosted.mutation(flag, { run });
@@ -632,6 +643,7 @@ async function parent(): Promise<void> {
           remove: back ? 1 : 0,
           text: back ? "" : String.fromCodePoint(typedMarker),
           mode: "type",
+          ...on,
         })) as { after: string; removed: string };
         length = Array.from(answer.after).length;
         for (const ch of answer.removed) {
@@ -671,6 +683,19 @@ async function parent(): Promise<void> {
     send({ go: "offline" }, returning);
     await all("offline", returning);
   }
+  // drain-text's returning device must stand on a base the field collects while it is away: each
+  // of these writes rewrites the whole text, so its batch's delta outweighs the text and writes a
+  // new base of the copy, which keeps two; each lands in a batch of its own (the next waits until
+  // the deployment shows it).
+  if (spec!.plain === true)
+    for (let at = 0; at < 3; at += 1) {
+      const id = hostedIds[0]!;
+      const before = Array.from(((await hosted.query(text, { id, ...on })) as string) ?? "").length;
+      const fill = String.fromCodePoint(0x61 + at).repeat(Math.max(BULK, before + 1));
+      await hosted.mutation(edit, { id, pos: 0, remove: before, text: fill, ...on });
+      while (((await hosted.query(text, { id, ...on })) as string | null) !== fill)
+        await new Promise((resolve) => setTimeout(resolve, 100));
+    }
   let started = now();
   stage.at = "type";
   send({ go: "type", at: started });
@@ -700,7 +725,7 @@ async function parent(): Promise<void> {
   const deployed = async (): Promise<string[]> =>
     spec!.kinds
       ? [JSON.stringify(await hosted.query(kindsGet, { run }))]
-      : ((await Promise.all(hostedIds.map((id) => hosted.query(text, { id })))) as string[]);
+      : ((await Promise.all(hostedIds.map((id) => hosted.query(text, { id, ...on })))) as string[]);
   const latest = new Map<number, string[]>();
   let target = await deployed();
   let poll: ReturnType<typeof setInterval> | undefined;
@@ -857,6 +882,11 @@ async function parent(): Promise<void> {
           `${failed.size - happened.rejected} of ${failed.size} intended rejections never happened`,
         ]),
     ...(lost === 0 ? [] : [`${lost} keystrokes lost`]),
+    // The returning device's records stand on a base the field collected while it was away, so
+    // they settle Head: none did means the run never crossed that, and checked nothing of it.
+    ...(spec!.plain === true && unintended === 0
+      ? ["the returning device's base was never collected: type more (--operations)"]
+      : []),
     ...(outcomes.fail.merge + outcomes.fail.head === 0
       ? []
       : [`${outcomes.fail.merge + outcomes.fail.head} keystrokes meant to be refused applied`]),

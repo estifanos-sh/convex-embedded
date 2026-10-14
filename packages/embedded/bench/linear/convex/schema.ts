@@ -37,6 +37,8 @@ export default defineEmbeddedSchema({
   // The replication workloads seed their notes under a run of their own and list only those.
   notes: replicatedTable({
     body: e.text({ marks: true }),
+    /** A plain text the `drain-text` check types into, as the others type into `body`. */
+    plain: e.text(),
     doc: e.doc(v.object({ items: v.optional(e.list(v.object({ n: v.number() }))) })),
     run: v.optional(v.string()),
   }).index("by_run", ["run"]),
