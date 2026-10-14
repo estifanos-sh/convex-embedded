@@ -1,9 +1,17 @@
 import { ConvexError, type Value } from "convex/values";
 
 import { EmbeddedError } from "../../lib/error";
+import { LIMITS } from "../../lib/limits";
 import { Diff } from "../../sequence/diff";
 import { Writer } from "../../sequence/id";
-import { type Edit, editBytes, positional, type Record, writeMinted } from "../../sequence/op";
+import {
+  type Edit,
+  editBytes,
+  positional,
+  type Record,
+  recordCommands,
+  writeMinted,
+} from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { Record as TextRecord } from "../../sequence/text/push";
 import type { Based } from "./answers";
@@ -49,9 +57,13 @@ export interface Compiled {
  * every field the record carries has a Head entry, an empty one where the run left it as `B` held
  * it, which its device waits for. A run that writes nothing a field does not already hold authors
  * nothing (`none`).
+ * A record holds at most `recordCommands` commands across its fields: one that carries more, or
+ * whose run compiles more, is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, which the push
+ * settles the record as.
  */
 export class Compile {
   static of(this: void, record: Record, writer: Writer, writes: readonly Written[]): Compiled {
+    Compile.#bound(recordCommands(record));
     const carried = new Map<
       string,
       {
@@ -75,6 +87,7 @@ export class Compile {
       const held = carried.get(write.field);
       return { write, edits: Compile.edits(write, writer, held?.clock ?? clock) };
     });
+    Compile.#bound(compiled.reduce((sum, { edits }) => sum + edits.length, 0));
     const authored = compiled.filter(({ edits }) => edits.length > 0);
     if (authored.length === 0) return { outcome: "none", queued: [] };
     const written = new Set(authored.map(({ write }) => write.field));
@@ -119,6 +132,15 @@ export class Compile {
           needs: held.base,
         });
     return { outcome: "head", queued };
+  }
+
+  static #bound(this: void, commands: number): void {
+    if (commands > LIMITS.recordCommands)
+      throw new ConvexError({
+        code: "EMBEDDED_INADMISSIBLE",
+        refusal: "limitExceeded",
+        message: `a record holds more than ${LIMITS.recordCommands} commands`,
+      });
   }
 
   static #queued(this: void, write: Written, clock: number, edits: readonly Edit[]): Queued {

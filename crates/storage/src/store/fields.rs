@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 use sequence::{Answer, Change, Entry, Kind, Own, Record, Write, Writer};
-use value::Value;
+use value::{Limits, Value};
 
 use super::Txn;
 use crate::error::StorageError;
@@ -391,7 +391,9 @@ impl Txn<'_> {
     /// record under `counter`, its clocks minted from the replica's, held unsent. A mutation that
     /// writes no field changes nothing still has its record, of no field: the deployment admits
     /// every counter of the replica in order, and a record's claim covers its clock, so the one
-    /// it is sent with is the one it was authored with.
+    /// it is sent with is the one it was authored with. A record holds at most
+    /// `Limits::RECORD_COMMANDS` edits across its fields; past it the mutation is refused
+    /// `limitExceeded` and commits nothing.
     pub(crate) fn fields_author(
         &self,
         counter: u64,
@@ -416,6 +418,7 @@ impl Txn<'_> {
                 fields: Vec::new(),
             };
             let mut clock = replica.clock;
+            let mut commands = 0;
             let mut places = Vec::new();
             let mut staged = Writes::default();
             for (field, value) in written {
@@ -434,6 +437,10 @@ impl Txn<'_> {
                 let Some(edits) = edited else {
                     continue;
                 };
+                commands += edits.len();
+                if commands > Limits::RECORD_COMMANDS {
+                    return Err(exhausted());
+                }
                 let meta = held.meta();
                 let write = Write {
                     field: meta.name.clone(),
