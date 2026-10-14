@@ -534,9 +534,11 @@ export const disclose = query({
 /**
  * The collaborative fields of `rows` as a hosted read renders them: each row's lineage, and each
  * field's `fieldRef`, its head's seq, the capability for `identity` a page that reads it discloses
- * (§3.6), and its value; a field with no head yet renders nothing. It reads each row's rendered
- * documents (`Rendered`), one index range a row whatever its fields, which the transaction that
- * moves a field rewrites, so a page whose run read a field runs again whenever its sequencer
+ * (§3.6), and its value. A field with no head yet stands at seq 0, its kind's empty value, which
+ * renders nothing here, and has a capability once the deployment holds a secret, which the first
+ * field to start makes. It reads each row's rendered documents (`Rendered`),
+ * one index range a row whatever its fields, which the transaction that moves a field rewrites
+ * (its start among them), so a page whose run read a field runs again whenever its sequencer
  * moves it.
  */
 export const render = query({
@@ -548,7 +550,7 @@ export const render = query({
         v.object({
           field: v.string(),
           ref: v.string(),
-          seq: v.optional(v.number()),
+          seq: v.number(),
           cap: v.optional(v.string()),
           value: v.optional(v.any()),
         }),
@@ -557,8 +559,6 @@ export const render = query({
   ),
   handler: async (ctx, { rows, identity }) => {
     const rendered = new Rendered(ctx.db);
-    // A field with no head yet discloses nothing to follow, and before any field exists there is
-    // no secret to seal a capability with.
     const secret = await Secret.find(ctx.db);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     return await Promise.all(
@@ -569,10 +569,15 @@ export const render = query({
           lineage,
           fields: fields.map(({ field }) => {
             const shown = held.fields.get(field);
-            if (shown === undefined || capabilities === undefined)
-              return { field, ref: Lineage.ref(table, lineage, field) };
-            const { ref, seq, value } = shown;
-            return { field, ref, seq, cap: capabilities.cap(identity, ref, seq), value };
+            const ref = shown?.ref ?? Lineage.ref(table, lineage, field);
+            const seq = shown?.seq ?? 0;
+            return {
+              field,
+              ref,
+              seq,
+              ...(capabilities === undefined ? {} : { cap: capabilities.cap(identity, ref, seq) }),
+              ...(shown === undefined ? {} : { value: shown.value }),
+            };
           }),
         };
       }),
@@ -606,10 +611,11 @@ export const feed = query({
     kept: v.number(),
   }),
   handler: async (ctx, { field, identity, after, limit, seq, cap }) => {
+    // A field with no head yet answers nothing past seq 0 until its start, which this read's range
+    // holds, so the feed runs again then.
     const doc = await new Fields(ctx.db).row(field);
-    if (doc === null) throw new EmbeddedInvariantError("sequencer: a feed of no field");
     const capabilities = await Capabilities.open(ctx.db);
-    capabilities.check(identity, field, seq, cap, doc.floor);
+    capabilities.check(identity, field, seq, cap, doc?.floor ?? 0);
     const rows = await new Log(ctx.db, field).after(
       after,
       Math.min(limit, LIMITS.arrayItems),
@@ -624,7 +630,7 @@ export const feed = query({
       ),
       seq: reached,
       capability: { seq: newest, cap: capabilities.cap(identity, field, newest) },
-      kept: (doc.spans?.bases ?? doc.state?.bases ?? [])[0]?.seq ?? 0,
+      kept: (doc?.spans?.bases ?? doc?.state?.bases ?? [])[0]?.seq ?? 0,
     };
   },
 });

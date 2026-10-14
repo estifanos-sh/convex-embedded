@@ -752,7 +752,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             cap?: string;
             field: string;
             ref: string;
-            seq?: number;
+            seq: number;
             value?: any;
           }>;
           lineage: string;

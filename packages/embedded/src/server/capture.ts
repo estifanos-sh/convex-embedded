@@ -308,11 +308,14 @@ export class Capture implements HostedWriter {
     });
   }
 
-  /** A row's sync state as its page carries it: its lineage, and each field's ref, seq and cap. */
+  /**
+   * A row's sync state as its page carries it: its lineage, and each field's ref, seq and cap, a
+   * field with no head yet at seq 0, with no cap while the deployment holds no secret.
+   */
   static #sync(read: Row | undefined) {
     if (read === undefined) return {};
     const fields = read.fields.flatMap(({ field, ref, seq, cap }) =>
-      seq === undefined || cap === undefined ? [] : [{ field, ref, seq, cap }],
+      seq === undefined ? [] : [{ field, ref, seq, ...(cap === undefined ? {} : { cap }) }],
     );
     return { sync: { lineage: read.lineage, fields } };
   }

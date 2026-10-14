@@ -811,8 +811,8 @@ after it, so a property read, a spread, `JSON.stringify`, `structuredClone` and 
 each read the fields they touch, and see what a plain row holding them would. An `in` test or an
 enumeration of the row's keys reads only which fields the row holds, which no field's value
 decides, and builds none. A first read records the field as read and builds it; the handler runs
-once. A run that fails on a field the device has not caught up on still read it, so its watch runs
-again when the field lands. On the device that read builds the field from the store on the calling thread, in one read,
+once. A run that fails on a field the device has not caught up on still read it, whether its handler
+read it or the row it returned, so its watch runs again when the field lands. On the device that read builds the field from the store on the calling thread, in one read,
 in every row the store answered with it that holds it unread (a page's rows, a search's), so a
 page whose rows the handler reads costs one read of the store, not one a row; a row gone since the
 run read it reads as the run found it. On the deployment a row carries every field's
@@ -824,7 +824,12 @@ re-run the query, and a list page's work does not grow with the fields it never 
 each field its run reads (`cap(I, F, s)`, the deployment's keyed seal of the caller's identity, the
 field and the seq), and a field's feed and snapshot answer only a caller showing a capability of
 that field at or past the log's floor, so a field the application's queries withhold never reaches
-a device. A device loads every field its pages disclose as the rows land, and holds
+a device. A field at seq 0, one no write has started included, holds its kind's empty value, which
+discloses nothing the schema does not, so every page holding its row discloses it at seq 0, read or
+not (with no `cap` while the deployment holds no secret, which the first field to start makes): the
+device holds it empty, as it holds a field of a row it inserts, pins it only once it moves past
+seq 0, and follows its feed, which answers nothing until the field starts, only while a record of
+it drains, since its start runs every such page again. A device loads every field its pages disclose as the rows land, and holds
 a field no held page discloses only as its manifest, never as its empty value: a query or watch
 reading it loads while connected, its own page disclosing the field, and answers once it lands;
 offline it is refused `EMBEDDED_FIELD_PENDING`; and a mutation reading or writing it, a blind

@@ -57,17 +57,30 @@ impl PullChange {
 }
 
 /// One collaborative field as a page carries it (protocol §3.6): where it is, its kind, and its
-/// `fieldRef`, which names it for its life and every record and entry of it; and, for a field the
-/// page's run read, the seq its head stood at and the capability the page discloses, from which
-/// the replica follows its feed or opens its snapshot. A `lazy` field is one the query did not
-/// disclose: the replica holds nothing of it.
+/// `fieldRef`, which names it for its life and every record and entry of it; and what the page
+/// discloses of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullMerge {
     pub table: String,
     pub id: String,
     pub field: String,
     pub reference: String,
-    pub disclosed: Option<Capability>,
+    pub disclosed: Disclosed,
+}
+
+/// What a page discloses of a field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Disclosed {
+    /// A field the query did not read and that holds more than its empty value: the replica
+    /// holds nothing of it.
+    Lazy,
+    /// A field at seq 0, its kind's empty value, on a deployment that holds no secret yet, so no
+    /// field of it has started: the replica holds it empty, as it holds a field of a row it
+    /// inserts, and follows it once a page discloses it under a capability.
+    Unsealed,
+    /// The seq the field's head stood at and the capability the page discloses, from which the
+    /// replica follows its feed or opens its snapshot.
+    Sealed(Capability),
 }
 
 /// What a page, a feed or a snapshot answer discloses of a field: the seq it names, and the
@@ -112,8 +125,9 @@ impl PullMerge {
         let seq = wire.optional_count("seq")?;
         let cap = wire.present_string("cap")?;
         let disclosed = match (lazy, seq, cap) {
-            (true, None, None) => None,
-            (false, Some(seq), Some(cap)) => Some(Capability { seq, cap }),
+            (true, None, None) => Disclosed::Lazy,
+            (false, Some(0), None) => Disclosed::Unsealed,
+            (false, Some(seq), Some(cap)) => Disclosed::Sealed(Capability { seq, cap }),
             _ => {
                 return Err(RemoteError::protocol(
                     "embedded:pull merge field is neither lazy nor disclosed",

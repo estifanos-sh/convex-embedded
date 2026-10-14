@@ -667,9 +667,11 @@ function answerRows(sent: readonly { row: QueryRow; plainHash: string }[]) {
       const kind = row.mergeKinds[index];
       if (held === undefined || kind === undefined) return [];
       const address = { table: row.table, rowId: row.rowId, field, kind, ref: held.ref };
-      if (disclosed !== undefined && !disclosed.has(field))
+      // A field at seq 0 holds its kind's empty value, which discloses nothing the schema does
+      // not: every page holding its row discloses it, so a mutation reading the row builds it.
+      if (held.seq > 0 && disclosed !== undefined && !disclosed.has(field))
         return [{ ...address, lazy: true as const }];
-      return [{ ...address, seq: held.seq, cap: held.cap }];
+      return [{ ...address, seq: held.seq, ...(held.cap === undefined ? {} : { cap: held.cap }) }];
     });
   });
   return { changes, merge };

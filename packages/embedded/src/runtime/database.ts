@@ -226,7 +226,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
    */
   protected base(def: TableDef, id: string): Promise<StoredDoc | undefined> {
     // A table without collaborative fields reads through the store's shared row cache.
-    const selected = def.mergeFields?.length ? this.disclosure?.fields(def.name) : undefined;
+    const selected = def.mergeFields?.length ? this.built(def) : undefined;
     // Keyed by the fields the read builds, so a read naming a field the row's read builds
     // already, as every field of a mutation's reads is, shares it rather than reading again.
     const key = `${def.name}${SEP}${id}${selected === undefined ? "" : `${SEP}${selected.join(SEP)}`}`;
@@ -238,6 +238,11 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
       base.catch(() => this.bases.delete(key));
     }
     return base;
+  }
+
+  /** The collaborative fields of `def` a read of its rows builds: those the disclosure builds. */
+  protected built(def: TableDef): readonly string[] | undefined {
+    return this.disclosure?.fields(def.name);
   }
 }
 
@@ -268,6 +273,15 @@ export class Writer<DM extends GenericDataModel>
 
   protected override effects(): Effects | undefined {
     return this.deferred;
+  }
+
+  /**
+   * Every collaborative field of the row: a mutation cannot run twice, so it builds each field of
+   * a row it reads, and one no held page discloses is refused `EMBEDDED_FIELD_PENDING`
+   * (AGENTS.md "Disclosure").
+   */
+  protected override built(def: TableDef): readonly string[] {
+    return mergeFields(def);
   }
 
   protected override mappings(): Staged | undefined {

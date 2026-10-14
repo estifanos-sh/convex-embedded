@@ -70,6 +70,7 @@ interface Item {
 interface Note {
   text: string;
   items: Item[];
+  plain: string;
 }
 interface Listed {
   revId: string;
@@ -186,7 +187,11 @@ async function device(index: number): Promise<void> {
     void (async () => {
       if (order.go === "save") {
         const saved = (await replica.mutation(save, { id })) as Note & { revId: string };
-        send({ done: "saved", revId: saved.revId, note: { text: saved.text, items: saved.items } });
+        send({
+          done: "saved",
+          revId: saved.revId,
+          note: { text: saved.text, items: saved.items, plain: saved.plain },
+        });
       } else if (order.go === "type") {
         send({
           done: "typed",

@@ -80,8 +80,10 @@ export class Queries {
         ),
       held: (table, id, fields) => core.store.doc.held(table, id, fields),
     };
+    let ran: Disclosure | undefined;
     const { value, disclosure } = await Disclosure.run(
       (disclosure) => {
+        ran = disclosure;
         if (passes++ > 0 && mark !== undefined) shared?.rewind(mark);
         const meter = shared ?? new Meter(core.store);
         const db =
@@ -94,8 +96,6 @@ export class Queries {
             disclosure,
             meter,
           );
-        // A run that fails on a field the device does not hold yet still read it: its watch runs
-        // again once the field lands.
         return Promise.resolve(
           fn.handler(
             {
@@ -120,14 +120,16 @@ export class Queries {
             },
             checked,
           ),
-        ).catch((error: unknown) => {
-          for (const [table, fields] of disclosure.read) tracker?.read?.(table, fields);
-          throw error;
-        });
+        );
       },
       new Map(),
       rows,
-    );
+    ).catch((error: unknown) => {
+      // A run that fails on a field the device does not hold yet still read it, whether its
+      // handler read it or the row it returned: its watch runs again once the field lands.
+      for (const [table, fields] of ran?.read ?? []) tracker?.read?.(table, fields);
+      throw error;
+    });
     for (const [table, fields] of disclosure.read) tracker?.read?.(table, fields);
     return fn.result(value, tx !== undefined);
   }

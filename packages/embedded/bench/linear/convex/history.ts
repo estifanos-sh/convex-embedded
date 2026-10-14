@@ -4,9 +4,14 @@ import { replicated, revisions } from "./embedded";
 
 const history = revisions("notes");
 
-/** A note's text and its list's items, each with the `_id` the engine gave it. */
-const shape = (note: { body: { text: string }; doc: { items?: { n: number }[] } } | null) =>
-  note === null ? null : { text: note.body.text, items: note.doc.items ?? [] };
+/**
+ * A note's text, its list's items, each with the `_id` the engine gave it, and its plain text: a
+ * device whose page reads every field of the note holds it whole, as a savepoint of it reads it.
+ */
+const shape = (
+  note: { body: { text: string }; plain: string; doc: { items?: { n: number }[] } } | null,
+) =>
+  note === null ? null : { text: note.body.text, items: note.doc.items ?? [], plain: note.plain };
 
 /** A savepoint of the note as it stands. */
 export const save = replicated.mutation({
@@ -39,7 +44,7 @@ export const drop = replicated.mutation({
   },
 });
 
-/** The note's text and items. */
+/** The note's text, items and plain text. */
 export const get = replicated.query({
   args: { id: v.id("notes") },
   handler: async (ctx, { id }) => shape(await ctx.db.get(id)),
