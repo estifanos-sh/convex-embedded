@@ -17,7 +17,7 @@ mod writer;
 
 use std::fmt;
 
-pub use digest::{Digest, Domain, Hasher, Hex, Keyed, Local};
+pub use digest::{Digest, Domain, Hasher, Hex, Keyed};
 pub use lax::Lax;
 pub use limits::Limits;
 pub use object::Object;

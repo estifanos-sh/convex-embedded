@@ -57,7 +57,7 @@ impl Kinds {
         })
     }
 
-    /// The kind a schema's field declares: a `doc` by its shape (`merge/shape.ts`), each key the
+    /// The kind a schema's field declares: a `doc` by its shape (`schema/shape.ts`), each key the
     /// shape names a nested kind that container and every other key plain; a text with marks
     /// rich.
     #[must_use]

@@ -3,7 +3,7 @@
 //! and writer: only the Convex sync protocol's frames speak JSON by contract. A value is read
 //! from its text and written to it directly, never through a JSON tree, and written exactly as
 //! JavaScript's `JSON.stringify(convexToJson(value))` writes it, byte for byte, so the device and
-//! the deployment measure one value's JSON alike (`packages/embedded/src/merge/limits.ts`).
+//! the deployment measure one value's JSON alike (`packages/embedded/src/sequence/fits.ts`).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

@@ -10,8 +10,7 @@ import type {
   Value,
 } from "convex/values";
 
-import type { Shape } from "../merge/shape";
-import { mapOf, nestedShape } from "./shape";
+import { mapOf, nestedShape, type Shape } from "./shape";
 import {
   fieldMeta,
   type EmbeddedAnnotatedValidator,

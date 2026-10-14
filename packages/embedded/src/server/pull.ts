@@ -14,7 +14,6 @@ import {
   currentRuntime,
   selectWireContractId,
 } from "../contract/wire";
-import { identityKey } from "../merge/identity";
 import { runtimeRequestValidator } from "./batch";
 import { Identities } from "./identities";
 import type { Installation } from "./installation";
@@ -124,7 +123,7 @@ export class Pull {
       const identity = await ctx.auth.getUserIdentity();
       return {
         identity,
-        ...(identity ? { identityKey: identityKey(identity.tokenIdentifier) } : {}),
+        ...(identity ? { identityKey: Identities.key(identity.tokenIdentifier) } : {}),
         contractId,
       };
     }

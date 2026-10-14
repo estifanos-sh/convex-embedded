@@ -6,8 +6,6 @@ from pathlib import Path
 import re
 from typing import TYPE_CHECKING, ClassVar, Self
 
-import xxhash
-
 from tool.core.error import MismatchError
 
 if TYPE_CHECKING:
@@ -22,11 +20,11 @@ class Digests:
     """The hash domains `DIGEST_DECLARATION` registers, and the fixture each one must reproduce.
 
     Each domain's fixture is its digest over fixed parts, derived here from the declaration alone
-    (Python's `hashlib`, `hmac` and `xxhash`), so Rust's `Hasher` and TypeScript's are each held to
+    (Python's `hashlib` and `hmac`), so Rust's `Hasher` and TypeScript's are each held to
     a third implementation rather than to one another.
     """
 
-    HASHES: ClassVar[frozenset[str]] = frozenset({"sha256", "content", "hmac", "xxh3"})
+    HASHES: ClassVar[frozenset[str]] = frozenset({"sha256", "content", "hmac"})
     PATH: ClassVar[re.Pattern[str]] = re.compile(r"[a-z][a-z0-9-]*(/[a-z][a-z0-9-]*)*")
     NAME: ClassVar[re.Pattern[str]] = re.compile(r"[a-z][A-Za-z0-9]*")
     # The parts every fixture hashes: an empty variable part, a variable part, a fixed part.
@@ -78,13 +76,8 @@ class Digests:
             return b""
         return f"convex-embedded/{entry['path']}\0".encode()
 
-    def seed(self, name: str) -> int:
-        return int.from_bytes(hashlib.sha256(self.spelling(name)).digest()[:8], "big")
-
     def fixture(self, name: str) -> str:
         """Return the digest of `name` over the fixed parts, as lowercase hex."""
-        if self.domains[name]["hash"] == "xxh3":
-            return xxhash.xxh3_64_hexdigest(self.FIXED, seed=self.seed(name))
         message = (
             self.spelling(name)
             + len(self.EMPTY).to_bytes(4, "big")
@@ -111,17 +104,15 @@ class Digests:
             for kind, hashes in (
                 ("Domain", ("sha256", "content")),
                 ("Keyed", ("hmac",)),
-                ("Local", ("xxh3",)),
             )
         ]
         return (
             f"{header}//! Every registered hash domain, declared once"
             " (`packages/embedded/src/contract/digest.ts`).\n\n"
-            "use crate::digest::{Domain, Keyed, Local};\n\n" + "\n".join(blocks)
+            "use crate::digest::{Domain, Keyed};\n\n" + "\n".join(blocks)
         )
 
     def typescript(self, header: str) -> str:
-        """`Domain` and `Keyed`: the TypeScript side computes no device-only `xxh3` domain."""
         blocks = [
             self.block(kind, self.named(hashes), self.TYPESCRIPT)
             for kind, hashes in (("Domain", ("sha256", "content")), ("Keyed", ("hmac",)))
@@ -172,7 +163,7 @@ class Digests:
                 kind=kind,
                 about=self.domains[name]["about"],
                 name=self.constant(name),
-                literal=self.literal(name, kind),
+                literal=self.literal(name),
                 spelling=json.dumps(self.spelling(name).decode().rstrip("\0")),
             )
             for name in names
@@ -180,10 +171,7 @@ class Digests:
         listed = "".join(entry.format(kind=kind, name=self.constant(name)) for name in names)
         return opening.format(kind=kind) + constants + closing.format(kind=kind, listed=listed)
 
-    def literal(self, name: str, kind: str) -> str:
-        if kind == "Local":
-            digits = f"{self.seed(name):016x}"
-            return "0x" + "_".join(digits[at : at + 4] for at in range(0, 16, 4))
+    def literal(self, name: str) -> str:
         return 'b"' + self.spelling(name).decode().replace("\0", "\\0") + '"'
 
     def verify(self, workspace: Workspace, shell: Shell) -> None:
@@ -191,18 +179,9 @@ class Digests:
         expected = self.fixtures
         rust = shell.read("cargo", *self.EXAMPLE, cwd=workspace.root)
         typescript = shell.read("node", self.SCRIPT, workspace.package)
-        local = {
-            self.constant(name) for name, entry in self.domains.items() if entry["hash"] == "xxh3"
-        }
-        # TypeScript computes no `xxh3` domain, so its lines are every other one's.
-        shared = "".join(
-            line
-            for line in expected.splitlines(keepends=True)
-            if line.split(" ", 1)[0] not in local
-        )
-        for side, found, want in (("Rust", rust, expected), ("TypeScript", typescript, shared)):
-            if sorted(found.splitlines()) != sorted(want.splitlines()):
-                wrong = sorted(set(found.splitlines()) ^ set(want.splitlines()))
+        for side, found in (("Rust", rust), ("TypeScript", typescript)):
+            if sorted(found.splitlines()) != sorted(expected.splitlines()):
+                wrong = sorted(set(found.splitlines()) ^ set(expected.splitlines()))
                 raise MismatchError(
                     what=f"{side}'s digest fixtures",
                     expected="every domain's fixture as `tool contract` derives it",

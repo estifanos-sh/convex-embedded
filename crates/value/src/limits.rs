@@ -23,12 +23,6 @@ impl Limits {
     pub const FUNCTION_ARGUMENT_BYTES: usize = 16_777_216;
     pub const SEARCH_RESULTS: usize = 1_024;
     pub const SEARCH_FILTERS: usize = 8;
-    pub const GROUP_COMMANDS: usize = 256;
-    pub const INSERTION_SCALARS: usize = 65_536;
-    pub const DIFF_HUNKS: usize = 64;
-    pub const WITNESS_CHANGES: usize = 1_024;
-    pub const MERGE_WITNESSES: usize = 8_192;
-    pub const FIELD_DEPTH: usize = 16;
     pub const RECORD_COMMANDS: usize = 256;
     pub const SEQUENCER_BATCH: usize = 32;
     pub const SEQUENCER_LISTING: usize = 1_024;

@@ -64,7 +64,6 @@ class Declaration:
             data = json.loads(text)
             valid = (
                 cls.surface(data["surface"])
-                and cls.bounds(data["checkpoint"])
                 and cls.requests(data["requests"])
                 and cls.limits(data["limits"])
                 and Digests.decode(data["digest"]) is not None
@@ -121,22 +120,11 @@ class Declaration:
         )
 
     @classmethod
-    def bounds(cls, checkpoint: Json) -> bool:
-        # A checkpoint has no ceiling: a replica takes any size it declares, chunk by chunk, each
-        # hash-verified. A chunk is a whole number of SHA-256 blocks, which an image's build
-        # carries its digest across.
-        chunk = checkpoint["chunkBytes"]
-        if type(chunk) is not int or not 0 < chunk <= cls.MAX_SAFE_INTEGER or chunk % 64 != 0:
-            return False
-        return checkpoint["owner"] == "server"
-
-    @classmethod
     def requests(cls, requests: Json) -> bool:
         bounds = (
             requests["pageRows"],
             requests["pageBatch"],
             requests["inboxPages"],
-            requests["historyFields"],
             requests["reasonChars"],
         )
         if not all(type(bound) is int and 0 < bound <= cls.MAX_SAFE_INTEGER for bound in bounds):

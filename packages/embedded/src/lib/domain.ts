@@ -14,48 +14,16 @@ export class Domain {
 
   /** A file's bytes, as Convex names them. */
   static readonly FILE = new Domain("");
-  /** A merge effect's payload bytes. */
-  static readonly PAYLOAD = new Domain("");
-  /** A checkpoint image's bytes, whole or one chunk. */
-  static readonly IMAGE = new Domain("");
   /** A field's lineage key, which is also its causal scope. */
   static readonly FIELD_LINEAGE_KEY = new Domain("convex-embedded/merge/field-lineage-key");
-  /** The lineage of a field whose row was inserted offline. */
-  static readonly PROVISIONAL_FIELD_LINEAGE = new Domain(
-    "convex-embedded/merge/provisional-field-lineage",
-  );
-  /** A scope-bound causal context. */
-  static readonly CONTEXT = new Domain("convex-embedded/merge/context");
-  /** A clock trie node: a leaf, a branch, or the empty clock. */
-  static readonly CLOCK = new Domain("convex-embedded/merge/clock");
   /** An authenticated identity's key. */
   static readonly AUTHENTICATED_IDENTITY = new Domain(
     "convex-embedded/merge/authenticated-identity",
   );
-  /** The one identity key of every signed-out write. */
-  static readonly UNAUTHENTICATED_IDENTITY = new Domain(
-    "convex-embedded/merge/unauthenticated-identity",
-  );
-  /** A field's hosted writer. */
-  static readonly HOSTED_WRITER = new Domain("convex-embedded/merge/hosted-writer");
-  /** The effect a hosted writer's group lands as. */
-  static readonly HOSTED_EFFECT = new Domain("convex-embedded/merge/hosted-effect");
-  /** A history frame's identity bytes. */
-  static readonly FRAME_IDENTITY = new Domain("convex-embedded/merge/frame-identity");
-  /** A text mark's heap weight under its tree's secret seed. */
-  static readonly MARK_WEIGHT = new Domain("convex-embedded/merge/mark-weight");
-  /** A device merge effect's id: its commit, place, field and group. */
-  static readonly EFFECT = new Domain("convex-embedded/store/effect");
   /** An origin record's content. */
   static readonly ORIGIN = new Domain("convex-embedded/store/origin");
   /** The local id a hosted row lands under. */
   static readonly PROJECTION_LOCAL_ID = new Domain("convex-embedded/store/projection-local-id");
-  /** The key of a field's writer state. */
-  static readonly WRITER = new Domain("convex-embedded/store/writer");
-  /** The prefix of an identity partition's actor bindings. */
-  static readonly ACTOR_BINDINGS = new Domain("convex-embedded/store/actor-bindings");
-  /** A field's lineage record key. */
-  static readonly LINEAGE = new Domain("convex-embedded/store/lineage");
   /** The revisions row a revision id names. */
   static readonly REVISION_ROW = new Domain("convex-embedded/store/revision-row");
   /** The id of an archived copy of a row's state. */
@@ -70,8 +38,6 @@ export class Domain {
   static readonly RESULT = new Domain("convex-embedded/store/result");
   /** A query result, by its parts' positions and digests. */
   static readonly RESULT_PARTS = new Domain("convex-embedded/store/result-parts");
-  /** A text projection page's content address. */
-  static readonly TEXT_PAGE = new Domain("convex-embedded/text/page");
   /** A query's result, to tell an unchanged answer from a new one. */
   static readonly FUNCTION_RESULT = new Domain("convex-embedded/remote/function-result");
   /** A result page's skeleton and the rows it splices in. */
@@ -86,8 +52,6 @@ export class Domain {
   static readonly FINGERPRINT = new Domain("convex-embedded/remote/fingerprint");
   /** A Convex value's encoding, as a replay or page names it. */
   static readonly VALUE = new Domain("convex-embedded/value");
-  /** An identity's token identifier, as the ledger keys it. */
-  static readonly IDENTITY = new Domain("convex-embedded/identity");
   /** A row's plain fields, without its system fields. */
   static readonly PLAIN = new Domain("convex-embedded/plain");
   /** A revision's content address: its table, row and values. */
@@ -98,12 +62,6 @@ export class Domain {
   static readonly QUERY_KEY = new Domain("convex-embedded/runtime/query-key");
   /** A schema's fingerprint. */
   static readonly SCHEMA = new Domain("convex-embedded/schema");
-  /** An arena page's content. */
-  static readonly ARENA_PAGE = new Domain("convex-embedded/arena/page");
-  /** An arena key's position bits. */
-  static readonly ARENA_POSITION = new Domain("convex-embedded/arena/position");
-  /** The level an order item starts. */
-  static readonly ORDER = new Domain("convex-embedded/arena/order");
   /** The topic an index key fans out under. */
   static readonly INDEX_TOPIC = new Domain("convex-embedded/index/topic");
   /** A page holder. */
@@ -128,16 +86,6 @@ export class Domain {
   static readonly VISIBLE_VIEW = new Domain("convex-embedded/visible/view");
   /** The level a key draws in a visible digest tree. */
   static readonly VISIBLE_LEVEL = new Domain("convex-embedded/visible/level");
-  /** A page store page's content id (P3). */
-  static readonly STORE_PAGE = new Domain("convex-embedded/page-store/page");
-  /** A page store chunk's content id. */
-  static readonly STORE_CHUNK = new Domain("convex-embedded/page-store/chunk");
-  /** A page store rope's content id. */
-  static readonly STORE_ROPE = new Domain("convex-embedded/page-store/rope");
-  /** A page store blob's content id. */
-  static readonly STORE_BLOB = new Domain("convex-embedded/page-store/blob");
-  /** A page store node payload's content id. */
-  static readonly STORE_NODE_PAYLOAD = new Domain("convex-embedded/page-store/node-payload");
   /** A ledger record's claim (P6). */
   static readonly RECORD_CLAIM = new Domain("convex-embedded/ledger/record-claim");
   /** An author's id (D25). */
@@ -147,24 +95,10 @@ export class Domain {
    */
   static readonly ALL: readonly (readonly [string, Domain])[] = [
     ["FILE", Domain.FILE],
-    ["PAYLOAD", Domain.PAYLOAD],
-    ["IMAGE", Domain.IMAGE],
     ["FIELD_LINEAGE_KEY", Domain.FIELD_LINEAGE_KEY],
-    ["PROVISIONAL_FIELD_LINEAGE", Domain.PROVISIONAL_FIELD_LINEAGE],
-    ["CONTEXT", Domain.CONTEXT],
-    ["CLOCK", Domain.CLOCK],
     ["AUTHENTICATED_IDENTITY", Domain.AUTHENTICATED_IDENTITY],
-    ["UNAUTHENTICATED_IDENTITY", Domain.UNAUTHENTICATED_IDENTITY],
-    ["HOSTED_WRITER", Domain.HOSTED_WRITER],
-    ["HOSTED_EFFECT", Domain.HOSTED_EFFECT],
-    ["FRAME_IDENTITY", Domain.FRAME_IDENTITY],
-    ["MARK_WEIGHT", Domain.MARK_WEIGHT],
-    ["EFFECT", Domain.EFFECT],
     ["ORIGIN", Domain.ORIGIN],
     ["PROJECTION_LOCAL_ID", Domain.PROJECTION_LOCAL_ID],
-    ["WRITER", Domain.WRITER],
-    ["ACTOR_BINDINGS", Domain.ACTOR_BINDINGS],
-    ["LINEAGE", Domain.LINEAGE],
     ["REVISION_ROW", Domain.REVISION_ROW],
     ["ARCHIVE", Domain.ARCHIVE],
     ["REFUSED", Domain.REFUSED],
@@ -172,7 +106,6 @@ export class Domain {
     ["LAYOUT", Domain.LAYOUT],
     ["RESULT", Domain.RESULT],
     ["RESULT_PARTS", Domain.RESULT_PARTS],
-    ["TEXT_PAGE", Domain.TEXT_PAGE],
     ["FUNCTION_RESULT", Domain.FUNCTION_RESULT],
     ["SKELETON", Domain.SKELETON],
     ["SKELETON_JOIN", Domain.SKELETON_JOIN],
@@ -180,15 +113,11 @@ export class Domain {
     ["PAGE_ID", Domain.PAGE_ID],
     ["FINGERPRINT", Domain.FINGERPRINT],
     ["VALUE", Domain.VALUE],
-    ["IDENTITY", Domain.IDENTITY],
     ["PLAIN", Domain.PLAIN],
     ["REVISION", Domain.REVISION],
     ["CURSOR_SCOPE", Domain.CURSOR_SCOPE],
     ["QUERY_KEY", Domain.QUERY_KEY],
     ["SCHEMA", Domain.SCHEMA],
-    ["ARENA_PAGE", Domain.ARENA_PAGE],
-    ["ARENA_POSITION", Domain.ARENA_POSITION],
-    ["ORDER", Domain.ORDER],
     ["INDEX_TOPIC", Domain.INDEX_TOPIC],
     ["HOLDER", Domain.HOLDER],
     ["HOLDERS", Domain.HOLDERS],
@@ -201,11 +130,6 @@ export class Domain {
     ["VISIBLE_ROOT", Domain.VISIBLE_ROOT],
     ["VISIBLE_VIEW", Domain.VISIBLE_VIEW],
     ["VISIBLE_LEVEL", Domain.VISIBLE_LEVEL],
-    ["STORE_PAGE", Domain.STORE_PAGE],
-    ["STORE_CHUNK", Domain.STORE_CHUNK],
-    ["STORE_ROPE", Domain.STORE_ROPE],
-    ["STORE_BLOB", Domain.STORE_BLOB],
-    ["STORE_NODE_PAYLOAD", Domain.STORE_NODE_PAYLOAD],
     ["RECORD_CLAIM", Domain.RECORD_CLAIM],
     ["AUTHOR", Domain.AUTHOR],
   ];

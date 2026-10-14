@@ -13,4 +13,3 @@ doctest = false
 
 [dependencies]
 sha2 = { workspace = true }
-xxhash-rust = { workspace = true }

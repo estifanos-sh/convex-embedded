@@ -1,5 +1,5 @@
-import { decodeShape, type Shape } from "../merge/shape";
 import type { MergeField } from "../schema/define";
+import { decodeShape, type Shape } from "../schema/shape";
 import type { Kind } from "../sequence/schema";
 
 /**

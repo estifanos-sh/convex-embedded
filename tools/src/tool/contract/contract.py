@@ -152,9 +152,7 @@ class Contract:
         data = self.declaration.data
         match name:
             case "wire":
-                declared: object = {
-                    key: data[key] for key in ("surface", "checkpoint", "limits", "digest")
-                }
+                declared: object = {key: data[key] for key in ("surface", "limits", "digest")}
             case "mobile" | "storage":
                 declared = {
                     "binding": data["binding"],
@@ -200,8 +198,7 @@ class Contract:
     ) -> dict[Path, str]:
         """Every generated output, each identity written as its JSON text in `ids`."""
         data = declaration.data
-        surface, checkpoint = data["surface"], data["checkpoint"]
-        requests = data["requests"]
+        surface, requests = data["surface"], data["requests"]
         endpoints = surface["endpoints"]
         wire, storage, mobile, browser = (ids[name] for name in cls.NAMES)
         header = cls.HEADER
@@ -216,11 +213,9 @@ class Contract:
             },
             root / cls.FILES["wire.ts"]: (
                 f"{header}export const CURRENT_WIRE_CONTRACT_ID = {wire} as const;\n"
-                f"export const WIRE_BLOB_CHUNK_BYTES = {checkpoint['chunkBytes']};\n"
                 f"export const WIRE_PAGE_ROWS = {requests['pageRows']};\n"
                 f"export const WIRE_PAGE_BATCH = {requests['pageBatch']};\n"
                 f"export const WIRE_INBOX_PAGES = {requests['inboxPages']};\n"
-                f"export const WIRE_HISTORY_FIELDS = {requests['historyFields']};\n"
                 f"export const WIRE_REASON_CHARS = {requests['reasonChars']};\n"
                 f"export const WIRE_SURFACE = {json.dumps(surface, indent=2)} as const;\n"
                 "export const WIRE_ERROR_PROTOCOL_MISMATCH = WIRE_SURFACE.errors[0];\n"
@@ -230,11 +225,9 @@ class Contract:
                 f"{header}pub const CURRENT_WIRE_CONTRACT_ID: &str =\n    {wire};\n"
                 f"pub const CURRENT_MOBILE_BRIDGE_CONTRACT_ID: &str =\n    {mobile};\n"
                 f"pub const CURRENT_STORAGE_BINDING_CONTRACT_ID: &str =\n    {storage};\n"
-                f"pub const WIRE_BLOB_CHUNK_BYTES: usize = {checkpoint['chunkBytes']:_};\n"
                 f"pub const WIRE_PAGE_ROWS: usize = {requests['pageRows']:_};\n"
                 f"pub const WIRE_PAGE_BATCH: usize = {requests['pageBatch']:_};\n"
                 f"pub const WIRE_INBOX_PAGES: usize = {requests['inboxPages']:_};\n"
-                f"pub const WIRE_HISTORY_FIELDS: usize = {requests['historyFields']:_};\n"
                 f"pub const WIRE_REASON_CHARS: usize = {requests['reasonChars']:_};\n"
                 f"pub const WIRE_ENDPOINT_PAGE: &str = {json.dumps(endpoints['page'])};\n"
                 f"pub const WIRE_ENDPOINT_PULL: &str = {json.dumps(endpoints['pull'])};\n"

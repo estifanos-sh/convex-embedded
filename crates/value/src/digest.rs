@@ -36,23 +36,6 @@ impl Keyed {
     }
 }
 
-/// An XXH3-64 domain, its seed drawn from its spelling: a device-only draw that no other party
-/// computes and no collision can corrupt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Local(u64);
-
-impl Local {
-    pub(crate) const fn new(seed: u64) -> Self {
-        Self(seed)
-    }
-
-    /// The hash of fixed-width `bytes`.
-    #[must_use]
-    pub fn fixed(self, bytes: &[u8]) -> u64 {
-        xxhash_rust::xxh3::xxh3_64_with_seed(bytes, self.0)
-    }
-}
-
 /// A hash under one domain, fed its parts in order.
 #[derive(Clone)]
 pub struct Hasher {

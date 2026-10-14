@@ -19,22 +19,13 @@ export const WIRE_DECLARATION = {
       inbox: {
         fields: ["epoch", "kind", "replicaId", "runtime"],
       },
-      checkpoint: {
-        fields: [
-          "checkpointId",
-          "cursor",
-          "epoch",
-          "field",
-          "kind",
-          "pageId",
-          "replicaId",
-          "rowId",
-          "runtime",
-          "table",
-        ],
+      feed: {
+        fields: ["after", "cap", "field", "kind", "limit", "runtime", "seq"],
+        optional: ["cap"],
       },
-      causal: {
-        fields: ["epoch", "kind", "pageId", "reads", "replicaId", "runtime"],
+      snapshot: {
+        fields: ["after", "cap", "hold", "kind", "runtime"],
+        optional: ["cap"],
       },
       watch: {
         fields: ["epoch", "kind", "pageId", "replicaId", "runtime"],
@@ -60,32 +51,17 @@ export const WIRE_DECLARATION = {
       },
     },
     push: {
-      mutation: {
+      batch: {
         fields: [
-          "afterImages",
-          "args",
-          "commitSeq",
-          "consumedSeq",
-          "merge",
-          "functionName",
-          "inserts",
+          "acked",
+          "deployment",
           "kind",
-          "logicalFingerprint",
-          "mutationId",
-          "mutationTime",
-          "randomSeed",
-          "reads",
+          "pending",
+          "pins",
+          "records",
           "replicaId",
-          "replicaRoot",
-          "replayId",
-          "revisionCheckpoints",
           "runtime",
-          "schedules",
-          "uploads",
         ],
-      },
-      progress: {
-        fields: ["consumedSeq", "kind", "replicaId", "runtime"],
       },
       upload: {
         fields: ["kind", "localStorageId", "replicaId", "runtime", "sha256", "size"],
@@ -93,28 +69,30 @@ export const WIRE_DECLARATION = {
       uploaded: {
         fields: ["kind", "localStorageId", "replicaId", "runtime", "storageId"],
       },
+      open: {
+        fields: ["cap", "deployment", "field", "kind", "pending", "replicaId", "runtime", "seq"],
+        optional: ["cap"],
+      },
+      close: {
+        fields: ["cap", "hold", "kind", "runtime"],
+        optional: ["cap"],
+      },
     },
     errors: ["EMBEDDED_PROTOCOL_MISMATCH"],
     discriminators: {
-      pull: ["identity", "inbox", "checkpoint", "causal", "watch", "open", "rerun"],
-      push: ["mutation", "progress", "upload", "uploaded"],
+      pull: ["identity", "inbox", "feed", "snapshot", "watch", "open", "rerun"],
+      push: ["batch", "upload", "uploaded", "open", "close"],
     },
-  },
-  checkpoint: {
-    owner: "server",
-    chunkBytes: 196608,
   },
   /**
    * What one request may carry or ask for, which the device and the deployment each enforce: rows
-   * per page, pages per re-run, pages an inbox lists, the fields one history read names, and the
-   * characters of a settlement's reason.
+   * per page, pages per re-run, pages an inbox lists, and the characters of a settlement's reason.
    */
   requests: {
     owner: "server",
     pageRows: 64,
     pageBatch: 6,
     inboxPages: 64,
-    historyFields: 16,
     reasonChars: 512,
   },
 } as const;

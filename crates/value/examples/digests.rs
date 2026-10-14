@@ -1,6 +1,6 @@
 //! Prints every registered domain's digest over the fixed parts `tool contract` derives the
 //! fixtures from (`tools/src/tool/contract/digests.py`), a line each: its name and its hex.
-use value::{Domain, Hasher, Hex, Keyed, Local};
+use value::{Domain, Hasher, Hex, Keyed};
 
 const TEXT: &[u8] = b"convex-embedded";
 
@@ -16,8 +16,5 @@ fn main() {
         let mut hasher = Hasher::keyed(*domain, &secret);
         hasher.bytes(&[]).bytes(TEXT).fixed(&fixed);
         println!("{name} {}", Hex::encode(&hasher.finish()));
-    }
-    for (name, domain) in Local::ALL {
-        println!("{name} {:016x}", domain.fixed(&fixed));
     }
 }

@@ -103,10 +103,6 @@
         "patterns": ["packages/embedded/src/contract/**"]
       },
       {
-        "name": "merge",
-        "patterns": ["packages/embedded/src/merge/**"]
-      },
-      {
         "name": "component",
         "patterns": ["packages/embedded/src/component/**"]
       },
@@ -122,15 +118,11 @@
     "rules": [
       {
         "from": "component-public",
-        "allow": ["lib", "contract", "merge", "component"]
+        "allow": ["lib", "contract", "component"]
       },
       {
         "from": "component-transport",
         "allow": ["lib", "contract", "component-public", "component"]
-      },
-      {
-        "from": "merge",
-        "allow": ["lib"]
       },
       {
         "from": "internals",
@@ -140,7 +132,6 @@
           "component",
           "lib",
           "contract",
-          "merge",
           "internals"
         ]
       },
@@ -152,16 +143,9 @@
           "component",
           "lib",
           "contract",
-          "merge",
           "internals"
         ]
       }
     ]
-  },
-  "ignoreExports": [
-    {
-      "file": "packages/embedded/src/contract/generated.ts",
-      "exports": ["WIRE_BLOB_CHUNK_BYTES", "WIRE_HISTORY_FIELDS"]
-    }
-  ]
+  }
 }

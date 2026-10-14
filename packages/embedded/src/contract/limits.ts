@@ -44,22 +44,8 @@ export const LIMITS_DECLARATION = {
   searchResults: 1024,
   searchFilters: 8,
   /**
-   * The merge protocol's bounds: commands a group holds; scalars one insertion, retraction or mark
-   * addresses (each by a 16-bit offset); the hunks a text window's diff splits into before it is
-   * one hunk; actors a witness names past its base (admitting one reads a group row per change,
-   * inside a transaction's index ranges); witnesses one replay carries; and how deep a field's
-   * value nests, counted from one since the field sits one level inside its row, a render past it
-   * inert.
-   */
-  groupCommands: 256,
-  insertionScalars: 65_536,
-  diffHunks: 64,
-  witnessChanges: 1024,
-  mergeWitnesses: 8192,
-  fieldDepth: 16,
-  /**
    * The sequenced protocol's bound on one record: the edits it carries across its fields (spec
-   * §2.4, `K`). It replaces `groupCommands` when the sequenced protocol cuts over.
+   * §2.4, `K`).
    */
   recordCommands: 256,
   /**
