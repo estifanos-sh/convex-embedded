@@ -361,11 +361,16 @@ export class Push {
     );
   }
 
-  /** The seq a push of a record on `base` loads from, given the entries past `base`. */
-  static floor(writer: Uint8Array, base: number, past: readonly Logged[]): number {
+  /**
+   * The seq a push of a record on `base` loads from, given the entries past `base`, but never
+   * below `kept`, the oldest seq the field still builds: an entry standing below it stands, on the
+   * branch, on the state there.
+   */
+  static floor(writer: Uint8Array, base: number, past: readonly Logged[], kept = 0): number {
     const hex = new Writer(writer).hex;
     let floor = base;
-    for (const entry of past) if (Push.mine(entry, hex)) floor = Math.min(floor, entry.base);
+    for (const entry of past)
+      if (Push.mine(entry, hex)) floor = Math.max(kept, Math.min(floor, entry.base));
     return floor + 1;
   }
 

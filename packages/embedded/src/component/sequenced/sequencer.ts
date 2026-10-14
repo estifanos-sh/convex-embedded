@@ -40,7 +40,7 @@ export class Sequencer {
     let branch: Branch | undefined;
     if (changes.length > 0 && foreign > record.base) {
       const past = await rows.since(record.base);
-      const floor = Push.floor(writer, record.base, past);
+      const floor = Push.floor(writer, record.base, past, doc.floor);
       if (floor - 1 < doc.floor)
         throw new EmbeddedInvariantError("sequencer: a queued record's branch below the log");
       const before = await rows.at(floor - 1);

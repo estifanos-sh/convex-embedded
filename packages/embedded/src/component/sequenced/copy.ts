@@ -39,6 +39,15 @@ export class Copy {
     return out;
   }
 
+  /** The seq of the oldest base the copy keeps: the oldest canonical state it can answer. */
+  async oldest(): Promise<number | undefined> {
+    const first = await this.db
+      .query("bases")
+      .withIndex("by_field_and_seq_and_part", (q) => q.eq("field", this.field))
+      .first();
+    return first?.seq;
+  }
+
   /** The newest base at or below `seq`, its parts read in the one range that finds it. */
   async #base(seq: number): Promise<{ seq: number; batch: number; text: string } | undefined> {
     const parts: Doc<"bases">[] = [];

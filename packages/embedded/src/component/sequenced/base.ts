@@ -236,14 +236,26 @@ export class Base {
   ): Promise<Omit<Based, "token">> {
     const db = this.db;
     const hex = new Writer(writer).hex;
-    const [text, held] = await Promise.all([
-      new Copy(db, field).text(base),
+    const copy = new Copy(db, field);
+    const [read, held] = await Promise.all([
+      copy.text(base),
       this.#records(writer, field, pending, batch),
     ]);
+    // A base the copy no longer keeps (its device fell that far behind) is read at the oldest it
+    // does, as the deployment rebuilds there: the record is judged on what the field still holds,
+    // and its `B` names that seq, so it settles Head where the bytes alone would match.
+    let at = base;
+    let text = read;
+    if (text === undefined) {
+      const oldest = await copy.oldest();
+      if (oldest === undefined || oldest <= base)
+        throw new EmbeddedInvariantError("sequencer: a base below the copy's oldest");
+      at = oldest;
+      text = await copy.text(at);
+      if (text === undefined) throw new EmbeddedInvariantError("sequencer: the copy's oldest base");
+    }
     const tail = await this.#tail(field, writer, pending, held, batch);
-    const past = tail > base ? await new Log(db, field).range(base, tail) : [];
-    if (text === undefined)
-      throw new EmbeddedInvariantError("sequencer: a base below the copy's oldest");
+    const past = tail > at ? await new Log(db, field).range(at, tail) : [];
     const records: Pending[] = [];
     const settled = new Set<number>();
     for (const logged of past)
@@ -267,33 +279,36 @@ export class Base {
         });
     }
     if (records.length === 0)
-      return this.#hold(field, pending, base, {
+      return this.#hold(field, pending, at, {
         pending,
         folded: 0,
-        base,
+        base: at,
         kind: "text",
         text,
-        needs: base,
+        needs: at,
       });
-    const from = Math.min(...records.map((record) => record.base));
-    const rows = new Rows(db, field, base);
-    const floor = Push.floor(writer, from, await rows.since(from));
+    // A record standing below the oldest seq the copy keeps stands, on the branch, on the state
+    // there, as the deployment's view clamps it.
+    const standing = records.map((record) => ({ ...record, base: Math.max(record.base, at) }));
+    const from = Math.min(...standing.map((record) => record.base));
+    const rows = new Rows(db, field, at);
+    const floor = Push.floor(writer, from, await rows.since(from), at);
     let length: number | undefined;
-    if (floor - 1 === base) length = scalars(text);
+    if (floor - 1 === at) length = scalars(text);
     else if (floor - 1 === 0) length = scalars((await new Copy(db, field).text(0)) ?? "");
     else length = (await rows.at(floor - 1))?.length;
     if (length === undefined) throw new EmbeddedInvariantError("sequencer: a branch below the log");
     const logged = await rows.since(floor - 1);
-    const ahead = Push.ahead(writer, base, text, { length, logged, floor }, records);
+    const ahead = Push.ahead(writer, at, text, { length, logged, floor }, standing);
     // The sequencer places this record on its writer's branch from the oldest of these bases: the
     // log must keep it until then.
-    return this.#hold(field, pending, base, {
+    return this.#hold(field, pending, at, {
       pending,
       folded: 0,
-      base,
+      base: at,
       kind: "text",
       text: ahead,
-      needs: Math.min(base, floor - 1),
+      needs: Math.min(at, floor - 1),
     });
   }
 
