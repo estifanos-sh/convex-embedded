@@ -238,7 +238,6 @@ pub(crate) struct Prefix {
     pub(crate) rows: Vec<u8>,
     pub(crate) bases: Vec<u8>,
     pub(crate) pending: Vec<u8>,
-    pub(crate) anchor: Vec<u8>,
 }
 
 impl Prefix {
@@ -616,35 +615,20 @@ impl Text {
         Ok(())
     }
 
-    /// The overlay as the store holds it: rooted at the canonical copy at the frontier, or,
-    /// past a refusal that left records pending, at the anchor's text and version with the
-    /// frontier merged forward; the pending records merged on top.
+    /// The overlay as the store holds it: rooted at the canonical copy at the frontier, the
+    /// pending records merged on top.
     fn reset(
         &mut self,
         keys: &Keys<'_>,
         prefix: &Prefix,
         text: String,
     ) -> Result<(), StorageError> {
-        let mut heads = self.lasts();
-        self.view = match &self.meta.anchor {
-            Some(version) => {
-                heads.extend_from_slice(&self.meta.frontier);
-                let (_, anchored) = Copy::open(keys, prefix.anchor.clone())?;
-                Branch::rooted(Chars::new(anchored), version.clone(), self.meta.root)
-            }
-            None => Branch::rooted(Chars::new(text), self.meta.frontier.clone(), self.meta.root),
-        };
+        let heads = self.lasts();
+        self.view = Branch::rooted(Chars::new(text), self.meta.frontier.clone(), self.meta.root);
         if heads.is_empty() {
             return Ok(());
         }
         self.merge(keys, prefix, &heads)
-    }
-
-    /// Drops the anchor: the events it stood among are dropped.
-    fn unanchor(&mut self, prefix: &Prefix, staged: &mut Writes) {
-        if self.meta.anchor.take().is_some() {
-            staged.range(prefix.anchor.clone(), Prefix::end(&prefix.anchor));
-        }
     }
 
     /// The overlay: what a handler reads.
@@ -919,7 +903,7 @@ impl Text {
         if !self.archive(keys, prefix, staged, counter)? {
             return Ok(false);
         }
-        self.leave(keys, prefix, staged, counter)?;
+        self.leave(prefix, staged, counter);
         self.repair(keys, prefix, staged)?;
         Ok(true)
     }
@@ -942,28 +926,13 @@ impl Text {
     }
 
     /// Pending record `counter` leaves the overlay: it settled another way than as written.
-    fn leave(
-        &mut self,
-        keys: &Keys<'_>,
-        prefix: &Prefix,
-        staged: &mut Writes,
-        counter: u64,
-    ) -> Result<(), StorageError> {
+    fn leave(&mut self, prefix: &Prefix, staged: &mut Writes, counter: u64) {
         let settled = self.meta.tick;
         self.meta.tick += 1;
         self.records.update(prefix, staged, counter, &mut |held| {
             held.settled = Some(settled);
         });
         self.meta.dirty = true;
-        // A record pending past the refused one stood on it, and its own entry can bring the
-        // refused events into the canonical frontier, whose text is then not the canonical copy.
-        // Until then the frontier's text is the copy, so it is anchored there now.
-        if self.records.count() > 0 && self.meta.anchor.is_none() {
-            let text = self.copy_text(keys)?;
-            Copy::write(prefix.anchor.clone(), &text, staged);
-            self.meta.anchor = Some(self.meta.frontier.clone());
-        }
-        Ok(())
     }
 
     /// With nothing pending the overlay is the canonical state, and the events' only use,
@@ -999,7 +968,6 @@ impl Text {
         self.meta.frontier = Vec::new();
         self.records.clear(prefix, staged);
         self.own.clear();
-        self.unanchor(prefix, staged);
         self.meta.root = self.meta.count;
         self.meta.dirty = false;
         self.view = Branch::rooted(Chars::new(text), Vec::new(), self.meta.root);
@@ -1051,7 +1019,7 @@ impl Text {
             if let (Some(writer), Some((of, counter))) = (author, entry.head_of) {
                 if of == writer && self.archive(keys, prefix, &mut page, counter)? {
                     own.push(counter);
-                    self.leave(keys, prefix, &mut page, counter)?;
+                    self.leave(prefix, &mut page, counter);
                 }
             }
             let mut changes = Vec::with_capacity(entry.ops.len());
@@ -1288,7 +1256,6 @@ impl Text {
         self.meta.root = count;
         // The events stood on the generation this replaces.
         staged.range(prefix.events.clone(), Prefix::end(&prefix.events));
-        self.unanchor(prefix, staged);
         self.starts.clear();
         self.fresh.clear();
         self.meta.next = 0;

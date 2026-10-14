@@ -121,11 +121,6 @@ pub(crate) struct Meta {
     pub(crate) dirty: bool,
     /// The scalars of the snapshot the field's events stand on: what their empty version holds.
     pub(crate) root: u32,
-    /// A plain text's anchor: a version whose text, the events' at that version, is kept beside
-    /// the field, set when a refusal leaves records pending (§2.8) and dropped at the next
-    /// re-root. From then on the events' text at the canonical frontier need not be the canonical
-    /// copy, so a reopened field renders its overlay forward from the anchor.
-    pub(crate) anchor: Option<Vec<Lv>>,
 }
 
 impl Meta {
@@ -146,7 +141,6 @@ impl Meta {
             count: 0,
             dirty: false,
             root: 0,
-            anchor: None,
         }
     }
 
@@ -173,12 +167,6 @@ impl Meta {
         out.u32(self.count);
         out.bool(self.dirty);
         out.u32(self.root);
-        out.option(self.anchor.as_ref(), &mut |out, version| {
-            out.count(version.len());
-            for lv in version {
-                out.u32(*lv);
-            }
-        });
         out.finish()
     }
 
@@ -202,13 +190,6 @@ impl Meta {
         let count = reader.u32()?;
         let dirty = reader.bool()?;
         let root = reader.u32()?;
-        let anchor = reader.option(&mut |reader| {
-            let mut version = Vec::new();
-            for _ in 0..reader.count()? {
-                version.push(reader.u32()?);
-            }
-            Ok(version)
-        })?;
         reader.finish()?;
         Ok(Self {
             kind,
@@ -226,7 +207,6 @@ impl Meta {
             count,
             dirty,
             root,
-            anchor,
         })
     }
 

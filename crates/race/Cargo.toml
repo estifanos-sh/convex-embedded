@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "The merge trace race: editing traces replayed through the merge engine beside the published text CRDTs, for `tool bench --race merge` alone"
+description = "The merge trace race: editing traces replayed through the sequenced protocol's merge beside the published text CRDTs, for `tool bench --race merge` alone"
 
 [lints]
 workspace = true
@@ -15,19 +15,21 @@ doctest = false
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
-merge = { workspace = true }
-thiserror = { workspace = true }
+jumprope = { workspace = true }
+sequence = { workspace = true }
 value = { workspace = true }
 
-# The engines the race runs ours beside, and the sequenced protocol's device value (a rope);
-# only the native race example links them.
+# jumprope seeds its skip lists from getrandom 0.2, which a wasm32-unknown-unknown module reaches
+# only through a custom backend: the page's `crypto.getRandomValues` (`src/wasm.rs`).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom02 = { workspace = true, features = ["custom"] }
+
+# The engines the race runs ours beside; only the native race example links them.
 [dev-dependencies]
 automerge = { workspace = true }
 diamond-types = { workspace = true }
 heap = { workspace = true }
-jumprope = { workspace = true }
 lsm = { workspace = true }
 loro = { workspace = true }
 serde_json = { workspace = true }
-sequence = { workspace = true }
 yrs = { workspace = true }

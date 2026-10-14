@@ -1,6 +1,7 @@
 //! The browser race's entry: a C ABI over one field. Text crosses as UTF-8 in buffers the page
 //! allocates; a save or a text lands in one result buffer the page reads through `race_result`.
-//! Every call answers a length or byte count, or -1 when the field refused.
+//! Every call answers a length or byte count, or -1 when the field refused. The page supplies the
+//! entropy a rope seeds its skip list from as the import `env.race_entropy`.
 
 use std::cell::RefCell;
 
@@ -10,6 +11,24 @@ thread_local! {
     static FIELD: RefCell<Option<Ours>> = const { RefCell::new(None) };
     static RESULT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
+
+#[link(wasm_import_module = "env")]
+unsafe extern "C" {
+    /// Fills `length` bytes at `pointer` from `crypto.getRandomValues`.
+    fn race_entropy(pointer: *mut u8, length: usize);
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "getrandom's custom backend has its signature"
+)]
+fn entropy(bytes: &mut [u8]) -> Result<(), getrandom02::Error> {
+    // SAFETY: `bytes` is valid for its length, which is all the page writes.
+    unsafe { race_entropy(bytes.as_mut_ptr(), bytes.len()) };
+    Ok(())
+}
+
+getrandom02::register_custom_getrandom!(entropy);
 
 /// # Safety
 /// `pointer` is valid for `length` bytes.
@@ -59,7 +78,7 @@ pub(crate) extern "C" fn race_close() {
     RESULT.with_borrow_mut(|result| *result = Vec::new());
 }
 
-/// Authors one patch as one group; answers its frame's bytes.
+/// Sequences one patch against the head; answers its feed entry's bytes.
 ///
 /// # Safety
 /// `pointer` is valid for `length` bytes of UTF-8.
@@ -77,8 +96,9 @@ pub(crate) unsafe extern "C" fn race_apply(
     FIELD.with_borrow_mut(|field| {
         field
             .as_mut()
-            .and_then(|field| field.apply(index as usize, remove as usize, insert).ok())
-            .and_then(|written| i32::try_from(written).ok())
+            .and_then(|field| {
+                i32::try_from(field.apply(index as usize, remove as usize, insert)).ok()
+            })
             .unwrap_or(-1)
     })
 }
@@ -98,13 +118,11 @@ pub(crate) unsafe extern "C" fn race_load(pointer: *const u8, length: usize) -> 
     // SAFETY: the caller's contract.
     let saved = unsafe { bytes(pointer, length) };
     FIELD.with_borrow_mut(|field| {
-        *field = None;
-        match Ours::load(saved) {
-            Ok(loaded) => {
-                *field = Some(loaded);
-                0
-            }
-            Err(_) => -1,
+        *field = Ours::load(saved);
+        if field.is_some() {
+            0
+        } else {
+            -1
         }
     })
 }

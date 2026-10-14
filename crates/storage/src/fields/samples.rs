@@ -81,13 +81,6 @@ impl Samples {
             }
             Table::FieldRecords => Self::record(keys),
             Table::FieldPending => Self::pending(keys),
-            Table::FieldAnchor => {
-                let prefix = Self::prefix(keys, "body")?;
-                let mut staged = Writes::default();
-                Copy::write(prefix.anchor, "héllo", &mut staged);
-                staged.apply(keys);
-                Ok(())
-            }
             Table::FieldState | Table::FieldRows | Table::FieldBases => Self::whole(keys, table),
             Table::FieldPins => keys.field_pin_write(IDENTITY, "body", Some(7)),
             Table::FieldReplica => {
@@ -126,7 +119,6 @@ impl Samples {
                 meta.count = 12;
                 meta.dirty = true;
                 meta.root = 6;
-                meta.anchor = Some(vec![2, 4]);
             }
             keys.write(prefix.meta, meta.encode());
         }

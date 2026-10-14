@@ -1,64 +1,20 @@
-//! An editing trace replayed through the merge engine as a device writes a collaborative text:
-//! each patch is one mutation, so one group, authored the way `MergeField::author_plan` authors
-//! it (`crates/storage/src/field/state.rs`). The patch's removed scalars and the scalar it inserts
-//! after are located on the field's engine, as the device's text diff locates them; the group is
-//! authored through [`Author`] over the field's [`AuthorHistory`], decoded, admitted and applied,
-//! and its frame kept beside the engine. A save is those frames, each after its length, as a
-//! field's checkpoint is; a load decodes them and delivers each as trusted, as a hydration does.
-//! A patch past the scalars one command may name (a paste in `rustcode`) is split across commands
-//! of its group, where a device would refuse it `limitExceeded`.
+//! An editing trace replayed through the sequenced protocol's merge (`crates/sequence`) as the
+//! deployment sequences a device's text records: each patch its events standing on the one before,
+//! appended to the field's log and merged into its branch by Eg-walker's partial replay. A patch's
+//! update is the feed entry a reader applies for it (`arch/protocol.md` §3.3); a save is the
+//! field's text, which a replica installs as a snapshot's root.
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
-use std::sync::Arc;
+use jumprope::JumpRope;
+use sequence::{Branch, Event, Log, Lv};
 
-use merge::engine::Later;
-use merge::protocol::{Address, ContainerKind};
-use merge::token::PositionAffinity;
-use merge::{decode_group, Author, AuthorHistory, Engine, GroupHeader};
-
-const ACTOR: [u8; 16] = [0xaa; 16];
-const LINEAGE: [u8; 32] = [0x3c; 32];
-const SEED: [u8; 16] = [0x5e; 16];
-
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error("the patch names index {0} past the text")]
-    Index(usize),
-    #[error("the group cannot be authored: {0:?}")]
-    Encode(merge::EncodeError),
-    #[error("the group's frame does not decode: {0:?}")]
-    Wire(merge::WireError),
-    #[error("the engine did not apply the group it authored")]
-    Refused,
-    #[error("a saved field is truncated")]
-    Truncated,
-}
-
-impl From<merge::EncodeError> for Error {
-    #[cold]
-    #[inline(never)]
-    fn from(error: merge::EncodeError) -> Self {
-        Self::Encode(error)
-    }
-}
-
-impl From<merge::WireError> for Error {
-    #[cold]
-    #[inline(never)]
-    fn from(error: merge::WireError) -> Self {
-        Self::Wire(error)
-    }
-}
-
-/// One text field and its one writer.
+/// One text field: its log and the branch its merges keep.
 pub struct Ours {
-    engine: Engine,
-    /// Built on the first edit, as a field builds it: a loaded field nobody writes never pays.
-    history: Option<Arc<AuthorHistory>>,
-    frames: Vec<Arc<[u8]>>,
-    counter: u64,
+    pub log: Log<char>,
+    pub branch: Branch<JumpRope>,
+    entry: Vec<u8>,
 }
 
 impl Default for Ours {
@@ -70,130 +26,93 @@ impl Default for Ours {
 impl Ours {
     #[must_use]
     pub fn new() -> Self {
+        Self::rooted(JumpRope::new())
+    }
+
+    /// A field whose log stands on `content`, as on a snapshot's root.
+    #[must_use]
+    pub fn rooted(content: JumpRope) -> Self {
         Self {
-            engine: Engine::new(ContainerKind::Text, SEED).scoped(LINEAGE),
-            history: None,
-            frames: Vec::new(),
-            counter: 0,
+            log: Log::new(),
+            branch: Branch::new(content, Vec::new()),
+            entry: Vec::with_capacity(64),
         }
     }
 
-    /// Author one patch, `remove` scalars at `index` and then `insert` there, as one group;
-    /// answers the bytes of the group's frame, what a push carries for it.
-    pub fn apply(&mut self, index: usize, remove: usize, insert: &str) -> Result<usize, Error> {
-        let header = GroupHeader {
-            lineage: LINEAGE,
-            actor: ACTOR,
-            counter: self.counter,
-            context_root: self.engine.context_root(),
-            witness: self.engine.context_witness(&ACTOR),
-        };
-        let history = self.history.get_or_insert_with(|| {
-            let groups: Vec<_> = self
-                .frames
-                .iter()
-                .filter_map(|frame| decode_group(frame).ok())
-                .collect();
-            Arc::new(AuthorHistory::from_groups(&groups))
-        });
-        let source: Arc<dyn merge::AuthorSource> = history.clone();
-        let mut author = Author::new(header, ContainerKind::Text, source)?;
-        let text = self.engine.materialized();
+    /// Append one patch, `remove` chars at `index` and then `insert` there, as events standing
+    /// on `parents`; answers the frontier after them.
+    pub fn push(&mut self, parents: Vec<Lv>, index: usize, remove: usize, insert: &str) -> Vec<Lv> {
+        let at = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+        let mut parents = parents;
         if remove > 0 {
-            let scalars: Vec<_> = text
-                .text_scalars(Address::Root, index)
-                .ok_or(Error::Index(index))?
-                .take(remove)
-                .map(|scalar| scalar.scalar_id)
-                .collect();
-            if scalars.len() != remove {
-                return Err(Error::Index(index + remove));
-            }
-            for run in scalars.chunks(value::Limits::INSERTION_SCALARS) {
-                author.text_retract(None, run)?;
-            }
+            let deleted = Event::Delete {
+                pos: at(index),
+                len: at(remove),
+                forward: true,
+                content: Vec::new(),
+            };
+            parents = vec![self.log.push(&parents, deleted) + at(remove) - 1];
         }
         if !insert.is_empty() {
-            let position = if index == 0 {
-                author.position_capture(None, None, 0, PositionAffinity::Left)?
-            } else {
-                let before = text
-                    .text_scalar_at(Address::Root, index - 1)
-                    .flatten()
-                    .ok_or(Error::Index(index))?;
-                author.position_relative_scalar(None, &before.scalar_id, PositionAffinity::Left)?
+            let content: Vec<char> = insert.chars().collect();
+            let len = at(content.len());
+            let inserted = Event::Insert {
+                pos: at(index),
+                content,
             };
-            let mut position = position;
-            let mut rest = insert;
-            while !rest.is_empty() {
-                let cut = rest
-                    .char_indices()
-                    .nth(value::Limits::INSERTION_SCALARS)
-                    .map_or(rest.len(), |(at, _)| at);
-                let (chunk, after) = rest.split_at(cut);
-                let inserted = author.text_insert_at(None, &position, chunk)?;
-                if !after.is_empty() {
-                    let last = inserted.scalars.last().ok_or(Error::Index(index))?;
-                    position =
-                        author.position_relative_scalar(None, last, PositionAffinity::Left)?;
-                }
-                rest = after;
-            }
+            parents = vec![self.log.push(&parents, inserted) + len - 1];
         }
-        let frame: Arc<[u8]> = author.finish()?.frame().into();
-        let group = Arc::new(decode_group(&frame)?);
-        let history = Arc::make_mut(
-            self.history
-                .get_or_insert_with(|| Arc::new(AuthorHistory::from_groups([]))),
-        );
-        for operation in &group.operations {
-            history.record(operation);
-        }
-        let id = group.id;
-        self.engine.deliver_shared(group, false, Later::default());
-        if !self.engine.applied(&id) {
-            return Err(Error::Refused);
-        }
-        self.counter += 1;
-        let bytes = frame.len();
-        self.frames.push(frame);
-        Ok(bytes)
+        parents
     }
 
-    /// The field as a checkpoint holds it: every frame after its length.
+    /// Merge every event of `version` the branch lacks.
+    pub fn merge(&mut self, version: &[Lv]) {
+        self.branch.merge(&self.log, version);
+    }
+
+    /// Sequence one patch against the head; answers the bytes of its feed entry.
+    pub fn apply(&mut self, index: usize, remove: usize, insert: &str) -> usize {
+        let version = self.push(self.branch.version.clone(), index, remove, insert);
+        self.merge(&version);
+        self.entry.clear();
+        Self::entry(index, remove, insert, &mut self.entry);
+        self.entry.len()
+    }
+
+    /// The entry a reader applies (§3.3): replica index, counter delta, base delta, then the op.
+    pub fn entry(index: usize, remove: usize, insert: &str, out: &mut Vec<u8>) {
+        let length = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
+        value::Writer::varint(out, 0);
+        value::Writer::varint(out, 1);
+        value::Writer::varint(out, 0);
+        let inserted = !insert.is_empty();
+        value::Writer::varint(
+            out,
+            value::Writer::zigzag(i64::try_from(index).unwrap_or(i64::MAX)),
+        );
+        value::Writer::varint(out, (length(remove) << 1) | u64::from(inserted));
+        if inserted {
+            value::Writer::varint(out, length(insert.len()));
+            out.extend_from_slice(insert.as_bytes());
+        }
+    }
+
+    /// The field as a snapshot holds it: its text.
     #[must_use]
     pub fn save(&self) -> Vec<u8> {
-        let mut saved = Vec::with_capacity(self.frames.iter().map(|frame| frame.len() + 4).sum());
-        for frame in &self.frames {
-            let length = u32::try_from(frame.len()).unwrap_or(u32::MAX);
-            saved.extend_from_slice(&length.to_le_bytes());
-            saved.extend_from_slice(frame);
-        }
-        saved
+        self.text().into_bytes()
     }
 
-    /// The field a save holds, its frames delivered as a hydration delivers verified ones.
-    pub fn load(mut saved: &[u8]) -> Result<Self, Error> {
-        let mut ours = Self::new();
-        while !saved.is_empty() {
-            let (length, rest) = saved.split_first_chunk::<4>().ok_or(Error::Truncated)?;
-            let length = usize::try_from(u32::from_le_bytes(*length)).unwrap_or(usize::MAX);
-            let (frame, rest) = rest.split_at_checked(length).ok_or(Error::Truncated)?;
-            let group = Arc::new(decode_group(frame)?);
-            ours.engine.deliver_shared(group, true, Later::default());
-            ours.frames.push(frame.into());
-            ours.counter += 1;
-            saved = rest;
-        }
-        Ok(ours)
+    /// The field a save holds, its text the root its log stands on; none when it is not UTF-8.
+    #[must_use]
+    pub fn load(saved: &[u8]) -> Option<Self> {
+        let text = std::str::from_utf8(saved).ok()?;
+        Some(Self::rooted(JumpRope::from(text)))
     }
 
     /// The text the field renders.
     #[must_use]
     pub fn text(&self) -> String {
-        self.engine
-            .materialized()
-            .text_string(Address::Root)
-            .unwrap_or_default()
+        self.branch.content.to_string()
     }
 }

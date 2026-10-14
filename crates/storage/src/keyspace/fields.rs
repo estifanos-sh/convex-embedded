@@ -9,8 +9,6 @@
 //!   whole, `[FieldRows]…[seq]` → each canonical entry since the oldest base a pending record
 //!   stands on, `[FieldBases]…[seq]` → the canonical state at each such base;
 //! - records: `[FieldPending]…[counter]` → one of this replica's records as the field keeps it;
-//! - anchor (a plain text whose prediction may part): `[FieldAnchor]…[chunk key]` → the events'
-//!   text at the version the meta names, in the copy's chunks;
 //!
 //! and per identity, the replica's records not yet resolved, `[FieldRecords][counter]`, the
 //! replica itself, `[FieldReplica]`, and each field's pin as the deployment took it,
@@ -66,7 +64,6 @@ impl Keys<'_> {
             rows: at(Table::FieldRows)?,
             bases: at(Table::FieldBases)?,
             pending: at(Table::FieldPending)?,
-            anchor: at(Table::FieldAnchor)?,
         })
     }
 

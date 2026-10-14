@@ -6,11 +6,10 @@
 //! `updateMs` and `updateBytes`, a second replay that also encodes each transaction's update, the
 //! bytes a peer is sent for it; `residentBytes`, the heap the document holds once the first
 //! replay ends, counted by the allocator; `saveMs` and `saveBytes`, encoding the whole document;
-//! and `loadMs`, decoding that save into a fresh document and reading its text. Ours authors a
-//! group's frame as it applies, so its one replay is both. Every replay and load is checked
-//! against the trace's final text.
+//! and `loadMs`, decoding that save into a fresh document and reading its text. Every replay and
+//! load is checked against the trace's final text.
 //!
-//! A concurrent trace (Eg-walker's `kind: "concurrent"` format) is replayed by the walker alone:
+//! A concurrent trace (Eg-walker's `kind: "concurrent"` format) is replayed by ours alone:
 //! each transaction sequenced against the head as the deployment sequences a record, then the
 //! field loaded from its log, the two checked to converge.
 
@@ -98,9 +97,8 @@ trait Subject: Sized {
     }
 }
 
-/// A walker field's heap, its event source counted apart: `live` and `peak` are the branch and
-/// its replay, what a device keeps resident; `source` is the log, which a device keeps in its
-/// store.
+/// Our field's heap, its event source counted apart: `live` and `peak` are the branch and its
+/// replay, what a device keeps resident; `source` is the log, which a device keeps in its store.
 #[derive(Clone, Copy, Debug, Default)]
 struct Resident {
     live: i64,
@@ -108,83 +106,37 @@ struct Resident {
     source: i64,
 }
 
-/// A walker's field: its log, the branch merges keep, and the heap each holds.
+/// Our field (`race::Ours`) and the heap its log and its branch each hold.
 struct Field {
-    log: sequence::Log<char>,
-    branch: sequence::Branch<jumprope::JumpRope>,
+    ours: race::Ours,
     resident: Resident,
 }
 
 impl Field {
-    fn new(content: jumprope::JumpRope) -> Self {
+    fn new(ours: race::Ours) -> Self {
         Self {
-            log: sequence::Log::new(),
-            branch: sequence::Branch::new(content, Vec::new()),
+            ours,
             resident: Resident::default(),
         }
     }
 
-    /// Append the edit `edit` builds on `parents`; answers its last event.
-    fn push(
-        &mut self,
-        parents: &[sequence::Lv],
-        edit: impl FnOnce() -> sequence::Event<char>,
-    ) -> sequence::Lv {
-        let (usage, last) = HEAP.measure(|| {
-            let edit = edit();
-            let len = edit.len();
-            self.log.push(parents, edit) + len - 1
+    /// Append `patch` standing on `parents`; answers the frontier after it.
+    fn push(&mut self, parents: Vec<sequence::Lv>, patch: &Patch) -> Vec<sequence::Lv> {
+        let (usage, version) = HEAP.measure(|| {
+            self.ours
+                .push(parents, patch.index, patch.remove, &patch.insert)
         });
         self.resident.source += usage.live;
-        last
+        version
     }
 
     fn merge(&mut self, version: &[sequence::Lv]) {
-        let (usage, ()) = HEAP.measure(|| {
-            self.branch.merge(&self.log, version);
-        });
+        let (usage, ()) = HEAP.measure(|| self.ours.merge(version));
         let resident = &mut self.resident;
         resident.peak = resident
             .peak
             .max(u64::try_from(resident.live).unwrap_or(0) + usage.peak);
         resident.live += usage.live;
-    }
-}
-
-struct Ours(race::Ours);
-
-impl Subject for Ours {
-    const NAME: &'static str = "ours";
-    const ENCODES: bool = true;
-
-    fn new() -> Self {
-        Self(race::Ours::new())
-    }
-
-    fn apply(&mut self, patch: &Patch) {
-        self.update(patch);
-    }
-
-    fn update(&mut self, patch: &Patch) -> usize {
-        match self.0.apply(patch.index, patch.remove, &patch.insert) {
-            Ok(bytes) => bytes,
-            Err(error) => panic!("ours refused a patch: {error}"),
-        }
-    }
-
-    fn save(&self) -> Vec<u8> {
-        self.0.save()
-    }
-
-    fn load(saved: &[u8]) -> Self {
-        match race::Ours::load(saved) {
-            Ok(ours) => Self(ours),
-            Err(error) => panic!("ours refused its save: {error}"),
-        }
-    }
-
-    fn text(&self) -> String {
-        self.0.text()
     }
 }
 
@@ -521,23 +473,6 @@ impl Sequenced {
         string(&patch.insert, out);
     }
 
-    /// The entry a reader applies (§3.3): replica index, counter delta, base delta, then the op.
-    fn entry(patch: &Patch, out: &mut Vec<u8>) {
-        varint(0, out);
-        varint(1, out);
-        varint(0, out);
-        let inserted = patch.insert.chars().count();
-        varint(
-            value::Writer::zigzag(i64::try_from(patch.index).unwrap_or(i64::MAX)),
-            out,
-        );
-        varint((length(patch.remove) << 1) | u64::from(inserted > 0), out);
-        if inserted > 0 {
-            varint(length(patch.insert.len()), out);
-            out.extend_from_slice(patch.insert.as_bytes());
-        }
-    }
-
     fn edit(&mut self, patch: &Patch) {
         if patch.remove > 0 {
             self.value.remove(patch.index..patch.index + patch.remove);
@@ -593,7 +528,7 @@ impl Sequenced {
             positional += out.len() - before;
             let record = out.len();
             out.clear();
-            Self::entry(patch, &mut out);
+            race::Ours::entry(patch.index, patch.remove, &patch.insert, &mut out);
             entries += out.len();
             pending += record + out.len();
             let start = base
@@ -687,7 +622,7 @@ impl Sequenced {
             out.clear();
             Self::header(seq, &mut out);
             Self::positional(patch, &mut out);
-            Self::entry(patch, &mut out);
+            race::Ours::entry(patch.index, patch.remove, &patch.insert, &mut out);
             let mut batch = lsm::Batch::new();
             batch.write(seq.to_be_bytes().to_vec(), out.clone());
             if let Err(error) = engine.commit(batch, false) {
@@ -780,43 +715,26 @@ impl Subject for Sequenced {
 
 /// The sequenced protocol's merge (`crates/sequence`): each patch an event standing on the one
 /// before, merged into the field's branch by Eg-walker's partial replay, as the deployment
-/// sequences a record against the head. Its update is the feed entry (`Sequenced::entry`).
-struct Walking {
+/// sequences a record against the head. Its update is the feed entry (`race::Ours::entry`).
+struct Ours {
     field: Field,
     out: Vec<u8>,
 }
 
-impl Walking {
+impl Ours {
     fn edit(&mut self, patch: &Patch) {
-        let at = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
-        let field = &mut self.field;
-        let mut parents = field.branch.version.clone();
-        if patch.remove > 0 {
-            let deleted = || sequence::Event::Delete {
-                pos: at(patch.index),
-                len: at(patch.remove),
-                forward: true,
-                content: Vec::new(),
-            };
-            parents = vec![field.push(&parents, deleted)];
-        }
-        if !patch.insert.is_empty() {
-            let inserted = || sequence::Event::Insert {
-                pos: at(patch.index),
-                content: patch.insert.chars().collect(),
-            };
-            parents = vec![field.push(&parents, inserted)];
-        }
-        field.merge(&parents);
+        let parents = self.field.ours.branch.version.clone();
+        let version = self.field.push(parents, patch);
+        self.field.merge(&version);
     }
 }
 
-impl Subject for Walking {
-    const NAME: &'static str = "walker";
+impl Subject for Ours {
+    const NAME: &'static str = "ours";
 
     fn new() -> Self {
         Self {
-            field: Field::new(jumprope::JumpRope::new()),
+            field: Field::new(race::Ours::new()),
             out: Vec::with_capacity(64),
         }
     }
@@ -828,26 +746,26 @@ impl Subject for Walking {
     fn update(&mut self, patch: &Patch) -> usize {
         self.edit(patch);
         self.out.clear();
-        Sequenced::entry(patch, &mut self.out);
+        race::Ours::entry(patch.index, patch.remove, &patch.insert, &mut self.out);
         self.out.len()
     }
 
     fn save(&self) -> Vec<u8> {
-        self.field.branch.content.to_string().into_bytes()
+        self.field.ours.save()
     }
 
     fn load(saved: &[u8]) -> Self {
-        let Ok(text) = std::str::from_utf8(saved) else {
-            panic!("walker's save is not UTF-8");
+        let Some(ours) = race::Ours::load(saved) else {
+            panic!("ours's save is not UTF-8");
         };
         Self {
-            field: Field::new(jumprope::JumpRope::from(text)),
+            field: Field::new(ours),
             out: Vec::new(),
         }
     }
 
     fn text(&self) -> String {
-        self.field.branch.content.to_string()
+        self.field.ours.text()
     }
 
     fn resident(&self) -> Option<Resident> {
@@ -904,9 +822,8 @@ impl Concurrent {
     fn race(&self) -> Json {
         let started = Instant::now();
         let (usage, (field, apply, events)) = HEAP.measure(|| {
-            let mut field = Field::new(jumprope::JumpRope::new());
+            let mut field = Field::new(race::Ours::new());
             let mut lasts: Vec<Vec<sequence::Lv>> = Vec::new();
-            let at = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
             let started = Instant::now();
             for (named, patches) in &self.txns {
                 let union: Vec<sequence::Lv> = named
@@ -916,41 +833,27 @@ impl Concurrent {
                     .copied()
                     .collect();
                 let mut parents = if named.len() > 1 {
-                    field.log.history().dominators(&union)
+                    field.ours.log.history().dominators(&union)
                 } else {
                     union
                 };
                 for patch in patches {
-                    if patch.remove > 0 {
-                        let deleted = || sequence::Event::Delete {
-                            pos: at(patch.index),
-                            len: at(patch.remove),
-                            forward: true,
-                            content: Vec::new(),
-                        };
-                        parents = vec![field.push(&parents, deleted)];
-                    }
-                    if !patch.insert.is_empty() {
-                        let inserted = || sequence::Event::Insert {
-                            pos: at(patch.index),
-                            content: patch.insert.chars().collect(),
-                        };
-                        parents = vec![field.push(&parents, inserted)];
-                    }
+                    parents = field.push(parents, patch);
                 }
                 field.merge(&parents);
                 lasts.push(parents);
             }
-            let events = field.log.graph().next();
+            let events = field.ours.log.graph().next();
             (field, milliseconds(started), events)
         });
         let loading = Instant::now();
         let mut outs = Vec::new();
-        let loaded = sequence::Branch::checkout(&field.log, jumprope::JumpRope::new(), &mut outs);
+        let loaded =
+            sequence::Branch::checkout(&field.ours.log, jumprope::JumpRope::new(), &mut outs);
         let load = milliseconds(loading);
-        let text = field.branch.content.to_string();
+        let text = field.ours.text();
         let row = json!({
-            "engine": Walking::NAME,
+            "engine": Ours::NAME,
             "trace": self.name,
             "host": "native",
             "patches": events,
@@ -971,7 +874,7 @@ impl Concurrent {
         eprintln!(
             "{} {}: {:.3} µs/event, {:.1} s in all",
             self.name,
-            Walking::NAME,
+            Ours::NAME,
             apply * 1_000.0 / f64::from(events.max(1)),
             started.elapsed().as_secs_f64()
         );
@@ -1085,7 +988,6 @@ fn run(arguments: &[String]) -> Result<(), Failure> {
         rows.push(race::<Loro>(&trace)?);
         rows.push(race::<Yrs>(&trace)?);
         rows.push(race::<Automerge>(&trace)?);
-        rows.push(race::<Ours>(&trace)?);
         let mut sequenced = race::<Sequenced>(&trace)?;
         if let (Json::Object(row), Json::Object(detail)) =
             (&mut sequenced, Sequenced::detail(&trace))
@@ -1093,7 +995,7 @@ fn run(arguments: &[String]) -> Result<(), Failure> {
             row.extend(detail);
         }
         rows.push(sequenced);
-        rows.push(race::<Walking>(&trace)?);
+        rows.push(race::<Ours>(&trace)?);
     }
     let report = json!({ "host": "native", "rows": rows });
     fs::write(out, report.to_string()).map_err(|error| format!("{out}: {error}"))

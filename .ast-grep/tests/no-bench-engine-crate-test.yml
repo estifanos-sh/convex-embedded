@@ -1,6 +1,6 @@
 id: no-bench-engine-crate
 valid:
-  - use merge::Engine;
+  - use sequence::Branch;
   - "fn loro() {}"
 invalid:
   - use loro::LoroDoc;

@@ -19,8 +19,10 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 /**
- * Our merge engine, built as the browser store's module is (`release-wasm`): each patch one group
- * authored, admitted and applied as a device's text field does (`crates/race`).
+ * The sequenced protocol's merge in Rust (`crates/sequence`), built as the browser store's module
+ * is (`release-wasm`): each patch an event standing on the one before, merged into the field's
+ * branch by Eg-walker's partial replay as the deployment sequences a record (`crates/race`). Its
+ * update is the feed entry a reader applies.
  */
 export class OursSubject implements Subject {
   readonly name = "ours";
@@ -31,11 +33,21 @@ export class OursSubject implements Subject {
   }
 
   static async open(): Promise<OursSubject> {
+    let memory: WebAssembly.Memory | undefined;
     const { instance } = await WebAssembly.instantiateStreaming(
       fetch(new URL("../../dist/race/race.wasm", import.meta.url)),
-      {},
+      {
+        env: {
+          race_entropy(pointer: number, length: number): void {
+            if (memory === undefined) throw new Error("ours asked for entropy before it opened");
+            crypto.getRandomValues(new Uint8Array(memory.buffer, pointer, length));
+          },
+        },
+      },
     );
-    return new OursSubject(instance.exports as unknown as Exports);
+    const exports = instance.exports as unknown as Exports;
+    memory = exports.memory;
+    return new OursSubject(exports);
   }
 
   reset(): void {

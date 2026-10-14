@@ -537,7 +537,6 @@ impl Txn<'_> {
                 &prefix.rows,
                 &prefix.bases,
                 &prefix.pending,
-                &prefix.anchor,
             ] {
                 keys.delete_range(range.clone(), Prefix::end(range));
             }

@@ -171,31 +171,6 @@ impl<'a> Reader<'a> {
         self.text().map(str::to_owned)
     }
 
-    /// A signed magnitude as [`Writer::magnitude`] spells it, of at most `most` bytes: its sign
-    /// and its big-endian bytes, a view of the message. A leading zero, a signed zero or a length
-    /// past `most` is a second spelling, refused.
-    pub fn magnitude(&mut self, most: usize) -> Result<(bool, &'a [u8]), Refusal> {
-        let start = self.at;
-        let descriptor = self.byte()?;
-        let negative = descriptor & 0x80 != 0;
-        let length = usize::from(descriptor & 0x7f);
-        if length > most {
-            self.at = start;
-            return self.fault(Fault::NonCanonical, "a magnitude within its bound");
-        }
-        let magnitude = self.take(length)?;
-        match magnitude.first() {
-            None if negative => {}
-            Some(0) => {}
-            _ => return Ok((negative, magnitude)),
-        }
-        self.at = start;
-        self.fault(
-            Fault::NonCanonical,
-            "a magnitude without a leading zero or a signed zero",
-        )
-    }
-
     pub fn tag(&mut self, variants: u64) -> Result<u64, Refusal> {
         let tag = self.u64()?;
         if tag < variants {

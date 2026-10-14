@@ -28,45 +28,12 @@ subviews!(RemotePage {
 
 subviews!(PageAttempt {});
 
-impl Remote<'_> {
-    #[doc(hidden)]
-    pub fn consumed_seq(&self) -> Result<i64, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            match txn
-                .driver
-                .keys(&mut |keys| keys.remote_seq_low(&identity))?
-            {
-                Some(commit_seq) if commit_seq > 0 => Ok(commit_seq - 1),
-                Some(_) => Err(StorageError::IncompatibleStore(
-                    "queued push envelope has no positive commit sequence".to_owned(),
-                )),
-                None => txn.commit_seq_high(),
-            }
-        })
-    }
-}
-
 impl Subscription<'_> {
     pub fn list(&self) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
             txn.driver
                 .keys(&mut |keys| keys.membership_subscriptions(&identity))
-        })
-    }
-
-    /// The subscriptions holding `table`'s row `server_document_id`, in order.
-    pub fn holding(
-        &self,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Vec<String>, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            txn.driver.keys(&mut |keys| {
-                keys.membership_row_subscriptions(&identity, table, server_document_id, usize::MAX)
-            })
         })
     }
 

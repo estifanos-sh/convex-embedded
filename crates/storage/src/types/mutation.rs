@@ -1,33 +1,9 @@
-use super::doc::{MergeFieldKind, RowChange};
+use super::doc::RowChange;
 
 /// A queued push.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueuedPush {
     pub push: super::push::Push,
-}
-
-impl MergeFieldKind {
-    /// The `merge` `RowChange` / `mergeOps` wire spelling.
-    #[must_use]
-    pub fn as_wire(self) -> &'static str {
-        match self {
-            MergeFieldKind::Text => "text",
-            MergeFieldKind::Count => "count",
-            MergeFieldKind::Doc => "doc",
-            MergeFieldKind::Set => "set",
-        }
-    }
-
-    #[must_use]
-    pub fn decode(value: &str) -> Option<MergeFieldKind> {
-        match value {
-            "text" => Some(MergeFieldKind::Text),
-            "count" => Some(MergeFieldKind::Count),
-            "doc" => Some(MergeFieldKind::Doc),
-            "set" => Some(MergeFieldKind::Set),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

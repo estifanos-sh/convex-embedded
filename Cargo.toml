@@ -1,7 +1,6 @@
 [workspace]
 resolver = "2"
 members = [
-  "crates/merge",
   "crates/storage",
   "crates/remote",
   "crates/node",
@@ -62,15 +61,14 @@ value = { path = "crates/value" }
 sequence = { path = "crates/sequence" }
 futures-channel = "0.3"
 futures-util = "0.3"
+getrandom02 = { version = "0.2", package = "getrandom" }
 getrandom04 = { version = "0.4", package = "getrandom" }
 heap = { path = "crates/heap" }
-imbl = "7"
 libc = "0.2"
 jni = { version = "0.22", default-features = false }
 jumprope = "1"
 loro = "1"
 lsm = { path = "crates/lsm" }
-merge = { path = "crates/merge" }
 napi = "3"
 napi-build = "2"
 napi-derive = "3"
@@ -93,14 +91,14 @@ codegen-units = 1
 strip = "symbols"
 
 # The shipped native addon and mobile libraries: one LTO unit across every crate, so dead code
-# across crate boundaries goes and hot calls into lsm and merge inline.
+# across crate boundaries goes and hot calls into lsm and sequence inline.
 [profile.release-native]
 inherits = "release"
 lto = "fat"
 
 # The browser module is built for size, but the crates every read and write runs through are built
 # for speed: fat LTO keeps each function's own optimization level, so they stay fast while std,
-# merge, remote and the root stay small. AGENTS.md "Size" has the measurement.
+# sequence, remote and the root stay small. AGENTS.md "Size" has the measurement.
 [profile.release-wasm]
 inherits = "release"
 lto = "fat"

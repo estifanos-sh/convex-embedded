@@ -1,7 +1,5 @@
 use std::collections::BTreeMap;
 
-use crate::{Fault, Refusal};
-
 /// The encoder of the call protocol: one buffer every value appends to, or, made by
 /// [`Writer::measure`], only the count of the bytes it would hold, so an encoding can be sized
 /// exactly before it is written.
@@ -21,15 +19,6 @@ impl Writer {
     pub fn with_capacity(bytes: usize) -> Self {
         Self {
             bytes: Vec::with_capacity(bytes),
-            measured: None,
-        }
-    }
-
-    /// A writer that appends to `bytes`, so an encoding lands after what they already hold.
-    #[must_use]
-    pub fn appending(bytes: Vec<u8>) -> Self {
-        Self {
-            bytes,
             measured: None,
         }
     }
@@ -111,25 +100,6 @@ impl Writer {
         (value | 1).bit_width().div_ceil(7) as usize
     }
 
-    /// A signed magnitude, as a count's sum and a merge integer are spelled: a descriptor byte of
-    /// sign and length, then that many big-endian bytes with no leading zero; zero is the
-    /// descriptor alone, unsigned. A magnitude past the 127 bytes a descriptor spells is refused.
-    pub fn magnitude(&mut self, negative: bool, magnitude: &[u8]) -> Result<(), Refusal> {
-        let magnitude = trimmed(magnitude);
-        let descriptor = descriptor(negative, magnitude, self.size())?;
-        self.push(descriptor);
-        self.extend(magnitude);
-        Ok(())
-    }
-
-    /// [`Self::magnitude`] appended to a buffer a codec builds itself.
-    pub fn signed(out: &mut Vec<u8>, negative: bool, magnitude: &[u8]) -> Result<(), Refusal> {
-        let magnitude = trimmed(magnitude);
-        out.push(descriptor(negative, magnitude, out.len())?);
-        out.extend_from_slice(magnitude);
-        Ok(())
-    }
-
     /// Bytes as they stand, with no length before them: a fixed-width field.
     pub fn raw(&mut self, bytes: &[u8]) {
         self.extend(bytes);
@@ -189,22 +159,5 @@ impl Writer {
             self.str(key);
             write(self, value);
         }
-    }
-}
-
-fn trimmed(magnitude: &[u8]) -> &[u8] {
-    let leading = magnitude.iter().take_while(|byte| **byte == 0).count();
-    &magnitude[leading..]
-}
-
-fn descriptor(negative: bool, magnitude: &[u8], at: usize) -> Result<u8, Refusal> {
-    match u8::try_from(magnitude.len()) {
-        Ok(0) => Ok(0),
-        Ok(length) if length <= 0x7f => Ok(if negative { 0x80 } else { 0 } | length),
-        _ => Err(Refusal {
-            at,
-            expected: "a magnitude within 127 bytes",
-            fault: Fault::Overflow,
-        }),
     }
 }
