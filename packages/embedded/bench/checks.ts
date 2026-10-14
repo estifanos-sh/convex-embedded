@@ -65,7 +65,8 @@ import { SearchCheck } from "./search";
  *
  * Every typist types at its own rate, drawn from 5–8 keystrokes a second with Poisson arrivals,
  * runs at a cursor that jumps with probability 1/20 and backspaces with probability 1/10, each
- * draw from a generator seeded by `EMBEDDED_CHECKS_SEED` (7 by default) and the device. Each
+ * draw from a generator seeded by `EMBEDDED_CHECKS_SEED` (7 by default) and the device; the
+ * deployment's own writer types at `EMBEDDED_CHECKS_HOSTED_RATE` keystrokes a second (6). Each
  * typed scalar is a marker of its own (a CJK ideograph naming its device and keystroke), so every
  * other device's watch sees when it arrived (`visible`: keystroke → shown on another device), and
  * the deployment's final text and the devices' archives say what became of it: kept as typed
@@ -98,6 +99,7 @@ const stores = env.EMBEDDED_LINEAR_STORES ?? join(process.cwd(), "node_modules/.
 const settleMs = Number(env.EMBEDDED_CHECKS_SETTLE_MS ?? 60_000);
 const drawSeed = Number(env.EMBEDDED_CHECKS_SEED ?? 7);
 const guardMs = Number(env.EMBEDDED_BENCH_GUARD_MS ?? 1_200_000);
+const hostedRate = Number(env.EMBEDDED_CHECKS_HOSTED_RATE ?? 6);
 
 /** How each check's devices type. */
 interface Spec {
@@ -695,7 +697,7 @@ async function parent(): Promise<void> {
       return bound <= 0 ? 0 : random % (bound + 1);
     };
     for (let at = 0; at < operations; at += 1) {
-      due += (-Math.log(1 - pick(999_999) / 1_000_000) * 1000) / 6;
+      due += (-Math.log(1 - pick(999_999) / 1_000_000) * 1000) / hostedRate;
       await new Promise((resolve) => setTimeout(resolve, Math.max(0, due - now())));
       if (pick(19) === 0) cursor = pick(length);
       cursor = Math.min(cursor, length);
