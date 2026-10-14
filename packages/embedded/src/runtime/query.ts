@@ -118,11 +118,13 @@ export interface QueryStore {
     Partial<Pick<DocSurface, "plan">> & {
       /**
        * The rows `ids` names, one answer for each id in its order, as the store reads them on the
-       * calling thread or a system table answers them.
+       * calling thread or a system table answers them, building the collaborative fields `merge`
+       * names (every one when `merge` is absent).
        */
       read(
         table: string,
         ids: readonly string[],
+        merge?: readonly string[],
       ): readonly (StoredDoc | undefined)[] | Promise<readonly (StoredDoc | undefined)[]>;
     };
 }
@@ -1256,7 +1258,9 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     if (this.searching !== undefined) return key;
     const rowId = key.at(-1);
     if (typeof rowId !== "string") return key;
-    const [row] = await this.store.doc.read(this.def.name, [rowId]);
+    // Only the row's index values decide where it stands: none of its collaborative fields is
+    // built, so a field the device holds as a manifest cannot refuse the read.
+    const [row] = await this.store.doc.read(this.def.name, [rowId], []);
     if (row === undefined) return key;
     const current = this.key(row, orderFields);
     const stands = orderFields.every(

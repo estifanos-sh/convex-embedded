@@ -881,7 +881,7 @@ export class Watch {
     const last =
       table === undefined || typeof id !== "string"
         ? undefined
-        : this.core.store.doc.read(table, [id])[0];
+        : this.core.store.doc.read(table, [id], [])[0];
     if (last === undefined) return undefined;
     const cursor = Cursor.at(
       read.scope,
