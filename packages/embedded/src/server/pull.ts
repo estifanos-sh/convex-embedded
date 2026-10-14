@@ -76,6 +76,7 @@ const pullReturnsValidator = v.union(
     heads: v.array(v.object({ seq: v.number(), own: v.bytes() })),
     seq: v.number(),
     capability: capabilityValidator,
+    kept: v.number(),
   }),
   v.object({ pages: v.array(v.bytes()), next: v.number(), done: v.boolean() }),
   watchedValidator,

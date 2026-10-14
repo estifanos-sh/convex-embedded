@@ -1228,12 +1228,26 @@ copy (`bases` of its whole text, written once the spans since the newest weigh a
 and level-L `spans` composing `copySpan` batches each), and any other kind's whole canonical state
 (`states`, written once the entries logged since the newest base weigh as much as it). Two bases are
 kept; the log is kept from the oldest, never past a queued record's `needs` (the oldest seq its
-placement reads) or an open snapshot's seq; any other kind's floor then stands on the newest base at
-or below it, which is kept with the log past it, so canonical state at every seq from the floor up
-is built. A batch collects the log pages, spans and bases below that floor as much as its meter
-leaves room for. A branch never loads below the floor: a writer's entry standing on an older base,
-or a record whose device fell behind it, stands on the floor's state, so a device naming its pending
-records wrongly changes only its own outcome, never what the sequencer can place. A plain text's visible tree is content-addressed
+placement reads), an open snapshot's seq, or the lowest pin a replica holds of the field; the floor
+then stands on the newest base at or below it (a text's copy base, any other kind's state), which is
+kept with the spans and log past it, so canonical state at every seq from the floor up is built. A
+batch collects the log pages, spans and bases below that floor as much as its meter leaves room for.
+
+A replica pins each field its device holds (`pins`, `component/sequenced/pins.ts`): every push
+carries, for each field whose pin the deployment holds otherwise, the lowest base among the
+device's unresolved records of the field, or the seq it holds the field at when it has none, so no
+record the device may still push, offline or behind a slow push, stands below it. The pins are a
+table of their own that only the replica's pushes write, and a batch reads them only below where
+its floor would move, so no push meets a batch. A pin moves only up, and only by an event, never by
+time: its device raises it once the feed's `kept` (the oldest seq the field keeps but for pins)
+passes it, a field leaving the device releases it, and a push of its writer answered `reclaimed`
+releases every pin of the writer. A first pin shows the capability a page or feed handed the
+device, so a replica pins only what was disclosed to it; a push takes as many pins as half of what
+it has left holds and answers how many, and the device carries the rest again. An offline replica
+so holds the floor where it left it: the field keeps the log, spans and bases written past its pin
+until it returns. A branch never loads below the floor: a writer's entry standing on an older base,
+or a record whose pin was released or never landed, stands on the floor's state, so a device naming
+its pending records wrongly changes only its own outcome, never what the sequencer can place. A plain text's visible tree is content-addressed
 pages (`treePages`, its top page inline in the head row): a batch writes the pages its records
 dirty and deletes the ones it supersedes, or queues them as `garbage` while a snapshot holds the
 tree, collected once the last hold closes. A snapshot hold (`snapshots`) is ended by an event,

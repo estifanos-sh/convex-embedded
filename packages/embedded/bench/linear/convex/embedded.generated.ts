@@ -206,6 +206,11 @@ export const embeddedManifest = {
       placement: "remote",
       visibility: "public",
     },
+    unpin: {
+      kind: "mutation",
+      placement: "remote",
+      visibility: "public",
+    },
   },
   storage: {
     copies: {

@@ -9,6 +9,7 @@ use crate::{
     codec::{Number, Object},
     fields::Fields,
     json::Json,
+    pull::Capability,
     sync::{SerializedArgs, Value},
     RemoteError, RemoteResult,
 };
@@ -274,16 +275,47 @@ fn ordinals<'a>(count: usize) -> Json<'a> {
     )
 }
 
+/// One field's pin a call carries (`server/batch.ts` `pins`): the seq every record the device may
+/// still push of the field stands at or above, and the capability that shows a page disclosed it
+/// to the device, which a first pin needs; no seq releases it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pin {
+    pub field: String,
+    pub seq: Option<u64>,
+    pub capability: Option<Capability>,
+}
+
+impl Pin {
+    fn json(&self) -> Json<'_> {
+        let mut out = vec![("field", Json::Text(&self.field))];
+        if let Some(seq) = self.seq {
+            out.push(("seq", Json::Owned(count(seq))));
+        }
+        if let Some(capability) = &self.capability {
+            out.push((
+                "capability",
+                Json::Object(vec![
+                    ("seq", Json::Owned(count(capability.seq))),
+                    ("cap", Json::Text(&capability.cap)),
+                ]),
+            ));
+        }
+        Json::Object(out)
+    }
+}
+
 /// A batch call's arguments: `embedded:push`'s `{ request }`, the replica's records in counter
 /// order, `acked`, the newest counter whose answer the device holds, through which the
-/// deployment retires its receipts, and `pending`, the replica's merged records still pending
-/// before the batch, which each field's `B` folds on with the batch's records before each one.
+/// deployment retires its receipts, `pending`, the replica's merged records still pending
+/// before the batch, which each field's `B` folds on with the batch's records before each one,
+/// and `pins`, the replica's pins the deployment holds otherwise.
 pub(crate) struct Batch<'a> {
     pub deployment: &'a str,
     pub replica: &'a ReplicaId,
     pub runtime: &'a RuntimeWireIdentity,
     pub acked: Option<u64>,
     pub pending: &'a [u64],
+    pub pins: &'a [Pin],
     pub records: Vec<Json<'a>>,
 }
 
@@ -306,6 +338,10 @@ impl<'a> Batch<'a> {
                             .map(|counter| Json::Owned(count(*counter)))
                             .collect(),
                     ),
+                ),
+                (
+                    "pins",
+                    Json::List(self.pins.iter().map(Pin::json).collect()),
                 ),
                 ("records", Json::List(self.records)),
             ]),
@@ -558,14 +594,18 @@ pub struct RecordAnswer {
 }
 
 impl RecordAnswer {
-    /// A batch call's answers, one per record it ran, in order.
-    pub fn decode_batch(value: Value) -> RemoteResult<Vec<Self>> {
-        let Value::Array(answers) = value else {
-            return Err(RemoteError::protocol(
-                "embedded:push batch answer is not a list",
-            ));
-        };
-        answers.into_iter().map(Self::decode).collect()
+    /// A batch call's answers, one per record it ran, in order, and how many of its pins the
+    /// deployment took, in order.
+    pub fn decode_batch(value: Value) -> RemoteResult<(Vec<Self>, usize)> {
+        let mut batch = Fields::exact(value, "batch answer", &["answers", "pinned"])?;
+        let answers = batch
+            .array("answers")?
+            .into_iter()
+            .map(Self::decode)
+            .collect::<RemoteResult<_>>()?;
+        let pinned = usize::try_from(batch.count("pinned")?)
+            .map_err(|_| RemoteError::protocol("batch answer: pinned past usize"))?;
+        Ok((answers, pinned))
     }
 
     pub fn decode(value: Value) -> RemoteResult<Self> {

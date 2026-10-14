@@ -499,6 +499,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           capability: { cap: string; seq: number };
           entries: Array<ArrayBuffer>;
           heads: Array<{ own: ArrayBuffer; seq: number }>;
+          kept: number;
           seq: number;
         },
         Name
@@ -565,6 +566,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           root: ArrayBuffer;
           seq: number;
         },
+        Name
+      >;
+      pin: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          identity?: string;
+          pins: Array<{
+            capability?: { cap: string; seq: number };
+            field: string;
+            seq?: number;
+          }>;
+          writer: ArrayBuffer;
+        },
+        number,
         Name
       >;
       prepare: FunctionReference<
@@ -764,6 +780,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           stored: number;
           written: number;
         },
+        Name
+      >;
+      unpin: FunctionReference<
+        "mutation",
+        "internal",
+        { replicaId: string },
+        null,
         Name
       >;
       write: FunctionReference<

@@ -48,6 +48,16 @@ export class Copy {
     return first?.seq;
   }
 
+  /** The seq and batch of the newest base at or below `seq`: where canonical(seq) starts. */
+  async under(seq: number): Promise<{ seq: number; batch: number } | undefined> {
+    const part = await this.db
+      .query("bases")
+      .withIndex("by_field_and_seq_and_part", (q) => q.eq("field", this.field).lte("seq", seq))
+      .order("desc")
+      .first();
+    return part === null ? undefined : { seq: part.seq, batch: part.batch };
+  }
+
   /** The newest base at or below `seq`, its parts read in the one range that finds it. */
   async #base(seq: number): Promise<{ seq: number; batch: number; text: string } | undefined> {
     const parts: Doc<"bases">[] = [];

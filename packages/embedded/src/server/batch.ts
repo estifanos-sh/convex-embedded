@@ -2,6 +2,7 @@ import { type Infer, v } from "convex/values";
 
 import { answerValidator } from "../component/sequenced/answers";
 import type { Envelope } from "../component/sequenced/claim";
+import { pinValidator } from "../component/sequenced/pins";
 import { basesValidator, readValidator } from "../component/sequenced/reads";
 import { revisionValidator } from "../contract/revision";
 import { decodeRecord } from "../sequence/op";
@@ -89,6 +90,12 @@ export const batchValidator = v.object({
    * on, with the batch's records before each record's own.
    */
   pending: v.array(v.number()),
+  /**
+   * The replica's pins it holds no longer as the deployment holds them, per field its device holds
+   * (`component/sequenced/pins.ts`): the lowest base among its unresolved records of the field, or
+   * the seq it holds the field at when it has none; a field it no longer holds, released.
+   */
+  pins: v.array(pinValidator),
   records: v.array(pushedValidator),
 });
 export type Batch = Infer<typeof batchValidator>;
@@ -99,6 +106,13 @@ export const recordAnswerValidator = v.object({
   rows: v.array(changeValidator),
 });
 export type RecordAnswer = Infer<typeof recordAnswerValidator>;
+
+/** A batch's answer: each record it ran, in order, and how many of its pins it took, in order. */
+export const batchAnswerValidator = v.object({
+  answers: v.array(recordAnswerValidator),
+  pinned: v.number(),
+});
+export type BatchAnswer = Infer<typeof batchAnswerValidator>;
 
 /** What a replicated mutation's replay carries under its reserved argument. */
 export const replayValidator = v.object({

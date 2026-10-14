@@ -590,7 +590,9 @@ impl RemoteDriver {
         let (waiting, refused) = self.rows.pending();
         let writes = &self.subscriptions.writes;
         Ok(RemotePending {
-            inflight: self.pushes.inflight(),
+            inflight: self.pushes.inflight()
+                + self.pushes.pinning()
+                + self.subscriptions.feeds.unpinned(),
             mutations: durable.mutations,
             refused,
             scope: waiting + writes.pending.len() + usize::from(writes.active.is_some()),
@@ -1137,7 +1139,7 @@ impl RemoteDriver {
         if !self.fenced {
             tick.merge(
                 self.pushes
-                    .dispatch(&mut self.session, &self.subscriptions.feeds)
+                    .dispatch(&mut self.session, &mut self.subscriptions.feeds)
                     .await?,
             );
         }

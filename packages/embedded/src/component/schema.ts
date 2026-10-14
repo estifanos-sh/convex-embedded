@@ -229,6 +229,20 @@ export default defineSchema({
     seq: v.number(),
   }).index("by_field_and_hex_and_counter", ["field", "hex", "counter"]),
   /**
+   * Each replica's pin of each field its device holds (`sequenced/pins.ts`): the seq every record
+   * the device may still push of the field stands at or above. A field's floor never passes the
+   * lowest. A table of its own, not the replica's admission row, so a batch reading the pins below
+   * its floor meets only a replica standing that far behind, never a push.
+   */
+  pins: defineTable({
+    field: v.string(),
+    /** The replica's writer, in hex. */
+    writer: v.string(),
+    seq: v.number(),
+  })
+    .index("by_writer_and_field", ["writer", "field"])
+    .index("by_field_and_seq", ["field", "seq"]),
+  /**
    * Each writer's admission (§P6): its cursor, its clock and the receipts above what its device
    * acknowledged. A replica's writer is its device's; a field's hosted writer has one too.
    */

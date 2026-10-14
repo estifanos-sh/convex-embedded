@@ -21,10 +21,11 @@ import { record as recordOf } from "../lib/record";
 import { Writer } from "../sequence/id";
 import {
   type Batch,
+  type BatchAnswer,
+  batchAnswerValidator,
   batchValidator,
   Envelopes,
   type RecordAnswer,
-  recordAnswerValidator,
   runtimeRequestValidator,
 } from "./batch";
 import { Heads } from "./heads";
@@ -101,18 +102,13 @@ export class Push {
   readonly mutation: RegisteredMutation<
     "public",
     { request: Request },
-    Promise<RecordAnswer[] | UploadAnswer | Opened | null>
+    Promise<BatchAnswer | UploadAnswer | Opened | null>
   >;
 
   constructor(private readonly installation: Installation) {
     this.mutation = mutationGeneric({
       args: { request: pushRequestValidator },
-      returns: v.union(
-        v.array(recordAnswerValidator),
-        uploadAnswerValidator,
-        openedValidator,
-        v.null(),
-      ),
+      returns: v.union(batchAnswerValidator, uploadAnswerValidator, openedValidator, v.null()),
       handler: async (ctx, { request }) => {
         switch (request.kind) {
           case "batch":
@@ -143,9 +139,11 @@ export class Push {
    * answers the records it ran and the device sends the rest in the next, so a batch splits at a
    * record boundary. The first record of a call that crosses a limit is refused `limitExceeded`,
    * since no fresher transaction would hold it. A record's run starts no nested call past what
-   * Convex reads before the call's handler (`Meter.guard`), so every crossing is typed.
+   * Convex reads before the call's handler (`Meter.guard`), so every crossing is typed. The
+   * replica's pins go first, under half of what the call has left; a reclaimed record releases
+   * every pin of its writer, whose device takes a fresh replica.
    */
-  private async batch(ctx: Ctx, request: Batch): Promise<RecordAnswer[]> {
+  private async batch(ctx: Ctx, request: Batch): Promise<BatchAnswer> {
     const { component, manifest } = this.installation;
     if (ReplicaId.decode(request.replicaId) === undefined) throw Push.#replicaIdRefused();
     const runtime = currentRuntime(request.runtime);
@@ -155,6 +153,8 @@ export class Push {
       Envelopes.of(deployment, replicaId, runtime.contractId, pushed),
     );
     const meter = new Meter(ctx);
+    const pinned = await this.#pin(ctx, writer, request, meter);
+    if (request.records.length === 0) return { answers: [], pinned };
     const prepared = await this.#prepare(ctx, request, writer, envelopes, meter);
     const answers: RecordAnswer[] = [];
     /** Whether the reads `prepare` read ahead hold: every record so far merged as authored. */
@@ -244,7 +244,27 @@ export class Push {
       }
       costliest = Meter.most(costliest, before, await meter.used());
     }
-    return answers;
+    if (answers.some((answer) => answer.outcome === "reclaimed"))
+      await ctx.runMutation(component.sequencer.unpin, { replicaId });
+    return { answers, pinned };
+  }
+
+  /** The batch's pins, as many as half of what the call has left holds, so its records keep the rest. */
+  async #pin(ctx: Ctx, writer: ArrayBuffer, request: Batch, meter: Meter): Promise<number> {
+    if (request.pins.length === 0) return 0;
+    const identity = await Identities.of(ctx);
+    return await ctx.runMutation(
+      this.installation.component.sequencer.pin,
+      { writer, pins: request.pins, ...(identity === undefined ? {} : { identity }) },
+      { transactionLimits: Push.#half(await meter.residual(Meter.SETTLE)) },
+    );
+  }
+
+  /** Half of each limit `left` names. */
+  static #half(this: void, left: Usage): { [limit: string]: number } {
+    return Object.fromEntries(
+      Object.entries(left).map(([limit, held]) => [limit, Math.floor(held / 2)]),
+    );
   }
 
   /**
@@ -267,10 +287,7 @@ export class Push {
       ),
       bases: pushed.bases,
     }));
-    const limits = await meter.residual(Meter.SETTLE);
-    const half = Object.fromEntries(
-      Object.entries(limits).map(([limit, left]) => [limit, Math.floor(left / 2)]),
-    );
+    const half = Push.#half(await meter.residual(Meter.SETTLE));
     try {
       return await ctx.runQuery(
         component.sequencer.prepare,

@@ -457,53 +457,56 @@ class Kinded {
     let acked = -1;
     while (left.length > 0) {
       const bases = [...this.copies.values()].map((copy) => ({ ref: copy.ref, base: copy.seq }));
-      const answers = (await this.#client!.mutation(push, {
-        request: {
-          kind: "batch",
-          deployment: url!,
-          replicaId: this.replicaId,
-          runtime,
-          acked,
-          pending: [],
-          records: left.map(({ record, args, oversize }) =>
-            oversize !== undefined
-              ? {
-                  functionName: "kinds:edit",
-                  args: {},
-                  record: encodeRecord(record).slice().buffer,
-                  logicalFingerprint: "",
-                  mutationTime: 0,
-                  randomSeed: "",
-                  inserts: [],
-                  schedules: [],
-                  uploads: [],
-                  revisionCheckpoints: [],
-                  reads: [],
-                  bases: [],
-                  oversize,
-                }
-              : {
-                  functionName: "kinds:edit",
-                  args,
-                  record: encodeRecord(record).slice().buffer,
-                  logicalFingerprint: "",
-                  mutationTime: 0,
-                  randomSeed: "",
-                  inserts: [],
-                  schedules: [],
-                  uploads: [],
-                  revisionCheckpoints: [],
-                  reads: [{ table: "kinds", rowId }],
-                  bases: bases.map((held) => {
-                    const write = record.fields.find(
-                      (field) => new TextDecoder().decode(field.field) === held.ref,
-                    );
-                    return write === undefined ? held : { ref: held.ref, base: write.base };
-                  }),
-                },
-          ),
-        },
-      })) as Settled[];
+      const answers = (
+        (await this.#client!.mutation(push, {
+          request: {
+            kind: "batch",
+            deployment: url!,
+            replicaId: this.replicaId,
+            runtime,
+            acked,
+            pending: [],
+            pins: [],
+            records: left.map(({ record, args, oversize }) =>
+              oversize !== undefined
+                ? {
+                    functionName: "kinds:edit",
+                    args: {},
+                    record: encodeRecord(record).slice().buffer,
+                    logicalFingerprint: "",
+                    mutationTime: 0,
+                    randomSeed: "",
+                    inserts: [],
+                    schedules: [],
+                    uploads: [],
+                    revisionCheckpoints: [],
+                    reads: [],
+                    bases: [],
+                    oversize,
+                  }
+                : {
+                    functionName: "kinds:edit",
+                    args,
+                    record: encodeRecord(record).slice().buffer,
+                    logicalFingerprint: "",
+                    mutationTime: 0,
+                    randomSeed: "",
+                    inserts: [],
+                    schedules: [],
+                    uploads: [],
+                    revisionCheckpoints: [],
+                    reads: [{ table: "kinds", rowId }],
+                    bases: bases.map((held) => {
+                      const write = record.fields.find(
+                        (field) => new TextDecoder().decode(field.field) === held.ref,
+                      );
+                      return write === undefined ? held : { ref: held.ref, base: write.base };
+                    }),
+                  },
+            ),
+          },
+        })) as { answers: Settled[] }
+      ).answers;
       settled.push(...answers);
       for (const [at, answer] of answers.entries()) {
         const { record, field } = left[at]!;
@@ -896,9 +899,8 @@ class Device {
         while (authored.length > 0) {
           this.calls += 1;
           const sent = performance.now();
-          const settled = (await this.#client!.mutation(
-            workload === "proto-split" ? pushUnder : push,
-            {
+          const settled = (
+            (await this.#client!.mutation(workload === "proto-split" ? pushUnder : push, {
               request: {
                 kind: "batch",
                 deployment: url!,
@@ -908,11 +910,12 @@ class Device {
                 // A record's device-named pending holds the batch's own before it: the batch
                 // names its first record's.
                 pending: authored[0]?.pending ?? [],
+                pins: [],
                 records: authored.map((record) => record.args),
               },
               ...(workload === "proto-split" ? { documentsRead: UNDER } : {}),
-            },
-          )) as Settled[];
+            })) as { answers: Settled[] }
+          ).answers;
           const at = performance.now() - sent;
           for (const [index, answer] of settled.entries()) {
             const record = authored[index]!;

@@ -28,6 +28,15 @@ export const pushUnder = mutationGeneric({
     ),
 });
 
+/**
+ * Release every pin of a replica, as a reclaim of its writer does: `drain-text` releases its
+ * returning device's, so the field collects the base its offline records stand on.
+ */
+export const unpin = mutationGeneric({
+  args: { replicaId: v.string() },
+  handler: (ctx, args) => ctx.runMutation(components.embedded.sequencer.unpin, args),
+});
+
 /** The platform floor (`proto-floor`): a mutation that does nothing. */
 export const floorEmpty = mutationGeneric({ args: {}, handler: () => null });
 

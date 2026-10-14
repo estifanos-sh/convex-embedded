@@ -18,13 +18,15 @@ use crate::{
 /// One feed answer: the entries past the seq it was asked from, each Head entry's record as the
 /// deployment wrote it (by seq, under the record's Head writer), the seq they reach, and the
 /// capability of the newest seq it or the one it was read under reaches, which the replica keeps
-/// for its next read.
+/// for its next read, and the oldest seq the field keeps but for pins, which a replica whose pin
+/// stands below raises it past.
 #[derive(Debug, Clone)]
 pub(crate) struct FeedPage {
     pub entries: Vec<Entry>,
     pub heads: BTreeMap<u64, Own>,
     pub seq: u64,
     pub capability: Capability,
+    pub kept: u64,
 }
 
 impl FeedPage {
@@ -54,7 +56,7 @@ impl FeedPage {
         let mut fields = Fields::exact(
             value,
             "feed page",
-            &["entries", "heads", "seq", "capability"],
+            &["entries", "heads", "seq", "capability", "kept"],
         )?;
         let entries: Vec<Entry> = fields
             .array("entries")?
@@ -88,6 +90,7 @@ impl FeedPage {
             heads,
             seq: fields.count("seq")?,
             capability: Capability::decode(fields.required("capability")?)?,
+            kept: fields.count("kept")?,
         })
     }
 }

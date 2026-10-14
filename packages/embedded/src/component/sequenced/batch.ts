@@ -7,7 +7,9 @@ import type { Kind } from "../../sequence/schema";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx } from "../server";
 import { Bytes } from "./bytes";
+import { Copy } from "./copy";
 import { Fields, type Head, type Row } from "./fields";
+import { Pins } from "./pins";
 import { Placer } from "./placer";
 import { Search } from "./search";
 import { Sequencer } from "./sequencer";
@@ -48,22 +50,33 @@ export class Batch {
       kind === undefined || kind.kind === "text"
         ? await this.#text(doc, writes, waiting, records, meter)
         : await this.#state(doc, kind, waiting, records, meter);
-    // No queued record's branch may start below the log: the floor stops at the oldest base any
-    // still needs (its own, or its writer's pending records' its push read), and at the seq a
-    // snapshot open on the field reads canonical of. Only a floor that
-    // would move asks, and only below where it would move to, so the read meets no push but one
-    // standing that far behind.
+    // No queued record's branch may start below the log, nor any record a device may still push:
+    // the floor stops at the oldest base a queued record still needs (its own, or its writer's
+    // pending records' its push read), at the seq a snapshot open on the field reads canonical of,
+    // and at the lowest pin a replica holds (`Pins`), under which no record of its device stands.
+    // Only a floor that would move asks, and only below where it would move to, so the reads meet
+    // no push but one standing that far behind.
     let floor = Math.max(doc.floor, Math.min(placed.oldest, doc.pinned ?? Infinity));
     if (floor > doc.floor) {
-      const needed = await ctx.db
-        .query("queue")
-        .withIndex("by_field_and_needs", (q) => q.eq("field", field).lt("needs", floor))
-        .first();
-      if (needed !== null) floor = Math.max(doc.floor, needed.needs);
+      const [needed, pinned] = await Promise.all([
+        ctx.db
+          .query("queue")
+          .withIndex("by_field_and_needs", (q) => q.eq("field", field).lt("needs", floor))
+          .first(),
+        new Pins(ctx.db).lowest(field, floor),
+      ]);
+      floor = Math.max(doc.floor, Math.min(floor, needed?.needs ?? floor, pinned ?? floor));
     }
-    // A kind other than text builds canonical(floor) from the newest base at or below it and the
-    // log past that base: the base the floor stands on is kept, and the log from it.
-    if (kind !== undefined && kind.kind !== "text") {
+    if (kind === undefined || kind.kind === "text") {
+      // canonical(S) for every S from the floor up starts at the newest base of the copy at or
+      // below the floor: it is kept, with the spans past it.
+      const held = await new Copy(ctx.db, field).under(floor);
+      if (held === undefined)
+        throw new EmbeddedInvariantError("sequencer: no copy below the floor");
+      await new Spans(ctx.db, field).sweep(held.batch, held.seq, meter);
+    } else {
+      // A kind other than text builds canonical(floor) from the newest base at or below it and
+      // the log past that base: the base the floor stands on is kept, and the log from it.
       const bases = new Bases(ctx.db, field, kind);
       const held = await bases.newest(floor);
       if (held === undefined)
@@ -163,10 +176,8 @@ export class Batch {
       await spans.base(seq, state.batches + 1, text);
       bases = [...bases, { seq, batch: state.batches + 1 }].slice(-2);
     }
-    const oldest = bases[0] ?? { seq: 0, batch: 0 };
-    await spans.sweep(oldest.batch, oldest.seq, meter);
     return {
-      oldest: oldest.seq,
+      oldest: bases[0]?.seq ?? 0,
       text,
       patch: {
         ...pages,

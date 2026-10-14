@@ -10,6 +10,8 @@ import type { GenericId } from "convex/values";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
+import { WsDialer } from "../src/node/socket";
+import type { Dialer } from "../src/storage/socket";
 import { FilesCheck } from "./files";
 import { linearSizes } from "./linear/sizes";
 import { SearchCheck } from "./search";
@@ -153,6 +155,7 @@ const kindsEdit = makeFunctionReference<"mutation">("kinds:edit");
 const kindsGet = makeFunctionReference<"query">("kinds:get");
 const kindsArchive = makeFunctionReference<"query">("kinds:archive");
 const kindsNotes = makeFunctionReference<"query">("kinds:notes");
+const unpin = makeFunctionReference<"mutation">("proto:unpin");
 
 /** The first marker; device d's keystroke k types `MARKS + d * operations + k`. */
 const MARKS = 0x4e00;
@@ -213,7 +216,7 @@ type Report =
       errors: string[];
       reopened: number;
     }
-  | { done: "offline" }
+  | { done: "offline"; replicaId: string | undefined }
   | { done: "online" }
   | { done: "settled"; idle: boolean; state: unknown }
   | { done: "showing"; shown: string[]; seen: [number, number][] }
@@ -252,7 +255,22 @@ async function device(index: number): Promise<void> {
   process.on("disconnect", () => process.exit(1));
   const run = env.EMBEDDED_CHECKS_RUN!;
   const into = spec!.into(index);
-  const replica = new Replica(join(stores, `checks-${run}-d${index}`, "store.db"), url!);
+  /** The device's replica id, read off the calls it sends: `drain-text` releases its pins. */
+  let replicaId: string | undefined;
+  const ws = new WsDialer();
+  const dialer: Dialer = {
+    dial: (to, headers, events) => {
+      const line = ws.dial(to, headers, events);
+      return {
+        send: (message) => {
+          replicaId ??= /"replicaId":"([0-9a-f]{32})"/.exec(message)?.[1];
+          line.send(message);
+        },
+        close: (code, reason) => line.close(code, reason),
+      };
+    },
+  };
+  const replica = new Replica(join(stores, `checks-${run}-d${index}`, "store.db"), url!, dialer);
   const send = (report: Report) => process.send!(report);
   const seen = new Map<number, number>();
   let ids: GenericId<"notes">[] = [];
@@ -506,9 +524,12 @@ async function device(index: number): Promise<void> {
     void (async () => {
       if (order.go === "type") await typeAll(order.at);
       else if (order.go === "offline") {
+        // A device goes offline once it is idle: its pins have landed, so the field keeps the
+        // base every record it types offline stands on.
+        await replica.idle();
         await replica.close();
         await replica.open(false);
-        send({ done: "offline" });
+        send({ done: "offline", replicaId });
       } else if (order.go === "online") {
         await replica.close();
         await replica.open(true);
@@ -696,15 +717,21 @@ async function parent(): Promise<void> {
   const extra: Record<string, unknown> = {};
   // The device that comes back: drain's second, which goes offline first, and late's only one.
   const returning = spec!.late ? [0] : [1];
+  let offline: Extract<Report, { done: "offline" }>[] = [];
   if (spec!.drain) {
     send({ go: "offline" }, returning);
-    await all("offline", returning);
+    offline = await all("offline", returning);
   }
-  // drain-text's returning device must stand on a base the field collects while it is away: each
-  // of these writes rewrites the whole text, so its batch's delta outweighs the text and writes a
-  // new base of the copy, which keeps two; each lands in a batch of its own (the next waits until
-  // the deployment shows it).
-  if (spec!.plain === true)
+  // drain-text's returning device must stand on a base the field collects while it is away: its
+  // pins are released, as a reclaim of its writer releases them, and each of these writes
+  // rewrites the whole text, so its batch's delta outweighs the text and writes a new base of the
+  // copy, which keeps two; each lands in a batch of its own (the next waits until the deployment
+  // shows it).
+  if (spec!.plain === true) {
+    for (const { replicaId } of offline) {
+      if (replicaId === undefined) throw new Error("drain-text: the returning device sent no call");
+      await hosted.mutation(unpin, { replicaId });
+    }
     for (let at = 0; at < 3; at += 1) {
       const id = hostedIds[0]!;
       const before = Array.from(((await hosted.query(text, { id, ...on })) as string) ?? "").length;
@@ -713,6 +740,7 @@ async function parent(): Promise<void> {
       while (((await hosted.query(text, { id, ...on })) as string | null) !== fill)
         await new Promise((resolve) => setTimeout(resolve, 100));
     }
+  }
   let started = now();
   stage.at = "type";
   send({ go: "type", at: started });

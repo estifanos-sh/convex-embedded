@@ -59,6 +59,8 @@ struct Feed {
     capability: Capability,
     subscriber: Option<SubscriberId>,
     holders: usize,
+    /// The oldest seq the field keeps but for pins, as its feed last answered.
+    kept: u64,
 }
 
 /// A field as a page disclosed it, held by the store.
@@ -95,6 +97,9 @@ pub(crate) struct Feeds {
     /// The pages to read again: each discloses a field whose feed the deployment refused under
     /// the capability the device holds (its log moved past it), so it discloses a newer one.
     stale: BTreeSet<String>,
+    /// The fields whose pin the push lane looks at again: held or released since it last took
+    /// them, or whose feed answered a `kept` past the one before.
+    pinning: BTreeSet<String>,
 }
 
 impl Feeds {
@@ -102,6 +107,25 @@ impl Feeds {
     /// authors the device's pending records again on what it installs (§2.7).
     pub(crate) fn installing(&self) -> bool {
         self.installing
+    }
+
+    /// The fields whose pin may have moved since the push lane last took them.
+    pub(crate) fn pinning(&mut self) -> BTreeSet<String> {
+        std::mem::take(&mut self.pinning)
+    }
+
+    /// How many fields' pins wait for the push lane to look at them.
+    pub(crate) fn unpinned(&self) -> usize {
+        self.pinning.len()
+    }
+
+    /// What the device holds of `reference` for its pin: the seq it holds the field at, the
+    /// oldest seq the field keeps but for pins, and the capability that shows a page disclosed it.
+    /// Nothing once the field left the device.
+    pub(crate) fn pin(&self, reference: &str) -> Option<(u64, u64, &Capability)> {
+        self.held
+            .get(reference)
+            .map(|feed| (feed.seq, feed.kept, &feed.capability))
     }
 
     /// Whether a field waits for its snapshot.
@@ -152,7 +176,11 @@ impl Feeds {
                 },
                 subscriber: None,
                 holders: 0,
+                kept: 0,
             };
+            if !self.held.contains_key(&reference) {
+                self.pinning.insert(reference.clone());
+            }
             self.held.entry(reference.clone()).or_insert(feed);
             restored.insert(reference);
         }
@@ -231,6 +259,7 @@ impl Feeds {
                                 capability,
                                 subscriber: None,
                                 holders: 0,
+                                kept: 0,
                             },
                         })
                     })
@@ -240,15 +269,13 @@ impl Feeds {
         let mut references = BTreeSet::new();
         for Held { reference, feed } in held {
             references.insert(reference.clone());
-            match self.held.get_mut(&reference) {
-                Some(known) => {
-                    if feed.capability.seq > known.capability.seq {
-                        known.capability = feed.capability;
-                    }
+            if let Some(known) = self.held.get_mut(&reference) {
+                if feed.capability.seq > known.capability.seq {
+                    known.capability = feed.capability;
                 }
-                None => {
-                    self.held.insert(reference, feed);
-                }
+            } else {
+                self.pinning.insert(reference.clone());
+                self.held.insert(reference, feed);
             }
         }
         self.adopt(session, &mut tick, page, references)?;
@@ -325,6 +352,7 @@ impl Feeds {
         self.due.remove(reference);
         self.draining.remove(reference);
         if let Some(feed) = self.held.remove(reference) {
+            self.pinning.insert(reference.to_owned());
             tick.row(feed.place.changed());
         }
         Ok(())
@@ -436,6 +464,10 @@ impl Feeds {
         };
         if page.capability.seq > feed.capability.seq {
             feed.capability = page.capability;
+        }
+        if page.kept > feed.kept {
+            feed.kept = page.kept;
+            self.pinning.insert(reference.to_owned());
         }
         if page.seq <= feed.seq {
             return Ok(());

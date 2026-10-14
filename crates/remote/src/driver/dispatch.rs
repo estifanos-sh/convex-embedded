@@ -2,7 +2,7 @@
 //! as one `embedded:push` batch call while nothing it sent awaits the feed, and each answer
 //! settled in counter order.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use futures_channel::oneshot;
@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     protocol,
-    push::{Batch, Outcome, PushEnvelope, RecordAnswer, RuntimeWireIdentity},
+    push::{Batch, Outcome, Pin, PushEnvelope, RecordAnswer, RuntimeWireIdentity},
     sync::{FunctionResult, SessionRequestSeqNumber},
     RemoteError, RemoteResult, RemoteTick,
 };
@@ -29,9 +29,11 @@ struct Sent {
     counter: u64,
 }
 
-/// The one batch call on the wire, and the answers read from it that have yet to settle.
+/// The one batch call on the wire, the pins it carries, and the answers read from it that have yet
+/// to settle.
 struct Call {
     sent: VecDeque<Sent>,
+    pins: Vec<Pin>,
     request_id: SessionRequestSeqNumber,
     result: oneshot::Receiver<FunctionResult>,
     sent_at: u64,
@@ -79,6 +81,12 @@ pub(crate) struct PushLane {
     /// Calls the deployment failed in a row without a typed answer, and when the next may go.
     retry: Retry,
     due: Option<u64>,
+    /// Each field's pin as the deployment took it from this lane's calls.
+    pins: BTreeMap<String, u64>,
+    /// The fields whose pin the next call looks at, and those whose pin waits for the device's
+    /// records of the field to resolve before it can rise.
+    unpinned: BTreeSet<String>,
+    blocked: BTreeSet<String>,
 }
 
 impl PushLane {
@@ -90,6 +98,11 @@ impl PushLane {
     /// The records the call on the wire carries.
     pub(crate) fn inflight(&self) -> usize {
         self.call.as_ref().map_or(0, |call| call.sent.len())
+    }
+
+    /// The pins the call on the wire carries and those the next call looks at.
+    pub(crate) fn pinning(&self) -> usize {
+        self.call.as_ref().map_or(0, |call| call.pins.len()) + self.unpinned.len()
     }
 
     /// The next batch waits until the feeds reach the deployment's state at `at`.
@@ -216,6 +229,8 @@ impl PushLane {
             // settles a record.
             FunctionResult::ErrorMessage(_) => {
                 session.mutation_ts.remove(&call.request_id);
+                self.unpinned
+                    .extend(call.pins.drain(..).map(|pin| pin.field));
                 self.call = None;
                 self.due = Some(
                     session
@@ -230,7 +245,20 @@ impl PushLane {
             }
         };
         self.retry.reset();
-        let answers = RecordAnswer::decode_batch(value)?;
+        let (answers, pinned) = RecordAnswer::decode_batch(value)?;
+        for (at, pin) in call.pins.drain(..).enumerate() {
+            match pin.seq {
+                _ if at >= pinned => {
+                    self.unpinned.insert(pin.field);
+                }
+                Some(seq) => {
+                    self.pins.insert(pin.field, seq);
+                }
+                None => {
+                    self.pins.remove(&pin.field);
+                }
+            }
+        }
         if answers.len() > call.sent.len() {
             return Err(RemoteError::protocol(
                 "embedded:push answered more records than its batch carried",
@@ -258,7 +286,17 @@ impl PushLane {
     /// the deployment failed untyped waits out its backoff, or the feeds have not reached what the
     /// last refusal or install waits for.
     fn held(&mut self, session: &Session, feeds: &Feeds) -> bool {
-        if self.call.is_some() || feeds.installing() {
+        if self.busy(session) || feeds.installing() {
+            return true;
+        }
+        self.wait
+            .is_some_and(|wait| session.results_ts.is_none_or(|at| at < wait))
+    }
+
+    /// Whether no call may go: one is on the wire, or one the deployment failed untyped waits out
+    /// its backoff.
+    fn busy(&mut self, session: &Session) -> bool {
+        if self.call.is_some() {
             return true;
         }
         if self
@@ -268,8 +306,118 @@ impl PushLane {
             return true;
         }
         self.due = None;
-        self.wait
-            .is_some_and(|wait| session.results_ts.is_none_or(|at| at < wait))
+        false
+    }
+
+    /// The pins the next call carries, each field the lane looks at whose pin the deployment holds
+    /// otherwise and may move: one a page newly disclosed, one that left the device (released),
+    /// and one standing below the oldest seq the field keeps but for pins, raised to the lowest
+    /// base of the device's unresolved records of it, or the seq the device holds it at when it
+    /// has none: no record the device may still push stands below that. A rise the field's records
+    /// hold back waits until they resolve.
+    fn carry(&mut self, session: &Session, feeds: &Feeds) -> RemoteResult<Vec<Pin>> {
+        self.unpinned.append(&mut self.blocked);
+        if self.unpinned.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut lowest = BTreeMap::<String, u64>::new();
+        for authored in session.store.read(|store| Ok(store.fields().records()?))? {
+            for write in authored.record.fields {
+                let base = lowest
+                    .entry(String::from_utf8_lossy(&write.field).into_owned())
+                    .or_insert(write.base);
+                *base = (*base).min(write.base);
+            }
+        }
+        let mut pins = Vec::new();
+        for field in std::mem::take(&mut self.unpinned) {
+            let held = self.pins.get(&field).copied();
+            let Some((seq, kept, capability)) = feeds.pin(&field) else {
+                if held.is_some() {
+                    pins.push(Pin {
+                        field,
+                        seq: None,
+                        capability: None,
+                    });
+                }
+                continue;
+            };
+            let want = lowest.get(&field).copied().unwrap_or(seq);
+            match held {
+                Some(held) if held >= kept => {}
+                Some(held) if want <= held => {
+                    self.blocked.insert(field);
+                }
+                _ => pins.push(Pin {
+                    field,
+                    seq: Some(want),
+                    capability: Some(capability.clone()),
+                }),
+            }
+        }
+        Ok(pins)
+    }
+
+    /// Whether the socket is up for a call. A connect the transport refuses is the socket being
+    /// down, not the actor failing: the mutations stay queued, `pins` are looked at again, and the
+    /// dispatch after the reconnect wake sends them.
+    async fn connect(
+        &mut self,
+        session: &mut Session,
+        pins: &[Pin],
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<bool> {
+        match session.ensure_connected().await {
+            Ok(sent) => {
+                tick.sent += sent;
+                Ok(true)
+            }
+            Err(error) => {
+                self.unpinned
+                    .extend(pins.iter().map(|pin| pin.field.clone()));
+                if error.is_transient() {
+                    Ok(false)
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
+    /// Send the pins alone: the device holds no record that can go now.
+    async fn pin(
+        &mut self,
+        session: &mut Session,
+        pins: Vec<Pin>,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
+        if pins.is_empty() || !self.connect(session, &pins, tick).await? {
+            return Ok(());
+        }
+        let replica = session.replica()?;
+        let args = Batch {
+            deployment: session.config.deployment_url.origin(),
+            replica: &replica,
+            runtime: &session.config.runtime,
+            acked: self.acked,
+            pending: &[],
+            pins: &pins,
+            records: Vec::new(),
+        }
+        .args();
+        let (request_id, result) = session
+            .base
+            .mutation_with_request_id(protocol::push_function()?.into_udf_path(), args);
+        self.call = Some(Call {
+            sent: VecDeque::new(),
+            pins,
+            request_id,
+            result,
+            sent_at: session.clock.monotonic_ms(),
+            answers: None,
+        });
+        tick.sent += session.flush_outbound().await?;
+        Ok(())
     }
 
     /// Send the next batch: every queued mutation with its record, once no call is on the wire,
@@ -279,27 +427,27 @@ impl PushLane {
     pub(crate) async fn dispatch(
         &mut self,
         session: &mut Session,
-        feeds: &Feeds,
+        feeds: &mut Feeds,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        if self.held(session, feeds) {
+        self.unpinned.append(&mut feeds.pinning());
+        if self.busy(session) {
             return Ok(tick);
         }
-        if !self.remainder
-            && session
-                .store
-                .read(|store| Ok(store.remote().pending().read()?))?
-                .mutations
-                == 0
+        let pins = self.carry(session, feeds)?;
+        if self.held(session, feeds)
+            || (!self.remainder
+                && session
+                    .store
+                    .read(|store| Ok(store.remote().pending().read()?))?
+                    .mutations
+                    == 0)
         {
+            self.pin(session, pins, &mut tick).await?;
             return Ok(tick);
         }
-        // A connect the transport refuses is the socket being down, not the actor failing: the
-        // mutations stay queued, and the dispatch after the reconnect wake sends them.
-        match session.ensure_connected().await {
-            Ok(sent) => tick.sent += sent,
-            Err(error) if error.is_transient() => return Ok(tick),
-            Err(error) => return Err(error),
+        if !self.connect(session, &pins, &mut tick).await? {
+            return Ok(tick);
         }
         let replica = session.replica()?;
         let writer = Writer::replica(replica.as_str());
@@ -311,6 +459,7 @@ impl PushLane {
             runtime: &session.config.runtime,
             acked: self.acked,
             pending: &[],
+            pins: &pins,
             records: Vec::new(),
         }
         .measure();
@@ -318,9 +467,13 @@ impl PushLane {
             .store
             .write(move |store| Self::next(store, writer, remainder, &current, frame))?
         {
-            Next::Hold => return Ok(tick),
+            Next::Hold => {
+                self.pin(session, pins, &mut tick).await?;
+                return Ok(tick);
+            }
             Next::Drained => {
                 self.remainder = false;
+                self.pin(session, pins, &mut tick).await?;
                 return Ok(tick);
             }
             Next::Send {
@@ -349,6 +502,7 @@ impl PushLane {
             runtime: &session.config.runtime,
             acked: self.acked,
             pending: &pending,
+            pins: &pins,
             records: ready
                 .iter()
                 .map(|(envelope, record, oversize)| match oversize {
@@ -363,6 +517,7 @@ impl PushLane {
             .mutation_with_request_id(protocol::push_function()?.into_udf_path(), args);
         self.call = Some(Call {
             sent,
+            pins,
             request_id,
             result,
             sent_at: session.clock.monotonic_ms(),

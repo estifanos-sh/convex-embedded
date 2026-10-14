@@ -5,7 +5,7 @@ import { Id as Scalar, Writer } from "../sequence/id";
 import type { Canon } from "../sequence/op";
 import { Digest } from "../sequence/digest";
 import { Run } from "../sequence/text/visible";
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { Meter } from "./meter";
 import {
@@ -26,6 +26,7 @@ import { Fields } from "./sequenced/fields";
 import { Hosted } from "./sequenced/hosted";
 import { Insertions, Lineage } from "./sequenced/lineage";
 import { Log } from "./sequenced/log";
+import { Pins, pinValidator } from "./sequenced/pins";
 import { Release } from "./sequenced/release";
 import { Render } from "./sequenced/render";
 import { basesValidator, type Read, readValidator, Reads, rowsValidator } from "./sequenced/reads";
@@ -251,6 +252,43 @@ export const refuse = mutation({
   handler: async (ctx, args) => {
     const replicas = await Replicas.open(ctx.db, Secret.open(ctx.db), args);
     return replicas.answer() ?? (await replicas.settle(args.outcome, undefined, args.error));
+  },
+});
+
+/**
+ * A replica's pins (`Pins`), as its push carries them, as many as the call holds room for: each
+ * raises or releases the replica's own, or starts one a page disclosed the field for. Answers how
+ * many it took; the device carries the rest again. It writes only the replica's own pins.
+ */
+export const pin = mutation({
+  args: {
+    writer: v.bytes(),
+    identity: v.optional(v.string()),
+    pins: v.array(pinValidator),
+  },
+  returns: v.number(),
+  handler: async (ctx, { writer, identity, pins }) =>
+    await Pins.apply(
+      ctx,
+      await Secret.find(ctx.db),
+      new Writer(Bytes.of(writer)).hex,
+      identity,
+      pins,
+    ),
+});
+
+/**
+ * Release every pin of a writer a push of which was reclaimed (`EMBEDDED_REPLAY_RECLAIMED`): its
+ * device takes a fresh replica, whose pushes pin what it holds again. A slice the meter allows at
+ * a time.
+ */
+export const unpin = mutation({
+  args: { replicaId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { replicaId }) => {
+    if (await Pins.release(ctx.db, Writer.replica(replicaId).hex, new Meter(ctx)))
+      await ctx.scheduler.runAfter(0, api.sequencer.unpin, { replicaId });
+    return null;
   },
 });
 
@@ -547,7 +585,9 @@ export const render = query({
  * under the capability of a seq at or past the log's floor, and answering the capability of the
  * newest seq it or that capability reaches, which the device keeps for its next read. Beside them,
  * each Head entry's record as the deployment wrote it, by seq, which its writer's branch replays
- * as its own (§4.4), as the writer's later records fold it in their `B`.
+ * as its own (§4.4), as the writer's later records fold it in their `B`, and `kept`, the oldest
+ * seq the field keeps but for pins and queued records: a device whose pin stands below it raises
+ * its pin, so a pin holds the floor at most one base behind where the field would keep it.
  */
 export const feed = query({
   args: {
@@ -563,6 +603,7 @@ export const feed = query({
     heads: v.array(v.object({ seq: v.number(), own: v.bytes() })),
     seq: v.number(),
     capability: capabilityValidator,
+    kept: v.number(),
   }),
   handler: async (ctx, { field, identity, after, limit, seq, cap }) => {
     const doc = await new Fields(ctx.db).row(field);
@@ -583,6 +624,7 @@ export const feed = query({
       ),
       seq: reached,
       capability: { seq: newest, cap: capabilities.cap(identity, field, newest) },
+      kept: (doc.spans?.bases ?? doc.state?.bases ?? [])[0]?.seq ?? 0,
     };
   },
 });
