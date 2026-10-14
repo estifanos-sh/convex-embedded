@@ -883,26 +883,13 @@ impl Text {
                     .map(|held| (held.first, held.last)),
                 _ => None,
             };
+            let mut adopted = false;
             if let Some((first, last)) = mine {
                 own.push(entry.counter);
-                let (next, settled) = (self.meta.next, self.meta.tick);
-                self.meta.tick += 1;
-                self.records
-                    .update(prefix, &mut page, entry.counter, &mut |held| {
-                        held.place = next;
-                        held.settled = Some(settled);
-                    });
-                if let Some((_, place)) = self.own.get_mut(&first) {
-                    *place = next;
-                }
-                let mut both = self.meta.frontier.clone();
-                both.push(last);
-                let ranked = self.ranked(keys, prefix);
-                let frontier = History::new(&ranked.events).dominators(&both);
-                ranked.check()?;
-                self.meta.frontier = frontier;
-            } else {
-                if self.records.count() > 0 {
+                adopted = self.placed(keys, prefix, &mut page, entry.counter, first, last)?;
+            }
+            if !adopted {
+                if mine.is_some() || self.records.count() > 0 {
                     self.meta.dirty = true;
                 }
                 let parents = self.meta.frontier.clone();
@@ -939,6 +926,49 @@ impl Text {
         self.copy.flush(&mut page);
         page.append(staged);
         Ok(Fed::Applied { seq, own })
+    }
+
+    /// This replica's pending record `counter`, its events `first..=last`, placed by the feed:
+    /// it settles, and its events join the canonical frontier when everything they stood on is
+    /// there. Answers whether they joined. One authored on a record that left (answered Head, or
+    /// refused) stands on events the deployment never placed, so the frontier, whose text must
+    /// stay the canonical copy, takes its entry as the deployment wrote it.
+    fn placed(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        staged: &mut Writes,
+        counter: u64,
+        first: Lv,
+        last: Lv,
+    ) -> Result<bool, StorageError> {
+        let (next, settled) = (self.meta.next, self.meta.tick);
+        self.meta.tick += 1;
+        self.records.update(prefix, staged, counter, &mut |held| {
+            held.place = next;
+            held.settled = Some(settled);
+        });
+        if let Some((_, place)) = self.own.get_mut(&first) {
+            *place = next;
+        }
+        let ranked = self.ranked(keys, prefix);
+        let history = History::new(&ranked.events);
+        let (stood, _) = ranked.events.load(first);
+        let frontier = stood
+            .parents
+            .iter()
+            .all(|parent| history.contains(&self.meta.frontier, *parent))
+            .then(|| {
+                let mut both = self.meta.frontier.clone();
+                both.push(last);
+                history.dominators(&both)
+            });
+        ranked.check()?;
+        let joined = frontier.is_some();
+        if let Some(frontier) = frontier {
+            self.meta.frontier = frontier;
+        }
+        Ok(joined)
     }
 
     /// Apply one canonical op through the tree, checking the ids it expects; answers it as a
