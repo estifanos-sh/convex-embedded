@@ -1167,9 +1167,18 @@ impl Txn<'_> {
             retained,
             replacing: &replacing,
         };
+        let members = if pull.kept {
+            let identity = self.identity_key.read();
+            Cow::Owned(
+                self.driver
+                    .keys(&mut |keys| keys.memberships(&identity, &pull.subscription))?,
+            )
+        } else {
+            Cow::Borrowed(pull.members.as_slice())
+        };
         let (projection_deleted, entered) = self.membership_snapshot_write(
             &pull.subscription,
-            &pull.members,
+            &members,
             &disclosure,
             pull.received_time,
             &mut projection,
@@ -1178,8 +1187,11 @@ impl Txn<'_> {
         if !unmapped.is_empty() {
             self.remote_page_adopt(&carried, kept, &unmapped, &mut projection)?;
         }
-        let (files, downloads) =
-            self.remote_files_write(&pull.subscription, &pull.files, pull.received_time)?;
+        let (files, downloads) = if pull.kept {
+            (Vec::new(), false)
+        } else {
+            self.remote_files_write(&pull.subscription, &pull.files, pull.received_time)?
+        };
 
         let result_changed = self.remote_results_write(results, &dropped)?;
 

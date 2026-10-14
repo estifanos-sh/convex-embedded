@@ -1685,7 +1685,7 @@ impl RowsLane {
             read_at: None,
             subscription: key,
             write: RemoteWrite::Result(Box::new(write)),
-            fields,
+            fields: Some(fields),
         });
         Ok(())
     }
@@ -2040,7 +2040,7 @@ impl RowsLane {
                         self.mark(&held.scope, Mark::Refused, false);
                     }
                     held.answer(page.result.take());
-                    Some((page_id, page))
+                    Some((page_id, page, false))
                 }
                 PageAnswer::Refused {
                     page_id, refused, ..
@@ -2057,15 +2057,17 @@ impl RowsLane {
                             ),
                         );
                     }
+                    // The page stays held and is asked again: its part holds no page, so its
+                    // query loads, while the rows, files and fields it held stay in the store.
                     held.answer(Some(pull::PullResult {
                         skeleton: Value::Null,
                         rows: Vec::new(),
                     }));
-                    Some((page_id, Self::empty()))
+                    Some((page_id, Self::empty(), true))
                 }
                 PageAnswer::Pending { page_id } => {
                     held.answer(None);
-                    Some((page_id, Self::empty()))
+                    Some((page_id, Self::empty(), false))
                 }
                 PageAnswer::Closed { page_id } => {
                     if self.forget(&page_id) {
@@ -2078,17 +2080,17 @@ impl RowsLane {
                     None
                 }
             };
-            if let Some((page_id, page)) = page {
+            if let Some((page_id, page, kept)) = page {
                 let scope = held.scope.clone();
                 self.hold(&page_id, held);
-                pages.push((page_id, scope, page));
+                pages.push((page_id, scope, page, kept));
             }
         }
         // Each page's own result is its part of its query's result; the write staged last for a
         // query carries the parts of every page of it this turn answered, so they land together.
         let mut firsts = BTreeMap::new();
         let mut parts = BTreeMap::<String, Vec<Part>>::new();
-        for (index, (page_id, scope, page)) in pages.iter().enumerate() {
+        for (index, (page_id, scope, page, _)) in pages.iter().enumerate() {
             firsts.entry(scope.clone()).or_insert(index);
             let Some(held) = self.pages.get(page_id) else {
                 continue;
@@ -2107,14 +2109,14 @@ impl RowsLane {
             });
         }
         self.supersede(pulls);
-        while let Some((page_id, scope, page)) = pages.pop() {
+        while let Some((page_id, scope, page, kept)) = pages.pop() {
             let carried = if firsts.get(&scope) == Some(&pages.len()) {
                 parts.remove(&scope).unwrap_or_default()
             } else {
                 Vec::new()
             };
             tick.pull_attempted += 1;
-            let generation = self.stage(session, pulls, &page_id, page, carried)?;
+            let generation = self.stage(session, pulls, &page_id, page, carried, kept)?;
             if let Some(fresh) = self
                 .pages
                 .get_mut(&page_id)
@@ -2151,6 +2153,7 @@ impl RowsLane {
         page_id: &str,
         page: pull::PullPage,
         carried: Vec<Part>,
+        kept: bool,
     ) -> RemoteResult<u64> {
         let key = Self::key(page_id);
         let held = self
@@ -2213,7 +2216,9 @@ impl RowsLane {
             result_key: held.result_key.clone(),
         };
         let read_at = page.read_at;
-        let (write, pull_changes, fields) = PullLane::prepare_page(session, page, &key, results)?;
+        let (mut write, pull_changes, fields) =
+            PullLane::prepare_page(session, page, &key, results)?;
+        write.kept = kept;
         let receipt = WriteQueue::receipt();
         Ok(pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes,
@@ -2224,7 +2229,7 @@ impl RowsLane {
                 receipt,
                 record,
             })),
-            fields,
+            fields: (!kept).then_some(fields),
         }))
     }
 
@@ -2237,7 +2242,7 @@ impl RowsLane {
                 read_at: None,
                 subscription: format!("{SUPERSEDE_KEY}{key}"),
                 write: RemoteWrite::Supersede { subscription: key },
-                fields: Vec::new(),
+                fields: Some(Vec::new()),
             });
         }
     }
@@ -2249,7 +2254,7 @@ impl RowsLane {
             read_at: None,
             subscription: key,
             write: RemoteWrite::SubscriptionDelete { now_ms },
-            fields: Vec::new(),
+            fields: Some(Vec::new()),
         });
         Ok(())
     }

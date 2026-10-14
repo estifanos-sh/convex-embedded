@@ -21,8 +21,8 @@ pub(crate) struct PendingRemoteWrite {
     pub subscription: String,
     pub write: RemoteWrite,
     /// The collaborative fields the page discloses, which the device holds and follows once
-    /// the page lands.
-    pub fields: Vec<pull::PullMerge>,
+    /// the page lands; `None` for a write that leaves what the page discloses as it stands.
+    pub fields: Option<Vec<pull::PullMerge>>,
 }
 
 pub(crate) enum RemoteWrite {
@@ -56,8 +56,8 @@ pub(crate) struct ActiveRemoteWrite {
     pub subscription: String,
     /// The generation it was staged as.
     pub generation: u64,
-    /// The collaborative fields the page discloses.
-    pub fields: Vec<pull::PullMerge>,
+    /// The collaborative fields the page discloses, unless the write leaves them as they stand.
+    pub fields: Option<Vec<pull::PullMerge>>,
 }
 
 /// The page writes a turn owes the store: at most one active, the rest queued per subscription.
@@ -186,6 +186,7 @@ impl PullLane {
             files: page.files,
             received_time: pulled_at,
             results,
+            kept: false,
         };
         Ok((write, pull_changes, page.merge))
     }
@@ -288,8 +289,8 @@ impl PullLane {
         });
     }
 
-    /// The tick a page write's completion reports, and, when the write landed, the fields its
-    /// page discloses: none for a page that left, or holds no rows.
+    /// The tick a page write's completion reports, and, when the write landed and changed them,
+    /// the fields its page discloses: none for a page that left, or holds no rows.
     pub(crate) fn complete_write(
         &mut self,
         apply: Result<storage::RemotePageWriteResult, storage::StorageError>,
@@ -330,6 +331,6 @@ impl PullLane {
         if let Some(key) = apply.result_changed {
             tick.result(key);
         }
-        Ok((tick, (!apply.stale).then_some(active.fields)))
+        Ok((tick, active.fields.filter(|_| !apply.stale)))
     }
 }
