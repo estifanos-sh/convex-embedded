@@ -500,8 +500,12 @@ export interface WalSurface {
  * its reads.
  */
 export interface GateSurface {
-  /** Adds a holder, on the calling thread: it takes the gate's own lock, never the store's. */
-  write(): void;
+  /**
+   * Adds a holder as a store job, behind every job posted before it: a run's reads answer on the
+   * calling thread from the store's last commit, so a job still running when the run began would
+   * otherwise land between its reads and its commit.
+   */
+  write(): Promise<void>;
   delete(): Promise<void>;
 }
 

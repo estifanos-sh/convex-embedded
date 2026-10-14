@@ -2709,16 +2709,16 @@ class WalCalls implements NativeWal {
 }
 
 export interface NativeGate {
-  write(): void;
+  write(): Promise<void>;
   delete(): Promise<void>;
 }
 
 class GateCalls implements NativeGate {
   constructor(private readonly transport: Transport) {}
-  write(): void {
+  async write(): Promise<void> {
     const out = new Writer();
     requestGateWrite(out);
-    return Reader.reply(this.transport.callSync(out.finish()), () => undefined);
+    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
   }
   async delete(): Promise<void> {
     const out = new Writer();

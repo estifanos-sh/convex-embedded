@@ -557,7 +557,7 @@ export const BINDING_DECLARATION = {
     "doc.step": { mode: "sync", returns: "u32" },
     "doc.baseRead": { args: { table: "str", id: "str" }, returns: "value?" },
     "wal.fenceWrite": {},
-    "gate.write": { mode: "sync" },
+    "gate.write": {},
     "gate.delete": {},
     "maintenance.wake": { args: { reason: "MaintenanceWake" }, returns: "u32" },
     "maintenance.step": { args: { frames: "u32" }, returns: "MaintenanceStep" },

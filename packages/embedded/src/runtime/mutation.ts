@@ -125,7 +125,7 @@ export class Mutations {
    */
   private async held<T>(work: (gate: Held) => Promise<T>): Promise<T> {
     const { gate } = this.core.store;
-    gate.write();
+    await gate.write();
     const held: Held = { released: false };
     try {
       return await work(held);
