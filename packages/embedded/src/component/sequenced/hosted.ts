@@ -21,8 +21,8 @@ import { Fields } from "./fields";
  * placed by the field's sequencer in the mutation's own transaction, so a query run after it reads
  * it, as Convex's do. The writer is the deployment's (namespace `0x02`), one a field, apart from
  * the writer Head outcomes mint under; its counter and clock are its admission row's, which
- * serializes two hosted writes of one field under OCC, and the placement serializes it with the
- * field's sequencer batches on the head.
+ * serializes two hosted writes of one field under OCC, and its placement (`Batch.hosted`) meets a
+ * sequencer batch only on what both move: the field's head row, tree and rendered value.
  */
 export class Hosted {
   readonly writer: Writer;
@@ -74,7 +74,15 @@ export class Hosted {
     );
     if (edits.length === 0) return;
     const changes = editBytes(edits);
-    const record = await ctx.db.insert("records", {
+    const fields = {
+      readyThrough: counter,
+      clock: clock + edits.reduce((sum, edit) => sum + minted(edit), 0),
+      receipts: [],
+    };
+    if (admission === null)
+      await ctx.db.insert("admissions", { writer: this.writer.hex, ...fields });
+    else await ctx.db.patch(admission._id, fields);
+    await new Batch(ctx).hosted(this.field, {
       field: this.field,
       writer: Bytes.buffer(this.writer.bytes),
       hex: this.writer.hex,
@@ -86,15 +94,5 @@ export class Hosted {
       removed: read.text === undefined ? "" : Diff.removed(read.text, Record.parse(changes)),
       ...(read.fixes === undefined ? {} : { fixes: read.fixes }),
     });
-    const queued = await ctx.db.insert("queue", { field: this.field, record, needs: read.needs });
-    const fields = {
-      readyThrough: counter,
-      clock: clock + edits.reduce((sum, edit) => sum + minted(edit), 0),
-      receipts: [],
-    };
-    if (admission === null)
-      await ctx.db.insert("admissions", { writer: this.writer.hex, ...fields });
-    else await ctx.db.patch(admission._id, fields);
-    await new Batch(ctx).place(this.field, [queued]);
   }
 }

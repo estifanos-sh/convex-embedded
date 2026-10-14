@@ -3,9 +3,9 @@ import { Delta } from "../../sequence/text/delta";
 import { Record } from "../../sequence/text/push";
 import type { Tree } from "../../sequence/text/pages";
 import { type Branch, type Logged, Push } from "../../sequence/text/push";
-import type { Doc, QueryCtx } from "../server";
+import type { QueryCtx } from "../server";
 import { Bytes } from "./bytes";
-import type { Head } from "./fields";
+import type { Head, Placing } from "./fields";
 import { Rows } from "./rows";
 
 /**
@@ -31,7 +31,7 @@ export class Sequencer {
   }
 
   /** Place `record` at the head: its canonical entry, appended to the rows read after it. */
-  async place(record: Doc<"records">): Promise<Logged> {
+  async place(record: Placing): Promise<Logged> {
     const { doc, rows } = this;
     const writer = Bytes.of(record.writer);
     const last = this.last;

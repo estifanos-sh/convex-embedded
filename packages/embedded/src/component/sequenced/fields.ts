@@ -7,6 +7,8 @@ import { TreePages } from "./pages";
 
 export type Head = Doc<"heads">;
 export type Row = Doc<"logPages">["rows"][number];
+/** A record as the sequencer places it: a queued record's row, or a hosted write's, which none holds. */
+export type Placing = Omit<Doc<"records">, "_id" | "_creationTime">;
 
 /**
  * A sequenced field's head row and its visible tree: the head's seq, its top page held inline,

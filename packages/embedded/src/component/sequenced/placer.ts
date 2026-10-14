@@ -4,9 +4,8 @@ import { Writer } from "../../sequence/id";
 import { direct, Lanes, type Own } from "../../sequence/lanes";
 import { type Canon, decodeEdits, type Entry, encodeEntry } from "../../sequence/op";
 import type { State } from "../../sequence/state";
-import type { Doc } from "../server";
 import { Bytes } from "./bytes";
-import type { Head, Row } from "./fields";
+import type { Head, Placing, Row } from "./fields";
 import { Owns } from "./owns";
 import { Versions } from "./versions";
 import { View } from "./view";
@@ -49,7 +48,7 @@ export class Placer {
   }
 
   /** Place `record` at the head: its canonical entry, appended to the rows read after it. */
-  async place(record: Doc<"records">): Promise<Row> {
+  async place(record: Placing): Promise<Row> {
     const writer = new Writer(Bytes.of(record.writer));
     const seq = this.seq + 1;
     const own: Own = {
