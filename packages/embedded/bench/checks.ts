@@ -599,6 +599,12 @@ async function parent(): Promise<void> {
    * The deployment's own writer: `operations` keystrokes at a typist's pace through the replicated
    * mutation, run by no device, its cursor kept on the text each write answers.
    */
+  /**
+   * The hosted writer's last write: the marker it typed, or the one its backspace took. A hosted
+   * mutation returns once its write is queued, and the sequencer places it after, so the devices
+   * agree only with a deployment that shows it.
+   */
+  let hostedLast: { code: number; present: boolean } | undefined;
   const typeHosted = async (startedAt: number): Promise<Extract<Report, { done: "typed" }>> => {
     const born: [number, number][] = [];
     const removed: number[] = [];
@@ -632,6 +638,12 @@ async function parent(): Promise<void> {
           const was = marker(ch);
           if (was !== undefined) removed.push(was);
         }
+        const took = Array.from(answer.removed)[0];
+        hostedLast = back
+          ? took === undefined
+            ? undefined
+            : { code: took.codePointAt(0)!, present: false }
+          : { code: typedMarker, present: true };
       } catch (error) {
         errors.push(String(error).slice(0, 200));
         if (!back) born.pop();
@@ -695,11 +707,19 @@ async function parent(): Promise<void> {
   const agree = spec!.kinds
     ? Promise.resolve(true)
     : new Promise<boolean>((resolve) => {
+        const taken = new Set(typed.flatMap((report) => report.removed));
         const check = () => {
+          const shows = (code: number) =>
+            Array.from(target[0] ?? "").some((ch) => ch.codePointAt(0) === code);
+          const landed =
+            hostedLast === undefined ||
+            (hostedLast.present
+              ? shows(hostedLast.code) || taken.has(hostedLast.code)
+              : !shows(hostedLast.code));
           const agreed = children.every((_, index) =>
             spec!.into(index).every((note) => latest.get(index)?.[note] === target[note]),
           );
-          if (agreed) resolve(true);
+          if (landed && agreed) resolve(true);
         };
         listeners.push((index, report) => {
           if (report.done !== "showing") return;
