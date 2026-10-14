@@ -1,4 +1,6 @@
-use sequence::{Change, Edit, Entry, Kind, Writer};
+use std::collections::BTreeMap;
+
+use sequence::{Change, Edit, Entry, Kind, Own, Writer};
 use value::Value;
 
 use super::meta::Meta;
@@ -178,10 +180,11 @@ impl Held {
         staged: &mut Writes,
         author: Option<Writer>,
         entries: &[Entry],
+        heads: &BTreeMap<u64, Own>,
     ) -> Result<Fed, StorageError> {
         match self {
             Self::Text(text) => text.answer(keys, prefix, staged, author, entries),
-            Self::Whole(whole) => whole.answer(prefix, staged, author, entries),
+            Self::Whole(whole) => whole.answer(prefix, staged, author, entries, heads),
         }
     }
 

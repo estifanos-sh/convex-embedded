@@ -545,7 +545,9 @@ export const render = query({
 /**
  * The canonical entries past `after`, at most `limit` of them: one answer page of the feed, read
  * under the capability of a seq at or past the log's floor, and answering the capability of the
- * newest seq it or that capability reaches, which the device keeps for its next read.
+ * newest seq it or that capability reaches, which the device keeps for its next read. Beside them,
+ * each Head entry's record as the deployment wrote it, by seq, which its writer's branch replays
+ * as its own (§4.4), as the writer's later records fold it in their `B`.
  */
 export const feed = query({
   args: {
@@ -558,6 +560,7 @@ export const feed = query({
   },
   returns: v.object({
     entries: v.array(v.bytes()),
+    heads: v.array(v.object({ seq: v.number(), own: v.bytes() })),
     seq: v.number(),
     capability: capabilityValidator,
   }),
@@ -575,6 +578,9 @@ export const feed = query({
     const newest = Math.max(reached, seq);
     return {
       entries: rows.map((row) => row.entry),
+      heads: rows.flatMap((row) =>
+        row.head === undefined || row.own === undefined ? [] : [{ seq: row.seq, own: row.own }],
+      ),
       seq: reached,
       capability: { seq: newest, cap: capabilities.cap(identity, field, newest) },
     };

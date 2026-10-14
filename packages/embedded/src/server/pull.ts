@@ -71,7 +71,12 @@ const pullReturnsValidator = v.union(
   }),
   v.object({ pageIds: v.array(v.string()) }),
   epochValidator,
-  v.object({ entries: v.array(v.bytes()), seq: v.number(), capability: capabilityValidator }),
+  v.object({
+    entries: v.array(v.bytes()),
+    heads: v.array(v.object({ seq: v.number(), own: v.bytes() })),
+    seq: v.number(),
+    capability: capabilityValidator,
+  }),
   v.object({ pages: v.array(v.bytes()), next: v.number(), done: v.boolean() }),
   watchedValidator,
   readValidator,

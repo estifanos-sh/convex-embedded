@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use sequence::{Canon, Container, Edit, Id, Kind, Own, Placement, Row, Seq, State, Writer, WRITER};
+use sequence::{
+    Canon, Container, Edit, Fix, Id, Kind, Own, Placement, Row, Seq, State, Writer, WRITER,
+};
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::meta::Meta;
@@ -203,7 +205,7 @@ impl Codec {
         Edit::write_all(&own.edits, out);
         out.count(own.fixes.len());
         for fix in &own.fixes {
-            Meta::fix(fix, out);
+            fix.write(out);
         }
     }
 
@@ -215,7 +217,7 @@ impl Codec {
         let edits = Edit::read_all(reader)?;
         let mut fixes = Vec::new();
         for _ in 0..reader.count()? {
-            fixes.push(Meta::read_fix(reader)?);
+            fixes.push(Fix::read(reader)?);
         }
         Ok(Own {
             counter,

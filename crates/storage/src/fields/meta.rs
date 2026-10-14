@@ -1,5 +1,5 @@
 use sequence::text::pages::Id as PageId;
-use sequence::{Edit, Fix, Id, Kind, Lv, Record, Step, Writer, ID, WRITER};
+use sequence::{Edit, Fix, Id, Kind, Lv, Record, Writer, ID, WRITER};
 use value::{Reader, Refusal, Writer as Bytes};
 
 use super::kinds::Kinds;
@@ -51,7 +51,7 @@ impl Pending {
         Edit::write_all(&self.edits, &mut out);
         out.count(self.fixes.len());
         for fix in &self.fixes {
-            Meta::fix(fix, &mut out);
+            fix.write(&mut out);
         }
         out.u64(self.authored);
         out.option(self.doomed.as_ref(), &mut |out, tick| out.u64(*tick));
@@ -70,7 +70,7 @@ impl Pending {
         let edits = Edit::read_all(&mut reader)?;
         let mut fixes = Vec::new();
         for _ in 0..reader.count()? {
-            fixes.push(Meta::read_fix(&mut reader)?);
+            fixes.push(Fix::read(&mut reader)?);
         }
         let authored = reader.u64()?;
         let doomed = reader.option(&mut |reader| reader.u64())?;
@@ -227,24 +227,6 @@ impl Meta {
             dirty,
             root,
             anchor,
-        })
-    }
-
-    pub(crate) fn fix(fix: &Fix, out: &mut Bytes) {
-        out.u64(fix.after);
-        Step::write(&fix.path, out);
-        out.option(fix.parent.as_ref(), &mut |out, id| out.raw(&id.bytes()));
-        out.u32(fix.pos);
-        out.bool(fix.retract);
-    }
-
-    pub(crate) fn read_fix(reader: &mut Reader<'_>) -> Result<Fix, Refusal> {
-        Ok(Fix {
-            after: reader.u64()?,
-            path: Step::read(reader)?,
-            parent: reader.option(&mut Self::read_id)?,
-            pos: reader.u32()?,
-            retract: reader.bool()?,
         })
     }
 

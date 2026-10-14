@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
-use sequence::{Answer, Change, Entry, Kind, Record, Write, Writer};
+use sequence::{Answer, Change, Entry, Kind, Own, Record, Write, Writer};
 use value::Value;
 
 use super::Txn;
@@ -534,6 +534,7 @@ impl Txn<'_> {
         &self,
         field: &Field<'_>,
         entries: &[Entry],
+        heads: &BTreeMap<u64, Own>,
     ) -> Result<Fed, StorageError> {
         let identity = self.identity();
         let place = Self::place(field);
@@ -546,7 +547,7 @@ impl Txn<'_> {
                 .take(keys, touched, &identity, place, &prefix)?
                 .ok_or_else(|| pending(field))?;
             let searched = txn.searched(held, place.0, place.2)?;
-            let fed = held.answer(keys, &prefix, &mut staged, author, entries)?;
+            let fed = held.answer(keys, &prefix, &mut staged, author, entries, heads)?;
             let Fed::Applied { own, .. } = &fed else {
                 touched.0.clear();
                 dropped = true;

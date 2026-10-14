@@ -427,10 +427,10 @@ impl Feeds {
             return Ok(());
         }
         let place = feed.place.clone();
-        let entries = page.entries;
+        let FeedPage { entries, heads, .. } = page;
         let applied = session
             .store
-            .write(move |store| Ok(store.fields().answer(&place.field(), &entries)?))?;
+            .write(move |store| Ok(store.fields().answer(&place.field(), &entries, &heads)?))?;
         match applied {
             Fed::Applied { seq, own } => {
                 if seq > feed.seq {

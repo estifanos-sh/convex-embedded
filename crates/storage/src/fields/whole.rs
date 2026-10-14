@@ -578,13 +578,16 @@ impl Whole {
     /// Install one answer page of canonical entries (§4.1): apply each entry's ops by visible
     /// rank, checking expected ids, and check the root after the last. A page that does not
     /// continue the field, or whose ids or root do not hold, writes nothing, and the caller drops
-    /// this resident copy.
+    /// this resident copy. A Head entry for one of this replica's records is its branch's own, as
+    /// the deployment wrote it (`heads`, by seq), as the deployment's `B` folds it for the
+    /// writer's later records.
     pub(crate) fn answer(
         &mut self,
         prefix: &Prefix,
         staged: &mut Writes,
         author: Option<Writer>,
         entries: &[Entry],
+        heads: &BTreeMap<u64, Own>,
     ) -> Result<Fed, StorageError> {
         let mut own = Vec::new();
         let mut root = None;
@@ -608,13 +611,25 @@ impl Whole {
             }
             // The deployment's write for a record of this replica it answered Head: the record,
             // shown as written until now, leaves for it.
+            let mut head = None;
             if let (Some(writer), Some((of, counter))) = (author, entry.head_of) {
-                if of == writer && self.archive(prefix, staged, author, counter)? {
-                    own.push(counter);
-                    let tick = self.tick();
-                    self.records.update(prefix, staged, counter, &mut |held| {
-                        held.settled = Some(tick);
-                    });
+                if of == writer {
+                    let written = heads
+                        .get(&entry.seq)
+                        .ok_or_else(|| broken("a Head entry without its record"))?;
+                    // A record authored below a snapshot the device installed since stands on a
+                    // state it no longer holds: its branch reads the entry as another writer's.
+                    head = self
+                        .bases
+                        .contains_key(&written.base)
+                        .then(|| written.clone());
+                    if self.archive(prefix, staged, author, counter)? {
+                        own.push(counter);
+                        let tick = self.tick();
+                        self.records.update(prefix, staged, counter, &mut |held| {
+                            held.settled = Some(tick);
+                        });
+                    }
                 }
             }
             let mine = match author {
@@ -638,7 +653,7 @@ impl Whole {
                 counter: entry.counter,
                 head_of: entry.head_of,
                 ops: entry.ops.clone(),
-                own: mine,
+                own: mine.or(head),
             });
             self.meta.seq = entry.seq;
             root = Some(entry.root);

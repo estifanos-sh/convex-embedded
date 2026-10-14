@@ -5,6 +5,7 @@
 //! transaction, and the device, its store's host, takes the maintenance step the commit owes.
 //! `state` reports the process's counted heap.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 
 use base64::engine::general_purpose::STANDARD;
@@ -165,7 +166,10 @@ impl Device {
         }
         let fields = self.store.fields();
         let before = fields.hold(field, 0, None).map_err(failed)?;
-        let fed = fields.answer(field, &entries).map_err(failed)?;
+        // The harness's fields are plain texts, whose branch replays no Head record.
+        let fed = fields
+            .answer(field, &entries, &BTreeMap::new())
+            .map_err(failed)?;
         self.maintain().map_err(failed)?;
         Ok(match fed {
             Fed::Applied { seq, own } => {

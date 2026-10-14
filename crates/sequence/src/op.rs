@@ -8,6 +8,7 @@
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use crate::id::{Id, Writer, ID, SAFE, WRITER};
+use crate::lanes::{Fix, Own};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Step {
@@ -818,6 +819,55 @@ impl Entry {
             head_of,
             root,
             ops,
+        })
+    }
+}
+
+impl Fix {
+    pub fn write(&self, out: &mut Bytes) {
+        out.u64(self.after);
+        Step::write(&self.path, out);
+        write_parent(out, self.parent.as_ref());
+        out.u32(self.pos);
+        out.bool(self.retract);
+    }
+
+    pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            after: reader.u64()?,
+            path: Step::read(reader)?,
+            parent: read_parent(reader)?,
+            pos: reader.u32()?,
+            retract: reader.bool()?,
+        })
+    }
+}
+
+impl Own {
+    /// The record a Head entry was written for, as the deployment wrote it: the bytes its log row
+    /// keeps beside the entry (`component/sequenced/owns.ts`), which the feed answers beside it.
+    /// Its writer's branch replays it under the record's Head writer, as its own.
+    pub fn head(writer: Writer, counter: u64, bytes: &[u8]) -> Result<Self, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let base = read_u64(&mut reader)?;
+        let clock = read_u64(&mut reader)?;
+        let edits = Edit::decode(&reader.bytes()?)?;
+        let fixes = reader.bytes()?;
+        let mut fixes = Reader::new(&fixes);
+        let count = fixes.count()?;
+        let mut read = Vec::with_capacity(count);
+        for _ in 0..count {
+            read.push(Fix::read(&mut fixes)?);
+        }
+        fixes.finish()?;
+        reader.finish()?;
+        Ok(Self {
+            counter,
+            base,
+            clock,
+            writer: Writer::head(writer, counter),
+            edits,
+            fixes: read,
         })
     }
 }

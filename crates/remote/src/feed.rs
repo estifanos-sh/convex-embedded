@@ -1,7 +1,9 @@
 //! A collaborative field's feed (protocol §3.4): the canonical entries past the seq the replica
 //! holds, one answer page a result of its `embedded:pull` subscription.
 
-use sequence::Entry;
+use std::collections::BTreeMap;
+
+use sequence::{Entry, Own};
 use value::Limits;
 
 use crate::{
@@ -13,12 +15,14 @@ use crate::{
     ConvexArgs, RemoteError, RemoteResult,
 };
 
-/// One feed answer: the entries past the seq it was asked from, the seq they reach, and the
+/// One feed answer: the entries past the seq it was asked from, each Head entry's record as the
+/// deployment wrote it (by seq, under the record's Head writer), the seq they reach, and the
 /// capability of the newest seq it or the one it was read under reaches, which the replica keeps
 /// for its next read.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct FeedPage {
     pub entries: Vec<Entry>,
+    pub heads: BTreeMap<u64, Own>,
     pub seq: u64,
     pub capability: Capability,
 }
@@ -47,8 +51,12 @@ impl FeedPage {
     }
 
     pub(crate) fn decode(value: Value) -> RemoteResult<Self> {
-        let mut fields = Fields::exact(value, "feed page", &["entries", "seq", "capability"])?;
-        let entries = fields
+        let mut fields = Fields::exact(
+            value,
+            "feed page",
+            &["entries", "heads", "seq", "capability"],
+        )?;
+        let entries: Vec<Entry> = fields
             .array("entries")?
             .into_iter()
             .map(|entry| match entry {
@@ -58,8 +66,26 @@ impl FeedPage {
                 _ => Err(RemoteError::protocol("feed page: an entry is not bytes")),
             })
             .collect::<RemoteResult<_>>()?;
+        let mut heads = BTreeMap::new();
+        for head in fields.array("heads")? {
+            let mut head = Fields::exact(head, "feed head", &["seq", "own"])?;
+            let seq = head.count("seq")?;
+            let Value::Bytes(bytes) = head.required("own")? else {
+                return Err(RemoteError::protocol("feed head: its record is not bytes"));
+            };
+            let of = entries
+                .binary_search_by_key(&seq, |entry| entry.seq)
+                .ok()
+                .and_then(|at| entries[at].head_of)
+                .ok_or_else(|| RemoteError::protocol("feed head: no Head entry at its seq"))?;
+            let own = Own::head(of.0, of.1, &bytes).map_err(|refusal| {
+                RemoteError::Protocol(format!("feed head: its record: {refusal}"))
+            })?;
+            heads.insert(seq, own);
+        }
         Ok(Self {
             entries,
+            heads,
             seq: fields.count("seq")?,
             capability: Capability::decode(fields.required("capability")?)?,
         })

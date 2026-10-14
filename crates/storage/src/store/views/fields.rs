@@ -1,4 +1,6 @@
-use sequence::{Answer, Entry, Kind, Record, Writer};
+use std::collections::BTreeMap;
+
+use sequence::{Answer, Entry, Kind, Own, Record, Writer};
 use value::Value;
 
 use super::scoped;
@@ -116,9 +118,14 @@ impl Fields<'_> {
         self.store.lock().fields_seq(field)
     }
 
-    /// One feed answer page.
-    pub fn answer(&self, field: &Field<'_>, entries: &[Entry]) -> Result<Fed, StorageError> {
-        self.store.lock().fields_answer(field, entries)
+    /// One feed answer page, with each Head entry's record as the deployment wrote it, by seq.
+    pub fn answer(
+        &self,
+        field: &Field<'_>,
+        entries: &[Entry],
+        heads: &BTreeMap<u64, Own>,
+    ) -> Result<Fed, StorageError> {
+        self.store.lock().fields_answer(field, entries, heads)
     }
 
     /// The counters of the field's pending records, oldest first: what `snapshot.open` takes.

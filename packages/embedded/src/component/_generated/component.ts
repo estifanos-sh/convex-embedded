@@ -498,6 +498,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           capability: { cap: string; seq: number };
           entries: Array<ArrayBuffer>;
+          heads: Array<{ own: ArrayBuffer; seq: number }>;
           seq: number;
         },
         Name
