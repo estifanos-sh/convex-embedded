@@ -73,12 +73,12 @@ export class Replicas {
         code: "EMBEDDED_INVALID_ARGUMENT",
         message: `a push names mutation ${pushed.push.mutationId} for record ${record.counter}`,
       });
-    // A replica writes only as the writer its deployment and replica id derive (§2.1), so no push
-    // admits, clocks or settles another replica's records.
+    // A replica writes only as the writer its replica id derives (§2.1), so no push admits,
+    // clocks or settles another replica's records.
     if (Writer.replica(pushed.push.replicaId).hex !== new Writer(Bytes.of(writer)).hex)
       throw new ConvexError({
         code: "EMBEDDED_INVALID_ARGUMENT",
-        message: "a push's writer is not the one its deployment and replica derive",
+        message: "a push's writer is not the one its replica id derives",
       });
     return { record, claim: Claim.of(pushed.push, Bytes.of(pushed.record)) };
   }

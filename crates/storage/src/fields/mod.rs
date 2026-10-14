@@ -65,14 +65,6 @@ pub enum Fed {
     Mismatch(String),
 }
 
-/// The replica's records in flight: sent and not yet resolved (a merged one until the feed
-/// brings its entry, any other until its answer settles it), and held for the next batch.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Flight {
-    pub sent: Vec<u64>,
-    pub unsent: Vec<u64>,
-}
-
 /// A field the store holds under a capability a page disclosed: where it is filed, its name on
 /// the wire and its kind, the seq it holds, and the capability of `due`, the newest seq a page
 /// disclosed, which its feed reads under.

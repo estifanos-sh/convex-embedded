@@ -15,8 +15,8 @@ use value::Value;
 use super::Txn;
 use crate::error::StorageError;
 use crate::fields::{
-    Authored, Disclosed, Fed, Field, Flight, Held, Kinds, Meta, Pinned, Prefix, Renames, Replica,
-    Status, Unsent, Writes,
+    Authored, Disclosed, Fed, Field, Held, Kinds, Meta, Pinned, Prefix, Renames, Replica, Status,
+    Unsent, Writes,
 };
 use crate::keyspace::fields::Place;
 use crate::keyspace::Keys;
@@ -521,21 +521,6 @@ impl Txn<'_> {
     /// rolled back, so what it put back among the residents may be ahead of the store.
     pub(crate) fn fields_forget(&self) {
         self.store().fields.lock().clear();
-    }
-
-    pub(crate) fn fields_flight(&self) -> Result<Flight, StorageError> {
-        let identity = self.identity();
-        self.fields_run(&mut |_, keys, _| {
-            let mut flight = Flight::default();
-            for unsent in keys.field_records(&identity, 0)? {
-                if unsent.status == Status::Sent {
-                    flight.sent.push(unsent.record.counter);
-                } else {
-                    flight.unsent.push(unsent.record.counter);
-                }
-            }
-            Ok(flight)
-        })
     }
 
     /// Every record not in flight, oldest first, as it goes now, with the newest capability its

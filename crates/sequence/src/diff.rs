@@ -1,8 +1,7 @@
 //! The write law (AGENTS.md, "Fields"): the edits a written value authors against its base, per
 //! kind, for the device's record and the deployment's compile alike, so model A compares bytes.
 //!
-//! - text: the common prefix and suffix trimmed, the window between one delete and one insert
-//!   (the prototype's one hunk; the product diffs the window by Myers);
+//! - text: the common prefix and suffix trimmed, the window between one delete and one insert;
 //! - rich text: the text's edits, then per key the runs whose written mark differs from what the
 //!   base renders after them (an inserted scalar renders none), assigned or retracted over the
 //!   scalars they cover;
@@ -10,7 +9,6 @@
 //!   move, an item without `_id` is placed, a node under a new parent moves there, and an `_id`
 //!   the value drops is retracted (a tree node with its subtree), after every move; then each
 //!   item's fields as a map;
-//! - map: each plain key assigned or unset, each nested key by its kind;
 //! - a list of plain values: each value is its own identity, the k-th written occurrence of a
 //!   value the k-th the base holds (by Convex's index key), then the list law over them;
 //! - map: each plain key assigned or unset, each nested key by its kind;

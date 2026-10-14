@@ -269,33 +269,38 @@ protocols, and tool configuration keep their native spelling.
 - Derivable state is a getter on the object that owns it (`change.empty`); there are no `is*`
   functions.
 - A decoder takes untrusted input and returns the typed value or `undefined`; a wire decoder
-  throws a typed refusal instead. It is `X.decode` when `X` is a class (`PageCursor.decode`,
-  `Update.decode`), and `decodeX` when `X` is a record or union (`decodeCapability`).
+  throws a typed refusal instead. It is `X.decode` when `X` is a class (`ReplicaId.decode`;
+  Rust `Id::decode`), and `decodeX` when `X` is a record or union (`decodeStanding`).
 
 ### Fields
 
-`merge` is the subsystem that replicates one collaborative field. A field has one typed root and
-container kinds `cell`, `count`, `set`, `map`, `sequence`, `text`, and `tree`. A `group` is one
-actor-authored atomic unit; an `operation` belongs to one group. A `position` is a stable causal
-gap, never a mutable index. Text indexes count Unicode scalar values. None of these nouns is application surface: there is no standalone field API.
+`sequence` is the subsystem that replicates one collaborative field (`crates/sequence`,
+`src/sequence`). A field has one typed root and container kinds `text` (with or without marks),
+`list`, `tree`, `map` (`doc`), `set`, `count` and `cell`. A `record` is one replica's atomic write,
+across every field one mutation writes; an `edit` is one change it authors at a container's
+`path`, positional against the view it was authored on. An `entry` is one place in a field's log,
+its `seq`; an `op` is one canonical change in it, positional at the canonical state before it and
+carrying the ids it expects. A `writer` authors records; an `Id` (its writer and clock) names a
+scalar or an item it minted. Text indexes count Unicode scalar values. None of these nouns is
+application surface: there is no standalone field API.
 
 A collaborative field is a plain value of its row. A query returns it as Convex returns any column,
 and a mutation writes it with `ctx.db.insert`, `ctx.db.patch` or `ctx.db.replace`, as it writes any
 column; there is no `ctx.db.field`, no verb, no position, no `locate`, and no `client.doc`. The
-schema kind decides only how concurrent writes merge. The engine turns each write into the group it
-authors by diffing the value the mutation wrote against the base, the field as the mutation found
-it, per kind:
+schema kind decides only how concurrent writes merge. The engine turns each write into the edits
+its record carries by diffing the value the mutation wrote against the base, the field as the
+mutation found it, per kind:
 
-| Kind                | Value                                                                        | A write authors                                                                                                                                                                                                                                                                                                                                                                           |
-| ------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `text`              | a string                                                                     | a scalar diff: the common prefix and suffix are trimmed, and the window between is diffed minimally (Myers) into hunks; each hunk retracts the base scalars it removes and inserts its text after the base scalar before it (the start when there is none)                                                                                                                                |
-| `text` with marks   | `{ text, marks: { from, to, key, value }[] }`, `from`/`to` character offsets | the text diff, then each mark whose `(key, value)` covers a character the base's does not, or no longer covers one it did, as `mark.assign` / `mark.retract` over the runs that changed, its ends mapped through the text diff; a character it inserts is retracted from each key a window over its place would render on it and the value does not, so the field reads back as written   |
-| `count`             | a number                                                                     | `add` of the written value minus the base, an integer (`EMBEDDED_INVALID_ARGUMENT` otherwise); nothing when equal                                                                                                                                                                                                                                                                         |
-| `set`               | an array of members                                                          | `add` of each member the base lacks and `retract` of each it held that the value drops, members compared by Convex's index key (`crates/value/src/sorting.rs`), in Convex's value order, which is the order a set renders in                                                                                                                                                              |
-| `map`, `doc`        | an object                                                                    | per key: `assign` of each key whose value changed (by Convex's index key), `retract` of each key the value drops; a plain value is replaced whole, and a key the schema declares a nested kind is diffed by that kind's law                                                                                                                                                               |
-| `cell`              | any value                                                                    | `assign` of the written value when it differs from the base                                                                                                                                                                                                                                                                                                                               |
-| `list` (`sequence`) | an array of plain objects                                                    | each item carries the engine's element identity under the reserved key `_id`, as a Convex document does: an item with no `_id` is inserted after the item before it (the start when there is none), an `_id` the value drops is retracted, and a reorder moves only the items outside the longest run the base already orders (LIS, O(n log n)); an item's other keys are diffed as a map |
-| `tree`              | an array of plain objects with `children`                                    | each node carries `_id` and nests its children under the reserved key `children`: the list law per sibling array, where a node whose parent changed is a move under its new parent, and a dropped `_id` retracts its subtree                                                                                                                                                              |
+| Kind                | Value                                                                        | A write authors                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `text`              | a string                                                                     | a scalar diff: the common prefix and suffix are trimmed, and the window between is one hunk, a `Delete` of the base's scalars there and then an `Insert` of the value's, at the prefix's rank                                                                                                                                                                                           |
+| `text` with marks   | `{ text, marks: { from, to, key, value }[] }`, `from`/`to` character offsets | the text diff, then per key each maximal run of characters whose written mark differs from what renders there after the text diff (the base's marks on the characters it keeps, none on those it inserts): a `Mark` of the written value, or of none, which retracts the key, naming the scalars it covers (`covers`)                                                                   |
+| `count`             | a number                                                                     | a `Count` of the written value minus the base, an integer (`EMBEDDED_INVALID_ARGUMENT` otherwise); nothing when equal                                                                                                                                                                                                                                                                   |
+| `set`               | an array of members                                                          | a `Remove` of each member the base held that the value drops, then an `Add` of each member the base lacks, members compared by Convex's index key (`crates/sequence/src/key.rs`, convex-backend `crates/value/src/sorting.rs`), in Convex's value order, which is the order a set renders in                                                                                            |
+| `map`, `doc`        | an object                                                                    | per plain key: an `Assign` of each key whose value changed (compared by its one encoding, `Value::encode`), an `Unset` of each key the value drops; a plain value is replaced whole, and a key the schema declares a nested kind is diffed by that kind's law (a nested cell the value drops is cleared)                                                                                |
+| `cell`              | any value                                                                    | a `Cell` of the written value when it differs from the base                                                                                                                                                                                                                                                                                                                             |
+| `list` (`sequence`) | an array of plain objects                                                    | each item carries the engine's element identity under the reserved key `_id`, as a Convex document does: an item with no `_id` is placed after the item before it (the start when there is none), an `_id` the value drops is retracted, and a reorder moves only the items outside the longest run the base already orders (LIS, O(n log n)); an item's other keys are diffed as a map |
+| `tree`              | an array of plain objects with `children`                                    | each node carries `_id` and nests its children under the reserved key `children`: the list law per sibling array, where a node whose parent changed is a move under its new parent, and a dropped `_id` retracts its subtree                                                                                                                                                            |
 
 This diff law has two implementations, held to one output byte for byte: the device's, in Rust
 (`crates/sequence/src/diff.rs`), which the device's field store (`crates/storage/src/fields`) runs
@@ -384,10 +389,12 @@ A write's cost is linear in the value, never quadratic: the handler holds and wr
 value, as Convex rewrites the whole row, so the compile scans the base and the value, and the
 engine work (ops, ids, bytes) is bounded by the scalars, members or keys that changed. A keystroke in
 a large plain text is one scan and one hunk. A push reads `B` from immutable documents: the newest
-base at or below S and the log past it (a plain text's copy composes a cover of its spans), and the
-replica's pending records replay only its batch-mates and the entries since S (author on send,
-protocol §4.4). A field of any kind but plain text is held whole on the deployment, within the
-inline bounds (`fits`), so its `B` and compile cost the value (finding 49).
+base at or below S and the log past it (a plain text's copy composes a cover of its spans), with
+the writer's own entries placed past S, found by where each was placed (`placements`), and its
+pending records folded on; a batch names the replica's pending records once, and each record's
+`B` folds on only the batch-mates since the record before it read the field. A field of any kind
+but plain text is held whole on the deployment, within the inline bounds (`fits`), so its `B` and
+compile cost the value (finding 49).
 
 Authorization is ordinary code in the application's query and mutation handlers: a query returns
 the fields it may, and every write is the application's own mutation, which checks access again.
@@ -398,71 +405,77 @@ validator, a text that is not a string) is `EMBEDDED_INVALID_ARGUMENT` there, as
 ### Conflicts
 
 There is no conflict inspection surface. A read of a collaborative field returns its merged value
-and nothing else: no listing of a slot's contributions, no `basis`, no resolution that names one,
-and no listing of inert operations. An application that wants to show or settle a conflict keeps
-the facts it needs in its own rows. These engine laws decide the merged value:
+and nothing else: no listing of concurrent writes, no `basis` and no resolution that names one. An
+application that wants to show or settle a conflict keeps the facts it needs in its own rows. A
+field's sequencer orders every record it places once, in the field's log (the canonical order, by
+`seq`), and these laws decide the merged value from it (`crates/sequence/src/lanes.rs`,
+`state.rs`):
 
-- A `contribution` is one retained assignment to a slot (a cell, or one map key). The slot renders
-  its highest-priority live contribution; a contribution its author saw is replaced, never
-  rendered again. Provenance is a contribution's `groupId`, and a rejected group's contributions
-  never render.
-- A retraction covers every contribution to its slot that its author saw and had not seen covered
-  (the groups its context names and its own group's earlier operations, since a group applies in
-  order), whether or not that contribution rendered, so a container published and retracted in
-  one group is never live, and the slot reads the same under every delivery order.
-- A placement slot is one element or node. A tree placement the cycle law refused and a sequence
-  placement whose anchor left the field hold no place; an element or node renders at its winning
-  placement, and a retraction of it (or of a tree ancestor) takes every placement out. A move or
-  retraction of an element or node no insert introduces is refused at admission:
-  `unknownReference` when nothing its author held names it, `noncausalReference` when its author
-  could not have seen the insert, `referenceKindMismatch` when the name is not an insert, and
-  `crossContainerReference` when the insert is another container's.
-- A text mark covers the scalars it names; per scalar and key, the highest-priority mark renders.
-- An operation the field holds but cannot render (an `InertReason`) renders nothing. Inertness is
-  not a settlement and never blocks fold, read, or recovery.
+- Keyed slots: a cell, a map key and a set member render the last write the canonical order places
+  on them, an `Assign`, `Unset`, `Add`, `Remove`, `Cell` or `Clear`, whichever writer authored it;
+  an unset key and a cleared nested cell render absent. A count sums the differences its records
+  carry: each is placed at the head as the count it reaches there.
+- Positions: a text's scalars and a list's or tree's items are placed by Eg-walker's replay of the
+  field's log with `FugueMax` placement, and two writes into one gap are ordered by the rank law
+  (protocol §2.8): canonical events by `seq`, a replica's own unsequenced records after every
+  sequenced event, in their author's order, and an own record once answered at its `seq`. A
+  replica may re-key an event as it learns its place and never reorders two. A scalar or item
+  deleted renders nothing and still anchors its neighbours.
+- Placements: the sequencer then applies the laws no position states, as fixup ops of the same
+  entry (`fixup`): an item two moves placed renders at the newest placement and the others are
+  taken out; a retracted item is taken out of every placement and never renders again, a tree node
+  with its subtree, a later move of it included; and at the head a tree move that closes a cycle is
+  reverted, the node placed back where it stood before it (at the root when that is now under it).
+  A device's view makes the same repairs on its own records and keeps each with the record it
+  authored on it (`Fix`), so a later replay stands where the record did.
+- Marks: a mark covers exactly the scalars its author marked, named by id (`covers`): a scalar
+  deleted since renders nowhere, and one inserted among them since is not covered. Per scalar and
+  key, the mark latest in canonical order renders, and one of no value renders the key absent.
+- Retired containers: an edit of a retracted item's fields applies to its container, which is kept
+  for its life, and renders nothing, as the item does not.
 
 ### Identity and lifecycle laws
 
-Causal identities and container references are opaque, copy-owned, and scoped to one field,
-checked at runtime as well as by brand; one from another field, container, or kind rejects.
+Ids are opaque and scoped to one field. A writer is a namespace byte and a 16-byte author: `0x01` a
+replica's, `0x02` the deployment's. A scalar, list item or tree node is its writer and that
+writer's clock (`Id`), minted in order from the record's `clock`; a path names a nested container
+for its life: a map key, or a list item or tree node. Every op carries the ids it expects (an
+insert's left neighbour, a delete's, mark's or unplace's first and last), and applies only where
+they hold, so no op lands by position alone.
 
-- Ownership: a dynamic container is created and published exactly once, in its creating group and
-  field; otherwise it is refused at authoring and on ingest (`ownerNotUnique`,
-  `referenceKindMismatch`).
-- Retirement: a container whose publishing slot is replaced or retracted goes dormant. An edit its
-  author saw replaced is refused; a concurrent one is inert (`targetNotLive`) and renders again if
-  its owner is republished.
-- Dangling: an operation whose target was retracted is inert (`structuralIdentityNotLive`,
-  `unknownReference`); a retracted element still anchors its neighbours.
-- Identity: concurrent moves converge on one winner; a tree cycle is broken as `treeCycle`.
-- Tree cycle: authoring refuses a move whose cycle the author can see; a cycle that arrives
-  concurrently or forged renders by the cycle law (`treeCycle`).
-- Lineage: a field is named for its life by its `fieldRef`, `H(field-lineage-key, 0x00 ‖ lp(lp(table)
-‖ lp(lineage) ‖ lp(field)))`, where the row's lineage is the id the replica that inserted it
+- Containers: a document's nested containers are its schema's, made with the field; a list item's
+  or tree node's is made by the op that places the item, under its id, and kept for the field's
+  life, its item retracted or not.
+- Mismatch: an op whose expected ids do not hold where it applies, or an edit naming a container
+  or item the state does not hold, is `EMBEDDED_INVARIANT` (`Error::Mismatch`). On the device a
+  feed page that does not hold writes nothing and installs a snapshot instead; on the deployment
+  a batch that throws places nothing and its field runs again half as large, down to the one
+  record, which stays queued with every record of its field behind it (`Driver`).
+- Lineage: a field is named for its life by its `fieldRef`,
+  `H(field-lineage-key, 0x00 ‖ lp(lp(table) ‖ lp(lineage) ‖ lp(field)))`, where the row's lineage is the id the replica that inserted it
   offline minted for it, else its hosted id. A replica that inserts a row names its fields itself,
   in the commit that inserts it; any other field it holds only once a page discloses it, under the
   name the page gives. There are no aliases.
 - Row lineage: an id inside a collaborative value (a `v.id` its validator declares, in a cell, a
-  list, a set, a nested object, or a tree node's `children`) is written into the group's bytes as
+  list, a set, a nested object, or a tree node's `children`) is written into the record's bytes as
   the row's lineage id: the id the replica that inserted the row offline minted for it, else its
   hosted id. Bytes never change after authoring. The replay carries each insert's minted id, the
   deployment records it beside the hosted row it inserts, and every pull discloses it, so a
   pulling replica adopts it as the row's local id. Each side renders a collaborative value through
   its own ids: the deployment maps lineage ids to hosted ids before a handler reads them, and
-  compiles the hosted ids a handler writes back to lineage ids before it authors or verifies a
-  group, so a replay's compile and the device's bytes agree; a device renders a hosted lineage id
+  compiles the hosted ids a handler writes back to lineage ids before it compiles or authors a
+  record, so a replay's compile and the device's bytes agree; a device renders a hosted lineage id
   as the id a pull gives that row, and authors it back as the hosted id. A lineage id no replay has
   inserted yet stays as it is in what the deployment renders, and is never refused: a device's
   replays run in order, so the replay that inserts a row it names always runs first.
-- Owner: a device replica's owner is its identity key and its replica root, the replica id its
-  partition was first minted with, which a reclaim's fresh replica id keeps (`ReplicaRecord`).
-  A replica writes every field as one writer, `0x01 ‖ H(author, lp(deployment) ‖ lp(replicaId))`
-  cut to 16 bytes (`Writer::replica`): its one counter numbers its records and its one clock names
-  the scalars and items they mint, across its fields. The deployment's writer (`0x02`) names Head
-  outcomes and hosted writes, and no replica writes as it. The first insert under an id prefix
-  binds the prefix to its owner, and a replay claiming an id under another owner's prefix, a
-  lineage another row holds, or a counter another row holds, is `EMBEDDED_INVALID_ARGUMENT`. So a
-  reclaim leaves every prefix authoring, and two signed-out replicas never share an owner.
+- Owner: a replica writes every field as one writer, `0x01 ‖ H(author, lp(replicaId))` cut to 16
+  bytes (`Writer::replica`), which names no deployment, so a store authors before it learns one: its
+  one counter numbers its records and its one clock names the scalars and items they mint, across
+  its fields. The deployment's writers (`0x02`) name Head outcomes and hosted writes, and no replica
+  writes as one. The first insert under an id prefix binds the prefix to the writer that inserted
+  it (`minters`), and a replay claiming an id under another writer's prefix, a lineage another row
+  holds, or a counter another row holds, is `EMBEDDED_INVALID_ARGUMENT`. Two signed-out replicas
+  never share a writer.
 - Field scope: a record names each field it writes (its `fieldRef`), and one record writes
   several fields under one counter. A feed or a snapshot answers one field: the device applies an
   entry only to the field whose feed delivered it, checks every op's expected ids and the field's
@@ -470,14 +483,13 @@ checked at runtime as well as by brand; one from another field, container, or ki
 - Identity partition: a device keeps one partition per authenticated user and one signed out,
   each a replica of its own (its `replicaId`, rows, id mappings and copy of every field). Signing
   in, switching user or signing out moves the device to that user's partition and leaves the
-  others as they were. A field's writers and actor bindings belong to the partition that holds
-  the copy: each partition authors a field under its own actor and binds every actor it ingests
-  to its own copy, so a group authored in any partition pulls into every partition that reads its
-  field, and every partition converges with the deployment. Resetting a partition drops its
-  bindings with its rows.
+  others as they were. Each partition holds its own copy of every field it reads and authors its
+  records under its own replica's writer, so a record any partition pushes reaches every partition
+  that reads its field through the field's feed, and every partition converges with the
+  deployment. Resetting a partition drops its fields and records with its rows.
 - Partition switch: a mid-session `client.auth.set` or `clear` that moves the store to another
   partition leaves the client as an open on that partition would. Every watch and page re-reads
-  that partition's rows, and nothing of the partition it left (rows, results, merge previews) is
+  that partition's rows, and nothing of the partition it left (rows, results, fields) is
   served. Replication restarts there: a replication session authenticates with the one token
   provider it started under, so an auth change starts a new session, and a session that moved the
   partition is replaced by one started on it (its replica, pulls and pushes). A write the left
@@ -534,8 +546,9 @@ checked at runtime as well as by brand; one from another field, container, or ki
   token provider, a session is bound to the provider of its first token, and the page refuses it
   any later provider's, so it never authenticates past an identity change and restarts under the
   new provider instead.
-- Row deletion: deleting a row detaches its fields; nothing renders or pulls them, and a group that
-  reaches one is `targetNotLive`. A revision that can restore the row holds its values.
+- Row deletion: deleting a row leaves its fields to nothing that reads them: no query reaches them
+  through the row, and a replay that writes one fails as Convex's `patch` of a missing document
+  does, settling its record `rejected`. A revision that can restore the row holds its values.
   Values in other rows that name it are application data and never cascade.
 - References: a device has one id system. Every id a device's query or mutation sees or stores
   is the device's id for that row or file. A hosted row lands with each id its table's validator
@@ -548,15 +561,16 @@ checked at runtime as well as by brand; one from another field, container, or ki
   Localizing a row costs the references it holds, never the size of a table. A row the device wrote stays held by its write until it settles, and then until every held page has answered after the deployment committed it (an answer at the same time is no proof it was read after), and from then only while a held query lists it, so a row another device deletes before any of this device's pages lists it still leaves. A device's delete
   never erases the hosted id its row maps to: a settlement that maps the row while the deleting
   mutation runs is kept, so a later replay naming the row still binds to it.
-- Bounds: an inline field's projection holds at most 1024 fields per object, 8192 items per
-  array, and 1 MiB of JSON (`fits`, measured alike in both languages as the text the wire carries,
+- Bounds: a collaborative value a write leaves holds at most 1024 fields per object, 8192 items
+  per array, and 1 MiB of JSON as it will render (`fits`, list items and tree nodes with the `_id`
+  and `children` they render with, measured alike in both languages as the text the wire carries,
   `JSON.stringify(convexToJson(value))`: an int64 `{"$integer":…}`, bytes `{"$bytes":…}`, a
-  float JSON has no number for `{"$float":…}`; `sequence/fits.ts`, `json::node_size`
-  in `crates/storage`); an update that would cross
-  one is `limitExceeded` and lands nothing, on the deployment and in a device's local write alike.
-  A projection that crosses one anyway (a device's pending groups merged with pulled ones) reads
-  and stages as `limitExceeded`, never as an untyped error. The deployment measures each value a
-  run writes as it compiles it (`sequence/fits.ts`). A row is one Convex document, held to Convex's own document
+  float JSON has no number for `{"$float":…}`; `crates/sequence/src/fits.rs`,
+  `src/sequence/fits.ts`); the write law measures it before it authors (`Fits`), so a write that
+  would cross one is `limitExceeded` and lands nothing, in a device's mutation and in the
+  deployment's compile of its run alike. Only a write is measured: a value concurrent writes merge
+  past a bound, each within it, renders as merged. A record whose counter or clock would pass
+  2^53 − 1, which the deployment holds exactly, is `limitExceeded` too. A row is one Convex document, held to Convex's own document
   limits measured Convex's way (`fits` is the projection's bound alone): its size by convex-js
   `getDocumentSize` and convex-backend `size.rs` (a scalar's marker, 9 bytes a number or int64,
   text and bytes their length plus 2, each field its UTF-8 name plus 1), with `_creationTime` and
@@ -580,19 +594,16 @@ checked at runtime as well as by brand; one from another field, container, or ki
   characters, no leading `$`, non-control ASCII). A device write or a hosted replicated mutation
   whose row crosses one is `EMBEDDED_INVALID_ARGUMENT` with Convex's text and writes nothing,
   instead of failing untyped at the deployment's commit.
-  One text insertion holds at most 65,536 scalars, and one retraction or mark covers at most
-  65,536 (each scalar addressed by a 16-bit offset); authoring and admission refuse more as
-  `limitExceeded` on both sides, and nothing splits the write: the application does.
   A transaction is bounded by Convex's own limits and nothing else: a replay, a hosted replicated
   mutation or a replicated query that would cross one (documents scanned, data read, index ranges
   read, documents written, data written; https://docs.convex.dev/production/state/limits) is
   refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's own text for the limit, before
-  Convex fails it untyped, whether the handler crosses it or the authoring and mirroring after it do (a hosted
-  mutation's limit is its whole transaction's). A replay's direct call that reads past what a
-  refusal could still settle within lands nothing, and its settle path runs it under what the push
-  has left less what settling it spends (`Meter.SETTLE`, `component/meter.ts`, which reads Convex's
-  `getTransactionMetrics`), so it settles refused there, its device
-  archives it as a `rejected` revision, and it is never retried. A device's own run of any query
+  Convex fails it untyped, whether the handler crosses it or the compile and placement after it
+  do (a hosted mutation's limit is its whole transaction's). A replay runs under what its push has
+  left less what settling a refusal spends (`Meter.SETTLE`, `component/meter.ts`, which reads
+  Convex's `getTransactionMetrics`), so a first record that crosses one settles refused there, its
+  device archives it as a `rejected` revision, and it is never retried; a later one ends the call
+  at a record boundary ("Settlement and durability"). A device's own run of any query
   or mutation, its nested `runQuery` and `runMutation` included, is held to the same limits and
   to the scheduling ones (functions scheduled, their arguments' total bytes), counted as Convex
   counts them (`runtime/meter.ts`), and refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with
@@ -618,7 +629,8 @@ the deployment, never of delivery order or of the path it arrives by (`component
   writing nothing; every settled record moves the clock past every id it minted, whatever its
   outcome, so no id is minted twice.
 - Claim: a record's claim is `record-claim` (protocol §P6) over the record and its mutation's
-  envelope (function, arguments, time, seed, inserts, schedules, uploads, revisions). A resend of
+  envelope (deployment, replica, mutation id, logical fingerprint, runtime, function, arguments, id
+  paths, time, seed, schedules, uploads, revisions, inserts). A resend of
   a settled counter with the same claim is answered its receipt; with another, `reclaimed`
   (`EMBEDDED_REPLAY_RECLAIMED`); at or below the counter its device acknowledged, `acked`. A
   device that keeps its word is answered neither: either names a copy of its store that pushed
@@ -664,9 +676,10 @@ Nothing is added to an app table's schema.
   application's `embedded.generated.ts`, a Convex module of its own (`embeddedSearch.ts`) whose
   internal mutation `write` patches that string into its row; the push or hosted write that
   starts the field hands its handle (`createFunctionHandle`) and the row and field to the head
-  (`heads.search`), and every sequencer batch that moves the text calls it with the text it
-  sequenced, in the batch's transaction (`runMutation`). No run of a mutation writes the copy:
-  a hosted search reads sequenced text, never text a run wrote that no batch placed. A record of
+  (`heads.search`), and every placement that moves the text (a sequencer batch, or a hosted write's
+  in its own transaction) calls it with the text it placed, in that transaction (`runMutation`).
+  No run of a mutation writes the copy: a hosted search reads sequenced text, never text a run
+  wrote that nothing placed. A record of
   any other field writes nothing to the app row, so it runs again no query that reads only the
   row.
 - Beside each field's head, the component keeps what a hosted read of its row renders
@@ -676,14 +689,13 @@ Nothing is added to an app table's schema.
   held in the documents of a tree (`sequenced/rope.ts`): leaves of at most 1,024 scalars under
   interior nodes naming at most 32 children and their scalar counts, every leaf at one depth, so no
   value is bounded by a document. The transaction that starts a field writes its first (empty at
-  seq 0), and every sequencer batch that moves it splices what changed in the batch's
-  transaction: a text's own change, any other kind's the splices between its JSON before and after
+  seq 0), and every placement that moves it splices what changed in its transaction: a text's own change, any other kind's the splices between its JSON before and after
   (content-defined chunks matched by patience diff, `sequenced/splices.ts`), each reading the
   nodes on its path and rewriting those it changes, so a batch writes what it changed and a
   logarithmic path, never the whole value. A batch reads every node only where it needs the whole
   text (a new base of the text's copy, a searched text's copy). The insert of a minted row files
-  its lineage. No push reads them, so they meet only the batch of their own field and the hosted
-  reads.
+  its lineage. No push reads them, so they meet only the placements of their own field and the
+  hosted reads.
 - A hosted read of replicated rows (a query, a page run) reads every collaborative field of its
   rows at its head from those documents, one call a read batch of rows (`sequencer.render`) and
   one index range a row whatever its fields: each row's lineage, and each field's `fieldRef`,
@@ -774,8 +786,8 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   installed; it keeps the row's creation time and filter values, and a write of the row's plain
   fields moves those and keeps the text's terms. The deployment keeps a searched text's rendered
   text, and nothing else of a collaborative field, as a plain string in the app row
-  (`v.optional(v.string())` in the hosted schema), written by the sequencer batch that moves the
-  text through the application's generated mutation, so Convex's own index covers the sequenced
+  (`v.optional(v.string())` in the hosted schema), written by the placement that moves the text
+  through the application's generated mutation, so Convex's own index covers the sequenced
   text ("App tables and the component"). A device search and a hosted search over the same
   titles agree once the device holds what the deployment does (`tool bench --venue backend
 --workloads search`). A plain text's edit is indexed by what it changed: each insertion or
@@ -844,19 +856,19 @@ a field no held page discloses only as its manifest, never as its empty value: a
 reading it loads while connected, its own page disclosing the field, and answers once it lands;
 offline it is refused `EMBEDDED_FIELD_PENDING`; and a mutation reading or writing it, a blind
 `patch` included, is refused `EMBEDDED_FIELD_PENDING` with nothing committed, online or offline,
-since no page authorizes its history and its group would stand on a state the device never held. A mutation cannot run twice without discarding its effects, so it
+since no page authorizes its history and its record would stand on a state the device never held. A mutation cannot run twice without discarding its effects, so it
 builds every field of a row it reads (never of a row it only patches); a device's record names the
 seq it read each one at, which its run on the deployment reads as `B`.
 
 ### Read cost laws
 
-A text read costs what it returns. A page, range, point, position or mark-slot read spends work
-bounded by the scalars and runs it returns, the marks held with them, and a logarithmic index
-factor; a value read costs the visible text. Neither grows with the text's
-length elsewhere, its hidden or retracted history, or marks elsewhere, on the device engine and
-the deployment. The device store reads a plain text's overlay resident and its canonical text from
-its copy, and holds a field of any other kind whole, within the inline bounds. A rich read reads
-the marks held with the runs it returns, and none elsewhere.
+A collaborative field is read whole, as Convex reads a column: a read costs the value it returns
+and a logarithmic factor, never the field's hidden or deleted history. On the device a plain text's
+overlay is resident and its canonical text is read from its copy, and a field of any other kind is
+held whole, within the inline bounds (`crates/storage/src/fields`). On the deployment a query
+reads a field's rendered value from its rope at the head ("App tables and the component"), and a
+mutation's run its `B` ("Fields"). A rich text's marks are held per scalar as they render, so a
+read of one renders the runs it returns and no mark history.
 
 ### Errors
 
@@ -866,15 +878,16 @@ where it redacts any other error. A caller branches on the code, never on a mess
 bound, on the device or the deployment, is `EMBEDDED_INADMISSIBLE` with its `refusal` from the one
 vocabulary both sides share (`ADMISSION_CODES`, `lib/refusal.ts`: `limitExceeded`): the device's
 `EmbeddedError.refusal` and the deployment's `data.refusal` name the same bound for the same
-write; a value no record could spell (one its kind refuses, a set member outside its validator,
-more than 256 commands) is the caller's malformed input, `EMBEDDED_INVALID_ARGUMENT`. A feed or
+write, a value past the inline bounds and a record past 256 commands among them; a value no
+record could spell (one its kind refuses, a set member outside its validator, an `_id` its base
+does not hold) is the caller's malformed input, `EMBEDDED_INVALID_ARGUMENT`. A feed or
 snapshot read whose capability the deployment did not mint for the caller, field and seq, or
 minted at a seq the field's log no longer keeps, is that too, as is a first pin whose capability it
 did not mint for the caller and field (answered beside the push, never thrown), and carries its `refusal` from
 `CAPABILITY_CODES` (`capabilityMissing`, `capabilityForeign`, `capabilityStale`). A write the
 deployment settled without applying rejects a same-id retry with its settlement code
 (`EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE`,
-`EMBEDDED_REPLAY_RECLAIMED`). An application error the deployment catches to settle a replay or
+`EMBEDDED_REPLAY_RECLAIMED`). An application error the deployment catches to settle a record or
 refuse a page (`redacted`) reaches the device only as Convex's production redaction gives it
 (convex-backend `application/src/redaction.rs`, `into_error_payload`): every error's message
 reads `[Request ID: <id>] Server Error` (a query, which cannot read its request's id, `Server
@@ -890,8 +903,8 @@ anywhere else in the package (`.ast-grep/rules/no-untyped-error.yml`). Beside th
 storage, replication and settlement codes, three name who is at fault:
 
 - `EMBEDDED_INVALID_ARGUMENT`: input a developer passed that the API does not accept — a missing
-  document, an ID of another table, a system field written, a value its validator refuses, a
-  malformed plan, a misused field receiver. Where Convex answers the same input with a documented
+  document, an ID of another table, a system field written, a value its validator or its
+  collaborative kind refuses. Where Convex answers the same input with a documented
   error, the message keeps Convex's text.
 - `EMBEDDED_INVARIANT`: an engine or binding assumption broke; no caller can reach it, and its
   message names what broke. It is a bug to report, never a condition to handle.
@@ -914,10 +927,12 @@ Two codes name an outcome the caller cannot learn from the call itself:
 
 ### Settlement and durability
 
-A settlement keeps three decisions apart: applied (a durable append); `EMBEDDED_INADMISSIBLE` with
-its `refusal` (the field refused the append, in the one refusal vocabulary both languages share);
-and `EMBEDDED_REJECTED` (the application's own decision). A rejected record is a `settled` event
-with `outcome: "rejected"` on the `remote.tick` span; its replica's writer is unchanged. A write's
+A settlement keeps its decisions apart: applied, as `merge`, `head` or `none` ("Fields");
+`EMBEDDED_INADMISSIBLE` with its `refusal` (a bound the record or its run crossed, in the one
+refusal vocabulary both languages share); `EMBEDDED_REJECTED` (the application's own decision, its
+handler threw); and `EMBEDDED_REPLAY_RECLAIMED` (another copy of the store pushed the counter,
+"Admission laws"). A refused record is a `settled` event with its `outcome` on the `remote.tick`
+span; its replica's writer is unchanged. A write's
 `Disposition` is its durable lifecycle: `absent`, `failed`, `queued`, `committed`, or `rejected`
 with its `Rejection` code and, for `EMBEDDED_REJECTED`, the `ConvexError` data its handler threw
 ("Errors"), which a same-id retry answers as `EmbeddedError.data`. A rejection whose data
@@ -930,9 +945,15 @@ no data instead, so no commit fails untyped, and its device keeps the write as a
 revision as it does for any refusal.
 `docs/content/features/guarantees/+page.md` is the normative matrix.
 
-A device pushes its writes in batches (protocol §4.4, D43): while any record it sent is in flight it
-holds the mutations it runs, and when the last comes back it authors every one held, in order, on
-its view at that moment (author on send), and sends them as one call of `embedded:push`. The call
+A device authors each replicated mutation's record in the transaction that commits it
+(`fields().author`): each collaborative value the mutation wrote diffed against its field's overlay,
+at the seq S the overlay stands on, under the replica's next counter and clocks, held unsent; a
+mutation that writes no field, or changes none, has a record of no field. A record is judged at the
+base it was authored on: it is authored again only over a snapshot it installs, and its ids are
+minted again only for a `clock` answer or a reclaim ("Retention and recovery"). A device pushes
+its records in batches (protocol §4.4, D43): while a merged record of its replica awaits its
+entries through the feed it sends nothing new, and then sends every queued mutation with its
+record as authored, as one call of `embedded:push`. The call
 first admits every record ("Admission laws") and reads ahead the `B` of every field of each row each
 reads, as it stands once the records before it merged as authored (`sequencer.prepare`, one query a
 sequencer batch of records, `LIMITS.sequencerBatch`, under half of what the call holds, read again as
@@ -958,7 +979,8 @@ A replica pushes over its one session, one batch call at a time (`crates/remote`
 it sends the next only once the last is answered and no merged record of it awaits its entries
 through the feed, but for the records past what a call answered (a split at a record boundary, an
 `out-of-order` answer, which it sends again from `readyThrough + 1`, or a `clock` answer, after
-which the record is authored again from the clock named), which go at once, as every queued record
+which it and every record behind it mint again from past the clock named, each id they minted
+renamed wherever they and their fields name it), which go at once, as every queued record
 does while a feed page or a snapshot waits for one of the replica's records to be answered. A
 replica answered `reclaimed` or `acked` takes a fresh one before it sends past what the deployment
 settled ("Retention and recovery"). A call carries the
@@ -966,8 +988,8 @@ queued mutations, oldest first, each with the record its mutation authored, in t
 order, as many as one Convex array holds and its arguments hold within Convex's bound on a
 function's arguments (`functionArgumentBytes`, measured as Convex measures them), and names the
 newest counter whose answer the device holds (`acked`); the records a bound held back go at once
-once it is answered. Only the records a call carries are marked sent, so one held back, for a bound,
-an upload or a row an earlier record inserts, is authored on the view as it stands when it goes. A
+once it is answered. Only the records a call carries are marked sent; one held back, for a bound,
+an upload or a row an earlier record inserts, goes later as it was authored. A
 record that alone crosses the bound goes as its stub (its counter and first clock, no edits or
 arguments, and `oversize`), which the deployment refuses `limitExceeded` in Convex's words,
 spending its counter, and the device archives it as any refusal. Each answer settles
@@ -975,7 +997,7 @@ its mutation and its record in one store transaction, in that order, so a record
 only once answered and, merged, once the feed brings its entries; one the deployment admitted whose
 answer the device lost goes again byte for byte, its claim unchanged, and is answered from its
 receipt, or as reclaimed once retired. A snapshot is opened only on the session the pushes go on,
-after them, so `held` names exactly the pending records the deployment placed; no batch is authored
+after them, so `held` names exactly the pending records the deployment placed; no batch is sent
 while one installs, and after a refusal, a Head, a `none` or an install the next batch waits until
 the feeds reach the deployment's state at that answer.
 
@@ -1243,7 +1265,7 @@ have not reached the device; while the device holds its bytes it answers a devic
 | Delete    | `ctx.storage.delete` applies when its mutation commits, and reads answer `null` at once. A file deleted while its upload is held is still uploaded, so replays queued before the delete reach it and the delete's own replay removes it on the deployment; its bytes leave the device once the upload maps it. Deleting a row that names a file does nothing to the file.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | Integrity | An upload sends the bytes its digest names, verified when the store published them and by the deployment before it binds them; `store(blob, { sha256 })` refuses a blob whose digest differs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Upload    | A device uploads a file through the push endpoint that carries its batches, beside them on the one session; there is no upload function. `upload` reserves the file under the caller's identity key and replica by its local id, sha256 and size, and answers an upload URL, or the file an earlier attempt bound to the reservation. `uploaded` binds the `_storage` file that URL stored once the sha256 and size Convex recorded for it are the reserved ones, and is refused `EMBEDDED_INVALID_ARGUMENT` otherwise: a file bound elsewhere, one stored before the reservation, no reservation, or a mismatch. A refused binding deletes nothing, since a storage id proves nothing about who uploaded it, and the device uploads again on a later turn. A replica's upload lane moves one file at a time, so a replica holds at most one unbound reservation and a new one retires it. The host's POST runs beside the replication actor, never in its turn: pushes, feeds and pages carry on while the bytes move, and the POST's answer is the event that binds the file (`driver/uploads.rs`). A bound reservation is the file's provenance and lasts as long as the file: a retried reserve or bind answers it, and the mutation that deletes the file through `ctx.storage` (the device's own delete replay among them) forgets it. A bound file is the deployment's copy of a file its device holds, whether or not a row names it yet, so no reference is waited for and nothing collects it but that delete. There is no quota: nothing outside the application bounds how many files a device stores, and who may push at all is its authorization. |
-| Durable   | A transient upload failure releases the upload for a later turn, which the lane owes once its retry wait ends; nothing is dropped. The file a POST stored is kept with its upload (its receipt) before anything binds it, so a binding that fails, or an actor that ends, leaves a retry that file to bind, first among the replica's uploads, and its bytes are posted once; only a refused binding forgets it. Every way an actor ends, a panic included, releases what its upload lane holds claimed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Durable   | A transient upload failure releases the upload for a later turn, which the lane owes once its retry wait ends; nothing is dropped. The file a POST stored is kept with its upload (its receipt) before anything binds it, so a binding that fails, or an actor that ends, leaves a retry that file to bind, first among the replica's uploads, and its bytes are posted once; only a refused binding forgets it. Every way a native actor ends, an unwinding panic included, releases what its upload lane holds claimed; an upload a trapped browser module left claimed is claimed again by the store's next owner, since its lease names an ended owner.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | Hosted    | A file created on the deployment or on another device reaches a device through the rows that name it: a held page discloses every file its rows type `v.id("_storage")`, and the deployment answers, where it runs the page, the file's metadata and a URL for its bytes, which authorizes nothing the page did not already disclose. The device reads the bytes from that URL, checks their size and sha256, and installs blob and metadata in one commit under the id the row's reference was mapped to. Online, a query reading the file loads until it lands; offline, it reads as the store holds it. The page's watch reads the file, so a delete on the deployment runs it again and takes the file off every device that holds it, after which it reads as missing. The device keeps which files each held page names, as it keeps the page's rows, and a file no held page names any longer, once its row stops naming it or its page is dropped, leaves the device with its bytes while its id stays mapped. The read runs beside the replication actor, as an upload's POST does, a file at a time (`driver/downloads.rs`). A failed transfer leaves the file waiting for a later turn.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 ### Offline shell
@@ -1332,11 +1354,11 @@ carrying its pending records over (the ones the open holds leave, the rest are a
 the snapshot), and re-roots whenever nothing is pending (`crates/storage/src/fields`).
 
 A revision restore is a write, never a reinstated history: a revision holds values, a restore
-patches them over the row, and the field's history keeps every group that ever landed. Nothing a
-revision carries is admitted as a group of its own.
+patches them over the row as the restoring mutation's record, and the field's log keeps every
+entry that ever landed. Nothing a revision carries is placed as a record of its own.
 
 A replica restored from an older copy of its store can push below its reclaimed sequence; that push
-is refused as `EMBEDDED_REPLAY_RECLAIMED`, and the replica settles those envelopes as rejected, takes
+is refused as `EMBEDDED_REPLAY_RECLAIMED`, and the replica settles those records as rejected, takes
 a fresh `replicaId`, and pushes the rest. Precisely (`driver/dispatch.rs` `reclaim`,
 `store/fields.rs` `fields_rotate`), each record the copy holds unresolved under the old writer ends
 one way, and none is lost or pushed twice:
@@ -1373,7 +1395,10 @@ Two live copies of one store each rotate on their first reclaimed answer.
 ### Identities
 
 `runnerId` routes a transient local browser or process. `replicaId` is a durable internal delivery
-identity. `actorId` is a field's writer and owns its group counter. `convexClientHeader` is
+identity, one a partition, which a reclaim replaces. A `writer` authors records: a replica's is
+derived from its `replicaId` (`Writer::replica`) and numbers every record of the replica, across its
+fields, with its one counter; the deployment's are a field's hosted writer and a record's Head
+writer. `mutationId` names one mutation from its commit to its receipt. `convexClientHeader` is
 only the `Convex-Client` header value. Applications never create, persist, or authorize with any of
 them.
 
@@ -1384,17 +1409,17 @@ derives every identity from what a compiler, the encoder, or the declaration (`p
 comments, formatting and body-only refactors never rotate one, and an edit to a signature or a
 declaration cannot fail to. There is no hand-kept version number to forget.
 
-| Contract  | Guards                                                                  | Digest of                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| --------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `wire`    | a device's artifact against a deployment (`EMBEDDED_PROTOCOL_MISMATCH`) | `WIRE_DECLARATION`'s transport surface (with the digest of each endpoint's exported validators, `tools/src/tool/node/validators.mts`); the sha256 of the records and entries the Rust codec writes for its fixed histories (`crates/sequence/examples/frames.rs`, run at derivation time); rustdoc JSON of the `sequence` crate's record, entry and answer items; the declarations `tsc` emits for the TypeScript codec (`src/sequence/op.ts`) |
-| `storage` | the package's JavaScript against its native or WASM artifact            | rustdoc JSON of `node` and `storage` (public item paths and signatures), the declarations `tsc` emits for the binding's boundary, and `BINDING_DECLARATION` and `PUSH_DECLARATION`                                                                                                                                                                                                                                                             |
-| `mobile`  | the Expo JavaScript against the mobile library                          | rustdoc JSON of `mobile` (private items too: the crate is the bridge), the Expo side's emitted declarations, and `MOBILE_DECLARATION`'s bridge `operations`                                                                                                                                                                                                                                                                                    |
-| `browser` | tabs and workers of different bundles coordinating one store            | the emitted declarations of the coordinator protocol's boundary: its frames and its `Channel` layout                                                                                                                                                                                                                                                                                                                                           |
+| Contract  | Guards                                                                  | Digest of                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wire`    | a device's artifact against a deployment (`EMBEDDED_PROTOCOL_MISMATCH`) | `WIRE_DECLARATION`'s transport surface (with the digest of each endpoint's exported validators, `tools/src/tool/node/validators.mts`), `LIMITS_DECLARATION` and `DIGEST_DECLARATION`; the sha256 of the records and entries the Rust codec writes for its fixed histories (`crates/sequence/examples/frames.rs`, run at derivation time); rustdoc JSON of the `sequence` crate's record, entry and answer items and the `remote` crate's push, pull, page and upload shapes; the declarations `tsc` emits for the TypeScript codec (`src/sequence/op.ts`) |
+| `storage` | the package's JavaScript against its native or WASM artifact            | rustdoc JSON of `binding`, `node`, `storage` and `value` (public item paths and signatures), the declarations `tsc` emits for the binding's boundary (`src/storage/call.ts`, `native.ts`, `artifact.ts`, `src/browser/store.ts`), and `BINDING_DECLARATION`, `PUSH_DECLARATION`, `LIMITS_DECLARATION` and `DIGEST_DECLARATION`                                                                                                                                                                                                                            |
+| `mobile`  | the Expo JavaScript against the mobile library                          | rustdoc JSON of `mobile` (private items too: the crate is the bridge), the Expo side's emitted declarations (`src/expo/runtime.ts`, `store.ts`), and the declarations `storage` digests                                                                                                                                                                                                                                                                                                                                                                   |
+| `browser` | tabs and workers of different bundles coordinating one store            | the emitted declarations of the coordinator protocol's boundary (`src/browser/coordinator/protocol.ts`, `src/browser/protocol.ts`, `identity.ts`): its frames and its `Channel` layout                                                                                                                                                                                                                                                                                                                                                                    |
 
 The rustdoc projection drops docs, spans, source order and rustdoc's numeric ids and names every
 type by its canonical path. Declarations are emitted with comments removed, and a side's boundary is only what its roots export and those declarations name, transitively (`tools/src/tool/node/reach.mts`): tsc emits every module a root imports, a body's imports too, and a module the boundary never names moves no identity. A generated identity that appears
 in its own surface (a public constant, a literal type) is masked, so the derivation is a fixed
-point. Every bound both languages enforce (Convex's document and transaction limits, the merge
+point. Every bound both languages enforce (Convex's document and transaction limits, the sequenced
 protocol's) is declared once, in `LIMITS_DECLARATION` (`src/contract/limits.ts`), which the `wire`
 and `storage` identities digest, and generated as `LIMITS` (`src/lib/limits.ts`) and
 `value::Limits` (`crates/value/src/limits.rs`); neither language declares a copy. Every hash
@@ -1405,8 +1430,8 @@ name an unregistered one. Each language has one `Hasher` (`src/lib/digest.ts`,
 `crates/value/src/digest.rs`): SHA-256 with `u32` big-endian length framing, HMAC-SHA256 for a
 keyed domain, and one `Hex`.
 `tool contract` derives each domain's digest over fixed parts (`crates/value/src/digests.txt`)
-and fails unless both languages' `Hasher` reproduce it. The generated Rust dispatch and `MobileOperation` hold both sides of the mobile bridge to the declared
-operations. A store's physical layout is not a contract: the store derives its layout identity at
+and fails unless both languages' `Hasher` reproduce it. The generated call table (`crates/binding/src/call.rs`, `src/storage/call.ts`) holds both sides of
+every transport, the mobile bridge's included, to `BINDING_DECLARATION`'s operations. A store's physical layout is not a contract: the store derives its layout identity at
 runtime from the DDL it creates and the bytes its record codecs write (`StoreContract`): a
 record of every kind, and of every enum variant, optional branch and bootstrap state a codec
 writes differently, is written from fixed values by the product's own writers
@@ -1441,9 +1466,10 @@ Construction is `new`; the only factory is `static open(...)`, for construction 
 `create` is reserved for persisted entities (`rows.create`, `revisions.create`).
 
 Nouns are fields; `noun.noun.verb` is composition: `client.connection.subscribe`,
-`store.merge.manifest.read`. Rust composes through borrowing views — `store.merge().manifest()
-.read(&at)` — and the transaction is a receiver, `store.transaction(|txn| txn.merge()...)`, so
-what needs the lock cannot be called without it; there are no `_unlocked` suffixes.
+`store.remote.pending.read`. Rust composes through borrowing views — `store.remote().pending()
+.read()` — and the transaction is a receiver: a view reaches the store only through its lock, a
+`Txn`, whose keyspace is handed to a closure (`driver.keys(&mut |keys| ..)`), so what needs the
+lock cannot be called without it; there are no `_unlocked` suffixes.
 
 Ports are interfaces; adapters are classes that `implements` them (Rust: `trait` and `impl for`).
 `StoreBinding` is one port with one adapter, `NativeStore`, composed over `NativeBinding`: the flat
@@ -1457,7 +1483,7 @@ builder keeps no state and is never a free `buildX`.
 
 A long-lived process is an explicit state machine: a class with a `state` union and transition
 methods (Rust: an `enum` and `impl`), never a closure holding locals. A check on untrusted input
-is a decoder, `Manifest.decode(input)` (Rust: `Manifest::decode`), returning the value or
+is a decoder, `ReplicaId.decode(input)` (Rust: `Id::decode`), returning the value or
 `undefined`; there is no `is*`, `normalize*`, `to*`, or `from*`. One observable primitive,
 `Signal<T>` with `get`, `subscribe`, `write`, serves every observed value.
 
@@ -1482,8 +1508,11 @@ live with.
 
 Each behaviour has one implementation. Placing records is the sequencer's (`Sequencer`, `Placer`,
 in the batch that places them); the device applies canonical entries and snapshots and compiles
-nothing for any other writer. A second implementation standing beside the product
-one as a "reference" or "oracle" is dead code, and dead code is deleted.
+nothing for any other writer. The engine has two ports and no third, `crates/sequence` on the
+device and `src/sequence` on the deployment, held to one output line for line by `tool bench
+--race merge` (the walker over every trace and generated history, and model A over every kind's).
+A second implementation standing beside the product one as a "reference" or "oracle" is dead
+code, and dead code is deleted.
 
 Where the specification is Convex's own algorithm, the device runs that algorithm as Convex does,
 as Search runs Convex's ranking. `.filter` is the expression convex-js serializes
@@ -1536,7 +1565,7 @@ How Rust turns source into bytes decides the size; this is advice for writing it
   is a thin shell that converts its arguments and calls one non-generic body. Closures reach that
   body as `&mut dyn FnMut` or `&dyn Fn`. `dyn` is the default off a hot path; a hot path stays
   generic only where the bench shows it pays. This keeps the receiver shapes above, such as
-  `store.transaction(|txn| ..)`, at one compiled body.
+  `driver.keys(&mut |keys| ..)`, at one compiled body.
 - Async. An `async fn` compiles to one state machine that holds every local live across an
   `.await`, and an awaited `async fn` is inlined into its caller's machine. An async function only
   awaits: its logic lives in synchronous helpers, and a nested future at a lane boundary is boxed.

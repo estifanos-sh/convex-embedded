@@ -4,7 +4,7 @@ use sequence::{Answer, Entry, Kind, Own, Record, Writer};
 use value::Value;
 
 use super::scoped;
-use crate::fields::{Authored, Disclosed, Fed, Field, Flight, Pinned, Replica};
+use crate::fields::{Authored, Disclosed, Fed, Field, Pinned, Replica};
 use crate::store::StorageError;
 
 scoped! {
@@ -94,11 +94,6 @@ impl Fields<'_> {
     /// The kind the schema declares for `table`'s collaborative `field`.
     pub fn kind(&self, table: &str, field: &str) -> Result<Kind, StorageError> {
         self.store.lock().fields_kind(table, field)
-    }
-
-    /// The records in flight: sent and unresolved, and held for the next batch.
-    pub fn flight(&self) -> Result<Flight, StorageError> {
-        self.store.lock().fields_flight()
     }
 
     /// Every record not in flight, oldest first, each at the seq it was authored on (§4.4). None

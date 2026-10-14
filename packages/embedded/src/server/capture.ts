@@ -409,18 +409,6 @@ export class Capture implements HostedWriter {
     });
   }
 
-  /** Rows of collaborative tables this mutation deleted, whose fields the component still holds. */
-  async deletedMergeRows(): Promise<Address[]> {
-    const rows: Address[] = [];
-    for (const touched of this.touched.values()) {
-      if (touched.inserted || !this.installation.mergeFields.has(touched.table)) continue;
-      if ((await this.known(touched.table, touched.id)) === null) {
-        rows.push({ table: touched.table, rowId: touched.id });
-      }
-    }
-    return rows;
-  }
-
   private writer(): HostedWriter {
     if (this.writes === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A replicated query cannot write.");
