@@ -202,6 +202,13 @@ export const embeddedManifest = {
       visibility: "public",
     },
   },
+  storage: {
+    copies: {
+      kind: "query",
+      placement: "remote",
+      visibility: "public",
+    },
+  },
   titles: {
     edit: {
       kind: "mutation",

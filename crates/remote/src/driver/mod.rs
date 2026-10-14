@@ -759,8 +759,8 @@ impl RemoteDriver {
                 if carried.settled() {
                     observe(carried);
                 }
-                // A POST still in flight ends with the actor: the next one on this stay claims its
-                // upload again.
+                // What the upload lane holds claimed ends with the actor, a POST in flight's
+                // upload among them: the next actor on this stay claims it again.
                 let result = result.and(self.uploads.abandon(&self.session));
                 self.exit
                     .write(result.as_ref().copied().map_err(RemoteExit::from));
@@ -768,6 +768,9 @@ impl RemoteDriver {
                 result
             }
             Err(payload) => {
+                // A panic lets go of the lane's uploads as a return does; the exit reports the
+                // panic, whatever letting go answers.
+                self.uploads.abandon(&self.session).ok();
                 self.exit.write(Err(RemoteExit::unwound(payload.as_ref())));
                 drop(commands);
                 std::panic::resume_unwind(payload)

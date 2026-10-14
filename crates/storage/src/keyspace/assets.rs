@@ -10,7 +10,9 @@ use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
 use crate::types::Walk;
-use crate::types::{FileMetadata, HostedFile, Lease, PendingDownload, PendingUpload};
+use crate::types::{
+    FileMetadata, HostedFile, Lease, PendingDownload, PendingUpload, UploadReceipt,
+};
 
 fn file_encode(file: &FileMetadata) -> Vec<u8> {
     Record::default()
@@ -42,6 +44,13 @@ fn upload_encode(upload: &PendingUpload) -> Vec<u8> {
         .int(upload.size)
         .opt_text(upload.content_type.as_deref())
         .opt_bytes(upload.lease.owner().as_ref().map(<[u8; 16]>::as_slice))
+        .opt_bytes(
+            upload
+                .receipt
+                .as_ref()
+                .map(UploadReceipt::encode)
+                .as_deref(),
+        )
         .int(upload.created_time)
         .int(upload.updated_time)
         .into_bytes()
@@ -57,12 +66,23 @@ fn upload_decode(local_storage_id: String, bytes: &[u8]) -> Result<PendingUpload
         index: 0,
         got: String::new(),
     })?;
+    let receipt = values
+        .opt_bytes()?
+        .map(|bytes| {
+            UploadReceipt::decode(bytes).ok_or(StorageError::Decode {
+                expected: "upload receipt",
+                index: 0,
+                got: String::new(),
+            })
+        })
+        .transpose()?;
     Ok(PendingUpload {
         local_storage_id,
         sha256,
         size,
         content_type,
         lease,
+        receipt,
         created_time: values.int()?,
         updated_time: values.int()?,
     })
@@ -204,14 +224,18 @@ impl Keys<'_> {
         self.upload_write(identity, upload)
     }
 
+    /// An upload's place in claim order. One holding a receipt comes first: its reservation is
+    /// its replica's one open reservation, which the next reservation would retire.
     fn upload_order_key(
         &self,
         identity: &str,
+        unposted: bool,
         created_time: i64,
         storage_id: &str,
     ) -> Result<Vec<u8>, StorageError> {
         Ok(self
             .scoped(Table::UploadsByCreated, identity)?
+            .int(i64::from(unposted))
             .int(created_time)
             .text(storage_id)
             .into_bytes())
@@ -223,8 +247,12 @@ impl Keys<'_> {
         upload: &PendingUpload,
     ) -> Result<(), StorageError> {
         self.upload_delete(identity, &upload.local_storage_id)?;
-        let entry =
-            self.upload_order_key(identity, upload.created_time, &upload.local_storage_id)?;
+        let entry = self.upload_order_key(
+            identity,
+            upload.receipt.is_none(),
+            upload.created_time,
+            &upload.local_storage_id,
+        )?;
         self.write(entry, Vec::new());
         let key = self.upload_key(identity, &upload.local_storage_id)?;
         self.write(key, upload_encode(upload));
@@ -237,7 +265,12 @@ impl Keys<'_> {
         storage_id: &str,
     ) -> Result<(), StorageError> {
         if let Some(held) = self.upload_read(identity, storage_id)? {
-            let entry = self.upload_order_key(identity, held.created_time, storage_id);
+            let entry = self.upload_order_key(
+                identity,
+                held.receipt.is_none(),
+                held.created_time,
+                storage_id,
+            );
             self.delete(entry?);
             let key = self.upload_key(identity, storage_id);
             self.delete(key?);
@@ -246,8 +279,8 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Hands `identity`'s uploads to `visit` by creation time and then id, until it answers
-    /// `false`.
+    /// Hands `identity`'s uploads to `visit` in claim order (those holding a receipt first, then
+    /// by creation time and id) until it answers `false`.
     fn uploads_ordered(
         &mut self,
         identity: &str,
@@ -264,9 +297,10 @@ impl Keys<'_> {
                 lsm::Order::Asc,
                 64,
                 &mut |mut fields, _| {
+                    let unposted = fields.int()? != 0;
                     let created_time = fields.int()?;
                     let id = fields.text()?;
-                    last = Some((created_time, id.clone()));
+                    last = Some((unposted, created_time, id.clone()));
                     ids.push(id);
                     Ok(true)
                 },
@@ -279,8 +313,8 @@ impl Keys<'_> {
                 }
             }
             match last {
-                Some((created_time, id)) if ids.len() == 64 => {
-                    after = Some(self.upload_order_key(identity, created_time, &id)?);
+                Some((unposted, created_time, id)) if ids.len() == 64 => {
+                    after = Some(self.upload_order_key(identity, unposted, created_time, &id)?);
                 }
                 _ => return Ok(()),
             }
@@ -319,7 +353,7 @@ impl Keys<'_> {
         Ok(uploads)
     }
 
-    /// The first upload of `identity`, by creation time and then id, that `select` admits.
+    /// The first upload of `identity` in claim order that `select` admits.
     pub(crate) fn upload_first(
         &mut self,
         identity: &str,

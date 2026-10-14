@@ -20,6 +20,7 @@ import type { Setting } from "./search";
 
 const attach = makeFunctionReference<"mutation">("attachments:attach");
 const list = makeFunctionReference<"query">("attachments:list");
+const copies = makeFunctionReference<"query">("storage:copies");
 const urls = makeFunctionReference<"query">("attachments:urls");
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const type = makeFunctionReference<"mutation">("notes:type");
@@ -66,7 +67,7 @@ type Report =
   | { done: "typed"; born: [number, number][]; errors: string[] }
   | { done: "flow"; seen: [number, number][] }
   | { done: "stored"; files: { n: number; id: string }[]; errors: string[] }
-  | { done: "settled"; idle: boolean; state: string }
+  | { done: "settled"; idle: boolean; state: string; posts: number }
   | { done: "read"; rows: Listed[]; digests: (string | null)[]; errors: string[] }
   | { done: "closed" };
 
@@ -83,12 +84,16 @@ type Report =
  *    the second device types into a note the first watches, a keystroke every `TYPE_MS`, and the
  *    first must keep showing them while its file's POST is in flight: replication never waits on
  *    a transfer. The report's `flow` gives the POST's time, the longest stretch of it in which the
- *    first device showed no new keystroke (`gapMs`), and each keystroke's delivery to it.
+ *    first device showed no new keystroke (`gapMs`), and each keystroke's delivery to it. The
+ *    moment that POST answers, before the device has the answer, its network goes down, so
+ *    binding the file the POST stored fails, and it comes back once the device reported that
+ *    failure: the retry binds the same file, so the device posts its bytes once and the
+ *    deployment stores no second copy (the Durable law).
  *
  * Every write applies: the deployment holds every row, each naming a file whose bytes it holds
  * and whose digest is the one its device stored. Every device lists the deployment's rows with
  * each file's sha256 and size, and holds each file's bytes; the first device reads each file by
- * the id it minted. It passes when every device went idle and agrees with the deployment on every
+ * the id it minted; the deployment stores each file once. It passes when every device went idle and agrees with the deployment on every
  * row and every file's bytes. Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS`, and the run by
  * `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.files.json` and exits 1 when red.
  */
@@ -101,7 +106,28 @@ export class FilesCheck {
     const { url, stores, settleMs } = this.setting;
     const network = new Outage(new WsDialer(), index === 0);
     const send = (report: Report) => process.send!(report);
-    const posts = new Posts((size, post) => send({ done: "posted", size, post }));
+    /** The online file's size, whose POST's answer cuts the network once. */
+    let trip: number | undefined;
+    let tripped = 0;
+    const posts = new Posts(
+      (size, post) => send({ done: "posted", size, post }),
+      async (size) => {
+        if (size !== trip) return;
+        tripped += 1;
+        if (tripped > 1) return;
+        network.cut();
+        await Promise.race([
+          replica.replication((state) => state.status === "offline"),
+          new Promise((resolve) => setTimeout(resolve, settleMs)),
+        ]);
+        void Promise.race([
+          replica.replication((state) => state.status === "error"),
+          new Promise((resolve) => setTimeout(resolve, settleMs)),
+        ]).then(() => {
+          network.down = false;
+        });
+      },
+    );
     const replica = new Replica(
       join(stores, `files-${run}-d${index}`, "store.db"),
       url,
@@ -186,6 +212,7 @@ export class FilesCheck {
           network.down = false;
           send({ done: "stored", files: stored, errors });
         } else if (order.go === "online") {
+          trip = order.bytes;
           const stored: { n: number; id: string }[] = [];
           const errors: string[] = [];
           await attempt(errors, async () => {
@@ -202,7 +229,12 @@ export class FilesCheck {
             replica.idle().then(() => true),
             new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs)),
           ]);
-          send({ done: "settled", idle, state: JSON.stringify(replica.state()).slice(0, 600) });
+          send({
+            done: "settled",
+            idle,
+            state: JSON.stringify(replica.state()).slice(0, 600),
+            posts: tripped,
+          });
         } else if (order.go === "read") {
           const errors: string[] = [];
           let rows: Listed[] = [];
@@ -339,8 +371,11 @@ export class FilesCheck {
             ? [`device 0 showed no new keystroke while its ${flow.postMs} ms POST was in flight`]
             : []),
     ];
+    if (settled[0]!.posts !== 1)
+      failures.push(`device 0 posted its online file ${settled[0]!.posts} times`);
     const deadline = performance.now() + settleMs;
     let target: Listed[] = [];
+    let stored: number[] = [];
     let bytes = new Map<number, string>();
     let read: Extract<Report, { done: "read" }>[] = [];
     const parted = () => [
@@ -357,6 +392,9 @@ export class FilesCheck {
           ...(bytes.get(n) === file ? [] : [`the deployment's bytes of row ${n} are not its file`]),
         ];
       }),
+      ...[...expected.keys()].flatMap((n, at) =>
+        stored[at] === 1 ? [] : [`the deployment stores row ${n}'s file ${stored[at]} times`],
+      ),
       ...read.flatMap((held, index) => [
         ...held.errors.map((error) => `device ${index} could not read: ${error}`),
         ...FilesCheck.#apart(held.rows, target).map(
@@ -380,6 +418,9 @@ export class FilesCheck {
     let left: string[] = [];
     do {
       target = ((await hosted.query(list, { run })) as Listed[]).sort((a, b) => a.n - b.n);
+      stored = (await hosted.query(copies, {
+        sha256: [...expected.values()].map((hex) => Buffer.from(hex, "hex").toString("base64")),
+      })) as number[];
       bytes = new Map();
       for (const { n, url } of (await hosted.query(urls, { run })) as {
         n: number;
@@ -436,7 +477,7 @@ export class FilesCheck {
           idle: held.idle,
           valuesMatch: !left.some((failure) => failure.startsWith(`device ${device}`)),
         })),
-        files: { count: expected.size, bytes: [...OFFLINE, fileBytes] },
+        files: { count: expected.size, bytes: [...OFFLINE, fileBytes], posts: settled[0]!.posts },
       },
       flow,
     };
@@ -524,12 +565,16 @@ export class FilesCheck {
 
 /**
  * Node's transfer over an uplink of `UPLINK`, each chunk sent no sooner than the uplink carries
- * the ones before it, reporting each upload's size and when its POST began and answered.
+ * the ones before it, reporting each upload's size and when its POST began and answered, and
+ * handing the device its answer only once `answered` has run.
  */
 class Posts implements Transfer {
   private readonly inner = new NodeTransfer();
 
-  constructor(private readonly posted: (size: number, post: [number, number]) => void) {}
+  constructor(
+    private readonly posted: (size: number, post: [number, number]) => void,
+    private readonly answered: (size: number) => Promise<void>,
+  ) {}
 
   async upload(
     file: Pick<FileSurface, "chunk">,
@@ -548,6 +593,7 @@ class Posts implements Transfer {
     };
     const answer = await this.inner.upload(paced, upload, signal);
     this.posted(upload.size, [from, now()]);
+    await this.answered(upload.size);
     return answer;
   }
 

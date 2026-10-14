@@ -3,7 +3,7 @@
 //! exact bytes its encoder writes.
 use super::{
     FileMetadata, IdMapping, IdMappingContent, Lease, OriginKind, PendingUpload, RemoteMember,
-    ResultEntry, RowHead, ScheduledFunctionKind, ScheduledJob, ScheduledState,
+    ResultEntry, RowHead, ScheduledFunctionKind, ScheduledJob, ScheduledState, UploadReceipt,
 };
 use crate::error::StorageError;
 use crate::keyspace::record::{Record, Values};
@@ -116,6 +116,13 @@ impl Origin {
                 .int(upload.size)
                 .opt_text(upload.content_type.as_deref())
                 .opt_bytes(upload.lease.owner().as_ref().map(<[u8; 16]>::as_slice))
+                .opt_bytes(
+                    upload
+                        .receipt
+                        .as_ref()
+                        .map(UploadReceipt::encode)
+                        .as_deref(),
+                )
                 .int(upload.created_time)
                 .int(upload.updated_time),
             Self::Blob { metadata, deleted } => record
@@ -253,6 +260,10 @@ impl Origin {
             size: values.int()?,
             content_type: values.opt_text()?,
             lease: Lease::decode(values.opt_bytes()?).ok_or_else(|| invalid("upload lease"))?,
+            receipt: values
+                .opt_bytes()?
+                .map(|bytes| UploadReceipt::decode(bytes).ok_or_else(|| invalid("upload receipt")))
+                .transpose()?,
             created_time: values.int()?,
             updated_time: values.int()?,
         })

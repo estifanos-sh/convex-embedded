@@ -1,4 +1,4 @@
-use super::{Lease, PendingUpload, StorageError, Txn};
+use super::{Lease, PendingUpload, StorageError, Txn, UploadReceipt};
 
 impl Txn<'_> {
     pub(super) fn upload_write(&self, upload: &PendingUpload) -> Result<(), StorageError> {
@@ -60,6 +60,29 @@ impl Txn<'_> {
             self.origin_upload_write(&current)?;
         }
         Ok(None)
+    }
+
+    /// Keeps `receipt` on the upload while this stay holds it claimed; answers whether it held
+    /// it.
+    pub(super) fn upload_receipt_write(
+        &self,
+        local_storage_id: &str,
+        receipt: Option<UploadReceipt>,
+        now_ms: i64,
+    ) -> Result<bool, StorageError> {
+        let Some(held) = self.upload_lease_held(local_storage_id)? else {
+            return Ok(false);
+        };
+        let identity = self.identity_key.read();
+        let updated = PendingUpload {
+            receipt,
+            updated_time: now_ms,
+            ..held
+        };
+        self.driver
+            .keys(&mut |keys| keys.upload_write(&identity, &updated))?;
+        self.origin_upload_write(&updated)?;
+        Ok(true)
     }
 
     /// The upload while this stay holds it claimed.

@@ -22,8 +22,8 @@ use crate::types::{
     RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteSettlementOutcome,
     RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, ResultSince, RevKey, RevState,
     RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState,
-    StoreContract, StoreSchema, TableDef, TablePlacement, UploadLeaseWrite, WriteBatch,
-    ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    StoreContract, StoreSchema, TableDef, TablePlacement, UploadLeaseWrite, UploadReceipt,
+    WriteBatch, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 
 mod batch;

@@ -156,10 +156,17 @@ export class Replica {
 
   /** Resolves once replication is online with nothing queued: every write has settled. */
   idle(): Promise<void> {
+    return this.replication((state) => state.status === "online" && state.sync === "idle");
+  }
+
+  /** Resolves once the client's replication state satisfies `reached`. */
+  replication(
+    reached: (state: ReturnType<EmbeddedClient["connection"]["get"]>["replication"]) => boolean,
+  ): Promise<void> {
     const client = this.opened();
     return new Promise<void>((resolve) => {
       const check = (state: ReturnType<EmbeddedClient["connection"]["get"]>) => {
-        if (state.replication.status !== "online" || state.replication.sync !== "idle") return;
+        if (!reached(state.replication)) return;
         stop();
         resolve();
       };

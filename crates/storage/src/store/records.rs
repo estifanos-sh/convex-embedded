@@ -38,7 +38,8 @@ use crate::types::{
     OriginKind, OriginRecord, PendingDownload, PendingUpload, RemoteHeldPage, RemoteMember,
     RemotePageAttempt, ResultEntry, ResultRow, RevKey, RevLifecycle, RevState, RowChangeOp,
     RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, StoreContract,
-    StoreSchema, TableDef, TablePlacement, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    StoreSchema, TableDef, TablePlacement, UploadReceipt, ORIGIN_FLAG_DISCARDED,
+    ORIGIN_FLAG_QUARANTINED,
 };
 
 const IDENTITY: &str = "identity";
@@ -231,6 +232,10 @@ fn upload(id: String, lease: Lease, full: bool) -> PendingUpload {
         size: 3,
         content_type: text(full, "text/plain"),
         lease,
+        receipt: full.then(|| UploadReceipt {
+            storage_id: "hosted".to_owned(),
+            replica: [6; 16],
+        }),
         created_time: 1,
         updated_time: 2,
     }

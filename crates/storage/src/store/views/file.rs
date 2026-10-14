@@ -123,6 +123,7 @@ impl File<'_> {
                 size,
                 content_type: metadata.content_type.clone(),
                 lease: Lease::Free,
+                receipt: None,
                 created_time,
                 updated_time,
             };

@@ -1,11 +1,15 @@
 use super::{scoped, subviews};
 use crate::store::{
     IdMapping, IdMappingContent, OriginKind, PendingUpload, StorageError, UploadLeaseWrite,
+    UploadReceipt,
 };
 
-scoped! { Upload, Lease }
+scoped! { Upload, Lease, Receipt }
 
-subviews!(Upload { lease: Lease });
+subviews!(Upload {
+    lease: Lease,
+    receipt: Receipt
+});
 
 impl Upload<'_> {
     /// Up to `limit` uploads past the upload `after`, by local storage id.
@@ -130,5 +134,19 @@ impl Lease<'_> {
     pub fn held(&self, local_storage_id: &str) -> Result<Option<PendingUpload>, StorageError> {
         self.store
             .read(|txn| txn.atomic(|| txn.upload_lease_held(local_storage_id)))
+    }
+}
+
+impl Receipt<'_> {
+    /// Keeps the file the upload's POST stored, or with `None` forgets it, while this stay holds
+    /// the upload claimed; answers whether it held it.
+    pub fn write(
+        &self,
+        local_storage_id: &str,
+        receipt: Option<UploadReceipt>,
+        now_ms: i64,
+    ) -> Result<bool, StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.upload_receipt_write(local_storage_id, receipt, now_ms)))
     }
 }

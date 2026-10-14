@@ -34,8 +34,37 @@ pub struct PendingUpload {
     pub size: i64,
     pub content_type: Option<String>,
     pub lease: super::Lease,
+    pub receipt: Option<UploadReceipt>,
     pub created_time: i64,
     pub updated_time: i64,
+}
+
+/// The file an upload's POST stored, kept from the POST's answer until the deployment binds it:
+/// the storage id the upload URL answered and the replica whose reservation issued that URL. A
+/// retry binds this file instead of posting the bytes again, which would leave it stored and
+/// bound to nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadReceipt {
+    pub storage_id: String,
+    pub replica: [u8; 16],
+}
+
+impl UploadReceipt {
+    /// The receipt as the store keeps it: the replica's bytes, then the storage id.
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(self.replica.len() + self.storage_id.len());
+        bytes.extend_from_slice(&self.replica);
+        bytes.extend_from_slice(self.storage_id.as_bytes());
+        bytes
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+        let (replica, storage_id) = bytes.split_at_checked(16)?;
+        Some(Self {
+            storage_id: std::str::from_utf8(storage_id).ok()?.to_owned(),
+            replica: <[u8; 16]>::try_from(replica).ok()?,
+        })
+    }
 }
 
 /// Exact target states for an upload-lease lifecycle write.
