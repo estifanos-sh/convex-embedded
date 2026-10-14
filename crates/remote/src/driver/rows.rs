@@ -1059,12 +1059,19 @@ impl RowsLane {
         self.clear(session);
     }
 
-    /// Releases the superseded pages once every scope entry a page serves holds one again.
+    /// Releases the superseded pages once every scope entry a page serves holds one again: the
+    /// writes of the pages that replace them are staged ahead of the release, so a row or field
+    /// an answered page holds never leaves between the two.
     fn settle(&mut self, session: &Session, pulls: &mut PullLane) -> RemoteResult<()> {
         if self.superseded.is_empty() || !self.opening.is_empty() {
             return Ok(());
         }
         for key in std::mem::take(&mut self.superseded) {
+            // A page the deployment answered again under the id it held before is held anew: its
+            // store subscription is the new page's.
+            if Self::page_id(&key).is_some_and(|page_id| self.pages.contains_key(page_id)) {
+                continue;
+            }
             Self::release(session, pulls, key)?;
         }
         Ok(())
@@ -1175,9 +1182,12 @@ impl RowsLane {
     }
 
     /// Opens again, pinned where the device now pins them, the pages of every entry whose pin
-    /// moved from the one they were opened with. A restored entry, whose pin is not known, keeps
-    /// pages that already end there. The pages it leaves stay in the store until the new ones
-    /// land, as a rebase's do, so no row leaves the device while its query reopens.
+    /// moved from the one they were opened with and that do not already end there. Pages that
+    /// end at the pin keep it in place: the deployment holds each page's end as the open tiled it,
+    /// a done page's at the end of the range and any other's past its last row, which is where a
+    /// first complete answer pins it. The pages it leaves stay in the store until the new ones
+    /// are staged, as a rebase's do, so no row or field the reopened pages still hold leaves the
+    /// device.
     fn repin(&mut self, pulls: &PullLane) {
         for key in std::mem::take(&mut self.repinning) {
             let Some(subscription) = pulls.scope.get(&key) else {
@@ -1191,9 +1201,10 @@ impl RowsLane {
                 continue;
             }
             let wanted = Self::pin(subscription);
+            let end = subscription.end.as_ref();
             let held = match self.pins.get(&key) {
-                Some(pin) => *pin == wanted,
-                None => self.ends_at(&key, subscription.end.as_ref()),
+                Some(pin) => *pin == wanted || (end.is_some() && self.ends_at(&key, end)),
+                None => self.ends_at(&key, end),
             };
             if held {
                 self.pins.insert(key, wanted);
