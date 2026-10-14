@@ -118,6 +118,42 @@ impl HeldPage<'_> {
         })
     }
 
+    /// Forgets the record of a page another takes the place of, keeping its rows until its
+    /// subscription is deleted: a reopened store restores only the pages that are live. Its part of
+    /// its query's result is marked left here, before the pages replacing it write theirs, so the
+    /// next write of the result replaces or drops it and never a part a replacement wrote.
+    pub fn supersede(&self, subscription: &str) -> Result<RemotePageWriteResult, StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                let identity = txn.identity_key.read();
+                txn.driver.keys(&mut |keys| {
+                    let Some(held) = keys.held_page_read(&identity, subscription)? else {
+                        return Ok(());
+                    };
+                    if !held.result_key.is_empty()
+                        && keys
+                            .result_part_digest(&identity, &held.result_key, &held.position)?
+                            .is_some()
+                    {
+                        keys.result_left_write(&identity, &held.result_key, &held.position)?;
+                    }
+                    keys.held_page_delete(&identity, subscription)
+                })?;
+                Ok(RemotePageWriteResult {
+                    projection: AuthoritativeApplyResult {
+                        committed: Vec::new(),
+                        reroots: Vec::new(),
+                    },
+                    projection_deleted: 0,
+                    result_changed: None,
+                    stale: false,
+                    files: Vec::new(),
+                    downloads: false,
+                })
+            })
+        })
+    }
+
     /// The page held under `subscription`, if one is.
     pub fn read(&self, subscription: &str) -> Result<Option<RemoteHeldPage>, StorageError> {
         self.store.read(|txn| {

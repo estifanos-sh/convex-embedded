@@ -32,6 +32,8 @@ pub(crate) type Step<'a, T> = Pin<Box<dyn Future<Output = RemoteResult<T>> + Sen
 /// page.
 type Answers = (Vec<(PageAnswer, HeldPage)>, Vec<(String, u64)>);
 const PAGE_KEY: &str = "page:";
+/// The write queue's key for forgetting a superseded page's record, apart from its page's own.
+const SUPERSEDE_KEY: &str = "supersede:";
 /// The replay fence a page write lost to a crash holds, keyed apart from every page.
 pub(crate) const FENCE: &str = PAGE_KEY;
 /// The write that clears an orphaned entry's retained result, keyed apart from every page.
@@ -352,6 +354,9 @@ pub(crate) struct RowsLane {
     /// history that went stale. Their rows stay until every scope entry holds a page again, so
     /// neither a rebase nor a restart empties a query.
     superseded: Vec<String>,
+    /// Superseded pages whose records still stand: each is forgotten (`RemoteWrite::Supersede`)
+    /// before any page write staged after it, so a restart restores only the live pages.
+    superseding: Vec<String>,
     /// The replica whose store this lane last took up retired replicas for.
     retiring: Option<String>,
     /// Whether a rebase superseded the pages since the turn last opened what the scope holds.
@@ -587,8 +592,14 @@ impl RowsLane {
     }
 
     fn unmark(&mut self, page_id: &str, held: &HeldPage) {
-        self.entries
-            .remove(&Self::entry(&held.scope, &held.position));
+        let entry = Self::entry(&held.scope, &held.position);
+        if self
+            .entries
+            .get(&entry)
+            .is_some_and(|holder| holder == page_id)
+        {
+            self.entries.remove(&entry);
+        }
         self.fresh.remove(page_id);
         if !held.answered {
             self.pendings
@@ -735,6 +746,7 @@ impl RowsLane {
                 continue;
             };
             if page.epoch != self.epoch {
+                self.superseding.push(page.subscription.clone());
                 self.superseded.push(page.subscription);
                 continue;
             }
@@ -763,13 +775,21 @@ impl RowsLane {
             .iter()
             .map(String::as_str)
             .collect::<BTreeSet<_>>();
+        let mut orphaned = Vec::new();
         for key in keys {
-            if Self::page_id(&key).is_none_or(|page_id| !self.pages.contains_key(page_id))
-                && !superseded.contains(key.as_str())
-            {
-                Self::release(session, pulls, key)?;
+            if superseded.contains(key.as_str()) {
+                continue;
+            }
+            match Self::page_id(&key) {
+                Some(page_id) if self.pages.contains_key(page_id) => {}
+                // A page whose record was superseded keeps its rows until every scope entry holds
+                // a page again, as it would have had the store not closed.
+                Some(_) => orphaned.push(key),
+                None => Self::release(session, pulls, key)?,
             }
         }
+        self.superseded.extend(orphaned);
+        self.supersede(pulls);
         self.restored = true;
         Ok(())
     }
@@ -1027,9 +1047,12 @@ impl RowsLane {
     /// superseded, the inbox is taken up again there, and each scope entry opens a page again.
     fn rebase(&mut self, session: &mut Session, epoch: i64) {
         self.epoch = epoch;
-        let pages = std::mem::take(&mut self.pages);
-        self.superseded
-            .extend(pages.into_keys().map(|page_id| Self::key(&page_id)));
+        let pages = std::mem::take(&mut self.pages)
+            .into_keys()
+            .map(|page_id| Self::key(&page_id))
+            .collect::<Vec<_>>();
+        self.superseding.extend(pages.iter().cloned());
+        self.superseded.extend(pages);
         self.entries.clear();
         self.ends.clear();
         self.lasts.clear();
@@ -1070,6 +1093,7 @@ impl RowsLane {
     /// writes of the pages that replace them are staged ahead of the release, so a row or field
     /// an answered page holds never leaves between the two.
     fn settle(&mut self, session: &Session, pulls: &mut PullLane) -> RemoteResult<()> {
+        self.supersede(pulls);
         if self.superseded.is_empty() || !self.opening.is_empty() {
             return Ok(());
         }
@@ -1166,6 +1190,7 @@ impl RowsLane {
         let mut tick = RemoteTick::default();
         self.restore(session, pulls)?;
         self.repin(pulls);
+        self.supersede(pulls);
         self.reopening = false;
         tick.merge(self.retire(session, pushes).await?);
         let leaving = self.plan();
@@ -1224,6 +1249,7 @@ impl RowsLane {
             }
             for page_id in pages {
                 self.forget(&page_id);
+                self.superseding.push(Self::key(&page_id));
                 self.superseded.push(Self::key(&page_id));
                 self.closing.insert(page_id);
             }
@@ -2080,6 +2106,7 @@ impl RowsLane {
                     .collect(),
             });
         }
+        self.supersede(pulls);
         while let Some((page_id, scope, page)) = pages.pop() {
             let carried = if firsts.get(&scope) == Some(&pages.len()) {
                 parts.remove(&scope).unwrap_or_default()
@@ -2199,6 +2226,20 @@ impl RowsLane {
             })),
             fields,
         }))
+    }
+
+    /// Stages the forgetting of each superseded page's record, behind the writes already staged
+    /// and so ahead of every write of the pages that replace it.
+    fn supersede(&mut self, pulls: &mut PullLane) {
+        for key in std::mem::take(&mut self.superseding) {
+            pulls.writes.stage_last(PendingRemoteWrite {
+                pull_changes: 0,
+                read_at: None,
+                subscription: format!("{SUPERSEDE_KEY}{key}"),
+                write: RemoteWrite::Supersede { subscription: key },
+                fields: Vec::new(),
+            });
+        }
     }
 
     fn release(session: &Session, pulls: &mut PullLane, key: String) -> RemoteResult<()> {

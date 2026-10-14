@@ -33,6 +33,11 @@ pub(crate) enum RemoteWrite {
     SubscriptionDelete {
         now_ms: i64,
     },
+    /// The record of a page another takes the place of (`HeldPage::supersede`), staged under a
+    /// key of its own so it neither replaces nor is replaced by the page's other writes.
+    Supersede {
+        subscription: String,
+    },
 }
 
 /// A row-sync page's write, and the record a restarted replica knows the page by.
@@ -268,6 +273,9 @@ impl PullLane {
             RemoteWrite::SubscriptionDelete { now_ms } => session.store.queue_write(move |store| {
                 store.remote().subscription().delete(&subscription, now_ms)
             }),
+            RemoteWrite::Supersede { subscription } => session
+                .store
+                .queue_write(move |store| store.remote().held().supersede(&subscription)),
         };
         self.writes.started_at = session.clock.monotonic_ms();
         self.writes.active = Some(ActiveRemoteWrite {
