@@ -294,8 +294,8 @@ export const unpin = mutation({
 
 /**
  * The `B` of the collaborative fields of `rows` a mutation no device ran reads: each field's head,
- * with its hosted writer's queued records on top, so a mutation reads every hosted write committed
- * before it; a field with no head row yet is empty at seq 0.
+ * which holds every hosted write committed before it; a field with no head row yet is empty at
+ * seq 0.
  */
 export const hosted = query({
   args: { rows: rowsValidator },
@@ -325,8 +325,8 @@ export const hosted = query({
 });
 
 /**
- * The write of a mutation no device ran: its compile against the `B` `hosted` handed over, queued
- * under the field's hosted writer.
+ * The write of a mutation no device ran: its compile against the `B` `hosted` handed over, authored
+ * by the field's hosted writer and placed at the head in this transaction.
  */
 export const write = mutation({
   args: {
@@ -346,21 +346,18 @@ export const write = mutation({
   handler: async (ctx, { writes }) => {
     const base = new Base(ctx.db, await Secret.open(ctx.db));
     const fields = new Writes(ctx.db);
-    let merged = false;
     for (const { field, kind, base: read, written, search } of writes) {
       // A field the mutation's insert starts is named by the row's fresh id: no head exists yet.
       if (read === undefined) await fields.start(field, kind, search);
       else if (read.token === "") await fields.fresh(field, kind, search);
-      const outcome = await new Hosted(field, kind).write(
+      await new Hosted(field, kind).write(
         ctx,
         base,
         read ?? Base.empty(kind),
         written,
         read === undefined,
       );
-      merged ||= outcome === "merge";
     }
-    if (merged) await ctx.scheduler.runAfter(0, internal.sequencer.wake, {});
     return null;
   },
 });

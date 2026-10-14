@@ -93,8 +93,8 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
 
 /**
  * One replicated mutation's runs on the deployment (AGENTS.md "Fields", protocol §4.2): a hosted
- * run (internal, scheduled, cron, or a call no device made) queues its collaborative writes under
- * each field's hosted writer, and the run of a device's record compiles them against the `B` each
+ * run (internal, scheduled, cron, or a call no device made) places its collaborative writes at
+ * each field's head under the field's hosted writer, and the run of a device's record compiles them against the `B` each
  * field's read stood on, model A deciding merge, Head or none. Plain fields are plain Convex: the
  * run writes them as it goes, and a run that throws writes nothing.
  */
@@ -104,7 +104,7 @@ export class Mutation {
     private readonly handler: MutationHandler,
   ) {}
 
-  /** A run no device made: its collaborative writes queued under each field's hosted writer. */
+  /** A run no device made: its collaborative writes placed under each field's hosted writer. */
   async hosted(ctx: Ctx, authored: Record<string, unknown>): Promise<unknown> {
     const { component } = this.installation;
     const source = new Bases(this.installation, (rows) =>
