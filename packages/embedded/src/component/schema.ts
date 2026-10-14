@@ -75,6 +75,28 @@ export default defineSchema({
      */
     search: v.optional(searchValidator),
   }).index("by_field", ["field"]),
+  /**
+   * Each replicated row's collaborative fields as a hosted read renders them (AGENTS.md "App tables
+   * and the component", `sequenced/rendered.ts`): a field's head seq and value, in parts a document
+   * holds, written by the transaction that starts the field and by each batch that moves it; and,
+   * for a row a replica inserted, the lineage id it minted. A row's documents are one index range.
+   */
+  rendered: defineTable(
+    v.union(
+      v.object({ table: v.string(), rowId: v.string(), lineage: v.string() }),
+      v.object({
+        table: v.string(),
+        rowId: v.string(),
+        field: v.string(),
+        part: v.number(),
+        ref: v.string(),
+        seq: v.number(),
+        value: v.any(),
+      }),
+    ),
+  )
+    .index("by_table_and_rowid_and_field_and_part", ["table", "rowId", "field", "part"])
+    .index("by_ref_and_part", ["ref", "part"]),
   /** A field's whole state at `seq`, in parts: a base canonical(S) stands on for a kind other than text. */
   states: defineTable({
     field: v.string(),

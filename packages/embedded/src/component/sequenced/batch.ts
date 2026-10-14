@@ -11,12 +11,24 @@ import { Copy } from "./copy";
 import { Fields, type Head, type Row } from "./fields";
 import { Pins } from "./pins";
 import { Placer } from "./placer";
+import { type Held, Rendered } from "./rendered";
 import { Search } from "./search";
 import { Sequencer } from "./sequencer";
 import { Spans } from "./spans";
 import { Placements } from "./placements";
 import { Bases } from "./versions";
 import { Writes } from "./writes";
+
+/**
+ * What a batch's placement leaves: the oldest base the field keeps, the seq it reaches and the
+ * value it renders there, and what changed in its head row.
+ */
+interface Placed {
+  oldest: number;
+  seq: number;
+  value: Value;
+  patch: Partial<Head>;
+}
 
 /** A replica writer's namespace byte (§2.1). */
 const REPLICA = 0x01;
@@ -40,15 +52,17 @@ export class Batch {
     );
     if (waiting.length === 0) return;
     const writes = new Writes(ctx.db);
+    const rendered = new Rendered(ctx.db);
     const [doc, records] = await Promise.all([
       writes.row(field),
       Promise.all(waiting.map((entry) => ctx.db.get(entry.record))),
     ]);
     if (doc === null) return await this.#absent(waiting, records);
+    const held = await rendered.field(field);
     const kind: Kind | undefined = doc.kind;
     const placed =
       kind === undefined || kind.kind === "text"
-        ? await this.#text(doc, writes, waiting, records, meter)
+        ? await this.#text(doc, held, writes, waiting, records, meter)
         : await this.#state(doc, kind, waiting, records, meter);
     // No queued record's branch may start below the log, nor any record a device may still push:
     // the floor stops at the oldest base a queued record still needs (its own, or its writer's
@@ -87,10 +101,12 @@ export class Batch {
     const log = await writes.drop(doc, floor, meter);
     await Placements.sweep(ctx.db, field, floor, meter);
     await ctx.db.patch(doc._id, { ...placed.patch, ...log });
+    await rendered.write(held, placed.seq, placed.value);
     if (doc.search !== undefined) {
-      if (placed.text === undefined)
+      const text = Batch.#searched(placed.value);
+      if (text === undefined)
         throw new EmbeddedInvariantError("sequencer: a searched field's text");
-      await new Search(ctx).write(doc.search, placed.text);
+      await new Search(ctx).write(doc.search, text);
     }
   }
 
@@ -150,11 +166,12 @@ export class Batch {
 
   async #text(
     doc: Head,
+    held: Held,
     writes: Writes,
     waiting: readonly Doc<"queue">[],
     records: readonly (Doc<"records"> | null)[],
     meter: Meter,
-  ): Promise<{ oldest: number; patch: Partial<Head>; text?: string | undefined }> {
+  ): Promise<Placed> {
     const ctx = this.ctx;
     const field = doc.field;
     const state = doc.spans;
@@ -169,17 +186,18 @@ export class Batch {
     const pages = await writes.pages(doc, tree);
     const spans = new Spans(ctx.db, field);
     const weight = state.weight + (await spans.append(state.batches, doc.seq, seq, delta));
+    if (typeof held.value !== "string")
+      throw new EmbeddedInvariantError("sequencer: a text rendered as no string");
+    const text = delta.apply(held.value);
     let bases = state.bases;
-    const rebase = weight >= Math.max(tree.count, LIMITS.copyRebase);
-    const text = rebase || doc.search !== undefined ? await spans.text(seq) : undefined;
-    if (rebase) {
-      if (text === undefined) throw new EmbeddedInvariantError("sequencer: the head's text");
+    if (weight >= Math.max(tree.count, LIMITS.copyRebase)) {
       await spans.base(seq, state.batches + 1, text);
       bases = [...bases, { seq, batch: state.batches + 1 }].slice(-2);
     }
     return {
       oldest: bases[0]?.seq ?? 0,
-      text,
+      seq,
+      value: text,
       patch: {
         ...pages,
         seq,
@@ -200,7 +218,7 @@ export class Batch {
     waiting: readonly Doc<"queue">[],
     records: readonly (Doc<"records"> | null)[],
     meter: Meter,
-  ): Promise<{ oldest: number; patch: Partial<Head>; text?: string | undefined }> {
+  ): Promise<Placed> {
     const ctx = this.ctx;
     const field = doc.field;
     const state = doc.state;
@@ -220,13 +238,15 @@ export class Batch {
     }
     return {
       oldest: kept[0]?.seq ?? 0,
-      text: doc.search === undefined ? undefined : Batch.#rich(head.render([])),
+      seq,
+      value: head.render([]),
       patch: { seq, last, prior, state: { weight, bases: kept, fixed } },
     };
   }
 
-  /** The text of a text with marks, as `{ text, marks }` renders it. */
-  static #rich(this: void, value: Value): string | undefined {
+  /** The text a searched field renders: a text's, or a text with marks' as `{ text, marks }`. */
+  static #searched(this: void, value: Value): string | undefined {
+    if (typeof value === "string") return value;
     if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
     const text = "text" in value ? value.text : undefined;
     return typeof text === "string" ? text : undefined;

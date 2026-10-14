@@ -48,7 +48,9 @@ export class Heads implements Source {
   async read(table: string, rowIds: readonly string[]): Promise<ReadonlyMap<string, Row>> {
     const out = new Map<string, Row>();
     const rows = Heads.rows(this.installation, table, rowIds);
-    for (const batch of Heads.batches(rows, this.installation.kinds.get(table)?.size ?? 1)) {
+    // A row's rendered fields are one range in the component whatever their number, so a read
+    // batch is bounded by its rows alone.
+    for (const batch of Heads.batches(rows, 1)) {
       const answers = await this.ctx.runQuery(this.installation.component.sequencer.render, {
         rows: batch,
         ...(this.identity === undefined ? {} : { identity: this.identity }),

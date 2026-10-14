@@ -247,11 +247,12 @@ export class Mutation {
     const copies = new SearchCopy(this.installation);
     const queued = [];
     for (const written of writes) {
-      const { ref, kind, base } = written;
+      const { table, rowId, field, ref, kind, base } = written;
       const search = await copies.of(written);
       queued.push({
         field: ref,
         ...(kind === undefined ? {} : { kind }),
+        place: { table, rowId, field },
         ...(base === undefined ? {} : { base }),
         written: written.written,
         ...(search === undefined ? {} : { search }),

@@ -665,16 +665,25 @@ Nothing is added to an app table's schema.
   a hosted search reads sequenced text, never text a run wrote that no batch placed. A record of
   any other field writes nothing to the app row, so it runs again no query that reads only the
   row.
+- Beside each field's head, the component keeps what a hosted read of its row renders
+  (`rendered`, `component/sequenced/rendered.ts`): the field's `fieldRef`, its head's seq and its
+  value, filed under its row's table, hosted id and field name, a string in parts a document
+  holds and any other value whole, and, for a row a replica inserted, the lineage id it minted.
+  The transaction that starts a field writes its first (empty at seq 0), every sequencer batch
+  that moves it rewrites it in the batch's transaction (a text's from the batch's own change), and
+  the insert of a minted row files its lineage. No push reads them, so they meet only the batch
+  of their own field and the hosted reads.
 - A hosted read of replicated rows (a query, a page run) reads every collaborative field of its
-  rows at its head, one call a read batch (`sequencer.render`): each row's lineage, and each
-  field's `fieldRef`, seq, value and the capability the page discloses. A mutation's reads answer
+  rows at its head from those documents, one call a read batch of rows (`sequencer.render`) and
+  one index range a row whatever its fields: each row's lineage, and each field's `fieldRef`,
+  seq, value and the capability the page discloses. A mutation's reads answer
   each field's `B` ("Fields"), read ahead for a batch's records in the call that admits them
   (`sequencer.prepare`). A push names the seq of every field its device's run read (every field
   of each row it read, as a mutation builds them all) or wrote blindly, and each is read at that
   seq from immutable documents; a field the deployment's run reads that its device's run did not
   is read at its head, which only a run that reads otherwise than its device's does.
 - A page whose run read a field runs again whenever the field's sequencer moves it, since the
-  head row it read is rewritten.
+  rendered value it read is rewritten.
 
 ### Search
 
@@ -1127,7 +1136,10 @@ later contradict: a page chained from it starts at the end of the range until th
 in place at the pin, so pages tile whatever order their loads and the first complete answer come
 in. The device sends its
 pin with the page's subscription, the deployment's page ends there too, and a pin that moves
-reopens the page in place without a row leaving the store. A page member the device holds no id mapping for is a row to adopt, never
+keeps the pages that already end there (a deployment page holds the end its open tiled, which is
+where a first complete answer pins it) and otherwise reopens them in place, the pages it leaves
+released only behind the new pages' writes (and never a page the deployment answers again under
+its old id), so no row or field an answered new page holds leaves the store or its feed. A page member the device holds no id mapping for is a row to adopt, never
 a desync: the device lands the row the page carries under a mapping again; no refusal is a resting state: a page the deployment refuses, or the store refuses even after one whole re-read, has its refusal reported once and is asked again, each wait twice the last up to 30 s, until it lands, never on every turn. A device keeps a row only while a query it holds lists it or its own write to it is pending: a row an applied settlement wrote that no held page lists leaves the device once every held page has answered at or after the settlement's deployment time. No run of a page's query asks for more
 rows than the device asked for. A row in the store is replaced only by a version read at
 a later snapshot: a page's rows carry the snapshot they were read at (the transition or mutation

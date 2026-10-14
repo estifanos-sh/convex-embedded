@@ -46,6 +46,7 @@ import type * as sequenced_placer from "../sequenced/placer.js";
 import type * as sequenced_reads from "../sequenced/reads.js";
 import type * as sequenced_release from "../sequenced/release.js";
 import type * as sequenced_render from "../sequenced/render.js";
+import type * as sequenced_rendered from "../sequenced/rendered.js";
 import type * as sequenced_replicas from "../sequenced/replicas.js";
 import type * as sequenced_rows from "../sequenced/rows.js";
 import type * as sequenced_search from "../sequenced/search.js";
@@ -110,6 +111,7 @@ const fullApi: ApiFromModules<{
   "sequenced/reads": typeof sequenced_reads;
   "sequenced/release": typeof sequenced_release;
   "sequenced/render": typeof sequenced_render;
+  "sequenced/rendered": typeof sequenced_rendered;
   "sequenced/replicas": typeof sequenced_replicas;
   "sequenced/rows": typeof sequenced_rows;
   "sequenced/search": typeof sequenced_search;

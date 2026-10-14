@@ -1,10 +1,12 @@
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Kind } from "../../sequence/schema";
+import { State } from "../../sequence/state";
 import { Page, type Tree } from "../../sequence/text/pages";
 import type { Meter } from "../meter";
 import type { MutationCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Fields, type Head } from "./fields";
+import { type Place, Rendered } from "./rendered";
 import type { Searched } from "./search";
 import { Secret } from "./secret";
 import { Spans } from "./spans";
@@ -24,12 +26,18 @@ export class Writes extends Fields {
   #shared = false;
 
   /**
-   * Start a field of `kind` (a text when absent), once: its head at seq 0, empty, and the driver
-   * row and secret every field shares. A text a search index names keeps where its copy goes.
+   * Start a field of `kind` (a text when absent) at `place`, once: its head at seq 0, empty, and
+   * the driver row and secret every field shares. A text a search index names keeps where its
+   * copy goes.
    */
-  async create(field: string, kind: Kind | undefined, search?: Searched): Promise<boolean> {
+  async create(
+    field: string,
+    kind: Kind | undefined,
+    place: Place,
+    search?: Searched,
+  ): Promise<boolean> {
     if ((await this.row(field)) !== null) return false;
-    await this.start(field, kind, search);
+    await this.start(field, kind, place, search);
     return true;
   }
 
@@ -37,7 +45,12 @@ export class Writes extends Fields {
    * Start a field no head can exist for yet, reading nothing of it: one a row this transaction
    * inserted names under its own fresh id. A hosted insert costs no read a field.
    */
-  async start(field: string, kind: Kind | undefined, search?: Searched): Promise<void> {
+  async start(
+    field: string,
+    kind: Kind | undefined,
+    place: Place,
+    search?: Searched,
+  ): Promise<void> {
     const head = {
       field,
       ...(search === undefined ? {} : { search }),
@@ -59,13 +72,16 @@ export class Writes extends Fields {
         spans: { batches: 0, weight: 0, bases: [{ seq: 0, batch: 0 }] },
       });
       await new Spans(this.db, field).base(0, 0, "");
+      await new Rendered(this.db).start(place, field, "");
     } else {
-      const bytes = await new Bases(this.db, field, kind).create();
+      const empty = new State(kind);
+      const bytes = await new Bases(this.db, field, kind).write(0, empty);
       await this.db.insert("heads", {
         ...head,
         kind,
         state: { weight: 0, bases: [{ seq: 0, bytes }], fixed: 0 },
       });
+      await new Rendered(this.db).start(place, field, empty.render([]));
     }
     if (this.#shared) return;
     this.#shared = true;
@@ -78,8 +94,13 @@ export class Writes extends Fields {
    * Start a field a write's unsealed `B` names (`Base.empty`): the `B` of a field with no head,
    * which holds only while none exists.
    */
-  async fresh(field: string, kind: Kind | undefined, search?: Searched): Promise<void> {
-    if (!(await this.create(field, kind, search)))
+  async fresh(
+    field: string,
+    kind: Kind | undefined,
+    place: Place,
+    search?: Searched,
+  ): Promise<void> {
+    if (!(await this.create(field, kind, place, search)))
       throw new EmbeddedInvariantError(`sequencer: an empty base for ${field}, which has a head`);
   }
 

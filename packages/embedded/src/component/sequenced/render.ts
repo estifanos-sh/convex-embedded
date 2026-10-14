@@ -1,5 +1,3 @@
-import type { Value } from "convex/values";
-
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Pager } from "../../sequence/digest";
 import type { Kind } from "../../sequence/schema";
@@ -7,14 +5,13 @@ import { decodeEntry } from "../../sequence/op";
 import { State } from "../../sequence/state";
 import type { QueryCtx } from "../server";
 import { Bytes } from "./bytes";
-import { Copy } from "./copy";
 import type { Head } from "./fields";
 import { Log } from "./log";
 import { Versions } from "./versions";
 
 /**
- * A field as a hosted read renders it at a seq: a text's copy, any other kind's canonical state
- * rendered, read from immutable documents only.
+ * A field of a kind other than text as a snapshot or its counts read it: its canonical state at a
+ * seq, and its root at its head, read from immutable documents only.
  */
 export class Render {
   constructor(private readonly db: QueryCtx["db"]) {}
@@ -25,16 +22,6 @@ export class Render {
     const state = await new Versions(this.db, doc.field, kind).state(seq);
     if (state === undefined) throw new EmbeddedInvariantError("sequencer: a state below the floor");
     return state;
-  }
-
-  async value(doc: Head, seq = doc.seq): Promise<Value> {
-    const kind: Kind | undefined = doc.kind;
-    if (kind === undefined || kind.kind === "text") {
-      const text = await new Copy(this.db, doc.field).text(seq);
-      if (text === undefined) throw new EmbeddedInvariantError("sequencer: a text below the floor");
-      return text;
-    }
-    return (await this.state(doc, seq)).render([]);
   }
 
   /**

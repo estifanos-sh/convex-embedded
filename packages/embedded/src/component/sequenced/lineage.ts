@@ -2,6 +2,7 @@ import { Hasher, Hex } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
 import { hostedError } from "../../lib/error";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
+import { Rendered } from "./rendered";
 
 /** A replica-minted id: its table, its random prefix, then a sixteen-digit hex counter. */
 const MINTED = /^([^|]+)\|([0-9a-f]{16})([0-9a-f]{16})$/;
@@ -201,5 +202,6 @@ export class Insertions extends Lineage {
       ordinal: row.ordinal,
       lineage,
     });
+    await new Rendered(this.db).mint(row.table, row.id, lineage);
   }
 }

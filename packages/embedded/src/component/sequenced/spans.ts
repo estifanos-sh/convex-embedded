@@ -20,22 +20,24 @@ export class Spans extends Copy {
     super(db, field);
   }
 
-  /** Write `text` as the base after `batch` batches, at `seq`. */
-  async base(seq: number, batch: number, text: string): Promise<void> {
+  /** `text` in the parts a document holds, at least one, none splitting a surrogate pair. */
+  static parts(this: void, text: string): string[] {
+    const parts: string[] = [];
     let at = 0;
-    for (let part = 0; part === 0 || at < text.length; part++) {
+    while (parts.length === 0 || at < text.length) {
       let end = Math.min(at + PART, text.length);
       const code = text.charCodeAt(end - 1);
       if (end < text.length && code >= 0xd800 && code < 0xdc00) end--;
-      await this.db.insert("bases", {
-        field: this.field,
-        seq,
-        batch,
-        part,
-        text: text.slice(at, end),
-      });
+      parts.push(text.slice(at, end));
       at = end;
     }
+    return parts;
+  }
+
+  /** Write `text` as the base after `batch` batches, at `seq`. */
+  async base(seq: number, batch: number, text: string): Promise<void> {
+    for (const [part, piece] of Spans.parts(text).entries())
+      await this.db.insert("bases", { field: this.field, seq, batch, part, text: piece });
   }
 
   /**

@@ -184,11 +184,6 @@ export class Bases extends Versions {
     return bytes.length;
   }
 
-  /** An empty field's base at seq 0. */
-  async create(): Promise<number> {
-    return await this.write(0, new State(this.kind));
-  }
-
   /** Delete the base parts below `seq`, as many as `meter` leaves room for. */
   async sweep(seq: number, meter: Meter): Promise<number> {
     const dead = await this.db

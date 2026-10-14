@@ -384,13 +384,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null,
         Name
       >;
-      create: FunctionReference<
-        "mutation",
-        "internal",
-        { field: string; kind?: any },
-        null,
-        Name
-      >;
       disclose: FunctionReference<
         "query",
         "internal",
@@ -447,6 +440,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             };
             field: string;
             kind?: any;
+            place: { field: string; rowId: string; table: string };
             search?: {
               field: string;
               handle: string;
@@ -814,6 +808,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             };
             field: string;
             kind?: any;
+            place: { field: string; rowId: string; table: string };
             search?: {
               field: string;
               handle: string;

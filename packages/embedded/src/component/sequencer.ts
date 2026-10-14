@@ -21,7 +21,6 @@ import { Bytes } from "./sequenced/bytes";
 import { Capabilities, capabilityValidator } from "./sequenced/capabilities";
 import { envelopeValidator } from "./sequenced/claim";
 import { Compile, type Written } from "./sequenced/compile";
-import { Copy } from "./sequenced/copy";
 import { Driver } from "./sequenced/driver";
 import { Fields } from "./sequenced/fields";
 import { Hosted } from "./sequenced/hosted";
@@ -30,6 +29,7 @@ import { Log } from "./sequenced/log";
 import { Pins, pinAnswerValidator, pinValidator } from "./sequenced/pins";
 import { Release } from "./sequenced/release";
 import { Render } from "./sequenced/render";
+import { placeValidator, Rendered } from "./sequenced/rendered";
 import { basesValidator, type Read, readValidator, Reads, rowsValidator } from "./sequenced/reads";
 import { Replicas } from "./sequenced/replicas";
 import { searchValidator } from "./sequenced/search";
@@ -169,6 +169,8 @@ export const enqueue = mutation({
       v.object({
         field: v.string(),
         kind: v.optional(v.any()),
+        /** The row and name of the field, where its rendered value goes when this write starts it. */
+        place: placeValidator,
         /** The `B` its read handed over; absent for a field the run's insert starts. */
         base: v.optional(baseValidator),
         written: v.any(),
@@ -197,9 +199,9 @@ export const enqueue = mutation({
     // A field the run's insert starts, or one its read found no head of, starts empty at seq 0.
     const fields = new Writes(ctx.db);
     const writes: Written[] = [];
-    for (const { field, kind, base: read, written, search } of args.writes) {
-      if (read === undefined) await fields.create(field, kind, search);
-      else if (read.token === "") await fields.fresh(field, kind, search);
+    for (const { field, kind, place, base: read, written, search } of args.writes) {
+      if (read === undefined) await fields.create(field, kind, place, search);
+      else if (read.token === "") await fields.fresh(field, kind, place, search);
       else base.verify(writer, field, read);
       writes.push({ field, kind, base: read ?? Base.empty(kind), written });
     }
@@ -342,6 +344,8 @@ export const write = mutation({
       v.object({
         field: v.string(),
         kind: v.optional(v.any()),
+        /** The row and name of the field, where its rendered value goes when this write starts it. */
+        place: placeValidator,
         /** The `B` its read handed over; absent for a field this mutation's insert starts. */
         base: v.optional(baseValidator),
         written: v.any(),
@@ -354,10 +358,10 @@ export const write = mutation({
   handler: async (ctx, { writes }) => {
     const base = new Base(ctx.db, await Secret.open(ctx.db));
     const fields = new Writes(ctx.db);
-    for (const { field, kind, base: read, written, search } of writes) {
+    for (const { field, kind, place, base: read, written, search } of writes) {
       // A field the mutation's insert starts is named by the row's fresh id: no head exists yet.
-      if (read === undefined) await fields.start(field, kind, search);
-      else if (read.token === "") await fields.fresh(field, kind, search);
+      if (read === undefined) await fields.start(field, kind, place, search);
+      else if (read.token === "") await fields.fresh(field, kind, place, search);
       await new Hosted(field, kind).write(
         ctx,
         base,
@@ -530,9 +534,10 @@ export const disclose = query({
 /**
  * The collaborative fields of `rows` as a hosted read renders them: each row's lineage, and each
  * field's `fieldRef`, its head's seq, the capability for `identity` a page that reads it discloses
- * (§3.6), and its value (a text's copy, any other kind's state rendered); a field with no head row
- * yet renders nothing. It reads each field's head row, so a page whose run read a field runs again
- * whenever the field's sequencer moves it.
+ * (§3.6), and its value; a field with no head yet renders nothing. It reads each row's rendered
+ * documents (`Rendered`), one index range a row whatever its fields, which the transaction that
+ * moves a field rewrites, so a page whose run read a field runs again whenever its sequencer
+ * moves it.
  */
 export const render = query({
   args: { rows: rowsValidator, identity: v.optional(v.string()) },
@@ -551,34 +556,24 @@ export const render = query({
     }),
   ),
   handler: async (ctx, { rows, identity }) => {
-    const heads = new Fields(ctx.db);
+    const rendered = new Rendered(ctx.db);
     // A field with no head yet discloses nothing to follow, and before any field exists there is
     // no secret to seal a capability with.
     const secret = await Secret.find(ctx.db);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
-    const render = new Render(ctx.db);
-    const lineages = await new Lineage(ctx.db).of(
-      rows.map(({ table, rowId }) => ({ table, id: rowId })),
-    );
     return await Promise.all(
-      rows.map(async ({ table, rowId, fields }, at) => {
-        const lineage = lineages[at] ?? rowId;
+      rows.map(async ({ table, rowId, fields }) => {
+        const held = await rendered.row(table, rowId);
+        const lineage = held.lineage ?? rowId;
         return {
           lineage,
-          fields: await Promise.all(
-            fields.map(async ({ field }) => {
-              const ref = Lineage.ref(table, lineage, field);
-              const doc = await heads.row(ref);
-              if (doc === null || capabilities === undefined) return { field, ref };
-              return {
-                field,
-                ref,
-                seq: doc.seq,
-                cap: capabilities.cap(identity, ref, doc.seq),
-                value: await render.value(doc),
-              };
-            }),
-          ),
+          fields: fields.map(({ field }) => {
+            const shown = held.fields.get(field);
+            if (shown === undefined || capabilities === undefined)
+              return { field, ref: Lineage.ref(table, lineage, field) };
+            const { ref, seq, value } = shown;
+            return { field, ref, seq, cap: capabilities.cap(identity, ref, seq), value };
+          }),
         };
       }),
     );
@@ -783,19 +778,6 @@ export const collect = internalMutation({
 // A sequenced field's head row (protocol §4.2): its creation, a seed of text for the bench, and its
 // counts.
 
-/**
- * Start a field of `kind` (a text when absent): its head at seq 0, empty, and the driver row and
- * secret every field shares.
- */
-export const create = mutation({
-  args: { field: v.string(), kind: v.optional(v.any()) },
-  returns: v.null(),
-  handler: async (ctx, { field, kind }) => {
-    await new Writes(ctx.db).create(field, kind);
-    return null;
-  },
-});
-
 const SAMPLE = "abcdefghijklmnopqrstuvwxyz ";
 
 /**
@@ -825,13 +807,18 @@ export const seed = mutation({
     const tree = writes.head(doc);
     await tree.replace(doc.count, doc.count, runs);
     const patch = await writes.pages(doc, tree);
-    const whole = ((await new Copy(ctx.db, field).text(0)) ?? "") + text;
+    const rendered = new Rendered(ctx.db);
+    const held = await rendered.field(field);
+    if (typeof held.value !== "string")
+      throw new EmbeddedInvariantError("sequencer: a seed of a field that is no text");
+    const whole = held.value + text;
     for (const part of await ctx.db
       .query("bases")
       .withIndex("by_field_and_seq_and_part", (q) => q.eq("field", field).eq("seq", 0))
       .collect())
       await ctx.db.delete(part._id);
     await new Spans(ctx.db, field).base(0, 0, whole);
+    await rendered.write(held, 0, whole);
     await ctx.db.patch(doc._id, { ...patch, initial: tree.count });
     return { count: tree.count, pages: patch.pages ?? 0 };
   },
