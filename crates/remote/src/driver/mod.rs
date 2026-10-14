@@ -16,7 +16,7 @@ use crate::{
     store::{RemoteClock, RemoteStore},
     sync::Value,
     transport::{RemoteTransport, TransportEvent},
-    upload::RemoteUploader,
+    upload::{RemoteUploadReply, RemoteUploader},
     RemoteError, RemotePending, RemoteResult, RemoteTick,
 };
 
@@ -242,6 +242,10 @@ enum ActorEvent {
     Command(Option<RemoteCommand>),
     RemoteWrite(Result<storage::RemotePageWriteResult, storage::StorageError>),
     Transport(RemoteResult<TransportEvent>),
+    /// The host answered the upload lane's POST.
+    Posted(RemoteResult<RemoteUploadReply>),
+    /// The host answered the download lane's read, with its HTTP status.
+    Fetched(RemoteResult<u32>),
 }
 
 #[expect(
@@ -369,12 +373,11 @@ impl RemoteDriver {
     ///
     /// `local_progress` is the caller's claim that something happened locally since the last turn
     /// that could have queued an upload. `false` skips the upload lane entirely — the lane takes
-    /// a reservation round trip, a binding round trip and the uploader's own transfer, so an actor turn woken
-    /// purely by socket ingress must not be made to wait on it. It is honoured only here: the
-    /// plain [`RemoteCommand::PullOnce`] command every non-browser host sends runs
-    /// [`Self::pull_interruptible`], which is not a resident actor's event loop and so drains
-    /// uploads unconditionally. That is why the native and mobile bindings can discard the flag
-    /// without dropping upload work.
+    /// a reservation round trip, so an actor turn woken purely by socket ingress must not be made
+    /// to wait on it. It is honoured only here: the plain [`RemoteCommand::PullOnce`] command
+    /// every non-browser host sends runs [`Self::pull_interruptible`], which is not a resident
+    /// actor's event loop and so drains uploads unconditionally. That is why the native and mobile
+    /// bindings can discard the flag without dropping upload work.
     pub(crate) async fn pull_ready_interruptible<F>(
         &mut self,
         local_progress: bool,
@@ -423,7 +426,7 @@ impl RemoteDriver {
             tick.hosted_wait_ms += self.session.clock.monotonic_ms().saturating_sub(started);
         }
         if !should_yield() {
-            tick.merge(self.downloads.drain(&mut self.session).await?);
+            tick.merge(self.downloads.drain(&mut self.session)?);
         }
         if should_yield() {
             tick.sent += self.session.flush_outbound().await?;
@@ -494,7 +497,7 @@ impl RemoteDriver {
             tick.merge(self.rows_sync().await?);
         }
         if !should_yield() {
-            tick.merge(self.downloads.drain(&mut self.session).await?);
+            tick.merge(self.downloads.drain(&mut self.session)?);
         }
         if should_yield() {
             return Ok(());
@@ -624,13 +627,14 @@ impl RemoteDriver {
 
     /// Work that falls due later has no socket event to announce it, so the host is asked to wake
     /// the actor at the earliest deadline any lane owes: a refused page or failed entry asked
-    /// again, a download, or, while disconnected, the next connect attempt. A host may keep
+    /// again, an upload or a download, or, while disconnected, the next connect attempt. A host may keep
     /// only its latest arm, so the one arm is always for that earliest deadline, recomputed after
     /// every wake.
     fn arm_wake(&mut self) {
         let due = if self.session.connected {
             [
                 self.rows.next_retry(),
+                self.uploads.due(),
                 self.downloads.due(),
                 self.pushes.due(),
             ]
@@ -755,6 +759,9 @@ impl RemoteDriver {
                 if carried.settled() {
                     observe(carried);
                 }
+                // A POST still in flight ends with the actor: the next one on this stay claims its
+                // upload again.
+                let result = result.and(self.uploads.abandon(&self.session));
                 self.exit
                     .write(result.as_ref().copied().map_err(RemoteExit::from));
                 drop(commands);
@@ -840,12 +847,7 @@ impl RemoteDriver {
                 ActorEvent::Transport(Ok(TransportEvent::Wake)) => {
                     self.session.wake_armed = None;
                     if self.session.connected {
-                        self.turn_begin();
-                        let mut tick = RemoteTick::default();
-                        if self.downloads.owed(self.session.clock.monotonic_ms()) {
-                            tick.merge(self.downloads.drain(&mut self.session).await?);
-                        }
-                        let tick = self.complete_actor_turn(tick).await?;
+                        let tick = self.wake_turn().await?;
                         if self.should_observe(&tick) {
                             observe(tick);
                         }
@@ -867,19 +869,58 @@ impl RemoteDriver {
                         observe(tick);
                     }
                 }
-                ActorEvent::Transport(received) => {
-                    self.turn_begin();
-                    let started = self.session.clock.monotonic_ms();
-                    let mut received = self.session.receive_event(received).await?;
-                    received.receive_ms +=
-                        self.session.clock.monotonic_ms().saturating_sub(started);
-                    let tick = self.complete_actor_turn(received).await?;
+                event @ (ActorEvent::Transport(_)
+                | ActorEvent::Posted(_)
+                | ActorEvent::Fetched(_)) => {
+                    let tick = self.event_turn(event).await?;
                     if self.should_observe(&tick) {
                         observe(tick);
                     }
                 }
             }
         }
+    }
+
+    /// The turn for a wake while connected: the lanes whose wait has ended move again.
+    async fn wake_turn(&mut self) -> RemoteResult<RemoteTick> {
+        self.turn_begin();
+        let now = self.session.clock.monotonic_ms();
+        let mut tick = RemoteTick::default();
+        if self.downloads.owed(now) {
+            tick.merge(self.downloads.drain(&mut self.session)?);
+        }
+        if !self.fenced && self.uploads.owed(now) {
+            let resumed: rows::Step<'_, RemoteTick> =
+                Box::pin(self.uploads.resume(&mut self.session, &mut self.pushes));
+            tick.merge(resumed.await?);
+        }
+        self.complete_actor_turn(tick).await
+    }
+
+    /// The turn for an event the actor's wait gave up: a socket frame, or a transfer's answer. A
+    /// command or a page write is the drive's own and makes no turn here.
+    async fn event_turn(&mut self, event: ActorEvent) -> RemoteResult<RemoteTick> {
+        self.turn_begin();
+        let tick = match event {
+            ActorEvent::Transport(received) => {
+                let started = self.session.clock.monotonic_ms();
+                let mut received = self.session.receive_event(received).await?;
+                received.receive_ms += self.session.clock.monotonic_ms().saturating_sub(started);
+                received
+            }
+            ActorEvent::Posted(reply) => {
+                let next = !self.fenced;
+                let posted: rows::Step<'_, RemoteTick> =
+                    Box::pin(
+                        self.uploads
+                            .posted(&mut self.session, &mut self.pushes, reply, next),
+                    );
+                posted.await?
+            }
+            ActorEvent::Fetched(status) => self.downloads.fetched(&mut self.session, &status)?,
+            ActorEvent::Command(_) | ActorEvent::RemoteWrite(_) => return Ok(RemoteTick::default()),
+        };
+        self.complete_actor_turn(tick).await
     }
 
     fn complete_write(
@@ -987,12 +1028,15 @@ impl RemoteDriver {
     /// - `poll_recv` leaves an unconsumed command on the channel when this future is dropped.
     ///
     /// `commands` is `None` for the nested remote-write drive, which must not consume commands
-    /// the actor loop owes an ordering to.
+    /// the actor loop owes an ordering to, nor the transfers' answers, which the actor loop takes
+    /// up once the write is done.
     async fn wait_for_actor_event(
         &mut self,
         mut commands: Option<&mut Receiver<RemoteCommand>>,
     ) -> ActorEvent {
         let mut active = self.subscriptions.writes.active.as_mut();
+        let uploads = &mut self.uploads;
+        let downloads = &mut self.downloads;
         let receive = self.session.transport.receive_wait();
         let mut receive = std::pin::pin!(receive);
         std::future::poll_fn(move |cx| {
@@ -1003,6 +1047,14 @@ impl RemoteDriver {
             }
             if let Poll::Ready(received) = receive.as_mut().poll(cx) {
                 return Poll::Ready(ActorEvent::Transport(received));
+            }
+            if commands.is_some() {
+                if let Poll::Ready(reply) = uploads.poll(cx) {
+                    return Poll::Ready(ActorEvent::Posted(reply));
+                }
+                if let Poll::Ready(status) = downloads.poll(cx) {
+                    return Poll::Ready(ActorEvent::Fetched(status));
+                }
             }
             match commands.as_mut() {
                 Some(commands) => commands.poll_recv(cx).map(ActorEvent::Command),
@@ -1209,7 +1261,9 @@ impl RemoteDriver {
                     tick.merge(self.queue_changed_results(admission).await?);
                     tick.sent += self.session.flush_outbound().await?;
                 }
-                ActorEvent::Command(_) => unreachable!(),
+                ActorEvent::Command(_) | ActorEvent::Posted(_) | ActorEvent::Fetched(_) => {
+                    unreachable!()
+                }
             }
         }
         Ok(tick)

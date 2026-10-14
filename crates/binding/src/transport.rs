@@ -144,16 +144,19 @@ impl<P> Uploader<P> {
     }
 }
 
-impl<P: HostPort + Send + Sync> RemoteUploader for Uploader<P> {
-    fn upload(&mut self, request: RemoteUploadRequest) -> RemoteUploadFuture<'_> {
+impl<P: HostPort + Clone + Send + Sync + 'static> RemoteUploader for Uploader<P> {
+    fn upload(&mut self, request: RemoteUploadRequest) -> RemoteUploadFuture<'static> {
         let upload = Upload {
             content: i64::try_from(request.content).unwrap_or(i64::MAX),
             size: request.size,
             content_type: request.content_type,
             upload_url: request.upload_url,
         };
+        let host = Host {
+            port: self.host.port.clone(),
+        };
         async move {
-            let reply = self.host.upload(&upload).await.map_err(transport)?;
+            let reply = host.upload(&upload).await.map_err(transport)?;
             Ok(RemoteUploadReply {
                 status: reply.status,
                 body: reply.body,
@@ -178,15 +181,12 @@ impl<P> Downloader<P> {
     }
 }
 
-impl<P: HostPort + Send + Sync> RemoteDownloader for Downloader<P> {
-    fn download(&mut self, url: String, stage: u64, chunk: u32) -> RemoteDownloadFuture<'_> {
+impl<P: HostPort + Clone + Send + Sync + 'static> RemoteDownloader for Downloader<P> {
+    fn download(&mut self, url: String, stage: u64, chunk: u32) -> RemoteDownloadFuture<'static> {
         let stage = i64::try_from(stage).unwrap_or(i64::MAX);
-        async move {
-            self.host
-                .download(&url, stage, chunk)
-                .await
-                .map_err(transport)
-        }
-        .boxed()
+        let host = Host {
+            port: self.host.port.clone(),
+        };
+        async move { host.download(&url, stage, chunk).await.map_err(transport) }.boxed()
     }
 }

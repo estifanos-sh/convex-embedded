@@ -57,8 +57,10 @@ impl RemoteUploadReceipt {
     }
 }
 
+/// The host's POST of a file's bytes. The future it answers owns what it needs, since the upload
+/// lane holds it across the actor's turns while the host moves the bytes.
 pub trait RemoteUploader {
-    fn upload(&mut self, request: RemoteUploadRequest) -> RemoteUploadFuture<'_>;
+    fn upload(&mut self, request: RemoteUploadRequest) -> RemoteUploadFuture<'static>;
 }
 
 /// The push requests that move one pending blob to the deployment: `upload` reserves it under

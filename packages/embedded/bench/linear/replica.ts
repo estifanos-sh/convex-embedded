@@ -11,6 +11,7 @@ import { NativeHost } from "../../src/node/host";
 import { NodeTransfer } from "../../src/node/transfer";
 import { WsDialer } from "../../src/node/socket";
 import type { Dialer } from "../../src/storage/socket";
+import type { Transfer } from "../../src/storage/transfer";
 import type { LocalFunctionReturns, PublicLocalAction } from "../../src/local/types";
 import { EmbeddedClient, type LocalArgs, type Watch } from "../../src/runtime/client";
 import { NativeStore } from "../../src/storage/native";
@@ -31,6 +32,7 @@ export class Replica {
     private readonly path: string,
     private readonly url: string,
     private readonly dialer: Dialer = new WsDialer(),
+    private readonly transfer: Transfer = new NodeTransfer(),
   ) {}
 
   /** Opens the store, replicating when `online`. */
@@ -50,7 +52,7 @@ export class Replica {
           new Store(
             await NativeStore.open(
               artifact.module.Store,
-              new NodeTransfer(),
+              this.transfer,
               this.dialer,
               path,
               path,

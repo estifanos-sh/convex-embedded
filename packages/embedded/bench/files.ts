@@ -12,18 +12,35 @@ import * as files from "./linear/local/files";
 import type { Row } from "./linear/measure";
 import { Outage } from "./linear/outage";
 import { Replica } from "./linear/replica";
+import { NodeTransfer } from "../src/node/transfer";
 import { WsDialer } from "../src/node/socket";
+import type { Incoming, Outgoing, Transfer } from "../src/storage/transfer";
+import type { FileSurface } from "../src/storage/types";
 import type { Setting } from "./search";
 
 const attach = makeFunctionReference<"mutation">("attachments:attach");
 const list = makeFunctionReference<"query">("attachments:list");
 const urls = makeFunctionReference<"query">("attachments:urls");
+const seed = makeFunctionReference<"mutation">("notes:seed");
+const type = makeFunctionReference<"mutation">("notes:type");
+const text = makeFunctionReference<"query">("notes:text");
 
 const DEVICES = 3;
 /** The sizes of the files the first device stores offline; the online one is the bench's file size. */
 const OFFLINE = [1, 3 * 4096 + 7, (1 << 20) + 13];
 /** The row the online file's row is, past every offline row. */
 const ONLINE = 100;
+/** The typist's first marker; its keystroke k types `MARKS + k`. */
+const MARKS = 0x4e00;
+const MARKED = 0x9fff - MARKS;
+/** How often the typist types while the uploading device stores and posts its file. */
+const TYPE_MS = 20;
+/**
+ * The uploading device's uplink, in bytes a millisecond (10 MiB/s): a POST to a backend on this
+ * machine ends between two of the typist's deliveries, where one over a real uplink spans many.
+ */
+const UPLINK = (10 * 1024 * 1024) / 1000;
+const now = () => performance.timeOrigin + performance.now();
 
 interface Listed {
   n: number;
@@ -33,12 +50,21 @@ interface Listed {
 }
 type Order =
   | { go: "offline" }
+  | { go: "hold"; note: string }
+  | { go: "type"; note: string }
+  | { go: "stop" }
+  | { go: "flow" }
   | { go: "online"; bytes: number }
   | { go: "settle" }
   | { go: "read" }
   | { go: "close" };
 type Report =
   | { done: "ready" }
+  | { done: "holding" }
+  | { done: "flowing" }
+  | { done: "posted"; size: number; post: [number, number] }
+  | { done: "typed"; born: [number, number][]; errors: string[] }
+  | { done: "flow"; seen: [number, number][] }
   | { done: "stored"; files: { n: number; id: string }[]; errors: string[] }
   | { done: "settled"; idle: boolean; state: string }
   | { done: "read"; rows: Listed[]; digests: (string | null)[]; errors: string[] }
@@ -53,7 +79,11 @@ type Report =
  *    its own, a row naming no file after each, then its network comes back.
  * 2. `online`: it stores a file of the bench's file size and, before that file's upload can have
  *    landed, names it in a row and writes a row naming none: the row naming the file waits for its
- *    upload, and the batch carrying the rows before it ends before it (the Order law).
+ *    upload, and the batch carrying the rows before it ends before it (the Order law). Meanwhile
+ *    the second device types into a note the first watches, a keystroke every `TYPE_MS`, and the
+ *    first must keep showing them while its file's POST is in flight: replication never waits on
+ *    a transfer. The report's `flow` gives the POST's time, the longest stretch of it in which the
+ *    first device showed no new keystroke (`gapMs`), and each keystroke's delivery to it.
  *
  * Every write applies: the deployment holds every row, each naming a file whose bytes it holds
  * and whose digest is the one its device stored. Every device lists the deployment's rows with
@@ -70,10 +100,19 @@ export class FilesCheck {
     process.on("disconnect", () => process.exit(1));
     const { url, stores, settleMs } = this.setting;
     const network = new Outage(new WsDialer(), index === 0);
-    const replica = new Replica(join(stores, `files-${run}-d${index}`, "store.db"), url, network);
     const send = (report: Report) => process.send!(report);
+    const posts = new Posts((size, post) => send({ done: "posted", size, post }));
+    const replica = new Replica(
+      join(stores, `files-${run}-d${index}`, "store.db"),
+      url,
+      network,
+      posts,
+    );
     await replica.open(true);
-    const stop = replica.watch<Listed[]>(list, { run }, () => {});
+    const stops = [replica.watch<Listed[]>(list, { run }, () => {})];
+    const seen = new Map<number, number>();
+    let typing: Promise<void> | undefined;
+    let typed = 0;
     const store = (bytes: number, n: number) =>
       replica.action(files.fileSalted, { bytes, salt: FilesCheck.#salt(run, n) });
     const attempt = async (errors: string[], call: () => Promise<unknown>) => {
@@ -85,7 +124,54 @@ export class FilesCheck {
     };
     process.on("message", (order: Order) => {
       void (async () => {
-        if (order.go === "offline") {
+        if (order.go === "hold") {
+          await new Promise<void>((held) => {
+            stops.push(
+              replica.watch<string | null>(text, { id: order.note }, (answer) => {
+                if (answer === null) return;
+                const at = now();
+                for (const ch of answer) {
+                  const mark = ch.codePointAt(0)! - MARKS;
+                  if (mark < 0 || mark >= MARKED || seen.has(mark)) continue;
+                  seen.set(mark, at);
+                  if (seen.size === 1) send({ done: "flowing" });
+                }
+                held();
+              }),
+            );
+          });
+          send({ done: "holding" });
+        } else if (order.go === "type") {
+          const born: [number, number][] = [];
+          const errors: string[] = [];
+          const pending: Promise<void>[] = [];
+          typed = 0;
+          typing = (async () => {
+            for (let due = now(); typed < MARKED; due += TYPE_MS) {
+              await new Promise((resolve) => setTimeout(resolve, Math.max(0, due - now())));
+              if (typing === undefined) break;
+              const mark = typed;
+              typed += 1;
+              born.push([mark, now()]);
+              pending.push(
+                attempt(errors, () =>
+                  replica.mutation(type, {
+                    id: order.note,
+                    text: String.fromCodePoint(MARKS + mark),
+                  }),
+                ),
+              );
+            }
+            await Promise.all(pending);
+            send({ done: "typed", born, errors });
+          })();
+        } else if (order.go === "stop") {
+          const stopped = typing;
+          typing = undefined;
+          await stopped;
+        } else if (order.go === "flow") {
+          send({ done: "flow", seen: [...seen] });
+        } else if (order.go === "offline") {
           const stored: { n: number; id: string }[] = [];
           const errors: string[] = [];
           for (const [at, bytes] of OFFLINE.entries()) {
@@ -130,7 +216,7 @@ export class FilesCheck {
           });
           send({ done: "read", rows, digests, errors });
         } else {
-          stop();
+          for (const stop of stops) stop();
           await replica.destroy();
           send({ done: "closed" });
           process.exit(0);
@@ -205,21 +291,54 @@ export class FilesCheck {
     ]);
     const rows = [...expected.keys()].flatMap((n) => [n, n + 1]).sort((a, b) => a - b);
 
+    const [note] = (await hosted.mutation(seed, { run, count: 1 })) as string[];
+
     stage = "open";
     await all("ready");
     const started = performance.now();
     stage = "offline";
     const [offline] = await ask({ go: "offline" }, "stored", [0]);
+    stage = "hold";
+    await ask({ go: "hold", note: note! }, "holding", [0, 1]);
+    stage = "type";
+    const flowing = all("flowing", [0]);
+    children[1]!.send({ go: "type", note: note! } satisfies Order);
+    await flowing;
     stage = "online";
+    const posted = (async () => {
+      for (;;) {
+        const [post] = await all("posted", [0]);
+        if (post!.size === fileBytes) return post!.post;
+      }
+    })();
     const [online] = await ask({ go: "online", bytes: fileBytes }, "stored", [0]);
+    stage = "post";
+    const post = await Promise.race([
+      posted,
+      new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), settleMs)),
+    ]);
+    // The keystrokes typed late in the POST are shown on the turn after it: let them land.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    stage = "stop";
+    const [typed] = await ask({ go: "stop" }, "typed", [1]);
+    const [shown] = await ask({ go: "flow" }, "flow", [0]);
+    const flow = FilesCheck.#flow(post, typed!.born, shown!.seen);
     const minted = [...offline!.files, ...online!.files];
     stage = "settle";
     const settled = await ask({ go: "settle" }, "settled");
 
     stage = "agree";
-    const failures = [...offline!.errors, ...online!.errors].map(
-      (error) => `device 0's run failed: ${error}`,
-    );
+    const failures = [
+      ...[...offline!.errors, ...online!.errors].map((error) => `device 0's run failed: ${error}`),
+      ...typed!.errors.map((error) => `device 1's typing failed: ${error}`),
+      ...(post === undefined
+        ? ["device 0 never posted its file"]
+        : flow.typed === 0
+          ? [`no keystroke was typed during device 0's ${flow.postMs} ms POST`]
+          : flow.shown === 0
+            ? [`device 0 showed no new keystroke while its ${flow.postMs} ms POST was in flight`]
+            : []),
+    ];
     const deadline = performance.now() + settleMs;
     let target: Listed[] = [];
     let bytes = new Map<number, string>();
@@ -319,6 +438,7 @@ export class FilesCheck {
         })),
         files: { count: expected.size, bytes: [...OFFLINE, fileBytes] },
       },
+      flow,
     };
     if (out !== undefined) {
       const path = `${out}.backend.${scale}.files.json`;
@@ -326,8 +446,48 @@ export class FilesCheck {
       await writeFile(path, JSON.stringify(report, null, 2));
     }
     console.info(`check files: ${JSON.stringify(report.check)}`);
+    console.info(`check files flow: ${JSON.stringify(flow)}`);
     clearTimeout(guard);
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /**
+   * How the typist's keystrokes reached the uploading device during its file's POST: how many
+   * were typed in it, how many it showed while the POST was in flight, the longest stretch of the
+   * POST in which it showed none new, and how long each typed in it took to show.
+   */
+  static #flow(
+    this: void,
+    post: [number, number] | undefined,
+    born: readonly [number, number][],
+    seen: readonly [number, number][],
+  ) {
+    if (post === undefined) return { postMs: 0, typed: 0, shown: 0, gapMs: 0, visible: undefined };
+    const [from, to] = post;
+    const shownAt = new Map(seen);
+    const typed = born.filter(([, at]) => at >= from && at <= to);
+    const during = seen.map(([, at]) => at).filter((at) => at > from && at < to);
+    const arrivals = [from, ...during, to].sort((a, b) => a - b);
+    let gapMs = 0;
+    for (let at = 1; at < arrivals.length; at += 1)
+      gapMs = Math.max(gapMs, arrivals[at]! - arrivals[at - 1]!);
+    const visible = typed
+      .flatMap(([mark, at]) => {
+        const shownAtMark = shownAt.get(mark);
+        return shownAtMark === undefined ? [] : [shownAtMark - at];
+      })
+      .sort((a, b) => a - b);
+    const quantile = (q: number) =>
+      visible.length === 0
+        ? undefined
+        : Math.round(visible[Math.min(visible.length - 1, Math.floor(q * visible.length))]!);
+    return {
+      postMs: Math.round(to - from),
+      typed: typed.length,
+      shown: during.length,
+      gapMs: Math.round(gapMs),
+      visible: { p50: quantile(0.5), p90: quantile(0.9), max: quantile(1) },
+    };
   }
 
   /** The first row a device lists otherwise than the deployment, each by its file's content. */
@@ -359,5 +519,39 @@ export class FilesCheck {
   /** A `_storage` document's base64 digest as hex. */
   static #hex(this: void, base64: string): string {
     return Buffer.from(base64, "base64").toString("hex");
+  }
+}
+
+/**
+ * Node's transfer over an uplink of `UPLINK`, each chunk sent no sooner than the uplink carries
+ * the ones before it, reporting each upload's size and when its POST began and answered.
+ */
+class Posts implements Transfer {
+  private readonly inner = new NodeTransfer();
+
+  constructor(private readonly posted: (size: number, post: [number, number]) => void) {}
+
+  async upload(
+    file: Pick<FileSurface, "chunk">,
+    upload: Outgoing,
+    signal: AbortSignal,
+  ): Promise<{ status: number; body: string }> {
+    const from = now();
+    let sent = 0;
+    const paced = {
+      chunk: async (content: number, index: number) => {
+        const piece = await file.chunk(content, index);
+        sent += piece?.length ?? 0;
+        await new Promise((resolve) => setTimeout(resolve, from + sent / UPLINK - now()));
+        return piece;
+      },
+    };
+    const answer = await this.inner.upload(paced, upload, signal);
+    this.posted(upload.size, [from, now()]);
+    return answer;
+  }
+
+  download(file: Pick<FileSurface, "append">, download: Incoming, signal: AbortSignal) {
+    return this.inner.download(file, download, signal);
   }
 }
