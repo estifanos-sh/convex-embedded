@@ -323,12 +323,14 @@ export class Push {
       ...envelopes.slice(0, from).map((envelope) => envelope.mutationId),
     ];
     const half = Push.#half(await meter.residual(Meter.SETTLE));
+    const identity = await Identities.of(ctx);
+    const caller = identity === undefined ? {} : { identity };
     try {
       return {
         from,
         ...(await ctx.runQuery(
           component.sequencer.prepare,
-          { writer, pending, records },
+          { writer, pending, records, ...caller },
           { transactionLimits: half },
         )),
       };
@@ -337,6 +339,7 @@ export class Push {
         from,
         ...(await ctx.runQuery(component.sequencer.prepare, {
           writer,
+          ...caller,
           pending,
           records: records.map((record) => ({ ...record, rows: [] })),
         })),

@@ -1131,6 +1131,8 @@ impl RemoteDriver {
     async fn settle_and_dispatch(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         let started = self.session.clock.monotonic_ms();
         let pushed = self.pushes.settle(&mut self.session)?;
+        let owned = self.pushes.owned();
+        self.subscriptions.feeds.own(&mut self.session, owned)?;
         if pushed.push_accepted + pushed.push_failed > 0 {
             tick.merge(self.subscriptions.feeds.drain(&mut self.session, None)?);
         }

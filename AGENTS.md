@@ -833,7 +833,13 @@ follows its feed, which answers nothing until the field starts, only while a rec
 since its start runs every such page again. Once it starts, a page whose run does not read it
 discloses it lazily again, and the device drops what it held of it (one it holds with no page
 behind it, of a row it inserted or from before it reopened, included), so it is never read as the
-empty value it held. A device loads every field its pages disclose as the rows land, and holds
+empty value it held. A replica's own write authorizes it too: a push answers each merged or
+Head'ed record with `{seq, cap}` for every field the record writes (`follow`), sealed at the seq
+the write stands on, so the push reads nothing a sequencer batch writes, and the replica
+follows that field's feed under it, and pins it, until the record resolves, then releases it if no
+held page discloses it, so a record in a field no page reads never stalls the replica's pushes (a
+push mints the deployment's secret, so a field the device held unsealed is sealed by its first). A
+device loads every field its pages disclose as the rows land, and holds
 a field no held page discloses only as its manifest, never as its empty value: a query or watch
 reading it loads while connected, its own page disclosing the field, and answers once it lands;
 offline it is refused `EMBEDDED_FIELD_PENDING`; and a mutation reading or writing it, a blind

@@ -123,9 +123,18 @@ pub(crate) struct PushLane {
     /// The fields whose first pin the deployment refused, with the capability it refused, for the
     /// feeds to disclose again.
     refused: BTreeMap<String, Capability>,
+    /// Each field a merged or Head'ed record of the replica writes, with the capability its answer
+    /// handed, for the feeds to follow until the record resolves.
+    owned: Vec<(String, Capability)>,
 }
 
 impl PushLane {
+    /// The fields the records settled since the last call write, each with the capability its
+    /// answer handed.
+    pub(crate) fn owned(&mut self) -> Vec<(String, Capability)> {
+        std::mem::take(&mut self.owned)
+    }
+
     /// When a call the deployment failed untyped may go again.
     pub(crate) const fn due(&self) -> Option<u64> {
         self.due
@@ -218,7 +227,10 @@ impl PushLane {
                 .write(session),
             };
             match written {
-                Ok(written) => tick.merge(written),
+                Ok(written) => {
+                    tick.merge(written);
+                    self.owned.extend(answer.owned());
+                }
                 Err(error) => {
                     call.answers
                         .get_or_insert_with(VecDeque::new)

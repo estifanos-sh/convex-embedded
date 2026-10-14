@@ -85,6 +85,12 @@ impl Fields<'_> {
         self.store.lock().fields_records()
     }
 
+    /// Where a record the replica holds unresolved writes the field named `name`: its table, row
+    /// and field.
+    pub fn place(&self, name: &[u8]) -> Result<Option<(String, String, String)>, StorageError> {
+        self.store.lock().fields_place(name)
+    }
+
     /// The kind the schema declares for `table`'s collaborative `field`.
     pub fn kind(&self, table: &str, field: &str) -> Result<Kind, StorageError> {
         self.store.lock().fields_kind(table, field)

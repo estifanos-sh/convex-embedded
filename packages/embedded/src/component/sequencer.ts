@@ -9,6 +9,7 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { Meter } from "./meter";
 import {
+  type Answered,
   answerValidator,
   baseValidator,
   effectsValidator,
@@ -63,6 +64,7 @@ import { internalAction, internalMutation, internalQuery, mutation, query } from
 export const prepare = query({
   args: {
     writer: v.bytes(),
+    identity: v.optional(v.string()),
     /** The replica's merged records pending before the batch. */
     pending: v.array(v.number()),
     records: v.array(
@@ -78,7 +80,7 @@ export const prepare = query({
     answers: v.array(v.union(v.null(), answerValidator)),
     reads: v.array(readValidator),
   }),
-  handler: async (ctx, { writer, pending: before, records }) => {
+  handler: async (ctx, { writer, identity, pending: before, records }) => {
     const claimed = records.map((pushed) => Replicas.claim(writer, pushed));
     const replicaId = records[0]?.push.replicaId ?? "";
     // Before any field or receipt exists there is no secret, and nothing to seal or hand out.
@@ -91,7 +93,13 @@ export const prepare = query({
       row,
       (counter) => capabilities?.handle(replicaId, counter) ?? "",
       claimed,
-    ).map((answered) => answered ?? null);
+    ).map((answered, at) => {
+      const record = claimed[at]?.record;
+      if (answered === undefined) return null;
+      return capabilities === undefined || record === undefined
+        ? answered
+        : Replicas.follow(capabilities, identity, record, answered);
+    });
     const base = new Base(ctx.db, secret);
     const author = new Writer(Bytes.of(writer));
     const meter = new Meter(ctx);
@@ -153,6 +161,7 @@ export const ahead = query({
 export const enqueue = mutation({
   args: {
     writer: v.bytes(),
+    identity: v.optional(v.string()),
     record: v.bytes(),
     push: envelopeValidator,
     acked: v.number(),
@@ -187,8 +196,10 @@ export const enqueue = mutation({
     const writer = Bytes.of(args.writer);
     const secret = Secret.open(ctx.db);
     const replicas = await Replicas.open(ctx.db, secret, args);
+    const follow = async (answered: Answered) =>
+      Replicas.follow(new Capabilities(await secret), args.identity, replicas.record, answered);
     const answered = replicas.answer();
-    if (answered !== undefined) return answered;
+    if (answered !== undefined) return await follow(answered);
     const base = new Base(ctx.db, await secret);
     const hex = new Writer(writer).hex;
     const insertions = new Insertions(ctx.db);
@@ -237,7 +248,7 @@ export const enqueue = mutation({
           ? []
           : [ctx.scheduler.runAfter(0, internal.sequencer.release, release)];
     await Promise.all([...queue, ...jobs]);
-    return await replicas.settle(compiled.outcome, args.effects);
+    return await follow(await replicas.settle(compiled.outcome, args.effects));
   },
 });
 

@@ -402,6 +402,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             schedules: Array<{ id: string; ordinal: number }>;
             uploads: Array<{ ordinal: number; url: string }>;
           };
+          identity?: string;
           inserted: Array<{
             id: string;
             lineage: string;
@@ -464,6 +465,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             reason?: string;
             refusal?: "limitExceeded";
           };
+          follow?: Array<{ cap: string; field: string; seq: number }>;
           handle?: string;
           outcome:
             | "merge"
@@ -588,6 +590,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
+          identity?: string;
           pending: Array<number>;
           records: Array<{
             bases: Array<{ base: number; ref: string }>;
@@ -631,6 +634,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               reason?: string;
               refusal?: "limitExceeded";
             };
+            follow?: Array<{ cap: string; field: string; seq: number }>;
             handle?: string;
             outcome:
               | "merge"
@@ -720,6 +724,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             reason?: string;
             refusal?: "limitExceeded";
           };
+          follow?: Array<{ cap: string; field: string; seq: number }>;
           handle?: string;
           outcome:
             | "merge"

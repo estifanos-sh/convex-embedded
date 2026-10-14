@@ -467,6 +467,28 @@ impl Txn<'_> {
         })
     }
 
+    /// Where a record this replica holds unresolved writes the field named `name`: its table,
+    /// row and field.
+    pub(crate) fn fields_place(
+        &self,
+        name: &[u8],
+    ) -> Result<Option<(String, String, String)>, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| {
+            Ok(keys
+                .field_records(&identity, 0)?
+                .into_iter()
+                .find_map(|unsent| {
+                    let at = unsent
+                        .record
+                        .fields
+                        .iter()
+                        .position(|write| write.field == name)?;
+                    unsent.places.get(at).cloned()
+                }))
+        })
+    }
+
     /// Every record the replica holds unresolved, oldest first, each as it was last sent or
     /// authored, with its mutation and whether its push answered it.
     pub(crate) fn fields_records(&self) -> Result<Vec<Authored>, StorageError> {

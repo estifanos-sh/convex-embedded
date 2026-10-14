@@ -14,6 +14,7 @@ import { withEntropy } from "../lib/entropy";
 import { EmbeddedDefinitionError } from "../lib/error";
 import { Writer } from "../sequence/id";
 import { decodeRecord } from "../sequence/op";
+import { Identities } from "./identities";
 import { Allocations } from "./allocation";
 import { Bases } from "./bases";
 import {
@@ -210,8 +211,10 @@ export class Mutation {
     revisions.finish();
     const inserts = Inserts.match(pushed.inserts, capture.inserts());
     const writes = await new Writes(capture, source, this.installation).list(inserts.lineages);
+    const identity = await Identities.of(ctx);
     const answered = await ctx.runMutation(component.sequencer.enqueue, {
       writer,
+      ...(identity === undefined ? {} : { identity }),
       record: pushed.record,
       push: Envelopes.of(replay.deployment, replay.replicaId, runtime.contractId, {
         ...pushed,

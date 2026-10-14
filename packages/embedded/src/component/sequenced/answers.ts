@@ -74,6 +74,12 @@ export const answerValidator = v.object({
   clock: v.optional(v.number()),
   effects: v.optional(effectsValidator),
   error: v.optional(errorValidator),
+  /**
+   * For a merged or Head'ed record, each field it writes with the capability of the seq the write
+   * stands on for the pushing identity: its replica authored the write, so it follows the field
+   * until the record resolves, whether or not a page discloses the field.
+   */
+  follow: v.optional(v.array(v.object({ field: v.string(), seq: v.number(), cap: v.string() }))),
 });
 export type Answered = Infer<typeof answerValidator>;
 

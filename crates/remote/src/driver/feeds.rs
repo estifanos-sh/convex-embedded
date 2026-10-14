@@ -445,6 +445,86 @@ impl Feeds {
         Ok(())
     }
 
+    /// Each field a merged or Head'ed record of this replica writes, under the capability its push
+    /// answered: the replica authored the write, so it follows the field until the record
+    /// resolves, whether or not a page discloses it, and the field is released then if none does.
+    /// A field the device holds with no page behind it (one of a row it inserted, or held from
+    /// before it reopened) is found by the record that writes it.
+    pub(crate) fn own(
+        &mut self,
+        session: &mut Session,
+        owned: Vec<(String, Capability)>,
+    ) -> RemoteResult<()> {
+        for (reference, capability) in owned {
+            // A field already followed under a capability as new reads its own entries already.
+            if self.held.get(&reference).is_some_and(|feed| {
+                feed.subscriber.is_some()
+                    && feed
+                        .capability
+                        .as_ref()
+                        .is_some_and(|held| held.seq >= capability.seq)
+            }) {
+                continue;
+            }
+            let known = self.held.get(&reference).map(|feed| feed.place.clone());
+            let name = reference.clone();
+            let cap = capability.clone();
+            let held = session.store.write(move |store| {
+                let place = if let Some(place) = known {
+                    place
+                } else {
+                    let Some((table, row, field)) = store.fields().place(name.as_bytes())? else {
+                        return Ok(None);
+                    };
+                    Place {
+                        kind: store.fields().kind(&table, &field)?,
+                        table,
+                        row,
+                        field,
+                        reference: name,
+                    }
+                };
+                let seq = store.fields().hold(&place.field(), cap.seq, cap.bytes())?;
+                Ok(Some((place, seq)))
+            })?;
+            let Some((place, seq)) = held else {
+                continue;
+            };
+            if let Some(feed) = self.held.get_mut(&reference) {
+                match &feed.capability {
+                    Some(held) if held.seq >= capability.seq => {}
+                    Some(_) => feed.capability = Some(capability),
+                    None => {
+                        feed.capability = Some(capability);
+                        self.pinning.insert(reference.clone());
+                    }
+                }
+            } else {
+                self.pinning.insert(reference.clone());
+                self.draining.insert(reference.clone());
+                self.held.insert(
+                    reference.clone(),
+                    Feed {
+                        place,
+                        seq,
+                        capability: Some(capability),
+                        subscriber: None,
+                        holders: 0,
+                        kept: 0,
+                    },
+                );
+            }
+            let followed = self
+                .held
+                .get(&reference)
+                .is_some_and(|feed| feed.subscriber.is_some());
+            if !followed && !self.due.contains(&reference) {
+                self.subscribe(session, &reference)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Releases each field held only for its pending records whose records have resolved: after
     /// a push settled records, or a feed or snapshot resolved some of `reference`'s.
     pub(crate) fn drain(

@@ -45,6 +45,26 @@ export class Replicas {
     return this.claimed.record;
   }
 
+  /**
+   * `answered` with what its replica follows: for a merged or Head'ed `record`, each field it
+   * writes, under the capability of the seq the write stands on for `identity`. It reads nothing,
+   * so a push still reads nothing a sequencer batch writes.
+   */
+  static follow(
+    this: void,
+    capabilities: Capabilities,
+    identity: string | undefined,
+    record: Record,
+    answered: Answered,
+  ): Answered {
+    if (answered.outcome !== "merge" && answered.outcome !== "head") return answered;
+    const follow = record.fields.map((write) => {
+      const field = new TextDecoder().decode(write.field);
+      return { field, seq: write.base, cap: capabilities.cap(identity, field, write.base) };
+    });
+    return follow.length === 0 ? answered : { ...answered, follow };
+  }
+
   /** A pushed record, decoded, with its claim, once its envelope is its writer's replica's. */
   static claim(this: void, writer: ArrayBuffer, pushed: Pushed): Claimed {
     const record = decodeRecord(Bytes.of(pushed.record));

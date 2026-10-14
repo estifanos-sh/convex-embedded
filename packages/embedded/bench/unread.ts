@@ -15,6 +15,7 @@ const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
 const text = makeFunctionReference<"query">("notes:text");
 const archive = makeFunctionReference<"query">("notes:archive");
+const list = makeFunctionReference<"query">("notes:list");
 const stats = makeFunctionReference<"query">("sequencer:stats");
 
 /** Characters each rewrite holds: past `copyRebase`'s span bytes, as the `pins` check's. */
@@ -34,13 +35,21 @@ const REWRITES = 3;
  * 2. `written`: the device holds a second note, runs a mutation reading it whole, and a hosted
  *    write starts its plain text.
  *
+ * 3. `inserted`: the device inserts a note and holds it, and a hosted write starts its plain text.
+ * 4. `restored`: the device holds a hosted note and closes; a hosted write starts its plain text
+ *    while it is closed, and the device reopens online.
+ *
  * In each, the page runs again without reading the text, so the device drops it and holds it only
  * as a manifest: a mutation reading the note whole is refused `EMBEDDED_FIELD_PENDING`, never run
  * on the empty value it held. Reopened offline, a query of each note's plain text is refused
  * `EMBEDDED_FIELD_PENDING`, never answered empty; reopened online, it loads and answers the
  * deployment's text.
  *
- * 3. `base0`: the device holds a third note, whose plain text it pins at seq 0, goes offline and
+ * 0. `owned`: offline, the device inserts a note and types into its plain text, which no page
+ *    reads. Back online, its record merges and the device follows the field under the
+ *    capability the push answered until the record resolves: it goes idle, and a note it inserts
+ *    next reaches the deployment, which holds the typed text.
+ * 5. `base0`: the device holds another note, whose plain text it pins at seq 0, goes offline and
  *    types into the text on base 0 while hosted rewrites start it and move it on. The pin holds
  *    the field's floor at 0, so the record merges when the device returns: the deployment's text
  *    holds the keystroke and the device archives no rejected revision of it.
@@ -64,7 +73,47 @@ export class UnreadCheck {
     const pending = (error: unknown) => String(error).includes("EMBEDDED_FIELD_PENDING");
     const run = crypto.randomUUID().slice(0, 8);
     const device = new Replica(join(stores, `unread-${run}`, "store.db"), url);
+    stage = "owned";
+    const owner = `${run}-owned`;
+    const idle = async (what: string) => {
+      const went = await Promise.race([
+        device.idle().then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs)),
+      ]);
+      if (!went)
+        failures.push(`${stage}: the device never went idle ${what} within ${settleMs} ms`);
+      return went;
+    };
+    await device.open(false);
+    const [inserted] = (await device.mutation(seed, {
+      run: owner,
+      count: 1,
+    })) as GenericId<"notes">[];
+    if (inserted === undefined) throw new Error("unread: the device's seed made no note");
+    await device.mutation(edit, { id: inserted, pos: 0, remove: 0, text: "x", plain: true });
+    await device.close();
     await device.open(true);
+    if (await idle("after its record on an undisclosed field merged"))
+      await device.mutation(seed, { run: owner, count: 1 });
+    let owned: { page: { _id: GenericId<"notes"> }[] } = { page: [] };
+    for (const deadline = performance.now() + settleMs; performance.now() < deadline;) {
+      owned = (await hosted.query(list, {
+        run: owner,
+        paginationOpts: { numItems: 10, cursor: null },
+      })) as { page: { _id: GenericId<"notes"> }[] };
+      if (owned.page.length === 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    if (owned.page.length !== 2)
+      failures.push(
+        `owned: the deployment holds ${owned.page.length} of the device's 2 notes after ${settleMs} ms`,
+      );
+    const typed = await Promise.all(
+      owned.page.map(async ({ _id }) => await hosted.query(text, { id: _id, plain: true })),
+    );
+    if (!typed.includes("x"))
+      failures.push("owned: the deployment's text lacks what the device typed offline");
+
     // Each page reads only the rich text and stays open, so the device keeps holding its note.
     const hold = async (): Promise<GenericId<"notes">> => {
       const [id] = (await hosted.mutation(seed, { run, count: 1 })) as GenericId<"notes">[];
@@ -79,8 +128,11 @@ export class UnreadCheck {
     const keystroke = (id: GenericId<"notes">) =>
       device.mutation(edit, { id, pos: 0, remove: 0, text: "a" });
     /** A hosted write starts the note's plain text; the device must stop running on it held empty. */
-    const start = async (phase: string, id: GenericId<"notes">) => {
-      await hosted.mutation(edit, { id, pos: 0, remove: 0, text: "P", plain: true });
+    /** A hosted write starts the plain text of the note the deployment names `id`. */
+    const write = (id: GenericId<"notes">) =>
+      hosted.mutation(edit, { id, pos: 0, remove: 0, text: "P", plain: true });
+    /** The device stops running a mutation on the plain text of `id` it held empty. */
+    const refuses = async (phase: string, id: GenericId<"notes">) => {
       const deadline = performance.now() + settleMs;
       while (performance.now() < deadline) {
         try {
@@ -97,6 +149,18 @@ export class UnreadCheck {
       );
     };
 
+    const start = async (phase: string, id: GenericId<"notes">) => {
+      await write(id);
+      await refuses(phase, id);
+    };
+    /** Each page of `id` that reads only the rich text, opened again on a reopened client. */
+    const watch = (id: GenericId<"notes">) =>
+      new Promise<void>((resolve) => {
+        device.watch<string | null>(text, { id }, (answer) => {
+          if (answer !== null) resolve();
+        });
+      });
+
     stage = "held";
     const unsealed = await hold();
     await start(stage, unsealed);
@@ -112,9 +176,43 @@ export class UnreadCheck {
     }
     await start(stage, sealed);
 
+    stage = "inserted";
+    const insertedRun = `${run}-inserted`;
+    const [local] = (await device.mutation(seed, {
+      run: insertedRun,
+      count: 1,
+    })) as GenericId<"notes">[];
+    if (local === undefined) throw new Error("unread: the device's seed made no note");
+    await watch(local);
+    let landed: { page: { _id: GenericId<"notes"> }[] } = { page: [] };
+    for (const deadline = performance.now() + settleMs; performance.now() < deadline;) {
+      landed = (await hosted.query(list, {
+        run: insertedRun,
+        paginationOpts: { numItems: 1, cursor: null },
+      })) as { page: { _id: GenericId<"notes"> }[] };
+      if (landed.page.length === 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    const remote = landed.page[0]?._id;
+    if (remote === undefined)
+      failures.push("inserted: the device's note never reached the deployment");
+    else {
+      await write(remote);
+      await refuses(stage, local);
+    }
+
+    stage = "restored";
+    const restored = await hold();
+    await idle("before it closed");
+    await device.close();
+    await write(restored);
+    await device.open(true);
+    await watch(restored);
+    await refuses(stage, restored);
+
     stage = "base0";
     const based = await hold();
-    await device.idle();
+    await idle("before it closed");
     await device.close();
     await device.open(false);
     await device.mutation(edit, { id: based, pos: 0, remove: 0, text: "z", plain: true });
@@ -141,7 +239,7 @@ export class UnreadCheck {
     stage = "offline";
     await device.close();
     await device.open(false);
-    for (const id of [unsealed, sealed])
+    for (const id of [unsealed, sealed, local, restored])
       try {
         const read = await device.query(text, { id, plain: true });
         failures.push(`offline: a plain text no page discloses read ${JSON.stringify(read)}`);
@@ -153,7 +251,7 @@ export class UnreadCheck {
     stage = "online";
     await device.close();
     await device.open(true);
-    await device.idle();
+    await idle("once it reopened");
     let merged: string | null = null;
     for (const deadline = performance.now() + settleMs; performance.now() < deadline;) {
       merged = (await hosted.query(text, { id: based, plain: true })) as string | null;
@@ -168,7 +266,7 @@ export class UnreadCheck {
     if (archived.length > 0)
       failures.push(`base0: the record on base 0 settled Head (${archived.length} archived)`);
     let shown: true | undefined = true;
-    for (const id of [unsealed, sealed])
+    for (const id of [unsealed, sealed, local, restored])
       if (
         (await Promise.race([
           device.until<string | null>(text, { id, plain: true }, (answer) => answer === "P"),

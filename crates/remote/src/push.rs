@@ -623,9 +623,21 @@ pub struct RecordAnswer {
     pub revisions: std::sync::Arc<[storage::RemoteRevisionMapping]>,
     /// The rows the record's run and its device's run wrote, as the deployment holds them.
     pub authoritative: Vec<AuthoritativeChange>,
+    /// For a merged or Head'ed record, each field it writes, by `fieldRef`, with the capability
+    /// its replica follows the field under until the record resolves.
+    pub follow: Vec<(String, Capability)>,
 }
 
 impl RecordAnswer {
+    /// The fields a merged or Head'ed record writes, each with the capability its replica follows
+    /// it under until the record resolves; none for any other outcome.
+    pub(crate) fn owned(&self) -> impl Iterator<Item = (String, Capability)> + '_ {
+        self.follow
+            .iter()
+            .filter(|_| matches!(self.outcome, Outcome::Merge | Outcome::Head))
+            .cloned()
+    }
+
     /// A batch call's answers, one per record it ran, in order, and the deployment's answer to
     /// each of its pins it took up, in order; the pins past those it did not reach.
     pub(crate) fn decode_batch(value: Value) -> RemoteResult<(Vec<Self>, Vec<Pinned>)> {
@@ -656,6 +668,7 @@ impl RecordAnswer {
                 "effects",
                 "error",
                 "rows",
+                "follow",
             ],
         )?;
         let outcome = wire.string("outcome")?;
@@ -679,6 +692,24 @@ impl RecordAnswer {
             .transpose()?;
         let effects = wire.present("effects");
         let authoritative = each(wire.array("rows")?, AuthoritativeChange::decode)?;
+        let follow = match wire.present("follow") {
+            None => Vec::new(),
+            Some(Value::Array(items)) => each(items, |field| {
+                let mut field = Fields::exact(field, "followed field", &["field", "seq", "cap"])?;
+                Ok((
+                    field.string("field")?,
+                    Capability {
+                        seq: field.count("seq")?,
+                        cap: field.string("cap")?,
+                    },
+                ))
+            })?,
+            Some(_) => {
+                return Err(RemoteError::protocol(
+                    "embedded:push record answer's follow is not an array",
+                ))
+            }
+        };
         let mut answer = Self {
             outcome: Outcome::None,
             ready_through,
@@ -690,6 +721,7 @@ impl RecordAnswer {
             uploads: Vec::new(),
             revisions: std::sync::Arc::new([]),
             authoritative,
+            follow,
         };
         if let Some(effects) = effects {
             answer.effects(effects)?;
