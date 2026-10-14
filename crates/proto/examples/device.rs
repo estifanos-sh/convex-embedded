@@ -223,10 +223,16 @@ impl Device {
 
     fn settle(&self, field: &Field<'_>, command: &Json) -> Result<Json, StorageError> {
         let counter = command["counter"].as_u64().unwrap_or(0);
-        let answer = if command["merged"].as_bool().unwrap_or(true) {
-            Answer::Merge { counter }
-        } else {
-            Answer::Head { counter }
+        // A Head waits for the deployment's write for it; a run that wrote nothing or was
+        // refused leaves at once.
+        let answer = match command["outcome"].as_str().unwrap_or("merge") {
+            "merge" => Answer::Merge { counter },
+            "head" => Answer::Head { counter },
+            "none" => Answer::None { counter },
+            _ => Answer::Rejected {
+                counter,
+                data: None,
+            },
         };
         let fields = self.store.fields();
         let reauthored = fields.settle(&answer)?;

@@ -986,7 +986,12 @@ class Device {
     // refused run (`rejected`) leave the run's write standing, and a record that changed something
     // is archived. A record whose write changed nothing on the device authored nothing to archive.
     const merged = settled.outcome === "merge";
-    const answered = await this.#device.ask({ op: "settle", field, counter, merged });
+    const answered = await this.#device.ask({
+      op: "settle",
+      field,
+      counter,
+      outcome: settled.outcome,
+    });
     // The device archives a refused record as it renders it at settlement, which for a record a
     // snapshot re-authored meanwhile is the write as re-authored, not as first shown.
     const reauthored = answered.reauthored === true;
