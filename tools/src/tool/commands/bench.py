@@ -154,6 +154,7 @@ class Bench(Command):
         "files",
         "pins",
         "parts",
+        "unread",
         "reclaim",
         "typists-2",
         "typists-10",
@@ -280,7 +281,7 @@ class Bench(Command):
                     "remote-edits, remote-edits-hidden, catch-up, push and push-refused, the "
                     "product checks (converge, head, refuse, split, install, fields, drain, "
                     "drain-text, late, hosted, hosted-read, kinds, search, files, pins, parts, "
-                    "reclaim, typists-N, typists-N-fields-F) and protocol v19's proto-*."
+                    "unread, reclaim, typists-N, typists-N-fields-F) and protocol v19's proto-*."
                 ),
                 show_default="all",
             ),

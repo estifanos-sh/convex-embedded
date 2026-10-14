@@ -18,6 +18,7 @@ import { PartsCheck } from "./parts";
 import { PinsCheck } from "./pins";
 import { ReclaimCheck } from "./reclaim";
 import { SearchCheck } from "./search";
+import { UnreadCheck } from "./unread";
 
 /**
  * The product checks: the product's own replication under the workloads the rebuild is held to,
@@ -53,6 +54,8 @@ import { SearchCheck } from "./search";
  *   file's bytes (`files.ts`).
  * - `parts`: a list field whose value crosses a Convex document's bytes while its JSON stays
  *   inside the field bounds lands whole, on the deployment and a device (`parts.ts`).
+ * - `unread`: a field held empty at seq 0 that a hosted write starts and no page reads leaves the
+ *   device, so a read of it waits or is refused rather than answering empty (`unread.ts`).
  * - `pins`: protocol §6's pins: a first pin refused for its capability holds nothing and one taken
  *   holds the floor until released, and a cleared device's retired replica releases its pins
  *   (`pins.ts`).
@@ -141,12 +144,13 @@ const SPECS: Record<string, Spec> = {
   hosted: { devices: 2, notes: 1, into: one, hosted: true },
   "hosted-read": { devices: 2, notes: 1, into: one, hosted: true, readBack: true },
   kinds: { devices: 3, notes: 6, into: one, kinds: true },
-  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `parts.ts`): the rest of this file
+  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `parts.ts`, `unread.ts`): the rest of this file
   // never reads them.
   search: { devices: 3, notes: 0, into: one },
   files: { devices: 3, notes: 0, into: one },
   pins: { devices: 1, notes: 0, into: one },
   parts: { devices: 1, notes: 0, into: one },
+  unread: { devices: 1, notes: 0, into: one },
   reclaim: { devices: 1, notes: 0, into: one },
 };
 const spec: Spec | undefined =
@@ -272,6 +276,8 @@ if (workload === "search") {
   await new PinsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "parts") {
   await new PartsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "unread") {
+  await new UnreadCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reclaim") {
   await new ReclaimCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (role === undefined) await parent();

@@ -827,9 +827,13 @@ that field at or past the log's floor, so a field the application's queries with
 a device. A field at seq 0, one no write has started included, holds its kind's empty value, which
 discloses nothing the schema does not, so every page holding its row discloses it at seq 0, read or
 not (with no `cap` while the deployment holds no secret, which the first field to start makes): the
-device holds it empty, as it holds a field of a row it inserts, pins it only once it moves past
-seq 0, and follows its feed, which answers nothing until the field starts, only while a record of
-it drains, since its start runs every such page again. A device loads every field its pages disclose as the rows land, and holds
+device holds it empty, as it holds a field of a row it inserts, and pins it at seq 0 as at any seq
+(a record on base 0 merges only with the field's log since its start, which only a pin keeps), and
+follows its feed, which answers nothing until the field starts, only while a record of it drains,
+since its start runs every such page again. Once it starts, a page whose run does not read it
+discloses it lazily again, and the device drops what it held of it (one it holds with no page
+behind it, of a row it inserted or from before it reopened, included), so it is never read as the
+empty value it held. A device loads every field its pages disclose as the rows land, and holds
 a field no held page discloses only as its manifest, never as its empty value: a query or watch
 reading it loads while connected, its own page disclosing the field, and answers once it lands;
 offline it is refused `EMBEDDED_FIELD_PENDING`; and a mutation reading or writing it, a blind

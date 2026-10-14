@@ -1,0 +1,219 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+
+import { ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+import type { GenericId } from "convex/values";
+
+import { Lineage } from "../src/component/sequenced/lineage";
+import { Footprint } from "./linear/footprint";
+import type { Row } from "./linear/measure";
+import { Replica } from "./linear/replica";
+import type { Setting } from "./search";
+
+const seed = makeFunctionReference<"mutation">("notes:seed");
+const edit = makeFunctionReference<"mutation">("notes:edit");
+const text = makeFunctionReference<"query">("notes:text");
+const archive = makeFunctionReference<"query">("notes:archive");
+const stats = makeFunctionReference<"query">("proto:stats");
+
+/** Characters each rewrite holds: past `copyRebase`'s span bytes, as the `pins` check's. */
+const BULK = 4096;
+/** Whole-text rewrites that move a field's oldest kept base past the seq they start from. */
+const REWRITES = 3;
+
+/**
+ * The `unread` product check: AGENTS.md's Disclosure law for a field at seq 0 that a hosted write
+ * then starts, against the private backend `tool bench --venue backend` deployed the bench's
+ * application to. One device (on the addon, in this process) holds hosted notes through a query
+ * that reads only their rich text, so their plain text, which no write has started, is disclosed
+ * at seq 0 and held empty.
+ *
+ * 1. `held`: the device holds a note no write of its own has touched, and a hosted write starts
+ *    its plain text.
+ * 2. `written`: the device holds a second note, runs a mutation reading it whole, and a hosted
+ *    write starts its plain text.
+ *
+ * In each, the page runs again without reading the text, so the device drops it and holds it only
+ * as a manifest: a mutation reading the note whole is refused `EMBEDDED_FIELD_PENDING`, never run
+ * on the empty value it held. Reopened offline, a query of each note's plain text is refused
+ * `EMBEDDED_FIELD_PENDING`, never answered empty; reopened online, it loads and answers the
+ * deployment's text.
+ *
+ * 3. `base0`: the device holds a third note, whose plain text it pins at seq 0, goes offline and
+ *    types into the text on base 0 while hosted rewrites start it and move it on. The pin holds
+ *    the field's floor at 0, so the record merges when the device returns: the deployment's text
+ *    holds the keystroke and the device archives no rejected revision of it.
+ *
+ * Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run by `EMBEDDED_BENCH_GUARD_MS`.
+ * It writes `PREFIX.backend.SCALE.unread.json` and exits 1 when red.
+ */
+export class UnreadCheck {
+  constructor(private readonly setting: Setting) {}
+
+  async run(): Promise<void> {
+    const { url, scale, out, stores, settleMs, guardMs } = this.setting;
+    let stage = "start";
+    const guard = setTimeout(() => {
+      console.error(`bench stalled past its guard at: ${stage}`);
+      process.exit(2);
+    }, guardMs);
+    const hosted = new ConvexHttpClient(url);
+    const failures: string[] = [];
+    const started = performance.now();
+    const pending = (error: unknown) => String(error).includes("EMBEDDED_FIELD_PENDING");
+    const run = crypto.randomUUID().slice(0, 8);
+    const device = new Replica(join(stores, `unread-${run}`, "store.db"), url);
+    await device.open(true);
+    // Each page reads only the rich text and stays open, so the device keeps holding its note.
+    const hold = async (): Promise<GenericId<"notes">> => {
+      const [id] = (await hosted.mutation(seed, { run, count: 1 })) as GenericId<"notes">[];
+      if (id === undefined) throw new Error("unread: the seed made no note");
+      await new Promise<void>((resolve) => {
+        device.watch<string | null>(text, { id }, (answer) => {
+          if (answer !== null) resolve();
+        });
+      });
+      return id;
+    };
+    const keystroke = (id: GenericId<"notes">) =>
+      device.mutation(edit, { id, pos: 0, remove: 0, text: "a" });
+    /** A hosted write starts the note's plain text; the device must stop running on it held empty. */
+    const start = async (phase: string, id: GenericId<"notes">) => {
+      await hosted.mutation(edit, { id, pos: 0, remove: 0, text: "P", plain: true });
+      const deadline = performance.now() + settleMs;
+      while (performance.now() < deadline) {
+        try {
+          await keystroke(id);
+        } catch (error) {
+          if (!pending(error))
+            failures.push(`${phase}: a mutation failed untyped: ${String(error).slice(0, 200)}`);
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      failures.push(
+        `${phase}: the device still ran a mutation on the plain text it held empty ${settleMs} ms after a hosted write started it`,
+      );
+    };
+
+    stage = "held";
+    const unsealed = await hold();
+    await start(stage, unsealed);
+
+    stage = "written";
+    const sealed = await hold();
+    try {
+      await keystroke(sealed);
+    } catch (error) {
+      failures.push(
+        `written: a mutation reading the note whole failed: ${String(error).slice(0, 200)}`,
+      );
+    }
+    await start(stage, sealed);
+
+    stage = "base0";
+    const based = await hold();
+    await device.idle();
+    await device.close();
+    await device.open(false);
+    await device.mutation(edit, { id: based, pos: 0, remove: 0, text: "z", plain: true });
+    await device.close();
+    const field = Lineage.ref("notes", based, "plain");
+    for (let at = 0; at < REWRITES; at += 1) {
+      const before = Array.from(
+        ((await hosted.query(text, { id: based, plain: true })) as string | null) ?? "",
+      );
+      await hosted.mutation(edit, {
+        id: based,
+        pos: 0,
+        remove: before.length,
+        text: String.fromCodePoint(0x61 + at).repeat(BULK),
+        plain: true,
+      });
+    }
+    const kept = (await hosted.query(stats, { field })) as { floor: number; pin: number | null };
+    if (kept.pin !== 0 || kept.floor > 0)
+      failures.push(
+        `base0: the field's floor ${kept.floor} under its lowest pin ${kept.pin}, not held at 0`,
+      );
+
+    stage = "offline";
+    await device.close();
+    await device.open(false);
+    for (const id of [unsealed, sealed])
+      try {
+        const read = await device.query(text, { id, plain: true });
+        failures.push(`offline: a plain text no page discloses read ${JSON.stringify(read)}`);
+      } catch (error) {
+        if (!pending(error))
+          failures.push(`offline: a read failed untyped: ${String(error).slice(0, 200)}`);
+      }
+
+    stage = "online";
+    await device.close();
+    await device.open(true);
+    await device.idle();
+    let merged: string | null = null;
+    for (const deadline = performance.now() + settleMs; performance.now() < deadline;) {
+      merged = (await hosted.query(text, { id: based, plain: true })) as string | null;
+      if (merged?.includes("z") === true) break;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    if (merged?.includes("z") !== true)
+      failures.push(
+        `base0: the deployment's text lacks the keystroke typed on base 0 within ${settleMs} ms: ${JSON.stringify(merged?.slice(0, 40))}`,
+      );
+    const archived = (await device.query(archive, { id: based, plain: true })) as string[];
+    if (archived.length > 0)
+      failures.push(`base0: the record on base 0 settled Head (${archived.length} archived)`);
+    let shown: true | undefined = true;
+    for (const id of [unsealed, sealed])
+      if (
+        (await Promise.race([
+          device.until<string | null>(text, { id, plain: true }, (answer) => answer === "P"),
+          new Promise<undefined>((resolve) => setTimeout(resolve, settleMs)),
+        ])) === undefined
+      ) {
+        shown = undefined;
+        failures.push(`online: the device did not show a hosted plain text within ${settleMs} ms`);
+      }
+    await device.destroy();
+    const ended = performance.now();
+    clearTimeout(guard);
+
+    const row: Row = {
+      browser: "node",
+      scale,
+      subject: "embedded",
+      workload: "unread",
+      phase: "once",
+      ops: 1,
+      ms: ended - started,
+      io: undefined,
+      memory: { process: Footprint.read() },
+    };
+    const report = {
+      browser: "node",
+      rows: [row],
+      timed: [(performance.timeOrigin + started) / 1000, (performance.timeOrigin + ended) / 1000],
+      check: {
+        pass: failures.length === 0,
+        failures,
+        root: "not exposed by the product",
+        lost: 0,
+        intended: { heads: 0, rejected: 0 },
+        happened: { heads: 0, rejected: 0 },
+        cascade: { count: 0, records: 0, fraction: 0 },
+        devices: [{ device: 0, idle: shown !== undefined, valuesMatch: failures.length === 0 }],
+      },
+    };
+    for (const failure of failures) console.error(`unread: ${failure}`);
+    if (out !== undefined) {
+      const path = `${out}.backend.${scale}.unread.json`;
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, JSON.stringify(report, null, 2));
+    }
+    process.exit(failures.length === 0 ? 0 : 1);
+  }
+}

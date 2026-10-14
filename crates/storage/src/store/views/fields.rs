@@ -113,6 +113,13 @@ impl Fields<'_> {
         self.store.lock().fields_list()
     }
 
+    /// Whether the store holds the field at all, disclosed or created.
+    pub fn held(&self, field: &Field<'_>) -> Result<bool, StorageError> {
+        self.store
+            .lock()
+            .fields_held(field.at.table, field.at.row_id, field.at.field)
+    }
+
     /// Forgets a field no held page discloses any more: whether it left the store. One that this
     /// replica's records are still pending in stays until they resolve.
     pub fn release(&self, field: &Field<'_>) -> Result<bool, StorageError> {

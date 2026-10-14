@@ -51,12 +51,12 @@ impl Place {
 }
 
 /// One field the device holds: where, the seq it holds, the newest capability a disclosure or
-/// answer handed it, its feed's subscription while it follows it, and how many held pages
-/// disclose it.
+/// answer handed it (none for a field a page disclosed unsealed, at seq 0), its feed's
+/// subscription while it follows it, and how many held pages disclose it.
 struct Feed {
     place: Place,
     seq: u64,
-    capability: Capability,
+    capability: Option<Capability>,
     subscriber: Option<SubscriberId>,
     holders: usize,
     /// The oldest seq the field keeps but for pins, as its feed last answered.
@@ -162,13 +162,12 @@ impl Feeds {
 
     /// What the device holds of `reference` for its pin: the seq it holds the field at, the
     /// oldest seq the field keeps but for pins, and the capability that shows a page disclosed it.
-    /// Nothing once the field left the device, or while it stands at seq 0, where no floor is
-    /// below what it keeps: it is pinned once a page or its feed hands it a later seq.
+    /// Nothing once the field left the device, or while no page has disclosed it under a
+    /// capability. A field at seq 0 is pinned too: a record standing on base 0 merges only with
+    /// the field's log since its start, which only a pin keeps.
     pub(crate) fn pin(&self, reference: &str) -> Option<(u64, u64, &Capability)> {
-        self.held
-            .get(reference)
-            .filter(|feed| feed.capability.seq > 0)
-            .map(|feed| (feed.seq, feed.kept, &feed.capability))
+        let feed = self.held.get(reference)?;
+        Some((feed.seq, feed.kept, feed.capability.as_ref()?))
     }
 
     /// Whether a field waits for its snapshot.
@@ -213,10 +212,10 @@ impl Feeds {
                     kind: field.kind,
                 },
                 seq: field.seq,
-                capability: Capability {
+                capability: Some(Capability {
                     seq: field.due,
                     cap: value::Hex::encode(&field.cap),
-                },
+                }),
                 subscriber: None,
                 holders: 0,
                 kept: 0,
@@ -261,8 +260,9 @@ impl Feeds {
     /// no longer does lose it as a holder. A field the device holds nothing of while the page
     /// discloses a later seq installs a snapshot of the head rather than read the whole log, a
     /// plain text's; any other kind reads its feed. A field at seq 0 is held empty and followed
-    /// only while it drains, since its start runs the page again; an unsealed one is held as a
-    /// field of a row the device inserts is, until a page discloses it under a capability.
+    /// only while it drains, since its start runs the page again. A field a page discloses lazily
+    /// that the device holds with no page behind it (one of a row it inserted, or one it held
+    /// before it reopened) leaves it as a field no page discloses does, so it is never read empty.
     pub(crate) fn disclose(
         &mut self,
         session: &mut Session,
@@ -270,20 +270,20 @@ impl Feeds {
         merges: Vec<PullMerge>,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = self.restore(session)?;
-        let disclosed = merges
+        let merges = merges
             .into_iter()
-            .filter_map(|merge| match merge.disclosed.clone() {
-                Disclosed::Lazy => None,
-                Disclosed::Unsealed => Some((merge, None)),
-                Disclosed::Sealed(capability) => Some((merge, Some(capability))),
+            .filter(|merge| {
+                !matches!(merge.disclosed, Disclosed::Lazy)
+                    || !self.held.contains_key(&merge.reference)
             })
             .collect::<Vec<_>>();
-        let held = if disclosed.is_empty() {
-            Vec::new()
+        let (held, released) = if merges.is_empty() {
+            (Vec::new(), Vec::new())
         } else {
             session.store.write(move |store| {
                 let mut held = Vec::new();
-                for (merge, capability) in disclosed {
+                let mut released = Vec::new();
+                for merge in merges {
                     let place = Place {
                         row: local_id_of(store, &merge.table, &merge.id)?,
                         kind: store.fields().kind(&merge.table, &merge.field)?,
@@ -291,14 +291,21 @@ impl Feeds {
                         field: merge.field,
                         reference: merge.reference,
                     };
-                    let Some(capability) = capability else {
-                        store.fields().hold(&place.field(), 0, None)?;
-                        continue;
+                    let capability = match merge.disclosed {
+                        Disclosed::Lazy => {
+                            let field = place.field();
+                            if store.fields().held(&field)? && store.fields().release(&field)? {
+                                released.push(place.changed());
+                            }
+                            continue;
+                        }
+                        Disclosed::Unsealed => None,
+                        Disclosed::Sealed(capability) => Some(capability),
                     };
-                    let seq =
-                        store
-                            .fields()
-                            .hold(&place.field(), capability.seq, capability.bytes())?;
+                    let (at, cap) = capability
+                        .as_ref()
+                        .map_or((0, None), |capability| (capability.seq, capability.bytes()));
+                    let seq = store.fields().hold(&place.field(), at, cap)?;
                     held.push(Held {
                         reference: place.reference.clone(),
                         feed: Feed {
@@ -311,23 +318,30 @@ impl Feeds {
                         },
                     });
                 }
-                Ok(held)
+                Ok((held, released))
             })?
         };
+        for row in released {
+            tick.row(row);
+        }
         let mut references = BTreeSet::new();
         for Held { reference, feed } in held {
             references.insert(reference.clone());
             if let Some(known) = self.held.get_mut(&reference) {
-                if known.capability.seq == 0 && feed.capability.seq > 0 {
-                    self.pinning.insert(reference.clone());
-                }
-                if feed.capability.seq >= known.capability.seq {
-                    known.capability = feed.capability;
+                if let Some(capability) = feed.capability {
+                    match &known.capability {
+                        Some(held) if held.seq > capability.seq => {}
+                        Some(_) => known.capability = Some(capability),
+                        None => {
+                            known.capability = Some(capability);
+                            self.pinning.insert(reference.clone());
+                        }
+                    }
                 }
                 if self
                     .redisclosing
                     .get(&reference)
-                    .is_some_and(|refused| *refused != known.capability)
+                    .is_some_and(|refused| known.capability.as_ref() != Some(refused))
                 {
                     self.redisclosing.remove(&reference);
                     self.pinning.insert(reference.clone());
@@ -365,11 +379,17 @@ impl Feeds {
             }
             // A field at seq 0 has nothing to follow: its start runs every page holding its row
             // again, which discloses the seq it reached.
-            if feed.subscriber.is_some() || self.due.contains(reference) || feed.capability.seq == 0
-            {
+            let Some(capability) = feed
+                .capability
+                .as_ref()
+                .filter(|capability| capability.seq > 0)
+            else {
+                continue;
+            };
+            if feed.subscriber.is_some() || self.due.contains(reference) {
                 continue;
             }
-            if feed.seq == 0 && feed.capability.seq > 0 && matches!(feed.place.kind, Kind::Text) {
+            if feed.seq == 0 && capability.seq > 0 && matches!(feed.place.kind, Kind::Text) {
                 self.due.insert(reference.clone());
             } else {
                 self.subscribe(session, reference)?;
@@ -449,16 +469,14 @@ impl Feeds {
         let Some(feed) = self.held.get_mut(reference) else {
             return Ok(());
         };
+        let Some(capability) = feed.capability.as_ref() else {
+            return Ok(());
+        };
         if let Some(old) = feed.subscriber.take() {
             self.queries.remove(&old.query());
             session.base.unsubscribe(old);
         }
-        let args = FeedPage::args(
-            &session.config.runtime,
-            reference,
-            feed.seq,
-            &feed.capability,
-        );
+        let args = FeedPage::args(&session.config.runtime, reference, feed.seq, capability);
         let subscriber = session
             .base
             .subscribe(protocol::pull_function()?.into_udf_path(), args);
@@ -537,11 +555,12 @@ impl Feeds {
         let Some(feed) = self.held.get_mut(reference) else {
             return Ok(());
         };
-        if page.capability.seq > feed.capability.seq {
-            if feed.capability.seq == 0 {
-                self.pinning.insert(reference.to_owned());
-            }
-            feed.capability = page.capability;
+        if feed
+            .capability
+            .as_ref()
+            .is_none_or(|held| page.capability.seq > held.seq)
+        {
+            feed.capability = Some(page.capability);
         }
         if page.kept > feed.kept {
             feed.kept = page.kept;
@@ -658,11 +677,13 @@ impl Feeds {
         reference: &str,
     ) -> RemoteResult<RemoteTick> {
         self.unsubscribe(session, reference);
-        let Some(feed) = self.held.get(reference) else {
+        let Some((place, Some(capability))) = self
+            .held
+            .get(reference)
+            .map(|feed| (feed.place.clone(), feed.capability.clone()))
+        else {
             return Ok(RemoteTick::default());
         };
-        let place = feed.place.clone();
-        let capability = feed.capability.clone();
         let held = place.clone();
         let pending = session.store.read(move |store| {
             let fields = store.fields();
@@ -714,8 +735,12 @@ impl Feeds {
             .read(move |store| Ok(store.fields().seq(&place.field())?))?;
         if let Some(feed) = self.held.get_mut(reference) {
             feed.seq = seq;
-            if opened.capability.seq > feed.capability.seq {
-                feed.capability = opened.capability;
+            if feed
+                .capability
+                .as_ref()
+                .is_none_or(|held| opened.capability.seq > held.seq)
+            {
+                feed.capability = Some(opened.capability);
             }
             tick.row(feed.place.changed());
         }
