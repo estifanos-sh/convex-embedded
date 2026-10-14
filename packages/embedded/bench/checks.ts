@@ -695,9 +695,10 @@ async function parent(): Promise<void> {
           const was = marker(ch);
           if (was !== undefined) removed.push(was);
         }
+        // A backspace is witnessed only when it took a marker: a seed character is not unique.
         const took = Array.from(answer.removed)[0];
         hostedLast = back
-          ? took === undefined
+          ? took === undefined || marker(took) === undefined
             ? undefined
             : { code: took.codePointAt(0)!, present: false }
           : { code: typedMarker, present: true };
