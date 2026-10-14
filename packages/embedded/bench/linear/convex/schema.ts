@@ -67,6 +67,11 @@ export default defineEmbeddedSchema({
   flags: replicatedTable({ run: v.string() }).index("by_run", ["run"]),
   // Rows a keystroke's handler reads on the deployment, so a push of a few spends its read budget.
   pad: replicatedTable({ run: v.string(), n: v.number() }).index("by_run", ["run"]),
+  // The `parts` check's list, whose value grows past a Convex document's bytes.
+  parts: replicatedTable({
+    run: v.string(),
+    doc: e.doc(v.object({ items: v.optional(e.list(v.object({ n: v.array(v.number()) }))) })),
+  }).index("by_run", ["run"]),
   // One row holding every kind, which `kinds` edits as `crates/sequence/examples/kinds/apps.rs` mixes them.
   kinds: replicatedTable({
     run: v.string(),

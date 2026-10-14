@@ -165,6 +165,28 @@ export const embeddedManifest = {
       visibility: "public",
     },
   },
+  parts: {
+    get: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    grow: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    poke: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    seed: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+  },
   proto: {
     disclose: {
       kind: "query",

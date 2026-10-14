@@ -22,6 +22,8 @@ import { Wire } from "./linear/wire";
  *   and the device edits one; timed until the device's list shows every edit.
  * - `catch-up`: the device goes offline holding the list, the second client types `operations`
  *   keystrokes into every note, and the device comes back; timed until its list shows them all.
+ *   `EMBEDDED_CATCHUP_RESTARTS` closes and reopens its store that many times on the way, each
+ *   once an equal share more of the keystrokes shows.
  * - `push`: the device goes offline and types `operations` keystrokes round the notes; timed from
  *   coming back online until the deployment holds them all.
  * - `remote-edits-hidden`: as `remote-edits`, the device holding a list that reads no
@@ -44,6 +46,8 @@ const url = env.EMBEDDED_BENCH_URL;
 const workload = env.EMBEDDED_LINEAR_PHASE;
 const notes = Number(env.EMBEDDED_LINEAR_SCALES ?? 200);
 const operations = Number(env.EMBEDDED_LINEAR_OPERATIONS ?? 200);
+/** Times `catch-up` closes and reopens its device's store while it catches up. */
+const restarts = Number(env.EMBEDDED_CATCHUP_RESTARTS ?? 0);
 const out = env.EMBEDDED_LINEAR_OUT;
 const stores = env.EMBEDDED_LINEAR_STORES ?? join(process.cwd(), "node_modules/.cache/replication");
 const addon = env.CONVEX_EMBEDDED_NATIVE;
@@ -145,6 +149,16 @@ if (workload === "remote-edits") {
   begin();
   stage.at = "catch-up: reopened";
   await replica.open(true);
+  for (let restart = 1; restart <= restarts; restart++) {
+    const shown = Math.floor((expected * restart) / (restarts + 1));
+    await replica.until<Listed>(list, listArgs, (answer) => {
+      stage.at = `catch-up: ${typed(answer)} of ${shown} shown before restart ${restart}`;
+      return typed(answer) >= shown;
+    });
+    await replica.close();
+    stage.at = `catch-up: reopened after restart ${restart}`;
+    await replica.open(true);
+  }
   await replica.until<Listed>(list, listArgs, (answer) => {
     stage.at = `catch-up: ${typed(answer)} of ${expected} shown`;
     return typed(answer) === expected;

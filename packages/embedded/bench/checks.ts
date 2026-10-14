@@ -14,6 +14,7 @@ import { WsDialer } from "../src/node/socket";
 import type { Dialer } from "../src/storage/socket";
 import { FilesCheck } from "./files";
 import { linearSizes } from "./linear/sizes";
+import { PartsCheck } from "./parts";
 import { PinsCheck } from "./pins";
 import { ReclaimCheck } from "./reclaim";
 import { SearchCheck } from "./search";
@@ -50,6 +51,8 @@ import { SearchCheck } from "./search";
  * - `files`: one device stores files offline and names them in rows, reconnects, then stores one
  *   online and names it at once, and every device and the deployment agree on every row and every
  *   file's bytes (`files.ts`).
+ * - `parts`: a list field whose value crosses a Convex document's bytes while its JSON stays
+ *   inside the field bounds lands whole, on the deployment and a device (`parts.ts`).
  * - `pins`: protocol §6's pins: a first pin refused for its capability holds nothing and one taken
  *   holds the floor until released, and a cleared device's retired replica releases its pins
  *   (`pins.ts`).
@@ -136,11 +139,12 @@ const SPECS: Record<string, Spec> = {
   hosted: { devices: 2, notes: 1, into: one, hosted: true },
   "hosted-read": { devices: 2, notes: 1, into: one, hosted: true, readBack: true },
   kinds: { devices: 3, notes: 6, into: one, kinds: true },
-  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`): the rest of this file
+  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `parts.ts`): the rest of this file
   // never reads them.
   search: { devices: 3, notes: 0, into: one },
   files: { devices: 3, notes: 0, into: one },
   pins: { devices: 1, notes: 0, into: one },
+  parts: { devices: 1, notes: 0, into: one },
   reclaim: { devices: 1, notes: 0, into: one },
 };
 const spec: Spec | undefined =
@@ -264,6 +268,8 @@ if (workload === "search") {
   else await check.device(Number(role), env.EMBEDDED_CHECKS_RUN!);
 } else if (workload === "pins") {
   await new PinsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "parts") {
+  await new PartsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reclaim") {
   await new ReclaimCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (role === undefined) await parent();

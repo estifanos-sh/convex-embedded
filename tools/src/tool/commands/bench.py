@@ -153,6 +153,7 @@ class Bench(Command):
         "search",
         "files",
         "pins",
+        "parts",
         "reclaim",
         "typists-2",
         "typists-10",
@@ -278,8 +279,8 @@ class Bench(Command):
                     "point, detail, write, text, items, files; with --venue backend, "
                     "remote-edits, remote-edits-hidden, catch-up, push and push-refused, the "
                     "product checks (converge, head, refuse, split, install, fields, drain, "
-                    "drain-text, late, hosted, hosted-read, kinds, search, files, pins, reclaim, "
-                    "typists-N, typists-N-fields-F) and protocol v19's proto-*."
+                    "drain-text, late, hosted, hosted-read, kinds, search, files, pins, parts, "
+                    "reclaim, typists-N, typists-N-fields-F) and protocol v19's proto-*."
                 ),
                 show_default="all",
             ),
