@@ -176,7 +176,11 @@ impl Deployment {
         if compiled.is_empty() {
             return Ok((Outcome::None, None));
         }
-        let merged = Edit::bytes(&compiled) == Edit::bytes(&field(record).edits);
+        // A positional edit names a place in the view it was authored on: it merges only on a
+        // `B` with that view's root (§4.4).
+        let placed = !field(record).edits.iter().any(Edit::positional)
+            || Pager::default().root(view) == field(record).view;
+        let merged = placed && Edit::bytes(&compiled) == Edit::bytes(&field(record).edits);
         let own = if merged {
             Own {
                 counter: record.counter,
@@ -396,6 +400,7 @@ impl Device {
             fields: vec![Write {
                 field: b"field".to_vec(),
                 base: self.seq,
+                view: Pager::default().root(&view),
                 cap: None,
                 edits,
                 sig: None,

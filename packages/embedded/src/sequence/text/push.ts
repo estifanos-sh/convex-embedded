@@ -31,6 +31,7 @@ import type { Source } from "../source";
 import { type Out, Walker } from "../walker";
 import { Delta, scalars, type Text as Change } from "./delta";
 import type { Tree } from "./pages";
+import { Pieces } from "./pieces";
 import { Run } from "./visible";
 
 /**
@@ -118,8 +119,13 @@ export interface Compiled {
   readonly removed: string;
 }
 
-/** A merged record of the pushing writer the canonical state at its record's base lacks. */
+/**
+ * A record of the pushing writer the canonical state at its record's base lacks, as it settled:
+ * merged, its scalars minted under its writer from `clock`, or a Head, under the record's Head
+ * writer (`Writer.head`, by its `counter`).
+ */
 export interface Pending extends Compiled {
+  readonly counter: number;
   readonly base: number;
   readonly clock: number;
 }
@@ -346,6 +352,7 @@ export class Push {
     const clocks = ops.flatMap(({ op }) => (op.kind === "insert" ? [op.first.clock] : []));
     return {
       merged: logged.head === undefined,
+      counter: logged.head?.counter ?? logged.counter,
       base: logged.base,
       clock: clocks.length === 0 ? 0 : Math.min(...clocks),
       changes: logged.changes === undefined ? Push.changes(ops) : Record.parse(logged.changes),
@@ -478,7 +485,7 @@ export class Push {
     text: string,
     branch: Branch,
     pending: readonly Pending[],
-  ): string {
+  ): { readonly text: string; readonly pieces: Pieces } {
     const logs = new Logs(new Writer(writer).hex, branch.floor, branch.logged);
     let last: number | undefined;
     for (const record of pending)
@@ -488,20 +495,56 @@ export class Push {
           edits(
             record.changes,
             record.removed,
-            minting(new Scalar(new Writer(writer), record.clock), record.changes),
+            minting(Push.first(writer, record), record.changes),
           ),
         ) ?? last;
-    if (last === undefined) return text;
+    const chars = Array.from(text);
+    const pieces = new Pieces(chars.length);
+    if (last === undefined) return { text, pieces };
     // The pending records are the only events past the canonical frontier, so the merge replays
     // the canonical ones over the placeholder and emits these as ops on canonical(base)'s text.
     const outs: Out<Element>[] = [];
     Walker.merge(logs, logs.frontier, { root: branch.length }, [last], outs);
-    const chars = Array.from(text);
     for (const out of outs)
-      if (out.kind === "insert")
+      if (out.kind === "insert") {
         chars.splice(out.pos, 0, ...out.content.map((element) => element.ch));
-      else chars.splice(out.pos, out.len);
-    return chars.join("");
+        let at = 0;
+        while (at < out.content.length) {
+          const first = out.content[at] as Element;
+          let end = at + 1;
+          let run = first.ch;
+          while (end < out.content.length) {
+            const next = out.content[end] as Element;
+            if (!first.id.add(end - at - 1).precedes(next.id)) break;
+            run += next.ch;
+            end++;
+          }
+          pieces.insert(out.pos + at, first.id, run);
+          at = end;
+        }
+      } else {
+        chars.splice(out.pos, out.len);
+        pieces.delete(out.pos, out.len);
+      }
+    return { text: chars.join(""), pieces };
+  }
+
+  /** The first scalar a record of `writer` mints, as it settled: its own, or its Head's. */
+  static first(this: void, writer: Uint8Array, record: Pending): Scalar {
+    const author = new Writer(writer);
+    return record.merged
+      ? new Scalar(author, record.clock)
+      : new Scalar(Writer.head(author, record.counter), record.clock);
+  }
+
+  /** Place a record of `writer`, authored on the view `pieces` holds, on it. */
+  static place(this: void, pieces: Pieces, writer: Uint8Array, record: Pending): void {
+    let next = Push.first(writer, record);
+    for (const change of record.changes)
+      if (change.kind === "insert") {
+        pieces.insert(change.rank, next, change.text);
+        next = next.add(scalars(change.text));
+      } else pieces.delete(change.rank, change.len);
   }
 
   static #out(edit: Edit<Element>): Out<Element> {

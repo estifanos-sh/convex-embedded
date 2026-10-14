@@ -140,8 +140,8 @@ impl Samples {
         meta.ready = true;
         let mut text = Text::open(keys, &prefix, meta)?;
         let mut staged = Writes::default();
-        text.edit(keys, &prefix, &mut staged, 1, "héllo")?;
-        text.edit(keys, &prefix, &mut staged, 2, "hlo")?;
+        text.edit(keys, &prefix, &mut staged, 1, "héllo", 0)?;
+        text.edit(keys, &prefix, &mut staged, 2, "hlo", 5)?;
         staged.apply(keys);
         Ok(())
     }
@@ -321,6 +321,7 @@ impl Samples {
                         fields: vec![sequence::Write {
                             field: b"body".to_vec(),
                             base: 2,
+                            view: [4; 32],
                             cap: sent.then_some([1; 16]),
                             edits: vec![Edit {
                                 path: Vec::new(),

@@ -3,7 +3,7 @@ import { ConvexError, type Value } from "convex/values";
 import { EmbeddedError } from "../../lib/error";
 import { Diff } from "../../sequence/diff";
 import { Writer } from "../../sequence/id";
-import { type Edit, editBytes, type Record, writeMinted } from "../../sequence/op";
+import { type Edit, editBytes, positional, type Record, writeMinted } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { Record as TextRecord } from "../../sequence/text/push";
 import type { Based } from "./answers";
@@ -39,9 +39,11 @@ export interface Compiled {
 }
 
 /**
- * Model A (protocol §2.2): the run's write of each field compiled against the `B` it read. The
- * record merges when every field's compile reproduces the edits the record carries for it byte for
- * byte, and no field the record does not carry is written: its edits become canonical as authored.
+ * Model A (protocol §2.2, §4.4): the run's write of each field compiled against the `B` it read.
+ * The record merges when every field it writes with a positional edit has a `B` with the root of
+ * the view the record was authored on, every field's compile reproduces the edits the record
+ * carries for it byte for byte, and no field the record does not carry is written: its edits
+ * become canonical as authored.
  * Otherwise the run's writes stand (Head): each field's compile, minted under the record's Head
  * writer from clock 0 (`Writer.head`), so its ids are fixed before the sequencer places it, and
  * every field the record carries has a Head entry, an empty one where the run left it as `B` held
@@ -52,7 +54,12 @@ export class Compile {
   static of(this: void, record: Record, writer: Writer, writes: readonly Written[]): Compiled {
     const carried = new Map<
       string,
-      { readonly edits: readonly Edit[]; readonly clock: number; readonly base: number }
+      {
+        readonly edits: readonly Edit[];
+        readonly clock: number;
+        readonly base: number;
+        readonly view: Uint8Array;
+      }
     >();
     let clock = record.clock;
     for (const write of record.fields) {
@@ -60,6 +67,7 @@ export class Compile {
         edits: write.edits,
         clock,
         base: write.base,
+        view: write.view,
       });
       clock += writeMinted(write);
     }
@@ -70,15 +78,19 @@ export class Compile {
     const authored = compiled.filter(({ edits }) => edits.length > 0);
     if (authored.length === 0) return { outcome: "none", queued: [] };
     const written = new Set(authored.map(({ write }) => write.field));
-    // A `B` read at a later seq than the record's base (the field no longer keeps the state its
-    // device stood on) is not what the device saw: equal bytes there mean other edits.
+    // A positional edit names a place in the view it was authored on: equal bytes on a `B` that
+    // is not that view (another root, or read at a later seq than the record's base, once the
+    // field no longer keeps the state its device stood on) mean another place.
     const merged =
       [...carried.keys()].every((field) => written.has(field)) &&
       authored.every(({ write, edits }) => {
         const held = carried.get(write.field);
+        const root = write.base.root;
         return (
           held !== undefined &&
           held.base === write.base.base &&
+          (!held.edits.some(positional) ||
+            (root !== undefined && Bytes.equal(held.view, Bytes.of(root)))) &&
           Bytes.equal(editBytes(edits), editBytes(held.edits))
         );
       });

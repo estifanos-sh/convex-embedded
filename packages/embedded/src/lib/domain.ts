@@ -124,6 +124,8 @@ export class Domain {
   static readonly VISIBLE_TREE = new Domain("convex-embedded/visible/tree");
   /** A visible digest root. */
   static readonly VISIBLE_ROOT = new Domain("convex-embedded/visible/root");
+  /** A text's view as a record was authored on it (protocol 4.4). */
+  static readonly VISIBLE_VIEW = new Domain("convex-embedded/visible/view");
   /** The level a key draws in a visible digest tree. */
   static readonly VISIBLE_LEVEL = new Domain("convex-embedded/visible/level");
   /** A page store page's content id (P3). */
@@ -197,6 +199,7 @@ export class Domain {
     ["VISIBLE_PAGE", Domain.VISIBLE_PAGE],
     ["VISIBLE_TREE", Domain.VISIBLE_TREE],
     ["VISIBLE_ROOT", Domain.VISIBLE_ROOT],
+    ["VISIBLE_VIEW", Domain.VISIBLE_VIEW],
     ["VISIBLE_LEVEL", Domain.VISIBLE_LEVEL],
     ["STORE_PAGE", Domain.STORE_PAGE],
     ["STORE_CHUNK", Domain.STORE_CHUNK],

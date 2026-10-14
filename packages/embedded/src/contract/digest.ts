@@ -212,6 +212,11 @@ export const DIGEST_DECLARATION = {
   visiblePage: { path: "visible/page", hash: "sha256", about: "A visible digest page." },
   visibleTree: { path: "visible/tree", hash: "sha256", about: "A visible digest tree." },
   visibleRoot: { path: "visible/root", hash: "sha256", about: "A visible digest root." },
+  visibleView: {
+    path: "visible/view",
+    hash: "sha256",
+    about: "A text's view as a record was authored on it (protocol 4.4).",
+  },
   visibleLevel: {
     path: "visible/level",
     hash: "sha256",

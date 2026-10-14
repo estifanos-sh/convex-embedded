@@ -17,6 +17,7 @@ import {
   editBytes,
   type Entry,
   minted,
+  positional,
   type Record,
   recordMinted,
   type Write,
@@ -122,7 +123,13 @@ export class Deployment {
     const written = run(view.render([]));
     const compiled = Diff.edits(view, written, writer, record.clock);
     if (compiled.length === 0) return ["none", undefined];
-    const merged = Values.bytes(editBytes(compiled), editBytes(field(record).edits)) === 0;
+    // A positional edit names a place in the view it was authored on: it merges only on a `B`
+    // with that view's root (§4.4).
+    const placed =
+      !field(record).edits.some(positional) ||
+      Values.bytes(new Pager().root(view), field(record).view) === 0;
+    const merged =
+      placed && Values.bytes(editBytes(compiled), editBytes(field(record).edits)) === 0;
     const own: Own = merged
       ? { counter: record.counter, base, clock: record.clock, writer, edits: compiled, fixes }
       : {
@@ -275,7 +282,7 @@ export class Device {
     const record: Record = {
       counter: this.#counter,
       clock: this.#clock,
-      fields: [{ field: FIELD, base: this.seq, edits }],
+      fields: [{ field: FIELD, base: this.seq, view: new Pager().root(view), edits }],
     };
     this.#clock += recordMinted(record);
     if (!this.#bases.has(this.seq)) this.#bases.set(this.seq, this.canonical.clone());

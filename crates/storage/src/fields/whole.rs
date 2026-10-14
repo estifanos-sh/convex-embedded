@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::ops::Bound;
 
-use sequence::{Diff, Edit, Entry, Fix, Lanes, Own, Pager, Row, State, Writer, VIEW};
+use sequence::{Diff, Edit, Entry, Fix, Lanes, Own, Pager, Path, Row, State, Writer, VIEW};
 use value::Value;
 
 use super::codec::Codec;
@@ -46,6 +46,11 @@ pub(crate) struct Whole {
     bases: BTreeMap<u64, State>,
     pub(crate) records: Records,
     view: State,
+    /// Remembers what the overlay's root hashed, so each record's view root rehashes only what
+    /// changed since the last: the paths the records authored since then wrote, or everything once
+    /// the overlay is folded again (`None`).
+    pager: Pager,
+    touched: Option<Vec<Path>>,
     fixes: Vec<Fix>,
     stage: Option<Stage>,
 }
@@ -105,6 +110,8 @@ impl Whole {
             bases,
             records: Records::open(keys, prefix)?,
             view,
+            pager: Pager::remembering(),
+            touched: None,
             fixes: Vec::new(),
             stage: None,
         };
@@ -149,6 +156,16 @@ impl Whole {
 
     pub(crate) fn root(&self) -> [u8; 32] {
         Pager::default().root(&self.canonical)
+    }
+
+    /// The root of the view a record authored now stands on (§4.4): the overlay's visible root.
+    pub(crate) fn view(&mut self) -> [u8; 32] {
+        let root = match self.touched.take() {
+            Some(touched) => self.pager.rehash(&self.view, &touched),
+            None => self.pager.root(&self.view),
+        };
+        self.touched = Some(Vec::new());
+        root
     }
 
     /// The field's next tick.
@@ -199,6 +216,7 @@ impl Whole {
         let (view, fixes) = self.fold(writer, None, &self.live())?;
         self.view = view;
         self.fixes = fixes;
+        self.touched = None;
         Ok(())
     }
 
@@ -337,6 +355,10 @@ impl Whole {
                 &mut fixes,
             )
             .map_err(engine)?;
+        if let Some(touched) = &mut self.touched {
+            touched.extend(edits.iter().map(|edit| edit.path.clone()));
+            touched.extend(fixes.iter().map(|fix| fix.path.clone()));
+        }
         self.view = view;
         self.fixes.extend(fixes);
         self.records.put(prefix, staged, counter, record);

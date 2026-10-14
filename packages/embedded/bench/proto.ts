@@ -25,6 +25,7 @@ import {
 } from "../src/sequence/op";
 import type { Kind } from "../src/sequence/schema";
 import { State, VIEW } from "../src/sequence/state";
+import { Pieces } from "../src/sequence/text/pieces";
 import { Values } from "../src/sequence/values";
 import { Kinds } from "../src/server/kinds";
 import schema from "./linear/convex/schema";
@@ -281,6 +282,34 @@ class Copy {
     return chain;
   }
 
+  /**
+   * The root of `view` a record authored on it carries (§4.4): a plain text's, its pieces over
+   * the canonical text, its canonical scalars by position and the rest by id; any other kind's,
+   * its visible root.
+   */
+  root(view: State): Uint8Array {
+    const canonical = new Pager().root(this.canonical);
+    const kept = this.canonical.get([]);
+    const shown = view.get([]);
+    if (this.kind.kind !== "text" || kept?.kind !== "text" || shown?.kind !== "text")
+      return new Pager().root(view);
+    const index = new Map(kept.chars.map((char, at) => [char.id.key, at]));
+    const pieces = new Pieces(kept.chars.length);
+    let rank = 0;
+    let next = 0;
+    for (const char of shown.chars) {
+      const at = index.get(char.id.key);
+      if (at === undefined) pieces.insert(rank, char.id, char.ch);
+      else {
+        if (at > next) pieces.delete(rank, at - next);
+        next = at + 1;
+      }
+      rank++;
+    }
+    if (next < kept.chars.length) pieces.delete(rank, kept.chars.length - next);
+    return pieces.root(canonical);
+  }
+
   view(): [State, Fix[]] {
     const live = this.live();
     const floor = this.#chain(live);
@@ -429,7 +458,14 @@ class Kinded {
     const record: Rec = {
       counter: this.counter++,
       clock: this.clock,
-      fields: [{ field: new TextEncoder().encode(copy.ref), base: copy.seq, edits }],
+      fields: [
+        {
+          field: new TextEncoder().encode(copy.ref),
+          base: copy.seq,
+          view: copy.root(view),
+          edits,
+        },
+      ],
     };
     this.clock += recordMinted(record);
     if (!copy.bases.has(copy.seq)) copy.bases.set(copy.seq, copy.canonical.clone());

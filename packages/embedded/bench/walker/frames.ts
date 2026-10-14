@@ -31,6 +31,7 @@ import type { Kind } from "../../src/sequence/schema";
 import { State } from "../../src/sequence/state";
 import { Memory } from "../../src/sequence/store";
 import { Tree } from "../../src/sequence/text/pages";
+import { Pieces } from "../../src/sequence/text/pieces";
 import { Run } from "../../src/sequence/text/visible";
 import { Values } from "../../src/sequence/values";
 
@@ -97,11 +98,17 @@ export async function frames(): Promise<string[]> {
       {
         field: encoder.encode("notes:body"),
         base: 9,
+        view: new Uint8Array(32).fill(5),
         cap: new Uint8Array(16).fill(7),
         edits,
         sig: new Uint8Array(64).fill(3),
       },
-      { field: encoder.encode("notes:alpha"), base: 0, edits: edits.slice(0, 1) },
+      {
+        field: encoder.encode("notes:alpha"),
+        base: 0,
+        view: Digest.text(undefined),
+        edits: edits.slice(0, 1),
+      },
     ],
   };
   line("record", encodeRecord(record));
@@ -231,6 +238,10 @@ export async function frames(): Promise<string[]> {
     }
     line(`edits.${name}`, editBytes(own.edits));
     line(`root.${name}`, new Pager().root(state));
+    // A pager that remembers an earlier state reaches the root one built afresh does.
+    const remembering = new Pager();
+    remembering.root(new State(state.kind));
+    line(`remembered.${name}`, remembering.root(state));
     line(`render.${name}`, Values.encode(state.render([])));
   }
   // A text paged through the store's port reaches the root a whole state's digest does.
@@ -255,6 +266,19 @@ export async function frames(): Promise<string[]> {
     { path: [], op: { kind: "delete", rank: 100, len: 30, first: id(350) }, fixup: false },
     [1, 1],
   );
-  line("pager.text", new Pager().root(state));
+  const canonical = new Pager().root(state);
+  line("pager.text", canonical);
+  const pieces = new Pieces(10);
+  line("pieces.whole", pieces.root(canonical));
+  pieces.insert(3, id(500), "xy");
+  pieces.insert(5, id(502), "z");
+  pieces.delete(0, 2);
+  pieces.insert(8, id(900), "é");
+  pieces.delete(4, 3);
+  line("pieces.edited", pieces.root(canonical));
+  const back = new Pieces(4);
+  back.insert(2, id(7), "ab");
+  back.delete(2, 2);
+  line("pieces.back", back.root(canonical));
   return lines;
 }

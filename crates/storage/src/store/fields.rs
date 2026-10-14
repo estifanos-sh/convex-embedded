@@ -354,6 +354,7 @@ impl Txn<'_> {
                     .filter(|held| held.meta().ready)
                     .ok_or_else(|| pending(field))?;
                 let searched = txn.searched(held, place.0, place.2)?;
+                let view = held.view(keys, &prefix, writer)?;
                 let edited =
                     held.edit(keys, &prefix, &mut staged, counter, value, writer, clock)?;
                 txn.index(keys, &identity, place, held, &searched)?;
@@ -364,6 +365,7 @@ impl Txn<'_> {
                 let write = Write {
                     field: meta.name.clone(),
                     base: meta.seq,
+                    view,
                     cap: meta.cap,
                     edits,
                     sig: None,

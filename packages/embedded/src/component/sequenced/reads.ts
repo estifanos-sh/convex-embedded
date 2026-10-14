@@ -105,7 +105,7 @@ export class Reads {
       if (head === null) return Base.empty(kind);
       base = head;
     }
-    return await this.base.read(ref, kind, this.writer.bytes, base, this.pending, this.batch);
+    return await this.base.read(ref, kind, this.writer.bytes, base, this.pending, this.batch, true);
   }
 
   /**
@@ -127,6 +127,7 @@ export class Reads {
           kind: "text",
           pending: {
             merged: true,
+            counter: record.counter,
             base: write.base,
             clock,
             changes,

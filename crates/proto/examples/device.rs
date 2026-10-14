@@ -136,6 +136,7 @@ impl Device {
             record.fields.push(sequence::Write {
                 field: field.name.to_vec(),
                 base: fields.seq(field)?,
+                view: [0; 32],
                 cap: None,
                 edits: Vec::new(),
                 sig: None,

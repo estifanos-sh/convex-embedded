@@ -113,6 +113,8 @@ impl Domain {
     pub const VISIBLE_TREE: Self = Self::new(b"convex-embedded/visible/tree\0");
     /// A visible digest root.
     pub const VISIBLE_ROOT: Self = Self::new(b"convex-embedded/visible/root\0");
+    /// A text's view as a record was authored on it (protocol 4.4).
+    pub const VISIBLE_VIEW: Self = Self::new(b"convex-embedded/visible/view\0");
     /// The level a key draws in a visible digest tree.
     pub const VISIBLE_LEVEL: Self = Self::new(b"convex-embedded/visible/level\0");
     /// A page store page's content id (P3).
@@ -186,6 +188,7 @@ impl Domain {
         ("VISIBLE_PAGE", Self::VISIBLE_PAGE),
         ("VISIBLE_TREE", Self::VISIBLE_TREE),
         ("VISIBLE_ROOT", Self::VISIBLE_ROOT),
+        ("VISIBLE_VIEW", Self::VISIBLE_VIEW),
         ("VISIBLE_LEVEL", Self::VISIBLE_LEVEL),
         ("STORE_PAGE", Self::STORE_PAGE),
         ("STORE_CHUNK", Self::STORE_CHUNK),

@@ -10,10 +10,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
 use sequence::text::pages::{Builder, Id as PageId, Items, Page, Tree};
+use sequence::text::pieces::Pieces;
 use sequence::text::visible::Run;
 use sequence::{
-    Branch, Canon, Change, Diff, Digest, Entries, Entry, Event, GraphEntry, History, Length, Lv,
-    Op, Pages, Run as LogRun, Scope, Sequence, Source, StoreKey, Walker, Writer,
+    Branch, Canon, Change, Diff, Digest, Edit, Entries, Entry, Event, GraphEntry, History, Id,
+    Length, Lv, Op, Pages, Run as LogRun, Scope, Sequence, Source, StoreKey, Walker, Writer,
 };
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
@@ -121,6 +122,107 @@ impl Sequence<char> for Chars {
 
     fn len(&self) -> usize {
         self.scalars
+    }
+}
+
+/// The walker's events with each element tagged by the event that holds it, so a merge's output
+/// names where each scalar came from.
+struct Tagged<'r>(&'r dyn Source<char>);
+
+impl Source<(char, Lv)> for Tagged<'_> {
+    fn entries(&self) -> &dyn Entries {
+        self.0.entries()
+    }
+
+    fn run(&self, version: Lv) -> Cow<'_, LogRun<(char, Lv)>> {
+        let run = self.0.run(version);
+        let tag = |content: &[char]| -> Vec<(char, Lv)> {
+            content.iter().copied().zip(run.start..).collect()
+        };
+        Cow::Owned(LogRun {
+            start: run.start,
+            edit: match &run.edit {
+                Event::Insert { pos, content } => Event::Insert {
+                    pos: *pos,
+                    content: tag(content),
+                },
+                Event::Delete {
+                    pos,
+                    len,
+                    forward,
+                    content,
+                } => Event::Delete {
+                    pos: *pos,
+                    len: *len,
+                    forward: *forward,
+                    content: tag(content),
+                },
+            },
+        })
+    }
+
+    fn rank(&self, version: Lv) -> (u32, Lv) {
+        self.0.rank(version)
+    }
+}
+
+/// The overlay as `Pieces` over canonical(S): each scalar a merge places is named by the id its
+/// record minted for the event that inserted it (`minted`, by event); one no record names leaves
+/// the view nameless.
+struct Shown<'m> {
+    pieces: Pieces,
+    minted: &'m [(Lv, Lv, Id)],
+    nameless: bool,
+}
+
+impl Shown<'_> {
+    fn id(&self, lv: Lv) -> Option<Id> {
+        let at = self.minted.partition_point(|(_, end, _)| *end <= lv);
+        let (start, _, first) = self.minted.get(at)?;
+        (*start <= lv).then(|| first.add(lv - start))
+    }
+}
+
+impl Sequence<(char, Lv)> for Shown<'_> {
+    fn insert(&mut self, pos: usize, content: &[(char, Lv)]) {
+        let mut rank = u32::try_from(pos).unwrap_or(u32::MAX);
+        let mut run: Option<(Id, String)> = None;
+        for (ch, lv) in content {
+            let Some(id) = self.id(*lv) else {
+                self.nameless = true;
+                return;
+            };
+            match &mut run {
+                Some((first, text))
+                    if first
+                        .add(u32::try_from(text.chars().count()).unwrap_or(u32::MAX) - 1)
+                        .precedes(&id) =>
+                {
+                    text.push(*ch);
+                }
+                _ => {
+                    if let Some((first, text)) = run.take() {
+                        self.pieces.insert(rank, first, &text);
+                        rank += u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+                    }
+                    run = Some((id, ch.to_string()));
+                }
+            }
+        }
+        if let Some((first, text)) = run {
+            self.pieces.insert(rank, first, &text);
+        }
+    }
+
+    fn remove(&mut self, pos: usize, len: usize) {
+        self.pieces.delete(
+            u32::try_from(pos).unwrap_or(u32::MAX),
+            u32::try_from(len).unwrap_or(u32::MAX),
+        );
+    }
+
+    fn len(&self) -> usize {
+        self.pieces.len() as usize
     }
 }
 
@@ -574,6 +676,73 @@ impl Text {
         Digest::text(self.meta.top)
     }
 
+    /// The root of the view a record authored now stands on (§4.4): the overlay as pieces of
+    /// canonical(S), whose root names it, and the scalars the pending records minted, each by its
+    /// id, as the walker merges them onto canonical(S). It costs the pending records' events, never
+    /// the text. An overlay the walker does not reproduce, or a scalar no record of `writer`
+    /// minted, has no root a `B` can share: such a record settles Head.
+    pub(crate) fn view(
+        &self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        writer: Writer,
+    ) -> Result<[u8; 32], StorageError> {
+        let canonical = self.root();
+        let lasts = self.lasts();
+        if lasts.is_empty() {
+            return Ok(canonical);
+        }
+        let minted = self.minted(writer);
+        let shown = Shown {
+            pieces: Pieces::new(self.meta.count),
+            minted: &minted,
+            nameless: false,
+        };
+        let ranked = self.ranked(keys, prefix);
+        let mut branch = Branch::rooted(shown, self.meta.frontier.clone(), self.meta.root);
+        branch.merge(&Tagged(&ranked), &lasts);
+        ranked.check()?;
+        if branch.content.nameless || branch.content.len() != self.len() {
+            return Ok([0; 32]);
+        }
+        Ok(branch.content.pieces.root(&canonical))
+    }
+
+    /// The ids the records whose events stand minted, by event: each insertion's events and the
+    /// first id they took, ascending.
+    fn minted(&self, writer: Writer) -> Vec<(Lv, Lv, Id)> {
+        let mut minted = Vec::new();
+        for (_, held) in self.records.all() {
+            let mut lv = held.first;
+            let mut clock = held.clock;
+            for edit in &held.edits {
+                match &edit.change {
+                    Change::Insert { text, .. } => {
+                        let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+                        if len > 0 {
+                            minted.push((lv, lv + len, Id { writer, clock }));
+                        }
+                        lv += len;
+                        clock += u64::from(len);
+                    }
+                    Change::Delete { len, .. } => lv += len,
+                    _ => {}
+                }
+            }
+        }
+        minted.sort_unstable_by_key(|(start, _, _)| *start);
+        minted
+    }
+
+    /// Records `moved` (each counter with its write's first clock as authored again) take their
+    /// new clocks: a plain text's records name no id, so nothing else moves.
+    pub(crate) fn reclock(&mut self, prefix: &Prefix, staged: &mut Writes, moved: &[(u64, u64)]) {
+        for (counter, clock) in moved {
+            self.records
+                .update(prefix, staged, *counter, &mut |held| held.clock = *clock);
+        }
+    }
+
     /// The writes an operation leaves once it succeeds: its meta. The runs it appended are in the
     /// store from here on.
     pub(crate) fn finish(&mut self, prefix: &Prefix, staged: &mut Writes) {
@@ -635,6 +804,7 @@ impl Text {
         staged: &mut Writes,
         counter: u64,
         written: &str,
+        clock: u64,
     ) -> Result<Option<Vec<Change>>, StorageError> {
         let base = self.view.content.text.as_str();
         let changes = Diff::text_changes(base, written);
@@ -647,19 +817,30 @@ impl Text {
         let Some(last) = self.append(prefix, staged, &parents, &changes, &removed) else {
             return Ok(None);
         };
-        self.hold(prefix, staged, counter, first, last, false);
+        self.hold(
+            prefix,
+            staged,
+            counter,
+            (first, last),
+            clock,
+            &changes,
+            false,
+        );
         self.merge(keys, prefix, &[last])?;
         Ok(Some(changes))
     }
 
-    /// Holds pending record `counter`, its events `first..=last`.
+    /// Holds pending record `counter`, its events `first..=last`, which its `changes` made, their
+    /// insertions minting from `clock`.
+    #[expect(clippy::too_many_arguments, reason = "a record's whole hold")]
     fn hold(
         &mut self,
         prefix: &Prefix,
         staged: &mut Writes,
         counter: u64,
-        first: Lv,
-        last: Lv,
+        (first, last): (Lv, Lv),
+        clock: u64,
+        changes: &[Change],
         reauthored: bool,
     ) {
         let authored = self.meta.tick;
@@ -673,6 +854,14 @@ impl Text {
                 last,
                 place: Lv::MAX,
                 reauthored,
+                clock,
+                edits: changes
+                    .iter()
+                    .map(|change| Edit {
+                        path: Vec::new(),
+                        change: change.clone(),
+                    })
+                    .collect(),
                 authored,
                 ..Pending::default()
             },
@@ -1132,6 +1321,11 @@ impl Text {
         let mut held = Vec::new();
         let placed: BTreeSet<u64> = placed.iter().copied().collect();
         let counters = self.records.counters();
+        let clocks: BTreeMap<u64, u64> = self
+            .records
+            .all()
+            .map(|(counter, held)| (counter, held.clock))
+            .collect();
         // Every record's events stood on the generation this replaces.
         self.records.clear(prefix, staged);
         self.own.clear();
@@ -1158,7 +1352,16 @@ impl Text {
             }
             let first = self.meta.next;
             if let Some(last) = self.append(prefix, staged, &parents, &changes, &removed) {
-                self.hold(prefix, staged, counter, first, last, true);
+                let clock = clocks.get(&counter).copied().unwrap_or(0);
+                self.hold(
+                    prefix,
+                    staged,
+                    counter,
+                    (first, last),
+                    clock,
+                    &changes,
+                    true,
+                );
                 parents = vec![last];
             }
         }

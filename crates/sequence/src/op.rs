@@ -92,13 +92,18 @@ pub struct Edit {
     pub change: Change,
 }
 
-/// One field a record writes: the field, the canonical seq `S` its edits stand on, and its edits.
-/// `cap` (the page answer's capability, §2.3) and `sig` (an author's signature) are reserved:
-/// neither changes what the record means, so neither enters its claim.
+/// One field a record writes: the field, the canonical seq `S` its edits stand on, the root of
+/// the view its device authored them on (canonical(S) and its pending records, §4.4: a text's
+/// `text::pieces::Pieces`, any other kind's visible root), and its edits. A record with a
+/// positional edit merges only where the deployment's `B` has that root, so equal positions never
+/// land on another state. `cap`
+/// (the page answer's capability, §2.3) and `sig` (an author's signature) are reserved: neither
+/// changes what the record means, so neither enters its claim.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Write {
     pub field: Vec<u8>,
     pub base: u64,
+    pub view: [u8; 32],
     pub cap: Option<[u8; 16]>,
     pub edits: Vec<Edit>,
     pub sig: Option<[u8; 64]>,
@@ -327,6 +332,22 @@ impl Edit {
             Change::Place { values, .. } => values.len() as u64,
             _ => 0,
         }
+    }
+
+    /// Whether the edit names a position in its container, which means another place in a
+    /// state that differs from the one it was authored on; a keyed edit (an assignment, a set's
+    /// member, a count's difference, a cell's value) means the same on any state.
+    #[must_use]
+    pub const fn positional(&self) -> bool {
+        matches!(
+            self.change,
+            Change::Insert { .. }
+                | Change::Delete { .. }
+                | Change::Mark { .. }
+                | Change::Place { .. }
+                | Change::Retract { .. }
+                | Change::Move { .. }
+        )
     }
 
     pub fn write(&self, out: &mut Bytes) {
@@ -581,6 +602,7 @@ impl Record {
         for write in &self.fields {
             out.bytes(&write.field);
             out.u64(write.base);
+            out.raw(&write.view);
             out.option(write.cap.as_ref(), &mut |out, cap| out.raw(cap));
             Edit::write_all(&write.edits, &mut out);
             out.option(write.sig.as_ref(), &mut |out, sig| out.raw(sig));
@@ -598,6 +620,7 @@ impl Record {
             fields.push(Write {
                 field: reader.bytes()?,
                 base: read_u64(&mut reader)?,
+                view: reader.array::<32>()?,
                 cap: reader.option(&mut |reader| reader.array::<16>())?,
                 edits: Edit::read_all(&mut reader)?,
                 sig: reader.option(&mut |reader| reader.array::<64>())?,

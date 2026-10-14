@@ -8,12 +8,12 @@
 //! a text field's store keeps its tree paged (`text::pages`), hashed by the same primitives.
 //! `packages/embedded/src/sequence/digest.ts` computes the same bytes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use value::{Domain, Value};
 
 use crate::id::Id;
-use crate::op::Step;
+use crate::op::{Path, Step};
 use crate::schema::Kind;
 use crate::state::{mark_runs, Char, Container, State};
 use crate::text::visible::{Run, Runs};
@@ -140,37 +140,208 @@ impl Digest {
     }
 }
 
-/// A whole state's root, every page built from scratch.
+/// A whole state's root. A pager that remembers (`Pager::remembering`) keeps what it hashed:
+/// each container's root, and in each tree its leaves by key with what their bytes are a function
+/// of and each level's pages by their first child. Kept beside one state as it changes and told
+/// the paths it changed on (`Pager::rehash`), it walks only the containers on those paths and
+/// hashes again only the leaves whose values changed and the pages over them, never the state.
+/// One built afresh (`Pager::default`) hashes everything.
 #[derive(Default)]
 pub struct Pager {
     /// Every page built, when the caller counts them: its digest and the bytes a store would
     /// keep for it.
     pub pages: Option<Vec<([u8; 32], usize)>>,
+    memory: Option<HashMap<Vec<u8>, Memo>>,
+    /// Each container's root as last hashed, by its path's bytes, when remembering.
+    roots: HashMap<Vec<u8>, [u8; 32]>,
+    /// The containers to walk again: every one, or those on the paths changed since the last root.
+    dirty: Option<HashSet<Vec<u8>>>,
 }
 
 /// One item of a page under construction: its digest, the level that closes a page after it,
 /// and its stored size.
+#[derive(Clone, Copy)]
 struct Item {
     digest: [u8; 32],
     lvl: u8,
     size: usize,
 }
 
+/// One level's pages by their first child's digest: their children's digests, and the page.
+type Level = HashMap<[u8; 32], (Vec<[u8; 32]>, Item)>;
+
+/// What a leaf's bytes are a function of, as a tree's memory holds it: its framing, and its values
+/// unhashed.
+#[derive(PartialEq)]
+enum Held {
+    Raw(Vec<u8>),
+    Value(Value),
+}
+
+/// What one container's tree last hashed: each leaf by its name, with its inputs, its item and the
+/// walk that last saw it, and each level's pages.
+#[derive(Default)]
+struct Memo {
+    leaves: HashMap<Vec<u8>, (Vec<Held>, Item, u64)>,
+    pages: Vec<Level>,
+    walk: u64,
+}
+
+/// A part of a leaf's bytes: framing, or a value hashed as `val(v)`.
+enum Part<'a> {
+    Raw(Vec<u8>),
+    Value(&'a Value),
+}
+
+/// One leaf of a container's tree: the key its level is drawn from, which also names it in its
+/// tree's memory, and its bytes in parts.
+struct Leaf<'a> {
+    name: Vec<u8>,
+    parts: Vec<Part<'a>>,
+}
+
+impl Leaf<'_> {
+    /// Whether `held` are this leaf's inputs, compared without hashing.
+    fn same(&self, held: &[Held]) -> bool {
+        self.parts.len() == held.len()
+            && self.parts.iter().zip(held).all(|pair| match pair {
+                (Part::Raw(bytes), Held::Raw(kept)) => bytes == kept,
+                (Part::Value(value), Held::Value(kept)) => *value == kept,
+                _ => false,
+            })
+    }
+
+    fn held(&self) -> Vec<Held> {
+        self.parts
+            .iter()
+            .map(|part| match part {
+                Part::Raw(bytes) => Held::Raw(bytes.clone()),
+                Part::Value(value) => Held::Value((*value).clone()),
+            })
+            .collect()
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let mut out = Grammar::default();
+        for part in &self.parts {
+            match part {
+                Part::Raw(bytes) => out.raw(bytes),
+                Part::Value(value) => out.value(value),
+            };
+        }
+        out.0
+    }
+
+    fn item(&self) -> Item {
+        let bytes = self.bytes();
+        Item {
+            digest: Digest::leaf(&bytes),
+            lvl: Digest::level(&self.name),
+            size: bytes.len(),
+        }
+    }
+}
+
+/// `slot = 0x00 ‖ val(v) | 0x01 ‖ kind ‖ root(c)`, as a leaf's parts.
+enum Slot<'a> {
+    Value(&'a Value),
+    Container(u8, [u8; 32]),
+}
+
+impl<'a> Slot<'a> {
+    fn parts(self, mut head: Vec<u8>) -> Vec<Part<'a>> {
+        match self {
+            Self::Value(value) => {
+                head.push(0);
+                vec![Part::Raw(head), Part::Value(value)]
+            }
+            Self::Container(tag, root) => {
+                head.push(1);
+                head.push(tag);
+                head.extend_from_slice(&root);
+                vec![Part::Raw(head)]
+            }
+        }
+    }
+}
+
+const NULL: Value = Value::Null;
+
 impl Pager {
     #[must_use]
     pub fn counting() -> Self {
         Self {
             pages: Some(Vec::new()),
+            ..Self::default()
         }
     }
 
-    /// The field's root.
+    #[must_use]
+    pub fn remembering() -> Self {
+        Self {
+            memory: Some(HashMap::new()),
+            ..Self::default()
+        }
+    }
+
+    /// The field's root, every container walked.
     pub fn root(&mut self, state: &State) -> [u8; 32] {
+        self.dirty = None;
+        self.roots.clear();
         self.container(state, &[])
     }
 
-    fn page(&mut self, level: u8, items: &[Item]) -> Item {
+    /// The field's root, `state` having changed since this pager's last root of it only on
+    /// `touched`: the containers there and every container they nest in. A container off them
+    /// answers the root it last hashed.
+    pub fn rehash(&mut self, state: &State, touched: &[Path]) -> [u8; 32] {
+        if self.memory.is_none() || self.roots.is_empty() {
+            return self.root(state);
+        }
+        let mut dirty = HashSet::new();
+        for path in touched {
+            for end in 0..=path.len() {
+                dirty.insert(Step::bytes(&path[..end]));
+            }
+        }
+        self.dirty = Some(dirty);
+        self.container(state, &[])
+    }
+
+    /// A container's root: the one last hashed when it lies off every changed path.
+    fn container(&mut self, state: &State, path: &[Step]) -> [u8; 32] {
+        let remembers = self.memory.is_some();
+        let scope = Step::bytes(path);
+        if let (true, Some(dirty)) = (remembers, &self.dirty) {
+            if !dirty.contains(&scope) {
+                if let Some(root) = self.roots.get(&scope) {
+                    return *root;
+                }
+            }
+        }
+        let root = self.hash(state, path, scope.clone());
+        if remembers {
+            self.roots.insert(scope, root);
+        }
+        root
+    }
+
+    fn page(&mut self, memo: &Memo, next: &mut Level, level: u8, items: &[Item]) -> Item {
         let digests: Vec<[u8; 32]> = items.iter().map(|item| item.digest).collect();
+        let first = digests.first().copied();
+        if let Some(first) = first {
+            if let Some((children, item)) = memo
+                .pages
+                .get(usize::from(level))
+                .and_then(|pages| pages.get(&first))
+            {
+                if *children == digests {
+                    let item = *item;
+                    next.insert(first, (digests, item));
+                    return item;
+                }
+            }
+        }
         let digest = Digest::page(level, &digests);
         let size = 5 + if level == 0 {
             items.iter().map(|item| item.size).sum()
@@ -180,29 +351,66 @@ impl Pager {
         if let Some(pages) = &mut self.pages {
             pages.push((digest, size));
         }
-        Item {
+        let item = Item {
             digest,
             lvl: items.last().map_or(0, |item| item.lvl),
             size,
+        };
+        if let Some(first) = first {
+            if self.memory.is_some() {
+                next.insert(first, (digests, item));
+            }
         }
+        item
     }
 
     /// `tree(L)`: the leaves' pages, each closing after an item whose key's level exceeds the
-    /// page's, then pages of those pages, up to the first level that closes none.
-    fn tree(&mut self, leaves: Vec<(Vec<u8>, Vec<u8>)>) -> [u8; 32] {
+    /// page's, then pages of those pages, up to the first level that closes none. `scope` names
+    /// the tree in the pager's memory.
+    fn tree(&mut self, scope: Vec<u8>, leaves: &[Leaf<'_>]) -> [u8; 32] {
+        let remembers = self.memory.is_some();
+        let mut memo = self
+            .memory
+            .as_mut()
+            .and_then(|memory| memory.remove(&scope))
+            .unwrap_or_default();
         if leaves.is_empty() {
+            if remembers {
+                self.memory
+                    .get_or_insert_with(HashMap::new)
+                    .insert(scope, Memo::default());
+            }
             return Digest::tree(None);
         }
-        let mut items: Vec<Item> = leaves
-            .into_iter()
-            .map(|(key, leaf)| Item {
-                digest: Digest::leaf(&leaf),
-                lvl: Digest::level(&key),
-                size: leaf.len(),
-            })
-            .collect();
+        memo.walk += 1;
+        let walk = memo.walk;
+        let mut items: Vec<Item> = Vec::with_capacity(leaves.len());
+        for leaf in leaves {
+            if !remembers {
+                items.push(leaf.item());
+                continue;
+            }
+            let item = match memo.leaves.get_mut(&leaf.name) {
+                Some((held, item, seen)) if leaf.same(held) => {
+                    *seen = walk;
+                    *item
+                }
+                _ => {
+                    let item = leaf.item();
+                    memo.leaves
+                        .insert(leaf.name.clone(), (leaf.held(), item, walk));
+                    item
+                }
+            };
+            items.push(item);
+        }
+        if memo.leaves.len() > leaves.len() {
+            memo.leaves.retain(|_, (_, _, seen)| *seen == walk);
+        }
+        let mut pages = Vec::new();
         let mut at = 0u8;
-        loop {
+        let root = loop {
+            let mut next = HashMap::new();
             let mut made = Vec::new();
             let mut open = Vec::new();
             let mut closed = 0;
@@ -210,38 +418,43 @@ impl Pager {
                 let ends = item.lvl > at;
                 open.push(item);
                 if ends {
-                    made.push(self.page(at, &open));
+                    made.push(self.page(&memo, &mut next, at, &open));
                     open.clear();
                     closed += 1;
                 }
             }
             if closed == 0 {
-                let top = self.page(at, &open);
-                return Digest::tree(Some((top.digest, at)));
+                let top = self.page(&memo, &mut next, at, &open);
+                pages.push(next);
+                break Digest::tree(Some((top.digest, at)));
             }
             if !open.is_empty() {
-                made.push(self.page(at, &open));
+                made.push(self.page(&memo, &mut next, at, &open));
             }
+            pages.push(next);
             items = made;
             at += 1;
+        };
+        if let Some(memory) = &mut self.memory {
+            memo.pages = pages;
+            memory.insert(scope, memo);
         }
+        root
     }
 
-    /// `slot = 0x00 ‖ val(v) | 0x01 ‖ kind ‖ root(c)`.
-    fn slot(&mut self, state: &State, path: &[Step], out: &mut Grammar) {
+    /// A slot's content: a plain value, or a nested container's root under its kind's tag.
+    fn slot<'s>(&mut self, state: &'s State, path: &[Step]) -> Slot<'s> {
         match Kind::at(&state.kind, path) {
-            Some(Kind::Value) | None => {
-                out.byte(0).value(state.plain(path).unwrap_or(&Value::Null));
-            }
-            Some(kind) => {
-                let tag = kind.tag();
-                let root = self.container(state, path);
-                out.byte(1).byte(tag).raw(&root);
-            }
+            Some(Kind::Value) | None => Slot::Value(state.plain(path).unwrap_or(&NULL)),
+            Some(kind) => Slot::Container(kind.tag(), self.container(state, path)),
         }
     }
 
-    fn container(&mut self, state: &State, path: &[Step]) -> [u8; 32] {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm a kind, as the grammar spells them"
+    )]
+    fn hash(&mut self, state: &State, path: &[Step], scope: Vec<u8>) -> [u8; 32] {
         let Some(kind) = Kind::at(&state.kind, path) else {
             return [0; 32];
         };
@@ -253,12 +466,14 @@ impl Pager {
         };
         match (kind, state.get(path)) {
             (Kind::Text, Some(Container::Text(chars))) => {
-                let tree = self.tree(text_leaves(chars));
+                let tree = self.tree(scope, &text_leaves(chars));
                 root(&tree)
             }
             (Kind::Rich, Some(Container::Text(chars))) => {
-                let text = self.tree(text_leaves(chars));
-                let marks = self.tree(mark_leaves(chars));
+                let text = self.tree(scope.clone(), &text_leaves(chars));
+                let mut marks = scope;
+                marks.push(0xFF);
+                let marks = self.tree(marks, &mark_leaves(chars));
                 let mut parts = Grammar::default();
                 parts.byte(tag).raw(&text).raw(&marks);
                 Digest::root(&parts.0)
@@ -266,12 +481,15 @@ impl Pager {
             (Kind::List(_), Some(Container::Seq(seq))) => {
                 let mut leaves = Vec::new();
                 for atom in seq.list(None) {
-                    let mut leaf = Grammar::default();
-                    leaf.byte(0x03).id(&atom.id);
-                    self.slot(state, &Step::child(path, Step::Item(atom.id)), &mut leaf);
-                    leaves.push((atom.id.bytes().to_vec(), leaf.0));
+                    let mut head = vec![0x03];
+                    head.extend_from_slice(&atom.id.bytes());
+                    let slot = self.slot(state, &Step::child(path, Step::Item(atom.id)));
+                    leaves.push(Leaf {
+                        name: atom.id.bytes().to_vec(),
+                        parts: slot.parts(head),
+                    });
                 }
-                let tree = self.tree(leaves);
+                let tree = self.tree(scope, &leaves);
                 root(&tree)
             }
             (Kind::Tree(_), Some(Container::Seq(seq))) => {
@@ -286,50 +504,61 @@ impl Pager {
                     if !seen.insert(atom.id) {
                         continue;
                     }
-                    let mut leaf = Grammar::default();
-                    leaf.byte(0x04).id(&atom.id).opt_id(parent.as_ref());
-                    self.slot(state, &Step::child(path, Step::Item(atom.id)), &mut leaf);
-                    leaves.push((atom.id.bytes().to_vec(), leaf.0));
+                    let mut head = Grammar::default();
+                    head.byte(0x04).id(&atom.id).opt_id(parent.as_ref());
+                    let slot = self.slot(state, &Step::child(path, Step::Item(atom.id)));
+                    leaves.push(Leaf {
+                        name: atom.id.bytes().to_vec(),
+                        parts: slot.parts(head.0),
+                    });
                     stack.push((Some(atom.id), 0));
                 }
-                let tree = self.tree(leaves);
+                let tree = self.tree(scope, &leaves);
                 root(&tree)
             }
             (Kind::Map(fields), Some(Container::Map(plain))) => {
                 // Ordered by the key's own UTF-8 bytes: `lp(key)` is framing, not order.
-                let mut entries: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+                let mut entries: Vec<(&[u8], Vec<Part<'_>>)> = Vec::new();
                 for (key, value) in plain {
-                    let mut leaf = Grammar::default();
-                    leaf.byte(0x05).lp(key.as_bytes()).byte(0).value(value);
-                    entries.push((key.as_bytes().to_vec(), leaf.0));
+                    let mut head = Grammar::default();
+                    head.byte(0x05).lp(key.as_bytes());
+                    entries.push((key.as_bytes(), Slot::Value(value).parts(head.0)));
                 }
                 for (key, _) in fields {
-                    let mut leaf = Grammar::default();
-                    leaf.byte(0x05).lp(key.as_bytes());
-                    self.slot(state, &Step::child(path, Step::Key(key.clone())), &mut leaf);
-                    entries.push((key.as_bytes().to_vec(), leaf.0));
+                    let mut head = Grammar::default();
+                    head.byte(0x05).lp(key.as_bytes());
+                    let slot = self.slot(state, &Step::child(path, Step::Key(key.clone())));
+                    entries.push((key.as_bytes(), slot.parts(head.0)));
                 }
-                entries.sort_by(|a, b| a.0.cmp(&b.0));
+                entries.sort_by(|a, b| a.0.cmp(b.0));
                 // Keyed `lp(key)`, ordered by the key alone.
-                let entries = entries
+                let leaves: Vec<Leaf<'_>> = entries
                     .into_iter()
-                    .map(|(key, leaf)| {
+                    .map(|(key, parts)| {
                         let mut name = Grammar::default();
-                        name.lp(&key);
-                        (name.0, leaf)
+                        name.lp(key);
+                        Leaf {
+                            name: name.0,
+                            parts,
+                        }
                     })
                     .collect();
-                let tree = self.tree(entries);
+                let tree = self.tree(scope, &leaves);
                 root(&tree)
             }
             (Kind::Set, Some(Container::Set(members))) => {
-                let mut leaves = Vec::new();
-                for (key, value) in members {
-                    let mut leaf = Grammar::default();
-                    leaf.byte(0x06).lp(key).value(value);
-                    leaves.push((key.clone(), leaf.0));
-                }
-                let tree = self.tree(leaves);
+                let leaves: Vec<Leaf<'_>> = members
+                    .iter()
+                    .map(|(key, value)| {
+                        let mut head = Grammar::default();
+                        head.byte(0x06).lp(key);
+                        Leaf {
+                            name: key.clone(),
+                            parts: vec![Part::Raw(head.0), Part::Value(value)],
+                        }
+                    })
+                    .collect();
+                let tree = self.tree(scope, &leaves);
                 root(&tree)
             }
             (Kind::Count, Some(Container::Count(count))) => {
@@ -349,7 +578,7 @@ impl Pager {
 
 /// A text's leaves: maximal id-consecutive runs cut at clocks that are multiples of 256, keyed by
 /// their first scalar.
-fn text_leaves(chars: &[Char]) -> Vec<(Vec<u8>, Vec<u8>)> {
+fn text_leaves(chars: &[Char]) -> Vec<Leaf<'static>> {
     let mut runs: Vec<Run> = Vec::new();
     let mut last: Option<Id> = None;
     for char in chars {
@@ -366,13 +595,16 @@ fn text_leaves(chars: &[Char]) -> Vec<(Vec<u8>, Vec<u8>)> {
     }
     Runs::leaves(&runs)
         .into_iter()
-        .map(|run| (run.first.bytes().to_vec(), run.leaf()))
+        .map(|run| Leaf {
+            name: run.first.bytes().to_vec(),
+            parts: vec![Part::Raw(run.leaf())],
+        })
         .collect()
 }
 
 /// A rich text's mark leaves, `0x0A ‖ scalar(first) ‖ scalar(last) ‖ lp(key) ‖ val(value)`, keyed
 /// `scalar(first) ‖ lp(key)` and ordered by (rank, key).
-fn mark_leaves(chars: &[Char]) -> Vec<(Vec<u8>, Vec<u8>)> {
+fn mark_leaves(chars: &[Char]) -> Vec<Leaf<'static>> {
     mark_runs(chars)
         .into_iter()
         .map(|(from, to, key, value)| {
@@ -380,13 +612,14 @@ fn mark_leaves(chars: &[Char]) -> Vec<(Vec<u8>, Vec<u8>)> {
             let last = chars[to as usize - 1].id;
             let mut name = Grammar::default();
             name.id(&first).lp(key.as_bytes());
-            let mut leaf = Grammar::default();
-            leaf.byte(MARK)
-                .id(&first)
-                .id(&last)
-                .lp(key.as_bytes())
-                .value(&value);
-            (name.0, leaf.0)
+            let mut head = Grammar::default();
+            head.byte(MARK).id(&first).id(&last).lp(key.as_bytes());
+            let mut tail = Grammar::default();
+            tail.value(&value);
+            Leaf {
+                name: name.0,
+                parts: vec![Part::Raw(head.0), Part::Raw(tail.0)],
+            }
         })
         .collect()
 }

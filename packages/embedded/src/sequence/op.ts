@@ -68,13 +68,18 @@ export interface Edit {
 }
 
 /**
- * One field a record writes: the field, the canonical seq `S` its edits stand on, and its edits.
- * `cap` (the page answer's capability, §2.3) and `sig` (an author's signature) are reserved:
- * neither changes what the record means, so neither enters its claim.
+ * One field a record writes: the field, the canonical seq `S` its edits stand on, the root of the
+ * view its device authored them on (canonical(S) and its pending records, §4.4: a text's
+ * `text/pieces.ts` `Pieces`, any other kind's visible root), and its edits. A record with a
+ * positional edit merges only where the deployment's `B` has that root, so equal positions never
+ * land on another state. `cap`
+ * (the page answer's capability, §2.3) and `sig` (an author's signature) are reserved: neither
+ * changes what the record means, so neither enters its claim.
  */
 export interface Write {
   readonly field: Uint8Array;
   readonly base: number;
+  readonly view: Uint8Array;
   readonly cap?: Uint8Array | undefined;
   readonly edits: readonly Edit[];
   readonly sig?: Uint8Array | undefined;
@@ -270,6 +275,23 @@ export function minted(edit: Edit): number {
   return 0;
 }
 
+/**
+ * Whether an edit names a position in its container, which means another place in a state that
+ * differs from the one it was authored on; a keyed edit (an assignment, a set's member, a count's
+ * difference, a cell's value) means the same on any state.
+ */
+export function positional(edit: Edit): boolean {
+  const kind = edit.change.kind;
+  return (
+    kind === "insert" ||
+    kind === "delete" ||
+    kind === "mark" ||
+    kind === "place" ||
+    kind === "retract" ||
+    kind === "move"
+  );
+}
+
 function writeEdit(out: Bytes, edit: Edit): void {
   writePath(out, edit.path);
   const change = edit.change;
@@ -458,6 +480,7 @@ export function encodeRecord(record: Record): Uint8Array {
     for (const write of record.fields) {
       out.bytes(write.field);
       u64(out, write.base);
+      out.raw(write.view);
       if (write.cap === undefined) out.byte(0);
       else {
         out.byte(1);
@@ -482,10 +505,11 @@ export function decodeRecord(bytes: Uint8Array): Record {
   for (let at = 0; at < count; at++) {
     const field = reader.bytes().slice();
     const base = readU64(reader);
+    const view = reader.take(32).slice();
     const cap = reader.bool() ? reader.take(16).slice() : undefined;
     const edits = readEdits(reader);
     const sig = reader.bool() ? reader.take(64).slice() : undefined;
-    fields.push({ field, base, cap, edits, sig });
+    fields.push({ field, base, view, cap, edits, sig });
   }
   reader.finish();
   return { counter, clock, fields };

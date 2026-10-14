@@ -12,7 +12,7 @@
 //!           ‖ lp(Bytes(args)) ‖ lp(Bytes(idPaths)) ‖ u64be(mutationTime) ‖ lp(randomSeed)
 //!           ‖ lp(Bytes(localSchedules)) ‖ lp(Bytes(uploads)) ‖ lp(Bytes(revisionCheckpoints))
 //!           ‖ lp(Bytes(inserts))
-//!           ‖ u32be(fieldCount) ‖ (lp(fieldRef) ‖ u64be(base) ‖ lp(ops))*)
+//!           ‖ u32be(fieldCount) ‖ (lp(fieldRef) ‖ u64be(base) ‖ view ‖ lp(ops))*)
 //! ```
 
 use value::{Digest, Domain, Hasher};
@@ -68,6 +68,7 @@ impl Claim<'_> {
             hasher
                 .bytes(&write.field)
                 .fixed(&write.base.to_be_bytes())
+                .fixed(&write.view)
                 .bytes(&Edit::bytes(&write.edits));
         }
         hasher.finish()

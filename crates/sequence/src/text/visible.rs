@@ -35,7 +35,7 @@ impl Run {
             .map_or(self.text.len(), |(byte, _)| byte)
     }
 
-    fn split(&mut self, at: u32) -> Self {
+    pub(crate) fn split(&mut self, at: u32) -> Self {
         let byte = self.byte(at);
         let tail = Self {
             first: self.first.add(at),

@@ -80,10 +80,12 @@ export type Answered = Infer<typeof answerValidator>;
 /**
  * `B` as a push reads it at seq `base`, sealed for the push that compiles against it: a text's
  * value, or any other kind's whole state (`States`) and the repairs it made of the writer's
- * earlier records.
+ * earlier records, and, read for a device's record, its root (§4.4), which the record's view must
+ * equal for it to merge.
  */
 export const baseValidator = v.object({
   base: v.number(),
+  root: v.optional(v.bytes()),
   text: v.optional(v.string()),
   state: v.optional(v.bytes()),
   fixes: v.optional(v.bytes()),

@@ -57,6 +57,10 @@ export function recordClaim(claim: Claim, record: Record): Uint8Array {
     .fixed(count);
   const fields = [...record.fields].sort((a, b) => Values.bytes(a.field, b.field));
   for (const write of fields)
-    hasher.bytes(write.field).fixed(u64(write.base)).bytes(editBytes(write.edits));
+    hasher
+      .bytes(write.field)
+      .fixed(u64(write.base))
+      .fixed(write.view)
+      .bytes(editBytes(write.edits));
   return hasher.finish();
 }

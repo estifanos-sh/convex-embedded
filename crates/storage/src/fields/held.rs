@@ -121,10 +121,23 @@ impl Held {
                     return Err(invalid("a text field's value is a string"));
                 };
                 Ok(text
-                    .edit(keys, prefix, staged, counter, written)?
+                    .edit(keys, prefix, staged, counter, written, clock)?
                     .map(Self::edits))
             }
             Self::Whole(whole) => whole.edit(prefix, staged, counter, written, writer, clock),
+        }
+    }
+
+    /// The root of the view a record authored now stands on, which it carries (§4.4).
+    pub(crate) fn view(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        writer: Writer,
+    ) -> Result<[u8; 32], StorageError> {
+        match self {
+            Self::Text(text) => text.view(keys, prefix, writer),
+            Self::Whole(whole) => Ok(whole.view()),
         }
     }
 
@@ -156,8 +169,8 @@ impl Held {
     }
 
     /// Records `moved` mint from new clocks (each counter with its write's first clock), the
-    /// ids they minted renamed by `renames`. A plain text's records name no id, so it keeps
-    /// nothing a clock moves.
+    /// ids they minted renamed by `renames`. A plain text's records name no id, so only its
+    /// records' clocks move.
     pub(crate) fn reclock(
         &mut self,
         prefix: &Prefix,
@@ -167,7 +180,10 @@ impl Held {
         renames: &Renames,
     ) -> Result<(), StorageError> {
         match self {
-            Self::Text(_) => Ok(()),
+            Self::Text(text) => {
+                text.reclock(prefix, staged, moved);
+                Ok(())
+            }
             Self::Whole(whole) => whole.reclock(prefix, staged, writer, moved, renames),
         }
     }

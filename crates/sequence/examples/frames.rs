@@ -4,6 +4,7 @@
 //! from the TypeScript port, so a codec or digest the two ports part on shows as a line.
 
 use sequence::text::pages::Tree;
+use sequence::text::pieces::Pieces;
 use sequence::text::visible::Run;
 use sequence::{
     Answer, Canon, Change, Claim, Diff, Digest, Edit, Entry, Id, Key, Kind, Memory, Op, Pager,
@@ -134,6 +135,7 @@ fn main() {
             Write {
                 field: b"notes:body".to_vec(),
                 base: 9,
+                view: [5; 32],
                 cap: Some([7; 16]),
                 edits: edits.clone(),
                 sig: Some([3; 64]),
@@ -141,6 +143,7 @@ fn main() {
             Write {
                 field: b"notes:alpha".to_vec(),
                 base: 0,
+                view: Digest::text(None),
                 cap: None,
                 edits: edits[..1].to_vec(),
                 sig: None,
@@ -349,6 +352,10 @@ fn main() {
         }
         line(&format!("edits.{name}"), &Edit::bytes(&own.edits));
         line(&format!("root.{name}"), &Pager::default().root(&state));
+        // A pager that remembers an earlier state reaches the root one built afresh does.
+        let mut remembering = Pager::remembering();
+        remembering.root(&State::new(state.kind.clone()));
+        line(&format!("remembered.{name}"), &remembering.root(&state));
         line(&format!("render.{name}"), &state.render(&[]).encode());
     }
     // A text paged through the store's port reaches the root a whole state's digest does.
@@ -410,5 +417,18 @@ fn main() {
             return;
         }
     }
-    line("pager.text", &Pager::default().root(&state));
+    let canonical = Pager::default().root(&state);
+    line("pager.text", &canonical);
+    let mut pieces = Pieces::new(10);
+    line("pieces.whole", &pieces.root(&canonical));
+    pieces.insert(3, id(500), "xy");
+    pieces.insert(5, id(502), "z");
+    pieces.delete(0, 2);
+    pieces.insert(8, id(900), "é");
+    pieces.delete(4, 3);
+    line("pieces.edited", &pieces.root(&canonical));
+    let mut back = Pieces::new(4);
+    back.insert(2, id(7), "ab");
+    back.delete(2, 2);
+    line("pieces.back", &back.root(&canonical));
 }
