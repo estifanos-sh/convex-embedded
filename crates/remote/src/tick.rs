@@ -105,6 +105,8 @@ pub struct RemoteMutationSettlement {
     pub retained_revisions: Vec<RetainedRevision>,
     /// Milliseconds between dispatching the push and observing its verdict.
     pub hosted_ms: u64,
+    /// The rows the deployment's answer carried, each as its run left it.
+    pub rows: usize,
 }
 
 /// A replicated query refused on its own, or cleared of its refusal: reported on that query's

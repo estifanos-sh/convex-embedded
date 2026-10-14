@@ -1824,6 +1824,7 @@ pub struct Settlement {
     pub cause: Option<Cause>,
     pub retained_revisions: Vec<Reroot>,
     pub hosted_ms: f64,
+    pub rows: u32,
 }
 
 impl Settlement {
@@ -1844,6 +1845,7 @@ impl Settlement {
             v0.encode(out);
         });
         out.f64(self.hosted_ms);
+        out.u32(self.rows);
     }
 }
 

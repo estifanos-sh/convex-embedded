@@ -121,6 +121,7 @@ impl Settlement<'_> {
             cause,
             retained_revisions,
             hosted_ms: self.hosted_ms,
+            rows: self.answer.authoritative.len(),
         });
         Ok(tick)
     }

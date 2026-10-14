@@ -65,7 +65,9 @@ import { UnreadCheck } from "./unread";
  *   pushes the rest, and nothing is lost or lands twice (`reclaim.ts`).
  * - `held`: AGENTS.md "Pages" (Held): a note never leaves the store while one watch hands it to
  *   the next, nor while the device's own write to it is pending after its page drops it, and it
- *   leaves once that write settled and no held query lists it (`held.ts`).
+ *   leaves once that write settled and no held query lists it; the settlement of a write of a
+ *   collaborative field alone carries its row, and a row the device inserted that the deployment's
+ *   run did not make leaves once its writes settle (`held.ts`).
  * - `kinds`: three devices apply `crates/sequence/examples/kinds/apps.rs`'s edit mix to one row holding every
  *   kind: rich text, text, count, set, map, a document with a list, a tree, a cell and a list of
  *   row ids, and a page of blocks.

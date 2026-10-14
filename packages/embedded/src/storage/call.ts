@@ -452,6 +452,7 @@ export interface Settlement {
   cause?: Cause;
   retainedRevisions: Reroot[];
   hostedMs: number;
+  rows: number;
 }
 export interface Pending {
   inflight: number;
@@ -1735,12 +1736,14 @@ function readSettlement(input: Reader): Settlement {
   const $cause = input.bool() ? readCause(input) : undefined;
   const $retainedRevisions = input.list(() => readReroot(input));
   const $hostedMs = input.f64();
+  const $rows = input.u32();
   const result: Settlement = {
     mutationId: $mutationId,
     functionName: $functionName,
     outcome: $outcome,
     retainedRevisions: $retainedRevisions,
     hostedMs: $hostedMs,
+    rows: $rows,
   };
   if ($code !== undefined) result.code = $code;
   if ($refusal !== undefined) result.refusal = $refusal;

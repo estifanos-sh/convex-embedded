@@ -760,6 +760,8 @@ export type RemoteMutationSettlement =
       retainedRevisions: RemoteReroot[];
       /** Milliseconds between dispatching the push and observing its verdict. */
       hostedMs?: number;
+      /** The rows the deployment's answer carried, each as its run left it. */
+      rows?: number;
     }
   | {
       mutationId: string;
@@ -770,6 +772,8 @@ export type RemoteMutationSettlement =
       retainedRevisions: RemoteReroot[];
       /** Milliseconds between dispatching the push and observing its verdict. */
       hostedMs?: number;
+      /** The rows the deployment's answer carried, each as its run left it. */
+      rows?: number;
     }
   | {
       mutationId: string;
@@ -782,6 +786,8 @@ export type RemoteMutationSettlement =
       retainedRevisions: RemoteReroot[];
       /** Milliseconds between dispatching the push and observing its verdict. */
       hostedMs?: number;
+      /** The rows the deployment's answer carried, each as its run left it. */
+      rows?: number;
     };
 
 export interface RemoteStartOptions {

@@ -16,7 +16,7 @@ import type { LocalFunctionReturns, PublicLocalAction } from "../../src/local/ty
 import { EmbeddedClient, type LocalArgs, type Watch } from "../../src/runtime/client";
 import { handle } from "../../src/runtime/handle";
 import { NativeStore } from "../../src/storage/native";
-import type { Span } from "../../src/runtime/trace";
+import type { Attributes, Span } from "../../src/runtime/trace";
 import { Store } from "../../src/storage/store";
 
 /**
@@ -74,8 +74,14 @@ export class Replica {
   /** Totals of the spans the client published, by `name` and `name.attribute`. */
   readonly split = new Map<string, number>();
 
+  /** Each `settled` event the client's ticks published, in order. */
+  readonly settled: Attributes[] = [];
+
   private count(span: Span): void {
     if (span.end === undefined) return;
+    for (const event of span.events)
+      if (event.name === "settled" && event.attributes !== undefined)
+        this.settled.push(event.attributes);
     const add = (key: string, value: number) =>
       this.split.set(key, (this.split.get(key) ?? 0) + value);
     add(`${span.name}.count`, 1);

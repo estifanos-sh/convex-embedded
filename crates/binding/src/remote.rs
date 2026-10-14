@@ -124,6 +124,7 @@ impl From<remote::RemoteMutationSettlement> for Settlement {
                 .map(Into::into)
                 .collect(),
             hosted_ms: ms(settlement.hosted_ms),
+            rows: count(settlement.rows),
         }
     }
 }

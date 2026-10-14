@@ -11,8 +11,18 @@ export const embeddedManifest = {
       placement: "replicated",
       visibility: "public",
     },
+    jot: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
     list: {
       kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    renumber: {
+      kind: "mutation",
       placement: "replicated",
       visibility: "public",
     },

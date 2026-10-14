@@ -421,6 +421,7 @@ export const BINDING_DECLARATION = {
         cause: "Cause?",
         retainedRevisions: "Reroot[]",
         hostedMs: "f64",
+        rows: "u32",
       },
     },
     Pending: {

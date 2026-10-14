@@ -432,11 +432,9 @@ impl Txn<'_> {
         }
         let mut projection =
             self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
-        projection.committed.extend(self.remote_settle_uncarried(
-            settlement,
-            projections,
-            committed_at,
-        )?);
+        projection
+            .committed
+            .extend(self.remote_settle_uncarried(settlement, projections)?);
         projection.committed.extend(dropped_rows);
         // A Head or `none` applies the mutation as the deployment's run wrote it, not as its
         // device did: each row whose collaborative fields the device wrote keeps the version the
@@ -457,67 +455,42 @@ impl Txn<'_> {
         Ok(projection)
     }
 
-    /// Settles each row the queued push wrote that the answer carries no row for, as a write of
-    /// collaborative fields alone is answered: the write no longer holds it, it takes the
-    /// deployment's last answer where one landed while it was pending, and it waits for release
-    /// from the deployment's commit like every row a settlement carries. A row a later local write
-    /// stands on stays pending under that write.
+    /// Settles each row the queued push wrote that the answer carries no row of: the answer
+    /// carries every row the deployment's run wrote, so the run left this one as it was (its
+    /// handler took another branch there). The row takes the deployment's last answer, as a refused
+    /// write's row does, and one no hosted row stands behind (a row this device inserted that no
+    /// run made) leaves the device. A row a later local write stands on stays pending under that
+    /// write. Revisions settle by their own law (`rev_settle`).
     fn remote_settle_uncarried(
         &self,
         settlement: &RemoteSettlementWrite,
         projections: &[AuthoritativeRow],
-        committed_at: Option<f64>,
     ) -> Result<Vec<CommitResult>, StorageError> {
         let Some(push) = self.queued_push(&settlement.mutation_id)? else {
             return Ok(Vec::new());
         };
-        let identity = self.identity_key.read();
         let mut committed = Vec::new();
         for image in &push.after_images {
-            let Image::Value { table, row_id, .. } = image else {
-                continue;
-            };
-            if projections.iter().any(|projection| {
-                projection.table == *table
-                    && projection.local_document_id.as_deref() == Some(row_id.as_str())
-            }) {
-                continue;
-            }
-            let row = crate::types::RowKey {
-                table: table.clone(),
-                document_id: row_id.clone(),
-            };
-            let Some(dirty) = self
-                .driver
-                .keys(&mut |keys| keys.dirty_read(&identity, &row))?
-            else {
-                continue;
-            };
-            if dirty.updated_commit_seq != settlement.expected_commit_seq {
+            let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
+            if table == super::revision::REVISIONS
+                || projections.iter().any(|projection| {
+                    projection.table == *table
+                        && projection.local_document_id.as_deref() == Some(row_id.as_str())
+                })
+            {
                 continue;
             }
-            let Some(head) = self.remote_doc_read(table, row_id)? else {
-                continue;
-            };
-            let accepted = if dirty.base_projection_hash == head.server_base {
-                None
-            } else {
-                self.origin_accepted_row(table, row_id)?
-            };
-            match accepted {
-                Some(accepted) => committed.push(self.adopt_accepted_row(
-                    table,
-                    row_id,
-                    Some(accepted),
-                    settlement.now_ms,
-                )?),
-                None => self.clear_pending_row(table, row_id)?,
-            }
-            if let Some(at) = committed_at.and_then(Self::settled_at) {
-                self.driver.keys(&mut |keys| {
-                    keys.settled_write(&identity, at, table, &head.server_document_id)
-                })?;
-            }
+            let (_, restored) = self.remote_settle_rejected_dirty(
+                &settlement.mutation_id,
+                &crate::types::RemoteRowTarget {
+                    table: table.clone(),
+                    local_document_id: row_id.clone(),
+                    retain: false,
+                },
+                settlement.expected_commit_seq,
+                settlement.now_ms,
+            )?;
+            committed.extend(restored);
         }
         Ok(committed)
     }

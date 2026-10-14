@@ -11,6 +11,34 @@ export const attach = replicated.mutation({
   },
 });
 
+/**
+ * Row `n` of `run`, unless the run is flagged: the flag is the deployment's alone, so a device's
+ * run makes the row and the deployment's does not.
+ */
+export const jot = replicated.mutation({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    const flagged = await ctx.db
+      .query("flags")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    return flagged === null ? await ctx.db.insert("attachments", { run, n }) : null;
+  },
+});
+
+/** Every row of `run` renumbered `by` past its `n`, found by the run rather than named. */
+export const renumber = replicated.mutation({
+  args: { run: v.string(), by: v.number() },
+  handler: async (ctx, { run, by }) => {
+    const rows = await ctx.db
+      .query("attachments")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    for (const row of rows) await ctx.db.patch(row._id, { n: row.n + by });
+    return null;
+  },
+});
+
 /** The rows of `run`, by `n`, each with what `_storage` holds of its file. */
 export const list = replicated.query({
   args: { run: v.string() },

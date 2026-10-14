@@ -574,8 +574,8 @@ export function decodeCandidate(candidate: Call.MigrationCandidate): StoreSetupC
 }
 
 function settlement(value: Call.Settlement): RemoteMutationSettlement {
-  const { mutationId, functionName, retainedRevisions, hostedMs, cause } = value;
-  const base = { mutationId, functionName, retainedRevisions, hostedMs };
+  const { mutationId, functionName, retainedRevisions, hostedMs, rows, cause } = value;
+  const base = { mutationId, functionName, retainedRevisions, hostedMs, rows };
   const caused = cause === undefined ? base : { ...base, cause };
   if (value.outcome === "applied") return { ...base, outcome: "applied" };
   const refusal = ADMISSION_CODES.find((code) => code === value.refusal);

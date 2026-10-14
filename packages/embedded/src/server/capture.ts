@@ -176,6 +176,7 @@ export class Capture implements HostedWriter {
       // records it: the row's plain state is untouched.
       if ((await this.row(table, id)) === null)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Update on nonexistent document ID ${id}`);
+      this.track(table, id, false);
       return;
     }
     this.track(table, id, true);

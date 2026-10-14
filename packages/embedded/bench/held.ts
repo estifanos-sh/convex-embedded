@@ -21,6 +21,8 @@ const text = makeFunctionReference<"query">("notes:text");
 const archive = makeFunctionReference<"query">("notes:archive");
 const attach = makeFunctionReference<"mutation">("attachments:attach");
 const attachments = makeFunctionReference<"query">("attachments:list");
+const jot = makeFunctionReference<"mutation">("attachments:jot");
+const renumber = makeFunctionReference<"mutation">("attachments:renumber");
 
 /** The run's notes: `HEAVY` written slowly on the deployment, then `FAIL` refused there, then
  * the rest, which stay in the run. */
@@ -39,6 +41,7 @@ const FILE_BYTES = 32 * 1024 * 1024;
 const SPIN_MS = 2;
 
 type Listed = { page: { _id: GenericId<"notes"> }[] };
+type Attached = { n: number }[];
 
 /**
  * The `held` product check: AGENTS.md "Pages" (Held) on one device (on the addon, in this
@@ -56,7 +59,12 @@ type Listed = { page: { _id: GenericId<"notes"> }[] };
  *    Each stays held by its write: the slow writes apply and keep every keystroke, the refused
  *    ones are archived once as `rejected` revisions, nothing else is archived, and once every
  *    held page has answered after the writes settled the moved notes leave the store while the
- *    notes still listed stay.
+ *    notes still listed stay. Each applied keystroke's answer carries its note as the deployment
+ *    left it, though the keystroke wrote only the note's collaborative text.
+ * 3. `unmade`: offline, the device inserts a row its deployment's run does not make (`jot`), then
+ *    renumbers every row of that run, the new one included, without naming it (`renumber`). Once
+ *    the writes settle the row the run did not make has left the store, and the device's rows are
+ *    the deployment's, renumbered.
  *
  * Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run by `EMBEDDED_BENCH_GUARD_MS`.
  * It writes `PREFIX.backend.SCALE.held.json` and exits 1 when red.
@@ -156,6 +164,14 @@ export class HeldCheck {
       new Promise<false>((resolve) => setTimeout(() => resolve(false), settleMs)),
     ]);
     if (!idle) failures.push(`pending: the device to settle its writes within ${settleMs} ms`);
+    const keystrokes = device.settled.filter(
+      (settled) => String(settled.function).endsWith(":edit") && settled.outcome === "applied",
+    );
+    const bare = keystrokes.filter((settled) => settled.rows !== 1).length;
+    if (keystrokes.length !== HEAVY)
+      failures.push(`pending: ${keystrokes.length} of ${HEAVY} slow keystrokes settled applied`);
+    if (bare > 0)
+      failures.push(`pending: ${bare} applied keystrokes settled without their note in the answer`);
     // An applied keystroke renders on the deployment once its record is placed, which may follow
     // the device's settlement.
     const read = () =>
@@ -194,6 +210,51 @@ export class HeldCheck {
           `archives: refused note ${at - HEAVY} archived ${JSON.stringify(texts).slice(0, 200)}`,
         );
     }
+
+    stage = "unmade";
+    const jotted = `${run}-jot`;
+    await hosted.mutation(flag, { run: jotted });
+    for (const n of [0, 1]) await hosted.mutation(attach, { run: jotted, n });
+    await device.close();
+    await device.open(true);
+    const ready = await HeldCheck.#within(
+      settleMs,
+      device.until<Attached>(attachments, { run: jotted }, (rows) => rows.length === 2),
+    );
+    if (ready === undefined) failures.push(`unmade: the run's rows to land within ${settleMs} ms`);
+    await HeldCheck.#within(
+      settleMs,
+      device.idle().then(() => true),
+    );
+    await device.close();
+    await device.open(false);
+    const made = String(await device.mutation(jot, { run: jotted, n: 2 }));
+    await device.mutation(renumber, { run: jotted, by: 10 });
+    await device.close();
+    await device.open(true);
+    const stopJotted = device.watch<Attached>(attachments, { run: jotted }, () => {});
+    if (
+      (await HeldCheck.#within(
+        settleMs,
+        device.idle().then(() => true),
+      )) === undefined
+    )
+      failures.push(`unmade: the device to settle its writes within ${settleMs} ms`);
+    const expected = JSON.stringify([10, 11]);
+    const numbers = (rows: Attached) => JSON.stringify(rows.map((row) => row.n));
+    const deployed = numbers((await hosted.query(attachments, { run: jotted })) as Attached);
+    if (deployed !== expected)
+      failures.push(`unmade: the deployment holds ${deployed}, not ${expected}`);
+    const renumbered = await HeldCheck.#within(
+      settleMs,
+      device.until<Attached>(attachments, { run: jotted }, (rows) => numbers(rows) === expected),
+    );
+    if (renumbered === undefined)
+      failures.push(`unmade: the device's rows to read ${expected} within ${settleMs} ms`);
+    const unmade = device.holds("attachments", made);
+    if (unmade) failures.push("unmade: the row the deployment's run did not make is still held");
+    stopJotted();
+
     await device.destroy();
     const ended = performance.now();
     clearTimeout(guard);
@@ -223,7 +284,11 @@ export class HeldCheck {
         cascade: { count: 0, records: 0, fraction: 0 },
         devices: [{ device: 0, idle, valuesMatch: failures.length === 0 }],
       },
-      stats: { swap, pending: { reads, left: left.size, early } },
+      stats: {
+        swap,
+        pending: { reads, left: left.size, early, keystrokes: keystrokes.length, bare },
+        unmade: { held: unmade },
+      },
     };
     console.log(
       `held: swap ${swap.left}/${swap.reads} reads missing; pending ${early} of ${left.size} left early in ${reads} reads`,
@@ -235,6 +300,19 @@ export class HeldCheck {
       await writeFile(path, JSON.stringify(report, null, 2));
     }
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /** `promise`'s value, or `undefined` once `ms` pass first. */
+  static async #within<T>(this: void, ms: number, promise: Promise<T>): Promise<T | undefined> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), ms);
+    });
+    try {
+      return await Promise.race([promise, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**

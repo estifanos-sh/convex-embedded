@@ -621,7 +621,7 @@ pub struct RecordAnswer {
     pub schedules: Vec<SettledSchedule>,
     pub uploads: Vec<SettledUpload>,
     pub revisions: std::sync::Arc<[storage::RemoteRevisionMapping]>,
-    /// The rows the record's run and its device's run wrote, as the deployment holds them.
+    /// The rows the deployment's run of the record wrote, as it left them.
     pub authoritative: Vec<AuthoritativeChange>,
     /// For a merged or Head'ed record, each field it writes, by `fieldRef`, with the capability
     /// its replica follows the field under until the record resolves.

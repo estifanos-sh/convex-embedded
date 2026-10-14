@@ -350,6 +350,7 @@ function tickEvents(tick: RemoteTick, live: Live): void {
           function: settlement.functionName,
           outcome: settlement.outcome,
           hosted_ms: settlement.hostedMs,
+          rows: settlement.rows,
           ...(settlement.outcome === "applied"
             ? {}
             : { code: settlement.code, cause: settlement.cause?.message }),

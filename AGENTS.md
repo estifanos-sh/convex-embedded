@@ -1006,10 +1006,12 @@ replay re-runs the same handler on what the deployment holds; that run is the tr
 fields the later sync wins unless the handler reads and decides. No plain read is witnessed: a
 replay that reads a range the device never fully held runs over the deployment's whole range. A
 replay the application's handler throws on is `EMBEDDED_REJECTED`. A settlement answers every
-row the deployment's run wrote, as the deployment left it, and the device writes each over its
+row the deployment's run wrote, one whose collaborative fields alone it wrote included, as the
+deployment left it (its plain fields, beside the record's `follow`: the ref and seq of each field it moved), and the device writes each over its
 optimistic write in the settlement's transaction, unless a later local write still stands on the
 row; a row its own run wrote that the answer leaves out the deployment's run left as it was, and
-the device settles it onto the row's base, the version its pages hold; a page that
+the device settles it onto the row's base, the version its pages hold, and a row with no base
+(one it inserted that no run made) leaves the device; a page that
 reaches the device while a write of a row is queued updates the row's base and leaves the
 optimistic row in place, as a Convex optimistic update stays until its mutation settles. The run wins on inserts too: within each table
 the device's inserts take the run's in order, except that when the run made more rows of a table
