@@ -2,10 +2,9 @@ import { v } from "convex/values";
 import { EmbeddedInvariantError } from "../lib/error";
 import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
-import { Id as Scalar, Writer } from "../sequence/id";
+import { Writer } from "../sequence/id";
 import type { Canon } from "../sequence/op";
 import { Digest } from "../sequence/digest";
-import { Run } from "../sequence/text/visible";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { Meter } from "./meter";
@@ -35,7 +34,6 @@ import { Replicas } from "./sequenced/replicas";
 import { searchValidator } from "./sequenced/search";
 import { Secret } from "./sequenced/secret";
 import { Snapshots } from "./sequenced/snapshots";
-import { Spans } from "./sequenced/spans";
 import { Unfold } from "./sequenced/unfold";
 import { Writes } from "./sequenced/writes";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./server";
@@ -778,55 +776,6 @@ export const collect = internalMutation({
     if (await new Writes(ctx.db).collect(field, new Meter(ctx)))
       await ctx.scheduler.runAfter(0, internal.sequencer.collect, { field });
     return null;
-  },
-});
-
-// A sequenced field's head row (protocol §4.2): its creation, a seed of text for the bench, and its
-// counts.
-
-const SAMPLE = "abcdefghijklmnopqrstuvwxyz ";
-
-/**
- * Append `chars` characters to a field no entry has written yet, in runs of `run` scalars of one
- * seed writer, a clock left unused between runs so no two runs join: a run of 1 makes every
- * character its own leaf, and a run past the field's size is a document its writer typed in order.
- */
-export const seed = mutation({
-  args: { field: v.string(), chars: v.number(), run: v.number() },
-  returns: v.object({ count: v.number(), pages: v.number() }),
-  handler: async (ctx, { field, chars, run }) => {
-    const writes = new Writes(ctx.db);
-    const doc = await writes.row(field);
-    if (doc === null || doc.seq !== 0)
-      throw new EmbeddedInvariantError("sequencer: a seed of a written field");
-    const writer = Writer.replica(`proto-seed ${field}`);
-    const runs: Run[] = [];
-    let text = "";
-    for (let at = 0; at < chars; at += run) {
-      const start = (doc.count + at) % SAMPLE.length;
-      const len = Math.min(run, chars - at);
-      const piece = SAMPLE.repeat(Math.ceil(len / SAMPLE.length) + 1).slice(start, start + len);
-      const first = doc.count + at;
-      runs.push(new Run(new Scalar(writer, first + Math.floor(first / run)), piece));
-      text += piece;
-    }
-    const tree = writes.head(doc);
-    await tree.replace(doc.count, doc.count, runs);
-    const patch = await writes.pages(doc, tree);
-    const rendered = new Rendered(ctx.db);
-    const held = await rendered.field(field);
-    if (typeof held.value !== "string")
-      throw new EmbeddedInvariantError("sequencer: a seed of a field that is no text");
-    const whole = held.value + text;
-    for (const part of await ctx.db
-      .query("bases")
-      .withIndex("by_field_and_seq_and_part", (q) => q.eq("field", field).eq("seq", 0))
-      .collect())
-      await ctx.db.delete(part._id);
-    await new Spans(ctx.db, field).base(0, 0, whole);
-    await rendered.write(held, 0, whole);
-    await ctx.db.patch(doc._id, { ...patch, initial: tree.count });
-    return { count: tree.count, pages: patch.pages ?? 0 };
   },
 });
 

@@ -25,8 +25,6 @@ export default defineSchema({
     /** The top page itself: every edit rewrites it, so it is held here, not as a document. */
     head: v.optional(v.bytes()),
     count: v.number(),
-    /** The visible length at seq 0, which a seed sets. */
-    initial: v.number(),
     /**
      * The writer of the newest entry (a Head's, the writer of the record it was written for), and
      * the newest seq any other writer's entry holds.

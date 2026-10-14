@@ -1,0 +1,32 @@
+import { mutationGeneric, queryGeneric } from "convex/server";
+import { v } from "convex/values";
+
+import { components } from "../../../../../demos/app/convex/_generated/api";
+
+// The component's sequencer as the product checks read it: a field's counts and floor, what a page
+// discloses of it, and a replica's pins released. The functions use the generic builders, as the
+// bench app deploys without codegen.
+
+/**
+ * Release every pin of a replica, as a reclaim of its writer does: `drain-text` releases its
+ * returning device's, so the field collects the base its offline records stand on.
+ */
+export const unpin = mutationGeneric({
+  args: { replicaId: v.string() },
+  handler: (ctx, args) => ctx.runMutation(components.embedded.sequencer.unpin, args),
+});
+
+export const stats = queryGeneric({
+  args: { field: v.string() },
+  handler: (ctx, args) => ctx.runQuery(components.embedded.sequencer.stats, args),
+});
+
+/** What a page that read the field discloses of it: the bench's devices are signed out. */
+export const disclose = queryGeneric({
+  args: { field: v.string() },
+  handler: (ctx, args) => ctx.runQuery(components.embedded.sequencer.disclose, args),
+});
+
+// Convex keeps this module's evaluated context for the next call it serves, so a warm call
+// evaluates no module (the embedded server and its engine); the module keeps no state.
+export const experimental_reuseContext = true;

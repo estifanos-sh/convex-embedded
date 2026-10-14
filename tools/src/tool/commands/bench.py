@@ -170,22 +170,6 @@ class Bench(Command):
         "push-refused",
         "keystrokes",
         "text-catch-up",
-        "proto-keystrokes",
-        "proto-catch-up",
-        "proto-converge",
-        "proto-head",
-        "proto-fields",
-        "proto-typists-2",
-        "proto-typists-5",
-        "proto-typists-10",
-        "proto-typists-2-fields-5",
-        "proto-typists-5-fields-5",
-        "proto-typists-10-fields-5",
-        "proto-install",
-        "proto-refuse",
-        "proto-split",
-        "proto-floor",
-        "proto-kinds",
         *CHECKS,
     )
     # The embedded-only field and file workloads, which a browser race runs once.
@@ -281,7 +265,7 @@ class Bench(Command):
                     "remote-edits, remote-edits-hidden, catch-up, push and push-refused, the "
                     "product checks (converge, head, refuse, split, install, fields, drain, "
                     "drain-text, late, hosted, hosted-read, kinds, search, files, pins, parts, "
-                    "unread, reclaim, typists-N, typists-N-fields-F) and protocol v19's proto-*."
+                    "unread, reclaim, typists-N, typists-N-fields-F)."
                 ),
                 show_default="all",
             ),
@@ -776,7 +760,6 @@ class Bench(Command):
         self.shell.run(workspace.vp, "pack", cwd=workspace.package)
         build = Build(workspace, self.shell, self.output)
         addon = build.native(heap=heap)
-        device = build.proto_device()
         self.shell.run(
             workspace.vp,
             "build",
@@ -800,7 +783,6 @@ class Bench(Command):
                 "CONVEX_EMBEDDED_NATIVE": str(addon),
                 "EMBEDDED_LINEAR_STORES": str(stores),
                 "EMBEDDED_BENCH_URL": target.url,
-                "EMBEDDED_PROTO_DEVICE": str(device),
                 **({"EMBEDDED_LINEAR_HEAP": "1"} if heap else {}),
             }
             ran = self.replicate(target, env, prefix, scales, names)
@@ -878,14 +860,12 @@ class Bench(Command):
             for workload in names:
                 counted = None if target.database is None else Revisions.read(target.database)
                 started = time.time()
-                # Protocol v19's prototype runs its own devices (`bench/proto.ts`), and so do the
-                # product checks (`bench/checks.ts`), whose red is a counted result: the next
-                # workload still runs, and the race fails once every one has.
+                # The product checks (`bench/checks.ts`) run their own devices, and their red is a
+                # counted result: the next workload still runs, and the race fails once every one
+                # has.
                 check = workload in self.CHECKS or bool(self.TYPISTS.fullmatch(workload))
                 runner = build / (
-                    "proto.mjs"
-                    if workload.startswith("proto-")
-                    else "revisions.mjs"
+                    "revisions.mjs"
                     if workload == "revisions"
                     else "checks.mjs"
                     if check

@@ -29,12 +29,10 @@ export default defineConfig({
     minify: false,
     target: "node24",
     rollupOptions: {
-      // The Linear race, and the replication workloads `tool bench --venue backend` runs, protocol
-      // v19's prototype among them.
+      // The Linear race, and the replication workloads and checks `tool bench --venue backend` runs.
       input: {
         node: fileURLToPath(new URL("./node.ts", import.meta.url)),
         replication: fileURLToPath(new URL("./replication.ts", import.meta.url)),
-        proto: fileURLToPath(new URL("./proto.ts", import.meta.url)),
         checks: fileURLToPath(new URL("./checks.ts", import.meta.url)),
         revisions: fileURLToPath(new URL("./revisions.ts", import.meta.url)),
       },

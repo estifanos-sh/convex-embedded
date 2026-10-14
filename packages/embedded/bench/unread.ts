@@ -15,7 +15,7 @@ const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
 const text = makeFunctionReference<"query">("notes:text");
 const archive = makeFunctionReference<"query">("notes:archive");
-const stats = makeFunctionReference<"query">("proto:stats");
+const stats = makeFunctionReference<"query">("sequencer:stats");
 
 /** Characters each rewrite holds: past `copyRebase`'s span bytes, as the `pins` check's. */
 const BULK = 4096;

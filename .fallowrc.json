@@ -8,7 +8,6 @@
     "packages/embedded/src/component/_generated/component.ts",
     "packages/embedded/src/component/protocol.ts",
     "packages/embedded/src/component/sequencer.ts",
-    "packages/embedded/bench/proto.ts",
     "packages/embedded/src/component/rev.ts",
     "packages/embedded/src/component/rows.ts",
     "packages/embedded/src/component/schema.ts",

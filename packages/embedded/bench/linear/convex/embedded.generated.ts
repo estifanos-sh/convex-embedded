@@ -49,28 +49,6 @@ export const embeddedManifest = {
       visibility: "public",
     },
   },
-  keystrokes: {
-    create: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
-    fail: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
-    shout: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
-    type: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-    },
-  },
   kinds: {
     archive: {
       kind: "query",
@@ -187,39 +165,9 @@ export const embeddedManifest = {
       visibility: "public",
     },
   },
-  proto: {
+  sequencer: {
     disclose: {
       kind: "query",
-      placement: "remote",
-      visibility: "public",
-    },
-    floorEmpty: {
-      kind: "mutation",
-      placement: "remote",
-      visibility: "public",
-    },
-    floorLatest: {
-      kind: "query",
-      placement: "remote",
-      visibility: "public",
-    },
-    floorNested: {
-      kind: "mutation",
-      placement: "remote",
-      visibility: "public",
-    },
-    floorWrite: {
-      kind: "mutation",
-      placement: "remote",
-      visibility: "public",
-    },
-    pushUnder: {
-      kind: "mutation",
-      placement: "remote",
-      visibility: "public",
-    },
-    seed: {
-      kind: "mutation",
       placement: "remote",
       visibility: "public",
     },

@@ -16,7 +16,7 @@ use super::Txn;
 use crate::error::StorageError;
 use crate::fields::{
     Authored, Disclosed, Fed, Field, Flight, Held, Kinds, Meta, Pinned, Prefix, Renames, Replica,
-    Shown, Status, Unsent, Writes,
+    Status, Unsent, Writes,
 };
 use crate::keyspace::fields::Place;
 use crate::keyspace::Keys;
@@ -967,53 +967,5 @@ impl Txn<'_> {
                 .remove(&Self::resident(&identity, place));
         }
         Ok(staged)
-    }
-
-    /// The field as the device holds it, for a check.
-    pub(crate) fn fields_shown(&self, field: &Field<'_>) -> Result<Shown, StorageError> {
-        let identity = self.identity();
-        let place = Self::place(field);
-        self.fields_run(&mut |txn, keys, touched| {
-            let prefix = Self::prefix(keys, &identity, place)?;
-            let held = txn
-                .take(keys, touched, &identity, place, &prefix)?
-                .ok_or_else(|| pending(field))?;
-            let mut archive = Vec::new();
-            let mut failed = None;
-            keys.visit(
-                std::ops::Bound::Included(prefix.archive.as_slice()),
-                std::ops::Bound::Excluded(Prefix::end(&prefix.archive).as_slice()),
-                lsm::Order::Asc,
-                usize::MAX,
-                &mut |_, bytes| match Value::decode(bytes) {
-                    Ok(value) => archive.push(value),
-                    Err(refusal) => failed = Some(broken(&refusal.to_string())),
-                },
-            )?;
-            if let Some(failed) = failed {
-                return Err(failed);
-            }
-            Ok(Shown {
-                overlay: held.overlay(),
-                canonical: held.canonical(keys)?,
-                root: held.root(),
-                seq: held.meta().seq,
-                pending: held.records().count(),
-                divergences: held.divergences(),
-                archive,
-            })
-        })
-    }
-
-    /// The elements a field's overlay holds, when the store holds it.
-    pub(crate) fn fields_len(&self, field: &Field<'_>) -> Result<usize, StorageError> {
-        let identity = self.identity();
-        let place = Self::place(field);
-        self.fields_run(&mut |txn, keys, touched| {
-            let prefix = Self::prefix(keys, &identity, place)?;
-            Ok(txn
-                .take(keys, touched, &identity, place, &prefix)?
-                .map_or(0, |held| held.len()))
-        })
     }
 }

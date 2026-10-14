@@ -56,7 +56,6 @@ export class Writes extends Fields {
       ...(search === undefined ? {} : { search }),
       seq: 0,
       count: 0,
-      initial: 0,
       prior: 0,
       pages: 0,
       written: 0,

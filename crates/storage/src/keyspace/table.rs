@@ -73,7 +73,6 @@ pub(crate) enum Table {
     FieldPages = 69,
     FieldCopy = 70,
     FieldEvents = 71,
-    FieldArchive = 72,
     FieldRecords = 73,
     FieldReplica = 74,
     FieldState = 75,
@@ -95,7 +94,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 49] = [
+    pub(crate) const GENERATION: [Self; 48] = [
         Self::Meta,
         Self::MutationsByOwner,
         Self::Mutations,
@@ -137,7 +136,6 @@ impl Table {
         Self::FieldPages,
         Self::FieldCopy,
         Self::FieldEvents,
-        Self::FieldArchive,
         Self::FieldRecords,
         Self::FieldReplica,
         Self::FieldState,
@@ -149,12 +147,11 @@ impl Table {
 
     /// The device's field store (`crate::fields`): every table a collaborative field, its
     /// partition's writer and its pending records are kept in.
-    pub(crate) const FIELDS: [Self; 12] = [
+    pub(crate) const FIELDS: [Self; 11] = [
         Self::FieldMeta,
         Self::FieldPages,
         Self::FieldCopy,
         Self::FieldEvents,
-        Self::FieldArchive,
         Self::FieldRecords,
         Self::FieldReplica,
         Self::FieldState,

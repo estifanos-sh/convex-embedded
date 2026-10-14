@@ -4,7 +4,6 @@
 //! - pages: `[FieldPages]…[generation][page id]` → a visible tree page;
 //! - copy: `[FieldCopy]…[generation][chunk key]` → a chunk of the canonical text;
 //! - events: `[FieldEvents]…[event]` → a walker run, keyed by its first event;
-//! - archive: `[FieldArchive]…[counter]` → a refused record's after-image;
 //! - state, rows and bases (every kind but a plain text): `[FieldState]…` → the canonical state
 //!   whole, `[FieldRows]…[seq]` → each canonical entry since the oldest base a pending record
 //!   stands on, `[FieldBases]…[seq]` → the canonical state at each such base;
@@ -59,7 +58,6 @@ impl Keys<'_> {
             pages: at(Table::FieldPages)?,
             copy: at(Table::FieldCopy)?,
             events: at(Table::FieldEvents)?,
-            archive: at(Table::FieldArchive)?,
             state: at(Table::FieldState)?,
             rows: at(Table::FieldRows)?,
             bases: at(Table::FieldBases)?,

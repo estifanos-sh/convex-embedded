@@ -4,7 +4,6 @@ import {
   replicatedTable,
 } from "@estifanos-sh/convex-embedded/schema";
 import { e } from "@estifanos-sh/convex-embedded/values";
-import { defineTable } from "convex/server";
 import { v } from "convex/values";
 
 export default defineEmbeddedSchema({
@@ -58,10 +57,6 @@ export default defineEmbeddedSchema({
     n: v.number(),
     file: v.optional(v.id("_storage")),
   }).index("by_run", ["run", "n"]),
-  /** The proto harness's fields (`bench/proto.ts`): each one row of one text. */
-  proto: replicatedTable({ name: v.string(), body: e.text() }).index("by_name", ["name"]),
-  /** Rows the platform-floor workload writes and watches (`proto-floor`): hosted only. */
-  floor: defineTable({ n: v.number() }),
   // The product checks (`bench/checks.ts`). A flag a run's hosted seed writes and no device
   // holds, so a keystroke's handler runs one way on its device and another on the deployment.
   flags: replicatedTable({ run: v.string() }).index("by_run", ["run"]),

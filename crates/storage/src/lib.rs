@@ -20,7 +20,7 @@ pub use contract::{
     WIRE_INBOX_PAGES, WIRE_PAGE_BATCH, WIRE_PAGE_ROWS, WIRE_REASON_CHARS,
 };
 pub use error::{panic_message, StorageError};
-pub use fields::{Authored, Disclosed, Fed, Field, Flight, Kinds, Pinned, Replica, Shown};
+pub use fields::{Authored, Disclosed, Fed, Field, Flight, Kinds, Pinned, Replica};
 pub use store::views::fields::Fields;
 pub use store::walk;
 pub use store::{EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, Samples, StoreJob};

@@ -4,7 +4,7 @@ use sequence::{Answer, Entry, Kind, Own, Record, Writer};
 use value::Value;
 
 use super::scoped;
-use crate::fields::{Authored, Disclosed, Fed, Field, Flight, Pinned, Replica, Shown};
+use crate::fields::{Authored, Disclosed, Fed, Field, Flight, Pinned, Replica};
 use crate::store::StorageError;
 
 scoped! {
@@ -174,15 +174,5 @@ impl Fields<'_> {
         self.store
             .lock()
             .fields_stage(field, answer, seq, pages, root, held)
-    }
-
-    /// The field as the device holds it, for a check against the deployment.
-    pub fn shown(&self, field: &Field<'_>) -> Result<Shown, StorageError> {
-        self.store.lock().fields_shown(field)
-    }
-
-    /// The elements a field's overlay holds.
-    pub fn len(&self, field: &Field<'_>) -> Result<usize, StorageError> {
-        self.store.lock().fields_len(field)
     }
 }

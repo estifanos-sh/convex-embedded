@@ -419,20 +419,6 @@ class Build(Command):
         )
         return self.workspace.target_dir / "release/examples/kinds"
 
-    def proto_device(self) -> Path:
-        """Build protocol v19's prototype device (`crates/proto/examples/device.rs`)."""
-        self.shell.run(
-            "cargo",
-            "build",
-            "-p",
-            "proto",
-            "--release",
-            "--example",
-            "device",
-            env={"CARGO_TARGET_DIR": str(self.workspace.target_dir)},
-        )
-        return self.workspace.target_dir / "release/examples/device"
-
     def walker_wasm(self) -> Path:
         """Build the walker's Rust parity harness for `wasm32-wasip1`, run under Node's WASI."""
         self.shell.run(

@@ -34,12 +34,6 @@ impl Pending {
         self.settled.is_none()
     }
 
-    /// Whether the record stood in the overlay a record authored at `tick` read.
-    pub(crate) fn stood(&self, tick: u64) -> bool {
-        self.settled.is_none_or(|settled| settled > tick)
-            && self.doomed.is_none_or(|doomed| doomed > tick)
-    }
-
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();
         out.u32(self.first);
@@ -103,7 +97,6 @@ pub(crate) struct Meta {
     /// The seq a page disclosed: the field reads once it holds that much.
     pub(crate) due: u64,
     pub(crate) ready: bool,
-    pub(crate) archived: u64,
     /// The generation of the field's pages and text copy: a snapshot is staged under the next,
     /// and its last answer page switches to it and drops the old in one transaction (§3.4).
     pub(crate) generation: u32,
@@ -132,7 +125,6 @@ impl Meta {
             seq: 0,
             due: 0,
             ready: false,
-            archived: 0,
             generation: 0,
             tick: 0,
             next: 0,
@@ -152,7 +144,6 @@ impl Meta {
         out.u64(self.seq);
         out.u64(self.due);
         out.bool(self.ready);
-        out.u64(self.archived);
         out.u32(self.generation);
         out.u64(self.tick);
         out.u32(self.next);
@@ -178,7 +169,6 @@ impl Meta {
         let seq = reader.u64()?;
         let due = reader.u64()?;
         let ready = reader.bool()?;
-        let archived = reader.u64()?;
         let generation = reader.u32()?;
         let tick = reader.u64()?;
         let next = reader.u32()?;
@@ -198,7 +188,6 @@ impl Meta {
             seq,
             due,
             ready,
-            archived,
             generation,
             tick,
             next,

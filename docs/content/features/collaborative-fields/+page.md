@@ -73,15 +73,15 @@ truncates or retries the write. The error is the same on the device and on the d
 nothing of the field's history, so the application decides what to do instead: split a long paste
 into several mutations, or keep a large body in rows of its own.
 
-| Limit                                                                                                                | Past it                                                 |
-| -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| One text insertion holds at most 65,536 characters (Unicode scalar values)                                           | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`        |
-| One removal or mark covers at most 65,536 characters                                                                 | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`        |
-| A mutation's write of one field compiles to at most 256 changes (inserts, removals, members, keys, moves)            | `EMBEDDED_INVALID_ARGUMENT`                             |
-| A field's value holds at most 1024 fields per object, 8192 items per array, and 1 MiB of JSON                        | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`        |
-| A row is one Convex document, held to Convex's document limits (1 MiB, 1,024 top-level fields, 16 levels)            | `EMBEDDED_INVALID_ARGUMENT`, with Convex's message      |
-| A set member matches the member validator `e.set(member)` declares                                                   | `EMBEDDED_INADMISSIBLE`, refusal `memberSchemaMismatch` |
-| A value of the kind's shape: a string for text, an integer for a count, an array for a set, an object for a document | `EMBEDDED_INVALID_ARGUMENT`                             |
+| Limit                                                                                                                | Past it                                            |
+| -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| One text insertion holds at most 65,536 characters (Unicode scalar values)                                           | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`   |
+| One removal or mark covers at most 65,536 characters                                                                 | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`   |
+| A mutation's write of one field compiles to at most 256 changes (inserts, removals, members, keys, moves)            | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`   |
+| A field's value holds at most 1024 fields per object, 8192 items per array, and 1 MiB of JSON                        | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`   |
+| A row is one Convex document, held to Convex's document limits (1 MiB, 1,024 top-level fields, 16 levels)            | `EMBEDDED_INVALID_ARGUMENT`, with Convex's message |
+| A set member matches the member validator `e.set(member)` declares                                                   | `EMBEDDED_INVALID_ARGUMENT`                        |
+| A value of the kind's shape: a string for text, an integer for a count, an array for a set, an object for a document | `EMBEDDED_INVALID_ARGUMENT`                        |
 
 A text diff is at most one insertion and one removal per changed run, so a write that replaces
 more than 65,536 characters in one place, such as a paste, is refused; a write of the same text in

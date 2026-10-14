@@ -13,10 +13,10 @@ use sequence::text::pages::{Builder, Id as PageId, Items, Page, Tree};
 use sequence::text::pieces::Pieces;
 use sequence::text::visible::Run;
 use sequence::{
-    Branch, Canon, Change, Diff, Digest, Edit, Entries, Entry, Event, GraphEntry, History, Id,
-    Length, Lv, Op, Pages, Run as LogRun, Scope, Sequence, Source, StoreKey, Walker, Writer,
+    Branch, Canon, Change, Diff, Digest, Edit, Entries, Entry, Event, GraphEntry, History, Id, Lv,
+    Op, Pages, Run as LogRun, Scope, Sequence, Source, StoreKey, Writer,
 };
-use value::{Reader, Refusal, Value, Writer as Bytes};
+use value::{Reader, Refusal, Writer as Bytes};
 
 use super::copy::Copy;
 use super::meta::{Meta, Pending};
@@ -233,7 +233,6 @@ pub(crate) struct Prefix {
     pub(crate) pages: Vec<u8>,
     pub(crate) copy: Vec<u8>,
     pub(crate) events: Vec<u8>,
-    pub(crate) archive: Vec<u8>,
     pub(crate) state: Vec<u8>,
     pub(crate) rows: Vec<u8>,
     pub(crate) bases: Vec<u8>,
@@ -264,10 +263,6 @@ impl Prefix {
         let mut key = self.events.clone();
         key.extend_from_slice(&lv.to_be_bytes());
         key
-    }
-
-    pub(crate) fn archived(&self, counter: u64) -> Vec<u8> {
-        Self::at(&self.archive, counter)
     }
 
     /// `prefix` extended by a seq or a counter.
@@ -532,7 +527,6 @@ pub(crate) struct Text {
     /// Each of those records by its first event: its last, and the place it ranks at among
     /// concurrent insertions (`Lv::MAX` while pending).
     own: BTreeMap<Lv, (Lv, Lv)>,
-    pub(crate) divergences: u64,
     /// The overlay was replaced whole since the last `moved`, so its windows say nothing.
     rebuilt: bool,
 }
@@ -569,7 +563,6 @@ impl Text {
             stage: None,
             records,
             own,
-            divergences: 0,
             rebuilt: false,
         };
         field.reset(keys, prefix, text)?;
@@ -649,11 +642,6 @@ impl Text {
     /// The scalars the overlay holds.
     pub(crate) fn len(&self) -> usize {
         self.view.content.scalars
-    }
-
-    /// The canonical text, read from its copy.
-    pub(crate) fn canonical(&self, keys: &Keys<'_>) -> Result<String, StorageError> {
-        self.copy.text(keys)
     }
 
     pub(crate) fn root(&self) -> [u8; 32] {
@@ -853,45 +841,7 @@ impl Text {
         self.own.insert(first, (last, Lv::MAX));
     }
 
-    fn render(
-        &self,
-        keys: &Keys<'_>,
-        prefix: &Prefix,
-        version: &[Lv],
-    ) -> Result<Option<String>, StorageError> {
-        let content: Vec<char> = self.view.content.text.chars().collect();
-        let ranked = self.ranked(keys, prefix);
-        let rendered = Walker::render(
-            &ranked,
-            &self.view.version,
-            &content,
-            Length::Rooted {
-                shown: content.len(),
-                root: self.meta.root,
-            },
-            version,
-        );
-        ranked.check()?;
-        Ok(rendered.map(|rendered| rendered.into_iter().collect()))
-    }
-
-    /// The field as the device rendered it right after pending record `counter`'s write.
-    pub(crate) fn image(
-        &self,
-        keys: &Keys<'_>,
-        prefix: &Prefix,
-        counter: u64,
-    ) -> Result<Option<String>, StorageError> {
-        let Some(held) = self.records.pending(counter) else {
-            return Ok(None);
-        };
-        self.render(keys, prefix, &[held.last])?
-            .map(Some)
-            .ok_or_else(|| broken("a record's after-image"))
-    }
-
-    /// A record that settled without merging leaves the overlay, its after-image (the field as
-    /// the device rendered it after the write, §2.7) archived. Answers whether it was pending
+    /// A record that settled without merging leaves the overlay. Answers whether it was pending
     /// here.
     pub(crate) fn refuse(
         &mut self,
@@ -900,28 +850,11 @@ impl Text {
         staged: &mut Writes,
         counter: u64,
     ) -> Result<bool, StorageError> {
-        if !self.archive(keys, prefix, staged, counter)? {
+        if self.records.pending(counter).is_none() {
             return Ok(false);
         }
         self.leave(prefix, staged, counter);
         self.repair(keys, prefix, staged)?;
-        Ok(true)
-    }
-
-    /// Archives pending record `counter`'s after-image, the field as the device rendered it right
-    /// after the write (§2.7). Answers whether it was pending here.
-    pub(crate) fn archive(
-        &mut self,
-        keys: &Keys<'_>,
-        prefix: &Prefix,
-        staged: &mut Writes,
-        counter: u64,
-    ) -> Result<bool, StorageError> {
-        let Some(image) = self.image(keys, prefix, counter)? else {
-            return Ok(false);
-        };
-        staged.put(prefix.archived(counter), Value::String(image).encode());
-        self.meta.archived += 1;
         Ok(true)
     }
 
@@ -953,7 +886,6 @@ impl Text {
         let text = if self.meta.dirty {
             let canonical = self.copy_text(keys)?;
             if canonical != self.view.content.text {
-                self.divergences += 1;
                 self.rebuilt = true;
             }
             canonical
@@ -1017,7 +949,7 @@ impl Text {
             // The deployment's write for a record of this replica it answered Head: the record,
             // shown as written until now, leaves for it.
             if let (Some(writer), Some((of, counter))) = (author, entry.head_of) {
-                if of == writer && self.archive(keys, prefix, &mut page, counter)? {
+                if of == writer && self.records.pending(counter).is_some() {
                     own.push(counter);
                     self.leave(prefix, &mut page, counter);
                 }

@@ -16,8 +16,8 @@ const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
 const text = makeFunctionReference<"query">("notes:text");
 const push = makeFunctionReference<"mutation">("embedded:push");
-const stats = makeFunctionReference<"query">("proto:stats");
-const disclose = makeFunctionReference<"query">("proto:disclose");
+const stats = makeFunctionReference<"query">("sequencer:stats");
+const disclose = makeFunctionReference<"query">("sequencer:disclose");
 
 /** Characters each rewrite holds at least: past `copyRebase`'s span bytes, as `drain-text`'s. */
 const BULK = 4096;

@@ -759,13 +759,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         }>,
         Name
       >;
-      seed: FunctionReference<
-        "mutation",
-        "internal",
-        { chars: number; field: string; run: number },
-        { count: number; pages: number },
-        Name
-      >;
       stats: FunctionReference<
         "query",
         "internal",

@@ -77,31 +77,6 @@ impl Held {
         }
     }
 
-    pub(crate) fn canonical(&self, keys: &Keys<'_>) -> Result<Value, StorageError> {
-        Ok(match self {
-            Self::Text(text) => Value::String(text.canonical(keys)?),
-            Self::Whole(whole) => whole.canonical(),
-        })
-    }
-
-    pub(crate) fn root(&self) -> [u8; 32] {
-        match self {
-            Self::Text(text) => text.root(),
-            Self::Whole(whole) => whole.root(),
-        }
-    }
-
-    /// The elements a text holds, or a value's top-level items.
-    pub(crate) fn len(&self) -> usize {
-        match self {
-            Self::Text(text) => text.len(),
-            Self::Whole(whole) => match whole.overlay() {
-                Value::Array(items) => items.len(),
-                _ => 0,
-            },
-        }
-    }
-
     /// The handler's write of `written` on the device, kept as pending record `counter`:
     /// answers its edits, none when it equals the overlay.
     #[expect(clippy::too_many_arguments, reason = "an authoring's whole place")]
@@ -152,8 +127,8 @@ impl Held {
             .collect()
     }
 
-    /// A record that settled without merging: its after-image archived. Answers whether it was
-    /// pending here.
+    /// A record that settled without merging leaves the field's pending set. Answers whether it
+    /// was pending here.
     pub(crate) fn refuse(
         &mut self,
         keys: &Keys<'_>,
@@ -239,13 +214,6 @@ impl Held {
                 (before != Some(after.as_str())).then_some(Moved::Whole(after))
             }
             Self::Whole(_) => None,
-        }
-    }
-
-    pub(crate) fn divergences(&self) -> u64 {
-        match self {
-            Self::Text(text) => text.divergences,
-            Self::Whole(_) => 0,
         }
     }
 }

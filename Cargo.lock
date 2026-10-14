@@ -1520,18 +1520,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "proto"
-version = "0.0.0"
-dependencies = [
- "base64",
- "heap",
- "sequence",
- "serde_json",
- "storage",
- "value",
-]
-
-[[package]]
 name = "psm"
 version = "0.1.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"

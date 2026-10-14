@@ -1,12 +1,12 @@
 //! Model A for one text field, end to end over the walker, to check that the paths a sequenced
 //! field replays its events by agree: the deployment's `B` (rendered back from the writer's
-//! branch, as `sequence/proto/push.ts` reads it) and its sequencing merge, each device's view
-//! (`Branch::merge`, incremental, as `crates/proto`'s device holds it) against a fresh merge, and
+//! branch, as `sequence/text/push.ts` reads it) and its sequencing merge, each device's view
+//! (`Branch::merge`, incremental, as the device's field store holds it) against a fresh merge, and
 //! each record's after-image rendered back at settlement against the text the device wrote.
 //!
 //! The deployment keeps one log per pushing writer as `push.ts`'s `Logs` does: every other
 //! writer's entry its canonical ops in seq order, the writer's own entries as authored at their
-//! bases, the pushed record last. A device keeps one log as `crates/proto` does: its own records
+//! bases, the pushed record last. A device keeps one log as its field store does: its own records
 //! as authored, and every other writer's entry, appended as the feed answers, its canonical ops on
 //! the canonical frontier; once nothing is pending it drops its events and stands on the canonical
 //! text. It ranks concurrent insertions into one gap as the deployment does (`Ranked`): another
@@ -100,7 +100,7 @@ fn append(log: &mut Log<char>, parents: &[Lv], edits: Vec<Edit<char>>) -> Option
     last
 }
 
-/// The device's log and the place each of its own records ranks at, as `crates/proto`'s `Ranked`.
+/// The device's log and the place each of its own records ranks at.
 #[derive(Default)]
 struct Ranked {
     log: Log<char>,

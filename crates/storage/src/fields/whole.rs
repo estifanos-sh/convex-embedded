@@ -150,14 +150,6 @@ impl Whole {
         self.view.render(&[])
     }
 
-    pub(crate) fn canonical(&self) -> Value {
-        self.canonical.render(&[])
-    }
-
-    pub(crate) fn root(&self) -> [u8; 32] {
-        Pager::default().root(&self.canonical)
-    }
-
     /// The root of the view a record authored now stands on (§4.4): the overlay's visible root.
     pub(crate) fn view(&mut self) -> [u8; 32] {
         let root = match self.touched.take() {
@@ -365,48 +357,9 @@ impl Whole {
         Ok(Some(edits))
     }
 
-    /// The field as the device rendered it right after record `counter`'s write: the canonical
-    /// state it was authored on, with every record that stood in the overlay then and its own
-    /// write folded in, whether or not those records have settled or been doomed since.
-    fn image(&self, writer: Option<Writer>, counter: u64) -> Result<Value, StorageError> {
-        let record = self
-            .records
-            .get(counter)
-            .ok_or_else(|| broken("a record's after-image"))?;
-        let mut records: Vec<(u64, &Pending)> = self
-            .records
-            .all()
-            .take_while(|(held, _)| *held < counter)
-            .filter(|(_, held)| held.stood(record.authored))
-            .collect();
-        records.push((counter, record));
-        Ok(self
-            .fold(writer, Some(record.base), &records)?
-            .0
-            .render(&[]))
-    }
-
-    /// Archives pending record `counter`'s after-image (§2.7). Answers whether it was pending
-    /// here.
-    fn archive(
-        &mut self,
-        prefix: &Prefix,
-        staged: &mut Writes,
-        writer: Option<Writer>,
-        counter: u64,
-    ) -> Result<bool, StorageError> {
-        if self.records.pending(counter).is_none() {
-            return Ok(false);
-        }
-        let image = self.image(writer, counter)?;
-        staged.put(prefix.archived(counter), image.encode());
-        self.meta.archived += 1;
-        Ok(true)
-    }
-
-    /// A record that settled without merging: its after-image archived, and, when it stood in
-    /// the overlay, every pending record authored after it doomed, since each stood on its
-    /// prediction. Answers whether it was pending here.
+    /// A record that settled without merging: when it stood in the overlay, every pending record
+    /// authored after it doomed, since each stood on its prediction. Answers whether it was
+    /// pending here.
     pub(crate) fn refuse(
         &mut self,
         prefix: &Prefix,
@@ -418,7 +371,6 @@ impl Whole {
             return Ok(false);
         };
         let live = record.doomed.is_none();
-        let image = self.image(writer, counter)?;
         let tick = self.tick();
         self.records.update(prefix, staged, counter, &mut |held| {
             held.settled = Some(tick);
@@ -435,8 +387,6 @@ impl Whole {
                     .update(prefix, staged, held, &mut |held| held.doomed = Some(tick));
             }
         }
-        staged.put(prefix.archived(counter), image.encode());
-        self.meta.archived += 1;
         self.forget(prefix, staged);
         self.refresh(writer)?;
         Ok(true)
@@ -645,7 +595,7 @@ impl Whole {
                         .bases
                         .contains_key(&written.base)
                         .then(|| written.clone());
-                    if self.archive(prefix, staged, author, counter)? {
+                    if self.records.pending(counter).is_some() {
                         own.push(counter);
                         let tick = self.tick();
                         self.records.update(prefix, staged, counter, &mut |held| {

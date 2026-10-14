@@ -181,7 +181,7 @@ const kindsEdit = makeFunctionReference<"mutation">("kinds:edit");
 const kindsGet = makeFunctionReference<"query">("kinds:get");
 const kindsArchive = makeFunctionReference<"query">("kinds:archive");
 const kindsNotes = makeFunctionReference<"query">("kinds:notes");
-const unpin = makeFunctionReference<"mutation">("proto:unpin");
+const unpin = makeFunctionReference<"mutation">("sequencer:unpin");
 
 /** The first marker; device d's keystroke k types `MARKS + d * operations + k`. */
 const MARKS = 0x4e00;

@@ -20,7 +20,6 @@ mod whole;
 mod writes;
 
 use sequence::{Kind, Record, Writer};
-use value::Value;
 
 use crate::store::FieldAt;
 
@@ -111,18 +110,4 @@ pub struct Replica {
     pub clock: u64,
     pub base: u64,
     pub reclaimed: Option<u64>,
-}
-
-/// A field as the device holds it, for a check against the deployment: the overlay, the
-/// canonical value and root, the seq, the pending records, the repairs its drains made, and the
-/// after-images it archived, oldest first.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Shown {
-    pub overlay: Value,
-    pub canonical: Value,
-    pub root: [u8; 32],
-    pub seq: u64,
-    pub pending: usize,
-    pub divergences: u64,
-    pub archive: Vec<Value>,
 }

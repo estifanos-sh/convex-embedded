@@ -53,10 +53,6 @@ impl Records {
         failed.map_or(Ok(records), Err)
     }
 
-    pub(crate) fn get(&self, counter: u64) -> Option<&Pending> {
-        self.held.get(&counter)
-    }
-
     /// Record `counter`, when it is pending.
     pub(crate) fn pending(&self, counter: u64) -> Option<&Pending> {
         self.held.get(&counter).filter(|record| record.pending())

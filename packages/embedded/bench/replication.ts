@@ -33,7 +33,7 @@ import { Wire } from "./linear/wire";
  * - `keystrokes`: the device types `operations` keystrokes into one note already holding as many
  *   characters as the scale names, each awaited until the
  *   deployment's own subscription shows it (its push latency); the device's socket bytes are
- *   counted. Protocol v19's prototype runs the same keystrokes (`bench/proto.ts`).
+ *   counted.
  * - `text-catch-up`: the device goes offline holding one note, the second client types
  *   `operations` keystrokes into it, and the device comes back; timed until it shows them all.
  *

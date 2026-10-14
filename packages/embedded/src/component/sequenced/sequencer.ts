@@ -43,7 +43,7 @@ export class Sequencer {
       if (floor - 1 < doc.floor)
         throw new EmbeddedInvariantError("sequencer: a queued record's branch below the log");
       const before = await rows.at(floor - 1);
-      const length = before?.length ?? (floor - 1 === 0 ? doc.initial : undefined);
+      const length = before?.length ?? (floor - 1 === 0 ? 0 : undefined);
       if (length === undefined) throw new EmbeddedInvariantError("sequencer: a branch's length");
       branch = { length, logged: await rows.since(floor - 1), floor };
     }

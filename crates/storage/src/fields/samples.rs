@@ -74,11 +74,6 @@ impl Samples {
             Table::FieldMeta => Self::metas(keys),
             Table::FieldEvents => Self::events(keys),
             Table::FieldPages | Table::FieldCopy => Self::pages(keys, table),
-            Table::FieldArchive => {
-                let prefix = Self::prefix(keys, "body")?;
-                keys.write(prefix.archived(3), Value::String("é".to_owned()).encode());
-                Ok(())
-            }
             Table::FieldRecords => Self::record(keys),
             Table::FieldPending => Self::pending(keys),
             Table::FieldState | Table::FieldRows | Table::FieldBases => Self::whole(keys, table),
@@ -114,7 +109,6 @@ impl Samples {
                 meta.seq = 7;
                 meta.due = 7;
                 meta.ready = true;
-                meta.archived = 1;
                 meta.generation = 2;
                 meta.tick = 8;
                 meta.next = 5;
