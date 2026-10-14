@@ -73,6 +73,10 @@ export class Base {
   readonly #folds = new Map<string, Fold>();
   /** Each field's pager, kept beside the state its folds carry on, so a root rehashes changes. */
   readonly #pagers = new Map<string, Pager>();
+  /** The record rows read so far, by writer, counter and field. */
+  readonly #held = new Map<string, Doc<"records">>();
+  /** The counters whose rows `#held` holds, by counter and writer. */
+  readonly #read = new Set<string>();
 
   constructor(
     private readonly db: QueryCtx["db"],
@@ -262,7 +266,9 @@ export class Base {
   /**
    * The writer's settled writes of `field` under each of `pending` the batch does not hold, by
    * position: merged as authored, or the Head the deployment wrote for it, as its record row holds
-   * it. They are read in one range of the writer's records, never one read a counter.
+   * it. A counter's rows, every field's, are read once for every field this `Base` reads, in one
+   * range per run of consecutive counters, so the reads cost the pending records, never the
+   * records times the fields they write.
    */
   async #records(
     writer: Uint8Array,
@@ -270,20 +276,30 @@ export class Base {
     pending: readonly number[],
     batch: ReadonlyMap<string, Batched>,
   ): Promise<(Doc<"records"> | undefined)[]> {
-    const wanted = pending.filter((counter) => !batch.has(batchedKey(counter, field)));
-    if (wanted.length === 0) return pending.map(() => undefined);
-    const held = new Map<number, Doc<"records">>();
-    for await (const record of this.db
-      .query("records")
-      .withIndex("by_hex_and_counter_and_field", (q) =>
-        q
-          .eq("hex", new Writer(writer).hex)
-          .gte("counter", Math.min(...wanted))
-          .lte("counter", Math.max(...wanted)),
-      ))
-      if (record.field === field) held.set(record.counter, record);
+    const hex = new Writer(writer).hex;
+    const unread = pending
+      .filter(
+        (counter) =>
+          !batch.has(batchedKey(counter, field)) && !this.#read.has(batchedKey(counter, hex)),
+      )
+      .sort((a, b) => a - b);
+    for (let at = 0; at < unread.length;) {
+      const low = unread[at] as number;
+      let high = low;
+      while (unread[at + 1] === high + 1) high = unread[++at] as number;
+      at++;
+      for await (const record of this.db
+        .query("records")
+        .withIndex("by_hex_and_counter_and_field", (q) =>
+          q.eq("hex", hex).gte("counter", low).lte("counter", high),
+        ))
+        this.#held.set(`${hex}\u0000${batchedKey(record.counter, record.field)}`, record);
+      for (let counter = low; counter <= high; counter++) this.#read.add(batchedKey(counter, hex));
+    }
     return pending.map((counter) =>
-      batch.has(batchedKey(counter, field)) ? undefined : held.get(counter),
+      batch.has(batchedKey(counter, field))
+        ? undefined
+        : this.#held.get(`${hex}\u0000${batchedKey(counter, field)}`),
     );
   }
 
@@ -329,9 +345,9 @@ export class Base {
     const canonical = rooted
       ? await Base.canonical(rows, at, () => Digest.text(undefined))
       : undefined;
-    for (const [at, counter] of pending.entries()) {
+    for (const [index, counter] of pending.entries()) {
       const batched = batch.get(batchedKey(counter, field));
-      const record = held[at];
+      const record = held[index];
       if (settled.has(counter)) continue;
       if (batched !== undefined) {
         if (batched.kind === "text") records.push(batched.pending);
@@ -356,11 +372,16 @@ export class Base {
         pieces: new Pieces(scalars(text)),
         canonical,
       };
-    // A record standing below the oldest seq the copy keeps stands, on the branch, on the state
-    // there, as the deployment's view clamps it.
-    const standing = records.map((record) => ({ ...record, base: Math.max(record.base, at) }));
-    const from = Math.min(...standing.map((record) => record.base));
-    const floor = Push.floor(writer, from, await rows.since(from), at);
+    // Each record stands on its own base, as its device's overlay holds it; only where the copy no
+    // longer keeps the base (`at` past it) does a record standing below `at` stand, on the branch,
+    // on the state there, as the deployment's view clamps it.
+    const kept = at > base ? at : 0;
+    const standing = records.map((record) => ({ ...record, base: Math.max(record.base, kept) }));
+    const floor = await rows.floor(
+      writer,
+      Math.min(at, ...standing.map((record) => record.base)),
+      kept,
+    );
     let length: number | undefined;
     if (floor - 1 === at) length = scalars(text);
     else if (floor - 1 === 0) length = scalars((await new Copy(db, field).text(0)) ?? "");
