@@ -329,8 +329,6 @@ export async function invokeQueryCapture(
   rows: QueryRow[];
   reads: Read[];
   refused?: string;
-  /** Whether the refusal is the run crossing the limits it was handed. */
-  limited?: boolean;
   start?: Start;
   measured?: Measured;
 }> {
@@ -356,14 +354,7 @@ export async function invokeQueryCapture(
     throw ineligibleQuery(`EMBEDDED_QUERY_INELIGIBLE: ${result.reason}.`);
   }
   if (result.embeddedResult === "refused") {
-    const limited = record(result.data)?.refusal === "limitExceeded";
-    return {
-      result: null,
-      rows: [],
-      reads: result.reads,
-      refused: result.message,
-      ...(limited ? { limited } : {}),
-    };
+    return { result: null, rows: [], reads: result.reads, refused: result.message };
   }
   return {
     result: result.result,

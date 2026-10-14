@@ -204,8 +204,6 @@ interface Run {
   isDone: boolean;
   /** The handler's error, when it threw. */
   refused?: string;
-  /** Whether it threw for crossing the limits a run is handed (`PAGE_LIMITS`). */
-  limited?: boolean;
   /** Where the span's boundary resolved to, when the run resolved one. */
   start?: Start;
   /** Its rows up to the boundary it measured, when it measured one. */
@@ -343,18 +341,10 @@ export class Page {
       end: undefined,
       ...(boundary === undefined ? {} : { boundary }),
     };
-    const ended =
-      request.end === undefined || typeof numItems !== "number"
-        ? undefined
-        : await this.ended(ctx, span, request.end, numItems);
-    const pieces = await this.tile(
-      ctx,
-      ended ?? span,
-      ended === undefined && typeof numItems === "number" ? numItems : undefined,
-      // A pinned page may already be far longer than its count: it opens as a re-run tiles it.
-      ended === undefined ? OPEN_PIECES : MAX_PIECES,
-    );
-    return pieces;
+    const pin = typeof numItems === "number" ? request.end : undefined;
+    // A page pinned at the range's end reads to it, whatever its count.
+    const count = pin === null || typeof numItems !== "number" ? undefined : numItems;
+    return await this.tile(ctx, span, count, OPEN_PIECES, pin ?? undefined);
   }
 
   /** Each piece's answer, named by `ids` in order; the first names what the page no longer holds. */
@@ -487,20 +477,24 @@ export class Page {
   /**
    * The pieces `span` is held in, `rows` long when a count bounds it: it is read `PAGE_ROWS` at a
    * time from its start, each run a piece, until a run reaches its end (the count, the range's
-   * end, or the pinned end it may read past); the runs that fit twice `PAGE_ROWS` with that last
-   * one are run again as one final piece, pinned where the span ends. A span longer than `budget`
+   * end, the pinned end it may read past, or the row `pin` names, which each run counts its rows
+   * up to); the runs that fit twice `PAGE_ROWS` with that last one are run again as one final
+   * piece, pinned where the span ends. A run that holds the pin's row before its last is read
+   * again to exactly it, and a pin no run can count to (the handler refuses to, or it stands
+   * before the span) bounds nothing: the span is held by its count. A span longer than `budget`
    * pieces holds `budget` of them and leaves the rest as one pending page, owing what is left of
-   * the count. Each row is read at most three
-   * times and no run starts before the span does, so a tiling costs what it covers.
+   * the count. Each row is read at most twice, but for the run read again to the pin's row, and
+   * no run starts before the span does, so a tiling costs what it covers.
    */
   private async tile(
     ctx: Reader,
     span: Span,
     rows: number | undefined,
     budget: number,
+    pin?: Boundary,
   ): Promise<Array<{ input: PageInput; run?: Run }>> {
     return await Promise.all(
-      (await this.pieces(ctx, span, rows, budget)).map(async (piece) =>
+      (await this.pieces(ctx, span, rows, budget, pin)).map(async (piece) =>
         "input" in piece
           ? piece
           : { input: await this.piece(piece.span, piece.run, piece.endCursor), run: piece.run },
@@ -514,44 +508,46 @@ export class Page {
     span: Span,
     rows: number | undefined,
     budget: number,
+    pin: Boundary | undefined,
   ): Promise<Array<Tiled | { input: PageInput }>> {
     const runs: Array<{ span: Span; run: Run }> = [];
     let at: Span = { ...span, end: undefined };
     let left = rows;
     let last: Run | undefined;
+    let pinned = pin;
+    let found: Span["end"];
     const asked = record(span.args.paginationOpts)?.numItems;
-    let size = typeof asked === "number" ? Math.min(asked, PAGE_ROWS) : PAGE_ROWS;
-    // The rows a final piece may hold: twice a run's, until a run past the limits a run is handed
-    // halves the runs, and then one run's, which is all such rows were measured to fit.
-    let merges = 2 * PAGE_ROWS;
+    const size = typeof asked === "number" ? Math.min(asked, PAGE_ROWS) : PAGE_ROWS;
     const meter = new Meter(ctx);
     let before = await meter.used();
     let most: Partial<Usage> = {};
-    if (span.end !== undefined) {
-      // A pinned span that still fits one piece is the pinned run the probes below would end in,
-      // so it runs alone; one that grew past a piece, or crossed a limit, is probed as before.
-      const run = await this.run(ctx, span, undefined);
-      if (run.refused === undefined && run.count <= Math.min(2 * PAGE_ROWS, budget * size)) {
-        return [{ span, run, endCursor: span.end.endCursor }];
-      }
-    }
     for (;;) {
-      const numItems = left === undefined ? size : Math.min(left, size);
-      const run = await this.run(ctx, at, numItems);
+      const numItems = left === undefined || pinned !== undefined ? size : Math.min(left, size);
+      const run = await this.run(ctx, at, numItems, { measure: pinned });
       const after = await meter.used();
       most = Meter.most(most, before, after);
       before = after;
-      // Rows too costly for a run of this many are read in runs of half as many, while the
-      // transaction holds another run as costly as any so far; past that, the first run stands
-      // refused and any later one leaves the rest pending.
-      if (run.limited === true && numItems > 1) {
-        if (await meter.reserve(Meter.plus(most, Meter.CALL))) {
-          size = Math.ceil(numItems / 2);
-          merges = size;
-          continue;
+      if (pinned !== undefined) {
+        const { measured } = run;
+        if (measured === undefined || run.refused !== undefined) pinned = undefined;
+        else if (measured.reached || measured.rows < run.count) {
+          const previous = measured.rows === 0 ? runs.pop() : undefined;
+          const ending =
+            previous?.run ??
+            (measured.rows === 0
+              ? undefined
+              : measured.rows === run.count
+                ? run
+                : await this.run(ctx, at, measured.rows));
+          found = ending === undefined ? undefined : Page.ending(ending);
+          if (found !== undefined && ending !== undefined) {
+            if (previous !== undefined) at = previous.span;
+            last = ending;
+            break;
+          }
+          if (previous !== undefined) runs.push(previous);
+          pinned = undefined;
         }
-        if (runs.length === 0) last = run;
-        break;
       }
       const { paged, continueCursor } = run;
       if (
@@ -560,7 +556,7 @@ export class Page {
         run.refused !== undefined ||
         run.isDone ||
         run.count === 0 ||
-        (left !== undefined && run.count >= left) ||
+        (pinned === undefined && left !== undefined && run.count >= left) ||
         (span.end !== undefined && Page.reaches(paged, span.end))
       ) {
         last = run;
@@ -588,6 +584,7 @@ export class Page {
     }
     const exact =
       span.end === undefined &&
+      found === undefined &&
       (last.paged === undefined ||
         last.continueCursor === null ||
         last.refused !== undefined ||
@@ -595,13 +592,14 @@ export class Page {
         (left !== undefined && last.count >= left));
     let tail = runs.length;
     let rest = last.count;
-    while (tail > 0 && rest + (runs[tail - 1]?.run.count ?? 0) <= merges) {
+    while (tail > 0 && rest + (runs[tail - 1]?.run.count ?? 0) <= 2 * PAGE_ROWS) {
       tail -= 1;
       rest += runs[tail]?.run.count ?? 0;
     }
     const { paged, continueCursor, isDone } = last;
     const end =
       span.end ??
+      found ??
       (!exact || isDone || paged === undefined || continueCursor === null
         ? undefined
         : {
@@ -613,7 +611,7 @@ export class Page {
     if (end === undefined || (exact && tail === runs.length)) {
       // A tail that reaches the range's end has no end to pin, so it merges only into one run the
       // device's own `numItems` reads to that end; otherwise its pieces stay as they were read.
-      const most = Math.min(merges + 1, typeof asked === "number" ? asked : Infinity);
+      const most = Math.min(2 * PAGE_ROWS + 1, typeof asked === "number" ? asked : Infinity);
       if (tail < runs.length && rest <= most) {
         const merged = runs[tail]?.span ?? at;
         const final = await this.run(ctx, merged, most);
@@ -629,41 +627,13 @@ export class Page {
     return [...head, { span: merged, run: final, endCursor: end.endCursor }];
   }
 
-  /**
-   * `span` pinned where the device pinned its page: read to the range's end for `null`, else
-   * ending past `end`'s row. The rows up to it are counted in runs of the page's own `numItems`
-   * from the span's start, each continuing where the last ended, and the run that reaches the row
-   * is read again to exactly it: no run asks the query for more rows than the device did.
-   * `undefined` when nothing can pin it there (the handler refuses), and the page opens by its
-   * count.
-   */
-  private async ended(
-    ctx: Reader,
-    span: Span,
-    end: Boundary | null,
-    numItems: number,
-  ): Promise<Span | undefined> {
-    if (end === null) return span;
-    let at = span;
-    let before: Run | undefined;
-    for (;;) {
-      const run = await this.run(ctx, at, numItems, { measure: end });
-      const { measured, paged, continueCursor } = run;
-      if (measured === undefined || run.refused !== undefined) return undefined;
-      if (measured.rows === 0) break;
-      if (measured.reached || measured.rows < run.count) {
-        before = measured.rows === run.count ? run : await this.run(ctx, at, measured.rows);
-        break;
-      }
-      if (paged === undefined || continueCursor === null) return undefined;
-      before = run;
-      at = { ...at, cursor: continueCursor, order: paged.order, near: paged.edge ?? undefined };
-    }
-    if (before?.paged === undefined || before.continueCursor === null) return undefined;
-    if (before.refused !== undefined) return undefined;
-    const { paged } = before;
+  /** The end a run that stops at a pinned row gives a span: past its last row. */
+  private static ending(run: Run): Span["end"] {
+    const { paged, continueCursor } = run;
+    if (paged === undefined || continueCursor === null || run.refused !== undefined)
+      return undefined;
     const far = paged.order === "asc" ? paged.hi : paged.lo;
-    return { ...span, end: { endCursor: before.continueCursor, far, edge: paged.edge } };
+    return { endCursor: continueCursor, far, edge: paged.edge };
   }
 
   /** Whether a run from inside a pinned span read to its end, or past it. */
@@ -788,7 +758,7 @@ export class Page {
                 : { endCursor: StartCursor.decode(span.end.endCursor).cursor }),
             },
           };
-    const { rows, reads, refused, limited, start, measured, ...ran } = await invokeQueryCapture(
+    const { rows, reads, refused, start, measured, ...ran } = await invokeQueryCapture(
       ctx,
       this.installation.component,
       span.query,
@@ -862,7 +832,6 @@ export class Page {
       continueCursor,
       isDone,
       ...(refused === undefined ? {} : { refused }),
-      ...(limited === true ? { limited } : {}),
       ...(start === undefined ? {} : { start }),
       ...(measured === undefined ? {} : { measured }),
     };
