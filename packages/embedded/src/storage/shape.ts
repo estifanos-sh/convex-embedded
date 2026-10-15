@@ -15,6 +15,7 @@ import type {
   DocAnswer,
   DocPage,
   DocRead,
+  DocWrite,
   IdMapping,
   MergeFieldDef,
   PlanRead,
@@ -151,9 +152,9 @@ export function decodeRows(
 
 // The writer stages only data `data()` checked as a Convex object, marking a pending commit
 // timestamp in it, so a staged write's data is one and is not walked again to commit it.
-function staged(data: Record<string, unknown>): ConvexValue;
-function staged(data: Record<string, unknown>): unknown {
-  return data;
+function staged(write: DocWrite): Call.DocWrite;
+function staged(write: DocWrite): unknown {
+  return write;
 }
 
 /** Document data checked as a Convex object; the artifact bounds its size. */
@@ -383,27 +384,19 @@ export function encodeBatch(batch: WriteBatch): {
   let pending = batch.pendingCommitTs === true;
   // A collaborative field a mutation writes travels as its field write; the store keeps none in
   // a row.
-  const written = new Map<string, string[]>();
+  const written = new Map<string, Map<string, string[]>>();
   for (const write of batch.fieldWrites ?? []) {
-    const key = `${write.table}\u0000${write.id}`;
-    const fields = written.get(key);
-    if (fields === undefined) written.set(key, [write.field]);
+    let rows = written.get(write.table);
+    if (rows === undefined) written.set(write.table, (rows = new Map()));
+    const fields = rows.get(write.id);
+    if (fields === undefined) rows.set(write.id, [write.field]);
     else fields.push(write.field);
   }
   const shape: Call.WriteBatch = {
-    docWrites: batch.docWrites.map((docWrite) => {
-      const write: Call.DocWrite = {
-        table: docWrite.table,
-        id: docWrite.id,
-        data: staged(without(docWrite.data, written.get(`${docWrite.table}\u0000${docWrite.id}`))),
-        creationTime: docWrite.creationTime,
-        ...(docWrite.insert === true ? { insert: true } : {}),
-      };
-      if (docWrite.pendingCommitTs === true) {
-        pending = true;
-        write.pendingCommitTs = true;
-      }
-      return write;
+    docWrites: batch.docWrites.map((write) => {
+      pending ||= write.pendingCommitTs === true;
+      const fields = written.get(write.table)?.get(write.id);
+      return staged(fields === undefined ? write : { ...write, data: without(write.data, fields) });
     }),
     deletes: batch.deletes,
     fieldWrites: batch.fieldWrites ?? [],
@@ -421,9 +414,9 @@ export function encodeBatch(batch: WriteBatch): {
 /** `data` without the top-level `fields`, copied only when it holds one. */
 function without(
   data: Record<string, unknown>,
-  fields: readonly string[] | undefined,
+  fields: readonly string[],
 ): Record<string, unknown> {
-  if (fields === undefined || !fields.some((field) => Object.hasOwn(data, field))) return data;
+  if (!fields.some((field) => Object.hasOwn(data, field))) return data;
   const kept: Record<string, unknown> = {};
   for (const key of Object.keys(data))
     if (!fields.includes(key)) RuntimeValue.put(kept, key, data[key]);
