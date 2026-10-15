@@ -1,0 +1,558 @@
+//! The deployment the device harness runs against, in process, on the v2 engine: the head and every
+//! version, the log, each record as its writer's in-flight records fold it for a later `B`, and
+//! the deployment's half of a record's settlement: its run compiled on `B` and compared with the
+//! device's edits (model A), placed as written or as a Head. Collection drops and purges by the
+//! tombstone rule (§8.2) under a floor of the pins it was told.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use sequence::v2::{
+    self, EditForm, Hashes, Memory, Mint, Nodes, OpForm, Placing, Roots, Text, TextEdit, FOLD,
+};
+use sequence::{Answer, Change, Diff, Entry, Id, Own, Writer};
+
+/// What a device's handler does: delete `remove` scalars at `rank` and insert `text` there, on
+/// whatever value it reads.
+#[derive(Clone, Debug)]
+pub(crate) struct Intent {
+    pub(crate) rank: usize,
+    pub(crate) remove: usize,
+    pub(crate) text: String,
+    /// What the device's handler read.
+    pub(crate) seen: String,
+}
+
+impl Intent {
+    pub(crate) fn apply(&self, value: &str) -> String {
+        let chars: Vec<char> = value.chars().collect();
+        let at = self.rank.min(chars.len());
+        let end = (at + self.remove).min(chars.len());
+        let mut out: String = chars[..at].iter().collect();
+        out.push_str(&self.text);
+        out.extend(&chars[end..]);
+        out
+    }
+}
+
+struct Folded {
+    base: u64,
+    pin: u64,
+    seq: u64,
+    edits: Vec<TextEdit>,
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct Counts {
+    pub(crate) records: u64,
+    pub(crate) merged: u64,
+    pub(crate) heads: u64,
+    /// Records whose device resolution differed from the deployment's on its `B`.
+    pub(crate) differ: u64,
+    pub(crate) errors: u64,
+    pub(crate) first: Option<String>,
+    pub(crate) drops: u64,
+    pub(crate) purges: u64,
+    /// Records whose edits named a dropped or purged id when pushed, by whether their writer's
+    /// pin held the floor.
+    pub(crate) named_pinned: u64,
+    pub(crate) named_pinned_merged: u64,
+    pub(crate) named_unpinned: u64,
+    pub(crate) named_unpinned_headed: u64,
+    pub(crate) held_max: usize,
+}
+
+impl Counts {
+    pub(crate) fn fail(&mut self, what: String) {
+        self.errors += 1;
+        if self.first.is_none() {
+            self.first = Some(what);
+        }
+    }
+}
+
+/// A snapshot as `open` and `read` answer it: its seq, its items, its tops, its root and the
+/// records of the opener's writer it holds.
+pub(crate) type Snapshot = (u64, Vec<Vec<u8>>, Vec<u8>, [u8; 32], Vec<u64>);
+
+pub(crate) struct Deployment {
+    pub(crate) head: Text,
+    pub(crate) seq: u64,
+    versions: BTreeMap<u64, Text>,
+    pub(crate) log: Vec<Entry>,
+    pub(crate) heads: BTreeMap<u64, Own>,
+    records: BTreeMap<(Writer, u64), Folded>,
+    /// A fresh writer's earlier writers, whose records and overrides its `B` reads as its own.
+    aliases: HashMap<Writer, Vec<Writer>>,
+    /// The pins the floor is taken over, by writer.
+    pub(crate) pins: HashMap<Writer, u64>,
+    /// The bases of the entries placed, by seq.
+    bases: BTreeMap<u64, u64>,
+    pub(crate) counts: Counts,
+    /// Every snapshot's pages: a page a version shares with an earlier snapshot keeps its row.
+    memory: Memory,
+}
+
+const DEPLOYMENT: Writer = Writer([2; 17]);
+
+fn text_edits(edits: &[v2::Edit]) -> Vec<TextEdit> {
+    edits
+        .iter()
+        .filter_map(|edit| match &edit.form {
+            EditForm::Text(edit) => Some(edit.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn named(edit: &TextEdit) -> Vec<Id> {
+    match edit {
+        TextEdit::Insert { left, right, .. } => left.iter().chain(right.iter()).copied().collect(),
+        TextEdit::Delete(range) => vec![range.first, range.last],
+    }
+}
+
+impl Deployment {
+    pub(crate) fn new() -> Self {
+        let mut versions = BTreeMap::new();
+        versions.insert(0, Text::new(0));
+        Self {
+            head: Text::new(0),
+            seq: 0,
+            versions,
+            log: Vec::new(),
+            heads: BTreeMap::new(),
+            records: BTreeMap::new(),
+            aliases: HashMap::new(),
+            pins: HashMap::new(),
+            bases: BTreeMap::new(),
+            counts: Counts::default(),
+            memory: Memory::new(),
+        }
+    }
+
+    fn writers(&self, writer: Writer) -> Vec<Writer> {
+        let mut out = self.aliases.get(&writer).cloned().unwrap_or_default();
+        out.push(writer);
+        out
+    }
+
+    /// `B` for `writer`'s record at `base`: the version there, its overrides as they stood, its
+    /// earlier writers' runs read as its own, then its records placed past the base folded on.
+    fn base(&self, writer: Writer, base: u64, counter: u64) -> Result<Text, sequence::Error> {
+        let (_, version) = self
+            .versions
+            .range(..=base)
+            .next_back()
+            .ok_or_else(|| sequence::Error::mismatch("no version"))?;
+        let mut text = version.clone();
+        let writers = self.writers(writer);
+        for &from in &writers {
+            if from != writer {
+                text.reattribute(from, writer)?;
+            }
+        }
+        let mut index = 0;
+        for &from in &writers {
+            let end = if from == writer { counter } else { u64::MAX };
+            for ((_, _), folded) in self.records.range((from, 0)..(from, end)) {
+                if folded.seq <= base {
+                    continue;
+                }
+                index += 1;
+                let placing = Placing {
+                    writer,
+                    base: folded.base,
+                    pin: folded.pin,
+                    seq: FOLD + index,
+                    own: true,
+                    names: false,
+                };
+                let mut op = 0;
+                for edit in &folded.edits {
+                    text.place(edit, &placing, &mut op)?;
+                }
+            }
+        }
+        Ok(text)
+    }
+
+    /// The fold index the record itself takes in its `B`.
+    fn after(&self, writer: Writer, base: u64, counter: u64) -> u64 {
+        let mut index = 1;
+        for from in self.writers(writer) {
+            let end = if from == writer { counter } else { u64::MAX };
+            index += self
+                .records
+                .range((from, 0)..(from, end))
+                .filter(|(_, folded)| folded.seq > base)
+                .count() as u64;
+        }
+        index
+    }
+
+    /// The oldest state the deployment keeps, which a record whose pin never landed is read at
+    /// when its base is below it.
+    pub(crate) fn floor(&self) -> u64 {
+        self.pins.values().copied().min().unwrap_or(self.seq)
+    }
+
+    /// One record of `writer` (its wire counter): its run compiled on its `B`, placed as the
+    /// device wrote it when that compile is its edits, else as a Head.
+    #[expect(clippy::too_many_arguments, reason = "one record's whole push")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a record's compile, verdict and placement, end to end"
+    )]
+    pub(crate) fn push(
+        &mut self,
+        writer: Writer,
+        counter: u64,
+        (base, pin): (u64, u64),
+        clock: u64,
+        edits: &[v2::Edit],
+        intent: &Intent,
+        pinned: bool,
+    ) -> Answer {
+        self.counts.records += 1;
+        let edits = text_edits(edits);
+        let seq = self.seq + 1;
+        let read = if pinned { base } else { base.max(self.floor()) };
+        let ids: Vec<Id> = edits.iter().flat_map(named).collect();
+        let names_dropped = ids.iter().any(|id| match self.head.order.locate(id) {
+            Ok(Some(spot)) => spot.run.dropped.is_some(),
+            _ => true,
+        });
+        let compiled = (|| -> Result<(Text, Vec<TextEdit>), sequence::Error> {
+            let mut b = self.base(writer, read, counter)?;
+            let shown = b.render()?;
+            let changes: Vec<Change> = Diff::text_changes(&shown, &intent.apply(&shown));
+            let placing = Placing {
+                writer,
+                base: read,
+                pin,
+                seq: FOLD + self.after(writer, read, counter),
+                own: true,
+                names: false,
+            };
+            let start = b.clone();
+            let mut mint = Mint::new(writer, clock);
+            let resolved = b.resolve(&changes, &placing, &mut mint)?;
+            if resolved == edits && read == base {
+                return Ok((b, resolved));
+            }
+            let mut b = start;
+            let mut mint = Mint::new(Writer::head(writer, counter), 0);
+            let head = b.resolve(&changes, &placing, &mut mint)?;
+            Ok((b, head))
+        })();
+        let (merged, placed_edits) = match compiled {
+            Ok((_, resolved)) => (resolved == edits && read == base, resolved),
+            Err(error) => {
+                self.counts.fail(format!("compile of {counter}: {error}"));
+                (true, edits)
+            }
+        };
+        if names_dropped {
+            if pinned {
+                self.counts.named_pinned += 1;
+                self.counts.named_pinned_merged += u64::from(merged);
+            } else {
+                self.counts.named_unpinned += 1;
+                self.counts.named_unpinned_headed += u64::from(!merged);
+            }
+        }
+        if !merged && pinned {
+            self.counts.differ += 1;
+            self.counts.fail(format!(
+                "record {counter} of {:02x?} at {base} resolved apart",
+                &writer.0[1..4]
+            ));
+        }
+        let placing = Placing {
+            writer,
+            base: read,
+            pin,
+            seq,
+            own: true,
+            names: true,
+        };
+        let mut op = 0;
+        let mut ops = Vec::new();
+        for edit in &placed_edits {
+            match self.head.place(edit, &placing, &mut op) {
+                Ok(placed) => ops.extend(placed.into_iter().map(|placed| v2::Op {
+                    container: 0,
+                    form: OpForm::Text(placed.op),
+                })),
+                Err(error) => self.counts.fail(format!("place {counter}: {error}")),
+            }
+        }
+        let root = self.root();
+        let entry = if merged {
+            self.counts.merged += 1;
+            Entry {
+                seq,
+                writer,
+                counter,
+                head_of: None,
+                root,
+                ops: Vec::new(),
+                resolved: ops,
+            }
+        } else {
+            self.counts.heads += 1;
+            let author = Writer::head(writer, counter);
+            self.heads.insert(
+                seq,
+                Own {
+                    counter,
+                    base: read,
+                    clock: 0,
+                    writer: author,
+                    edits: Vec::new(),
+                    fixes: Vec::new(),
+                    resolved: placed_edits
+                        .iter()
+                        .map(|edit| v2::Edit {
+                            container: 0,
+                            form: EditForm::Text(edit.clone()),
+                        })
+                        .collect(),
+                },
+            );
+            Entry {
+                seq,
+                writer: author,
+                counter: 0,
+                head_of: Some((writer, counter)),
+                root,
+                ops: Vec::new(),
+                resolved: ops,
+            }
+        };
+        self.records.insert(
+            (writer, counter),
+            Folded {
+                base: read,
+                pin,
+                seq,
+                edits: placed_edits,
+            },
+        );
+        self.commit(entry, read);
+        if merged {
+            Answer::Merge { counter }
+        } else {
+            Answer::Head { counter }
+        }
+    }
+
+    fn root(&mut self) -> [u8; 32] {
+        self.head.root(&mut Hashes::default()).unwrap_or([0; 32])
+    }
+
+    fn commit(&mut self, entry: Entry, base: u64) {
+        self.seq = entry.seq;
+        self.bases.insert(entry.seq, base);
+        self.log.push(entry);
+        self.versions.insert(self.seq, self.head.clone());
+        let mut per: HashMap<Writer, usize> = HashMap::new();
+        for held in &self.head.overrides {
+            *per.entry(held.writer).or_default() += 1;
+        }
+        self.counts.held_max = self
+            .counts
+            .held_max
+            .max(per.values().copied().max().unwrap_or(0));
+    }
+
+    /// `writer`'s pin rose to `pin`: its overrides and marks at or below it expire.
+    pub(crate) fn pin(&mut self, writer: Writer, pin: u64, counted: bool) {
+        if counted {
+            self.pins.insert(writer, pin);
+        }
+        if let Err(error) = self.head.expire(writer, pin) {
+            self.counts.fail(format!("expiry: {error}"));
+        }
+    }
+
+    /// The reclaim's answer: the fresh writer takes the old one's frame.
+    pub(crate) fn reclaim(&mut self, from: Writer, to: Writer) {
+        if let Err(error) = self.head.reattribute(from, to) {
+            self.counts.fail(format!("reattribute: {error}"));
+        }
+        let mut earlier = self.aliases.remove(&from).unwrap_or_default();
+        earlier.push(from);
+        self.aliases.insert(to, earlier);
+        if let Some(pin) = self.pins.remove(&from) {
+            self.pins.insert(to, pin);
+        }
+    }
+
+    /// A snapshot served to `writer`'s replica at the head: its pages (each its key and the
+    /// page), the version's tops and root, and the records of the replica's writers it holds.
+    pub(crate) fn snapshot(&mut self, writer: Writer) -> Snapshot {
+        let mine = self.writers(writer);
+        let mut text = self.head.clone();
+        let others: BTreeSet<[u8; 17]> = text
+            .overrides
+            .iter()
+            .map(|held| held.writer.0)
+            .chain(text.marks.iter().map(|mark| mark.writer.0))
+            .filter(|other| !mine.iter().any(|mine| mine.0 == *other))
+            .collect();
+        for other in others {
+            if let Err(error) = text.expire(Writer(other), u64::MAX) {
+                self.counts.fail(format!("snapshot expiry: {error}"));
+            }
+        }
+        let memory = &mut self.memory;
+        memory.stamp(self.seq);
+        let mut hashes = Hashes::default();
+        let roots = text.persist(memory, &mut hashes).unwrap_or_default();
+        let root = text.root(&mut hashes).unwrap_or([0; 32]);
+        let mut pages = Vec::new();
+        let mut keys: Vec<v2::Key> = Vec::new();
+        keys.extend(roots.order.iter().map(|top| top.key.clone()));
+        if let Some(v2::Item {
+            node: v2::Node::Page(key),
+            ..
+        }) = &roots.view
+        {
+            keys.push(key.clone());
+        }
+        while let Some(key) = keys.pop() {
+            let Ok(page) = self.memory.read(&key) else {
+                self.counts.fail("a snapshot page".to_owned());
+                continue;
+            };
+            match &*page {
+                v2::Page::Order(order) => {
+                    if let v2::Body::Branch(children) = &order.body {
+                        keys.extend(children.iter().map(|child| child.key.clone()));
+                    }
+                }
+                v2::Page::View(view) => {
+                    for item in &view.items {
+                        if let v2::Node::Page(key) = &item.node {
+                            keys.push(key.clone());
+                        }
+                    }
+                }
+            }
+            let mut out = value::Writer::new();
+            key.write(&mut out);
+            out.raw(&page.encode());
+            pages.push(out.finish());
+        }
+        let held = self
+            .records
+            .range((writer, 0)..(writer, u64::MAX))
+            .filter(|(_, folded)| folded.seq <= self.seq)
+            .map(|((_, counter), _)| *counter)
+            .collect();
+        (self.seq, pages, Roots::encode(&roots), root, held)
+    }
+
+    /// Drop every tombstone the rule allows at the head, as an entry, then purge every dropped
+    /// run the floor and its `named` watermark have passed, none an override carries or names.
+    pub(crate) fn collect(&mut self) {
+        let floor = self.floor();
+        let low = self
+            .bases
+            .range(floor + 1..)
+            .map(|(_, base)| *base)
+            .min()
+            .unwrap_or(u64::MAX);
+        let Ok(runs) = self.head.order.runs() else {
+            self.counts.fail("runs".to_owned());
+            return;
+        };
+        let mut drops: Vec<(Id, u32)> = Vec::new();
+        for run in &runs {
+            if run.deleted.is_none() || run.dropped.is_some() || run.named > floor {
+                continue;
+            }
+            let mut start: Option<u32> = None;
+            for offset in 0..=run.len {
+                let take = offset < run.len
+                    && run
+                        .deleted_at(offset)
+                        .is_some_and(|deleted| deleted.seq <= floor && deleted.seq <= low);
+                match (take, start) {
+                    (true, None) => start = Some(offset),
+                    (false, Some(from)) => {
+                        drops.push((run.first.add(from), offset - from));
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !drops.is_empty() {
+            let seq = self.seq + 1;
+            for (first, len) in &drops {
+                if let Err(error) = self.head.order.drop_run(first, *len, seq) {
+                    self.counts.fail(format!("drop: {error}"));
+                }
+                self.counts.drops += u64::from(*len);
+            }
+            let root = self.root();
+            let entry = Entry {
+                seq,
+                writer: DEPLOYMENT,
+                counter: 0,
+                head_of: None,
+                root,
+                ops: Vec::new(),
+                resolved: vec![v2::Op {
+                    container: 0,
+                    form: OpForm::Drop(drops),
+                }],
+            };
+            let base = self.seq;
+            self.commit(entry, base);
+        }
+        let mut overridden: HashSet<Id> = HashSet::new();
+        for held in &self.head.overrides {
+            overridden.insert(held.first);
+            if let v2::Under::After(id) = held.under {
+                overridden.insert(id);
+            }
+        }
+        let Ok(runs) = self.head.order.runs() else {
+            return;
+        };
+        for run in runs {
+            let Some(dropped) = run.dropped else { continue };
+            if dropped > floor
+                || run.named > floor
+                || (0..run.len).any(|offset| overridden.contains(&run.first.add(offset)))
+            {
+                continue;
+            }
+            match self.head.order.purge(&run.first, run.len) {
+                Ok(()) => self.counts.purges += 1,
+                Err(error) => self.counts.fail(format!("purge: {error}")),
+            }
+        }
+        self.versions.insert(self.seq, self.head.clone());
+    }
+
+    /// Unexpired overrides of `writer` above `pin`.
+    pub(crate) fn live(&self, writer: Writer, pin: u64) -> usize {
+        self.head
+            .overrides
+            .iter()
+            .filter(|held| held.writer == writer && held.placed.seq > pin)
+            .count()
+    }
+
+    pub(crate) fn tombstones(&self) -> u64 {
+        self.head.order.total() - self.head.order.visible()
+    }
+
+    pub(crate) fn text(&self) -> String {
+        self.head.render().unwrap_or_default()
+    }
+}

@@ -1,0 +1,282 @@
+//! One device: a real store at a path of its own, holding the harness's one text field, driven
+//! through the field store's public receivers as the replication client drives it.
+
+use std::collections::BTreeMap;
+
+use sequence::{Answer, Edits, Kind, Writer};
+use storage::{EmbeddedStore, Fed, Field, FieldAt, MergeFieldDef, MergeFieldKind, StoreSchema};
+use storage::{StorageError, TableDef, TablePlacement, Value};
+
+use super::deployment::{Deployment, Intent};
+
+pub(crate) const TABLE: &str = "notes";
+pub(crate) const ROW: &str = "notes|row";
+pub(crate) const FIELD: &str = "body";
+pub(crate) const NAME: &[u8] = b"notes-row-body";
+
+pub(crate) fn field() -> Field<'static> {
+    Field::new(FieldAt::new(TABLE, ROW, FIELD), NAME, &Kind::Text)
+}
+
+pub(crate) struct Device {
+    pub(crate) path: String,
+    pub(crate) store: EmbeddedStore,
+    pub(crate) writer: Writer,
+    /// What each record's handler did, by the device's counter.
+    pub(crate) intents: BTreeMap<u64, Intent>,
+    /// Records pushed and not yet seen in the feed.
+    pub(crate) inflight: usize,
+    /// Whether the deployment counts this device's pin in its floor.
+    pub(crate) pinned: bool,
+}
+
+fn schema() -> StoreSchema {
+    StoreSchema {
+        hash: "0".repeat(64),
+        tables: vec![TableDef {
+            name: TABLE.to_owned(),
+            placement: TablePlacement::Replicated,
+            columns: Vec::new(),
+            merge_fields: vec![MergeFieldDef {
+                field: FIELD.to_owned(),
+                kind: MergeFieldKind::Text,
+                optional: false,
+                projection: None,
+                shape: None,
+                member: None,
+            }],
+            document: None,
+            indexes: Vec::new(),
+            search_indexes: Vec::new(),
+        }],
+    }
+}
+
+fn writer(store: &EmbeddedStore) -> Result<Writer, StorageError> {
+    Ok(Writer::replica(&value::Hex::encode(&store.replica().id()?)))
+}
+
+impl Device {
+    pub(crate) fn open(path: &str) -> Result<Self, StorageError> {
+        let store = EmbeddedStore::open(path, "selector", "identity")?;
+        store.setup(&schema())?;
+        let writer = writer(&store)?;
+        store.fields().bind(writer)?;
+        store.fields().hold(&field(), 0, Some([1; 16]))?;
+        Ok(Self {
+            path: path.to_owned(),
+            store,
+            writer,
+            intents: BTreeMap::new(),
+            inflight: 0,
+            pinned: true,
+        })
+    }
+
+    /// A store another run wrote, opened as it stands.
+    pub(crate) fn reopened(path: &str) -> Result<Self, StorageError> {
+        let store = EmbeddedStore::open(path, "selector", "identity")?;
+        store.setup(&schema())?;
+        let writer = writer(&store)?;
+        Ok(Self {
+            path: path.to_owned(),
+            store,
+            writer,
+            intents: BTreeMap::new(),
+            inflight: 0,
+            pinned: true,
+        })
+    }
+
+    /// Close the store and open it again from what it committed.
+    pub(crate) fn reopen(&mut self) -> Result<(), StorageError> {
+        self.store.close()?;
+        self.store = EmbeddedStore::open(&self.path, "selector", "identity")?;
+        self.store.setup(&schema())?;
+        Ok(())
+    }
+
+    pub(crate) fn text(&self) -> Result<String, StorageError> {
+        match self.store.fields().read(&field())? {
+            Value::String(text) => Ok(text),
+            _ => Ok(String::new()),
+        }
+    }
+
+    pub(crate) fn seq(&self) -> Result<u64, StorageError> {
+        self.store.fields().seq(&field())
+    }
+
+    /// The handler's write: `intent` on the overlay, authored as the replica's next record.
+    pub(crate) fn write(&mut self, mut intent: Intent) -> Result<bool, StorageError> {
+        let shown = self.text()?;
+        intent.seen.clone_from(&shown);
+        let written = intent.apply(&shown);
+        if written == shown {
+            return Ok(false);
+        }
+        let counter = self.store.fields().replica()?.next;
+        self.store.fields().author(
+            counter,
+            &format!("m:{counter}"),
+            &[(field(), Value::String(written))],
+        )?;
+        self.intents.insert(counter, intent);
+        Ok(true)
+    }
+
+    /// The pin this replica holds the field at: the lowest floor of an unresolved record of it,
+    /// else the seq it holds.
+    pub(crate) fn pin(&self) -> Result<u64, StorageError> {
+        let seq = self.seq()?;
+        Ok(self
+            .store
+            .fields()
+            .records()?
+            .iter()
+            .filter_map(|held| held.floors.first().copied())
+            .min()
+            .unwrap_or(seq))
+    }
+
+    /// Push up to `room` held records, each answered as the deployment settles it.
+    pub(crate) fn push(
+        &mut self,
+        deployment: &mut Deployment,
+        room: usize,
+    ) -> Result<usize, StorageError> {
+        let replica = self.store.fields().replica()?;
+        let batch = self.store.fields().batch()?;
+        let floors: BTreeMap<u64, u64> = self
+            .store
+            .fields()
+            .records()?
+            .into_iter()
+            .filter_map(|held| Some((held.record.counter, *held.floors.first()?)))
+            .collect();
+        let mut sent = 0;
+        for record in batch.into_iter().take(room) {
+            self.store.fields().send(record.counter)?;
+            let Some(write) = record.fields.first() else {
+                self.store.fields().settle(&Answer::Merge {
+                    counter: record.counter,
+                })?;
+                continue;
+            };
+            let intent = self
+                .intents
+                .get(&record.counter)
+                .cloned()
+                .unwrap_or(Intent {
+                    seen: String::new(),
+                    rank: 0,
+                    remove: 0,
+                    text: String::new(),
+                });
+            let wire = record.counter - replica.base;
+            let answer = deployment.push(
+                self.writer,
+                wire,
+                (
+                    write.base,
+                    floors.get(&record.counter).copied().unwrap_or(write.base),
+                ),
+                record.clock,
+                match &write.edits {
+                    Edits::Resolved(edits) => edits,
+                    Edits::Positional { .. } => &[],
+                },
+                &intent,
+                self.pinned,
+            );
+            let local = match answer {
+                Answer::Merge { .. } => Answer::Merge {
+                    counter: record.counter,
+                },
+                _ => Answer::Head {
+                    counter: record.counter,
+                },
+            };
+            self.store.fields().settle(&local)?;
+            sent += 1;
+        }
+        self.inflight += sent;
+        let pin = self.pin()?;
+        deployment.pin(self.writer, pin, self.pinned);
+        Ok(sent)
+    }
+
+    /// One feed page of at most `page` entries past the seq the device holds.
+    pub(crate) fn feed(
+        &mut self,
+        deployment: &mut Deployment,
+        page: usize,
+    ) -> Result<Fed, StorageError> {
+        let seq = usize::try_from(self.seq()?).unwrap_or(usize::MAX);
+        let end = (seq + page).min(deployment.log.len());
+        if seq >= end {
+            return Ok(Fed::Applied {
+                seq: seq as u64,
+                own: Vec::new(),
+            });
+        }
+        let entries = &deployment.log[seq..end];
+        let heads: BTreeMap<u64, sequence::Own> = entries
+            .iter()
+            .filter_map(|entry| {
+                deployment
+                    .heads
+                    .get(&entry.seq)
+                    .map(|own| (entry.seq, own.clone()))
+            })
+            .collect();
+        let fed = self.store.fields().answer(&field(), entries, &heads)?;
+        if let Fed::Applied { own, .. } = &fed {
+            self.inflight = self.inflight.saturating_sub(own.len());
+            let pin = self.pin()?;
+            deployment.pin(self.writer, pin, self.pinned);
+        }
+        Ok(fed)
+    }
+
+    /// A snapshot of the deployment's head installed, in two answer pages.
+    pub(crate) fn snapshot(
+        &mut self,
+        deployment: &mut Deployment,
+        answer: &[u8],
+    ) -> Result<bool, StorageError> {
+        let (seq, pages, tops, root, held) = deployment.snapshot(self.writer);
+        let half = pages.len() / 2;
+        let first = self
+            .store
+            .fields()
+            .stage(&field(), answer, seq, &pages[..half], None, &[])?;
+        if first.is_err() {
+            return Ok(false);
+        }
+        let staged = self.store.fields().stage(
+            &field(),
+            answer,
+            seq,
+            &pages[half..],
+            Some((root, &tops)),
+            &held,
+        )?;
+        match staged {
+            Ok(Some(placed)) => {
+                self.inflight = self.inflight.saturating_sub(placed.len());
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// The replica takes a fresh writer, and the deployment answers the reclaim.
+    pub(crate) fn reclaim(&mut self, deployment: &mut Deployment) -> Result<(), StorageError> {
+        let from = self.writer;
+        let replica = self.store.replica().rotate()?;
+        self.writer = Writer::replica(&value::Hex::encode(&replica));
+        deployment.reclaim(from, self.writer);
+        Ok(())
+    }
+}

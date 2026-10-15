@@ -28,3 +28,6 @@ uuid = { workspace = true, features = ["v4"] }
 getrandom04 = { workspace = true, features = ["wasm_js"] }
 uuid = { workspace = true, features = ["rng-getrandom"] }
 
+
+[dev-dependencies]
+heap = { workspace = true }
