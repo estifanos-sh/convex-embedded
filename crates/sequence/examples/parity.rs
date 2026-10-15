@@ -19,6 +19,9 @@ use std::time::Instant;
 use sequence::{Branch, Event as Edit, Length, Log, Lv, Out, Sequence, Walker};
 use serde_json::{json, Value as Json};
 
+#[path = "parity/v2.rs"]
+mod v2;
+
 /// FNV-1a over 32 bits, as the TypeScript half computes it.
 struct Digest(u32);
 
@@ -388,6 +391,14 @@ fn run(arguments: &[String]) -> Result<(), String> {
         [command, traces @ ..] if command == "replay" => {
             for trace in traces {
                 println!("{}", replay::<char, jumprope::JumpRope>(trace)?);
+            }
+            Ok(())
+        }
+        [command, writers, k, traces @ ..] if command == "v2" => {
+            let number = |text: &str| text.parse::<usize>().map_err(|error| format!("{text}: {error}"));
+            let (writers, k) = (number(writers)?, number(k)?);
+            for trace in traces {
+                println!("{}", v2::replay(trace, writers, k)?);
             }
             Ok(())
         }

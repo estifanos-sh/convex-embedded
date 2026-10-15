@@ -173,7 +173,7 @@ impl Full {
     ) {
         let len = self.order.len();
         let known = |item: &Item| item.seq <= base || item.own || item.seq >= FOLD;
-        let absent = |item: &Item| item.dropped.is_some_and(|x| x < base);
+        let absent = |item: &Item| sequence::v2::absent(item.dropped, base);
         let index = |id: &Id| self.index(id).unwrap_or(len);
         let norm = |at: usize| {
             let mut at = at;
@@ -272,7 +272,7 @@ impl Full {
                     let left = at.checked_sub(1).map(|at| self.order[at]);
                     let right = self.order[at..]
                         .iter()
-                        .find(|id| self.items[*id].dropped.is_none_or(|x| x >= base))
+                        .find(|id| !sequence::v2::absent(self.items[*id].dropped, base))
                         .copied();
                     let ids: Vec<Id> = (0..text.chars().count() as u64)
                         .map(|offset| Id {
@@ -369,6 +369,8 @@ pub(crate) struct Gates {
     pub(crate) codec_pages: u64,
     /// Placements of records whose base stands below an earlier own Head entry's seq.
     pub(crate) under_head: u64,
+    /// Placements of records whose base is a drop's seq.
+    pub(crate) at_drop: u64,
     pub(crate) codec_differ: u64,
     pub(crate) first: Option<String>,
     pub(crate) firsts: BTreeMap<&'static str, String>,
@@ -399,6 +401,8 @@ pub(crate) struct Candidate {
     expired: HashMap<Writer, u64>,
     /// The newest seq a Head entry written for each writer's record was placed at.
     headed: HashMap<Writer, u64>,
+    /// The seqs drops took items out at.
+    drops: BTreeSet<u64>,
     pub(crate) gates: Gates,
 }
 
@@ -425,6 +429,7 @@ impl Candidate {
                 .collect(),
             expired: HashMap::new(),
             headed: HashMap::new(),
+            drops: BTreeSet::new(),
             gates: Gates::default(),
         }
     }
@@ -475,7 +480,7 @@ impl Candidate {
             };
             let mut op = 0;
             for edit in &folded.edits {
-                text.place(&mut nodes, edit, &placing, &mut op, None)
+                text.place(&mut nodes, edit, &placing, &mut op)
                     .map_err(|error| format!("fold: {error}"))?;
             }
         }
@@ -514,6 +519,9 @@ impl Candidate {
         root: [u8; 32],
     ) {
         self.gates.placements += 1;
+        if self.drops.contains(&base) {
+            self.gates.at_drop += 1;
+        }
         if self.headed.get(&writer).is_some_and(|seq| base < *seq) {
             self.gates.under_head += 1;
         }
@@ -609,13 +617,7 @@ impl Candidate {
         let mut placed: Vec<Placed> = Vec::new();
         let mut op = 0;
         for edit in &edits {
-            match self.text.place(
-                &mut self.store,
-                edit,
-                &placing,
-                &mut op,
-                Some(&mut self.hashes),
-            ) {
+            match self.text.place(&mut self.store, edit, &placing, &mut op) {
                 Ok(out) => placed.extend(out),
                 Err(error) => {
                     self.gates.errors += 1;
@@ -817,7 +819,9 @@ impl Candidate {
     /// its `named` watermark have passed, none an override carries or names (FIX 3).
     #[expect(clippy::too_many_lines, reason = "the drop rule, then the purge rule")]
     pub(crate) fn collect(&mut self, floor: u64) {
-        let head = self.seq;
+        // A drop is an entry of its own: the seq after the head's, which the next record placed
+        // shares here, since the oracle logs no drops.
+        let head = self.seq + 1;
         let low = self
             .bases
             .iter()
@@ -872,6 +876,7 @@ impl Candidate {
                 full.drop_ids(&ids, head);
             }
             self.gates.drops += u64::from(*len);
+            self.drops.insert(head);
         }
         let Ok(runs) = self.text.order.runs(&self.store) else {
             self.gates.errors += 1;
@@ -887,7 +892,7 @@ impl Candidate {
         let mut purged: HashSet<Id> = HashSet::new();
         for run in runs {
             let Some(dropped) = run.dropped else { continue };
-            if dropped >= floor {
+            if dropped > floor {
                 continue;
             }
             if run.named > floor {

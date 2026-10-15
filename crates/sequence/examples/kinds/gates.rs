@@ -9,6 +9,7 @@
 
 use sequence::v2::{Hashes, Lazy, Memory, Mint, Placing, Tag, Text, TextEdit, TextOp, FOLD};
 use sequence::{Change, Id, Writer};
+use std::fmt::Write as _;
 
 struct Random(u64);
 
@@ -50,7 +51,7 @@ fn chain(len: u64) -> Result<(u64, u64, u64), String> {
     let mut apply = |text: &mut Text, store: &mut Memory, op: TextOp| -> Result<(), String> {
         seq += 1;
         store.stamp(seq);
-        text.apply(store, &op, Tag::new(seq, 0), None)
+        text.apply(store, &op, Tag::new(seq, 0))
             .map_err(|error| error.to_string())
     };
     let first = Id {
@@ -180,17 +181,79 @@ fn typed(size: u64, random: &mut Random) -> Result<(Memory, Text, u64), String> 
             first,
             text: "a".repeat(usize::try_from(run).unwrap_or(0)),
         };
-        text.apply(
-            &mut store,
-            &op,
-            Tag::new(seq, 0),
-            Some(&mut Hashes::default()),
-        )
-        .map_err(|error| error.to_string())?;
+        text.apply(&mut store, &op, Tag::new(seq, 0))
+            .map_err(|error| error.to_string())?;
         last = Some(first.add(u32::try_from(run - 1).unwrap_or(0)));
         placed += run;
     }
+    text.root(&mut store, &mut Hashes::default())
+        .map_err(|error| error.to_string())?;
     Ok((store, text, seq))
+}
+
+/// Pages a delete of `len` characters touches (read and written) on a typed text of `size`,
+/// and the view pages its root then hashes.
+fn deleted(size: u64, len: u64) -> Result<(u64, u64), String> {
+    let mut random = Random(9);
+    let (mut store, mut text, seq) = typed(size, &mut random)?;
+    let at = size / 2 - len / 2;
+    let before = store.counts();
+    let mut overlay = sequence::v2::Layer::new(&store, FOLD);
+    let mut view = text.clone();
+    let editor = writer(98);
+    let placing = Placing {
+        writer: editor,
+        base: seq,
+        seq: FOLD + 1,
+        own: true,
+        names: false,
+    };
+    let change = Change::Delete {
+        rank: u32::try_from(at).unwrap_or(0),
+        len: u32::try_from(len).unwrap_or(0),
+    };
+    let resolved = view
+        .resolve(
+            &mut overlay,
+            std::slice::from_ref(&change),
+            &placing,
+            &mut Mint::new(editor, 0),
+        )
+        .map_err(|error| error.to_string())?;
+    drop(overlay);
+    store.stamp(seq + 1);
+    let placing = Placing {
+        writer: editor,
+        base: seq,
+        seq: seq + 1,
+        own: true,
+        names: true,
+    };
+    let mut op = 0;
+    for edit in &resolved {
+        text.place(&mut store, edit, &placing, &mut op)
+            .map_err(|error| error.to_string())?;
+    }
+    let (reads, writes) = store.counts();
+    let mut hashes = Hashes::default();
+    text.root(&mut store, &mut hashes)
+        .map_err(|error| error.to_string())?;
+    Ok((reads - before.0 + writes - before.1, hashes.pages))
+}
+
+/// D12: a range delete costs O(h), whatever the range holds.
+pub(crate) fn ranges() -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for size in [100_000u64, 1_000_000] {
+        let mut line = format!("range-delete chars={size}:");
+        for len in [10u64, 1_000, 10_000, 50_000] {
+            let (touched, hashed) = deleted(size, len)?;
+            write!(line, " {len} chars touch {touched} pages, hash {hashed};")
+                .map_err(|error| error.to_string())?;
+        }
+        out.push(line);
+    }
+    Ok(out)
 }
 
 pub(crate) fn hashes(edits: u64) -> Result<Vec<String>, String> {
@@ -257,9 +320,11 @@ pub(crate) fn hashes(edits: u64) -> Result<Vec<String>, String> {
                 };
                 let mut op = 0;
                 for edit in &resolved {
-                    text.place(&mut store, edit, &placing, &mut op, Some(&mut hashes))
+                    text.place(&mut store, edit, &placing, &mut op)
                         .map_err(|error| error.to_string())?;
                 }
+                text.root(&mut store, &mut hashes)
+                    .map_err(|error| error.to_string())?;
                 pages.push(hashes.pages);
             }
             let mean = pages.iter().sum::<u64>() as f64 / pages.len().max(1) as f64;
@@ -270,6 +335,74 @@ pub(crate) fn hashes(edits: u64) -> Result<Vec<String>, String> {
                 max <= h + 2
             ));
         }
+    }
+    Ok(out)
+}
+
+/// §8.3's boundary: a record whose base is a drop's own seq. Its gap's right origin is the first
+/// item after its left that it holds, which a drop at its base has taken out, and its placement
+/// reads its right through drops either way.
+pub(crate) fn dropcase() -> Result<Vec<String>, String> {
+    let mut store = Memory::new();
+    let mut text = Text::new(0);
+    let typist = writer(0);
+    let first = Id {
+        writer: typist,
+        clock: 0,
+    };
+    let fail = |error: sequence::Error| error.to_string();
+    store.stamp(1);
+    text.apply(
+        &mut store,
+        &TextOp::Insert {
+            left: None,
+            first,
+            text: "abc".to_owned(),
+        },
+        Tag::new(1, 0),
+    )
+    .map_err(fail)?;
+    store.stamp(2);
+    let b = first.add(1);
+    text.apply(
+        &mut store,
+        &TextOp::Delete(sequence::v2::Interval { first: b, last: b }),
+        Tag::new(2, 0),
+    )
+    .map_err(fail)?;
+    store.stamp(3);
+    text.order.drop_run(&mut store, &b, 1, 3).map_err(fail)?;
+    let author = writer(1);
+    let placing = Placing {
+        writer: author,
+        base: 3,
+        seq: 4,
+        own: true,
+        names: false,
+    };
+    let mut mint = Mint::new(author, 0);
+    let edits = text
+        .resolve(
+            &mut store,
+            &[Change::Insert {
+                rank: 1,
+                text: "X".to_owned(),
+            }],
+            &placing,
+            &mut mint,
+        )
+        .map_err(fail)?;
+    let short =
+        |id: &Option<Id>| id.map_or_else(|| "none".to_owned(), |id| format!("{}", id.clock));
+    let mut out = Vec::new();
+    if let Some(TextEdit::Insert { left, right, .. }) = edits.first() {
+        out.push(format!(
+            "drop at 3 of b (clock 1); record at base 3 inserts after a (clock 0): left {} right {} (absent at base = drop seq: {}); text now {:?}",
+            short(left),
+            short(right),
+            sequence::v2::absent(Some(3), 3),
+            text.render(&store).map_err(fail)?
+        ));
     }
     Ok(out)
 }

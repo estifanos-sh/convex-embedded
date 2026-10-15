@@ -114,7 +114,7 @@ impl Deployment {
             };
             let mut op = 0;
             for edit in edits {
-                text.place(&mut nodes, edit, &placing, &mut op, None)
+                text.place(&mut nodes, edit, &placing, &mut op)
                     .map_err(|error| format!("fold: {error}"))?;
             }
         }
@@ -199,13 +199,7 @@ impl Deployment {
         for edit in &edits {
             let placed = self
                 .text
-                .place(
-                    &mut self.store,
-                    edit,
-                    &placing,
-                    &mut op,
-                    Some(&mut self.hashes),
-                )
+                .place(&mut self.store, edit, &placing, &mut op)
                 .map_err(|error| format!("place: {error}"))?;
             ops.extend(placed.into_iter().map(|placed| placed.op));
         }
@@ -333,7 +327,7 @@ impl Device {
             };
             let mut op = 0;
             for edit in &record.edits {
-                text.place(&mut nodes, edit, &placing, &mut op, None)
+                text.place(&mut nodes, edit, &placing, &mut op)
                     .map_err(|error| format!("overlay: {error}"))?;
             }
         }
@@ -402,13 +396,7 @@ impl Device {
             for edit in &record.edits {
                 let placed = self
                     .text
-                    .place(
-                        &mut self.store,
-                        edit,
-                        &placing,
-                        &mut op,
-                        Some(&mut self.hashes),
-                    )
+                    .place(&mut self.store, edit, &placing, &mut op)
                     .map_err(|error| format!("own entry: {error}"))?;
                 ops.extend(placed.into_iter().map(|placed| placed.op));
             }
@@ -427,7 +415,6 @@ impl Device {
                         &mut self.store,
                         op,
                         sequence::v2::Tag::new(entry.seq, index),
-                        Some(&mut self.hashes),
                     )
                     .map_err(|error| format!("entry {}: {error}", entry.seq))?;
             }

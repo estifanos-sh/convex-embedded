@@ -961,6 +961,30 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("ranges") => match gates::ranges() {
+            Ok(lines) => {
+                for line in lines {
+                    println!("{line}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("dropcase") => match gates::dropcase() {
+            Ok(lines) => {
+                for line in lines {
+                    println!("{line}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        },
         Some("chains") => match gates::chains() {
             Ok(lines) => {
                 for line in lines {
@@ -1135,7 +1159,7 @@ fn pipe(kind: &str, seed: u64, steps: u64, writers: u64, k: u64) -> Result<Vec<S
         .as_ref()
         .map_or_else(sequence::v2::Hashes::default, v2::Candidate::hashes);
     out.push(format!(
-        "g1 placements={} oracle-mismatches={} root-mismatches={} b={}/{} errors={} rebuild-checks={} rebuild-mismatches={} resolutions={} differing={} device-frames={} differing={} events={fired} overrides-held-max={} bound(2k+10)-breaks={} expired={} marks-expired={} expired-read={} drops={} purges={} kept-fix3={} waited-named={} codec-pages={} codec-differing={} below-own-head={} hashes(leaves/pages)={}/{} ({:.1} s)",
+        "g1 placements={} oracle-mismatches={} root-mismatches={} b={}/{} errors={} rebuild-checks={} rebuild-mismatches={} resolutions={} differing={} device-frames={} differing={} events={fired} overrides-held-max={} bound(2k+10)-breaks={} expired={} marks-expired={} expired-read={} drops={} purges={} kept-fix3={} waited-named={} codec-pages={} codec-differing={} below-own-head={} base-at-a-drop={} hashes(leaves/pages)={}/{} ({:.1} s)",
         g.placements,
         g.mismatches,
         g.roots,
@@ -1160,6 +1184,7 @@ fn pipe(kind: &str, seed: u64, steps: u64, writers: u64, k: u64) -> Result<Vec<S
         g.codec_pages,
         g.codec_differ,
         g.under_head,
+        g.at_drop,
         hashes.leaves,
         hashes.pages,
         started.elapsed().as_secs_f64()
