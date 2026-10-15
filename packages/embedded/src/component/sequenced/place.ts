@@ -11,6 +11,7 @@ import type { Doc, Id, MutationCtx } from "../server";
 import { Branch } from "./branch";
 import { Bytes } from "./bytes";
 import type { Head, Placing, Row } from "./fields";
+import { Retention } from "./retention";
 import { Search } from "./search";
 import { Store } from "./store";
 import { Tops } from "./tops";
@@ -60,7 +61,7 @@ export class Place {
       rows.push(Place.#place(text, record, seq));
       await this.ctx.db.delete(entry);
     }
-    await this.#publish(doc, text, store, { seq, rows });
+    await this.#publish(doc, text, store, { seq, rows }, meter);
   }
 
   /** A hosted write's record, placed at the head in its mutation's own transaction. */
@@ -116,6 +117,7 @@ export class Place {
     text: Text,
     store: Store<MutationCtx["db"]>,
     { seq, rows }: Placed,
+    meter?: Meter,
   ): Promise<void> {
     if (rows.length === 0) return;
     const db = this.ctx.db;
@@ -125,8 +127,12 @@ export class Place {
     const held = { overrides: text.overrides, marks: text.marks };
     await Tops.write(db, doc.field, seq, roots, held);
     await db.insert("logPages", { field: doc.field, first: doc.seq + 1, last: seq, rows });
+    // A batch pays the collection down; a hosted write meets only what moves the field's value.
+    const floor =
+      meter === undefined ? doc.floor : await new Retention(this.ctx).collect(doc, seq, meter);
     await db.patch(doc._id, {
       seq,
+      floor,
       roots: Bytes.buffer(encodeRoots(roots)),
       tracks: Tracks.encode(held),
     });

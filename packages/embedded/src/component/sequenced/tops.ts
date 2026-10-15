@@ -16,11 +16,18 @@ export class Tops {
   async at(
     seq: number,
   ): Promise<{ readonly seq: number; readonly roots: Tops2; readonly held: Held }> {
-    const row = await this.db
-      .query("versions")
-      .withIndex("by_field_and_seq", (q) => q.eq("field", this.field).lte("seq", seq))
-      .order("desc")
-      .first();
+    // A seq below the floor (a record whose device's pin never landed) is read at the oldest
+    // version kept, where it resolves to what the field still holds (§8.3).
+    const row =
+      (await this.db
+        .query("versions")
+        .withIndex("by_field_and_seq", (q) => q.eq("field", this.field).lte("seq", seq))
+        .order("desc")
+        .first()) ??
+      (await this.db
+        .query("versions")
+        .withIndex("by_field_and_seq", (q) => q.eq("field", this.field))
+        .first());
     if (row === null)
       throw new EmbeddedInvariantError(`sequencer: no version of ${this.field} at or below ${seq}`);
     return {

@@ -103,6 +103,7 @@ export class Simulation {
     await this.deployment.run("start", (ctx: MutationCtx) =>
       new Writes(ctx.db).start(FIELD, undefined, { table: "notes", rowId: "n1", field: "body" }),
     );
+    await this.pins();
   }
 
   /** Device `w` types `patches` as one record, pushed at once. */
@@ -295,6 +296,46 @@ export class Simulation {
     return result;
   }
 
+  /**
+   * G7: every node of every retained version readable, and the page rows held exactly the
+   * distinct node versions those versions reach.
+   */
+  async retained(): Promise<{
+    versions: number;
+    reached: number;
+    rows: number;
+    unreadable: number;
+  }> {
+    const { result } = await this.deployment.run("g7", async (ctx: MutationCtx) => {
+      const reached = new Set<string>();
+      let unreadable = 0;
+      const versions = await ctx.db
+        .query("versions")
+        .withIndex("by_field_and_seq", (q) => q.eq("field", FIELD))
+        .collect();
+      for (const version of versions) {
+        const store = new Store(ctx.db, FIELD, "", version.seq);
+        const stack = Store.tops(decodeRoots(Bytes.of(version.roots)));
+        for (;;) {
+          const key = stack.pop();
+          if (key === undefined) break;
+          if (reached.has(key.key)) continue;
+          try {
+            stack.push(...Store.children(await store.fetch(key)));
+            reached.add(key.key);
+          } catch {
+            unreadable += 1;
+          }
+        }
+      }
+      const rows =
+        this.deployment.tables.table("orderPages").docs.size +
+        this.deployment.tables.table("viewPages").docs.size;
+      return { versions: versions.length, reached: reached.size, rows, unreadable };
+    });
+    return result;
+  }
+
   static async replay(path: string, writers: number, k: number): Promise<Record<string, unknown>> {
     const loaded = JSON.parse(readFileSync(path, "utf8")) as { readonly txns: readonly Txn[] };
     const simulation = new Simulation(writers, k);
@@ -305,6 +346,7 @@ export class Simulation {
     await simulation.drain();
     const ms = performance.now() - started;
     const head = await simulation.head();
+    const g7 = await simulation.retained();
     let converged = 0;
     for (const device of simulation.devices)
       if (
@@ -329,6 +371,7 @@ export class Simulation {
       frameKb: +(simulation.frame / 1024 / Math.max(simulation.pushes, 1)).toFixed(1),
       batch: per(simulation.batch, simulation.batches),
       rows: simulation.deployment.tables.counts(),
+      g7,
       ms,
     };
   }
