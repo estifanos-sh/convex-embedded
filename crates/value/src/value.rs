@@ -86,7 +86,7 @@ impl Value {
     /// wants a few fields of a row skips the rest at the cost of their bytes, never of an
     /// allocation.
     pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
-        Self::walk(input, 0, false)
+        Self::walk(input, 0, false).map(drop)
     }
 
     /// Reads past one value, answering its bytes unbuilt: a document crosses into the store as
@@ -147,36 +147,42 @@ impl Value {
         Ok(())
     }
 
-    /// Reads past one value nested `depth` levels down; with `check`, refuses what
-    /// [`Self::nested`] refuses.
-    pub(crate) fn walk(input: &mut Reader<'_>, depth: usize, check: bool) -> Result<(), Refusal> {
+    /// Reads past one value nested `depth` levels down, answering its [`Self::size`]; with
+    /// `check`, refuses what [`Self::nested`] refuses.
+    pub(crate) fn walk(
+        input: &mut Reader<'_>,
+        depth: usize,
+        check: bool,
+    ) -> Result<usize, Refusal> {
         let at = input.at();
-        match input.byte()? {
-            Tag::NULL | Tag::FALSE | Tag::TRUE | Tag::COMMIT_TS => {}
+        Ok(match input.byte()? {
+            Tag::NULL | Tag::FALSE | Tag::TRUE => 1,
+            Tag::COMMIT_TS => 9,
             Tag::INT64 => {
                 input.i64()?;
+                9
             }
             Tag::FLOAT64 => {
                 let value = input.f64()?;
                 if check && value.is_nan() && value.to_bits() != Tag::NAN {
                     return Err(input.refusal_at(at, "a canonical NaN"));
                 }
+                9
             }
-            Tag::STRING if check => {
-                input.text()?;
-            }
-            Tag::STRING | Tag::BYTES => {
-                input.slice()?;
-            }
+            Tag::STRING if check => 2 + input.text()?.len(),
+            Tag::STRING | Tag::BYTES => 2 + input.slice()?.len(),
             Tag::ARRAY | Tag::OBJECT if depth >= Limits::VALUE_NESTING => {
                 return Err(input.refusal_at(at, "a value nested within the depth limit"));
             }
             Tag::ARRAY => {
+                let mut size = 2;
                 for _ in 0..input.count()? {
-                    Self::walk(input, depth + 1, check)?;
+                    size += Self::walk(input, depth + 1, check)?;
                 }
+                size
             }
             Tag::OBJECT => {
+                let mut size = 2;
                 let mut last: Option<&[u8]> = None;
                 for _ in 0..input.count()? {
                     let at = input.at();
@@ -189,66 +195,18 @@ impl Value {
                         return Err(input.refusal_at(at, "map keys in ascending order"));
                     }
                     last = Some(name);
-                    Self::walk(input, depth + 1, check)?;
+                    size += name.len() + 1 + Self::walk(input, depth + 1, check)?;
                 }
+                size
             }
             _ => return Err(input.refusal_at(at, "a value tag")),
-        }
-        Ok(())
+        })
     }
 
     /// Reads past one value without building it, answering its [`Self::size`]: a row's Convex
-    /// size is read off its bytes. Only an array or object allocates, for the containers it
-    /// holds open.
+    /// size is read off its bytes.
     pub fn measure(input: &mut Reader<'_>) -> Result<usize, Refusal> {
-        let mut bytes = 0;
-        // Each open array or object below the value, with how many values it has left; an
-        // object's values each follow their name.
-        let mut open: Vec<(bool, usize)> = Vec::new();
-        let mut top = true;
-        loop {
-            let named = match open.last_mut() {
-                Some((_, 0)) => {
-                    open.pop();
-                    continue;
-                }
-                Some((named, left)) => {
-                    *left -= 1;
-                    *named
-                }
-                None if top => {
-                    top = false;
-                    false
-                }
-                None => return Ok(bytes),
-            };
-            if named {
-                bytes += input.slice()?.len() + 1;
-            }
-            let at = input.at();
-            bytes += match input.byte()? {
-                Tag::NULL | Tag::FALSE | Tag::TRUE => 1,
-                Tag::COMMIT_TS => 9,
-                Tag::INT64 => {
-                    input.i64()?;
-                    9
-                }
-                Tag::FLOAT64 => {
-                    input.f64()?;
-                    9
-                }
-                Tag::STRING | Tag::BYTES => 2 + input.slice()?.len(),
-                Tag::ARRAY => {
-                    open.push((false, input.count()?));
-                    2
-                }
-                Tag::OBJECT => {
-                    open.push((true, input.count()?));
-                    2
-                }
-                _ => return Err(input.refusal_at(at, "a value tag")),
-            };
-        }
+        Self::walk(input, 0, false)
     }
 
     fn nested(input: &mut Reader<'_>, depth: usize) -> Result<Self, Refusal> {
