@@ -12,22 +12,11 @@ function wireAfterImage(table: TableDef | undefined, data: Record<string, unknow
 }
 
 /**
- * Each row the batch writes as the write left it: its plain fields, and the names of the
- * collaborative fields the mutation wrote, whose after-image the store renders at the write's
- * record when a refused write's revision restores it.
+ * Each row the batch writes as the write left it: its plain fields. The store names the
+ * collaborative fields its record writes in the commit that authors it.
  */
-export function afterImages(
-  batch: WriteBatch,
-  tables: ReadonlyMap<string, TableDef>,
-  written: Iterable<{ table: string; id: string; field: string }> = [],
-): Image[] {
+export function afterImages(batch: WriteBatch, tables: ReadonlyMap<string, TableDef>): Image[] {
   const key = (table: string, id: string) => `${table}\u0000${id}`;
-  const collaborative = new Map<string, string[]>();
-  for (const { table, id, field } of written) {
-    const fields = collaborative.get(key(table, id)) ?? [];
-    fields.push(field);
-    collaborative.set(key(table, id), fields);
-  }
   const candidates = new Map<string, Image>();
   for (const docWrite of batch.docWrites) {
     candidates.set(key(docWrite.table, docWrite.id), {
@@ -35,7 +24,7 @@ export function afterImages(
       table: docWrite.table,
       rowId: docWrite.id,
       value: wireAfterImage(tables.get(docWrite.table), docWrite.data),
-      collaborative: collaborative.get(key(docWrite.table, docWrite.id)) ?? [],
+      collaborative: [],
       creationTime: docWrite.creationTime,
     });
   }

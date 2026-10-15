@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::ops::Bound;
 
-use sequence::{Diff, Edit, Entry, Fix, Lanes, Own, Pager, Path, Row, State, Writer, VIEW};
+use sequence::{Canon, Diff, Edit, Entry, Fix, Lanes, Own, Pager, Path, Row, State, Writer, VIEW};
 use value::Value;
 
 use super::codec::Codec;
@@ -64,6 +64,54 @@ pub(crate) struct Whole {
     touched: Option<Vec<Path>>,
     fixes: Vec<Fix>,
     stage: Option<Stage>,
+    /// The fold the last after-image was read from, kept for the next.
+    replay: Option<Replay>,
+}
+
+/// Records folded in order onto a state, through lanes pinned at their chain's floor.
+struct Fold<'l> {
+    lanes: Lanes<'l>,
+    state: State,
+    fixes: Vec<Fix>,
+    scratch: Vec<Canon>,
+}
+
+impl Fold<'_> {
+    /// Folds record `counter` in: `false`, the state then spent, when its prediction names what
+    /// the fold no longer holds.
+    fn take(
+        &mut self,
+        writer: Writer,
+        counter: u64,
+        pending: &Pending,
+    ) -> Result<bool, StorageError> {
+        match self.lanes.integrate(
+            &mut self.state,
+            &Whole::own(writer, counter, pending),
+            VIEW + counter,
+            true,
+            Some(None),
+            &mut self.scratch,
+            &mut self.fixes,
+        ) {
+            Ok(()) => Ok(true),
+            Err(sequence::Error::Mismatch(_)) => Ok(false),
+            Err(error) => Err(engine(error)),
+        }
+    }
+}
+
+/// The fold a record's after-image was read from (`Whole::image`): at the record's base, through
+/// lanes pinned at the floor of the records it folds, the records it took and skipped in order.
+/// A later record whose image folds the same records first, at the same base and floor, continues
+/// it, so a cascade of records archived in turn folds each once.
+struct Replay {
+    writer: Writer,
+    base: u64,
+    floor: u64,
+    skip: BTreeSet<u64>,
+    folded: Vec<u64>,
+    fold: Fold<'static>,
 }
 
 /// A snapshot being installed an answer page at a time (§3.4): the state its ops have built so
@@ -128,6 +176,7 @@ impl Whole {
             touched: None,
             fixes: Vec::new(),
             stage: None,
+            replay: None,
         };
         let mut wanted: BTreeSet<u64> = field.records.all().map(|(_, held)| held.base).collect();
         wanted.extend(
@@ -281,6 +330,17 @@ impl Whole {
         }
     }
 
+    /// The canonical entries a fold through lanes pinned at `floor` reads, up to `at`.
+    fn feed(&self, lanes: &mut Lanes<'_>, floor: u64, at: Option<u64>) {
+        for row in self
+            .rows
+            .iter()
+            .filter(|row| row.seq > floor && at.is_none_or(|at| row.seq <= at))
+        {
+            lanes.row(row);
+        }
+    }
+
     /// One fold, or the record it could not place.
     fn attempt(
         &self,
@@ -294,7 +354,7 @@ impl Whole {
             .filter(|(counter, _)| !skip.contains(counter))
             .copied()
             .collect();
-        let mut state = match at {
+        let state = match at {
             Some(seq) => self
                 .bases
                 .get(&seq)
@@ -311,48 +371,36 @@ impl Whole {
             .bases
             .get(&floor)
             .ok_or_else(|| broken("no pinned base"))?;
-        let mut lanes = Lanes::new(start, writer);
-        for row in self
-            .rows
-            .iter()
-            .filter(|row| row.seq > floor && at.is_none_or(|at| row.seq <= at))
-        {
-            lanes.row(row);
-        }
-        let mut fixes = Vec::new();
-        let mut scratch = Vec::new();
+        let mut fold = Fold {
+            lanes: Lanes::new(start, writer),
+            state,
+            fixes: Vec::new(),
+            scratch: Vec::new(),
+        };
+        self.feed(&mut fold.lanes, floor, at);
         for (counter, pending) in records {
-            let folded = lanes.integrate(
-                &mut state,
-                &Self::own(writer, counter, pending),
-                VIEW + counter,
-                true,
-                Some(None),
-                &mut scratch,
-                &mut fixes,
-            );
-            match folded {
-                Ok(()) => {}
-                Err(sequence::Error::Mismatch(_)) => return Ok(Err(counter)),
-                Err(error) => return Err(engine(error)),
+            if !fold.take(writer, counter, pending)? {
+                return Ok(Err(counter));
             }
         }
-        Ok(Ok((state, fixes)))
+        Ok(Ok((fold.state, fold.fixes)))
     }
 
     /// Pending record `counter`'s after-image (§2.7): the overlay it was authored on with it
     /// folded in, rendered again from the canonical state at its base and the records that overlay
     /// held (those authored before it and neither settled nor doomed by then), which `forget`
-    /// keeps while it is pending. `None` when the field holds no such pending record.
+    /// keeps while it is pending; folded as `fold` folds them, continuing the last image's fold
+    /// when this one folds the same records first. `None` when the field holds no such pending
+    /// record.
     pub(crate) fn image(
-        &self,
+        &mut self,
         writer: Option<Writer>,
         counter: u64,
     ) -> Result<Option<Value>, StorageError> {
         let Some(record) = self.records.pending(counter) else {
             return Ok(None);
         };
-        let authored = record.authored;
+        let (authored, base) = (record.authored, record.base);
         let stood: Vec<(u64, &Pending)> = self
             .records
             .all()
@@ -363,8 +411,88 @@ impl Whole {
                         && pending.doomed.is_none_or(|tick| tick > authored))
             })
             .collect();
-        let (state, _) = self.fold(writer, Some(record.base), &stood)?;
-        Ok(Some(state.render(&[])))
+        let Some(writer) = writer else {
+            return self.at(base).map(|state| Some(state.render(&[])));
+        };
+        let held = self.replay.take().filter(|replay| {
+            replay.writer == writer
+                && replay.base == base
+                && stood.len() >= replay.folded.len()
+                && stood
+                    .iter()
+                    .zip(&replay.folded)
+                    .all(|((counter, _), folded)| counter == folded)
+                && self.floor(&stood, &replay.skip) == Some(replay.floor)
+        });
+        let mut replay = match held {
+            Some(replay) => replay,
+            None => match self.replay(writer, base, &stood, BTreeSet::new())? {
+                Some(replay) => replay,
+                None => return self.at(base).map(|state| Some(state.render(&[]))),
+            },
+        };
+        let mut at = replay.folded.len();
+        while let Some((counter, pending)) = stood.get(at) {
+            if !replay.skip.contains(counter) && !replay.fold.take(writer, *counter, pending)? {
+                let mut skip = replay.skip;
+                skip.insert(*counter);
+                replay = match self.replay(writer, base, &stood, skip)? {
+                    Some(replay) => replay,
+                    None => return self.at(base).map(|state| Some(state.render(&[]))),
+                };
+                at = 0;
+                continue;
+            }
+            replay.folded.push(*counter);
+            at += 1;
+        }
+        let image = replay.fold.state.render(&[]);
+        self.replay = Some(replay);
+        Ok(Some(image))
+    }
+
+    /// The canonical state at base `seq`.
+    fn at(&self, seq: u64) -> Result<&State, StorageError> {
+        self.bases.get(&seq).ok_or_else(|| broken("no pinned base"))
+    }
+
+    /// The floor a fold of `records` but `skip` pins its lanes at.
+    fn floor(&self, records: &[(u64, &Pending)], skip: &BTreeSet<u64>) -> Option<u64> {
+        self.chain(
+            records
+                .iter()
+                .filter(|(counter, _)| !skip.contains(counter))
+                .map(|(_, held)| *held),
+        )
+    }
+
+    /// A fold of nothing yet at base `base`, its lanes pinned at the floor of `records` but
+    /// `skip` and fed the entries up to the base: `None` when it would fold no record.
+    fn replay(
+        &self,
+        writer: Writer,
+        base: u64,
+        records: &[(u64, &Pending)],
+        skip: BTreeSet<u64>,
+    ) -> Result<Option<Replay>, StorageError> {
+        let Some(floor) = self.floor(records, &skip) else {
+            return Ok(None);
+        };
+        let mut lanes = Lanes::owned(self.at(floor)?.clone(), writer);
+        self.feed(&mut lanes, floor, Some(base));
+        Ok(Some(Replay {
+            writer,
+            base,
+            floor,
+            skip,
+            folded: Vec::new(),
+            fold: Fold {
+                lanes,
+                state: self.at(base)?.clone(),
+                fixes: Vec::new(),
+                scratch: Vec::new(),
+            },
+        }))
     }
 
     /// The handler's write on the device: the edits from the overlay to `written`, minting
@@ -480,6 +608,7 @@ impl Whole {
                 renames.fixes(&mut held.fixes);
             });
         }
+        self.replay = None;
         self.refresh(writer)
     }
 
@@ -506,6 +635,7 @@ impl Whole {
         self.bases = self.bases.split_off(&floor);
         if self.records.all().next().is_none() {
             self.bases.clear();
+            self.replay = None;
         }
         let kept = self.rows.partition_point(|row| row.seq <= floor);
         self.rows.drain(..kept);
@@ -595,6 +725,7 @@ impl Whole {
         staged.put(Prefix::at(&prefix.bases, seq), bytes);
         self.logged.clear();
         self.weight = 0;
+        self.replay = None;
         self.rows.clear();
         self.bases.clear();
         self.canonical = state;

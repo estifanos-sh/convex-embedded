@@ -528,6 +528,16 @@ pub(crate) struct Text {
     own: BTreeMap<Lv, (Lv, Lv)>,
     /// The overlay was replaced whole since the last `moved`, so its windows say nothing.
     rebuilt: bool,
+    /// The replay the last after-image was read from, kept for the next.
+    images: Option<Images>,
+}
+
+/// A replay of the events an overlay held past a pending record's last event, standing at that
+/// overlay (whose text it keeps) and stepped forward through the records of a cascade as each is
+/// archived: a settlement's after-images cost the events between them, once.
+struct Images {
+    content: Vec<char>,
+    walker: Walker,
 }
 
 impl Text {
@@ -563,6 +573,7 @@ impl Text {
             records,
             own,
             rebuilt: false,
+            images: None,
         };
         field.reset(keys, prefix, text)?;
         field.view.content.changed.clear();
@@ -681,9 +692,11 @@ impl Text {
 
     /// Pending record `counter`'s after-image (§2.7): the text at its last event, which stands on
     /// the overlay it was authored on, rendered back from the overlay through the events since
-    /// their common version. `None` when the field holds no such pending record.
+    /// their common version. The replay is kept: a later record's image, at a version the replay's
+    /// overlay holds and past its common version, steps it forward. `None` when the field holds no
+    /// such pending record.
     pub(crate) fn image(
-        &self,
+        &mut self,
         keys: &Keys<'_>,
         prefix: &Prefix,
         counter: u64,
@@ -691,19 +704,32 @@ impl Text {
         let Some(record) = self.records.pending(counter) else {
             return Ok(None);
         };
-        let content: Vec<char> = self.view.content.text.chars().collect();
+        let version = [record.last];
+        let held = self.images.take();
         let ranked = self.ranked(keys, prefix);
-        let image = Walker::render(
-            &ranked,
-            &self.view.version,
-            &content,
-            Length::Rooted {
-                shown: content.len(),
-                root: self.meta.root,
-            },
-            &[record.last],
-        );
+        let log: &dyn Source<char> = &ranked;
+        let stepped = held.and_then(|mut images| {
+            let image = images.walker.forward(log, &images.content, &version)?;
+            Some((images, image))
+        });
+        let (images, image) = if let Some(stepped) = stepped {
+            stepped
+        } else {
+            let content: Vec<char> = self.view.content.text.chars().collect();
+            let mut walker = Walker::standing(
+                log,
+                &self.view.version,
+                Length::Rooted {
+                    shown: content.len(),
+                    root: self.meta.root,
+                },
+                &version,
+            );
+            let image = walker.at(log, &content, &version);
+            (Images { content, walker }, image)
+        };
         ranked.check()?;
+        self.images = Some(images);
         image
             .map(|chars| Some(chars.into_iter().collect()))
             .ok_or_else(|| broken("an after-image whose deletion kept no text"))
@@ -924,6 +950,7 @@ impl Text {
         let changed = std::mem::take(&mut self.view.content.changed);
         staged.range(prefix.events.clone(), Prefix::end(&prefix.events));
         self.starts.clear();
+        self.images = None;
         self.fresh.clear();
         self.meta.next = 0;
         self.meta.frontier = Vec::new();
@@ -1218,6 +1245,7 @@ impl Text {
         // The events stood on the generation this replaces.
         staged.range(prefix.events.clone(), Prefix::end(&prefix.events));
         self.starts.clear();
+        self.images = None;
         self.fresh.clear();
         self.meta.next = 0;
         let (overlay, last, held) = self.reauthor(prefix, staged, held, &whole, records)?;

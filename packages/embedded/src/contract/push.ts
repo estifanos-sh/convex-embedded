@@ -8,8 +8,9 @@
  * and each names the record's own mutation. A `create` or `retain` checkpoint names the revision
  * by the content address its device gave it, which the replay keeps. `bases` names, by `fieldRef`,
  * the seq each collaborative field of a row the run read, and each field it wrote, stood on: the
- * store fills it in the commit that queues the push, where it holds them. An image names the
- * collaborative fields its write wrote and holds none of their values: the field store renders a
+ * store fills it in the commit that queues the push, where it holds them. An image's
+ * `collaborative` names the fields the write's record changes, which the store fills in the same
+ * commit from the record it authors, and holds none of their values: the field store renders a
  * refused write's after-image at its record (protocol §2.7), so a write's envelope costs what it
  * changed, never the field.
  */

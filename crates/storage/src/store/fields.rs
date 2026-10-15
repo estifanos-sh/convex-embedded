@@ -28,7 +28,7 @@ pub(crate) type Resident = (Arc<str>, String, String, String);
 pub(crate) type Residents = FxHashMap<Resident, Held>;
 
 /// A field's table, row and field, owned.
-type Owned = (String, String, String);
+pub(crate) type Owned = (String, String, String);
 
 #[cold]
 #[inline(never)]
@@ -411,13 +411,14 @@ impl Txn<'_> {
     /// every counter of the replica in order, and a record's claim covers its clock, so the one
     /// it is sent with is the one it was authored with. A record holds at most
     /// `Limits::RECORD_COMMANDS` edits across its fields; past it the mutation is refused
-    /// `limitExceeded` and commits nothing.
+    /// `limitExceeded` and commits nothing. Answers the record and the place of each field it
+    /// writes: a field whose value authors nothing is not among them.
     pub(crate) fn fields_author(
         &self,
         counter: u64,
         mutation: &str,
         written: &[(Field<'_>, Value)],
-    ) -> Result<Record, StorageError> {
+    ) -> Result<(Record, Vec<Owned>), StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |txn, keys, touched| {
             let mut replica = keys.field_replica_read(&identity)?;
@@ -485,10 +486,10 @@ impl Txn<'_> {
                     status: Status::Held,
                     answered: false,
                     left: u32::try_from(places.len()).unwrap_or(u32::MAX),
-                    places,
+                    places: places.clone(),
                 },
             )?;
-            Ok(record)
+            Ok((record, places))
         })
     }
 

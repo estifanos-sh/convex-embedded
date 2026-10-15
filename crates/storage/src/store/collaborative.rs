@@ -47,12 +47,13 @@ impl Txn<'_> {
 
     /// The record of the pushed mutation `mutation`: each row it inserted holds its collaborative
     /// fields empty from seq 0, and every value it wrote is diffed against its field's overlay.
+    /// Answers the place of each field the record writes, those whose value authored edits.
     pub(super) fn fields_commit(
         &self,
         mutation: &str,
         fresh: &[RowKey],
         writes: &[FieldWrite],
-    ) -> Result<(), StorageError> {
+    ) -> Result<Vec<super::fields::Owned>, StorageError> {
         self.fields_writer()?;
         let kinds = writes
             .iter()
@@ -91,8 +92,8 @@ impl Txn<'_> {
             .map(|(field, write)| (field, write.value.clone()))
             .collect::<Vec<(Field<'_>, Value)>>();
         let counter = self.fields_replica()?.next;
-        self.fields_author(counter, mutation, &written)?;
-        Ok(())
+        let (_, places) = self.fields_author(counter, mutation, &written)?;
+        Ok(places)
     }
 
     /// The meta of the field at `table`, `row`, `field`, as the transaction stands.

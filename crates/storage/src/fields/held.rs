@@ -106,7 +106,7 @@ impl Held {
     /// Pending record `counter`'s after-image, as the device rendered the field once it wrote it:
     /// `None` when the field holds no such pending record.
     pub(crate) fn image(
-        &self,
+        &mut self,
         keys: &Keys<'_>,
         prefix: &Prefix,
         writer: Option<Writer>,

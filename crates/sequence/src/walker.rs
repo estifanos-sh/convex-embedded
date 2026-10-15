@@ -581,6 +581,21 @@ impl Walker {
         length: Length,
         version: &[Lv],
     ) -> Option<Vec<C>> {
+        let mut walker = Self::standing(log, head, length, version);
+        walker.at(log, content, version)
+    }
+
+    /// The replay `render` steps back from: what `head` holds past its common version with
+    /// `version`. Read at `version` (`Walker::at`) and then at later versions whose events it
+    /// placed (`Walker::forward`), it renders each at the cost of the events between them, never
+    /// of the head's history again.
+    #[must_use]
+    pub fn standing<C: Clone>(
+        log: &dyn Source<C>,
+        head: &[Lv],
+        length: Length,
+        version: &[Lv],
+    ) -> Self {
         let mut spans = Vec::new();
         let common = if matches!(length, Length::Root(_)) {
             let next = log.history().next();
@@ -595,16 +610,60 @@ impl Walker {
             spans.reverse();
             common
         };
-        let mut walker = Self::stand(log, common, &spans, head, length);
-        let (retreat, advance) = log.history().diff(&walker.version, version);
-        for (lo, hi) in retreat.iter().rev() {
-            walker.shift(log, *lo, *hi, -1);
+        Self::stand(log, common, &spans, head, length)
+    }
+
+    /// The content at `version`, the replay stepped there from where it stands, `content` being
+    /// the content of the head it was replayed from.
+    pub fn at<C: Clone>(
+        &mut self,
+        log: &dyn Source<C>,
+        content: &[C],
+        version: &[Lv],
+    ) -> Option<Vec<C>> {
+        let (retreat, advance) = log.history().diff(&self.version, version);
+        self.step(log, content, version, &retreat, &advance)
+    }
+
+    /// The content at `version`, a version past the one the replay stands at whose every event
+    /// past it the replay placed: an outer `None` when it is not one, and a fresh replay is due.
+    /// It costs the events between the two versions, never the head's history.
+    pub fn forward<C: Clone>(
+        &mut self,
+        log: &dyn Source<C>,
+        content: &[C],
+        version: &[Lv],
+    ) -> Option<Option<Vec<C>>> {
+        let (retreat, advance) = log.history().diff(&self.version, version);
+        if !retreat.is_empty() {
+            return None;
         }
+        let mut held = true;
         for (lo, hi) in &advance {
-            walker.shift(log, *lo, *hi, 1);
+            log.pieces(*lo, *hi, |run, from, _| {
+                held = held && self.holds(run, run.start + from);
+            });
         }
+        held.then(|| self.step(log, content, version, &retreat, &advance))
+    }
+
+    fn step<C: Clone>(
+        &mut self,
+        log: &dyn Source<C>,
+        content: &[C],
+        version: &[Lv],
+        retreat: &[(Lv, Lv)],
+        advance: &[(Lv, Lv)],
+    ) -> Option<Vec<C>> {
+        for (lo, hi) in retreat.iter().rev() {
+            self.shift(log, *lo, *hi, -1);
+        }
+        for (lo, hi) in advance {
+            self.shift(log, *lo, *hi, 1);
+        }
+        self.version = version.to_vec();
         let mut removed: BTreeMap<Lv, Lv> = BTreeMap::new();
-        for (start, target) in &walker.targets {
+        for (start, target) in &self.targets {
             for step in 0..target.len {
                 let id = if target.forward {
                     target.first + step
@@ -618,7 +677,7 @@ impl Walker {
         }
         let mut out = Vec::new();
         let mut end = 0usize;
-        for span in walker.tree.spans() {
+        for span in self.tree.spans() {
             for step in 0..span.len {
                 let id = span.id + step;
                 if span.cur == INSERTED {

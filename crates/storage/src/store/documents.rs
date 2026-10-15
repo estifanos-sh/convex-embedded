@@ -586,8 +586,23 @@ impl Txn<'_> {
         if let Some(mut push) = options.push.take() {
             let mutation = push.mutation_id.clone();
             push.record.bases = self.fields_bases(&push.record.reads, &fresh, &writes)?;
+            let wrote = self.fields_commit(&mutation, &fresh, &writes)?;
+            for image in &mut push.record.after_images {
+                if let crate::push::Image::Value {
+                    table,
+                    row_id,
+                    collaborative,
+                    ..
+                } = image
+                {
+                    *collaborative = wrote
+                        .iter()
+                        .filter(|(at, row, _)| at == table && row == row_id)
+                        .map(|(_, _, field)| field.clone())
+                        .collect();
+                }
+            }
             self.write_push_envelope(push, &result)?;
-            self.fields_commit(&mutation, &fresh, &writes)?;
         } else if !writes.is_empty() {
             return Err(StorageError::Invariant(
                 "a collaborative write outside a pushed mutation".to_owned(),

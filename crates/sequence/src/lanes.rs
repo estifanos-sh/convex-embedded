@@ -12,6 +12,7 @@
 //! deletes kept with the record authored on it (`Fix`), so every later replay stands where the
 //! record did.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use value::Value;
@@ -258,7 +259,7 @@ fn event_of(canon: &Canon) -> Option<(Option<Id>, Event<Atom>)> {
 
 pub struct Lanes<'p> {
     /// `canonical(floor − 1)`: every lane's placeholder.
-    pinned: &'p State,
+    pinned: Cow<'p, State>,
     writer: Writer,
     held: BTreeMap<Key, Lane>,
     /// Events read into lanes, for the cost report.
@@ -278,7 +279,18 @@ impl<'p> Lanes<'p> {
     #[must_use]
     pub const fn new(pinned: &'p State, writer: Writer) -> Self {
         Self {
-            pinned,
+            pinned: Cow::Borrowed(pinned),
+            writer,
+            held: BTreeMap::new(),
+            events: 0,
+        }
+    }
+
+    /// Lanes that hold their placeholder state, so they outlive the state they were pinned at.
+    #[must_use]
+    pub const fn owned(pinned: State, writer: Writer) -> Lanes<'static> {
+        Lanes {
+            pinned: Cow::Owned(pinned),
             writer,
             held: BTreeMap::new(),
             events: 0,
@@ -287,7 +299,7 @@ impl<'p> Lanes<'p> {
 
     fn lane(&mut self, path: &Path, parent: Option<Id>) -> (&mut Lane, Key) {
         let key = (Step::bytes(path), parent);
-        let pinned = self.pinned;
+        let pinned = &*self.pinned;
         let lane = self.held.entry(key.clone()).or_insert_with(|| Lane {
             log: Log::new(),
             root: pinned.len(path, parent.as_ref()),

@@ -75,7 +75,10 @@ impl Fields<'_> {
         mutation: &str,
         written: &[(Field<'_>, Value)],
     ) -> Result<Record, StorageError> {
-        self.store.lock().fields_author(counter, mutation, written)
+        self.store
+            .lock()
+            .fields_author(counter, mutation, written)
+            .map(|(record, _)| record)
     }
 
     /// Every record the replica holds unresolved, oldest first, as last sent or authored, with
