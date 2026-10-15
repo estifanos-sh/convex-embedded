@@ -181,7 +181,7 @@ export class Tree<U, S, T, K> {
   #index: Index<K>;
   #freeLeaves: number[] = [];
   #freeNodes: number[] = [];
-  /** Slots emptied since their owner last took them. */
+  /** Slots emptied since their owner last took them, which no new slot takes before then. */
   #freed: Slot[] = [];
   #steps = 0;
   /** A sum a read fills and drops before it returns. */
@@ -1129,7 +1129,6 @@ export class Tree<U, S, T, K> {
   /** Take an emptied leaf out of the tree, and every node it empties. */
   #dropLeaf(leaf: number): void {
     if (this.#alone(leaf)) return;
-    this.#freeLeaves.push(leaf);
     this.#freed.push(leafSlot(leaf));
     let child = leaf;
     let node = this.#leaf(leaf).parent;
@@ -1145,7 +1144,6 @@ export class Tree<U, S, T, K> {
         return;
       }
       const above = branch.parent;
-      this.#freeNodes.push(node);
       this.#freed.push(nodeSlot(node));
       child = node;
       node = above;
@@ -1162,7 +1160,6 @@ export class Tree<U, S, T, K> {
       const tag = kind.copyTag(held.tags[0] as T);
       kind.absorbTag(tag, this.#tag);
       this.#tag = tag;
-      this.#freeNodes.push(this.#root);
       this.#freed.push(nodeSlot(this.#root));
       const top = this.#nodeMut(child);
       top.parent = NIL;
@@ -1203,10 +1200,14 @@ export class Tree<U, S, T, K> {
     else this.#nodeMut(slot.handle).dirty = false;
   }
 
-  /** The slots emptied since the last call. */
+  /**
+   * The slots emptied since the last call, which the tree reuses only from now on: their owner
+   * forgets what it kept for them before a handle can name another slot.
+   */
   freed(): Slot[] {
     const out = this.#freed;
     this.#freed = [];
+    for (const slot of out) (slot.leaf ? this.#freeLeaves : this.#freeNodes).push(slot.handle);
     return out;
   }
 }
