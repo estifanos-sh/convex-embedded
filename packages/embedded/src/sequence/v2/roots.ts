@@ -1,6 +1,7 @@
 /**
  * A version's tops as a snapshot's opening names them (architecture v2 §7): `opt(key summary lazy)
- * opt(item)`, the item as a view page holds it (`Item.write`). A device opens the version from the
+ * opt(item) opt(item)`, the order's, the view's and a rich text's mark view's, each item as a view
+ * page holds it (`Item.write`). A device opens the version from the
  * snapshot's pages by these. `crates/sequence/src/v2/text.rs` `Roots` is the same.
  */
 import { Reader } from "../../lib/reader";
@@ -20,6 +21,7 @@ export function encodeRoots(roots: Roots): Uint8Array {
       top.lazy.write(out);
     });
     Codec.option(out, roots.view, (top) => top.write(out));
+    Codec.option(out, roots.marks, (top) => top.write(out));
   });
 }
 
@@ -30,6 +32,7 @@ export function decodeRoots(bytes: Uint8Array): Roots {
     () => new Child(Key.read(reader), Summary.read(reader), Lazy.read(reader)),
   );
   const view = Codec.readOption(reader, () => Item.read(reader));
+  const marks = Codec.readOption(reader, () => Item.read(reader));
   reader.finish();
-  return { order, view };
+  return { order, view, marks };
 }

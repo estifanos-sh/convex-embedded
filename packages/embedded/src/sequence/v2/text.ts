@@ -18,18 +18,23 @@
  * keeps the visible text in a rope beside the view and projects it into the view's leaves only
  * when a root is read: the leaves, pages and roots are one function of the visible text.
  */
+import type { Value } from "convex/values";
+
 import type { Hasher } from "../../lib/digest";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
-import { Digest, Grammar, TEXT } from "../digest";
+import { Digest, Grammar, RICH, TEXT } from "../digest";
 import { ID, Id, type Writer } from "../id";
 import type { Change } from "../op";
 import { Values } from "../values";
 import { Codec } from "./codec";
+import { Collect } from "./collect";
 import { Frame, type Override } from "./frame";
 import { Integrate } from "./integrate";
+import { MarkEdit, MarkOp, Marks } from "./marks";
 import type { Mint } from "./mint";
+import type { EditForm, OpForm } from "./ops";
 import { type Child, Order, type Spot } from "./order";
 import { type Interval, type Range, Resolve } from "./resolve";
 import { Run } from "./run";
@@ -72,7 +77,7 @@ export type TextOp =
  * took out.
  */
 export interface Placed {
-  readonly op: TextOp;
+  readonly op: OpForm;
   readonly rank: number;
   readonly len: number;
 }
@@ -272,10 +277,11 @@ class Chars implements Leaf {
   }
 }
 
-/** A version's tops as persisted: the order's and the view's. */
+/** A version's tops as persisted: the order's, the view's and a rich text's mark view's. */
 export interface Roots {
   readonly order: Child | undefined;
   readonly view: Item | undefined;
+  readonly marks: Item | undefined;
 }
 
 export class Text {
@@ -283,10 +289,19 @@ export class Text {
   view: View;
   overrides: Override[] = [];
   marks: Mark[] = [];
+  /** A rich text's marks (§4.2); none for a plain text. */
+  rich: Marks | undefined;
 
   constructor(container: number, locator?: Locator) {
     this.order = new Order(container, locator);
     this.view = new View(container);
+  }
+
+  /** A rich text: a text with its marks. */
+  static rich(this: void, container: number, locator?: Locator): Text {
+    const text = new Text(container, locator);
+    text.rich = Marks.empty(container);
+    return text;
   }
 
   clone(): Text {
@@ -295,6 +310,7 @@ export class Text {
     out.view = this.view.clone();
     out.overrides = [...this.overrides];
     out.marks = [...this.marks];
+    out.rich = this.rich?.clone();
     return out;
   }
 
@@ -305,10 +321,29 @@ export class Text {
     return out;
   }
 
-  /** The text's view root, `H(root, 0x01 ‖ tree(L))`. */
+  /**
+   * The value it renders: a plain text's string, or a rich text's `{ marks, text }`, its marks
+   * `{ from, key, to, value }` by `from`, then key.
+   */
+  value(): Value {
+    const text = this.render();
+    const rich = this.rich;
+    if (rich === undefined) return text;
+    const marks = rich
+      .render(this.order)
+      .map(([from, to, key, value]) => ({ from, key, to, value }));
+    return { marks, text };
+  }
+
+  /**
+   * The text's view root: `H(root, 0x01 ‖ tree(L))`, or a rich text's
+   * `H(root, 0x02 ‖ tree(L) ‖ tree(marks))`.
+   */
   root(hashes: Hashes): Uint8Array {
     const tree = this.view.digest(hashes);
-    return Digest.root(new Grammar().byte(TEXT).raw(tree));
+    const rich = this.rich;
+    if (rich === undefined) return Digest.root(new Grammar().byte(TEXT).raw(tree));
+    return Digest.root(new Grammar().byte(RICH).raw(tree).raw(rich.view.digest(hashes)));
   }
 
   /**
@@ -371,18 +406,24 @@ export class Text {
 
   /** Write the order's and the view's nodes changed since as pages: the version's tops. */
   persist(nodes: Nodes, hashes: Hashes): Roots {
-    return { order: this.order.persist(nodes), view: this.view.persist(nodes, hashes) };
+    return {
+      order: this.order.persist(nodes),
+      view: this.view.persist(nodes, hashes),
+      marks: this.rich?.view.persist(nodes, hashes),
+    };
   }
 
   /**
    * The text a version's tops name, with the container's overrides and marks: every page unloaded
-   * until a read steps into it, `locator` placing the ids no loaded order leaf holds.
+   * until a read steps into it, `locator` placing the ids no loaded order leaf holds; with `rich`,
+   * its mark view too.
    */
   static open(
     container: number,
     roots: Roots,
     overrides: Override[],
     marks: Mark[],
+    rich: boolean,
     locator?: Locator,
   ): Text {
     const text = new Text(container);
@@ -390,12 +431,14 @@ export class Text {
     text.view = View.open(container, roots.view);
     text.overrides = overrides;
     text.marks = marks;
+    if (rich) text.rich = Marks.open(View.open(container, roots.marks, "marks"));
     return text;
   }
 
-  /** Fill the unloaded page at `key`'s position, of either tree, with its row. */
+  /** Fill the unloaded page at `key`'s position, of any of its trees, with its row. */
   load(page: Page, key: Key): void {
     if (page.tree === "order") this.order.load(page, key);
+    else if (key.position.tree === "marks") this.rich?.view.load(page, key);
     else this.view.load(page, key);
   }
 
@@ -455,14 +498,28 @@ export class Text {
 
   /** Whether either tree holds the page at `position` loaded. */
   knows(position: Position): boolean {
-    return position.tree === "order" ? this.order.knows(position) : this.view.knows(position);
+    if (position.tree === "order") return this.order.knows(position);
+    if (position.tree === "marks") return this.rich?.view.knows(position) ?? false;
+    return this.view.knows(position);
   }
 
   /**
-   * Apply another writer's canonical op: an insert right after its left, a delete interval. `owner`
-   * is the writer a Head entry was written for, whose own its items are.
+   * Apply another writer's canonical op: an insert right after its left, a delete interval, a mark
+   * over an interval, a drop. `owner` is the writer a Head entry was written for, whose own its
+   * items are.
    */
-  apply(op: TextOp, tag: Tag, owner: Writer | undefined): void {
+  apply(form: OpForm, tag: Tag, owner: Writer | undefined): void {
+    if (form.kind === "mark") {
+      this.#mark(form.op.interval, form.op.key, form.op.value);
+      return;
+    }
+    if (form.kind === "drop") {
+      for (const [first, len] of form.runs) this.dropIds(first, len, tag.seq);
+      return;
+    }
+    if (form.kind !== "text")
+      throw new EmbeddedInvariantError("sequence: an op a text does not hold");
+    const op = form.op;
     if (op.kind === "delete") {
       const [low, high] = this.#ends(op.interval.first, op.interval.last);
       this.#delete(low, high, tag);
@@ -481,7 +538,9 @@ export class Text {
     const len = scalars(op.text);
     const run = new Run(op.first, len, op.left, depth, tag);
     if (owner !== undefined && !owner.equals(op.first.writer)) run.held().owner = owner;
+    const cut = this.rich?.inserting(this.order, rank) ?? [];
     this.order.insertAfter(spot, run);
+    this.rich?.inserted(this.order, rank, len, cut);
     this.#splice(rank, 0, new Chars(op.first, op.text, len));
     // The left is the run's parent, which any branch reads as its left origin, so its `named`
     // rises to the placement, as the sequencer's raise did (§8.3).
@@ -506,16 +565,53 @@ export class Text {
     const to = high.visible + (high.run.visible ? 1 : 0);
     if (!low.run.visible || !high.run.visible || to <= from)
       throw new EmbeddedInvariantError("sequence: a delete interval whose ends do not render");
+    const lifted = this.rich?.removing(this.order, from, to);
     this.order.tag(low.total, high.total + 1, new Lazy(tag));
+    if (lifted !== undefined) this.rich?.removed(this.order, from, to, lifted);
     this.#splice(from, to - from, undefined);
     return [from, to - from];
+  }
+
+  /**
+   * Drop ids `first..first + len` at `seq`: out of every view standing past it. They are
+   * consecutive in the order that dropped them, which may have purged runs between them that this
+   * order still holds, so each stretch of them this order holds together drops alone.
+   */
+  dropIds(first: Id, len: number, seq: number): void {
+    let at = 0;
+    while (at < len) {
+      const id = first.add(at);
+      const spot = this.order.locate(id);
+      if (spot === undefined)
+        throw new EmbeddedInvariantError("sequence: a drop of an id the text does not hold");
+      const count = Math.min(spot.run.len - spot.offset, len - at);
+      Collect.drop(this.order, id, count, seq);
+      at += count;
+    }
+  }
+
+  /** Mark the visible scalars `interval` names with `value` under `key`. */
+  #mark(interval: Interval, key: string, value: Value | undefined): void {
+    const [low, high] = this.#ends(interval.first, interval.last);
+    if (!low.run.visible || !high.run.visible || high.visible < low.visible)
+      throw new EmbeddedInvariantError("sequence: a mark interval whose ends do not render");
+    const rich = this.rich;
+    if (rich === undefined) throw new EmbeddedInvariantError("sequence: a mark on a plain text");
+    rich.assign(this.order, low.visible, high.visible + 1, key, value);
   }
 
   /**
    * Place a record's edit on `placing.writer`'s branch at the head (or on a `B` it folds into): the
    * canonical ops it becomes, numbered on from `op.next`.
    */
-  place(edit: TextEdit, placing: Placing, op: { next: number }): Placed[] {
+  place(form: EditForm, placing: Placing, op: { next: number }): Placed[] {
+    if (form.kind === "mark") {
+      const ends = this.#ends(form.edit.range.first, form.edit.range.last);
+      return this.#marking(form.edit, ends, placing, op);
+    }
+    if (form.kind !== "text")
+      throw new EmbeddedInvariantError("sequence: an edit a text does not take");
+    const edit = form.edit;
     if (edit.kind === "delete") {
       const ends = this.#ends(edit.range.first, edit.range.last);
       return this.#select(edit.range, ends, placing, op);
@@ -561,11 +657,58 @@ export class Text {
     }
     const under = run.under;
     const at = placement.cursor === undefined ? 0 : placement.cursor.total + 1;
+    const cut = this.rich?.inserting(this.order, placement.rank) ?? [];
     this.order.insertAfter(placement.cursor, run);
+    this.rich?.inserted(this.order, placement.rank, len, cut);
     this.#splice(placement.rank, 0, new Chars(first, text, len));
     if (placing.names)
       this.#name(at, len, placement.rank, [left?.id, right?.id], under, placing.seq);
-    return [{ op: { kind: "insert", left: canon, first, text }, rank: placement.rank, len }];
+    return [
+      {
+        op: { kind: "text", op: { kind: "insert", left: canon, first, text } },
+        rank: placement.rank,
+        len,
+      },
+    ];
+  }
+
+  /**
+   * A mark's range, its ends standing at `ends`, expanded into the intervals it covers here: the
+   * scalars between its ends its record knew that still render.
+   */
+  #marking(
+    edit: MarkEdit,
+    ends: readonly [Spot, Spot],
+    placing: Placing,
+    op: { next: number },
+  ): Placed[] {
+    const frame = Frame.standing(this.order, placing.writer, this.overrides, placing.pin);
+    const intervals = new Resolve(this.order, placing.writer, placing.base).intervals(
+      frame,
+      ends[0],
+      ends[1],
+    );
+    const out: Placed[] = [];
+    for (const interval of intervals) {
+      op.next += 1;
+      const rank = this.#visible(interval.first);
+      const last = this.#visible(interval.last);
+      this.#mark(interval, edit.key, edit.value);
+      out.push({
+        op: { kind: "mark", op: new MarkOp(interval, edit.key, edit.value) },
+        rank,
+        len: last + 1 - rank,
+      });
+    }
+    return out;
+  }
+
+  /** The visible scalars before `id`. */
+  #visible(id: Id): number {
+    const spot = this.order.locate(id);
+    if (spot === undefined)
+      throw new EmbeddedInvariantError("sequence: a mark interval the text does not hold");
+    return spot.visible;
   }
 
   /** A delete's range, its ends standing at `ends`, expanded into the intervals it takes out here. */
@@ -623,7 +766,7 @@ export class Text {
           ? read
           : this.#ends(interval.first, interval.last);
       const [rank, len] = this.#delete(low, high, tag);
-      out.push({ op: { kind: "delete", interval }, rank, len });
+      out.push({ op: { kind: "text", op: { kind: "delete", interval } }, rank, len });
     }
     return out;
   }
@@ -658,8 +801,8 @@ export class Text {
    * Resolve a record's positional changes on this `B` (its writer's branch at `base`, its in-flight
    * records folded), applying each as it goes: the record's edits.
    */
-  resolve(changes: readonly Change[], placing: Placing, mint: Mint): TextEdit[] {
-    const out: TextEdit[] = [];
+  resolve(changes: readonly Change[], placing: Placing, mint: Mint): EditForm[] {
+    const out: EditForm[] = [];
     const op = { next: 0 };
     for (let index = 0; index < changes.length; index++) {
       const change = changes[index] as Change;
@@ -672,7 +815,10 @@ export class Text {
         );
         const first = mint.take(scalars(change.text));
         this.#insert(frame, left, right, first, change.text, placing, op);
-        out.push({ kind: "insert", left: left?.id, right: right?.id, first, text: change.text });
+        out.push({
+          kind: "text",
+          edit: { kind: "insert", left: left?.id, right: right?.id, first, text: change.text },
+        });
       } else if (change.kind === "delete") {
         if (change.len === 0) continue;
         const ends = new Resolve(this.order, placing.writer, placing.base).range(
@@ -681,7 +827,20 @@ export class Text {
         );
         const range = { first: ends[0].id, last: ends[1].id, frame: index };
         this.#select(range, ends, placing, op);
-        out.push({ kind: "delete", range });
+        out.push({ kind: "text", edit: { kind: "delete", range } });
+      } else if (change.kind === "mark" && this.rich !== undefined) {
+        if (change.to <= change.from) continue;
+        const ends = new Resolve(this.order, placing.writer, placing.base).range(
+          change.from,
+          change.to - change.from,
+        );
+        const edit = new MarkEdit(
+          { first: ends[0].id, last: ends[1].id, frame: index },
+          change.key,
+          change.value,
+        );
+        this.#marking(edit, ends, placing, op);
+        out.push({ kind: "mark", edit });
       } else throw new EmbeddedInvalidArgumentError("a change a text does not take");
     }
     return out;

@@ -110,13 +110,14 @@ class Rows implements Nodes, Locator {
 export class Shadow {
   readonly #rows = new Rows();
   text: Text;
-  /** Pages loaded. */
+  /** Pages loaded, and by tree. */
   loads = 0;
+  readonly trees = new Map<string, number>();
   /** Placements run again after a load. */
   reruns = 0;
 
-  constructor() {
-    this.text = new Text(0, this.#rows);
+  constructor(private readonly rich: boolean) {
+    this.text = rich ? Text.rich(0, this.#rows) : new Text(0, this.#rows);
   }
 
   /** Run `work` on a clone of the text, loading what it signals for and running it again. */
@@ -144,6 +145,8 @@ export class Shadow {
     const rows = this.#rows;
     if (need.key !== undefined) {
       this.loads += 1;
+      const tree = need.key.position.tree;
+      this.trees.set(tree, (this.trees.get(tree) ?? 0) + 1);
       this.text.load(rows.read(need.key), need.key);
       return;
     }
@@ -158,6 +161,7 @@ export class Shadow {
     for (let at = chain.length - 1; at >= 0; at--) {
       const [page, key] = chain[at] as readonly [Page, Key];
       this.loads += 1;
+      this.trees.set("order", (this.trees.get("order") ?? 0) + 1);
       this.text.load(page, key);
     }
   }
@@ -169,6 +173,6 @@ export class Shadow {
     const roots = this.run((text) => text.persist(rows, new Hashes()));
     rows.memory.collect(seq);
     const text = this.text;
-    this.text = Text.open(0, roots, [...text.overrides], [...text.marks], rows);
+    this.text = Text.open(0, roots, [...text.overrides], [...text.marks], this.rich, rows);
   }
 }

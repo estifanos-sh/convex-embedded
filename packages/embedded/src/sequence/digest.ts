@@ -24,7 +24,8 @@ const LEVEL_CAP = 51;
 
 /** The role tag of a text's leaves and of a rich text's marks. */
 export const TEXT = 0x01;
-const MARK = 0x0a;
+export const RICH = 0x02;
+export const MARK = 0x0a;
 
 /** A leaf's or a page's bytes, framed as the grammar frames them. */
 export class Grammar {

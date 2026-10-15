@@ -7,7 +7,9 @@
  * root and every device's convergence are printed as one JSON line per trace, so the two ports and
  * the Rust port's WebAssembly build are held to one digest. Beside the head, a `Shadow` places every
  * record as the deployment does, from pages it reopens at seeded batch ends and loads as placement
- * asks; `lazy` counts the ops, roots and text it parted from the head on.
+ * asks; `lazy` counts the ops, roots and text it parted from the head on. A rich replay (`rich`)
+ * types the same trace into a rich text and marks a span after every third transaction, by one rule
+ * both ports share (`Race.marking`), so the marks are held to the same digests.
  */
 import { readFileSync } from "node:fs";
 
@@ -19,10 +21,11 @@ import type { Change } from "../../src/sequence/op";
 import { Collect } from "../../src/sequence/v2/collect";
 import { FOLD } from "../../src/sequence/v2/integrate";
 import { Mint } from "../../src/sequence/v2/mint";
-import { Edit, Op } from "../../src/sequence/v2/ops";
+import { Edit, type EditForm, Op, type OpForm } from "../../src/sequence/v2/ops";
 import { type Key, Memory, type Nodes, type Page, Pages } from "../../src/sequence/v2/store";
 import { Tag } from "../../src/sequence/v2/tag";
-import { Text, type TextEdit, type TextOp } from "../../src/sequence/v2/text";
+import { Text } from "../../src/sequence/v2/text";
+import { Values } from "../../src/sequence/values";
 import { Hashes } from "../../src/sequence/v2/view";
 import { Collector, type Dropped } from "./collect";
 import { Shadow } from "./lazy";
@@ -54,7 +57,7 @@ interface Txn {
 interface Rec {
   readonly writer: number;
   readonly base: number;
-  readonly edits: readonly TextEdit[];
+  readonly edits: readonly EditForm[];
 }
 
 /** What a replay's root reads leave: the roots read, by seq, and its shadow's parts and loads. */
@@ -68,7 +71,7 @@ interface Reads {
 interface Entry {
   readonly writer: number;
   readonly rec: Rec;
-  readonly ops: readonly TextOp[];
+  readonly ops: readonly OpForm[];
   readonly drops: readonly Dropped[];
 }
 
@@ -83,7 +86,7 @@ function scalars(text: string): number {
 
 /** One device: its canonical copy of the field, the head seq it holds, and its records in flight. */
 class Device {
-  readonly text = new Text(0);
+  readonly text: Text;
   readonly mint: Mint;
   known = 0;
   readonly inflight: Rec[] = [];
@@ -91,8 +94,10 @@ class Device {
   constructor(
     readonly index: number,
     readonly writer: Writer,
+    rich: boolean,
   ) {
     this.mint = new Mint(writer, 0);
+    this.text = rich ? Text.rich(0) : new Text(0);
   }
 
   /** Its `B`: the canonical copy with every record in flight folded, as its author placed it. */
@@ -119,14 +124,14 @@ class Device {
 }
 
 export class Race {
-  readonly text = new Text(0);
+  readonly text: Text;
   readonly entries: Entry[] = [];
   readonly devices: Device[];
   /** Own entries a device placed otherwise than the head did. */
   parted = 0;
   /** The roots read, by seq. */
   readonly read: (readonly [number, string])[] = [];
-  readonly shadow = new Shadow();
+  readonly shadow: Shadow;
   /** Ops, roots and text the shadow placed or read otherwise than the head. */
   lazy = 0;
   /** Stretches dropped and runs purged at the head. */
@@ -137,15 +142,36 @@ export class Race {
     writers: number,
     private readonly k: number,
     private readonly roots: Roots,
+    private readonly rich: boolean,
   ) {
+    this.text = rich ? Text.rich(0) : new Text(0);
+    this.shadow = new Shadow(rich);
     this.devices = Array.from(
       { length: writers },
-      (_, at) => new Device(at, Writer.replica(`w${at}`)),
+      (_, at) => new Device(at, Writer.replica(`w${at}`), rich),
     );
   }
 
-  /** Device `w` types `patches` as one record. */
-  author(w: number, patches: Txn["patches"]): void {
+  /**
+   * The mark a rich replay adds to transaction `at`, over a text of `len` scalars: after every
+   * third, a span from `(at·7) mod len` of `1 + at mod 11` scalars, under `b` or `i` in turn,
+   * retracted every fifth.
+   */
+  static marking(this: void, at: number, len: number): Change | undefined {
+    if (at % 3 !== 0 || len === 0) return undefined;
+    const from = (at * 7) % len;
+    return {
+      kind: "mark",
+      from,
+      to: Math.min(len, from + 1 + (at % 11)),
+      key: at % 2 === 0 ? "b" : "i",
+      value: at % 5 === 0 ? undefined : true,
+      covers: [],
+    };
+  }
+
+  /** Device `w` types transaction `at`'s `patches` as one record. */
+  author(w: number, at: number, patches: Txn["patches"]): void {
     const device = this.#device(w);
     const text = device.overlay();
     let len = text.order.visible;
@@ -162,6 +188,8 @@ export class Race {
         len += scalars(insert);
       }
     }
+    const mark = this.rich ? Race.marking(at, len) : undefined;
+    if (mark !== undefined) changes.push(mark);
     if (changes.length === 0) return;
     const edits = text.resolve(
       changes,
@@ -187,7 +215,7 @@ export class Race {
     if (rec === undefined) return;
     const seq = this.entries.length + 1;
     const op = { next: 0 };
-    const ops: TextOp[] = [];
+    const ops: OpForm[] = [];
     for (const edit of rec.edits)
       for (const placed of this.text.place(
         edit,
@@ -197,7 +225,7 @@ export class Race {
         ops.push(placed.op);
     const shadowed = this.shadow.run((text) => {
       const at = { next: 0 };
-      const out: TextOp[] = [];
+      const out: OpForm[] = [];
       for (const edit of rec.edits)
         for (const placed of text.place(
           edit,
@@ -266,7 +294,7 @@ export class Race {
       if (entry.writer === -1) Collector.drop(device.text.order, entry.drops, seq);
       else if (entry.writer === w) {
         const op = { next: 0 };
-        const ops: TextOp[] = [];
+        const ops: OpForm[] = [];
         for (const edit of entry.rec.edits)
           for (const placed of device.text.place(
             edit,
@@ -296,15 +324,14 @@ export class Race {
     for (const device of this.devices) this.learn(device.index);
   }
 
-  static #same(a: readonly TextOp[], b: readonly TextOp[]): boolean {
+  static #same(a: readonly OpForm[], b: readonly OpForm[]): boolean {
     return (
       a.length === b.length &&
       a.every((op, at) => {
         const other = b[at];
         return (
           other !== undefined &&
-          Hex.encode(new Op(0, { kind: "text", op }).encode()) ===
-            Hex.encode(new Op(0, { kind: "text", op: other }).encode())
+          Hex.encode(new Op(0, op).encode()) === Hex.encode(new Op(0, other).encode())
         );
       })
     );
@@ -317,10 +344,10 @@ export class Race {
   }
 
   /** Replay the trace at `path` with the head's root read as `roots` says. */
-  static run(path: string, writers: number, k: number, roots: Roots): Race {
+  static run(path: string, writers: number, k: number, roots: Roots, rich: boolean): Race {
     const loaded = JSON.parse(readFileSync(path, "utf8")) as { readonly txns: readonly Txn[] };
-    const race = new Race(writers, k, roots);
-    loaded.txns.forEach((txn, at) => race.author(at % writers, txn.patches));
+    const race = new Race(writers, k, roots, rich);
+    loaded.txns.forEach((txn, at) => race.author(at % writers, at, txn.patches));
     race.drain();
     return race;
   }
@@ -346,26 +373,34 @@ export class Race {
     return out;
   }
 
-  /** Replay the trace at `path` and answer its line. */
   /**
    * Replay the trace at `path` with roots read as `roots` say: the roots read, and what its shadow
    * parted from the head on and loaded. Only these outlive the replay, so one race's trees are held
    * at a time.
    */
-  static #observe(path: string, writers: number, k: number, roots: Roots): Reads {
-    const race = Race.run(path, writers, k, roots);
+  static #observe(path: string, writers: number, k: number, roots: Roots, rich: boolean): Reads {
+    const race = Race.run(path, writers, k, roots, rich);
     const lazy =
-      race.lazy + (race.shadow.run((shadow) => shadow.render()) === race.text.render() ? 0 : 1);
+      race.lazy +
+      (Race.#value(race.shadow.run((shadow) => shadow.value())) === Race.#value(race.text.value())
+        ? 0
+        : 1);
     return { read: race.read, lazy, loads: race.shadow.loads };
   }
 
-  static replay(path: string, writers: number, k: number): Record<string, unknown> {
+  /** A value's bytes: what convergence and the text digest compare. */
+  static #value(this: void, value: ReturnType<Text["value"]>): string {
+    return Hex.encode(Values.encode(value));
+  }
+
+  /** Replay the trace at `path` and answer its line; `rich` types it into a rich text. */
+  static replay(path: string, writers: number, k: number, rich: boolean): Record<string, unknown> {
     // A root read after every placement, at batch ends, or once at the end is one root: the view
     // spliced by every placement since the last read.
-    const every = Race.#observe(path, writers, k, { kind: "every" });
-    const batches = Race.#observe(path, writers, k, { kind: "batches", seed: 0x5eedn });
+    const every = Race.#observe(path, writers, k, { kind: "every" }, rich);
+    const batches = Race.#observe(path, writers, k, { kind: "batches", seed: 0x5eedn }, rich);
     const started = performance.now();
-    const race = Race.run(path, writers, k, { kind: "end" });
+    const race = Race.run(path, writers, k, { kind: "end" }, rich);
     const ms = performance.now() - started;
     const roots = new Fnv();
     for (const [, root] of every.read) roots.bytes(Hex.decode(root) ?? []);
@@ -376,7 +411,7 @@ export class Race {
     let ops = 0;
     for (const entry of race.entries) {
       for (const op of entry.ops) {
-        digest.bytes(new Op(0, { kind: "text", op }).encode());
+        digest.bytes(new Op(0, op).encode());
         ops += 1;
       }
       digest.bytes([0xff]);
@@ -385,10 +420,10 @@ export class Race {
         digest.bytes([len >>> 24, (len >>> 16) & 0xff, (len >>> 8) & 0xff, len & 0xff]);
       }
       for (const edit of entry.rec.edits)
-        edits.bytes(Bytes.encode((out) => new Edit(0, { kind: "text", edit }).write(out)));
+        edits.bytes(Bytes.encode((out) => new Edit(0, edit).write(out)));
       edits.bytes([0xff]);
     }
-    const head = race.text.render();
+    const head = rich ? Race.#value(race.text.value()) : race.text.render();
     const root = Hex.encode(race.text.root(new Hashes()));
     if (every.read.at(-1)?.[1] !== root) rootsParted += 1;
     // The head's pages, persisted once at its seq.
@@ -398,16 +433,19 @@ export class Race {
     const keys: Key[] = [];
     if (tops.order !== undefined) keys.push(tops.order.key);
     if (tops.view?.node.kind === "page") keys.push(tops.view.node.key);
+    if (tops.marks?.node.kind === "page") keys.push(tops.marks.node.key);
     const pages = new Fnv();
     for (const page of Race.pages(store, keys)) pages.bytes(page.encode());
     let converged = 0;
-    for (const device of race.devices)
-      if (device.text.render() === head && Hex.encode(device.text.root(new Hashes())) === root)
-        converged += 1;
+    for (const device of race.devices) {
+      const reached = rich ? Race.#value(device.text.value()) : device.text.render();
+      if (reached === head && Hex.encode(device.text.root(new Hashes())) === root) converged += 1;
+    }
     const text = new Fnv();
-    text.bytes(new TextEncoder().encode(head));
+    text.bytes(rich ? (Hex.decode(head) ?? []) : new TextEncoder().encode(head));
     let lazy = race.lazy + every.lazy + batches.lazy;
-    if (race.shadow.run((shadow) => shadow.render()) !== head) lazy += 1;
+    const shadowed = race.shadow.run((shadow) => shadow.value());
+    if ((rich ? Race.#value(shadowed) : shadowed) !== head) lazy += 1;
     return {
       trace: path,
       writers,

@@ -459,9 +459,25 @@ fn main() {
         out.byte(2);
         out.u64(2);
         out.u64(1);
+        // A rich text's mark view: its top a leaf, with the value it renders beside its bytes.
+        out.byte(1);
+        out.byte(0);
+        out.bytes(&key(0));
+        out.u64(1);
+        out.bytes(&[0x0A, 1, 2]);
+        out.byte(1);
+        out.bytes(&Value::Boolean(true).encode());
+        out.byte(0);
+        out.byte(0);
+        out.u64(1);
+        out.u64(1);
         out.finish()
     };
     line("roots", &roots);
+    match sequence::v2::Roots::decode(&roots) {
+        Ok(read) => line("roots.read", &read.encode()),
+        Err(_) => println!("roots.read refused"),
+    }
     let answers = [
         Answer::Merge { counter: 1 },
         Answer::Head { counter: 2 },

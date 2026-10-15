@@ -20,7 +20,7 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Digest } from "../digest";
 import { Codec } from "./codec";
-import { Key, Need, type Nodes, Position } from "./store";
+import { Key, Need, type Nodes, Position, type Tree } from "./store";
 
 /**
  * A leaf: its key (which names it and draws its level), its weight (scalars or items) and its
@@ -30,6 +30,11 @@ export interface Leaf {
   readonly key: Uint8Array;
   readonly weight: number;
   readonly bytes: Uint8Array;
+  /**
+   * What the leaf renders that its bytes hold only as a digest (a mark's value), kept beside them
+   * and never hashed.
+   */
+  readonly data?: Uint8Array | undefined;
   /** Its key's level, `Digest.level(key)`, hashed in `hasher` when not yet known. */
   level(hasher: Hasher): number;
 }
@@ -42,6 +47,7 @@ export class Row implements Leaf {
     readonly key: Uint8Array,
     readonly weight: number,
     readonly bytes: Uint8Array,
+    readonly data: Uint8Array | undefined,
   ) {}
 
   level(hasher: Hasher): number {
@@ -65,7 +71,10 @@ export class Item {
     readonly leaves: number,
   ) {}
 
-  /** `(0x00 lp(key) u64(weight) lp(bytes) | 0x01 key) opt(digest) u8(lvl) u64(weight) u64(leaves)`. */
+  /**
+   * `(0x00 lp(key) u64(weight) lp(bytes) opt(lp(data)) | 0x01 key) opt(digest) u8(lvl) u64(weight)
+   * u64(leaves)`.
+   */
   write(out: Bytes): void {
     const node = this.node;
     if (node.kind === "leaf") {
@@ -73,6 +82,7 @@ export class Item {
       out.bytes(node.leaf.key);
       out.count(node.leaf.weight);
       out.bytes(node.leaf.bytes);
+      Codec.option(out, node.leaf.data, (data) => out.bytes(data));
     } else {
       out.byte(1);
       node.key.write(out);
@@ -88,7 +98,9 @@ export class Item {
     if (reader.tag(2) === 0) {
       const key = reader.bytes().slice();
       const weight = Codec.number(reader, "a weight");
-      node = { kind: "leaf", leaf: new Row(key, weight, reader.bytes().slice()) };
+      const bytes = reader.bytes().slice();
+      const data = Codec.readOption(reader, () => reader.bytes().slice());
+      node = { kind: "leaf", leaf: new Row(key, weight, bytes, data) };
     } else node = { kind: "page", key: Key.read(reader) };
     const digest = Codec.readOption(reader, () => reader.take(32).slice());
     const lvl = reader.byte();
@@ -106,7 +118,7 @@ export class ViewPage {
   ) {}
 
   /**
-   * `position count item*`, `item := (0x00 lp(key) u64(weight) lp(bytes) | 0x01 key)
+   * `position count item*`, `item := (0x00 lp(key) u64(weight) lp(bytes) opt(lp(data)) | 0x01 key)
    * opt(digest) u8(lvl) u64(weight) u64(leaves)`.
    */
   encode(): Uint8Array {
@@ -210,7 +222,16 @@ export class View {
   /** The hash every leaf, level and page digest is taken in, made when first needed. */
   #hashing: Hasher | undefined;
 
-  constructor(readonly container: number) {}
+  /** Which of the container's views this is: its content, or a rich text's marks. */
+  constructor(
+    readonly container: number,
+    readonly tree: Tree = "view",
+  ) {}
+
+  /** The container's view of kind `tree`. */
+  static of(this: void, container: number, tree: Tree): View {
+    return new View(container, tree);
+  }
 
   #hasher(): Hasher {
     this.#hashing ??= new Hasher(Domain.VISIBLE_LEAF);
@@ -219,7 +240,7 @@ export class View {
 
   /** The same tree, its pages shared until either view changes them. */
   clone(): View {
-    const out = new View(this.container);
+    const out = new View(this.container, this.tree);
     out.#top = this.#top?.copy();
     out.#gone = [...this.#gone];
     out.#dropped = [...this.#dropped];
@@ -243,7 +264,7 @@ export class View {
   }
 
   #position(level: number, anchor: Uint8Array): Position {
-    return new Position("view", this.container, level, anchor);
+    return new Position(this.tree, this.container, level, anchor);
   }
 
   /** The page `slot` holds, this view's own: copied first when another view shares it. */
@@ -287,6 +308,32 @@ export class View {
         throw new EmbeddedInvariantError("sequence: a view page short of its weight");
       slot = next;
     }
+  }
+
+  /**
+   * The index of the first leaf `before` is false for, `before` being true for every leaf ahead of
+   * those it is false for: one descent, each page's items told apart by their first leaf's key, so
+   * it reads one page a level.
+   */
+  search(before: (key: Uint8Array) => boolean): number {
+    let slot = this.#top;
+    let index = 0;
+    while (slot !== undefined) {
+      const held = slot.held;
+      if (!(held instanceof Block)) return before(held.key) ? index + 1 : index;
+      const items = held.items;
+      let low = 0;
+      let high = items.length;
+      while (low < high) {
+        const middle = low + Math.floor((high - low) / 2);
+        if (before((items[middle] as Slot).first)) low = middle + 1;
+        else high = middle;
+      }
+      if (low === 0) return index;
+      for (let at = 0; at < low - 1; at++) index += (items[at] as Slot).leaves;
+      slot = items[low - 1];
+    }
+    return index;
   }
 
   /** Leaves `from..to`, onto `out`: answers the weight before them. */
@@ -659,9 +706,12 @@ export class View {
     return new Item(node, slot.digest, slot.lvl, slot.weight, slot.leaves);
   }
 
-  /** The tree a version's top item names, every page unloaded until a read steps into it. */
-  static open(container: number, top: Item | undefined): View {
-    const view = new View(container);
+  /**
+   * The tree a version's top item names, of kind `tree`, every page unloaded until a read steps
+   * into it.
+   */
+  static open(container: number, top: Item | undefined, tree: Tree = "view"): View {
+    const view = new View(container, tree);
     if (top !== undefined) view.#top = view.#slot(top);
     return view;
   }

@@ -42,7 +42,7 @@ export class Head {
       this.#mint,
     );
     return Bytes.encode((out) => {
-      for (const edit of edits) Text.writeEdit(edit, out);
+      for (const form of edits) if (form.kind === "text") Text.writeEdit(form.edit, out);
     }, 64).length;
   }
 

@@ -14,7 +14,7 @@ import { Codec } from "./codec";
 import type { OrderPage } from "./order";
 import type { ViewPage } from "./view";
 
-export type Tree = "order" | "view";
+export type Tree = "order" | "view" | "marks";
 
 /**
  * A node's place: its tree, its container (a handle the field numbers its containers by), its
@@ -39,14 +39,15 @@ export class Position {
 
   /** `u8(tree) u32(container) u8(level) lp(anchor)`. */
   write(out: Bytes): void {
-    out.byte(this.tree === "order" ? 0 : 1);
+    out.byte(this.tree === "order" ? 0 : this.tree === "view" ? 1 : 2);
     out.u32(this.container);
     out.byte(this.level);
     out.bytes(this.anchor);
   }
 
   static read(reader: Reader): Position {
-    const tree: Tree = reader.tag(2) === 0 ? "order" : "view";
+    const tag = reader.tag(3);
+    const tree: Tree = tag === 0 ? "order" : tag === 1 ? "view" : "marks";
     const container = reader.u32();
     const level = reader.byte();
     return new Position(tree, container, level, reader.bytes().slice());

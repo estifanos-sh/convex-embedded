@@ -5,9 +5,11 @@
 //! holds what renders, so an assignment, an insert and a delete are each a split, replace and
 //! join of O(log n) runs, and no op scans the text. The mark view tree is its stretches: leaves
 //! `0x0A ‖ scalar(first) ‖ scalar(last) ‖ lp(key) ‖ val(value)` keyed `scalar(first) ‖ lp(key)`,
-//! ordered by (rank, key), the maximal stretches of one key and value that render (protocol §2.5).
+//! ordered by (key, rank), the maximal stretches of one key and value that render (protocol §2.5).
 //! Each change lifts the leaves of the stretches it touches and lands those it leaves, at their
-//! (rank, key) place, so the view changes O(h) pages an interval.
+//! (key, rank) place, so the view changes O(h) pages an interval. Ordered by key first, a key's
+//! stretches lie together in rank order, so the stretch holding a rank is found by one search of
+//! the view, which is what a lazily loaded view (`v2/marks.ts`) reads instead of every stretch.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -314,8 +316,9 @@ impl Marks {
         })
     }
 
-    /// The view's first leaf at or after (`rank`, `key`): ranks read off `order` by each leaf's
-    /// first scalar, which places even one taken out since (its rank the visible ones before it).
+    /// The view's first leaf at or after (`key`, `rank`): keys by their bytes, ranks read off
+    /// `order` by each leaf's first scalar, which places even one taken out since (its rank the
+    /// visible ones before it).
     fn index(&self, order: &Order, rank: u64, key: &str) -> Result<u64, Error> {
         let (mut low, mut high) = (0, self.view.leaves());
         while low < high {
@@ -325,7 +328,12 @@ impl Marks {
                 .leaf(middle)?
                 .ok_or_else(|| Error::mismatch("a mark leaf past the view"))?;
             let (first, _, held) = Self::decode(&leaf)?;
-            if (Self::rank(order, &first)?, held.as_str()) < (rank, key) {
+            let before = match held.as_str().cmp(key) {
+                std::cmp::Ordering::Less => true,
+                std::cmp::Ordering::Greater => false,
+                std::cmp::Ordering::Equal => Self::rank(order, &first)? < rank,
+            };
+            if before {
                 low = middle + 1;
             } else {
                 high = middle;
@@ -402,7 +410,7 @@ impl Marks {
         Ok(())
     }
 
-    /// Put `key`'s stretches touching `from..to` into the view, each at its (rank, key).
+    /// Put `key`'s stretches touching `from..to` into the view, each at its (key, rank).
     fn land(&mut self, order: &Order, key: &str, from: u64, to: u64) -> Result<(), Error> {
         for stretch in self.stretches(key, from, to) {
             let leaf = Self::leaf(order, key, &stretch)?;
@@ -513,6 +521,13 @@ impl Marks {
     /// The marks as they render: each stretch as `(from, to, key, value)`, ordered by `from`,
     /// then key.
     pub fn render(&self, order: &Order) -> Result<Vec<(u64, u64, String, Value)>, Error> {
+        let mut out = self.stretched(order)?;
+        out.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
+        Ok(out)
+    }
+
+    /// Every stretch in the view's (key, rank) order.
+    fn stretched(&self, order: &Order) -> Result<Vec<(u64, u64, String, Value)>, Error> {
         let mut out = Vec::new();
         for leaf in self.view.all() {
             let (first, last, key) = Self::decode(&leaf)?;

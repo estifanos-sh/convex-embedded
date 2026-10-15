@@ -8,6 +8,9 @@
 //! the tombstones it has passed are dropped by an entry of their own, which every device applies,
 //! and the dropped runs it and their `named` watermark have passed are purged at the head unless
 //! an override carries or names them (FIX 3). Devices never purge. `walker/collect.ts` is the same.
+//! A rich replay types the same trace into a rich text and marks a span after every third
+//! transaction, by the rule `walker/v2.ts` `Race.marking` shares, so the marks are held to the same
+//! digests.
 
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -18,6 +21,7 @@ use sequence::v2::{
 };
 use sequence::{Change, Id, Writer};
 use serde_json::{json, Value as Json};
+use value::Value;
 
 /// FNV-1a over 32 bits, as the TypeScript half computes it.
 struct Fnv(u32);
@@ -70,6 +74,7 @@ impl Device {
 }
 
 struct Race {
+    rich: bool,
     text: Text,
     entries: Vec<Entry>,
     devices: Vec<Device>,
@@ -110,18 +115,46 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
+/// The mark a rich replay adds to transaction `at`, over a text of `len` scalars: after every
+/// third, a span from `(at·7) mod len` of `1 + at mod 11` scalars, under `b` or `i` in turn,
+/// retracted every fifth.
+fn marking(at: u64, len: u64) -> Result<Option<Change>, String> {
+    if !at.is_multiple_of(3) || len == 0 {
+        return Ok(None);
+    }
+    let from = (at * 7) % len;
+    let to = len.min(from + 1 + at % 11);
+    let rank = |rank: u64| u32::try_from(rank).map_err(|error| error.to_string());
+    Ok(Some(Change::Mark {
+        from: rank(from)?,
+        to: rank(to)?,
+        key: if at.is_multiple_of(2) { "b" } else { "i" }.to_owned(),
+        value: (!at.is_multiple_of(5)).then_some(Value::Boolean(true)),
+        covers: Vec::new(),
+    }))
+}
+
+fn text(rich: bool) -> Text {
+    if rich {
+        Text::rich(0)
+    } else {
+        Text::new(0)
+    }
+}
+
 impl Race {
-    fn new(writers: usize, k: usize, roots: Roots) -> Self {
+    fn new(writers: usize, k: usize, roots: Roots, rich: bool) -> Self {
         Self {
+            rich,
             roots,
             read: Vec::new(),
-            text: Text::new(0),
+            text: text(rich),
             entries: Vec::new(),
             devices: (0..writers)
                 .map(|at| {
                     let writer = Writer::replica(&format!("w{at}"));
                     Device {
-                        text: Text::new(0),
+                        text: text(rich),
                         mint: Mint::new(writer, 0),
                         writer,
                         known: 0,
@@ -136,8 +169,9 @@ impl Race {
         }
     }
 
-    /// Device `w` types `patches` as one record.
-    fn author(&mut self, w: usize, patches: &[Json]) -> Result<(), String> {
+    /// Device `w` types transaction `at`'s `patches` as one record.
+    fn author(&mut self, w: usize, at: u64, patches: &[Json]) -> Result<(), String> {
+        let rich = self.rich;
         let device = &mut self.devices[w];
         let mut text = device.text.clone();
         for (at, rec) in device.inflight.iter().enumerate() {
@@ -177,6 +211,9 @@ impl Race {
                 });
                 len += insert.chars().count() as u64;
             }
+        }
+        if rich {
+            changes.extend(marking(at, len)?);
         }
         if changes.is_empty() {
             return Ok(());
@@ -489,28 +526,41 @@ fn pages(store: &dyn Nodes, tops: &[Key]) -> Result<Vec<std::sync::Arc<Page>>, S
 }
 
 /// Replay the trace at `path` with the head's root read as `roots` says.
-fn run(path: &str, writers: usize, k: usize, roots: Roots) -> Result<Race, String> {
+fn run(path: &str, writers: usize, k: usize, roots: Roots, rich: bool) -> Result<Race, String> {
     let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
     let loaded: Json = serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
     let txns = loaded["txns"].as_array().ok_or("a trace's transactions")?;
-    let mut race = Race::new(writers, k, roots);
+    let mut race = Race::new(writers, k, roots, rich);
     for (at, txn) in txns.iter().enumerate() {
         let patches = txn["patches"].as_array().ok_or("a transaction's patches")?;
-        race.author(at % writers, patches)?;
+        race.author(at % writers, at as u64, patches)?;
     }
     race.drain()?;
     Ok(race)
 }
 
-/// Replay the trace at `path` and answer its line.
-pub(super) fn replay(path: &str, writers: usize, k: usize) -> Result<Json, String> {
+/// What convergence and the text digest compare: a plain text's string, or a rich text's value
+/// encoded.
+fn rendered(text: &Text, rich: bool) -> Result<Vec<u8>, String> {
+    if rich {
+        Ok(text.value().map_err(|error| error.to_string())?.encode())
+    } else {
+        Ok(text
+            .render()
+            .map_err(|error| error.to_string())?
+            .into_bytes())
+    }
+}
+
+/// Replay the trace at `path` and answer its line; `rich` types it into a rich text.
+pub(super) fn replay(path: &str, writers: usize, k: usize, rich: bool) -> Result<Json, String> {
     let started = Instant::now();
-    let mut race = run(path, writers, k, Roots::End)?;
+    let mut race = run(path, writers, k, Roots::End, rich)?;
     let ms = started.elapsed().as_secs_f64() * 1e3;
     // A root read after every placement, at batch ends, or once at the end is one root: the view
     // projected over whatever changed since the last read.
-    let every = run(path, writers, k, Roots::Every)?;
-    let batches = run(path, writers, k, Roots::Batches(0x5eed))?;
+    let every = run(path, writers, k, Roots::Every, rich)?;
+    let batches = run(path, writers, k, Roots::Batches(0x5eed), rich)?;
     let mut roots = Fnv(0x811c_9dc5);
     for (_, root) in &every.read {
         roots.bytes(root);
@@ -545,7 +595,7 @@ pub(super) fn replay(path: &str, writers: usize, k: usize) -> Result<Json, Strin
         }
         edits.bytes(&[0xff]);
     }
-    let head = race.text.render().map_err(|error| error.to_string())?;
+    let head = rendered(&race.text, rich)?;
     let last = race
         .text
         .root(&mut Hashes::default())
@@ -561,12 +611,14 @@ pub(super) fn replay(path: &str, writers: usize, k: usize) -> Result<Json, Strin
         .persist(&mut store, &mut Hashes::default())
         .map_err(|error| error.to_string())?;
     let mut keys: Vec<Key> = tops.order.iter().map(|top| top.key.clone()).collect();
-    if let Some(Item {
-        node: Node::Page(key),
-        ..
-    }) = &tops.view
-    {
-        keys.push(key.clone());
+    for top in [&tops.view, &tops.marks] {
+        if let Some(Item {
+            node: Node::Page(key),
+            ..
+        }) = top
+        {
+            keys.push(key.clone());
+        }
     }
     let mut pages_digest = Fnv(0x811c_9dc5);
     for page in pages(&store, &keys)? {
@@ -574,7 +626,7 @@ pub(super) fn replay(path: &str, writers: usize, k: usize) -> Result<Json, Strin
     }
     let mut converged = 0;
     for device in &mut race.devices {
-        let rendered = device.text.render().map_err(|error| error.to_string())?;
+        let rendered = rendered(&device.text, rich)?;
         let reached = hex(&device
             .text
             .root(&mut Hashes::default())
@@ -584,7 +636,7 @@ pub(super) fn replay(path: &str, writers: usize, k: usize) -> Result<Json, Strin
         }
     }
     let mut rendered = Fnv(0x811c_9dc5);
-    rendered.bytes(head.as_bytes());
+    rendered.bytes(&head);
     Ok(json!({
         "trace": path,
         "writers": writers,

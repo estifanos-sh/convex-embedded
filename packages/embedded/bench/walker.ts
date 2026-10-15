@@ -11,9 +11,12 @@
  *   by gives one content, whatever order it learned the events in (`walker/order.ts`);
  * - `v2 <writers> <k> <trace.json>...` replays each trace through the v2 engine's text, as
  *   `crates/sequence/examples/parity.rs v2` does: writers typing records in turn, `k` in flight
- *   each (`walker/v2.ts`), one JSON line per trace whose digests must match;
+ *   each (`walker/v2.ts`), one JSON line per trace whose digests must match; `v2 rich <writers> <k>
+ *   <trace.json>...` replays them into a rich text, marking spans as it goes;
  * - `v2 head <none|op|batch> <trace.json>...` times each patch of a sequential trace placed as a record at the head,
  *   as `crates/race` `V2` does (`walker/head.ts`);
+ * - `v2 marks` counts the pages one rich text batch loads from a head reopened with every page
+ *   unloaded, at 10³ to 10⁵ scalars and a mark every tenth (`walker/markcost.ts`);
  * - `v2 chains` counts the nodes a read through a dropped chain and a `named` raise over it walk, at
  *   chains of 0 to 10⁴ runs, as `crates/sequence/examples/kinds` `chains` does (G9,
  *   `walker/chains.ts`);
@@ -33,6 +36,7 @@ import { frames } from "./walker/frames";
 import { cost as kindsCost, Kinds } from "./walker/kinds";
 import { order } from "./walker/order";
 import { Chains } from "./walker/chains";
+import { MarkCost } from "./walker/markcost";
 import { Head } from "./walker/head";
 import { Race } from "./walker/v2";
 
@@ -209,10 +213,20 @@ if (command === "replay") {
     process.stdout.write(`${JSON.stringify(Head.replay(path, roots))}\n`);
 } else if (command === "v2" && rest[0] === "chains") {
   for (const line of Chains.lines()) process.stdout.write(`${line}\n`);
+} else if (command === "v2" && rest[0] === "marks") {
+  for (const line of MarkCost.lines()) process.stdout.write(`${line}\n`);
+} else if (command === "v2" && rest[0] === "rich" && rest.length > 3) {
+  const [, writers = "10", k = "8", ...paths] = rest;
+  for (const path of paths)
+    process.stdout.write(
+      `${JSON.stringify(Race.replay(path, Number(writers), Number(k), true))}\n`,
+    );
 } else if (command === "v2" && rest.length > 2) {
   const [writers = "10", k = "8", ...paths] = rest;
   for (const path of paths)
-    process.stdout.write(`${JSON.stringify(Race.replay(path, Number(writers), Number(k)))}\n`);
+    process.stdout.write(
+      `${JSON.stringify(Race.replay(path, Number(writers), Number(k), false))}\n`,
+    );
 } else if (command === "kinds" && rest[0] === "run") {
   if (!Kinds.run(rest.slice(1))) process.exitCode = 1;
 } else if (command === "kinds" && rest[0] === "cost") {

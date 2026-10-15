@@ -20,7 +20,7 @@ export class Chains {
 
   #apply(op: TextOp): void {
     this.#seq += 1;
-    this.#text.apply(op, new Tag(this.#seq, 0), undefined);
+    this.#text.apply({ kind: "text", op }, new Tag(this.#seq, 0), undefined);
   }
 
   /** G9 for one chain length: the walks, and the order tree's height. */

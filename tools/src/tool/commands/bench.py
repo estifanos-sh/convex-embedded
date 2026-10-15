@@ -717,15 +717,21 @@ class Bench(Command):
         Each port types every trace and generated history as records of `writers` devices with
         `k` in flight (`Bench.ENGINES`), placed at the head and learned by every device, and prints
         the entries' canonical op digest, the text and view root, and whether every device
-        converged; the traces they part on are named.
+        converged; the traces they part on are named. Each configuration then types the generated
+        histories into a rich text, marking spans as it goes (`v2 rich`).
         """
         histories = self.workspace.scratch / "bench/histories"
         generated = [histories / f"seed-{seed}.json" for seed, _, _ in self.HISTORIES]
         failures: list[str] = []
-        for writers, k, named in self.ENGINES:
-            config = f"{writers} writers, {k} in flight"
+        runs = [
+            (f"{writers} writers, {k} in flight", ("v2", str(writers), str(k)), named)
+            for writers, k, named in self.ENGINES
+        ] + [
+            (f"rich, {writers} writers, {k} in flight", ("v2", "rich", str(writers), str(k)), False)
+            for writers, k, _ in self.ENGINES
+        ]
+        for config, flags, named in runs:
             paths = (*traces.paths, *generated) if named else tuple(generated)
-            flags = ("v2", str(writers), str(k))
             rust = self.shell.read(harness, *flags, *paths)
             webassembly = self.shell.read(
                 "node",
@@ -737,7 +743,7 @@ class Bench(Command):
                 *paths,
             )
             typescript = self.shell.read("node", runner, *flags, *paths)
-            prefix.with_name(f"{prefix.name}.engine.{writers}.{k}.jsonl").write_text(
+            prefix.with_name(f"{prefix.name}.engine.{'.'.join(flags[1:])}.jsonl").write_text(
                 rust + webassembly + typescript,
             )
             engine = Engine.decode(config, rust, webassembly, typescript)

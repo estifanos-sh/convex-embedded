@@ -394,11 +394,19 @@ fn run(arguments: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        [command, rich, writers, k, traces @ ..] if command == "v2" && rich == "rich" => {
+            let number = |text: &str| text.parse::<usize>().map_err(|error| format!("{text}: {error}"));
+            let (writers, k) = (number(writers)?, number(k)?);
+            for trace in traces {
+                println!("{}", v2::replay(trace, writers, k, true)?);
+            }
+            Ok(())
+        }
         [command, writers, k, traces @ ..] if command == "v2" => {
             let number = |text: &str| text.parse::<usize>().map_err(|error| format!("{text}: {error}"));
             let (writers, k) = (number(writers)?, number(k)?);
             for trace in traces {
-                println!("{}", v2::replay(trace, writers, k)?);
+                println!("{}", v2::replay(trace, writers, k, false)?);
             }
             Ok(())
         }

@@ -320,8 +320,21 @@ export async function frames(): Promise<string[]> {
     out.byte(2);
     out.count(2);
     out.count(1);
+    // A rich text's mark view: its top a leaf, with the value it renders beside its bytes.
+    out.byte(1);
+    out.byte(0);
+    out.bytes(key(0));
+    out.count(1);
+    out.bytes(Uint8Array.of(0x0a, 1, 2));
+    out.byte(1);
+    out.bytes(Values.encode(true));
+    out.byte(0);
+    out.byte(0);
+    out.count(1);
+    out.count(1);
   });
-  line("roots", encodeRoots(decodeRoots(roots)));
+  line("roots", roots);
+  line("roots.read", encodeRoots(decodeRoots(roots)));
   const answers: Answer[] = [
     { kind: "merge", counter: 1 },
     { kind: "head", counter: 2 },
