@@ -217,6 +217,7 @@ impl PushEnvelope {
         let header = Record {
             counter: record.counter,
             clock: record.clock,
+            since: record.since,
             fields: Vec::new(),
         };
         let mut fields = self.named(&header);

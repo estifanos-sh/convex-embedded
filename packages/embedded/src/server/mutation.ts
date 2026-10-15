@@ -152,7 +152,8 @@ export class Mutation {
     const { pushed } = replay;
     const runtime = currentRuntime({ contractId: replay.contractId });
     const writer = Writer.replica(replay.replicaId).bytes.slice().buffer;
-    const counter = String(decodeRecord(new Uint8Array(pushed.record)).counter);
+    const record = decodeRecord(new Uint8Array(pushed.record));
+    const counter = String(record.counter);
     const source = new Bases(
       this.installation,
       (rows) =>
@@ -223,7 +224,9 @@ export class Mutation {
         functionName,
       }),
       acked: replay.acked,
-      released: Math.min(...replay.pending, replay.first),
+      // A record's `B` may fold every record of its writer from its `since` on, a resolved one
+      // included, so no row from there is released while it may be resent.
+      released: Math.min(...replay.pending, record.since),
       wake: replay.wake,
       writes: await this.#queued(writes),
       effects: {

@@ -112,6 +112,7 @@ export async function frames(): Promise<string[]> {
   const record: Record = {
     counter: 42,
     clock: 100,
+    since: 40,
     fields: [
       {
         field: encoder.encode("notes:body"),
@@ -202,7 +203,7 @@ export async function frames(): Promise<string[]> {
   const head = encodeHead({
     base: 4,
     clock: 0,
-    edits: editBytes([]),
+    edits: [],
     fixes: Uint8Array.of(0),
     resolved,
   });

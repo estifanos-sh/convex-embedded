@@ -111,9 +111,6 @@ pub struct Authored {
     /// unresolved: its base, or for a plain text the lowest base among the field's pending
     /// records when it was authored (architecture v2 §3.5).
     pub floors: Vec<u64>,
-    /// The oldest record the replica held unresolved when this one was authored (itself when
-    /// none), the device's counter: the records from it up to this one are what its `B` folds.
-    pub since: u64,
 }
 
 /// The replica as its records name it: its writer, the counter its next record takes, the clock

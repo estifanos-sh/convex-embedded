@@ -285,6 +285,7 @@ export class Device {
     const record: Record = {
       counter: this.#counter,
       clock: this.#clock,
+      since: this.#counter,
       fields: [
         {
           field: FIELD,

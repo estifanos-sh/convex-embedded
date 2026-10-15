@@ -445,10 +445,10 @@ impl Txn<'_> {
             let writer = replica
                 .writer
                 .ok_or_else(|| StorageError::Unsatisfiable("the replica has no writer".into()))?;
-            let since = keys.field_record_first(&identity)?.unwrap_or(counter);
             let mut record = Record {
                 counter,
                 clock: replica.clock,
+                since: keys.field_record_first(&identity)?.unwrap_or(counter),
                 fields: Vec::new(),
             };
             let mut clock = replica.clock;
@@ -502,7 +502,6 @@ impl Txn<'_> {
                     left: u32::try_from(places.len()).unwrap_or(u32::MAX),
                     places: places.clone(),
                     floors,
-                    since,
                 },
             )?;
             Ok((record, places))
@@ -544,7 +543,6 @@ impl Txn<'_> {
                     record: unsent.record,
                     answered: unsent.answered,
                     floors: unsent.floors,
-                    since: unsent.since,
                 })
                 .collect())
         })

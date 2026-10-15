@@ -863,6 +863,7 @@ impl PushLane {
             let counter = record.counter;
             let record = Record {
                 counter: counter.saturating_sub(base),
+                since: record.since.saturating_sub(base),
                 ..record
             };
             let mut bytes = envelope.pushed(&record).measure();

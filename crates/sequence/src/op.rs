@@ -117,11 +117,16 @@ pub enum Edits {
 }
 
 /// A device's record: the replica's one counter, the first clock its inserts mint (in field
-/// order, then edit order), and the fields it writes.
+/// order, then edit order), the oldest of the replica's records it held unresolved when it was
+/// authored (`since`, the record's own counter when none), and the fields it writes. The
+/// writer's records from `since` up to it are the ones its `B` may fold: a resend can follow a
+/// record that resolved and left the device's pending set meanwhile, which `pending` no longer
+/// names.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Record {
     pub counter: u64,
     pub clock: u64,
+    pub since: u64,
     pub fields: Vec<Write>,
 }
 
@@ -705,6 +710,7 @@ impl Record {
         let mut out = Bytes::new();
         out.u64(self.counter);
         out.u64(self.clock);
+        out.u64(self.since);
         out.count(self.fields.len());
         for write in &self.fields {
             out.bytes(&write.field);
@@ -720,6 +726,7 @@ impl Record {
         let mut reader = Reader::new(bytes);
         let counter = read_u64(&mut reader)?;
         let clock = read_u64(&mut reader)?;
+        let since = read_u64(&mut reader)?;
         let count = reader.count()?;
         let mut fields = Vec::with_capacity(count);
         for _ in 0..count {
@@ -735,6 +742,7 @@ impl Record {
         Ok(Self {
             counter,
             clock,
+            since,
             fields,
         })
     }

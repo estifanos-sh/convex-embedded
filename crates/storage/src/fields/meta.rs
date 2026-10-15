@@ -205,9 +205,6 @@ pub(crate) struct Unsent {
     pub(crate) places: Vec<(String, String, String)>,
     /// Each field's floor: the seq the replica's pin holds it at while this record is unresolved.
     pub(crate) floors: Vec<u64>,
-    /// The oldest record the replica held unresolved when this one was authored, itself when
-    /// none: the records from it up to this one are what its `B` folds.
-    pub(crate) since: u64,
     pub(crate) left: u32,
 }
 
@@ -232,7 +229,6 @@ impl Unsent {
         for floor in &self.floors {
             out.u64(*floor);
         }
-        out.u64(self.since);
         out.u32(self.left);
         out.finish()
     }
@@ -255,7 +251,6 @@ impl Unsent {
         for _ in 0..reader.count()? {
             floors.push(reader.u64()?);
         }
-        let since = reader.u64()?;
         let left = reader.u32()?;
         reader.finish()?;
         Ok(Self {
@@ -265,7 +260,6 @@ impl Unsent {
             answered,
             places,
             floors,
-            since,
             left,
         })
     }

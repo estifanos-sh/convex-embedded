@@ -340,6 +340,7 @@ impl Samples {
                     record: Record {
                         counter,
                         clock: 3,
+                        since: 0,
                         fields: vec![sequence::Write {
                             field: b"body".to_vec(),
                             base: 2,
@@ -366,7 +367,6 @@ impl Samples {
                     answered: sent,
                     places: vec![(TABLE.to_owned(), ROW.to_owned(), "body".to_owned())],
                     floors: vec![1],
-                    since: 0,
                     left: 1,
                 },
             )?;

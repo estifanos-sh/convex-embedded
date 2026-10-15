@@ -95,11 +95,15 @@ export type Edits =
 
 /**
  * A device's record: the replica's one counter, the first clock its inserts mint (in field order,
- * then edit order), and the fields it writes.
+ * then edit order), the oldest of the replica's records it held unresolved when it was authored
+ * (`since`, the record's own counter when none), and the fields it writes. The writer's records
+ * from `since` up to it are the ones its `B` may fold: a resend can follow a record that resolved
+ * and left the device's pending set meanwhile, which `pending` no longer names.
  */
 export interface Record {
   readonly counter: number;
   readonly clock: number;
+  readonly since: number;
   readonly fields: readonly Write[];
 }
 
@@ -543,6 +547,7 @@ export function encodeRecord(record: Record): Uint8Array {
   return Bytes.encode((out) => {
     u64(out, record.counter);
     u64(out, record.clock);
+    u64(out, record.since);
     out.count(record.fields.length);
     for (const write of record.fields) {
       out.bytes(write.field);
@@ -566,6 +571,7 @@ export function decodeRecord(bytes: Uint8Array): Record {
   const reader = new Reader(bytes);
   const counter = readU64(reader);
   const clock = readU64(reader);
+  const since = readU64(reader);
   const count = reader.count();
   const fields: Write[] = [];
   for (let at = 0; at < count; at++) {
@@ -577,19 +583,20 @@ export function decodeRecord(bytes: Uint8Array): Record {
     fields.push({ field, base, cap, edits, sig });
   }
   reader.finish();
-  return { counter, clock, fields };
+  return { counter, clock, since, fields };
 }
 
 /**
  * A Head entry's record as its log row keeps it beside the entry and the feed answers it
- * (`heads[].own`): the base it was authored on, the first clock it minted, its positional edits'
- * and repairs' bytes, and a text's edits in the v2 record form. Its writer's branch places it under
- * the record's Head writer, as its own.
+ * (`heads[].own`): the base it was authored on, the first clock it minted, its positional edits,
+ * its repairs in their own encoding (`count fix*`, `component/sequenced/owns.ts`; none is `[0]`), and
+ * a text's edits in the v2 record form. Its writer's branch places it under the record's Head writer,
+ * as its own.
  */
 export interface HeadRecord {
   readonly base: number;
   readonly clock: number;
-  readonly edits: Uint8Array;
+  readonly edits: readonly Edit[];
   readonly fixes: Uint8Array;
   readonly resolved: readonly Resolved[];
 }
@@ -598,7 +605,7 @@ export function encodeHead(head: HeadRecord): Uint8Array {
   return Bytes.encode((out) => {
     u64(out, head.base);
     u64(out, head.clock);
-    out.bytes(head.edits);
+    out.bytes(editBytes(head.edits));
     out.bytes(head.fixes);
     writeResolved(out, head.resolved);
   });
@@ -608,7 +615,7 @@ export function decodeHead(bytes: Uint8Array): HeadRecord {
   const reader = new Reader(bytes);
   const base = readU64(reader);
   const clock = readU64(reader);
-  const edits = reader.bytes().slice();
+  const edits = decodeEdits(reader.bytes());
   const fixes = reader.bytes().slice();
   const resolved = readResolved(reader);
   reader.finish();

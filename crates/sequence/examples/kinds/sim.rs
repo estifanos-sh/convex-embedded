@@ -427,6 +427,7 @@ impl Device {
         let record = Record {
             counter: self.counter,
             clock: self.clock,
+            since: self.counter,
             fields: vec![Write {
                 field: b"field".to_vec(),
                 base: self.seq,

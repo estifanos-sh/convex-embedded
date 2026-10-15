@@ -2,14 +2,7 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { ID, Id, type Writer } from "../../sequence/id";
 import type { Fix, Own } from "../../sequence/lanes";
-import {
-  decodeEdits,
-  decodeHead,
-  editBytes,
-  encodeHead,
-  readPath,
-  writePath,
-} from "../../sequence/op";
+import { decodeHead, encodeHead, readPath, writePath } from "../../sequence/op";
 
 /**
  * A merged record as its writer's branch replays it (`Own`): the base it was authored on, the first
@@ -59,7 +52,7 @@ export class Owns {
     return encodeHead({
       base: own.base,
       clock: own.clock,
-      edits: editBytes(own.edits),
+      edits: own.edits,
       fixes: Owns.fixes(own.fixes),
       resolved: [],
     });
@@ -67,6 +60,6 @@ export class Owns {
 
   static decode(this: void, writer: Writer, counter: number, bytes: Uint8Array): Own {
     const { base, clock, edits, fixes } = decodeHead(bytes);
-    return { counter, base, clock, writer, edits: decodeEdits(edits), fixes: Owns.parse(fixes) };
+    return { counter, base, clock, writer, edits, fixes: Owns.parse(fixes) };
   }
 }

@@ -152,6 +152,7 @@ fn main() {
     let record = Record {
         counter: 42,
         clock: 100,
+        since: 40,
         fields: vec![
             Write {
                 field: b"notes:body".to_vec(),
