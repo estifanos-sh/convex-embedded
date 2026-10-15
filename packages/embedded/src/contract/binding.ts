@@ -31,7 +31,6 @@ export const BINDING_DECLARATION = {
         commitTs: {},
       },
     },
-    Column: { fields: { name: "str", value: "Scalar" } },
     Bound: {
       tag: "kind",
       variants: {
@@ -136,7 +135,6 @@ export const BINDING_DECLARATION = {
         table: "str",
         id: "str",
         data: "value",
-        cols: "Column[]",
         creationTime: "f64",
         pendingCommitTs: "flag",
       },

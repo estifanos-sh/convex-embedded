@@ -1,5 +1,5 @@
 use super::{
-    ColValue, CommitMutation, CommitOptions, OriginKind, OriginRecord, StorageError, WriteBatch,
+    CommitMutation, CommitOptions, OriginKind, OriginRecord, StorageError, WriteBatch,
     ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 use crate::types::{Origin, OriginDisposition};
@@ -16,11 +16,6 @@ pub(super) fn resolve_pending_commit_ts(
             ))
         })?;
         crate::data::Data::resolve_commit_ts(&mut write.data, timestamp);
-        for (_, column) in &mut write.cols {
-            if matches!(column, ColValue::PendingCommitTs) {
-                *column = ColValue::Integer(timestamp);
-            }
-        }
     }
     if options.mutation_result_commit_ts {
         match &mut options.mutation {

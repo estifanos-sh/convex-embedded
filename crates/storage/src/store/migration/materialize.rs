@@ -299,7 +299,6 @@ impl Txn<'_> {
                 table: table_name.to_owned(),
                 id: row.id.clone(),
                 data: crate::Value::Object(fields),
-                cols: columns,
                 creation_time: row.doc.creation_time,
             },
             &table,
@@ -348,14 +347,13 @@ impl Txn<'_> {
                     let Value::Object(fields) = value else {
                         return Err(json_decode("push after-image value"));
                     };
-                    let Ok(cols) = Data::cols(&table.def, fields) else {
+                    if Data::cols(&table.def, fields).is_err() {
                         continue;
-                    };
+                    }
                     let doc_write = DocWrite {
                         table: table_name.clone(),
                         id: document_id.clone(),
                         data: value.clone(),
-                        cols,
                         creation_time: *creation_time,
                     };
                     self.doc_write(&doc_write, &table, false)?;
@@ -401,7 +399,7 @@ impl Txn<'_> {
                     &head.local_document_id,
                     crate::data::Data::fields(row)?,
                     head.updated_time,
-                )?;
+                );
                 self.doc_write(&write, &table, false)?;
             }
         }

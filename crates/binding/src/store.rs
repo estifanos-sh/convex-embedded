@@ -5,13 +5,12 @@ use storage::{EmbeddedStore, StorageError};
 
 use crate::Value;
 use crate::{
-    Bound, Column, CommitOptions, CommitResult, CountSpec, DispositionWrite, DocReadAnswer,
-    DocReadRequest, Failure, FileBody, FileMetadata, FileStage, FileStoreInput, FilterExpr,
-    Handler, IdMapping, IdentityState, MaintenanceStep, MaintenanceWake, MigrationCandidate,
-    MigrationStep, MutationCall, MutationRecord, OriginCursor, OriginPage, Page, PendingUpload,
-    PlanPage, PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec, ResultEntry, ResultMember,
-    ResultRow, ResultSince, Row, Scalar, ScheduledJob, Schema, SearchRanked, SearchSpec, Walk,
-    WriteBatch,
+    Bound, CommitOptions, CommitResult, CountSpec, DispositionWrite, DocReadAnswer, DocReadRequest,
+    Failure, FileBody, FileMetadata, FileStage, FileStoreInput, FilterExpr, Handler, IdMapping,
+    IdentityState, MaintenanceStep, MaintenanceWake, MigrationCandidate, MigrationStep,
+    MutationCall, MutationRecord, OriginCursor, OriginPage, Page, PendingUpload, PlanPage,
+    PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec, ResultEntry, ResultMember, ResultRow,
+    ResultSince, Row, Scalar, ScheduledJob, Schema, SearchRanked, SearchSpec, Walk, WriteBatch,
 };
 
 /// A count of frames as the call table carries it, saturating past what it holds.
@@ -280,13 +279,6 @@ impl TryFrom<SearchSpec> for storage::SearchSpec {
     }
 }
 
-fn columns(columns: Vec<Column>) -> Vec<(String, storage::ColValue)> {
-    columns
-        .into_iter()
-        .map(|column| (column.name, column.value.into()))
-        .collect()
-}
-
 impl TryFrom<IdMapping> for storage::IdMapping {
     type Error = Failure;
 
@@ -412,7 +404,6 @@ impl TryFrom<WriteBatch> for storage::WriteBatch {
                         data: document(write.data)?,
                         table: write.table,
                         id: write.id,
-                        cols: columns(write.cols),
                         creation_time: write.creation_time,
                     })
                 })

@@ -231,7 +231,6 @@ pub struct DocWrite {
     pub table: String,
     pub id: String,
     pub data: value::Value,
-    pub cols: Vec<(String, ColValue)>,
     pub creation_time: f64,
 }
 
@@ -357,19 +356,18 @@ impl DocWrite {
         local_id: &str,
         mut fields: crate::data::Fields,
         now_ms: i64,
-    ) -> Result<Self, StorageError> {
+    ) -> Self {
         let creation_time = match fields.remove("_creationTime") {
             Some(value::Value::Float64(time)) => time,
             _ => crate::clock::float(now_ms),
         };
         fields.remove("_id");
-        Ok(Self {
-            cols: crate::data::Data::cols(table, &fields)?,
+        Self {
             creation_time,
             data: value::Value::Object(fields),
             id: local_id.to_owned(),
             table: table.name.clone(),
-        })
+        }
     }
 }
 

@@ -221,8 +221,9 @@ impl Data {
             Some(Value::Int64(value)) => ColValue::Integer(*value),
             Some(Value::CommitTs) => ColValue::PendingCommitTs,
             Some(Value::Bytes(_) | Value::Array(_) | Value::Object(_)) => {
-                return Err(StorageError::Unsatisfiable(
-                    "indexed column value is not scalar".to_owned(),
+                return Err(StorageError::InvalidArgument(
+                    "indexed column value is not supported: bytes, an array or an object"
+                        .to_owned(),
                 ));
             }
         })

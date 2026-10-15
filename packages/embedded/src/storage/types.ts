@@ -25,8 +25,6 @@ export type ColValue = string | number | bigint | boolean | null | undefined | P
 
 export type ColEntries = [name: string, value: ColValue][];
 
-export type ColValues = Record<string, ColValue> | ColEntries;
-
 export interface ColumnDef {
   name: string;
   field?: string;
@@ -65,7 +63,6 @@ export interface DocWrite {
   table: string;
   id: string;
   data: Record<string, unknown>;
-  cols: ColValues;
   creationTime: number;
   pendingCommitTs?: true;
 }

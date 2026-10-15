@@ -41,7 +41,7 @@ impl Txn<'_> {
             let row =
                 self.rev_listing(&push, counter, revision, rev_id, mutation_id, "rejected")?;
             let id = self.rev_local_id(rev_id)?;
-            doc_writes.push(DocWrite::listed(&def, &id, row, now_ms)?);
+            doc_writes.push(DocWrite::listed(&def, &id, row, now_ms));
         }
         self.commit(
             WriteBatch {

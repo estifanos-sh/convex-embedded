@@ -19,10 +19,6 @@ export type Scalar =
   | { kind: "int"; value: bigint }
   | { kind: "bool"; value: boolean }
   | { kind: "commitTs" };
-export interface Column {
-  name: string;
-  value: Scalar;
-}
 export type Bound =
   | { kind: "eq"; value: Scalar }
   | {
@@ -124,7 +120,6 @@ export interface DocWrite {
   table: string;
   id: string;
   data: ConvexValue;
-  cols: Column[];
   creationTime: number;
   pendingCommitTs?: boolean;
 }
@@ -582,10 +577,6 @@ function readScalar(input: Reader): Scalar {
     }
   }
 }
-function writeColumn(out: Writer, value: Column): void {
-  out.str(value.name);
-  writeScalar(out, value.value);
-}
 function writeBound(out: Writer, value: Bound): void {
   switch (value.kind) {
     case "eq":
@@ -877,10 +868,6 @@ function writeDocWrite(out: Writer, value: DocWrite): void {
   out.str(value.table);
   out.str(value.id);
   out.value(value.data);
-  out.count(value.cols.length);
-  for (const v0 of value.cols) {
-    writeColumn(out, v0);
-  }
   out.f64(value.creationTime);
   out.bool(value.pendingCommitTs === true);
 }

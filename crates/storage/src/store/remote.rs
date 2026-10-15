@@ -201,7 +201,7 @@ pub(super) fn adopt_batch(
                     }
                 },
                 record.received_time,
-            )?],
+            )],
             id_mappings: vec![mapping(IdMappingContent::Mapped {
                 convex_id: record.server_document_id.clone(),
             })],
@@ -648,7 +648,7 @@ impl Txn<'_> {
                     local_id,
                     crate::data::Data::fields(row)?,
                     now_ms,
-                )?],
+                )],
                 ..WriteBatch::default()
             },
             None => WriteBatch {

@@ -746,7 +746,15 @@ impl Txn<'_> {
         table: &TableRuntime,
         data_only: bool,
     ) -> Result<(), StorageError> {
-        let data = Self::durable_data(table, &doc_write.data)?;
+        let value::Value::Object(fields) = &doc_write.data else {
+            return Err(StorageError::Decode {
+                expected: "document data object",
+                index: 0,
+                got: "another value".to_owned(),
+            });
+        };
+        // The row stores its data without the collaborative fields, which the field store keeps.
+        let data = table.layout.data.encode_without(fields, &table.merge_paths);
         if data_only {
             if !self.documents(table, |documents| {
                 documents.update_data(&doc_write.id, data)
@@ -762,23 +770,9 @@ impl Txn<'_> {
         let doc = Doc {
             creation_time: doc_write.creation_time,
             data,
-            cols: table.key_cols(&doc_write.cols),
+            cols: table.key_cols(&Data::cols(&table.def, fields)?),
         };
         self.documents(table, |documents| documents.write(&doc_write.id, &doc))
-    }
-
-    /// The row a write stores: its data without the collaborative fields, which the field store
-    /// keeps. Dropping only top-level fields encodes the data as it stands, leaving them out, with
-    /// no copy of the row.
-    fn durable_data(table: &TableRuntime, data: &value::Value) -> Result<Vec<u8>, StorageError> {
-        let value::Value::Object(fields) = data else {
-            return Err(StorageError::Decode {
-                expected: "document data object",
-                index: 0,
-                got: "another value".to_owned(),
-            });
-        };
-        Ok(table.layout.data.encode_without(fields, &table.merge_paths))
     }
 
     pub(super) fn write_delete(

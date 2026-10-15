@@ -11,7 +11,7 @@ import type {
   WithoutSystemFields,
 } from "convex/server";
 import type { GenericId as Id, ValidatorJSON, Value as ConvexValue } from "convex/values";
-import type { ColEntries, StoreSchema, StoredDoc, TableDef } from "../storage/types";
+import type { StoreSchema, StoredDoc, TableDef } from "../storage/types";
 import { record } from "../lib/record";
 import { root, type Disclosure } from "../schema/disclosure";
 import { fieldValue } from "../schema/field";
@@ -374,13 +374,8 @@ export class Writer<DM extends GenericDataModel>
     if (!def.columns.some((column) => patched.has(root(column.field ?? column.name)))) {
       const previous = this.writes.docWrites.get(def.name)?.get(id);
       const fresh = this.writes.fresh(def.name, id);
-      const previousCols =
-        previous && !previous.dataOnly && Array.isArray(previous.input.cols)
-          ? previous.input.cols
-          : undefined;
       this.stage(def, id, mergedData, current._creationTime, {
-        cols: previousCols,
-        dataOnly: !fresh && !previousCols,
+        dataOnly: !fresh && (previous === undefined || previous.dataOnly),
         mergeOnly,
       });
       return;
@@ -388,7 +383,6 @@ export class Writer<DM extends GenericDataModel>
     const mergedCols = extractColEntries(def, mergedData.value);
     const currentCols = extractColEntries(def, current);
     this.stage(def, id, mergedData, current._creationTime, {
-      cols: mergedCols,
       mergeOnly,
       dataOnly:
         currentCols.length === mergedCols.length &&
@@ -473,7 +467,7 @@ export class Writer<DM extends GenericDataModel>
     id: string,
     visible: RowData,
     creationTime: number,
-    options: { cols?: ColEntries; mergeOnly?: boolean; dataOnly?: boolean } = {},
+    options: { mergeOnly?: boolean; dataOnly?: boolean } = {},
   ): void {
     const { value: data, pending: pendingCommitTs } = visible;
     if (def.document)
@@ -495,7 +489,6 @@ export class Writer<DM extends GenericDataModel>
         table: def.name,
         id,
         data,
-        cols: options.cols ?? (dataOnly ? [] : extractColEntries(def, data)),
         creationTime,
         ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
       },

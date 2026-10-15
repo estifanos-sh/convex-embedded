@@ -69,21 +69,6 @@ impl Scalar {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Column {
-    pub name: String,
-    pub value: Scalar,
-}
-
-impl Column {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            name: input.str()?,
-            value: Scalar::decode(input)?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub enum Bound {
     Eq {
         value: Scalar,
@@ -439,7 +424,6 @@ pub struct DocWrite {
     pub table: String,
     pub id: String,
     pub data: Value,
-    pub cols: Vec<Column>,
     pub creation_time: f64,
     pub pending_commit_ts: bool,
 }
@@ -450,7 +434,6 @@ impl DocWrite {
             table: input.str()?,
             id: input.str()?,
             data: Value::read(input)?,
-            cols: input.list(&mut |input| Column::decode(input))?,
             creation_time: input.f64()?,
             pending_commit_ts: input.bool()?,
         })

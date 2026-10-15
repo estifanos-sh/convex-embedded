@@ -9,7 +9,6 @@ import type {
   StoreSchema,
   WriteBatch,
 } from "./types";
-import { pendingColumn } from "./types";
 
 /**
  * The runtime's store: the port plus what only this process holds. A turn's concurrent reads
@@ -130,15 +129,6 @@ function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void {
   for (const write of batch.docWrites) {
     if (write.pendingCommitTs !== true) continue;
     write.data = Value.resolve(write.data, timestamp);
-    if (Array.isArray(write.cols)) {
-      for (const entry of write.cols) {
-        if (pendingColumn(entry[1])) entry[1] = timestamp;
-      }
-    } else {
-      for (const [name, value] of Object.entries(write.cols)) {
-        if (pendingColumn(value)) write.cols[name] = timestamp;
-      }
-    }
     delete write.pendingCommitTs;
   }
   delete batch.pendingCommitTs;

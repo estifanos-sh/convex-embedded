@@ -9,7 +9,6 @@ import type * as Call from "./call";
 import type {
   Bound,
   ColValue,
-  ColValues,
   CommitOptions,
   CommitResult,
   CountSpec,
@@ -376,14 +375,6 @@ export function encodeSearchSpec(spec: SearchSpec): Call.SearchSpec {
   };
 }
 
-export function encodeColumns(cols: ColValues, pending?: () => void): Call.Column[] {
-  const entries = Array.isArray(cols) ? cols : Object.entries(cols);
-  return entries.map(([name, value]) => {
-    if (pendingColumn(value)) pending?.();
-    return { name, value: scalar(value, true) };
-  });
-}
-
 /** The batch as the artifact commits it, and whether any of it awaits the commit timestamp. */
 export function encodeBatch(batch: WriteBatch): {
   shape: Call.WriteBatch;
@@ -401,19 +392,16 @@ export function encodeBatch(batch: WriteBatch): {
   }
   const shape: Call.WriteBatch = {
     docWrites: batch.docWrites.map((docWrite) => {
-      let pendingCommitTs = docWrite.pendingCommitTs === true;
-      const cols = encodeColumns(docWrite.cols, () => {
-        pendingCommitTs = true;
-      });
-      if (pendingCommitTs) pending = true;
       const write: Call.DocWrite = {
         table: docWrite.table,
         id: docWrite.id,
         data: staged(without(docWrite.data, written.get(`${docWrite.table}\u0000${docWrite.id}`))),
-        cols,
         creationTime: docWrite.creationTime,
       };
-      if (pendingCommitTs) write.pendingCommitTs = true;
+      if (docWrite.pendingCommitTs === true) {
+        pending = true;
+        write.pendingCommitTs = true;
+      }
       return write;
     }),
     deletes: batch.deletes,
