@@ -92,21 +92,28 @@ pub struct Edit {
     pub change: Change,
 }
 
-/// One field a record writes: the field, the canonical seq `S` its edits stand on, the root of
-/// the view its device authored them on (canonical(S) and its pending records, §4.4: a text's
-/// `text::pieces::Pieces`, any other kind's visible root), and its edits. A record with a
-/// positional edit merges only where the deployment's `B` has that root, so equal positions never
-/// land on another state. `cap`
-/// (the page answer's capability, §2.3) and `sig` (an author's signature) are reserved: neither
-/// changes what the record means, so neither enters its claim.
+/// One field a record writes: the field, the canonical seq `S` its edits stand on, and its edits.
+/// `cap` (the page answer's capability, §2.3) and `sig` (an author's signature) are reserved:
+/// neither changes what the record means, so neither enters its claim.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Write {
     pub field: Vec<u8>,
     pub base: u64,
-    pub view: [u8; 32],
     pub cap: Option<[u8; 16]>,
-    pub edits: Vec<Edit>,
+    pub edits: Edits,
     pub sig: Option<[u8; 64]>,
+}
+
+/// A field's edits, `0x00 count v2edit*` or `0x01 view[32] count edit*`. A text's are resolved
+/// identities (architecture v2 §4.1, §7), standing on `base` and the writer's in-flight records,
+/// with no view: equal ids on another `B` are the same write (D4). Every other kind's are
+/// positional until wave 3 moves it, with the root of the view its device authored them on
+/// (canonical(S) and its pending records, §4.4), so a positional edit merges only where the
+/// deployment's `B` has that root.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edits {
+    Resolved(Vec<crate::v2::Edit>),
+    Positional { view: [u8; 32], edits: Vec<Edit> },
 }
 
 /// A device's record: the replica's one counter, the first clock its inserts mint (in field
@@ -201,6 +208,9 @@ pub struct Entry {
     pub head_of: Option<(Writer, u64)>,
     pub root: [u8; 32],
     pub ops: Vec<Canon>,
+    /// A text's ops in the v2 canonical form (id form, drops included); every other kind's are
+    /// `ops`, until wave 3.
+    pub resolved: Vec<crate::v2::Op>,
 }
 
 /// What a push answers for one record (§3.1). `Merge`, `Head`, `None` and `Rejected` settle it;
@@ -566,11 +576,100 @@ impl Edit {
     }
 }
 
+impl Edits {
+    /// The scalars and items they mint.
+    #[must_use]
+    pub fn minted(&self) -> u64 {
+        match self {
+            Self::Resolved(edits) => edits.iter().map(crate::v2::Edit::minted).sum(),
+            Self::Positional { edits, .. } => edits.iter().map(Edit::minted).sum(),
+        }
+    }
+
+    /// The commands they hold, which a record's bound counts.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        match self {
+            Self::Resolved(edits) => edits.len(),
+            Self::Positional { edits, .. } => edits.len(),
+        }
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn write(&self, out: &mut Bytes) {
+        match self {
+            Self::Resolved(edits) => {
+                out.byte(0);
+                write_resolved(edits, out);
+            }
+            Self::Positional { view, edits } => {
+                out.byte(1);
+                out.raw(view);
+                Edit::write_all(edits, out);
+            }
+        }
+    }
+
+    pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match reader.tag(2)? {
+            0 => Self::Resolved(read_resolved(reader)?),
+            _ => Self::Positional {
+                view: reader.array::<32>()?,
+                edits: Edit::read_all(reader)?,
+            },
+        })
+    }
+
+    /// Their bytes, the tag first: what a record's claim names its field by.
+    #[must_use]
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut out = Bytes::new();
+        self.write(&mut out);
+        out.finish()
+    }
+
+    /// A text's resolved edits as a `records` row keeps them and model A compares them:
+    /// `count v2edit*`.
+    #[must_use]
+    pub fn resolved_bytes(edits: &[crate::v2::Edit]) -> Vec<u8> {
+        let mut out = Bytes::new();
+        write_resolved(edits, &mut out);
+        out.finish()
+    }
+
+    pub fn decode_resolved(bytes: &[u8]) -> Result<Vec<crate::v2::Edit>, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let edits = read_resolved(&mut reader)?;
+        reader.finish()?;
+        Ok(edits)
+    }
+}
+
+fn write_resolved(edits: &[crate::v2::Edit], out: &mut Bytes) {
+    out.count(edits.len());
+    for edit in edits {
+        edit.write(out);
+    }
+}
+
+fn read_resolved(reader: &mut Reader<'_>) -> Result<Vec<crate::v2::Edit>, Refusal> {
+    let count = reader.count()?;
+    let mut edits = Vec::with_capacity(count.min(1024));
+    for _ in 0..count {
+        edits.push(crate::v2::Edit::read(reader)?);
+    }
+    Ok(edits)
+}
+
 impl Write {
     /// The scalars and items the field's edits mint.
     #[must_use]
     pub fn minted(&self) -> u64 {
-        self.edits.iter().map(Edit::minted).sum()
+        self.edits.minted()
     }
 }
 
@@ -610,9 +709,8 @@ impl Record {
         for write in &self.fields {
             out.bytes(&write.field);
             out.u64(write.base);
-            out.raw(&write.view);
             out.option(write.cap.as_ref(), &mut |out, cap| out.raw(cap));
-            Edit::write_all(&write.edits, &mut out);
+            write.edits.write(&mut out);
             out.option(write.sig.as_ref(), &mut |out, sig| out.raw(sig));
         }
         out.finish()
@@ -628,9 +726,8 @@ impl Record {
             fields.push(Write {
                 field: reader.bytes()?,
                 base: read_u64(&mut reader)?,
-                view: reader.array::<32>()?,
                 cap: reader.option(&mut |reader| reader.array::<16>())?,
-                edits: Edit::read_all(&mut reader)?,
+                edits: Edits::read(&mut reader)?,
                 sig: reader.option(&mut |reader| reader.array::<64>())?,
             });
         }
@@ -826,6 +923,10 @@ impl Entry {
         for op in &self.ops {
             op.write(&mut out);
         }
+        out.count(self.resolved.len());
+        for op in &self.resolved {
+            op.write(&mut out);
+        }
         out.finish()
     }
 
@@ -842,6 +943,11 @@ impl Entry {
         for _ in 0..count {
             ops.push(Canon::read(&mut reader)?);
         }
+        let count = reader.count()?;
+        let mut resolved = Vec::with_capacity(count.min(1024));
+        for _ in 0..count {
+            resolved.push(crate::v2::Op::read(&mut reader)?);
+        }
         reader.finish()?;
         Ok(Self {
             seq,
@@ -850,6 +956,7 @@ impl Entry {
             head_of,
             root,
             ops,
+            resolved,
         })
     }
 }
@@ -891,6 +998,11 @@ impl Own {
             read.push(Fix::read(&mut fixes)?);
         }
         fixes.finish()?;
+        let count = reader.count()?;
+        let mut resolved = Vec::with_capacity(count.min(1024));
+        for _ in 0..count {
+            resolved.push(crate::v2::Edit::read(&mut reader)?);
+        }
         reader.finish()?;
         Ok(Self {
             counter,
@@ -899,6 +1011,7 @@ impl Own {
             writer: Writer::head(writer, counter),
             edits,
             fixes: read,
+            resolved,
         })
     }
 }

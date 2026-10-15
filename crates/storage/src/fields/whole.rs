@@ -296,6 +296,7 @@ impl Whole {
             writer,
             edits: pending.edits.clone(),
             fixes: pending.fixes.clone(),
+            resolved: Vec::new(),
         }
     }
 

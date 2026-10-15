@@ -11,6 +11,7 @@ import type { Value } from "convex/values";
 import { Reader } from "../lib/reader";
 import { Writer as Bytes } from "../lib/writer";
 import { ID, Id, WRITER, Writer } from "./id";
+import { Edit as Resolved, Op as Canonical } from "./v2/ops";
 
 export type Step = { readonly key: string } | { readonly item: Id };
 export type Path = readonly Step[];
@@ -68,22 +69,29 @@ export interface Edit {
 }
 
 /**
- * One field a record writes: the field, the canonical seq `S` its edits stand on, the root of the
- * view its device authored them on (canonical(S) and its pending records, §4.4: a text's
- * `text/pieces.ts` `Pieces`, any other kind's visible root), and its edits. A record with a
- * positional edit merges only where the deployment's `B` has that root, so equal positions never
- * land on another state. `cap`
- * (the page answer's capability, §2.3) and `sig` (an author's signature) are reserved: neither
- * changes what the record means, so neither enters its claim.
+ * One field a record writes: the field, the canonical seq `S` its edits stand on, and its edits.
+ * `cap` (the page answer's capability, §2.3) and `sig` (an author's signature) are reserved:
+ * neither changes what the record means, so neither enters its claim.
  */
 export interface Write {
   readonly field: Uint8Array;
   readonly base: number;
-  readonly view: Uint8Array;
   readonly cap?: Uint8Array | undefined;
-  readonly edits: readonly Edit[];
+  readonly edits: Edits;
   readonly sig?: Uint8Array | undefined;
 }
+
+/**
+ * A field's edits, `0x00 count v2edit*` or `0x01 view[32] count edit*`. A text's are resolved
+ * identities (architecture v2 §4.1, §7), standing on `base` and the writer's in-flight records,
+ * with no view: equal ids on another `B` are the same write (D4). Every other kind's are
+ * positional until wave 3 moves it, with the root of the view its device authored them on
+ * (canonical(S) and its pending records, §4.4), so a positional edit merges only where the
+ * deployment's `B` has that root.
+ */
+export type Edits =
+  | { readonly kind: "resolved"; readonly edits: readonly Resolved[] }
+  | { readonly kind: "positional"; readonly view: Uint8Array; readonly edits: readonly Edit[] };
 
 /**
  * A device's record: the replica's one counter, the first clock its inserts mint (in field order,
@@ -161,6 +169,8 @@ export interface Entry {
   readonly headOf: HeadOf | undefined;
   readonly root: Uint8Array;
   readonly ops: readonly Canon[];
+  /** A text's ops in the v2 canonical form (id form, drops included); every other kind's are `ops`, until wave 3. */
+  readonly resolved: readonly Canonical[];
 }
 
 /** The replica's record a Head entry was written for. */
@@ -457,9 +467,66 @@ export function decodeEdits(bytes: Uint8Array): Edit[] {
   return edits;
 }
 
+function writeEditsOf(out: Bytes, edits: Edits): void {
+  if (edits.kind === "resolved") {
+    out.byte(0);
+    writeResolved(out, edits.edits);
+  } else {
+    out.byte(1);
+    out.raw(edits.view);
+    writeEdits(out, edits.edits);
+  }
+}
+
+function readEditsOf(reader: Reader): Edits {
+  if (reader.tag(2) === 0) return { kind: "resolved", edits: readResolved(reader) };
+  const view = reader.take(32).slice();
+  return { kind: "positional", view, edits: readEdits(reader) };
+}
+
+function writeResolved(out: Bytes, edits: readonly Resolved[]): void {
+  out.count(edits.length);
+  for (const edit of edits) edit.write(out);
+}
+
+function readResolved(reader: Reader): Resolved[] {
+  const count = reader.count();
+  const edits: Resolved[] = [];
+  for (let at = 0; at < count; at++) edits.push(Resolved.read(reader));
+  return edits;
+}
+
+/** A field's positional edits: none for a text, whose edits are resolved. */
+export function positionalEdits(edits: Edits): readonly Edit[] {
+  return edits.kind === "positional" ? edits.edits : [];
+}
+
+/** A field's edits' bytes, the tag first: what a record's claim names the field by. */
+export function editsBytes(edits: Edits): Uint8Array {
+  return Bytes.encode((out) => writeEditsOf(out, edits));
+}
+
+/**
+ * A text's resolved edits as a `records` row keeps them and model A compares them:
+ * `count v2edit*`.
+ */
+export function resolvedBytes(edits: readonly Resolved[]): Uint8Array {
+  return Bytes.encode((out) => writeResolved(out, edits));
+}
+
+export function decodeResolved(bytes: Uint8Array): Resolved[] {
+  const reader = new Reader(bytes);
+  const edits = readResolved(reader);
+  reader.finish();
+  return edits;
+}
+
 /** The scalars and items a field's edits mint. */
 export function writeMinted(write: Write): number {
-  return write.edits.reduce((sum, edit) => sum + minted(edit), 0);
+  const edits = write.edits;
+  return edits.kind === "resolved"
+    ? edits.edits.reduce((sum, edit) => sum + edit.minted, 0)
+    : edits.edits.reduce((sum, edit) => sum + minted(edit), 0);
 }
 
 /** The scalars and items a record mints, across its fields. */
@@ -469,7 +536,7 @@ export function recordMinted(record: Record): number {
 
 /** The edits across every field: what the record's bound on commands counts. */
 export function recordCommands(record: Record): number {
-  return record.fields.reduce((sum, write) => sum + write.edits.length, 0);
+  return record.fields.reduce((sum, write) => sum + write.edits.edits.length, 0);
 }
 
 export function encodeRecord(record: Record): Uint8Array {
@@ -480,13 +547,12 @@ export function encodeRecord(record: Record): Uint8Array {
     for (const write of record.fields) {
       out.bytes(write.field);
       u64(out, write.base);
-      out.raw(write.view);
       if (write.cap === undefined) out.byte(0);
       else {
         out.byte(1);
         out.raw(write.cap);
       }
-      writeEdits(out, write.edits);
+      writeEditsOf(out, write.edits);
       if (write.sig === undefined) out.byte(0);
       else {
         out.byte(1);
@@ -505,14 +571,48 @@ export function decodeRecord(bytes: Uint8Array): Record {
   for (let at = 0; at < count; at++) {
     const field = reader.bytes().slice();
     const base = readU64(reader);
-    const view = reader.take(32).slice();
     const cap = reader.bool() ? reader.take(16).slice() : undefined;
-    const edits = readEdits(reader);
+    const edits = readEditsOf(reader);
     const sig = reader.bool() ? reader.take(64).slice() : undefined;
-    fields.push({ field, base, view, cap, edits, sig });
+    fields.push({ field, base, cap, edits, sig });
   }
   reader.finish();
   return { counter, clock, fields };
+}
+
+/**
+ * A Head entry's record as its log row keeps it beside the entry and the feed answers it
+ * (`heads[].own`): the base it was authored on, the first clock it minted, its positional edits'
+ * and repairs' bytes, and a text's edits in the v2 record form. Its writer's branch places it under
+ * the record's Head writer, as its own.
+ */
+export interface HeadRecord {
+  readonly base: number;
+  readonly clock: number;
+  readonly edits: Uint8Array;
+  readonly fixes: Uint8Array;
+  readonly resolved: readonly Resolved[];
+}
+
+export function encodeHead(head: HeadRecord): Uint8Array {
+  return Bytes.encode((out) => {
+    u64(out, head.base);
+    u64(out, head.clock);
+    out.bytes(head.edits);
+    out.bytes(head.fixes);
+    writeResolved(out, head.resolved);
+  });
+}
+
+export function decodeHead(bytes: Uint8Array): HeadRecord {
+  const reader = new Reader(bytes);
+  const base = readU64(reader);
+  const clock = readU64(reader);
+  const edits = reader.bytes().slice();
+  const fixes = reader.bytes().slice();
+  const resolved = readResolved(reader);
+  reader.finish();
+  return { base, clock, edits, fixes, resolved };
 }
 
 function writeCanon(out: Bytes, canon: Canon): void {
@@ -663,6 +763,8 @@ export function encodeEntry(entry: Entry): Uint8Array {
     out.raw(entry.root);
     out.count(entry.ops.length);
     for (const op of entry.ops) writeCanon(out, op);
+    out.count(entry.resolved.length);
+    for (const op of entry.resolved) op.write(out);
   });
 }
 
@@ -682,8 +784,11 @@ export function decodeEntry(bytes: Uint8Array): Entry {
     const fixup = reader.bool();
     ops.push({ path, fixup, op: readOp(reader) });
   }
+  const resolved: Canonical[] = [];
+  const held = reader.count();
+  for (let at = 0; at < held; at++) resolved.push(Canonical.read(reader));
   reader.finish();
-  return { seq, writer, counter, headOf, root, ops };
+  return { seq, writer, counter, headOf, root, ops, resolved };
 }
 
 export function encodeAnswer(answer: Answer): Uint8Array {

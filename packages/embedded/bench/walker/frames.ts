@@ -17,15 +17,19 @@ import {
   type Canon,
   decodeAnswer,
   decodeEntry,
+  decodeHead,
+  decodeResolved,
   type Edit,
   editBytes,
   encodeAnswer,
   encodeEntry,
+  encodeHead,
   encodeRecord,
   type Entry,
   type Op,
   type Record,
   recordCommands,
+  resolvedBytes,
 } from "../../src/sequence/op";
 import type { Kind } from "../../src/sequence/schema";
 import { State } from "../../src/sequence/state";
@@ -34,6 +38,9 @@ import { Tree } from "../../src/sequence/text/pages";
 import { Pieces } from "../../src/sequence/text/pieces";
 import { Run } from "../../src/sequence/text/visible";
 import { Values } from "../../src/sequence/values";
+import { Edit as Resolved, Op as Canonical } from "../../src/sequence/v2/ops";
+import { decodeRoots, encodeRoots } from "../../src/sequence/v2/roots";
+import { Writer as Bytes } from "../../src/lib/writer";
 
 const encoder = new TextEncoder();
 
@@ -91,6 +98,17 @@ export async function frames(): Promise<string[]> {
     { path: [], change: { kind: "cell", value: null } },
     { path: [], change: { kind: "clear" } },
   ];
+  // A text's edits in the v2 record form: an insert by its origins, a framed range.
+  const resolved = [
+    new Resolved(0, {
+      kind: "text",
+      edit: { kind: "insert", left: id(1), right: id(4), first: id(100), text: "hé" },
+    }),
+    new Resolved(0, {
+      kind: "text",
+      edit: { kind: "delete", range: { first: id(1), last: id(3), frame: 1 } },
+    }),
+  ];
   const record: Record = {
     counter: 42,
     clock: 100,
@@ -98,16 +116,14 @@ export async function frames(): Promise<string[]> {
       {
         field: encoder.encode("notes:body"),
         base: 9,
-        view: new Uint8Array(32).fill(5),
         cap: new Uint8Array(16).fill(7),
-        edits,
+        edits: { kind: "positional", view: new Uint8Array(32).fill(5), edits },
         sig: new Uint8Array(64).fill(3),
       },
       {
         field: encoder.encode("notes:alpha"),
         base: 0,
-        view: Digest.text(undefined),
-        edits: edits.slice(0, 1),
+        edits: { kind: "resolved", edits: resolved },
       },
     ],
   };
@@ -143,6 +159,7 @@ export async function frames(): Promise<string[]> {
     headOf: { writer, counter: 5 },
     root: Digest.text(undefined),
     ops: ops.map((op, at): Canon => ({ path: [{ key: "f" }], op, fixup: at % 2 === 1 })),
+    resolved: [],
   };
   line("entry", encodeEntry(entry));
   line(
@@ -160,6 +177,68 @@ export async function frames(): Promise<string[]> {
       ),
     ),
   );
+  // A text's entry: v2 ops in id form, and a drop, the collection watermark.
+  const typed: Entry = {
+    seq: 79,
+    writer: Writer.deployment(),
+    counter: 79,
+    headOf: { writer, counter: 7 },
+    root: new Uint8Array(32).fill(9),
+    ops: [],
+    resolved: [
+      new Canonical(0, {
+        kind: "text",
+        op: { kind: "insert", left: undefined, first: id(1), text: "ab" },
+      }),
+      new Canonical(0, {
+        kind: "text",
+        op: { kind: "delete", interval: { first: id(2), last: id(2) } },
+      }),
+      new Canonical(0, { kind: "drop", runs: [[id(9), 3]] }),
+    ],
+  };
+  line("entry.text", encodeEntry(decodeEntry(encodeEntry(typed))));
+  // A Head's record form as its log row keeps it, and the feed answers it.
+  const head = encodeHead({
+    base: 4,
+    clock: 0,
+    edits: editBytes([]),
+    fixes: Uint8Array.of(0),
+    resolved,
+  });
+  line("head.text", head);
+  line("head.resolved", resolvedBytes(decodeHead(head).resolved));
+  line("edits.resolved", resolvedBytes(decodeResolved(resolvedBytes(resolved))));
+  // A snapshot's tops: an order top by its key, summary and tags, and a view top page's item.
+  const key = (level: number) =>
+    Bytes.encode((out) => {
+      out.byte(0);
+      out.u32(0);
+      out.byte(level);
+      out.bytes(id(1).bytes);
+      out.count(7);
+    });
+  const roots = Bytes.encode((out) => {
+    out.byte(1);
+    out.raw(key(2));
+    for (const count of [3, 2, 3, 5]) out.count(count);
+    out.u32(1);
+    out.count(0);
+    out.count(0);
+    out.byte(0);
+    out.byte(0);
+    out.count(4);
+    out.i64(-1);
+    out.byte(1);
+    out.byte(1);
+    out.raw(key(1));
+    out.byte(1);
+    out.raw(new Uint8Array(32).fill(6));
+    out.byte(2);
+    out.count(2);
+    out.count(1);
+  });
+  line("roots", encodeRoots(decodeRoots(roots)));
   const answers: Answer[] = [
     { kind: "merge", counter: 1 },
     { kind: "head", counter: 2 },

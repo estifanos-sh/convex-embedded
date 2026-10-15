@@ -859,7 +859,7 @@ impl Feeds {
             }
             after = next;
             let place = place.clone();
-            let (seq, root) = (opened.seq, opened.root);
+            let (seq, root, tops) = (opened.seq, opened.root, opened.tops.clone());
             let held = if done {
                 opened.held.clone()
             } else {
@@ -872,7 +872,7 @@ impl Feeds {
                     &answer,
                     seq,
                     &pages,
-                    done.then_some(root),
+                    done.then_some((root, &tops[..])),
                     &held,
                 )?)
             })?;

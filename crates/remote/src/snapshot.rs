@@ -11,13 +11,15 @@ use crate::{
     ConvexArgs, RemoteError, RemoteResult,
 };
 
-/// What `open` answered: the hold, the head's seq and root it pinned, how many elements it holds,
+/// What `open` answered: the hold, the head's seq and root it pinned, the tops of the version it
+/// pinned (a text's order and view tops, which its pages are read from; empty for any other kind),
 /// which of the opener's pending records it holds, and the capability of its seq.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Opened {
     pub hold: String,
     pub seq: u64,
     pub root: [u8; 32],
+    pub tops: Vec<u8>,
     pub held: Vec<u64>,
     pub capability: Capability,
 }
@@ -87,7 +89,7 @@ impl Opened {
         let mut fields = Fields::exact(
             value,
             "opened snapshot",
-            &["hold", "seq", "root", "count", "held", "capability"],
+            &["hold", "seq", "root", "tops", "count", "held", "capability"],
         )?;
         let held = fields.counts("held")?;
         fields.count("count")?;
@@ -95,6 +97,7 @@ impl Opened {
             hold: fields.string("hold")?,
             seq: fields.count("seq")?,
             root: fields.digest("root")?,
+            tops: fields.bytes("tops")?,
             held,
             capability: Capability::decode(fields.required("capability")?)?,
         })

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
-use sequence::{Answer, Change, Entry, Kind, Own, Record, Write, Writer};
+use sequence::{Answer, Change, Edits, Entry, Kind, Own, Record, Write, Writer};
 use value::{Limits, Value};
 
 use super::Txn;
@@ -241,7 +241,9 @@ impl Txn<'_> {
                 let mut fields: BTreeMap<Owned, Vec<(u64, u64)>> = BTreeMap::new();
                 for unsent in &mut records {
                     for write in &mut unsent.record.fields {
-                        renames.edits(&mut write.edits);
+                        if let Edits::Positional { edits, .. } = &mut write.edits {
+                            renames.edits(edits);
+                        }
                     }
                     for (place, first) in unsent.places.iter().zip(unsent.record.clocks()) {
                         fields
@@ -464,9 +466,8 @@ impl Txn<'_> {
                 let write = Write {
                     field: meta.name.clone(),
                     base: meta.seq,
-                    view,
                     cap: meta.cap,
-                    edits,
+                    edits: Edits::Positional { view, edits },
                     sig: None,
                 };
                 clock = advance(clock, write.minted())?;
@@ -882,7 +883,9 @@ impl Txn<'_> {
         let mut fields: BTreeMap<Owned, Vec<(u64, u64)>> = BTreeMap::new();
         for unsent in &mut suffix {
             for write in &mut unsent.record.fields {
-                renames.edits(&mut write.edits);
+                if let Edits::Positional { edits, .. } = &mut write.edits {
+                    renames.edits(edits);
+                }
             }
             for (place, first) in unsent.places.iter().zip(unsent.record.clocks()) {
                 fields
@@ -919,7 +922,7 @@ impl Txn<'_> {
         answer: &[u8],
         seq: u64,
         pages: &[Vec<u8>],
-        root: Option<[u8; 32]>,
+        root: Option<([u8; 32], &[u8])>,
         held: &[u64],
     ) -> Result<Result<Option<Vec<u64>>, String>, StorageError> {
         let identity = self.identity();
@@ -952,8 +955,11 @@ impl Txn<'_> {
                                     .into_iter()
                                     .find(|write| write.field == name)
                             })
-                            .map_or_else(Vec::new, |write| {
-                                write.edits.into_iter().map(|edit| edit.change).collect()
+                            .map_or_else(Vec::new, |write| match write.edits {
+                                Edits::Positional { edits, .. } => {
+                                    edits.into_iter().map(|edit| edit.change).collect()
+                                }
+                                Edits::Resolved(_) => Vec::new(),
                             }))
                     };
                     text.stage(
@@ -962,14 +968,21 @@ impl Txn<'_> {
                         answer,
                         seq,
                         pages,
-                        root,
+                        root.map(|(root, _)| root),
                         held,
                         &records,
                     )?
                 }
-                Held::Whole(whole) => {
-                    whole.stage(&prefix, &mut staged, writer, answer, seq, pages, root, held)?
-                }
+                Held::Whole(whole) => whole.stage(
+                    &prefix,
+                    &mut staged,
+                    writer,
+                    answer,
+                    seq,
+                    pages,
+                    root.map(|(root, _)| root),
+                    held,
+                )?,
             };
             if answered.is_err() {
                 touched.0.clear();

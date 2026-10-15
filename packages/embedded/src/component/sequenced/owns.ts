@@ -2,7 +2,14 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { ID, Id, type Writer } from "../../sequence/id";
 import type { Fix, Own } from "../../sequence/lanes";
-import { decodeEdits, editBytes, readPath, writePath } from "../../sequence/op";
+import {
+  decodeEdits,
+  decodeHead,
+  editBytes,
+  encodeHead,
+  readPath,
+  writePath,
+} from "../../sequence/op";
 
 /**
  * A merged record as its writer's branch replays it (`Own`): the base it was authored on, the first
@@ -49,21 +56,17 @@ export class Owns {
   }
 
   static encode(this: void, own: Own): Uint8Array {
-    return Bytes.encode((out) => {
-      out.u64(BigInt(own.base));
-      out.u64(BigInt(own.clock));
-      out.bytes(editBytes(own.edits));
-      out.bytes(Owns.fixes(own.fixes));
+    return encodeHead({
+      base: own.base,
+      clock: own.clock,
+      edits: editBytes(own.edits),
+      fixes: Owns.fixes(own.fixes),
+      resolved: [],
     });
   }
 
   static decode(this: void, writer: Writer, counter: number, bytes: Uint8Array): Own {
-    const reader = new Reader(bytes);
-    const base = Number(reader.u64());
-    const clock = Number(reader.u64());
-    const edits = decodeEdits(reader.bytes());
-    const fixes = Owns.parse(reader.bytes());
-    reader.finish();
-    return { counter, base, clock, writer, edits, fixes };
+    const { base, clock, edits, fixes } = decodeHead(bytes);
+    return { counter, base, clock, writer, edits: decodeEdits(edits), fixes: Owns.parse(fixes) };
   }
 }

@@ -84,6 +84,7 @@ const openedValidator = v.object({
   hold: v.string(),
   seq: v.number(),
   root: v.bytes(),
+  tops: v.bytes(),
   count: v.number(),
   held: v.array(v.number()),
   capability: capabilityValidator,

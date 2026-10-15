@@ -29,6 +29,7 @@ export class Unfold {
       headOf: undefined,
       root: new Uint8Array(32),
       ops,
+      resolved: [],
     });
   }
 

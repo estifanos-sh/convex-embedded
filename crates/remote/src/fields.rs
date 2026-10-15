@@ -161,6 +161,13 @@ impl Fields {
         }
     }
 
+    pub(crate) fn bytes(&mut self, name: &str) -> RemoteResult<Vec<u8>> {
+        match self.required(name)? {
+            Value::Bytes(bytes) => Ok(bytes),
+            _ => Err(self.invalid(name, "bytes")),
+        }
+    }
+
     pub(crate) fn boolean(&mut self, name: &str) -> RemoteResult<bool> {
         match self.required(name)? {
             Value::Boolean(value) => Ok(value),

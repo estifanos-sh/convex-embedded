@@ -53,6 +53,8 @@ pub struct Own {
     pub writer: Writer,
     pub edits: Vec<Edit>,
     pub fixes: Vec<Fix>,
+    /// A text's Head edits in the v2 record form, which its writer's branch places as its own.
+    pub resolved: Vec<crate::v2::Edit>,
 }
 
 /// A canonical entry as a branch reads it: its ops, the record a Head entry was written for

@@ -2,7 +2,7 @@ import { type Infer, v } from "convex/values";
 
 import { Diff } from "../../sequence/diff";
 import { Writer } from "../../sequence/id";
-import { editBytes, type Record, writeMinted } from "../../sequence/op";
+import { editBytes, positionalEdits, type Record, writeMinted } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { Record as TextRecord } from "../../sequence/text/push";
 import type { QueryCtx } from "../server";
@@ -122,7 +122,7 @@ export class Reads {
       const held = based.get(ref);
       const key = batchedKey(record.counter, ref);
       if (held?.text !== undefined) {
-        const changes = TextRecord.parse(editBytes(write.edits));
+        const changes = TextRecord.parse(editBytes(positionalEdits(write.edits)));
         this.batch.set(key, {
           kind: "text",
           pending: {
@@ -142,7 +142,7 @@ export class Reads {
             base: write.base,
             clock,
             writer: this.writer,
-            edits: write.edits,
+            edits: positionalEdits(write.edits),
             fixes: held.fixes === undefined ? [] : Owns.parse(Bytes.of(held.fixes)),
           },
         });

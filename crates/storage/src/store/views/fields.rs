@@ -172,7 +172,7 @@ impl Fields<'_> {
         answer: &[u8],
         seq: u64,
         pages: &[Vec<u8>],
-        root: Option<[u8; 32]>,
+        root: Option<([u8; 32], &[u8])>,
         held: &[u64],
     ) -> Result<Result<Option<Vec<u64>>, String>, StorageError> {
         self.store

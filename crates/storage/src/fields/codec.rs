@@ -226,6 +226,7 @@ impl Codec {
             writer,
             edits,
             fixes,
+            resolved: Vec::new(),
         })
     }
 

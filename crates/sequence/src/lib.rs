@@ -44,7 +44,7 @@ pub use id::{Id, Writer, ID, WRITER};
 pub use key::Key;
 pub use lanes::{direct, Atom, Fix, Lanes, Own, Row};
 pub use log::{Edit as Event, Log, Run};
-pub use op::{Answer, Canon, Change, Edit, Entry, Op, Path, Record, Step, Write};
+pub use op::{Answer, Canon, Change, Edit, Edits, Entry, Op, Path, Record, Step, Write};
 pub use schema::Kind;
 pub use source::Source;
 pub use state::{mark_runs, Atom as Placement, Char, Container, Seq, State, Tag, VIEW};

@@ -12,12 +12,12 @@
 //!           ‖ lp(Bytes(args)) ‖ lp(Bytes(idPaths)) ‖ u64be(mutationTime) ‖ lp(randomSeed)
 //!           ‖ lp(Bytes(localSchedules)) ‖ lp(Bytes(uploads)) ‖ lp(Bytes(revisionCheckpoints))
 //!           ‖ lp(Bytes(inserts))
-//!           ‖ u32be(fieldCount) ‖ (lp(fieldRef) ‖ u64be(base) ‖ view ‖ lp(ops))*)
+//!           ‖ u32be(fieldCount) ‖ (lp(fieldRef) ‖ u64be(base) ‖ lp(Bytes(edits)))*)
 //! ```
 
 use value::{Digest, Domain, Hasher};
 
-use crate::op::{Edit, Record};
+use crate::op::Record;
 
 /// What a replay's record means beside its fields: the mutation it replays and how.
 pub struct Claim<'a> {
@@ -68,8 +68,7 @@ impl Claim<'_> {
             hasher
                 .bytes(&write.field)
                 .fixed(&write.base.to_be_bytes())
-                .fixed(&write.view)
-                .bytes(&Edit::bytes(&write.edits));
+                .bytes(&write.edits.bytes());
         }
         hasher.finish()
     }

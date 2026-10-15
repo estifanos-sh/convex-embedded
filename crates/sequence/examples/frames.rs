@@ -6,9 +6,10 @@
 use sequence::text::pages::Tree;
 use sequence::text::pieces::Pieces;
 use sequence::text::visible::Run;
+use sequence::v2::{self, EditForm, Interval, OpForm, Range, TextEdit, TextOp};
 use sequence::{
-    Answer, Canon, Change, Claim, Diff, Digest, Edit, Entry, Id, Key, Kind, Memory, Op, Pager,
-    Record, Scope, State, Step, Write, Writer,
+    Answer, Canon, Change, Claim, Diff, Digest, Edit, Edits, Entry, Id, Key, Kind, Memory, Op, Own,
+    Pager, Record, Scope, State, Step, Write, Writer,
 };
 use value::{Hex, Object, Value};
 
@@ -128,6 +129,26 @@ fn main() {
             change: Change::Clear,
         },
     ];
+    // A text's edits in the v2 record form: an insert by its origins, a framed range.
+    let resolved = vec![
+        v2::Edit {
+            container: 0,
+            form: EditForm::Text(TextEdit::Insert {
+                left: Some(id(1)),
+                right: Some(id(4)),
+                first: id(100),
+                text: "hé".to_owned(),
+            }),
+        },
+        v2::Edit {
+            container: 0,
+            form: EditForm::Text(TextEdit::Delete(Range {
+                first: id(1),
+                last: id(3),
+                frame: 1,
+            })),
+        },
+    ];
     let record = Record {
         counter: 42,
         clock: 100,
@@ -135,17 +156,18 @@ fn main() {
             Write {
                 field: b"notes:body".to_vec(),
                 base: 9,
-                view: [5; 32],
                 cap: Some([7; 16]),
-                edits: edits.clone(),
+                edits: Edits::Positional {
+                    view: [5; 32],
+                    edits,
+                },
                 sig: Some([3; 64]),
             },
             Write {
                 field: b"notes:alpha".to_vec(),
                 base: 0,
-                view: Digest::text(None),
                 cap: None,
-                edits: edits[..1].to_vec(),
+                edits: Edits::Resolved(resolved.clone()),
                 sig: None,
             },
         ],
@@ -208,6 +230,7 @@ fn main() {
         counter: 77,
         head_of: Some((writer, 5)),
         root: Digest::text(None),
+        resolved: Vec::new(),
         ops: ops
             .into_iter()
             .enumerate()
@@ -231,6 +254,97 @@ fn main() {
         Ok(read) => line("entry.merge", &read.encode()),
         Err(_) => println!("entry.merge refused"),
     }
+    // A text's entry: v2 ops in id form, and a drop, the collection watermark.
+    let typed = Entry {
+        seq: 79,
+        writer: Writer::deployment(),
+        counter: 79,
+        head_of: Some((writer, 7)),
+        root: [9; 32],
+        ops: Vec::new(),
+        resolved: vec![
+            v2::Op {
+                container: 0,
+                form: OpForm::Text(TextOp::Insert {
+                    left: None,
+                    first: id(1),
+                    text: "ab".to_owned(),
+                }),
+            },
+            v2::Op {
+                container: 0,
+                form: OpForm::Text(TextOp::Delete(Interval {
+                    first: id(2),
+                    last: id(2),
+                })),
+            },
+            v2::Op {
+                container: 0,
+                form: OpForm::Drop(vec![(id(9), 3)]),
+            },
+        ],
+    };
+    match Entry::decode(&typed.encode()) {
+        Ok(read) => line("entry.text", &read.encode()),
+        Err(_) => println!("entry.text refused"),
+    }
+    // A Head's record form as its log row keeps it, and the feed answers it.
+    let head = {
+        let mut out = value::Writer::new();
+        out.u64(4);
+        out.u64(0);
+        out.bytes(&Edit::bytes(&[]));
+        out.bytes(&[0]);
+        out.count(resolved.len());
+        for edit in &resolved {
+            edit.write(&mut out);
+        }
+        out.finish()
+    };
+    line("head.text", &head);
+    match Own::head(writer, 7, &head) {
+        Ok(own) => line("head.resolved", &Edits::resolved_bytes(&own.resolved)),
+        Err(_) => println!("head.resolved refused"),
+    }
+    match Edits::decode_resolved(&Edits::resolved_bytes(&resolved)) {
+        Ok(read) => line("edits.resolved", &Edits::resolved_bytes(&read)),
+        Err(_) => println!("edits.resolved refused"),
+    }
+    // A snapshot's tops: an order top by its key, summary and tags, and a view top page's item.
+    let roots = {
+        let key = |level: u8| {
+            let mut out = value::Writer::new();
+            out.byte(0);
+            out.u32(0);
+            out.byte(level);
+            out.bytes(&id(1).bytes());
+            out.u64(7);
+            out.finish()
+        };
+        let mut out = value::Writer::new();
+        out.byte(1);
+        out.raw(&key(2));
+        for count in [3, 2, 3, 5] {
+            out.u64(count);
+        }
+        out.u32(1);
+        out.u64(0);
+        out.u64(0);
+        out.byte(0);
+        out.byte(0);
+        out.u64(4);
+        out.i64(-1);
+        out.byte(1);
+        out.byte(1);
+        out.raw(&key(1));
+        out.byte(1);
+        out.raw(&[6; 32]);
+        out.byte(2);
+        out.u64(2);
+        out.u64(1);
+        out.finish()
+    };
+    line("roots", &roots);
     let answers = [
         Answer::Merge { counter: 1 },
         Answer::Head { counter: 2 },
@@ -338,6 +452,7 @@ fn main() {
             continue;
         };
         let own = sequence::Own {
+            resolved: Vec::new(),
             counter: 1,
             base: 0,
             clock: 1000,

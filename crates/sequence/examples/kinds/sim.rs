@@ -190,11 +190,19 @@ impl Deployment {
         }
         // A positional edit names a place in the view it was authored on: it merges only on a
         // `B` with that view's root (§4.4).
-        let placed = !field(record).edits.iter().any(Edit::positional)
-            || Pager::default().root(view) == field(record).view;
-        let merged = placed && Edit::bytes(&compiled) == Edit::bytes(&field(record).edits);
+        let sequence::Edits::Positional {
+            view: authored,
+            edits: carried,
+        } = &field(record).edits
+        else {
+            return Err(sequence::Error::mismatch("a record of resolved edits"));
+        };
+        let placed =
+            !carried.iter().any(Edit::positional) || Pager::default().root(view) == *authored;
+        let merged = placed && Edit::bytes(&compiled) == Edit::bytes(carried);
         let own = if merged {
             Own {
+                resolved: Vec::new(),
                 counter: record.counter,
                 base,
                 clock: record.clock,
@@ -205,6 +213,7 @@ impl Deployment {
         } else {
             let author = Writer::head(writer, record.counter);
             Own {
+                resolved: Vec::new(),
                 counter: record.counter,
                 base,
                 clock: 0,
@@ -245,6 +254,7 @@ impl Deployment {
         }
         let seq = head + 1;
         let entry = Entry {
+            resolved: Vec::new(),
             seq,
             writer: own.writer,
             counter: own.counter,
@@ -326,11 +336,12 @@ impl Device {
 
     fn own(&self, pending: &Pending) -> Own {
         Own {
+            resolved: Vec::new(),
             counter: pending.record.counter,
             base: field(&pending.record).base,
             clock: pending.record.clock,
             writer: self.writer,
-            edits: field(&pending.record).edits.clone(),
+            edits: positional(&pending.record).to_vec(),
             fixes: pending.fixes.clone(),
         }
     }
@@ -419,9 +430,11 @@ impl Device {
             fields: vec![Write {
                 field: b"field".to_vec(),
                 base: self.seq,
-                view: Pager::default().root(&view),
                 cap: None,
-                edits,
+                edits: sequence::Edits::Positional {
+                    view: Pager::default().root(&view),
+                    edits,
+                },
                 sig: None,
             }],
         };
@@ -569,4 +582,12 @@ pub(crate) fn short(bytes: &[u8]) -> String {
 /// The one field a harness record writes.
 pub(crate) fn field(record: &Record) -> &Write {
     &record.fields[0]
+}
+
+/// The positional edits a harness record's one field carries: every kind but a v2 text's.
+pub(crate) fn positional(record: &Record) -> &[Edit] {
+    match &field(record).edits {
+        sequence::Edits::Positional { edits, .. } => edits,
+        sequence::Edits::Resolved(_) => &[],
+    }
 }

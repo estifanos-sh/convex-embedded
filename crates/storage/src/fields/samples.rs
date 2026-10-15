@@ -227,6 +227,7 @@ impl Samples {
             writer,
             edits,
             fixes: Vec::new(),
+            resolved: Vec::new(),
         };
         let mut ops = Vec::new();
         direct(&mut state, &own, 1, &mut ops).map_err(engine)?;
@@ -310,15 +311,17 @@ impl Samples {
                         fields: vec![sequence::Write {
                             field: b"body".to_vec(),
                             base: 2,
-                            view: [4; 32],
                             cap: sent.then_some([1; 16]),
-                            edits: vec![Edit {
-                                path: Vec::new(),
-                                change: sequence::Change::Insert {
-                                    rank: 0,
-                                    text: "é".to_owned(),
-                                },
-                            }],
+                            edits: sequence::Edits::Positional {
+                                view: [4; 32],
+                                edits: vec![Edit {
+                                    path: Vec::new(),
+                                    change: sequence::Change::Insert {
+                                        rank: 0,
+                                        text: "é".to_owned(),
+                                    },
+                                }],
+                            },
                             sig: None,
                         }],
                     },

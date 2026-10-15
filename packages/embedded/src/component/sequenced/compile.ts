@@ -8,6 +8,7 @@ import {
   type Edit,
   editBytes,
   positional,
+  positionalEdits,
   type Record,
   recordCommands,
   writeMinted,
@@ -70,16 +71,16 @@ export class Compile {
         readonly edits: readonly Edit[];
         readonly clock: number;
         readonly base: number;
-        readonly view: Uint8Array;
+        readonly view: Uint8Array | undefined;
       }
     >();
     let clock = record.clock;
     for (const write of record.fields) {
       carried.set(new TextDecoder().decode(write.field), {
-        edits: write.edits,
+        edits: positionalEdits(write.edits),
         clock,
         base: write.base,
-        view: write.view,
+        view: write.edits.kind === "positional" ? write.edits.view : undefined,
       });
       clock += writeMinted(write);
     }
@@ -103,7 +104,9 @@ export class Compile {
           held !== undefined &&
           held.base === write.base.base &&
           (!held.edits.some(positional) ||
-            (root !== undefined && Bytes.equal(held.view, Bytes.of(root)))) &&
+            (root !== undefined &&
+              held.view !== undefined &&
+              Bytes.equal(held.view, Bytes.of(root)))) &&
           Bytes.equal(editBytes(edits), editBytes(held.edits))
         );
       });

@@ -18,6 +18,7 @@ import {
   type Entry,
   minted,
   positional,
+  positionalEdits,
   type Record,
   recordMinted,
   type Write,
@@ -125,11 +126,12 @@ export class Deployment {
     if (compiled.length === 0) return ["none", undefined];
     // A positional edit names a place in the view it was authored on: it merges only on a `B`
     // with that view's root (§4.4).
+    const held = field(record).edits;
+    const authored = positionalEdits(held);
     const placed =
-      !field(record).edits.some(positional) ||
-      Values.bytes(new Pager().root(view), field(record).view) === 0;
-    const merged =
-      placed && Values.bytes(editBytes(compiled), editBytes(field(record).edits)) === 0;
+      !authored.some(positional) ||
+      (held.kind === "positional" && Values.bytes(new Pager().root(view), held.view) === 0);
+    const merged = placed && Values.bytes(editBytes(compiled), editBytes(authored)) === 0;
     const own: Own = merged
       ? { counter: record.counter, base, clock: record.clock, writer, edits: compiled, fixes }
       : {
@@ -173,6 +175,7 @@ export class Deployment {
       headOf: merged ? undefined : { writer, counter: record.counter },
       root: new Pager().root(this.head),
       ops,
+      resolved: [],
     };
     if (!merged) this.#clock += own.edits.reduce((sum, edit) => sum + minted(edit), 0);
     this.rows.push({
@@ -222,7 +225,7 @@ export class Device {
       base: field(pending.record).base,
       clock: pending.record.clock,
       writer: this.writer,
-      edits: field(pending.record).edits,
+      edits: positionalEdits(field(pending.record).edits),
       fixes: pending.fixes,
     };
   }
@@ -282,7 +285,13 @@ export class Device {
     const record: Record = {
       counter: this.#counter,
       clock: this.#clock,
-      fields: [{ field: FIELD, base: this.seq, view: new Pager().root(view), edits }],
+      fields: [
+        {
+          field: FIELD,
+          base: this.seq,
+          edits: { kind: "positional", view: new Pager().root(view), edits },
+        },
+      ],
     };
     this.#clock += recordMinted(record);
     if (!this.#bases.has(this.seq)) this.#bases.set(this.seq, this.canonical.clone());

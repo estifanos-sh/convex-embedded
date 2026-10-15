@@ -581,6 +581,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           hold: string;
           root: ArrayBuffer;
           seq: number;
+          tops: ArrayBuffer;
         },
         Name
       >;

@@ -661,8 +661,9 @@ const holdArgs = {
  * Open a snapshot: pin the head's tree under the opening replica's hold of the field, in place of
  * any its earlier open left, so collection keeps its pages and the log from its seq until the
  * device closes it or opens the field again. Its caller shows a capability of the field at or past
- * the log's floor; it answers the hold, its seq, its root, the hold's capability, and which of the
- * opener's `pending` records it holds.
+ * the log's floor; it answers the hold, its seq, its root, the pinned version's tops (a text's
+ * `Roots`, empty for any other kind), the hold's capability, and which of the opener's `pending`
+ * records it holds.
  */
 export const open = mutation({
   args: {
@@ -677,6 +678,7 @@ export const open = mutation({
     hold: v.string(),
     seq: v.number(),
     root: v.bytes(),
+    tops: v.bytes(),
     count: v.number(),
     held: v.array(v.number()),
     capability: capabilityValidator,
@@ -714,6 +716,7 @@ export const open = mutation({
       hold,
       seq: doc.seq,
       root: Bytes.buffer(text ? Digest.text(top) : await new Render(ctx.db).root(doc)),
+      tops: new ArrayBuffer(0),
       count: doc.count,
       held: kept,
       capability: { seq: doc.seq, cap: capabilities.cap(identity, field, doc.seq) },

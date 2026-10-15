@@ -26,6 +26,7 @@ import {
   editBytes,
   type Entry,
   encodeEntry,
+  positionalEdits,
 } from "../op";
 import type { Source } from "../source";
 import { type Out, Walker } from "../walker";
@@ -66,7 +67,7 @@ export class Record {
       record.counter,
       write.base,
       record.clock,
-      Record.#text(write.edits.map((edit) => edit.change)),
+      Record.#text(positionalEdits(write.edits).map((edit) => edit.change)),
     );
   }
 
@@ -453,6 +454,7 @@ export class Push {
       headOf: merged ? undefined : { writer: new Writer(this.writer), counter },
       root: this.tree.root,
       ops,
+      resolved: [],
     };
     const exact = equal(Record.changes(Push.changes(ops)), bytes);
     return {

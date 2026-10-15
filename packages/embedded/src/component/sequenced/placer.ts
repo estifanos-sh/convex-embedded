@@ -94,6 +94,7 @@ export class Placer {
         ops.map((canon) => canon.path),
       ),
       ops,
+      resolved: [],
     };
     const encoded = encodeEntry(entry);
     const row: Row = {
