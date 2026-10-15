@@ -12,6 +12,29 @@ pub(super) const REVISIONS: &str = "__e_revisions";
 /// The sequence a revision's settled write waits under: below every commit, so no push holds it.
 const SETTLED: i64 = 0;
 
+/// A write a revision is archived from: its mutation, when it ran, its rows' after-images, the
+/// field store's record of it (`counter`), whose collaborative after-images it reads while the
+/// record is pending there, and those it read before the record left (`left`).
+pub(super) struct Archive<'a> {
+    pub(super) mutation_id: &'a str,
+    pub(super) time: f64,
+    pub(super) images: &'a [Image],
+    pub(super) counter: Option<u64>,
+    pub(super) left: &'a [((String, String, String), value::Value)],
+}
+
+impl<'a> Archive<'a> {
+    pub(super) fn of(push: &'a Push, counter: Option<u64>) -> Self {
+        Self {
+            mutation_id: &push.mutation_id,
+            time: push.mutation_time,
+            images: &push.after_images,
+            counter,
+            left: &[],
+        }
+    }
+}
+
 impl Txn<'_> {
     /// Lists every revision a push that did not merge retained (refused, or applied as a Head or
     /// `none`) in the component's revisions table, in the settlement's own transaction: the row's
@@ -29,17 +52,29 @@ impl Txn<'_> {
         if retained.is_empty() {
             return Ok(None);
         }
-        let Ok(def) = self.store().def(REVISIONS) else {
-            return Ok(None);
-        };
         let push = self.queued_push(mutation_id)?.ok_or_else(|| {
             StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
         })?;
+        self.rev_list_archived(&Archive::of(&push, counter), retained, now_ms)
+    }
+
+    /// Lists the revisions `archive`'s write retained, as `rev_list_retained` does.
+    pub(super) fn rev_list_archived(
+        &self,
+        archive: &Archive<'_>,
+        retained: &[crate::types::RetainedRevision],
+        now_ms: i64,
+    ) -> Result<Option<CommitResult>, StorageError> {
+        if retained.is_empty() {
+            return Ok(None);
+        }
+        let Ok(def) = self.store().def(REVISIONS) else {
+            return Ok(None);
+        };
         let mut doc_writes = Vec::with_capacity(retained.len());
         for revision in retained {
             let rev_id = revision.archived_rev_id.as_str();
-            let row =
-                self.rev_listing(&push, counter, revision, rev_id, mutation_id, "rejected")?;
+            let row = self.rev_listing(archive, revision, rev_id, "rejected")?;
             let id = self.rev_local_id(rev_id)?;
             doc_writes.push(DocWrite::listed(&def, &id, row, now_ms));
         }
@@ -263,13 +298,12 @@ impl Txn<'_> {
     #[inline(never)]
     fn rev_listing(
         &self,
-        push: &Push,
-        counter: Option<u64>,
+        archive: &Archive<'_>,
         revision: &crate::types::RetainedRevision,
         rev_id: &str,
-        mutation_id: &str,
         origin: &str,
     ) -> Result<Fields, StorageError> {
+        let mutation_id = archive.mutation_id;
         let (table, local_id) = (revision.table.as_str(), revision.local_document_id.as_str());
         let text = |text: &str| value::Value::String(text.to_owned());
         let mut row = Fields::new();
@@ -280,11 +314,8 @@ impl Txn<'_> {
         row.insert("origin".to_owned(), text(origin));
         row.insert("status".to_owned(), text("retained"));
         // The deployment dates its copy by when the device ran the write; so does this one.
-        row.insert(
-            "createdAt".to_owned(),
-            value::Value::Float64(push.mutation_time),
-        );
-        let image = push.after_images.iter().find(|image| {
+        row.insert("createdAt".to_owned(), value::Value::Float64(archive.time));
+        let image = archive.images.iter().find(|image| {
             let (Image::Value {
                 table: named,
                 row_id,
@@ -313,9 +344,15 @@ impl Txn<'_> {
             if let value::Value::Object(fields) = &mut value {
                 let def = self.store().def(table)?;
                 for field in collaborative {
-                    let image = match counter {
-                        Some(counter) => self.fields_image((table, local_id, field), counter)?,
-                        None => None,
+                    let left = archive.left.iter().find(|((held, row, named), _)| {
+                        held == table && row == local_id && named == field
+                    });
+                    let image = match (left, archive.counter) {
+                        (Some((_, image)), _) => Some(image.clone()),
+                        (None, Some(counter)) => {
+                            self.fields_image((table, local_id, field), counter)?
+                        }
+                        (None, None) => None,
                     };
                     if let Some(mut image) = image {
                         self.localize_ids(&def, field, &mut image)?;

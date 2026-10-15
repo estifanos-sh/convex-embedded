@@ -655,7 +655,14 @@ impl Feeds {
             .store
             .write(move |store| Ok(store.fields().answer(&place.field(), &entries, &heads)?))?;
         match applied {
-            Fed::Applied { seq, own } => {
+            Fed::Applied { seq, own, archived } => {
+                // A record its push answered merged that the deployment wrote a Head for
+                // archived its write as its device showed it, in the page's transaction.
+                tick.rows_applied += archived.committed.len();
+                for commit in &archived.committed {
+                    tick.committed(commit);
+                }
+                tick.revisions(archived.reroots.iter().cloned());
                 if seq > feed.seq {
                     feed.seq = seq;
                     tick.row(feed.place.changed());

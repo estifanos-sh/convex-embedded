@@ -853,7 +853,11 @@ impl Whole {
         }
         let seq = self.meta.seq;
         let Some(root) = root else {
-            return Ok(Fed::Applied { seq, own });
+            return Ok(Fed::Applied {
+                seq,
+                own,
+                archived: crate::types::AuthoritativeApplyResult::default(),
+            });
         };
         if Pager::default().root(&self.canonical) != root {
             return Ok(Fed::Mismatch("the visible root".to_owned()));
@@ -867,6 +871,10 @@ impl Whole {
         }
         self.forget(prefix, staged);
         self.refresh(author)?;
-        Ok(Fed::Applied { seq, own })
+        Ok(Fed::Applied {
+            seq,
+            own,
+            archived: crate::types::AuthoritativeApplyResult::default(),
+        })
     }
 }

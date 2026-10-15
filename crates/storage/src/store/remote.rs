@@ -310,6 +310,24 @@ impl Txn<'_> {
         settlement: &RemoteSettlementWrite,
     ) -> Result<RemoteSettlementWriteResult, StorageError> {
         let commit_seq = self.remote_push_commit_seq(settlement)?;
+        // A merged record whose entries have not all landed keeps what its archive reads: the
+        // deployment may yet write a Head for it, once its push's envelope is gone.
+        let kept = match &settlement.record {
+            Some(sequence::Answer::Merge { .. }) => self
+                .queued_push(&settlement.mutation_id)?
+                .map(|push| crate::fields::Kept {
+                    time: push.mutation_time,
+                    images: push
+                        .after_images
+                        .into_iter()
+                        .filter(|image| {
+                            matches!(image, Image::Value { collaborative, .. } if !collaborative.is_empty())
+                        })
+                        .collect(),
+                })
+                .filter(|kept| !kept.images.is_empty()),
+            _ => None,
+        };
         let mut projection = match &settlement.outcome {
             RemoteSettlementOutcome::Applied {
                 ids,
@@ -349,7 +367,7 @@ impl Txn<'_> {
             settlement.now_ms,
         )?);
         if let Some(answer) = &settlement.record {
-            self.fields_settle(answer)?;
+            self.fields_settle(answer, kept.as_ref())?;
         }
         Ok(RemoteSettlementWriteResult { projection })
     }
@@ -693,18 +711,42 @@ impl Txn<'_> {
         let push = self.queued_push(mutation_id)?.ok_or_else(|| {
             StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
         })?;
-        let Some(image) = push.after_images.into_iter().find(|image| {
-            let (Image::Value {
-                table: named,
-                row_id,
-                ..
-            }
-            | Image::Deleted {
-                table: named,
-                row_id,
-            }) = image;
-            named == table && row_id == local_id
-        }) else {
+        self.archive_image(
+            &super::revision::Archive::of(&push, None),
+            table,
+            local_id,
+            now_ms,
+        )
+    }
+
+    /// Archive the row as `archive`'s write left it, from its after-image.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn archive_image(
+        &self,
+        archive: &super::revision::Archive<'_>,
+        table: &str,
+        local_id: &str,
+        now_ms: i64,
+    ) -> Result<Option<crate::types::RetainedRevision>, StorageError> {
+        let mutation_id = archive.mutation_id;
+        let Some(image) = archive
+            .images
+            .iter()
+            .find(|image| {
+                let (Image::Value {
+                    table: named,
+                    row_id,
+                    ..
+                }
+                | Image::Deleted {
+                    table: named,
+                    row_id,
+                }) = image;
+                named == table && row_id == local_id
+            })
+            .cloned()
+        else {
             return Ok(None);
         };
         let row = match image {

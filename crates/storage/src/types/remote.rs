@@ -363,7 +363,7 @@ pub enum RemotePageAttemptResolution {
     NotApplied,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AuthoritativeApplyResult {
     pub committed: Vec<CommitResult>,
     /// Documents the server authoritatively re-rooted (a CAS reject): the local edit lost and was

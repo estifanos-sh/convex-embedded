@@ -8,6 +8,10 @@
 //!   unexpired override above its pin.
 //! - `drops` (G6): a device pinned below a drop and one whose pin never landed push records naming
 //!   the dropped tombstones.
+//!   Every step holds each pending record's after-image to what the device showed when it was
+//!   authored; with `DIVERGE=n`, every `n`-th record's run on the deployment writes otherwise, so
+//!   it settles Head; with `EMPTY=n`, every `n`-th record's push answers merged and the deployment
+//!   then writes its Head with no changes.
 //! - `crash` (G10): a crash image of the device's store after every store operation, reopened.
 //! - `cost`: a keystroke's allocations and time on the device, at a text's length and in-flight
 //!   depth.
@@ -47,6 +51,8 @@ fn intent(random: &mut Random, len: usize) -> Intent {
     if len > 0 && random.below(5) == 0 {
         Intent {
             seen: String::new(),
+            diverge: false,
+            empty: false,
             rank: rank.min(len - 1),
             remove: 1 + random.below(3),
             text: String::new(),
@@ -55,6 +61,8 @@ fn intent(random: &mut Random, len: usize) -> Intent {
         let letters = ["a", "bc", "déf", "g h"];
         Intent {
             seen: String::new(),
+            diverge: false,
+            empty: false,
             rank,
             remove: 0,
             text: letters[random.below(letters.len())].to_owned(),
@@ -70,6 +78,8 @@ struct Run {
     mismatches: u64,
     waits: u64,
     events: [(u64, u64); 3],
+    /// After-images held against what the device showed, and those that differed.
+    images: (u64, u64),
     converged: bool,
     first: Option<String>,
 }
@@ -158,8 +168,29 @@ fn frame(dir: &Path, k: usize, ops: usize, seed: u64, events: bool) -> Result<()
     let mut devices = (0..3)
         .map(|at| Device::open(&fresh(dir, &format!("frame-{k}-{seed}-{at}"))))
         .collect::<Result<Vec<_>, _>>()?;
+    let diverge = std::env::var("DIVERGE")
+        .ok()
+        .and_then(|every| every.parse().ok())
+        .unwrap_or(0);
+    let empty = std::env::var("EMPTY")
+        .ok()
+        .and_then(|every| every.parse().ok())
+        .unwrap_or(0);
+    for device in &mut devices {
+        device.diverge = diverge;
+        device.empty = empty;
+    }
+    deployment.diverging = diverge > 0 || empty > 0;
     let mut run = Run::default();
     for step in 0..ops {
+        for device in &mut devices {
+            let (checked, differs) = device.images()?;
+            run.images.0 += checked;
+            if let Some(differs) = differs {
+                run.images.1 += 1;
+                run.first.get_or_insert(differs);
+            }
+        }
         let at = random.below(devices.len());
         let device = &mut devices[at];
         match random.below(100) {
@@ -248,13 +279,15 @@ fn frame(dir: &Path, k: usize, ops: usize, seed: u64, events: bool) -> Result<()
     drain(&mut devices, &mut deployment, &mut run)?;
     let counts = &deployment.counts;
     println!(
-        "frame k={k:<2} seed={seed} events={events}: records={} merged={} heads={} differ={} errors={} \
+        "frame k={k:<2} seed={seed} events={events}: records={} merged={} heads={} (empty after a merge {}) differ={} errors={} \
          mismatches={} waits={} drops={} purges={} held-max={} (bound {}) converged={} \
+         images={}/{} (checked/differing) \
          snapshot={}/{} reopen={}/{} reclaim={}/{} (events/at risk) \
          tombstones device {}/{} deployment {}/{} (first half/second){}",
         counts.records,
         counts.merged,
         counts.heads,
+        counts.empties,
         counts.differ,
         counts.errors,
         run.mismatches,
@@ -264,6 +297,8 @@ fn frame(dir: &Path, k: usize, ops: usize, seed: u64, events: bool) -> Result<()
         counts.held_max,
         2 * k + 10,
         run.converged,
+        run.images.0,
+        run.images.1,
         run.events[0].0,
         run.events[0].1,
         run.events[1].0,
@@ -283,6 +318,10 @@ fn frame(dir: &Path, k: usize, ops: usize, seed: u64, events: bool) -> Result<()
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the drop scenario's steps and its report"
+)]
 fn drops(dir: &Path, seed: u64) -> Result<(), StorageError> {
     let mut random = Random(seed);
     let mut deployment = Deployment::new();
@@ -297,6 +336,8 @@ fn drops(dir: &Path, seed: u64) -> Result<(), StorageError> {
         let letter = char::from(b'a' + at % 26);
         typist.write(Intent {
             seen: String::new(),
+            diverge: false,
+            empty: false,
             rank: len,
             remove: 0,
             text: letter.to_string(),
@@ -307,6 +348,8 @@ fn drops(dir: &Path, seed: u64) -> Result<(), StorageError> {
     for at in 0..12 {
         typist.write(Intent {
             seen: String::new(),
+            diverge: false,
+            empty: false,
             rank: 90,
             remove: 1 + at % 3,
             text: String::new(),
@@ -320,6 +363,8 @@ fn drops(dir: &Path, seed: u64) -> Result<(), StorageError> {
         for at in 0..5 {
             device.write(Intent {
                 seen: String::new(),
+                diverge: false,
+                empty: false,
                 rank: 90,
                 remove: 0,
                 text: format!("[{at}]"),
@@ -333,6 +378,8 @@ fn drops(dir: &Path, seed: u64) -> Result<(), StorageError> {
         let intent = if step % 3 == 0 && len > 10 {
             Intent {
                 seen: String::new(),
+                diverge: false,
+                empty: false,
                 rank: rank.min(len - 3),
                 remove: 2,
                 text: String::new(),
@@ -340,6 +387,8 @@ fn drops(dir: &Path, seed: u64) -> Result<(), StorageError> {
         } else {
             Intent {
                 seen: String::new(),
+                diverge: false,
+                empty: false,
                 rank,
                 remove: 0,
                 text: "y".to_owned(),
@@ -583,6 +632,8 @@ fn cost(dir: &Path, chars: usize, depth: usize) -> Result<(), StorageError> {
         .collect();
     device.write(Intent {
         seen: String::new(),
+        diverge: false,
+        empty: false,
         rank: 0,
         remove: 0,
         text: body,
@@ -597,6 +648,8 @@ fn cost(dir: &Path, chars: usize, depth: usize) -> Result<(), StorageError> {
         let len = chars + at;
         let intent = Intent {
             seen: String::new(),
+            diverge: false,
+            empty: false,
             rank: random.below(len + 1),
             remove: 0,
             text: "b".to_owned(),

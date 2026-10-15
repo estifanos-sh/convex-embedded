@@ -20,6 +20,8 @@ use crate::fields::{
 };
 use crate::keyspace::fields::Place;
 use crate::keyspace::Keys;
+use crate::types::push::Image;
+use crate::types::AuthoritativeApplyResult;
 
 /// A resident field's key: its identity, table, row and field.
 pub(crate) type Resident = (Arc<str>, String, String, String);
@@ -502,6 +504,7 @@ impl Txn<'_> {
                     left: u32::try_from(places.len()).unwrap_or(u32::MAX),
                     places: places.clone(),
                     floors,
+                    kept: None,
                 },
             )?;
             Ok((record, places))
@@ -659,7 +662,10 @@ impl Txn<'_> {
     }
 
     /// One feed answer page for `field` (§2.6, §4.1). A page that does not hold writes nothing
-    /// and drops the resident field.
+    /// and drops the resident field. A Head the deployment wrote for a record its push answered
+    /// merged (one whose placement would cross a Convex limit) settles the record as Head: the
+    /// field takes the deployment's write, and the record's write is archived as its device
+    /// showed it, in the page's transaction.
     pub(crate) fn fields_answer(
         &self,
         field: &Field<'_>,
@@ -669,34 +675,49 @@ impl Txn<'_> {
         let identity = self.identity();
         let place = Self::place(field);
         let mut dropped = false;
-        let fed = self.fields_run(&mut |txn, keys, touched| {
-            let replica = keys.field_replica_read(&identity)?;
-            let author = replica.writer;
-            let prefix = Self::prefix(keys, &identity, place)?;
-            let mut staged = Writes::default();
-            let held = txn
-                .take(keys, touched, &identity, place, &prefix)?
-                .ok_or_else(|| pending(field))?;
-            let (entries, heads) = Self::local(&replica, entries, heads);
-            if let Some(counter) =
-                Self::unanswered(keys, &identity, author, held.meta().seq, &entries)?
-            {
-                return Ok(Fed::Wait(counter));
-            }
-            let searched = txn.searched(held, place.0, place.2)?;
-            let fed = held.answer(keys, &prefix, &mut staged, author, &entries, &heads)?;
-            let Fed::Applied { own, .. } = &fed else {
-                touched.0.clear();
-                dropped = true;
-                return Ok(fed);
-            };
-            txn.index(keys, &identity, place, held, &searched)?;
-            let meta = held.meta_mut();
-            meta.ready |= meta.seq >= meta.due;
-            held.finish(&prefix, &mut staged);
-            staged.apply(keys);
-            for counter in own {
-                Self::resolve(keys, &identity, *counter)?;
+        let fed = self.atomic(|| {
+            let (mut fed, late) = self.fields_run(&mut |txn, keys, touched| {
+                let replica = keys.field_replica_read(&identity)?;
+                let author = replica.writer;
+                let prefix = Self::prefix(keys, &identity, place)?;
+                let mut staged = Writes::default();
+                let held = txn
+                    .take(keys, touched, &identity, place, &prefix)?
+                    .ok_or_else(|| pending(field))?;
+                let (entries, heads) = Self::local(&replica, entries, heads);
+                if let Some(counter) =
+                    Self::unanswered(keys, &identity, author, held.meta().seq, &entries)?
+                {
+                    return Ok((Fed::Wait(counter), Vec::new()));
+                }
+                let mut late = Self::late(keys, &identity, author, held, &entries)?;
+                let searched = txn.searched(held, place.0, place.2)?;
+                let fed = held.answer(keys, &prefix, &mut staged, author, &entries, &heads)?;
+                let Fed::Applied { own, .. } = &fed else {
+                    touched.0.clear();
+                    dropped = true;
+                    return Ok((fed, Vec::new()));
+                };
+                txn.index(keys, &identity, place, held, &searched)?;
+                let meta = held.meta_mut();
+                meta.ready |= meta.seq >= meta.due;
+                held.finish(&prefix, &mut staged);
+                staged.apply(keys);
+                late.retain(|(unsent, _)| own.contains(&unsent.record.counter));
+                for (unsent, _) in &late {
+                    let mut unsent = unsent.clone();
+                    unsent.kept = None;
+                    keys.field_record_write(&identity, &unsent)?;
+                }
+                for counter in own {
+                    Self::resolve(keys, &identity, *counter)?;
+                }
+                Ok((fed, late))
+            })?;
+            if let Fed::Applied { archived, .. } = &mut fed {
+                for (unsent, image) in &late {
+                    *archived = self.archive_late(unsent, (place, image), archived)?;
+                }
             }
             Ok(fed)
         })?;
@@ -707,6 +728,75 @@ impl Txn<'_> {
                 .remove(&Self::resident(&identity, place));
         }
         Ok(fed)
+    }
+
+    /// The records a page's Head entries name that their pushes answered merged, with the
+    /// after-image each shows at this field, read before the page lands.
+    fn late(
+        keys: &Keys<'_>,
+        identity: &str,
+        author: Option<Writer>,
+        held: &mut Held,
+        entries: &[Entry],
+    ) -> Result<Vec<(Unsent, Option<Value>)>, StorageError> {
+        let Some(writer) = author else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        let seq = held.meta().seq;
+        for entry in entries.iter().filter(|entry| entry.seq > seq) {
+            let Some((_, counter)) = entry.head_of.filter(|(of, _)| *of == writer) else {
+                continue;
+            };
+            let Some(unsent) = keys.field_record_read(identity, counter)? else {
+                continue;
+            };
+            if unsent.kept.is_some() {
+                out.push((unsent, held.image(Some(writer), counter)?));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Archive a merged record the deployment wrote a Head for: each row its write changed, as its
+    /// device showed it, and the revisions listed, beside what the page already archived.
+    fn archive_late(
+        &self,
+        unsent: &Unsent,
+        (place, image): ((&str, &str, &str), &Option<Value>),
+        archived: &AuthoritativeApplyResult,
+    ) -> Result<AuthoritativeApplyResult, StorageError> {
+        let Some(kept) = &unsent.kept else {
+            return Ok(archived.clone());
+        };
+        let left: Vec<((String, String, String), Value)> = image
+            .iter()
+            .map(|image| {
+                (
+                    (place.0.to_owned(), place.1.to_owned(), place.2.to_owned()),
+                    image.clone(),
+                )
+            })
+            .collect();
+        let archive = super::revision::Archive {
+            mutation_id: &unsent.mutation,
+            time: kept.time,
+            images: &kept.images,
+            counter: Some(unsent.record.counter),
+            left: &left,
+        };
+        let now = super::millis(self.store().clock.lock().now(super::wall_ms()?));
+        let mut out = archived.clone();
+        let mut retained = Vec::new();
+        for image in &kept.images {
+            if let Image::Value { table, row_id, .. } = image {
+                retained.extend(self.archive_image(&archive, table, row_id, now)?);
+            }
+        }
+        out.committed
+            .extend(self.rev_list_archived(&archive, &retained, now)?);
+        out.reroots.extend(retained);
+        Ok(out)
     }
 
     /// The page's entries and Head records with this replica's writer's counters as the device
@@ -797,9 +887,15 @@ impl Txn<'_> {
         }
     }
 
-    /// A push's answer for one record. Answers whether a snapshot had authored it again, so what
-    /// it archives is its write as re-authored.
-    pub(crate) fn fields_settle(&self, answer: &Answer) -> Result<bool, StorageError> {
+    /// A push's answer for one record, and for a merge whose entries have not all landed what
+    /// its archive reads should the deployment write it a Head after all (`kept`). Answers
+    /// whether a snapshot had authored it again, so what it archives is its write as
+    /// re-authored.
+    pub(crate) fn fields_settle(
+        &self,
+        answer: &Answer,
+        kept: Option<&crate::fields::Kept>,
+    ) -> Result<bool, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |txn, keys, touched| {
             let counter = answer.counter();
@@ -814,6 +910,9 @@ impl Txn<'_> {
                 Answer::Merge { .. } | Answer::Head { .. } | Answer::Acked { .. } => {
                     let mut unsent = unsent;
                     unsent.answered = true;
+                    if matches!(answer, Answer::Merge { .. }) {
+                        unsent.kept = kept.cloned();
+                    }
                     if unsent.left == 0 {
                         keys.field_record_delete(&identity, counter)?;
                     } else {

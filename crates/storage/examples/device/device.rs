@@ -28,6 +28,12 @@ pub(crate) struct Device {
     pub(crate) inflight: usize,
     /// Whether the deployment counts this device's pin in its floor.
     pub(crate) pinned: bool,
+    /// What the device showed once each pending record's write was authored.
+    pub(crate) shown: BTreeMap<u64, String>,
+    /// Every this many records, the deployment's run writes otherwise (a Head); none at 0.
+    pub(crate) diverge: u64,
+    /// Every this many records, the push answers merged and the deployment writes an empty Head.
+    pub(crate) empty: u64,
 }
 
 fn schema() -> StoreSchema {
@@ -70,6 +76,9 @@ impl Device {
             intents: BTreeMap::new(),
             inflight: 0,
             pinned: true,
+            shown: BTreeMap::new(),
+            diverge: 0,
+            empty: 0,
         })
     }
 
@@ -85,6 +94,9 @@ impl Device {
             intents: BTreeMap::new(),
             inflight: 0,
             pinned: true,
+            shown: BTreeMap::new(),
+            diverge: 0,
+            empty: 0,
         })
     }
 
@@ -122,7 +134,33 @@ impl Device {
             &[(field(), Value::String(written))],
         )?;
         self.intents.insert(counter, intent);
+        self.shown.insert(counter, self.text()?);
         Ok(true)
+    }
+
+    /// Every pending record's after-image held against what the device showed when it was
+    /// authored: those checked, and the first that differs.
+    pub(crate) fn images(&mut self) -> Result<(u64, Option<String>), StorageError> {
+        let mut checked = 0;
+        let mut differs = None;
+        let mut gone = Vec::new();
+        for (counter, shown) in &self.shown {
+            match self.store.fields().image(&field(), *counter)? {
+                Some(Value::String(image)) => {
+                    checked += 1;
+                    if image != *shown && differs.is_none() {
+                        differs = Some(format!(
+                            "record {counter}'s after-image {image:?}, shown {shown:?}"
+                        ));
+                    }
+                }
+                _ => gone.push(*counter),
+            }
+        }
+        for counter in gone {
+            self.shown.remove(&counter);
+        }
+        Ok((checked, differs))
     }
 
     /// The pin this replica holds the field at: the lowest floor of an unresolved record of it,
@@ -163,16 +201,20 @@ impl Device {
                 })?;
                 continue;
             };
-            let intent = self
+            let mut intent = self
                 .intents
                 .get(&record.counter)
                 .cloned()
                 .unwrap_or(Intent {
                     seen: String::new(),
+                    diverge: false,
+                    empty: false,
                     rank: 0,
                     remove: 0,
                     text: String::new(),
                 });
+            intent.diverge = self.diverge > 0 && record.counter % self.diverge == 0;
+            intent.empty = self.empty > 0 && record.counter % self.empty == 0;
             let wire = record.counter - replica.base;
             let answer = deployment.push(
                 self.writer,
@@ -218,6 +260,7 @@ impl Device {
             return Ok(Fed::Applied {
                 seq: seq as u64,
                 own: Vec::new(),
+                archived: storage::AuthoritativeApplyResult::default(),
             });
         }
         let entries = &deployment.log[seq..end];

@@ -27,7 +27,7 @@ use crate::store::FieldAt;
 pub(crate) use held::Held;
 pub use kinds::Kinds;
 pub use meta::Pinned;
-pub(crate) use meta::{Meta, Replica as Stored, Status, Unsent};
+pub(crate) use meta::{Kept, Meta, Replica as Stored, Status, Unsent};
 pub(crate) use prefix::Prefix;
 pub(crate) use renames::Renames;
 pub(crate) use samples::Samples;
@@ -68,15 +68,20 @@ impl<'a> Field<'a> {
 }
 
 /// What applying one feed answer page did.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Fed {
     /// The page holds an entry of this replica's writer for record `counter`, which its push has
     /// not answered: whether the entry is that record or another store's under the same writer
     /// (a copy of this store restored, §P6) only the answer tells. Nothing was written; the page
     /// applies once the record is answered.
     Wait(u64),
-    /// Applied through `seq`; `own` are this replica's records the page made canonical.
-    Applied { seq: u64, own: Vec<u64> },
+    /// Applied through `seq`; `own` are this replica's records the page made canonical, and
+    /// `archived` what archiving the records it settled as Head after merged receipts wrote.
+    Applied {
+        seq: u64,
+        own: Vec<u64>,
+        archived: crate::types::AuthoritativeApplyResult,
+    },
     /// The page does not continue the seq the device holds: it installs a snapshot.
     Gap { holds: u64, answer: u64 },
     /// An op's expected id, or the root after the page, is not what the device holds: it

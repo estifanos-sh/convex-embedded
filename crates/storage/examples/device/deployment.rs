@@ -20,6 +20,11 @@ pub(crate) struct Intent {
     pub(crate) text: String,
     /// What the device's handler read.
     pub(crate) seen: String,
+    /// The deployment's run writes otherwise than the device's, so the record settles Head.
+    pub(crate) diverge: bool,
+    /// The push answers merged, and the deployment then writes the record's Head with no
+    /// changes, as it does for a record whose placement would cross a Convex limit.
+    pub(crate) empty: bool,
 }
 
 impl Intent {
@@ -29,6 +34,9 @@ impl Intent {
         let end = (at + self.remove).min(chars.len());
         let mut out: String = chars[..at].iter().collect();
         out.push_str(&self.text);
+        if self.diverge && !self.empty {
+            out.push('#');
+        }
         out.extend(&chars[end..]);
         out
     }
@@ -44,6 +52,8 @@ struct Folded {
 #[derive(Default, Debug)]
 pub(crate) struct Counts {
     pub(crate) records: u64,
+    /// Heads written with no changes for records their pushes answered merged.
+    pub(crate) empties: u64,
     pub(crate) merged: u64,
     pub(crate) heads: u64,
     /// Records whose device resolution differed from the deployment's on its `B`.
@@ -90,6 +100,9 @@ pub(crate) struct Deployment {
     pub(crate) counts: Counts,
     /// Every snapshot's pages: a page a version shares with an earlier snapshot keeps its row.
     memory: Memory,
+    /// Some runs write otherwise than their device's: a record whose `B` folds one of them
+    /// resolves apart by design, so none is counted.
+    pub(crate) diverging: bool,
 }
 
 const DEPLOYMENT: Writer = Writer([2; 17]);
@@ -127,6 +140,7 @@ impl Deployment {
             bases: BTreeMap::new(),
             counts: Counts::default(),
             memory: Memory::new(),
+            diverging: false,
         }
     }
 
@@ -261,7 +275,7 @@ impl Deployment {
                 self.counts.named_unpinned_headed += u64::from(!merged);
             }
         }
-        if !merged && pinned {
+        if !merged && pinned && !self.diverging {
             self.counts.differ += 1;
             self.counts.fail(format!(
                 "record {counter} of {:02x?} at {base} resolved apart",
@@ -276,6 +290,8 @@ impl Deployment {
             own: true,
             names: true,
         };
+        let empty = intent.empty;
+        let placed_edits = if empty { Vec::new() } else { placed_edits };
         let mut op = 0;
         let mut ops = Vec::new();
         for edit in &placed_edits {
@@ -288,7 +304,7 @@ impl Deployment {
             }
         }
         let root = self.root();
-        let entry = if merged {
+        let entry = if merged && !empty {
             self.counts.merged += 1;
             Entry {
                 seq,
@@ -301,6 +317,7 @@ impl Deployment {
             }
         } else {
             self.counts.heads += 1;
+            self.counts.empties += u64::from(empty);
             let author = Writer::head(writer, counter);
             self.heads.insert(
                 seq,
@@ -340,7 +357,7 @@ impl Deployment {
             },
         );
         self.commit(entry, read);
-        if merged {
+        if merged || empty {
             Answer::Merge { counter }
         } else {
             Answer::Head { counter }

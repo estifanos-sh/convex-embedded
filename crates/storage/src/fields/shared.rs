@@ -54,7 +54,8 @@ pub(crate) struct Shared {
     pub(crate) records: Records,
     canonical: Text,
     overlay: Text,
-    /// The overlay as each pending record it folds left it: the record's after-image.
+    /// The overlay as each pending record left it when authored: its after-image, which a fold
+    /// on a moved canonical version keeps.
     images: BTreeMap<u64, Text>,
     /// Pending records the overlay leaves out: they name ids a record that left minted.
     doomed: BTreeSet<u64>,
@@ -171,7 +172,9 @@ impl Shared {
     /// The overlay again: the canonical version with every pending record folded on in counter
     /// order, each on its writer's branch at its own base, as the deployment folds them for a
     /// later record's `B`. A record whose edits name an id the overlay does not hold stood on a
-    /// record that left; it stays out, keeping the after-image it was authored with.
+    /// record that left; it stays out. Every record keeps the after-image it was authored with;
+    /// only one that has none (a reopen's, whose canonical version has not moved since) takes
+    /// the overlay it folds to.
     fn fold(&mut self, writer: Option<Writer>) -> Result<(), StorageError> {
         self.overlay = self.canonical.clone();
         let mut images = BTreeMap::new();
@@ -198,7 +201,11 @@ impl Shared {
             match Self::place(&mut next, &held.resolved, &placing) {
                 Ok(_) => {
                     self.overlay = next;
-                    images.insert(counter, self.overlay.clone());
+                    let image = self
+                        .images
+                        .remove(&counter)
+                        .unwrap_or_else(|| self.overlay.clone());
+                    images.insert(counter, image);
                 }
                 Err(sequence::Error::Mismatch(_)) => {
                     self.doomed.insert(counter);
@@ -211,6 +218,31 @@ impl Shared {
         }
         self.images = images;
         Ok(())
+    }
+
+    /// The overlay again once a canonical step moved what it folds on: every pending record's
+    /// after-image the store does not hold yet is kept with the record first, so a reopen, which
+    /// folds on the moved version, archives what the device showed.
+    fn refold(
+        &mut self,
+        prefix: &Prefix,
+        staged: &mut Writes,
+        writer: Option<Writer>,
+    ) -> Result<(), StorageError> {
+        let mut kept = Vec::new();
+        for (counter, held) in self.records.all() {
+            if held.pending() && held.image.is_none() {
+                if let Some(image) = self.images.get(&counter) {
+                    kept.push((counter, image.render().map_err(engine)?));
+                }
+            }
+        }
+        for (counter, image) in kept {
+            self.records.update(prefix, staged, counter, &mut |held| {
+                held.image = Some(image.clone());
+            });
+        }
+        self.fold(writer)
     }
 
     /// Place a record's edits on `text`: the canonical ops they become.
@@ -320,8 +352,11 @@ impl Shared {
 
     /// Pending record `counter`'s after-image (§2.7): the overlay once it folded the record.
     pub(crate) fn image(&self, counter: u64) -> Result<Option<String>, StorageError> {
-        if self.records.pending(counter).is_none() {
+        let Some(held) = self.records.pending(counter) else {
             return Ok(None);
+        };
+        if let Some(image) = &held.image {
+            return Ok(Some(image.clone()));
         }
         self.images
             .get(&counter)
@@ -343,7 +378,7 @@ impl Shared {
         }
         self.records.remove(prefix, staged, counter);
         self.images.remove(&counter);
-        self.fold(writer)?;
+        self.refold(prefix, staged, writer)?;
         Ok(true)
     }
 
@@ -373,8 +408,7 @@ impl Shared {
             self.canonical.reattribute(from, to).map_err(engine)?;
             self.persist(keys, prefix, staged)?;
         }
-        self.images.clear();
-        self.fold(writer)
+        self.refold(prefix, staged, writer)
     }
 
     /// The floor a record authored now takes: the lowest base among the pending records, else the
@@ -460,7 +494,11 @@ impl Shared {
         }
         let seq = self.meta.seq;
         let Some(root) = root else {
-            return Ok(Fed::Applied { seq, own });
+            return Ok(Fed::Applied {
+                seq,
+                own,
+                archived: crate::types::AuthoritativeApplyResult::default(),
+            });
         };
         if self
             .canonical
@@ -480,8 +518,12 @@ impl Shared {
         }
         self.purge(pin)?;
         self.persist(keys, prefix, staged)?;
-        self.fold(author)?;
-        Ok(Fed::Applied { seq, own })
+        self.refold(prefix, staged, author)?;
+        Ok(Fed::Applied {
+            seq,
+            own,
+            archived: crate::types::AuthoritativeApplyResult::default(),
+        })
     }
 
     /// Purge every dropped run no pending or later record of this replica can read (§8.3): its
@@ -731,7 +773,7 @@ impl Shared {
                 out.push(*counter);
             }
         }
-        self.fold(writer)?;
+        self.refold(prefix, staged, writer)?;
         Ok(Ok(Some(out)))
     }
 }

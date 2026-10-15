@@ -123,6 +123,14 @@ impl Fields<'_> {
         self.store.lock().fields_tombstones(field)
     }
 
+    /// Record `counter`'s after-image of `field` (§2.7), what an archive of it holds: `None` once
+    /// it is not pending there.
+    pub fn image(&self, field: &Field<'_>, counter: u64) -> Result<Option<Value>, StorageError> {
+        self.store
+            .lock()
+            .fields_image((field.at.table, field.at.row_id, field.at.field), counter)
+    }
+
     /// Whether the store holds the field at all, disclosed or created.
     pub fn held(&self, field: &Field<'_>) -> Result<bool, StorageError> {
         self.store
@@ -145,7 +153,7 @@ impl Fields<'_> {
     /// batch. Answers whether a snapshot had authored it again, so what it
     /// archived is its write as re-authored.
     pub fn settle(&self, answer: &Answer) -> Result<bool, StorageError> {
-        self.store.lock().fields_settle(answer)
+        self.store.lock().fields_settle(answer, None)
     }
 
     pub fn seq(&self, field: &Field<'_>) -> Result<u64, StorageError> {

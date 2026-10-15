@@ -4,7 +4,7 @@ use value::{Object, Value};
 
 use super::codec::Codec;
 use super::engine;
-use super::meta::{Meta, Pending, Replica, Status, Unsent};
+use super::meta::{Kept, Meta, Pending, Replica, Status, Unsent};
 use super::paged::Paged;
 use super::prefix::Prefix;
 use super::records::Records;
@@ -13,6 +13,7 @@ use crate::error::StorageError;
 use crate::keyspace::fields::Place;
 use crate::keyspace::table::Table;
 use crate::keyspace::Keys;
+use crate::types::push::Image;
 
 /// The field store's records as the store's samples write them (`crate::store::records`): each
 /// table through the writer the product fills it with, from fixed values.
@@ -259,8 +260,8 @@ impl Samples {
         Ok(())
     }
 
-    /// A field's records: a text's pending one, and another kind's pending, doomed and refused
-    /// ones.
+    /// A field's records: a text's pending ones, with and without a kept after-image, and another
+    /// kind's pending, doomed and refused ones.
     fn pending(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         let prefix = Self::prefix(keys, "draft")?;
         let mut staged = Writes::default();
@@ -274,6 +275,19 @@ impl Samples {
                 pin: 2,
                 clock: 4,
                 resolved: Self::resolved(),
+                ..Pending::default()
+            },
+        );
+        records.put(
+            &prefix,
+            &mut staged,
+            2,
+            Pending {
+                base: 3,
+                pin: 3,
+                clock: 6,
+                resolved: Self::resolved(),
+                image: Some("ab".to_owned()),
                 ..Pending::default()
             },
         );
@@ -368,6 +382,22 @@ impl Samples {
                     places: vec![(TABLE.to_owned(), ROW.to_owned(), "body".to_owned())],
                     floors: vec![1],
                     left: 1,
+                    kept: (status == Status::Sent).then(|| Kept {
+                        time: 5.0,
+                        images: vec![
+                            Image::Value {
+                                table: TABLE.to_owned(),
+                                row_id: ROW.to_owned(),
+                                value: Value::Object(Object::new()),
+                                collaborative: vec!["body".to_owned()],
+                                creation_time: 4.0,
+                            },
+                            Image::Deleted {
+                                table: TABLE.to_owned(),
+                                row_id: ROW.to_owned(),
+                            },
+                        ],
+                    }),
                 },
             )?;
         }

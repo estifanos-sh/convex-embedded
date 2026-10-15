@@ -2,6 +2,7 @@ use sequence::{v2, Edit, Fix, Id, Kind, Record, Writer, ID, WRITER};
 use value::{Reader, Refusal, Writer as Bytes};
 
 use super::kinds::Kinds;
+use crate::types::push::Image;
 
 /// One of this replica's records as one field it writes keeps it, under its own key: the seq it
 /// stands on and its first clock, a plain text's write in the v2 record form (`resolved`, ids
@@ -28,6 +29,10 @@ pub(crate) struct Pending {
     /// When the feed placed it or its push's answer refused it; kept past that only while a
     /// pending record's after-image replays it.
     pub(crate) settled: Option<u64>,
+    /// A plain text's after-image as its device showed it, kept once a canonical step moved what
+    /// the overlay folds the record on: a fold renders it again only on the version it was
+    /// authored on.
+    pub(crate) image: Option<String>,
 }
 
 impl Pending {
@@ -53,6 +58,7 @@ impl Pending {
         out.u64(self.authored);
         out.option(self.doomed.as_ref(), &mut |out, tick| out.u64(*tick));
         out.option(self.settled.as_ref(), &mut |out, tick| out.u64(*tick));
+        out.option(self.image.as_ref(), &mut |out, image| out.str(image));
         out.finish()
     }
 
@@ -74,6 +80,7 @@ impl Pending {
         let authored = reader.u64()?;
         let doomed = reader.option(&mut |reader| reader.u64())?;
         let settled = reader.option(&mut |reader| reader.u64())?;
+        let image = reader.option(&mut |reader| reader.str())?;
         reader.finish()?;
         Ok(Self {
             reauthored,
@@ -86,6 +93,7 @@ impl Pending {
             authored,
             doomed,
             settled,
+            image,
         })
     }
 }
@@ -206,6 +214,18 @@ pub(crate) struct Unsent {
     /// Each field's floor: the seq the replica's pin holds it at while this record is unresolved.
     pub(crate) floors: Vec<u64>,
     pub(crate) left: u32,
+    /// A record its push answered merged while its entries had not all landed: what its write
+    /// archives if the deployment writes a Head for it after all (one whose placement would
+    /// cross a Convex limit), its push's envelope being gone by then.
+    pub(crate) kept: Option<Kept>,
+}
+
+/// What a merged record's archive reads once its push's envelope is gone: when its mutation ran
+/// and the after-images of the rows whose collaborative fields it wrote.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Kept {
+    pub(crate) time: f64,
+    pub(crate) images: Vec<Image>,
 }
 
 impl Unsent {
@@ -230,6 +250,13 @@ impl Unsent {
             out.u64(*floor);
         }
         out.u32(self.left);
+        out.option(self.kept.as_ref(), &mut |out, kept| {
+            out.f64(kept.time);
+            out.count(kept.images.len());
+            for image in &kept.images {
+                image.encode(out);
+            }
+        });
         out.finish()
     }
 
@@ -252,6 +279,14 @@ impl Unsent {
             floors.push(reader.u64()?);
         }
         let left = reader.u32()?;
+        let kept = reader.option(&mut |reader| {
+            let time = reader.f64()?;
+            let mut images = Vec::new();
+            for _ in 0..reader.count()? {
+                images.push(Image::decode(reader)?);
+            }
+            Ok(Kept { time, images })
+        })?;
         reader.finish()?;
         Ok(Self {
             record,
@@ -261,6 +296,7 @@ impl Unsent {
             places,
             floors,
             left,
+            kept,
         })
     }
 }
