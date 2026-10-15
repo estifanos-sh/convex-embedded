@@ -274,12 +274,14 @@ impl Run {
             .then_some(slope)
     }
 
-    /// The run `next` joined onto this one.
+    /// The run `next` joined onto this one. Its `named` is the newer of the two: `named` only
+    /// bounds how long a drop or purge waits, so a joined run waits as long as either part.
     pub fn absorb(&mut self, next: &Self) {
         self.stride = self.stride || next.stride || next.placed != self.placed;
         if let Some(slope) = self.sloped(next) {
             self.slope = slope;
         }
+        self.named = self.named.max(next.named);
         self.len += next.len;
     }
 
@@ -293,7 +295,6 @@ impl Run {
             && self.continues(next)
             && self.sloped(next).is_some()
             && next.dropped == self.dropped
-            && next.named == self.named
             && self.extra.as_ref().is_none_or(|extra| {
                 extra.item.is_none() && extra.next.is_none() && extra.latest.is_none()
             })

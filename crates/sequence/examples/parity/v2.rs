@@ -348,7 +348,7 @@ impl Race {
         let drops = drops(&self.text, floor, &held, &gaps)?;
         if !drops.is_empty() {
             let seq = self.entries.len() as u64 + 1;
-            drop_stretches(&mut self.text.order, &drops, seq)?;
+            drop_runs(&mut self.text.order, &drops, seq)?;
             self.dropped += drops.len() as u64;
             self.entries.push(Entry {
                 writer: DROP,
@@ -372,7 +372,7 @@ impl Race {
             let entry =
                 &self.entries[usize::try_from(seq - 1).map_err(|error| error.to_string())?];
             if entry.writer == DROP {
-                drop_stretches(&mut device.text.order, &entry.drops, seq)?;
+                drop_runs(&mut device.text.order, &entry.drops, seq)?;
             } else if entry.writer == w {
                 let mut op = 0u32;
                 let mut ops = Vec::new();
@@ -482,22 +482,12 @@ fn drops(
     Ok(out)
 }
 
-/// Drop `drops` at `seq`, a stretch of ids `order` holds consecutively at a time.
-fn drop_stretches(order: &mut Order, drops: &[(Id, u32)], seq: u64) -> Result<(), String> {
+/// Drop `drops` at `seq`.
+fn drop_runs(order: &mut Order, drops: &[(Id, u32)], seq: u64) -> Result<(), String> {
     for (first, len) in drops {
-        let mut done = 0;
-        while done < *len {
-            let id = first.add(done);
-            let spot = order
-                .locate(&id)
-                .map_err(|error| error.to_string())?
-                .ok_or("collect: a drop of an id not held")?;
-            let count = (spot.run.len - spot.offset).min(len - done);
-            order
-                .drop_run(&id, count, seq)
-                .map_err(|error| error.to_string())?;
-            done += count;
-        }
+        order
+            .drop_run(first, *len, seq)
+            .map_err(|error| error.to_string())?;
     }
     Ok(())
 }

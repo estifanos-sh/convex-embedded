@@ -518,7 +518,7 @@ impl Text {
             OpForm::Mark(op) => return self.mark(&op.interval, &op.key, op.value.as_ref()),
             OpForm::Drop(runs) => {
                 for (first, len) in runs {
-                    self.drop_ids(first, *len, tag.seq)?;
+                    self.order.drop_run(first, *len, tag.seq)?;
                 }
                 return Ok(());
             }
@@ -600,24 +600,6 @@ impl Text {
         self.content.remove(from, to);
         self.touch(from, to - from, 0);
         Ok((from, to - from))
-    }
-
-    /// Drop ids `first..first + len` at `seq`: out of every view standing past it. They are
-    /// consecutive in the order that dropped them, which may have purged runs between them that
-    /// this order still holds, so each stretch of them this order holds together drops alone.
-    pub fn drop_ids(&mut self, first: &Id, len: u32, seq: u64) -> Result<(), Error> {
-        let mut at = 0;
-        while at < len {
-            let id = first.add(at);
-            let spot = self
-                .order
-                .locate(&id)?
-                .ok_or_else(|| Error::mismatch("a drop of an id the text does not hold"))?;
-            let count = (spot.run.len - spot.offset).min(len - at);
-            self.order.drop_run(&id, count, seq)?;
-            at += count;
-        }
-        Ok(())
     }
 
     /// Mark the visible scalars `interval` names with `value` under `key`.

@@ -270,11 +270,15 @@ export class Run {
       : undefined;
   }
 
-  /** The run `next` joined onto this one. */
+  /**
+   * The run `next` joined onto this one. Its `named` is the newer of the two: `named` only bounds
+   * how long a drop or purge waits, so a joined run waits as long as either part.
+   */
   absorb(next: Run): void {
     this.stride = this.stride || next.stride || !next.placed.equals(this.placed);
     const slope = this.#sloped(next);
     if (slope !== undefined) this.slope = slope;
+    this.named = Math.max(this.named, next.named);
     this.len += next.len;
   }
 
@@ -292,7 +296,6 @@ export class Run {
       this.#continues(next) &&
       this.#sloped(next) !== undefined &&
       next.dropped === this.dropped &&
-      next.named === this.named &&
       this.extra?.item === undefined &&
       this.extra?.next === undefined &&
       this.extra?.latest === undefined &&

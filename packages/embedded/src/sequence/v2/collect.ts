@@ -13,25 +13,23 @@ import { Lazy } from "./summary";
 import type { Text } from "./text";
 
 export class Collect {
-  /** Drop ids `first..first + len` at head seq `seq`: absent from every view standing past it. */
+  /**
+   * Drop ids `first..first + len` at head seq `seq`: absent from every view standing past it. The
+   * ids are consecutive in their writer's clock; where a replica's order splits them (it still
+   * holds a run the dropping replica purged between them), each piece is found by its id.
+   */
   static drop(this: void, order: Order, first: Id, len: number, seq: number): void {
-    const spot = order.locate(first);
-    if (spot === undefined)
-      throw new EmbeddedInvariantError("sequence: a drop of an id the order does not hold");
     let left = len;
-    let at = spot.total;
+    let id = first;
     while (left > 0) {
-      const held = order.seek(at);
-      if (held === undefined) throw new EmbeddedInvariantError("sequence: a drop past the order");
-      if (!held.id.equals(first.add(len - left)))
-        throw new EmbeddedInvariantError(
-          "sequence: a dropped run that is not consecutive in the order",
-        );
-      const count = Math.min(held.run.len - held.offset, left);
-      order.update(at, at + count, (run) => {
+      const spot = order.locate(id);
+      if (spot === undefined)
+        throw new EmbeddedInvariantError("sequence: a drop of an id the order does not hold");
+      const count = Math.min(spot.run.len - spot.offset, left);
+      order.update(spot.total, spot.total + count, (run) => {
         run.dropped = seq;
       });
-      at += count;
+      id = id.add(count);
       left -= count;
     }
   }

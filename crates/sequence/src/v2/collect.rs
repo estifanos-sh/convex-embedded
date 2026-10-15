@@ -16,24 +16,20 @@ use super::text::Text;
 
 impl Order {
     /// Drop ids `first..first + len` at head seq `seq`: absent from every view standing past it.
+    /// The ids are consecutive in their writer's clock; where a replica's order splits them (it
+    /// still holds a run the dropping replica purged between them), each piece is found by its id.
     pub fn drop_run(&mut self, first: &Id, len: u32, seq: u64) -> Result<(), Error> {
-        let spot = self
-            .locate(first)?
-            .ok_or_else(|| Error::mismatch("a drop of an id the order does not hold"))?;
-        let mut left = u64::from(len);
-        let mut at = spot.total;
+        let mut left = len;
+        let mut id = *first;
         while left > 0 {
-            let held = self
-                .seek(at)?
-                .ok_or_else(|| Error::mismatch("a drop past the order"))?;
-            if held.id() != first.add(u32::try_from(u64::from(len) - left).unwrap_or(u32::MAX)) {
-                return Err(Error::mismatch(
-                    "a dropped run that is not consecutive in the order",
-                ));
-            }
-            let count = u64::from(held.run.len - held.offset).min(left);
-            self.update(at, at + count, &mut |run| run.dropped = Some(seq))?;
-            at += count;
+            let spot = self
+                .locate(&id)?
+                .ok_or_else(|| Error::mismatch("a drop of an id the order does not hold"))?;
+            let count = (spot.run.len - spot.offset).min(left);
+            self.update(spot.total, spot.total + u64::from(count), &mut |run| {
+                run.dropped = Some(seq);
+            })?;
+            id = id.add(count);
             left -= count;
         }
         Ok(())

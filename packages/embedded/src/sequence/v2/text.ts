@@ -466,7 +466,7 @@ export class Text {
       return;
     }
     if (form.kind === "drop") {
-      for (const [first, len] of form.runs) this.dropIds(first, len, tag.seq);
+      for (const [first, len] of form.runs) Collect.drop(this.order, first, len, tag.seq);
       return;
     }
     if (form.kind !== "text")
@@ -515,24 +515,6 @@ export class Text {
     if (lifted !== undefined) this.rich?.removed(this.order, from, to, lifted);
     this.#splice(from, to - from, undefined);
     return [from, to - from];
-  }
-
-  /**
-   * Drop ids `first..first + len` at `seq`: out of every view standing past it. They are
-   * consecutive in the order that dropped them, which may have purged runs between them that this
-   * order still holds, so each stretch of them this order holds together drops alone.
-   */
-  dropIds(first: Id, len: number, seq: number): void {
-    let at = 0;
-    while (at < len) {
-      const id = first.add(at);
-      const spot = this.order.locate(id);
-      if (spot === undefined)
-        throw new EmbeddedInvariantError("sequence: a drop of an id the text does not hold");
-      const count = Math.min(spot.run.len - spot.offset, len - at);
-      Collect.drop(this.order, id, count, seq);
-      at += count;
-    }
   }
 
   /** Mark the visible scalars `interval` names with `value` under `key`. */

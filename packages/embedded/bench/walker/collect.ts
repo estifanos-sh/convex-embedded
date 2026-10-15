@@ -61,20 +61,9 @@ export class Collector {
     return out;
   }
 
-  /** Drop `drops` at `seq`, a stretch of ids `order` holds consecutively at a time. */
+  /** Drop `drops` at `seq`. */
   static drop(this: void, order: Order, drops: readonly Dropped[], seq: number): void {
-    for (const [first, len] of drops) {
-      let done = 0;
-      while (done < len) {
-        const id = first.add(done);
-        const spot = order.locate(id);
-        if (spot === undefined)
-          throw new EmbeddedInvariantError("collect: a drop of an id not held");
-        const count = Math.min(spot.run.len - spot.offset, len - done);
-        Collect.drop(order, id, count, seq);
-        done += count;
-      }
-    }
+    for (const [first, len] of drops) Collect.drop(order, first, len, seq);
   }
 
   /** Purge every dropped run the floor and its `named` watermark have passed; answers how many. */
