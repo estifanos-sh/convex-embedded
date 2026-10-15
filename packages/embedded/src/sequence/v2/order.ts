@@ -3,21 +3,27 @@
  * in the shared order, held as a counted B-tree of runs in pre-order of the origin tree. Sibling
  * order is the sequence itself: a canonical insert goes right after its visible left, which is
  * where a newest child sits, and a purge removes a run in place, so its children keep the slot
- * inherited keys kept for them. Every node is a versioned row at its position; a write path-copies
- * the nodes it changes and pushes a lazy tag down only along that path.
+ * inherited keys kept for them.
+ *
+ * The tree is the walker's run tree (`../tree`) over v2's runs: the run-start index to the leaf,
+ * the parent-pointer walk for an id's place, run joining, and the lazy delete, retract and `named`
+ * tags a range write leaves on the nodes covering it. It lives in memory; `persist` writes the
+ * nodes changed since as pages, the page codec being only the persistence boundary.
  * `crates/sequence/src/v2/order.rs` is the same.
  */
 import { EmbeddedInvariantError } from "../../lib/error";
-import { Id } from "../id";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
+import { Id } from "../id";
+import { Starts } from "../starts";
+import { type At, type Index, type Kind, type Laid, type Slot, Tree } from "../tree";
 import { Codec } from "./codec";
 import { Run } from "./run";
-import { Key, type Nodes, type Page, Pages, Position } from "./store";
+import { Key, type Nodes, Pages, Position } from "./store";
 import { Lazy, Summary } from "./summary";
 import type { Tag } from "./tag";
 
-/** Runs a leaf holds, and entries a branch holds, before it splits. */
+/** Children a page names at most, as the tree's leaves and nodes hold them. */
 export const CAP = 32;
 
 export type Body =
@@ -29,14 +35,10 @@ export class OrderPage {
 
   constructor(
     readonly position: Position,
-    /** The parent node's position, which the head's upward walks follow. */
+    /** The parent node's position. */
     readonly parent: Position | undefined,
     readonly body: Body,
   ) {}
-
-  clone(): OrderPage {
-    return new OrderPage(this.position, this.parent, clone(this.body));
-  }
 
   /** `position opt(parent) (0x00 count run* | 0x01 count (key summary lazy)*)`. */
   encode(): Uint8Array {
@@ -85,22 +87,18 @@ export class OrderPage {
   }
 }
 
-/** A child as its parent names it: its exact key, its summary and the tags pending over it. */
+/** A child as its parent's page names it: its exact key, its summary and the tags pending over it. */
 export class Child {
   constructor(
-    public key: Key,
-    public summary: Summary,
-    public lazy: Lazy,
+    readonly key: Key,
+    readonly summary: Summary,
+    readonly lazy: Lazy,
   ) {}
-
-  clone(): Child {
-    return new Child(this.key, this.summary.clone(), this.lazy.clone());
-  }
 }
 
 /**
  * One item where it stands: the items and visible items before it, its run with every tag over it
- * applied, and its offset in the run.
+ * applied, its offset in the run, and its place in the tree (a cursor, good until the next write).
  */
 export class Spot {
   constructor(
@@ -108,6 +106,9 @@ export class Spot {
     readonly visible: number,
     readonly run: Run,
     readonly offset: number,
+    readonly at: At,
+    /** The tags over its leaf. */
+    readonly lazy: Lazy,
   ) {}
 
   get id(): Id {
@@ -129,260 +130,257 @@ export class Spot {
   }
 }
 
-/** What a write does over a range of positions. */
-export type Act =
-  /** Place runs before the position. */
-  | { readonly kind: "insert"; runs: Run[] }
-  /** Leave a tag over the range: on the covering nodes, materialized only at its ends. */
-  | { readonly kind: "lazy"; readonly lazy: Lazy }
-  /** Change every run of the range, its ends split off. */
-  | { readonly kind: "update"; readonly change: (run: Run) => void }
-  | { readonly kind: "remove" };
+/** Each run's first id, and the leaf holding it: one writer's clocks at a time. */
+class Ids implements Index<Id> {
+  readonly #writers: Map<string, Starts>;
 
-function read(nodes: Nodes, key: Key): OrderPage {
-  return Pages.order(nodes.read(key));
-}
+  constructor(writers = new Map<string, Starts>()) {
+    this.#writers = writers;
+  }
 
-function clone(body: Body): Body {
-  return body.kind === "leaf"
-    ? { kind: "leaf", runs: body.runs.map((run) => run.clone()) }
-    : { kind: "branch", children: body.children.map((child) => child.clone()) };
-}
-
-/** Push `lazy` one level down into a page's body. */
-function push(body: Body, lazy: Lazy): void {
-  if (lazy.empty) return;
-  if (body.kind === "leaf") for (const run of body.runs) lazy.apply(run);
-  else
-    for (const child of body.children) {
-      child.lazy.absorb(lazy);
-      child.summary = child.summary.under(lazy);
+  #starts(id: Id): Starts {
+    let starts = this.#writers.get(id.writer.hex);
+    if (starts === undefined) {
+      starts = new Starts();
+      this.#writers.set(id.writer.hex, starts);
     }
-}
-
-/** The order page at `key`, owned by a writer about to replace it. */
-function owned(nodes: Nodes, key: Key): OrderPage {
-  return Pages.order(nodes.take(key));
-}
-
-/** `items` cut into the balanced chunks `chunks` names. */
-function parts<T>(items: T[]): T[][] {
-  const bounds = chunks(items.length);
-  if (bounds.length === 1) return [items];
-  return bounds.map(([start, end]) => items.slice(start, end));
-}
-
-/** Ensure a run starts at `at` (relative to the leaf); answers that run's index. */
-function cut(runs: Run[], at: number): number {
-  let start = 0;
-  for (let index = 0; index < runs.length; index++) {
-    const run = runs[index];
-    if (run === undefined) break;
-    if (at === start) return index;
-    if (at < start + run.len) {
-      runs.splice(index + 1, 0, run.split(at - start));
-      return index + 1;
-    }
-    start += run.len;
+    return starts;
   }
-  return runs.length;
-}
 
-function join(runs: Run[]): void {
-  let index = 0;
-  for (;;) {
-    const run = runs[index];
-    const next = runs[index + 1];
-    if (run === undefined || next === undefined) return;
-    if (run.joins(next)) {
-      runs.splice(index + 1, 1);
-      run.absorb(next);
-    } else index += 1;
+  floor(key: Id): number | undefined {
+    return this.#writers.get(key.writer.hex)?.floor(key.clock);
+  }
+
+  set(key: Id, leaf: number): void {
+    this.#starts(key).set(key.clock, leaf);
+  }
+
+  refile(key: Id, last: Id, leaf: number): void {
+    this.#starts(key).refile(key.clock, last.clock, leaf);
+  }
+
+  unfile(key: Id, last: Id): void {
+    this.#writers.get(key.writer.hex)?.unfile(key.clock, last.clock);
+  }
+
+  clone(): Ids {
+    return new Ids(new Map([...this.#writers].map(([writer, starts]) => [writer, starts.clone()])));
   }
 }
 
-/** Balanced chunks of at most `CAP` (one chunk when it fits). */
-function chunks(len: number): (readonly [number, number])[] {
-  const count = Math.max(Math.ceil(len / CAP), 1);
-  const out: (readonly [number, number])[] = [];
-  let start = 0;
-  for (let chunk = 0; chunk < count; chunk++) {
-    const end = Math.floor((len * (chunk + 1)) / count);
-    out.push([start, end]);
-    start = end;
-  }
-  return out;
+const RUNS: Kind<Run, Summary, Lazy, Id> = {
+  cap: CAP,
+  tagged: true,
+  indexed: true,
+  key: (run) => run.first,
+  last: (run) => run.last,
+  len: (run) => run.len,
+  offset: (run, key) => run.offset(key),
+  split: (run, at) => run.split(at),
+  continues: (run, next) => run.joins(next),
+  absorb(run, next) {
+    run.absorb(next);
+  },
+  copy: (run) => run.clone(),
+  sum: (run) => Summary.of(run),
+  load(into, run) {
+    into.load(run);
+  },
+  assign(into, from) {
+    into.assign(from);
+  },
+  zero: () => new Summary(),
+  add(into, other) {
+    into.add(other);
+  },
+  items: (sum) => sum.total,
+  none: () => new Lazy(),
+  copyTag: (lazy) => lazy.clone(),
+  empty: (lazy) => lazy.empty,
+  absorbTag(lazy, outer) {
+    lazy.absorb(outer);
+  },
+  apply(lazy, run) {
+    lazy.apply(run);
+  },
+  under: (lazy, sum) => (lazy.empty ? sum : sum.under(lazy)),
+  cover(lazy, sum) {
+    sum.cover(lazy);
+  },
+  index: () => new Ids(),
+};
+
+type Runs = Tree<Run, Summary, Lazy, Id>;
+
+/** A slot's level and the item its position is anchored on: what its parent's page names. */
+interface Under {
+  readonly level: number;
+  readonly anchor: Id;
 }
 
-/** One container's order tree, by its top. */
+/** A slot's last page: its key, the item its position is anchored on, and the parent it named. */
+interface Stored {
+  readonly key: Key;
+  readonly anchor: Id;
+  readonly under: Under | undefined;
+}
+
+const sameUnder = (a: Under | undefined, b: Under | undefined): boolean =>
+  a === undefined
+    ? b === undefined
+    : b !== undefined && a.level === b.level && a.anchor.equals(b.anchor);
+
+const leafSlot = (handle: number): Slot => ({ leaf: true, handle });
+const nodeSlot = (handle: number): Slot => ({ leaf: false, handle });
+
+/** One container's order tree. */
 export class Order {
-  constructor(
-    readonly container: number,
-    public top?: Child,
-  ) {}
+  #tree: Runs;
+  #leaves: (Stored | undefined)[] = [];
+  #nodes: (Stored | undefined)[] = [];
+  /** Whether a clone shares the records of the pages last written, so a persist copies them. */
+  #shared = false;
+
+  constructor(readonly container = 0) {
+    this.#tree = new Tree(RUNS);
+  }
+
+  clone(): Order {
+    const out = new Order(this.container);
+    out.#tree = this.#tree.clone();
+    out.#leaves = this.#leaves;
+    out.#nodes = this.#nodes;
+    out.#shared = true;
+    this.#shared = true;
+    return out;
+  }
 
   get total(): number {
-    return this.top?.summary.total ?? 0;
+    return this.#tree.total().total;
   }
 
   get visible(): number {
-    return this.top?.summary.visible ?? 0;
+    return this.#tree.total().visible;
   }
 
-  #position(level: number, anchor: Uint8Array): Position {
-    return new Position("order", this.container, level, anchor);
+  /** Nodes walks stepped onto so far. */
+  get reads(): number {
+    return this.#tree.steps;
+  }
+
+  /** The tree's height in levels, its leaves one. */
+  get height(): number {
+    return this.#tree.height();
+  }
+
+  /**
+   * The item at `at` with every tag over it applied, given the sum before its run and the tags
+   * over its leaf.
+   */
+  #spot(at: At, before: Summary, lazy: Lazy): Spot {
+    const run = this.#tree.span(at).clone();
+    lazy.apply(run);
+    const offset = at.item;
+    return new Spot(
+      before.total + offset,
+      before.visible + (run.visible ? offset : 0),
+      run,
+      offset,
+      at,
+      lazy,
+    );
+  }
+
+  /**
+   * The first position in `cursor.total + 1..to` whose run `hit` accepts: a scan of the cursor's
+   * leaf, then a descent from where it ends.
+   */
+  findFrom(
+    cursor: Spot,
+    to: number,
+    test: (summary: Summary) => boolean,
+    hit: (run: Run) => boolean,
+  ): number | undefined {
+    const units = this.#tree.leaf(cursor.at.leaf);
+    let position = cursor.total + 1;
+    let first = cursor.offset + 1;
+    for (let index = cursor.at.span; index < units.length; index++) {
+      const unit = units[index] as Run;
+      if (position >= to) return undefined;
+      if (first < unit.len) {
+        let found: boolean;
+        if (cursor.lazy.empty) found = hit(unit);
+        else {
+          const run = unit.clone();
+          cursor.lazy.apply(run);
+          found = hit(run);
+        }
+        if (found) return position;
+        position += unit.len - first;
+      }
+      first = 0;
+    }
+    return this.find(position, to, test, hit, false);
+  }
+
+  /** The item at `total`, past the cursor: read off the cursor's leaf when it holds it. */
+  seekFrom(cursor: Spot, total: number): Spot | undefined {
+    const units = this.#tree.leaf(cursor.at.leaf);
+    let position = cursor.total - cursor.offset;
+    let visible = cursor.visible - (cursor.run.visible ? cursor.offset : 0);
+    for (let index = cursor.at.span; index < units.length; index++) {
+      const unit = units[index] as Run;
+      const len = unit.len;
+      if (total < position + len) {
+        if (total <= cursor.total) break;
+        const run = unit.clone();
+        cursor.lazy.apply(run);
+        const offset = total - position;
+        return new Spot(
+          total,
+          visible + (run.visible ? offset : 0),
+          run,
+          offset,
+          { leaf: cursor.at.leaf, span: index, item: offset },
+          cursor.lazy,
+        );
+      }
+      let shown: boolean;
+      if (cursor.lazy.empty) shown = unit.visible;
+      else {
+        const run = unit.clone();
+        cursor.lazy.apply(run);
+        shown = run.visible;
+      }
+      if (shown) visible += len;
+      position += len;
+    }
+    return this.seek(total);
   }
 
   /** The item at `total`. */
-  seek(nodes: Nodes, total: number): Spot | undefined {
-    const top = this.top;
-    if (top === undefined || total >= top.summary.total) return undefined;
-    const lazy = top.lazy.clone();
-    let key = top.key;
-    let left = total;
-    let visible = 0;
-    for (;;) {
-      const body = read(nodes, key).body;
-      if (body.kind === "branch") {
-        let found: Child | undefined;
-        for (const child of body.children) {
-          if (left < child.summary.total) {
-            found = child;
-            break;
-          }
-          left -= child.summary.total;
-          if (!lazy.hides) visible += child.summary.under(lazy).visible;
-        }
-        if (found === undefined)
-          throw new EmbeddedInvariantError("sequence: an order branch short of its count");
-        lazy.absorb(found.lazy);
-        key = found.key;
-      } else {
-        for (const run of body.runs) {
-          if (left < run.len) {
-            const held = run.clone();
-            lazy.apply(held);
-            if (held.visible) visible += left;
-            return new Spot(total, visible, held, left);
-          }
-          left -= run.len;
-          if (run.visible && !lazy.hides) visible += run.len;
-        }
-        throw new EmbeddedInvariantError("sequence: an order leaf short of its count");
-      }
-    }
+  seek(total: number): Spot | undefined {
+    const found = this.#tree.seek(totalOf, total);
+    return found === undefined ? undefined : this.#spot(found.at, found.before, found.tag);
   }
 
   /** The `rank`-th visible item. */
-  seekVisible(nodes: Nodes, rank: number): Spot | undefined {
-    const top = this.top;
-    if (top === undefined || rank >= top.summary.visible) return undefined;
-    const lazy = top.lazy.clone();
-    let key = top.key;
-    let left = rank;
-    let total = 0;
-    for (;;) {
-      const body = read(nodes, key).body;
-      if (body.kind === "branch") {
-        let found: Child | undefined;
-        for (const child of body.children) {
-          const visible = child.summary.under(lazy).visible;
-          if (left < visible) {
-            found = child;
-            break;
-          }
-          left -= visible;
-          total += child.summary.total;
-        }
-        if (found === undefined)
-          throw new EmbeddedInvariantError("sequence: an order branch short of its visible count");
-        lazy.absorb(found.lazy);
-        key = found.key;
-      } else {
-        for (const run of body.runs) {
-          if (run.visible && !lazy.hides) {
-            if (left < run.len) {
-              const held = run.clone();
-              lazy.apply(held);
-              return new Spot(total + left, rank, held, left);
-            }
-            left -= run.len;
-          }
-          total += run.len;
-        }
-        throw new EmbeddedInvariantError("sequence: an order leaf short of its visible count");
-      }
-    }
+  seekVisible(rank: number): Spot | undefined {
+    const found = this.#tree.seek(visibleOf, rank);
+    return found === undefined ? undefined : this.#spot(found.at, found.before, found.tag);
   }
 
   /** Visible items before position `total`. */
-  visibleBefore(nodes: Nodes, total: number): number {
-    return this.seek(nodes, total)?.visible ?? this.visible;
+  visibleBefore(total: number): number {
+    return this.seek(total)?.visible ?? this.visible;
   }
 
-  /** Where `id` stands, through the id index and the head's upward walk. */
-  locate(nodes: Nodes, id: Id): Spot | undefined {
-    const top = this.top;
-    if (top === undefined) return undefined;
-    const leaf = nodes.piece(this.container, id);
-    if (leaf === undefined) return undefined;
-    const key = nodes.current(leaf);
-    if (key === undefined)
-      throw new EmbeddedInvariantError("sequence: an indexed order leaf the store does not hold");
-    const page = read(nodes, key);
-    if (page.body.kind !== "leaf")
-      throw new EmbeddedInvariantError("sequence: the id index names an order branch");
-    let total = 0;
-    let visible = 0;
-    let found: readonly [Run, number] | undefined;
-    for (const run of page.body.runs) {
-      const offset = run.offset(id);
-      if (offset !== undefined) {
-        found = [run.clone(), offset];
-        break;
-      }
-      total += run.len;
-      if (run.visible) visible += run.len;
-    }
-    if (found === undefined)
-      throw new EmbeddedInvariantError("sequence: an indexed id its order leaf does not hold");
-    const [run, offset] = found;
-    total += offset;
-    if (run.visible) visible += offset;
-    const lazy = new Lazy();
-    let position = page.position;
-    let parent = page.parent;
-    while (parent !== undefined) {
-      const at = nodes.current(parent);
-      if (at === undefined)
-        throw new EmbeddedInvariantError("sequence: an order parent the store does not hold");
-      const page = read(nodes, at);
-      if (page.body.kind !== "branch")
-        throw new EmbeddedInvariantError("sequence: an order parent that is a leaf");
-      const before = new Summary();
-      let entry: Child | undefined;
-      for (const child of page.body.children) {
-        if (child.key.position.equals(position)) {
-          entry = child;
-          break;
-        }
-        before.add(child.summary);
-      }
-      if (entry === undefined)
-        throw new EmbeddedInvariantError("sequence: an order parent that does not name its child");
-      if (entry.lazy.hides) visible = 0;
-      lazy.absorb(entry.lazy);
-      total += before.total;
-      visible += before.visible;
-      position = page.position;
-      parent = page.parent;
-    }
-    if (!position.equals(top.key.position))
-      throw new EmbeddedInvariantError("sequence: an upward walk that ends off the top");
-    if (top.lazy.hides) visible = 0;
-    lazy.absorb(top.lazy);
-    lazy.apply(run);
-    return new Spot(total, visible, run, offset);
+  /** Where `id` stands, through the run-start index and the walk up the parents. */
+  locate(id: Id): Spot | undefined {
+    const at = this.#tree.find(id);
+    if (at === undefined) return undefined;
+    const [before, lazy] = this.#tree.prefix(at);
+    return this.#spot(at, before, lazy);
   }
 
   /**
@@ -390,72 +388,20 @@ export class Order {
    * summary `test` accepts. With `starts`, a run the range enters in its middle is passed over.
    */
   find(
-    nodes: Nodes,
-    from: number,
-    until: number,
-    test: (summary: Summary) => boolean,
-    hit: (run: Run) => boolean,
-    starts: boolean,
-  ): number | undefined {
-    const top = this.top;
-    if (top === undefined) return undefined;
-    const to = Math.min(until, top.summary.total);
-    if (from >= to || !test(top.summary)) return undefined;
-    return Order.#search(nodes, top, new Lazy(), 0, from, to, test, hit, starts);
-  }
-
-  static #search(
-    this: void,
-    nodes: Nodes,
-    child: Child,
-    outer: Lazy,
-    start: number,
     from: number,
     to: number,
     test: (summary: Summary) => boolean,
     hit: (run: Run) => boolean,
     starts: boolean,
   ): number | undefined {
-    const lazy = child.lazy.clone();
-    lazy.absorb(outer);
-    const body = read(nodes, child.key).body;
-    let at = start;
-    if (body.kind === "branch") {
-      for (const entry of body.children) {
-        const end = at + entry.summary.total;
-        if (end > from && at < to && test(entry.summary.under(lazy))) {
-          const found = Order.#search(nodes, entry, lazy, at, from, to, test, hit, starts);
-          if (found !== undefined) return found;
-        }
-        at = end;
-        if (at >= to) break;
-      }
-    } else {
-      for (const run of body.runs) {
-        const end = at + run.len;
-        if (end > from && at < to && !(starts && at < from)) {
-          let found: boolean;
-          if (lazy.empty) found = hit(run);
-          else {
-            const held = run.clone();
-            lazy.apply(held);
-            found = hit(held);
-          }
-          if (found) return Math.max(at, from);
-        }
-        at = end;
-        if (at >= to) break;
-      }
-    }
-    return undefined;
+    return this.#tree.search(from, to, test, hit, starts);
   }
 
-  /** The end of the subtree of the item at `spot`: the first run that starts after it no deeper than it. */
-  end(nodes: Nodes, spot: Spot): number {
+  /** The end of the subtree of the item at `spot`: the first run that starts after it no deeper. */
+  end(spot: Spot): number {
     const depth = spot.depth;
     return (
       this.find(
-        nodes,
         spot.total + 1,
         this.total,
         (summary) => summary.depth <= depth,
@@ -466,10 +412,9 @@ export class Order {
   }
 
   /** The first position at or after `from` that no drop took out (FIX 2's read-through). */
-  undropped(nodes: Nodes, from: number): number {
+  undropped(from: number): number {
     return (
       this.find(
-        nodes,
         from,
         this.total,
         (summary) => summary.undropped > 0,
@@ -479,252 +424,189 @@ export class Order {
     );
   }
 
-  insert(nodes: Nodes, at: number, runs: Run[]): void {
-    this.#act(nodes, at, at, { kind: "insert", runs });
+  /**
+   * Insert `run` right after the item `after` names (the container's start when none): a cursor a
+   * read of this version made.
+   */
+  insertAfter(after: Spot | undefined, run: Run): void {
+    this.#tree.insert(after === undefined ? this.#tree.start() : this.#tree.after(after.at), run);
   }
 
-  tag(nodes: Nodes, from: number, to: number, lazy: Lazy): void {
-    this.#act(nodes, from, to, { kind: "lazy", lazy });
+  tag(from: number, to: number, lazy: Lazy): void {
+    this.#tree.write(from, to, { kind: "tag", tag: lazy });
   }
 
-  update(nodes: Nodes, from: number, to: number, change: (run: Run) => void): void {
-    this.#act(nodes, from, to, { kind: "update", change });
+  update(from: number, to: number, change: (run: Run) => void): void {
+    this.#tree.write(from, to, { kind: "change", change });
   }
 
-  remove(nodes: Nodes, from: number, to: number): void {
-    this.#act(nodes, from, to, { kind: "remove" });
+  remove(from: number, to: number): void {
+    this.#tree.write(from, to, { kind: "remove" });
   }
 
-  #act(nodes: Nodes, from: number, to: number, act: Act): void {
-    const top = this.top;
-    if (top === undefined) {
-      if (act.kind === "insert") {
-        const runs = act.runs;
-        act.runs = [];
-        if (runs.length > 0) this.#grow(nodes, this.#leaves(nodes, undefined, undefined, runs, []));
-      }
-      return;
+  /** Every run in order, each with the tags over it applied: a whole-tree walk. */
+  runs(): Run[] {
+    return this.#tree.runs();
+  }
+
+  /** The visible items `from..to`, as id-consecutive pieces in order: each one's first id and length. */
+  pieces(from: number, to: number, out: (first: Id, len: number) => void): void {
+    this.#tree.each(visibleOf, from, to, (run, _lazy, offset, count) => {
+      out(run.first.add(offset), count);
+    });
+  }
+
+  #position(level: number, anchor: Id): Position {
+    return new Position("order", this.container, level, anchor.bytes);
+  }
+
+  #stored(slot: Slot): Stored | undefined {
+    return (slot.leaf ? this.#leaves : this.#nodes)[slot.handle];
+  }
+
+  #keep(slot: Slot, stored: Stored | undefined): void {
+    if (this.#shared) {
+      this.#leaves = [...this.#leaves];
+      this.#nodes = [...this.#nodes];
+      this.#shared = false;
     }
-    if (act.kind === "lazy" && from === 0 && to >= top.summary.total) {
-      const held = top.clone();
-      held.lazy.absorb(act.lazy);
-      held.summary = held.summary.under(act.lazy);
-      this.top = held;
-      return;
-    }
-    if (from >= to && act.kind !== "insert") return;
-    this.#grow(nodes, this.#visit(nodes, top, from, to, act, undefined));
+    const table = slot.leaf ? this.#leaves : this.#nodes;
+    while (table.length <= slot.handle) table.push(undefined);
+    table[slot.handle] = stored;
   }
 
   /**
-   * Make `out`, what replaced the top, the tree's top: a new branch over several, and the lone
-   * child of a branch top in its place.
+   * The item a slot's position is anchored on: the one its last page was, while it still holds it,
+   * else its first item.
    */
-  #grow(nodes: Nodes, made: Child[]): void {
-    let out = made;
-    for (;;) {
-      if (out.length === 0) {
-        this.top = undefined;
-        return;
+  #anchor(slot: Slot): Id | undefined {
+    const held = this.#stored(slot)?.anchor;
+    if (!this.#tree.dirty(slot) && held !== undefined) return held;
+    if (slot.leaf) {
+      const units = this.#tree.leaf(slot.handle);
+      if (held !== undefined && units.some((run) => run.offset(held) !== undefined)) return held;
+      return units[0]?.first;
+    }
+    const branch = this.#tree.node(slot.handle);
+    let first: Id | undefined;
+    for (const child of branch.children) {
+      const anchor = this.#anchor(branch.leaves ? leafSlot(child) : nodeSlot(child));
+      if (anchor !== undefined && held !== undefined && anchor.equals(held)) return held;
+      first ??= anchor;
+    }
+    return first;
+  }
+
+  /**
+   * Write every node changed since the last persist as a page at the store's version, and retire
+   * the pages the tree stopped holding: the tree's top as its parent would name it.
+   */
+  persist(nodes: Nodes): Child | undefined {
+    for (const slot of this.#tree.freed()) {
+      const stored = this.#stored(slot);
+      if (stored !== undefined) {
+        nodes.retire(stored.key);
+        this.#keep(slot, undefined);
       }
-      if (out.length === 1) break;
-      out = this.#branches(nodes, undefined, undefined, out);
     }
-    let top = out[0];
-    if (top === undefined) return;
-    for (;;) {
-      const body = read(nodes, top.key).body;
-      const only =
-        body.kind === "branch" && body.children.length === 1 ? body.children[0] : undefined;
-      if (only === undefined) break;
-      const child = only.clone();
-      child.lazy.absorb(top.lazy);
-      child.summary = child.summary.under(top.lazy);
-      nodes.take(top.key);
-      child.key = Order.#reparent(nodes, child.key, undefined);
-      top = child;
-    }
-    if (read(nodes, top.key).parent !== undefined)
-      top.key = Order.#reparent(nodes, top.key, undefined);
-    this.top = top;
+    const total = this.#tree.total();
+    if (total.total === 0) return undefined;
+    const key = this.#store(nodes, nodeSlot(this.#tree.root), this.#tree.height() - 1, undefined);
+    return new Child(key, total.clone(), this.#tree.tag.clone());
   }
 
-  static #reparent(this: void, nodes: Nodes, key: Key, parent: Position | undefined): Key {
-    const held = read(nodes, key).parent;
-    if (held === undefined ? parent === undefined : held.equals(parent)) return key;
-    const page = owned(nodes, key);
-    return nodes.write(new OrderPage(page.position, parent, page.body));
+  #store(nodes: Nodes, slot: Slot, level: number, parent: Under | undefined): Key {
+    const anchor = this.#anchor(slot);
+    if (anchor === undefined)
+      throw new EmbeddedInvariantError("sequence: an order node with no item to anchor on");
+    const stored = this.#stored(slot);
+    if (
+      stored !== undefined &&
+      !this.#tree.dirty(slot) &&
+      stored.anchor.equals(anchor) &&
+      sameUnder(stored.under, parent)
+    )
+      return stored.key;
+    let body: Body;
+    if (slot.leaf)
+      body = { kind: "leaf", runs: this.#tree.leaf(slot.handle).map((run) => run.clone()) };
+    else {
+      const branch = this.#tree.node(slot.handle);
+      const leaves = branch.leaves;
+      const held = branch.children.map(
+        (child, at) =>
+          [child, (branch.sums[at] as Summary).clone(), (branch.tags[at] as Lazy).clone()] as const,
+      );
+      const children: Child[] = [];
+      for (const [child, summary, lazy] of held) {
+        const key = this.#store(nodes, leaves ? leafSlot(child) : nodeSlot(child), level - 1, {
+          level,
+          anchor,
+        });
+        children.push(new Child(key, summary, lazy));
+      }
+      body = { kind: "branch", children };
+    }
+    const page = new OrderPage(
+      this.#position(level, anchor),
+      parent === undefined ? undefined : this.#position(parent.level, parent.anchor),
+      body,
+    );
+    const key = nodes.write(page);
+    const old = this.#stored(slot)?.key;
+    if (old !== undefined && old.key !== key.key) nodes.retire(old);
+    this.#keep(slot, { key, anchor, under: parent });
+    this.#tree.clean(slot);
+    return key;
   }
 
-  #visit(
-    nodes: Nodes,
-    child: Child,
-    from: number,
-    to: number,
-    act: Act,
-    parent: Position | undefined,
-  ): Child[] {
-    const { position, body } = owned(nodes, child.key);
-    push(body, child.lazy);
+  /** The tree a version's top names, read whole from its pages. */
+  static open(container: number, nodes: Nodes, top: Child | undefined): Order {
+    const order = new Order(container);
+    if (top === undefined) return order;
+    const shape = new Shape();
+    const root = shape.load(nodes, top.key, undefined);
+    if (root.leaf) throw new EmbeddedInvariantError("sequence: an order top that is a leaf");
+    order.#tree = Tree.assemble(RUNS, shape.leaves, shape.nodes, root.handle, top.lazy.clone());
+    order.#leaves = shape.storedLeaves;
+    order.#nodes = shape.storedNodes;
+    return order;
+  }
+}
+
+const totalOf = (sum: Summary): number => sum.total;
+const visibleOf = (sum: Summary): number => sum.visible;
+
+/** A tree's shape as its pages hold it, read top down. */
+class Shape {
+  readonly leaves: Run[][] = [];
+  readonly nodes: Laid<Summary, Lazy>[] = [];
+  readonly storedLeaves: (Stored | undefined)[] = [];
+  readonly storedNodes: (Stored | undefined)[] = [];
+
+  load(nodes: Nodes, key: Key, under: Under | undefined): Slot {
+    const page = Pages.order(nodes.read(key));
+    const anchor = Id.decode(page.position.anchor);
+    if (anchor === undefined)
+      throw new EmbeddedInvariantError("sequence: an order page anchored on no id");
+    const stored: Stored = { key, anchor, under };
+    const body = page.body;
     if (body.kind === "leaf") {
-      const runs = body.runs;
-      const inserted: (readonly [Id, number])[] = [];
-      const removed: (readonly [Id, number])[] = [];
-      if (act.kind === "insert") {
-        const at = cut(runs, from);
-        for (const run of act.runs) inserted.push([run.first, run.len]);
-        const fresh = act.runs;
-        act.runs = [];
-        runs.splice(at, 0, ...fresh);
-      } else {
-        const start = cut(runs, from);
-        const end = cut(runs, to);
-        if (act.kind === "lazy") for (const run of runs.slice(start, end)) act.lazy.apply(run);
-        else if (act.kind === "update") for (const run of runs.slice(start, end)) act.change(run);
-        else for (const run of runs.splice(start, end - start)) removed.push([run.first, run.len]);
-      }
-      join(runs);
-      for (const [first, len] of removed) nodes.unindex(this.container, first, len);
-      return this.#leaves(nodes, position, parent, runs, inserted);
+      this.leaves.push(body.runs.map((run) => run.clone()));
+      this.storedLeaves.push(stored);
+      return leafSlot(this.leaves.length - 1);
     }
-    const children = body.children;
-    let total = 0;
-    for (const entry of children) total += entry.summary.total;
-    const last = Math.max(children.length - 1, 0);
-    let at = 0;
-    let index = 0;
-    while (index < children.length) {
-      const entry = children[index];
-      if (entry === undefined) break;
-      const end = at + entry.summary.total;
-      const inside =
-        act.kind === "insert"
-          ? (from >= at && from < end) || (from === total && index === last)
-          : end > from && at < to;
-      if (!inside) index += 1;
-      else if (act.kind === "lazy" && from <= at && end <= to) {
-        entry.lazy.absorb(act.lazy);
-        entry.summary = entry.summary.under(act.lazy);
-        index += 1;
-      } else {
-        const low = Math.max(from, at) - at;
-        const high = Math.max(Math.min(to, end), Math.max(from, at)) - at;
-        const out = this.#visit(nodes, entry, low, high, act, position);
-        children.splice(index, 1, ...out);
-        index += out.length;
-      }
-      at = end;
-      if (act.kind === "insert" && at > from) break;
+    const handle = this.nodes.length;
+    const laid: Laid<Summary, Lazy> = { children: [], sums: [], tags: [], leaves: false };
+    this.nodes.push(laid);
+    this.storedNodes.push(stored);
+    for (const child of body.children) {
+      const slot = this.load(nodes, child.key, { level: page.position.level, anchor });
+      if (slot.leaf) laid.leaves = true;
+      laid.children.push(slot.handle);
+      laid.sums.push(child.summary.clone());
+      laid.tags.push(child.lazy.clone());
     }
-    return this.#branches(nodes, position, parent, children);
-  }
-
-  /**
-   * Write `runs` as one leaf, or as several when they outgrow one, keeping `position` on the one
-   * that still holds its anchor.
-   */
-  #leaves(
-    nodes: Nodes,
-    position: Position | undefined,
-    parent: Position | undefined,
-    runs: Run[],
-    inserted: readonly (readonly [Id, number])[],
-  ): Child[] {
-    if (runs.length === 0) return [];
-    const anchor = position === undefined ? undefined : Id.decode(position.anchor);
-    const out: Child[] = [];
-    for (const part of parts(runs)) {
-      const first = part[0];
-      if (first === undefined) continue;
-      const keeps = anchor !== undefined && part.some((run) => run.offset(anchor) !== undefined);
-      const at = keeps && position !== undefined ? position : this.#position(0, first.first.bytes);
-      const summary = new Summary();
-      for (const run of part) {
-        summary.add(Summary.of(run));
-        const fresh = inserted.some(
-          ([id, len]) =>
-            run.first.writer.equals(id.writer) &&
-            run.first.clock < id.clock + len &&
-            id.clock < run.first.clock + run.len,
-        );
-        if (!keeps || fresh) nodes.index(this.container, run.first, run.len, at);
-      }
-      const key = nodes.write(new OrderPage(at, parent, { kind: "leaf", runs: part }));
-      out.push(new Child(key, summary, new Lazy()));
-    }
-    return out;
-  }
-
-  /**
-   * Write `children` as one branch, or several, keeping `position` on the one that still names its
-   * anchor's child; a branch at a new position takes its children as its own.
-   */
-  #branches(
-    nodes: Nodes,
-    position: Position | undefined,
-    parent: Position | undefined,
-    children: Child[],
-  ): Child[] {
-    const head = children[0];
-    if (head === undefined) return [];
-    const level = head.key.position.level + 1;
-    const out: Child[] = [];
-    for (const part of parts(children)) {
-      const first = part[0];
-      if (first === undefined) continue;
-      const keeps =
-        position !== undefined &&
-        part.some((child) => Order.#same(child.key.position.anchor, position.anchor));
-      const at =
-        keeps && position !== undefined
-          ? position
-          : this.#position(level, first.key.position.anchor);
-      if (!keeps) for (const child of part) child.key = Order.#reparent(nodes, child.key, at);
-      const summary = Summary.sum(part.map((child) => child.summary));
-      const key = nodes.write(new OrderPage(at, parent, { kind: "branch", children: part }));
-      out.push(new Child(key, summary, new Lazy()));
-    }
-    return out;
-  }
-
-  static #same(this: void, a: Uint8Array, b: Uint8Array): boolean {
-    return a.length === b.length && a.every((byte, at) => byte === b[at]);
-  }
-
-  /**
-   * Every run in order, each with the tags over it applied: a whole-tree walk, for a snapshot, a
-   * reload or a harness's check.
-   */
-  runs(nodes: Nodes): Run[] {
-    const out: Run[] = [];
-    if (this.top !== undefined) Order.#collect(nodes, this.top, new Lazy(), out);
-    return out;
-  }
-
-  static #collect(this: void, nodes: Nodes, child: Child, outer: Lazy, out: Run[]): void {
-    const lazy = child.lazy.clone();
-    lazy.absorb(outer);
-    const body = read(nodes, child.key).body;
-    if (body.kind === "branch")
-      for (const entry of body.children) Order.#collect(nodes, entry, lazy, out);
-    else
-      for (const run of body.runs) {
-        const held = run.clone();
-        lazy.apply(held);
-        out.push(held);
-      }
-  }
-
-  /** Every node of this version with its key, top first: what a whole-version read loads. */
-  nodes(nodes: Nodes, out: (readonly [Key, Page])[]): void {
-    const stack: Key[] = this.top === undefined ? [] : [this.top.key];
-    for (;;) {
-      const key = stack.pop();
-      if (key === undefined) return;
-      const page = read(nodes, key);
-      if (page.body.kind === "branch")
-        for (const child of page.body.children) stack.push(child.key);
-      out.push([key, page]);
-    }
+    return nodeSlot(handle);
   }
 }

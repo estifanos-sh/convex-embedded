@@ -28,34 +28,51 @@ const MARK = 0x0a;
 
 /** A leaf's or a page's bytes, framed as the grammar frames them. */
 export class Grammar {
-  readonly #bytes: number[] = [];
+  #buffer: Uint8Array;
+  #at = 0;
+
+  constructor(capacity = 64) {
+    this.#buffer = new Uint8Array(capacity);
+  }
 
   get bytes(): Uint8Array {
-    return Uint8Array.from(this.#bytes);
+    return this.#buffer.slice(0, this.#at);
+  }
+
+  #room(bytes: number): Uint8Array {
+    const needed = this.#at + bytes;
+    if (needed > this.#buffer.length) {
+      const grown = new Uint8Array(Math.max(needed, this.#buffer.length * 2));
+      grown.set(this.#buffer.subarray(0, this.#at));
+      this.#buffer = grown;
+    }
+    return this.#buffer;
   }
 
   byte(value: number): this {
-    this.#bytes.push(value);
+    this.#room(1)[this.#at++] = value;
     return this;
   }
 
   u16(value: number): this {
-    this.#bytes.push((value >>> 8) & 0xff, value & 0xff);
+    const buffer = this.#room(2);
+    buffer[this.#at++] = (value >>> 8) & 0xff;
+    buffer[this.#at++] = value & 0xff;
     return this;
   }
 
   u32(value: number): this {
-    this.#bytes.push(
-      (value >>> 24) & 0xff,
-      (value >>> 16) & 0xff,
-      (value >>> 8) & 0xff,
-      value & 0xff,
-    );
+    const buffer = this.#room(4);
+    buffer[this.#at++] = (value >>> 24) & 0xff;
+    buffer[this.#at++] = (value >>> 16) & 0xff;
+    buffer[this.#at++] = (value >>> 8) & 0xff;
+    buffer[this.#at++] = value & 0xff;
     return this;
   }
 
   raw(bytes: Uint8Array): this {
-    for (const byte of bytes) this.#bytes.push(byte);
+    this.#room(bytes.length).set(bytes, this.#at);
+    this.#at += bytes.length;
     return this;
   }
 
@@ -101,7 +118,7 @@ export class Digest {
 
   /** `H(page, u8(level) ‖ u32be(count) ‖ child digests)`. */
   static page(level: number, digests: readonly Uint8Array[]): Uint8Array {
-    const bytes = new Grammar().byte(level).u32(digests.length);
+    const bytes = new Grammar(5 + 32 * digests.length).byte(level).u32(digests.length);
     for (const digest of digests) bytes.raw(digest);
     return new Hasher(Domain.VISIBLE_PAGE).fixed(bytes.bytes).finish();
   }

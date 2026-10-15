@@ -1,11 +1,18 @@
 /**
- * The walker's transient order (Eg-walker §3.3): every item a replay has placed, in document
- * order, as runs of items in leaves of a counted B+tree, with each item's left origin, right
- * parent (FugueMax), state at the replay's version (`cur`: not yet inserted, inserted, or deleted
- * some number of times) and whether it is deleted at the end (`end`). A run is items
- * `id..id + len` inserted together, each the left origin of the next, sharing one right parent and
- * one state. Nodes count their subtree's items, the items known at the current version, the items
- * inserted there, and the items visible at the end. `crates/sequence/src/tree.rs` is the same tree.
+ * A counted B+tree of runs: the walker's transient order (Eg-walker §3.3) and the v2 order tree
+ * (architecture v2 §3.1) are both this tree, each over its own run (`Kind`). Every item is in
+ * document order, as runs of items in leaves; nodes keep each child's summary, so each position
+ * asked for is one descent, and runs are indexed by their first key, so an item named by its key
+ * is one ordered lookup, a scan of one leaf and a walk up the parents.
+ *
+ * A run is items `key..` placed together, each continuing the one before, sharing one state. A
+ * node also keeps a tag pending over each child (the v2 order's lazy delete, retract and `named`
+ * tags; nothing for the walker), so a range write tags the O(log n) nodes covering it and pushes a
+ * tag down only along the paths it walks. Leaves and nodes are slots linked by handle, a leaf to
+ * its parent and its neighbours; each records whether it changed since its owner last wrote it
+ * out. A clone shares every slot and the index with the tree it was cloned from, and a write
+ * copies only the slots it changes while the other may still read them (`shared.rs`'s `Shared`
+ * layout). `crates/sequence/src/tree.rs` is the same tree.
  */
 import { Starts } from "./starts";
 
@@ -16,9 +23,1203 @@ export const PLACEHOLDER = 0x8000_0000;
 export const NOT_YET = -1;
 export const INSERTED = 0;
 
-const LEAF_SPANS = 64;
 const NODE_CHILDREN = 32;
 const NIL = -1;
+
+/** Each run's first key, and the leaf holding it. */
+export interface Index<K> {
+  /** The leaf filed under the last key at or before `key`. */
+  floor(key: K): number | undefined;
+  set(key: K, leaf: number): void;
+  /** File every key of `key..=last` under `leaf`, and `key` itself. */
+  refile(key: K, last: K, leaf: number): void;
+  /** Forget every key of `key..=last`. */
+  unfile(key: K, last: K): void;
+  clone(): Index<K>;
+}
+
+/**
+ * A run the tree holds (`U`), what a node knows of a subtree (`S`, sums every part of it adds
+ * to), a tag pending over a subtree (`T`), and the key naming an item (`K`).
+ */
+export interface Kind<U, S, T, K> {
+  /** Runs a leaf holds before it splits. */
+  readonly cap: number;
+  /** Whether its tags can be pending at all. */
+  readonly tagged: boolean;
+  /** Whether the tree keeps an index of its runs by key. */
+  readonly indexed: boolean;
+  key(unit: U): K;
+  /** The key of its last item. */
+  last(unit: U): K;
+  len(unit: U): number;
+  /** The offset of the item `key` names, when the run holds it. */
+  offset(unit: U, key: K): number | undefined;
+  /** The items from `at` on, as a run of their own; the run keeps those before. */
+  split(unit: U, at: number): U;
+  /** Whether `next`, right after `unit`, continues it as one run. */
+  continues(unit: U, next: U): boolean;
+  /** `next`, which continues `unit`, joined onto it. */
+  absorb(unit: U, next: U): void;
+  copy(unit: U): U;
+  sum(unit: U): S;
+  /** `into` made `unit`'s sum. */
+  load(into: S, unit: U): void;
+  /** `into` made equal to `from`. */
+  assign(into: S, from: S): void;
+  zero(): S;
+  add(into: S, other: S): void;
+  /** The items a sum counts. */
+  items(sum: S): number;
+  /** The empty tag. */
+  none(): T;
+  copyTag(tag: T): T;
+  empty(tag: T): boolean;
+  /** `outer` applied over `tag`: the two as one pending tag. */
+  absorbTag(tag: T, outer: T): void;
+  apply(tag: T, unit: U): void;
+  /** The sum of a subtree once `tag` covers it; `sum` itself when the tag is empty. */
+  under(tag: T, sum: S): S;
+  /** `sum` made what it is once `tag` covers it. */
+  cover(tag: T, sum: S): void;
+  index(): Index<K>;
+}
+
+/** A slot's owner: the tree that may change it in place. */
+type Owner = object;
+
+class Leaf<U> {
+  constructor(
+    public units: U[],
+    public parent: number,
+    public prev: number,
+    public next: number,
+    public dirty: boolean,
+    readonly owner: Owner,
+  ) {}
+}
+
+class Node<S, T> {
+  constructor(
+    public children: number[],
+    /** Each child's sum, its own tag applied. */
+    public sums: S[],
+    public tags: T[],
+    public parent: number,
+    public leaves: boolean,
+    public dirty: boolean,
+    readonly owner: Owner,
+  ) {}
+}
+
+/**
+ * Item `item` of run `span` of leaf `leaf`, or, as an insertion point, the place before it;
+ * `span === units.length` is the leaf's end.
+ */
+export interface At {
+  readonly leaf: number;
+  readonly span: number;
+  readonly item: number;
+}
+
+/** A slot of the tree: a leaf or a node. */
+export interface Slot {
+  readonly leaf: boolean;
+  readonly handle: number;
+}
+
+const leafSlot = (handle: number): Slot => ({ leaf: true, handle });
+const nodeSlot = (handle: number): Slot => ({ leaf: false, handle });
+
+/**
+ * A position a descent found: the item, the sum of everything before its run with every tag over
+ * it applied, and the tags over its leaf.
+ */
+export interface Found<S, T> {
+  readonly at: At;
+  readonly before: S;
+  readonly tag: T;
+}
+
+/** A node as its owner reads it: its children (leaves when `leaves`), their sums and their tags. */
+export interface Branch<S, T> {
+  readonly children: readonly number[];
+  readonly sums: readonly S[];
+  readonly tags: readonly T[];
+  readonly leaves: boolean;
+}
+
+/** A node as its owner lays it out to assemble a tree. */
+export interface Laid<S, T> {
+  children: number[];
+  sums: S[];
+  tags: T[];
+  leaves: boolean;
+}
+
+/** What a range write does to every run it covers. */
+export type Write<U, T> =
+  /** Leave a tag over the range: on the covering nodes, materialized only at its ends. */
+  | { readonly kind: "tag"; readonly tag: T }
+  /** Change every run of the range, its ends split off. */
+  | { readonly kind: "change"; readonly change: (unit: U) => void }
+  | { readonly kind: "remove" };
+
+/**
+ * A visit of the runs a range holds: each run, the tags over it, and the offset and count of its
+ * items in the range.
+ */
+export type Visit<U, T> = (unit: U, tag: T, offset: number, count: number) => void;
+
+export class Tree<U, S, T, K> {
+  #leaves: Leaf<U>[];
+  #nodes: Node<S, T>[];
+  /** What the slots this tree may change in place carry. */
+  #owner: Owner = {};
+  /** Whether a clone shares the slot arrays, so a write copies them first. */
+  #shared = false;
+  #root = 0;
+  #first = 0;
+  /** The tag pending over the whole tree. */
+  #tag: T;
+  #index: Index<K>;
+  #freeLeaves: number[] = [];
+  #freeNodes: number[] = [];
+  /** Slots emptied since their owner last took them. */
+  #freed: Slot[] = [];
+  #steps = 0;
+  /** A sum a read fills and drops before it returns. */
+  readonly #scratch: S;
+
+  constructor(protected readonly kind: Kind<U, S, T, K>) {
+    this.#scratch = kind.zero();
+    this.#leaves = [new Leaf<U>([], 0, NIL, NIL, true, this.#owner)];
+    this.#nodes = [new Node([0], [kind.zero()], [kind.none()], NIL, true, true, this.#owner)];
+    this.#tag = kind.none();
+    this.#index = kind.index();
+  }
+
+  /** A sum of its own, equal to `sum`. */
+  #copy(sum: S): S {
+    const out = this.kind.zero();
+    this.kind.add(out, sum);
+    return out;
+  }
+
+  /**
+   * The same tree, sharing every slot and the index with this one: neither changes a slot in place
+   * again until it has copied it.
+   */
+  clone(): Tree<U, S, T, K> {
+    const out = new Tree(this.kind);
+    out.#leaves = this.#leaves;
+    out.#nodes = this.#nodes;
+    out.#shared = true;
+    this.#shared = true;
+    this.#owner = {};
+    out.#root = this.#root;
+    out.#first = this.#first;
+    out.#tag = this.kind.copyTag(this.#tag);
+    out.#index = this.#index.clone();
+    out.#freeLeaves = [...this.#freeLeaves];
+    out.#freeNodes = [...this.#freeNodes];
+    out.#freed = [...this.#freed];
+    out.#steps = this.#steps;
+    return out;
+  }
+
+  /** The slot arrays, this tree's own. */
+  #arrays(): void {
+    if (!this.#shared) return;
+    this.#leaves = [...this.#leaves];
+    this.#nodes = [...this.#nodes];
+    this.#shared = false;
+  }
+
+  /** Leaf `leaf` to change: copied first when a clone may still read it. */
+  #leafMut(leaf: number): Leaf<U> {
+    const held = this.#leaves[leaf] as Leaf<U>;
+    if (held.owner === this.#owner) return held;
+    this.#arrays();
+    const kind = this.kind;
+    const own = new Leaf(
+      held.units.map((unit) => kind.copy(unit)),
+      held.parent,
+      held.prev,
+      held.next,
+      held.dirty,
+      this.#owner,
+    );
+    this.#leaves[leaf] = own;
+    return own;
+  }
+
+  /** Node `node` to change: copied first when a clone may still read it. */
+  #nodeMut(node: number): Node<S, T> {
+    const held = this.#nodes[node] as Node<S, T>;
+    if (held.owner === this.#owner) return held;
+    this.#arrays();
+    const kind = this.kind;
+    const own = new Node(
+      [...held.children],
+      held.sums.map((sum) => this.#copy(sum)),
+      held.tags.map((tag) => kind.copyTag(tag)),
+      held.parent,
+      held.leaves,
+      held.dirty,
+      this.#owner,
+    );
+    this.#nodes[node] = own;
+    return own;
+  }
+
+  /** Leaf `leaf`'s runs, to change in place. */
+  protected unitsOf(leaf: number): U[] {
+    return this.#leafMut(leaf).units;
+  }
+
+  /** File `key` under `leaf`. */
+  protected fileUnder(key: K, leaf: number): void {
+    this.#index.set(key, leaf);
+  }
+
+  /** The run at `at`, to change in place. */
+  protected unitMut(at: At): U {
+    return this.#leafMut(at.leaf).units[at.span] as U;
+  }
+
+  /** Nodes and leaves descents and walks have stepped onto so far. */
+  get steps(): number {
+    return this.#steps;
+  }
+
+  #leaf(leaf: number): Leaf<U> {
+    return this.#leaves[leaf] as Leaf<U>;
+  }
+
+  #node(node: number): Node<S, T> {
+    return this.#nodes[node] as Node<S, T>;
+  }
+
+  #sumOf(node: number): S {
+    const kind = this.kind;
+    const sum = kind.zero();
+    const sums = this.#node(node).sums;
+    for (let at = 0; at < sums.length; at++) kind.add(sum, sums[at] as S);
+    return sum;
+  }
+
+  #leafSum(leaf: number): S {
+    const kind = this.kind;
+    const sum = kind.zero();
+    const scratch = this.#scratch;
+    const units = this.#leaf(leaf).units;
+    for (let at = 0; at < units.length; at++) {
+      kind.load(scratch, units[at] as U);
+      kind.add(sum, scratch);
+    }
+    return sum;
+  }
+
+  /**
+   * `own`, a child's tag, applied under `outer`, the tags over its parent: one of them when the
+   * other is empty, so a read that only reads them allocates nothing.
+   */
+  #within(own: T, outer: T): T {
+    const kind = this.kind;
+    if (kind.empty(own)) return outer;
+    if (kind.empty(outer)) return own;
+    const inner = kind.copyTag(own);
+    kind.absorbTag(inner, outer);
+    return inner;
+  }
+
+  /** `sum` with `tag` over it, in the scratch sum when the tag covers anything. */
+  #seen(tag: T, sum: S): S {
+    const kind = this.kind;
+    if (kind.empty(tag)) return sum;
+    const scratch = this.#scratch;
+    kind.assign(scratch, sum);
+    kind.cover(tag, scratch);
+    return scratch;
+  }
+
+  /** `unit`'s sum with `tag` over it, in the scratch sum. */
+  #unit(tag: T, unit: U, bare: boolean): S {
+    const kind = this.kind;
+    const scratch = this.#scratch;
+    kind.load(scratch, unit);
+    if (!bare) kind.cover(tag, scratch);
+    return scratch;
+  }
+
+  /** The whole tree's sum. */
+  total(): S {
+    const sum = this.#sumOf(this.#root);
+    if (!this.kind.empty(this.#tag)) this.kind.cover(this.#tag, sum);
+    return sum;
+  }
+
+  /** The tree's height in levels, its leaves one. */
+  height(): number {
+    let height = 1;
+    let node = this.#root;
+    for (;;) {
+      height += 1;
+      const held = this.#node(node);
+      if (held.leaves) return height;
+      node = held.children[0] as number;
+    }
+  }
+
+  /** Recompute `leaf`'s entry in its parent, and every sum above it. */
+  protected refresh(leaf: number): void {
+    const sum = this.#leafSum(leaf);
+    const held = this.#leafMut(leaf);
+    held.dirty = true;
+    const node = this.#nodeMut(held.parent);
+    const at = node.children.indexOf(leaf);
+    node.sums[at] = this.kind.under(node.tags[at] as T, sum);
+    node.dirty = true;
+    this.#lift(held.parent);
+  }
+
+  #lift(start: number): void {
+    let node = start;
+    for (;;) {
+      const parent = this.#node(node).parent;
+      if (parent === NIL) return;
+      const sum = this.#sumOf(node);
+      const held = this.#nodeMut(parent);
+      const at = held.children.indexOf(node);
+      held.sums[at] = this.kind.under(held.tags[at] as T, sum);
+      held.dirty = true;
+      node = parent;
+    }
+  }
+
+  /** Add `delta`, what `leaf` gained, to every sum above it. */
+  #bump(leaf: number, gained: S): void {
+    const kind = this.kind;
+    this.#leafMut(leaf).dirty = true;
+    let child = leaf;
+    let node = this.#leaf(leaf).parent;
+    let delta = gained;
+    while (node !== NIL) {
+      const held = this.#nodeMut(node);
+      const at = held.children.indexOf(child);
+      delta = kind.under(held.tags[at] as T, delta);
+      kind.add(held.sums[at] as S, delta);
+      held.dirty = true;
+      child = node;
+      node = held.parent;
+    }
+  }
+
+  span(at: At): U {
+    return this.#leaf(at.leaf).units[at.span] as U;
+  }
+
+  start(): At {
+    return { leaf: this.#first, span: 0, item: 0 };
+  }
+
+  /** The item at `at`, moving past a leaf's end; `undefined` past the last. */
+  item(start: At): At | undefined {
+    let at = start;
+    for (;;) {
+      const leaf = this.#leaf(at.leaf);
+      if (at.span < leaf.units.length) return at;
+      if (leaf.next === NIL) return undefined;
+      at = { leaf: leaf.next, span: 0, item: 0 };
+    }
+  }
+
+  /** The place just after item `at`. */
+  after(at: At): At {
+    return at.item + 1 < this.kind.len(this.span(at))
+      ? { leaf: at.leaf, span: at.span, item: at.item + 1 }
+      : { leaf: at.leaf, span: at.span + 1, item: 0 };
+  }
+
+  /** The place just after span `at` ends. */
+  past(at: At): At {
+    return { leaf: at.leaf, span: at.span + 1, item: 0 };
+  }
+
+  /**
+   * The `index`th item `measure` counts, with every tag over it applied: the sum before its run
+   * and the tags over its leaf (a tag the tree holds, good until the next write).
+   */
+  seek(measure: (sum: S) => number, start: number): Found<S, T> | undefined {
+    const kind = this.kind;
+    let index = start;
+    let node = this.#root;
+    let tag = this.#tag;
+    const before = kind.zero();
+    for (;;) {
+      this.#steps += 1;
+      const held = this.#node(node);
+      const sums = held.sums;
+      let at = 0;
+      for (; at < sums.length; at++) {
+        const seen = this.#seen(tag, sums[at] as S);
+        const here = measure(seen);
+        if (index < here) break;
+        index -= here;
+        kind.add(before, seen);
+      }
+      if (at === sums.length) return undefined;
+      const child = held.children[at] as number;
+      tag = this.#within(held.tags[at] as T, tag);
+      if (!held.leaves) {
+        node = child;
+        continue;
+      }
+      this.#steps += 1;
+      const bare = kind.empty(tag);
+      const units = this.#leaf(child).units;
+      for (let span = 0; span < units.length; span++) {
+        const seen = this.#unit(tag, units[span] as U, bare);
+        const here = measure(seen);
+        // A run's items share one state, so it counts all of them or none.
+        if (index < here) return { at: { leaf: child, span, item: index }, before, tag };
+        index -= here;
+        kind.add(before, seen);
+      }
+      return undefined;
+    }
+  }
+
+  /**
+   * The sum of everything before run `at.span` of its leaf, every tag over it applied, and the tags
+   * over its leaf: one walk up the parents.
+   */
+  prefix(at: At): readonly [S, T] {
+    const kind = this.kind;
+    this.#steps += 1;
+    const leaf = this.#leaf(at.leaf);
+    const sum = kind.zero();
+    const upto = Math.min(at.span, leaf.units.length);
+    for (let span = 0; span < upto; span++)
+      kind.add(sum, this.#unit(this.#tag, leaf.units[span] as U, true));
+    const tag = kind.none();
+    let child = at.leaf;
+    let node = leaf.parent;
+    while (node !== NIL) {
+      this.#steps += 1;
+      const held = this.#node(node);
+      const index = held.children.indexOf(child);
+      const own = held.tags[index] as T;
+      if (!kind.empty(own)) {
+        kind.cover(own, sum);
+        kind.absorbTag(tag, own);
+      }
+      for (let prior = 0; prior < index; prior++) kind.add(sum, held.sums[prior] as S);
+      child = node;
+      node = held.parent;
+    }
+    if (!kind.empty(this.#tag)) {
+      kind.absorbTag(tag, this.#tag);
+      kind.cover(this.#tag, sum);
+    }
+    return [sum, tag];
+  }
+
+  /** The item `key`, when the tree holds it. */
+  find(key: K): At | undefined {
+    const leaf = this.#index.floor(key);
+    if (leaf === undefined) return undefined;
+    const kind = this.kind;
+    const units = this.#leaf(leaf).units;
+    for (let span = 0; span < units.length; span++) {
+      const item = kind.offset(units[span] as U, key);
+      if (item !== undefined) return { leaf, span, item };
+    }
+    return undefined;
+  }
+
+  /** File every key of `unit` under `leaf`. */
+  #refile(unit: U, leaf: number): void {
+    if (this.kind.indexed) this.#index.refile(this.kind.key(unit), this.kind.last(unit), leaf);
+  }
+
+  #unfile(unit: U): void {
+    if (this.kind.indexed) this.#index.unfile(this.kind.key(unit), this.kind.last(unit));
+  }
+
+  /**
+   * Split the run at `at` before item `at.item`, without splitting the leaf; answers the place of
+   * that item.
+   */
+  #cutIn(at: At): At {
+    if (at.item === 0) return at;
+    const leaf = this.#leafMut(at.leaf);
+    // The tail needs no entry of its own: the run before it, in the same leaf, holds the nearest
+    // entry below its keys until a split moves it (`refile`) or a removal takes the head
+    // (`change`).
+    const tail = this.kind.split(leaf.units[at.span] as U, at.item);
+    leaf.units.splice(at.span + 1, 0, tail);
+    leaf.dirty = true;
+    return { leaf: at.leaf, span: at.span + 1, item: 0 };
+  }
+
+  /** Split the run at `at` before item `at.item`; answers the place of that item. */
+  protected cut(place: At): At {
+    const at = this.#cutIn(place);
+    if (this.#leaf(at.leaf).units.length > this.kind.cap) return this.#splitLeaf(at.leaf, at);
+    return at;
+  }
+
+  /**
+   * Push every tag pending over `leaf` down into it, top first, so its runs are as they read and
+   * no entry on its path tags it.
+   */
+  #unfold(leaf: number): void {
+    if (this.#bare(leaf)) return;
+    const kind = this.kind;
+    const path: number[] = [];
+    let node = this.#leaf(leaf).parent;
+    while (node !== NIL) {
+      path.push(node);
+      node = this.#node(node).parent;
+    }
+    if (!kind.empty(this.#tag)) {
+      const tag = this.#tag;
+      this.#tag = kind.none();
+      this.#push(nodeSlot(this.#root), tag);
+    }
+    for (let depth = path.length - 1; depth >= 0; depth--) {
+      const child = depth === 0 ? leafSlot(leaf) : nodeSlot(path[depth - 1] as number);
+      const read = this.#node(path[depth] as number);
+      if (kind.empty(read.tags[read.children.indexOf(child.handle)] as T)) continue;
+      const held = this.#nodeMut(path[depth] as number);
+      const at = held.children.indexOf(child.handle);
+      const tag = held.tags[at] as T;
+      held.tags[at] = kind.none();
+      held.dirty = true;
+      this.#push(child, tag);
+    }
+  }
+
+  /** Whether no tag is pending over `leaf`. */
+  #bare(leaf: number): boolean {
+    const kind = this.kind;
+    if (!kind.tagged) return true;
+    if (!kind.empty(this.#tag)) return false;
+    let child = leaf;
+    let node = this.#leaf(leaf).parent;
+    while (node !== NIL) {
+      const held = this.#node(node);
+      if (!kind.empty(held.tags[held.children.indexOf(child)] as T)) return false;
+      child = node;
+      node = held.parent;
+    }
+    return true;
+  }
+
+  /** Push `tag` one level down into a slot's children or runs. */
+  #push(slot: Slot, tag: T): void {
+    const kind = this.kind;
+    if (kind.empty(tag)) return;
+    if (slot.leaf) {
+      const held = this.#leafMut(slot.handle);
+      const units = held.units;
+      for (const unit of units) kind.apply(tag, unit);
+      held.dirty = true;
+      // A leaf never holds two neighbours that continue each other; a tag can make them so.
+      let index = 0;
+      while (index + 1 < units.length) {
+        if (kind.continues(units[index] as U, units[index + 1] as U)) {
+          const [next] = units.splice(index + 1, 1);
+          kind.absorb(units[index] as U, next as U);
+        } else index += 1;
+      }
+      return;
+    }
+    const held = this.#nodeMut(slot.handle);
+    for (let at = 0; at < held.tags.length; at++) {
+      kind.absorbTag(held.tags[at] as T, tag);
+      held.sums[at] = kind.under(tag, held.sums[at] as S);
+    }
+    held.dirty = true;
+  }
+
+  /** Change the run at `at` in place with `change`, which adds `delta` to the tree's sums. */
+  widen(at: At, change: (unit: U) => void, delta: S): void {
+    this.#unfold(at.leaf);
+    change(this.unitMut(at));
+    this.#bump(at.leaf, delta);
+  }
+
+  /** Change the run at `at` in place with `change`, its sums read again. */
+  reshape(at: At, change: (unit: U) => void): void {
+    this.#unfold(at.leaf);
+    change(this.unitMut(at));
+    this.refresh(at.leaf);
+  }
+
+  /**
+   * Place `unit` just before `place`, joined onto the run before it when it continues that run and
+   * with the run after it when that continues it; answers where its first item landed.
+   */
+  insert(place: At, unit: U): At {
+    const kind = this.kind;
+    let at = place;
+    if (!this.#bare(at.leaf)) {
+      // Pushing tags down may join runs of the leaf: the place is kept by its item.
+      let item = at.item;
+      const units = this.#leaf(at.leaf).units;
+      for (let span = 0; span < at.span; span++) item += kind.len(units[span] as U);
+      this.#unfold(at.leaf);
+      at = this.#placeOf(at.leaf, item);
+    }
+    at = this.cut(at);
+    const delta = kind.sum(unit);
+    const index = at.span;
+    const units = this.#leafMut(at.leaf).units;
+    let landed: At;
+    let into: number;
+    const before = units[index - 1];
+    if (index > 0 && before !== undefined && kind.continues(before, unit)) {
+      const item = kind.len(before);
+      kind.absorb(before, unit);
+      landed = { leaf: at.leaf, span: at.span - 1, item };
+      into = index - 1;
+    } else {
+      units.splice(index, 0, unit);
+      if (kind.indexed) this.#index.set(kind.key(unit), at.leaf);
+      landed = at;
+      into = index;
+    }
+    const next = units[into + 1];
+    if (next !== undefined && kind.continues(units[into] as U, next)) {
+      units.splice(into + 1, 1);
+      kind.absorb(units[into] as U, next);
+    }
+    if (units.length > kind.cap) return this.#splitLeaf(at.leaf, landed);
+    this.#bump(at.leaf, delta);
+    return landed;
+  }
+
+  #allocLeaf(leaf: Leaf<U>): number {
+    this.#arrays();
+    const handle = this.#freeLeaves.pop();
+    if (handle !== undefined) {
+      this.#leaves[handle] = leaf;
+      return handle;
+    }
+    this.#leaves.push(leaf);
+    return this.#leaves.length - 1;
+  }
+
+  #allocNode(node: Node<S, T>): number {
+    this.#arrays();
+    const handle = this.#freeNodes.pop();
+    if (handle !== undefined) {
+      this.#nodes[handle] = node;
+      return handle;
+    }
+    this.#nodes.push(node);
+    return this.#nodes.length - 1;
+  }
+
+  #splitLeaf(leaf: number, landed: At): At {
+    const held = this.#leafMut(leaf);
+    const half = held.units.length >> 1;
+    const units = held.units.splice(half);
+    const parent = held.parent;
+    const next = held.next;
+    held.dirty = true;
+    const fresh = this.#allocLeaf(new Leaf(units, parent, leaf, next, true, this.#owner));
+    held.next = fresh;
+    if (next !== NIL) this.#leafMut(next).prev = fresh;
+    for (const unit of units) this.#refile(unit, fresh);
+    this.#adopt(parent, leaf, fresh);
+    this.refresh(leaf);
+    this.refresh(fresh);
+    return landed.span >= half
+      ? { leaf: fresh, span: landed.span - half, item: landed.item }
+      : landed;
+  }
+
+  #adopt(node: number, child: number, fresh: number): void {
+    const kind = this.kind;
+    const held = this.#nodeMut(node);
+    const at = held.children.indexOf(child) + 1;
+    const tag = kind.copyTag(held.tags[at - 1] as T);
+    held.children.splice(at, 0, fresh);
+    held.sums.splice(at, 0, kind.zero());
+    held.tags.splice(at, 0, tag);
+    held.dirty = true;
+    if (held.children.length <= NODE_CHILDREN) return;
+    const half = held.children.length >> 1;
+    const children = held.children.splice(half);
+    const sums = held.sums.splice(half);
+    const tags = held.tags.splice(half);
+    const leaves = held.leaves;
+    const parent = held.parent;
+    const split = this.#allocNode(
+      new Node(children, sums, tags, parent, leaves, true, this.#owner),
+    );
+    for (const moved of children) {
+      const slot = leaves ? this.#leafMut(moved) : this.#nodeMut(moved);
+      slot.parent = split;
+      slot.dirty = true;
+    }
+    if (parent === NIL) {
+      const root = this.#allocNode(
+        new Node(
+          [node, split],
+          [this.#sumOf(node), this.#sumOf(split)],
+          [kind.none(), kind.none()],
+          NIL,
+          false,
+          true,
+          this.#owner,
+        ),
+      );
+      this.#nodeMut(node).parent = root;
+      this.#nodeMut(split).parent = root;
+      this.#root = root;
+    } else {
+      this.#adopt(parent, node, split);
+      this.#lift(node);
+      this.#lift(split);
+    }
+  }
+
+  /** Every run in document order, as its leaf holds it (tags pending over it not applied). */
+  *spans(): Generator<U> {
+    let leaf = this.#first;
+    while (leaf !== NIL) {
+      const held = this.#leaf(leaf);
+      yield* held.units;
+      leaf = held.next;
+    }
+  }
+
+  /** Every run in document order, every tag over it applied. */
+  runs(): U[] {
+    const out: U[] = [];
+    this.#gather(nodeSlot(this.#root), this.#tag, out);
+    return out;
+  }
+
+  #gather(slot: Slot, tag: T, out: U[]): void {
+    const kind = this.kind;
+    if (slot.leaf) {
+      for (const unit of this.#leaf(slot.handle).units) {
+        const copy = kind.copy(unit);
+        kind.apply(tag, copy);
+        out.push(copy);
+      }
+      return;
+    }
+    const held = this.#node(slot.handle);
+    for (let at = 0; at < held.children.length; at++) {
+      const inner = this.#within(held.tags[at] as T, tag);
+      const child = held.children[at] as number;
+      this.#gather(held.leaves ? leafSlot(child) : nodeSlot(child), inner, out);
+    }
+  }
+
+  /** How many runs and leaves the tree holds. */
+  size(): { readonly spans: number; readonly leaves: number } {
+    let spans = 0;
+    for (const leaf of this.#leaves) spans += leaf.units.length;
+    return { spans, leaves: this.#leaves.length - this.#freeLeaves.length };
+  }
+
+  /**
+   * The first position in `from..to` whose run `hit` accepts (every tag over it applied),
+   * descending only into subtrees whose sum `test` accepts. With `starts`, a run the range enters
+   * in its middle is passed over.
+   */
+  search(
+    from: number,
+    upto: number,
+    test: (sum: S) => boolean,
+    hit: (unit: U) => boolean,
+    starts: boolean,
+  ): number | undefined {
+    const total = this.total();
+    const to = Math.min(upto, this.kind.items(total));
+    if (from >= to || !test(total)) return undefined;
+    return this.#scan(nodeSlot(this.#root), this.#tag, 0, from, to, test, hit, starts);
+  }
+
+  #scan(
+    slot: Slot,
+    tag: T,
+    start: number,
+    from: number,
+    to: number,
+    test: (sum: S) => boolean,
+    hit: (unit: U) => boolean,
+    starts: boolean,
+  ): number | undefined {
+    const kind = this.kind;
+    this.#steps += 1;
+    let at = start;
+    if (!slot.leaf) {
+      const held = this.#node(slot.handle);
+      for (let index = 0; index < held.children.length; index++) {
+        const sum = held.sums[index] as S;
+        const end = at + kind.items(sum);
+        if (end > from && at < to && test(this.#seen(tag, sum))) {
+          const inner = this.#within(held.tags[index] as T, tag);
+          const child = held.children[index] as number;
+          const found = this.#scan(
+            held.leaves ? leafSlot(child) : nodeSlot(child),
+            inner,
+            at,
+            from,
+            to,
+            test,
+            hit,
+            starts,
+          );
+          if (found !== undefined) return found;
+        }
+        at = end;
+        if (at >= to) break;
+      }
+      return undefined;
+    }
+    const empty = kind.empty(tag);
+    for (const unit of this.#leaf(slot.handle).units) {
+      const end = at + kind.len(unit);
+      if (end > from && at < to && !(starts && at < from)) {
+        let found: boolean;
+        if (empty) found = hit(unit);
+        else {
+          const copy = kind.copy(unit);
+          kind.apply(tag, copy);
+          found = hit(copy);
+        }
+        if (found) return Math.max(at, from);
+      }
+      at = end;
+      if (at >= to) break;
+    }
+    return undefined;
+  }
+
+  /**
+   * Visit the runs holding the items `measure` counts in `from..to`: each run (its tags not
+   * applied), the tags over it, and the offset and count of its items in the range.
+   */
+  each(measure: (sum: S) => number, from: number, to: number, visit: Visit<U, T>): void {
+    const range = { skip: from, left: Math.max(0, to - from) };
+    this.#walk(nodeSlot(this.#root), this.#tag, measure, range, visit);
+  }
+
+  #walk(
+    slot: Slot,
+    tag: T,
+    measure: (sum: S) => number,
+    range: { skip: number; left: number },
+    visit: Visit<U, T>,
+  ): void {
+    const kind = this.kind;
+    if (!slot.leaf) {
+      const held = this.#node(slot.handle);
+      for (let index = 0; index < held.children.length; index++) {
+        if (range.left === 0) break;
+        const here = measure(this.#seen(tag, held.sums[index] as S));
+        if (range.skip >= here) {
+          range.skip -= here;
+          continue;
+        }
+        const inner = this.#within(held.tags[index] as T, tag);
+        const child = held.children[index] as number;
+        this.#walk(held.leaves ? leafSlot(child) : nodeSlot(child), inner, measure, range, visit);
+      }
+      return;
+    }
+    const bare = kind.empty(tag);
+    for (const unit of this.#leaf(slot.handle).units) {
+      if (range.left === 0) break;
+      const here = measure(this.#unit(tag, unit, bare));
+      if (range.skip >= here) {
+        range.skip -= here;
+        continue;
+      }
+      const take = Math.min(here - range.skip, range.left);
+      visit(unit, tag, range.skip, take);
+      range.left -= take;
+      range.skip = 0;
+    }
+  }
+
+  /** Apply `write` to the items at positions `from..to`. */
+  write(from: number, to: number, write: Write<U, T>): void {
+    const kind = this.kind;
+    const total = kind.items(this.#sumOf(this.#root));
+    if (write.kind === "tag" && from === 0 && to >= total) {
+      kind.absorbTag(this.#tag, write.tag);
+      return;
+    }
+    if (from >= to) return;
+    if (!kind.empty(this.#tag)) {
+      const tag = this.#tag;
+      this.#tag = kind.none();
+      this.#push(nodeSlot(this.#root), tag);
+    }
+    const grown: number[] = [];
+    const emptied: number[] = [];
+    this.#visit(this.#root, from, to, write, grown, emptied);
+    for (const leaf of emptied) this.#dropLeaf(leaf);
+    for (const leaf of grown)
+      if (this.#leaf(leaf).units.length > kind.cap)
+        this.#splitLeaf(leaf, { leaf, span: 0, item: 0 });
+    this.#shrink();
+  }
+
+  #visit(
+    node: number,
+    from: number,
+    to: number,
+    write: Write<U, T>,
+    grown: number[],
+    emptied: number[],
+  ): void {
+    const kind = this.kind;
+    this.#steps += 1;
+    const held = this.#nodeMut(node);
+    const leaves = held.leaves;
+    let at = 0;
+    const count = held.children.length;
+    for (let index = 0; index < count; index++) {
+      const child = held.children[index] as number;
+      const end = at + kind.items(held.sums[index] as S);
+      if (end > from && at < to) {
+        if (write.kind === "tag" && from <= at && end <= to) {
+          kind.absorbTag(held.tags[index] as T, write.tag);
+          held.sums[index] = kind.under(write.tag, held.sums[index] as S);
+          held.dirty = true;
+        } else {
+          const own = held.tags[index] as T;
+          held.tags[index] = kind.none();
+          const low = Math.max(from, at) - at;
+          const high = Math.min(to, end) - at;
+          let fresh: S;
+          if (leaves) {
+            this.#push(leafSlot(child), own);
+            this.#change(child, low, high, write, grown, emptied);
+            fresh = this.#leafSum(child);
+          } else {
+            this.#push(nodeSlot(child), own);
+            this.#visit(child, low, high, write, grown, emptied);
+            fresh = this.#sumOf(child);
+          }
+          held.sums[index] = fresh;
+          held.dirty = true;
+        }
+      }
+      at = end;
+      if (at >= to) break;
+    }
+  }
+
+  #change(
+    leaf: number,
+    from: number,
+    to: number,
+    write: Write<U, T>,
+    grown: number[],
+    emptied: number[],
+  ): void {
+    const kind = this.kind;
+    this.#steps += 1;
+    const low = this.#cutIn(this.#placeOf(leaf, from));
+    const high = this.#cutIn(this.#placeOf(leaf, to));
+    const start = low.span;
+    const end = high.span;
+    let removed: U[] = [];
+    const held = this.#leafMut(leaf);
+    const units = held.units;
+    held.dirty = true;
+    if (write.kind === "tag")
+      for (let at = start; at < end; at++) kind.apply(write.tag, units[at] as U);
+    else if (write.kind === "change")
+      for (let at = start; at < end; at++) write.change(units[at] as U);
+    else removed = units.splice(start, end - start);
+    // Only runs the write touched, and their neighbours, can newly continue each other.
+    let index = Math.max(0, start - 1);
+    let stop = removed.length === 0 ? end : start;
+    while (index + 1 < units.length && index <= stop) {
+      if (kind.continues(units[index] as U, units[index + 1] as U)) {
+        const [next] = units.splice(index + 1, 1);
+        kind.absorb(units[index] as U, next as U);
+        stop = Math.max(0, stop - 1);
+      } else index += 1;
+    }
+    for (const unit of removed) this.#unfile(unit);
+    if (removed.length > 0 && kind.indexed)
+      for (const unit of units) this.#index.set(kind.key(unit), leaf);
+    if (units.length === 0) emptied.push(leaf);
+    else if (units.length > kind.cap) grown.push(leaf);
+  }
+
+  /** The insertion point before item `item` of `leaf`, counted from the leaf's start. */
+  #placeOf(leaf: number, item: number): At {
+    const kind = this.kind;
+    const units = this.#leaf(leaf).units;
+    let start = 0;
+    for (let span = 0; span < units.length; span++) {
+      const len = kind.len(units[span] as U);
+      if (item < start + len) return { leaf, span, item: item - start };
+      start += len;
+    }
+    return { leaf, span: units.length, item: 0 };
+  }
+
+  /** Take an emptied leaf out of the tree, and every node it empties. */
+  #dropLeaf(leaf: number): void {
+    const held = this.#leaf(leaf);
+    const { prev, next, parent } = held;
+    if (prev === NIL && next === NIL) return;
+    if (prev === NIL) this.#first = next;
+    else this.#leafMut(prev).next = next;
+    if (next !== NIL) this.#leafMut(next).prev = prev;
+    this.#freeLeaves.push(leaf);
+    this.#freed.push(leafSlot(leaf));
+    let child = leaf;
+    let node = parent;
+    while (node !== NIL) {
+      const branch = this.#nodeMut(node);
+      const at = branch.children.indexOf(child);
+      branch.children.splice(at, 1);
+      branch.sums.splice(at, 1);
+      branch.tags.splice(at, 1);
+      branch.dirty = true;
+      if (branch.children.length > 0) {
+        this.#lift(node);
+        return;
+      }
+      const above = branch.parent;
+      this.#freeNodes.push(node);
+      this.#freed.push(nodeSlot(node));
+      child = node;
+      node = above;
+    }
+  }
+
+  /** Collapse a root over one node into that node. */
+  #shrink(): void {
+    const kind = this.kind;
+    for (;;) {
+      const held = this.#node(this.#root);
+      if (held.leaves || held.children.length !== 1) return;
+      const child = held.children[0] as number;
+      const tag = kind.copyTag(held.tags[0] as T);
+      kind.absorbTag(tag, this.#tag);
+      this.#tag = tag;
+      this.#freeNodes.push(this.#root);
+      this.#freed.push(nodeSlot(this.#root));
+      const top = this.#nodeMut(child);
+      top.parent = NIL;
+      top.dirty = true;
+      this.#root = child;
+    }
+  }
+
+  /** The root node. */
+  get root(): number {
+    return this.#root;
+  }
+
+  /** The tag pending over the whole tree. */
+  get tag(): T {
+    return this.#tag;
+  }
+
+  /** A node's children, their sums and their tags. */
+  node(node: number): Branch<S, T> {
+    return this.#node(node);
+  }
+
+  leaf(leaf: number): readonly U[] {
+    return this.#leaf(leaf).units;
+  }
+
+  /** Whether a slot changed since its owner last wrote it out. */
+  dirty(slot: Slot): boolean {
+    return slot.leaf ? this.#leaf(slot.handle).dirty : this.#node(slot.handle).dirty;
+  }
+
+  /** Record that a slot's owner has written it out. */
+  clean(slot: Slot): void {
+    if (slot.leaf) this.#leafMut(slot.handle).dirty = false;
+    else this.#nodeMut(slot.handle).dirty = false;
+  }
+
+  /** The slots emptied since the last call. */
+  freed(): Slot[] {
+    const out = this.#freed;
+    this.#freed = [];
+    return out;
+  }
+
+  /**
+   * A tree from its written shape: `leaves` its leaves' runs in order, `nodes` each node's children
+   * (leaves when its flag says so), sums and tags, `root` among them, and the tag over it. Every
+   * run, sum and tag is taken as the tree's own.
+   */
+  static assemble<U, S, T, K>(
+    kind: Kind<U, S, T, K>,
+    leaves: U[][],
+    nodes: Laid<S, T>[],
+    root: number,
+    tag: T,
+  ): Tree<U, S, T, K> {
+    const tree = new Tree(kind);
+    tree.#lay(leaves, nodes, root, tag);
+    return tree;
+  }
+
+  #lay(leaves: U[][], nodes: Laid<S, T>[], root: number, tag: T): void {
+    this.#leaves = leaves.map((units) => new Leaf(units, NIL, NIL, NIL, false, this.#owner));
+    this.#nodes = nodes.map(
+      (laid) => new Node(laid.children, laid.sums, laid.tags, NIL, laid.leaves, false, this.#owner),
+    );
+    this.#root = root;
+    this.#first = 0;
+    this.#tag = tag;
+    this.#index = this.kind.index();
+    this.#freeLeaves = [];
+    this.#freeNodes = [];
+    this.#freed = [];
+    this.#steps = 0;
+    const order: number[] = [];
+    this.#link(root, order);
+    this.#first = order[0] ?? 0;
+    for (let at = 0; at + 1 < order.length; at++) {
+      const left = order[at] as number;
+      const right = order[at + 1] as number;
+      this.#leaf(left).next = right;
+      this.#leaf(right).prev = left;
+    }
+    if (this.kind.indexed)
+      for (const leaf of order)
+        for (const unit of this.#leaf(leaf).units) this.#index.set(this.kind.key(unit), leaf);
+  }
+
+  #link(node: number, order: number[]): void {
+    const held = this.#node(node);
+    for (const child of held.children) {
+      if (held.leaves) {
+        this.#leaf(child).parent = node;
+        order.push(child);
+      } else {
+        this.#node(child).parent = node;
+        this.#link(child, order);
+      }
+    }
+  }
+}
 
 export interface Span {
   id: number;
@@ -32,19 +1233,6 @@ export interface Span {
 
 export const leftAt = (span: Span, at: number): number => (at === 0 ? span.left : span.id + at - 1);
 
-function split(span: Span, at: number): Span {
-  const tail = { ...span, id: span.id + at, len: span.len - at, left: span.id + at - 1 };
-  span.len = at;
-  return tail;
-}
-
-const continues = (span: Span, next: Span): boolean =>
-  span.id + span.len === next.id &&
-  next.left === span.id + span.len - 1 &&
-  span.right === next.right &&
-  span.cur === next.cur &&
-  span.end === next.end;
-
 interface Sum {
   items: number;
   known: number;
@@ -52,59 +1240,82 @@ interface Sum {
   end: number;
 }
 
-const empty = (): Sum => ({ items: 0, known: 0, cur: 0, end: 0 });
-
-function add(into: Sum, other: Sum): void {
-  into.items += other.items;
-  into.known += other.known;
-  into.cur += other.cur;
-  into.end += other.end;
-}
-
-const sumOf = (span: Span): Sum => ({
-  items: span.len,
-  known: span.cur === NOT_YET ? 0 : span.len,
-  cur: span.cur === INSERTED ? span.len : 0,
-  end: span.end ? 0 : span.len,
-});
-
 /** Which items a count or a position counts. */
 export type Count = keyof Sum;
 
-interface Leaf {
-  spans: Span[];
-  parent: number;
-  next: number;
-}
-
-interface Node {
-  children: number[];
-  sums: Sum[];
-  parent: number;
-  leaves: boolean;
-}
+const SPANS: Kind<Span, Sum, undefined, number> = {
+  cap: 64,
+  tagged: false,
+  indexed: true,
+  key: (span) => span.id,
+  last: (span) => span.id + span.len - 1,
+  len: (span) => span.len,
+  offset: (span, key) => (span.id <= key && key < span.id + span.len ? key - span.id : undefined),
+  split(span, at) {
+    const tail = { ...span, id: span.id + at, len: span.len - at, left: span.id + at - 1 };
+    span.len = at;
+    return tail;
+  },
+  continues: (span, next) =>
+    span.id + span.len === next.id &&
+    next.left === span.id + span.len - 1 &&
+    span.right === next.right &&
+    span.cur === next.cur &&
+    span.end === next.end,
+  absorb(span, next) {
+    span.len += next.len;
+  },
+  copy: (span) => ({ ...span }),
+  sum: (span) => ({
+    items: span.len,
+    known: span.cur === NOT_YET ? 0 : span.len,
+    cur: span.cur === INSERTED ? span.len : 0,
+    end: span.end ? 0 : span.len,
+  }),
+  load(into, span) {
+    into.items = span.len;
+    into.known = span.cur === NOT_YET ? 0 : span.len;
+    into.cur = span.cur === INSERTED ? span.len : 0;
+    into.end = span.end ? 0 : span.len;
+  },
+  assign(into, from) {
+    into.items = from.items;
+    into.known = from.known;
+    into.cur = from.cur;
+    into.end = from.end;
+  },
+  zero: () => ({ items: 0, known: 0, cur: 0, end: 0 }),
+  add(into, other) {
+    into.items += other.items;
+    into.known += other.known;
+    into.cur += other.cur;
+    into.end += other.end;
+  },
+  items: (sum) => sum.items,
+  none: () => undefined,
+  copyTag: () => undefined,
+  empty: () => true,
+  absorbTag() {},
+  apply() {},
+  under: (_tag, sum) => sum,
+  cover() {},
+  index: () => new Starts(),
+};
 
 /**
- * Item `at` of span `span` of leaf `leaf`, or, as an insertion point, the place before it;
- * `span === spans.length` is the leaf's end.
+ * The walker's order: items placed by a replay, each with its left origin, right parent
+ * (FugueMax), state at the replay's version (`cur`: not yet inserted, inserted, or deleted some
+ * number of times) and whether it is deleted at the end (`end`). A run is items `id..id + len`
+ * inserted together, each the left origin of the next, sharing one right parent and one state.
  */
-export interface At {
-  readonly leaf: number;
-  readonly span: number;
-  readonly at: number;
-}
-
-export class Tree {
-  readonly #leaves: Leaf[] = [{ spans: [], parent: 0, next: NIL }];
-  readonly #nodes: Node[] = [{ children: [0], sums: [empty()], parent: NIL, leaves: true }];
-  #root = 0;
-  readonly #first = 0;
-  /** Each span's first id, and the leaf holding it. */
-  readonly #starts = new Starts();
+export class Spans extends Tree<Span, Sum, undefined, number> {
+  constructor() {
+    super(SPANS);
+  }
 
   /** A tree holding only `len` placeholder items, inserted and visible. */
-  static placeholder(len: number): Tree {
-    const tree = new Tree();
+  static placeholder(len: number): Spans {
+    const tree = new Spans();
     if (len > 0) {
       const span: Span = {
         id: PLACEHOLDER,
@@ -114,141 +1325,48 @@ export class Tree {
         cur: INSERTED,
         end: false,
       };
-      (tree.#leaves[0] as Leaf).spans.push(span);
-      tree.#index(PLACEHOLDER, 0);
-      tree.#refresh(0);
+      tree.unitsOf(0).push(span);
+      tree.fileUnder(PLACEHOLDER, 0);
+      tree.refresh(0);
     }
     return tree;
   }
 
-  #index(id: number, leaf: number): void {
-    this.#starts.set(id, leaf);
-  }
-
-  #total(node: number): Sum {
-    const sum = empty();
-    for (const child of (this.#nodes[node] as Node).sums) add(sum, child);
-    return sum;
-  }
-
   count(count: Count): number {
-    return this.#total(this.#root)[count];
-  }
-
-  #refresh(leaf: number): void {
-    const sum = empty();
-    const held = this.#leaves[leaf] as Leaf;
-    for (const span of held.spans) add(sum, sumOf(span));
-    const node = this.#nodes[held.parent] as Node;
-    node.sums[node.children.indexOf(leaf)] = sum;
-    this.#lift(held.parent);
-  }
-
-  #lift(start: number): void {
-    let node = start;
-    for (;;) {
-      const parent = (this.#nodes[node] as Node).parent;
-      if (parent === NIL) return;
-      const sum = this.#total(node);
-      const held = this.#nodes[parent] as Node;
-      held.sums[held.children.indexOf(node)] = sum;
-      node = parent;
-    }
-  }
-
-  span(at: At): Span {
-    return (this.#leaves[at.leaf] as Leaf).spans[at.span] as Span;
-  }
-
-  start(): At {
-    return { leaf: this.#first, span: 0, at: 0 };
-  }
-
-  /** The item at `at`, moving past a leaf's end; `undefined` past the last. */
-  item(start: At): At | undefined {
-    let at = start;
-    for (;;) {
-      const leaf = this.#leaves[at.leaf] as Leaf;
-      if (at.span < leaf.spans.length) return at;
-      if (leaf.next === NIL) return undefined;
-      at = { leaf: leaf.next, span: 0, at: 0 };
-    }
-  }
-
-  /** The place just after item `at`. */
-  after(at: At): At {
-    return at.at + 1 < this.span(at).len
-      ? { ...at, at: at.at + 1 }
-      : { ...at, span: at.span + 1, at: 0 };
-  }
-
-  /** The place just after span `at` ends. */
-  past(at: At): At {
-    return { ...at, span: at.span + 1, at: 0 };
+    return this.total()[count];
   }
 
   /** The `index`th item `count` counts. */
-  locate(count: Count, start: number): At | undefined {
-    let index = start;
-    let node = this.#root;
-    for (;;) {
-      const held = this.#nodes[node] as Node;
-      let child: number | undefined;
-      for (let at = 0; at < held.children.length; at++) {
-        const here = (held.sums[at] as Sum)[count];
-        if (index < here) {
-          child = held.children[at];
-          break;
-        }
-        index -= here;
-      }
-      if (child === undefined) return undefined;
-      if (!held.leaves) {
-        node = child;
-        continue;
-      }
-      const spans = (this.#leaves[child] as Leaf).spans;
-      for (let span = 0; span < spans.length; span++) {
-        const here = sumOf(spans[span] as Span)[count];
-        // A span's items share one state, so it counts all of them or none.
-        if (index < here) return { leaf: child, span, at: index };
-        index -= here;
-      }
-      return undefined;
-    }
+  locate(count: Count, index: number): At | undefined {
+    return this.seek((sum) => sum[count], index)?.at;
   }
 
   /** How many items `count` counts before `at`. */
   before(count: Count, at: At): number {
-    const leaf = this.#leaves[at.leaf] as Leaf;
-    let total = 0;
-    const upto = Math.min(at.span, leaf.spans.length);
-    for (let span = 0; span < upto; span++) total += sumOf(leaf.spans[span] as Span)[count];
-    const span = leaf.spans[at.span];
-    if (span !== undefined && sumOf(span)[count] > 0) total += at.at;
-    let child = at.leaf;
-    let node = leaf.parent;
-    while (node !== NIL) {
-      const held = this.#nodes[node] as Node;
-      const before = held.children.indexOf(child);
-      for (let sibling = 0; sibling < before; sibling++)
-        total += (held.sums[sibling] as Sum)[count];
-      child = node;
-      node = held.parent;
-    }
+    const [sum] = this.prefix(at);
+    let total = sum[count];
+    const span = this.leaf(at.leaf)[at.span];
+    if (span !== undefined && SPANS.sum(span)[count] > 0) total += at.item;
     return total;
   }
 
-  /** The item `id`, when the tree holds it. */
-  find(id: number): At | undefined {
-    const leaf = this.#starts.floor(id);
-    if (leaf === undefined) return undefined;
-    const spans = (this.#leaves[leaf] as Leaf).spans;
-    for (let span = 0; span < spans.length; span++) {
-      const held = spans[span] as Span;
-      if (held.id <= id && id < held.id + held.len) return { leaf, span, at: id - held.id };
+  /** Change `len` items from `id` on with `change`, a span at a time. */
+  modify(start: number, len: number, change: (span: Span) => void): void {
+    let id = start;
+    let left = len;
+    while (left > 0) {
+      const found = this.find(id);
+      if (found === undefined) return;
+      const at = this.cut(found);
+      if (left < this.span(at).len) this.cut({ leaf: at.leaf, span: at.span, item: left });
+      const place = this.find(id) ?? at;
+      const span = this.unitMut(place);
+      const taken = span.len;
+      change(span);
+      this.refresh(place.leaf);
+      id += taken;
+      left -= Math.min(taken, left);
     }
-    return undefined;
   }
 
   /** Item `id`'s place among all items: `-1` for the start. */
@@ -260,121 +1378,5 @@ export class Tree {
   /** Item `id`'s place among all items, the end for `NONE`. */
   rankRight(id: number): number {
     return id === NONE ? this.count("items") : this.rank(id);
-  }
-
-  /** Split the span at `at` before item `at.at`; answers the place of that item. */
-  #cut(at: At): At {
-    if (at.at === 0) return at;
-    const leaf = this.#leaves[at.leaf] as Leaf;
-    const tail = split(leaf.spans[at.span] as Span, at.at);
-    leaf.spans.splice(at.span + 1, 0, tail);
-    this.#index(tail.id, at.leaf);
-    const moved = { ...at, span: at.span + 1, at: 0 };
-    if (leaf.spans.length > LEAF_SPANS) return this.#splitLeaf(at.leaf, moved);
-    return moved;
-  }
-
-  /**
-   * Place `span` just before `at`, extending the span before it when it continues it; answers
-   * where its first item landed.
-   */
-  insert(place: At, span: Span): At {
-    const at = this.#cut(place);
-    const leaf = this.#leaves[at.leaf] as Leaf;
-    const before = leaf.spans[at.span - 1];
-    if (at.span > 0 && before !== undefined && continues(before, span)) {
-      before.len += span.len;
-      this.#refresh(at.leaf);
-      return { ...at, span: at.span - 1, at: before.len - span.len };
-    }
-    leaf.spans.splice(at.span, 0, { ...span });
-    this.#index(span.id, at.leaf);
-    if (leaf.spans.length > LEAF_SPANS) return this.#splitLeaf(at.leaf, at);
-    this.#refresh(at.leaf);
-    return at;
-  }
-
-  /** Change `len` items from `id` on with `change`, a span at a time. */
-  modify(start: number, len: number, change: (span: Span) => void): void {
-    let id = start;
-    let left = len;
-    while (left > 0) {
-      const found = this.find(id);
-      if (found === undefined) return;
-      const at = this.#cut(found);
-      if (left < this.span(at).len) this.#cut({ ...at, at: left });
-      const place = this.find(id) ?? at;
-      const span = this.span(place);
-      const taken = span.len;
-      change(span);
-      this.#refresh(place.leaf);
-      id += taken;
-      left -= Math.min(taken, left);
-    }
-  }
-
-  #splitLeaf(leaf: number, landed: At): At {
-    const held = this.#leaves[leaf] as Leaf;
-    const half = held.spans.length >> 1;
-    const fresh = this.#leaves.length;
-    const spans = held.spans.splice(half);
-    const next = held.next;
-    held.next = fresh;
-    for (const span of spans) this.#index(span.id, fresh);
-    this.#leaves.push({ spans, parent: held.parent, next });
-    this.#adopt(held.parent, leaf, fresh);
-    this.#refresh(leaf);
-    this.#refresh(fresh);
-    return landed.span >= half ? { ...landed, leaf: fresh, span: landed.span - half } : landed;
-  }
-
-  #adopt(node: number, child: number, fresh: number): void {
-    const held = this.#nodes[node] as Node;
-    const at = held.children.indexOf(child) + 1;
-    held.children.splice(at, 0, fresh);
-    held.sums.splice(at, 0, empty());
-    if (held.children.length <= NODE_CHILDREN) return;
-    const half = held.children.length >> 1;
-    const children = held.children.splice(half);
-    const sums = held.sums.splice(half);
-    const split = this.#nodes.length;
-    for (const moved of children) {
-      if (held.leaves) (this.#leaves[moved] as Leaf).parent = split;
-      else (this.#nodes[moved] as Node).parent = split;
-    }
-    this.#nodes.push({ children, sums, parent: held.parent, leaves: held.leaves });
-    if (held.parent === NIL) {
-      const root = this.#nodes.length;
-      this.#nodes.push({
-        children: [node, split],
-        sums: [this.#total(node), this.#total(split)],
-        parent: NIL,
-        leaves: false,
-      });
-      held.parent = root;
-      (this.#nodes[split] as Node).parent = root;
-      this.#root = root;
-    } else {
-      this.#adopt(held.parent, node, split);
-      this.#lift(node);
-      this.#lift(split);
-    }
-  }
-
-  /** Every span in document order. */
-  *spans(): Generator<Span> {
-    let leaf = this.#first;
-    while (leaf !== NIL) {
-      const held = this.#leaves[leaf] as Leaf;
-      yield* held.spans;
-      leaf = held.next;
-    }
-  }
-
-  /** How many spans and leaves the tree holds. */
-  size(): { readonly spans: number; readonly leaves: number } {
-    let spans = 0;
-    for (const leaf of this.#leaves) spans += leaf.spans.length;
-    return { spans, leaves: this.#leaves.length };
   }
 }

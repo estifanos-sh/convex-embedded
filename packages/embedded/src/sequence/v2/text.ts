@@ -8,11 +8,15 @@
  *   its visible left, with an override when its author's branch holds it after a tombstone the
  *   shared order puts after it; a delete becomes one op per head interval.
  * - Every other replica applies an insert right after its left, as the left's newest child, and a
- *   delete interval as one lazy tag and one view splice.
+ *   delete interval as one lazy tag.
  * - A record's `B` folds its writer's in-flight records by the same placement, and a record
- *   resolves on it, applying each edit as it goes.
+ *   resolves on it, applying each edit as it goes: the cursor its rank read is the one its
+ *   placement inserts at.
  *
- * `crates/sequence/src/v2/text.rs` is the same.
+ * Placement changes the order and the visible text (the rope) and marks the stretch of visible
+ * text it changed; the view is that text projected into canonical leaves, regenerated over the
+ * marked stretches when a root is read or the trees persist. `crates/sequence/src/v2/text.rs` is
+ * the same.
  */
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
@@ -25,18 +29,26 @@ import { Codec } from "./codec";
 import { Frame, type Override } from "./frame";
 import { Integrate } from "./integrate";
 import type { Mint } from "./mint";
-import { Order } from "./order";
+import { type Child, Order, type Spot } from "./order";
 import { type Interval, type Range, Resolve } from "./resolve";
+import { Rope } from "./rope";
 import { Run } from "./run";
-import { type Key, Memory, type Nodes, type Page } from "./store";
+import type { Nodes } from "./store";
 import { Lazy } from "./summary";
 import { Tag, type Under } from "./tag";
-import { type Hashes, type Leaf, View } from "./view";
+import { type Hashes, type Item, type Leaf, View } from "./view";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 /** A scalar run a leaf holds at most, and the clocks leaves are cut at. */
 const LEAF = 256;
+
+/**
+ * Stretches closer than this are projected as one: a projection reads the leaf before a stretch's
+ * and the one after, at most two leaves each side, so two stretches this far apart never read each
+ * other's leaves.
+ */
+const NEAR = 2 * LEAF + 1;
 
 export const INSERT = 0x01;
 export const DELETE = 0x02;
@@ -96,20 +108,32 @@ export interface Mark {
 /** Scalars in code points: a text's length as its ids count it. */
 function scalars(text: string): number {
   let count = 0;
-  for (const _ of text) count += 1;
+  for (let at = 0; at < text.length; at++) {
+    const code = text.charCodeAt(at);
+    if (code >= 0xd800 && code <= 0xdbff && at + 1 < text.length) at += 1;
+    count += 1;
+  }
   return count;
+}
+
+/** The UTF-16 offset of scalar `at` in `text`. */
+function unit(text: string, at: number): number {
+  let seen = 0;
+  let offset = 0;
+  while (seen < at && offset < text.length) {
+    const code = text.charCodeAt(offset);
+    offset += code >= 0xd800 && code <= 0xdbff && offset + 1 < text.length ? 2 : 1;
+    seen += 1;
+  }
+  return offset;
 }
 
 /** Id-consecutive scalars. */
 class Piece {
   constructor(
     readonly first: Id,
-    public text: string,
+    readonly text: string,
   ) {}
-
-  get len(): number {
-    return scalars(this.text);
-  }
 
   static decode(leaf: Leaf): Piece {
     const first = Id.decode(leaf.bytes.subarray(1, ID + 1));
@@ -119,12 +143,14 @@ class Piece {
   }
 
   static leaf(first: Id, text: string, len: number): Leaf {
-    const bytes = new Grammar()
+    const utf8 = Values.utf8(text);
+    const key = first.bytes;
+    const bytes = new Grammar(ID + 7 + utf8.length)
       .byte(TEXT)
-      .id(first)
+      .raw(key)
       .u16(Math.min(len, 0xffff))
-      .lp(Values.utf8(text)).bytes;
-    return { key: first.bytes, weight: len, bytes };
+      .lp(utf8).bytes;
+    return { key, weight: len, bytes };
   }
 
   /** The pieces joined where id-consecutive and cut into leaves at clocks that are multiples of 256. */
@@ -162,124 +188,162 @@ class Piece {
   }
 }
 
-/** The UTF-16 offset of scalar `at` in `text`. */
-function unit(text: string, at: number): number {
-  let seen = 0;
-  let offset = 0;
-  for (const ch of text) {
-    if (seen === at) return offset;
-    offset += ch.length;
-    seen += 1;
-  }
-  return text.length;
+/**
+ * A stretch of visible text the order changed since the view was last projected: ranks `lo..hi`
+ * now, which held `hi - lo - delta` scalars in the view.
+ */
+interface Stretch {
+  lo: number;
+  hi: number;
+  delta: number;
 }
 
-/** `pieces` with `remove` scalars at `at` taken out and `insert` put there. */
-function edit(
-  pieces: readonly Piece[],
-  at: number,
-  remove: number,
-  insertion: readonly [Id, string] | undefined,
-): Piece[] {
-  const end = at + remove;
-  const out: Piece[] = [];
-  let seen = 0;
-  let insert = insertion;
-  for (const piece of pieces) {
-    const len = piece.len;
-    const low = Math.min(Math.max(at, seen), seen + len) - seen;
-    const high = Math.min(Math.max(end, seen), seen + len) - seen;
-    const cut = unit(piece.text, low);
-    const resume = unit(piece.text, high);
-    if (low > 0) out.push(new Piece(piece.first, piece.text.slice(0, cut)));
-    if (at < seen + len && insert !== undefined) {
-      out.push(new Piece(insert[0], insert[1]));
-      insert = undefined;
-    }
-    if (high < len) out.push(new Piece(piece.first.add(high), piece.text.slice(resume)));
-    seen += len;
-  }
-  if (insert !== undefined) out.push(new Piece(insert[0], insert[1]));
-  return out;
+/** A version's tops as persisted: the order's and the view's. */
+export interface Roots {
+  readonly order: Child | undefined;
+  readonly view: Item | undefined;
 }
+
+const sameLeaf = (held: Leaf, made: Leaf): boolean =>
+  Values.bytes(held.key, made.key) === 0 && Values.bytes(held.bytes, made.bytes) === 0;
 
 export class Text {
-  readonly order: Order;
-  readonly view: View;
+  order: Order;
+  view: View;
   overrides: Override[] = [];
   marks: Mark[] = [];
+  /** The visible text, by visible rank. */
+  #content = new Rope();
+  /** Ordered and apart by more than `NEAR`. */
+  #stretches: Stretch[] = [];
 
   constructor(container: number) {
     this.order = new Order(container);
     this.view = new View(container);
   }
 
-  /** The same version, edited apart: pages are shared until either path-copies them. */
   clone(): Text {
     const out = new Text(this.order.container);
-    out.order.top = this.order.top;
-    out.view.top = this.view.top;
+    out.order = this.order.clone();
+    out.view = this.view.clone();
     out.overrides = [...this.overrides];
     out.marks = [...this.marks];
+    out.#content = this.#content.clone();
+    out.#stretches = this.#stretches.map((stretch) => ({ ...stretch }));
     return out;
   }
 
-  /** The text it renders: a whole-value read of the view. */
-  render(nodes: Nodes): string {
-    let out = "";
-    for (const leaf of this.view.all(nodes)) out += Piece.decode(leaf).text;
-    return out;
+  /** The text it renders: a whole-value read. */
+  render(): string {
+    return this.#content.toString();
   }
 
   /** The text's view root, `H(root, 0x01 ‖ tree(L))`. */
-  root(nodes: Nodes, hashes: Hashes): Uint8Array {
-    const tree = this.view.digest(nodes, hashes);
+  root(hashes: Hashes): Uint8Array {
+    this.project();
+    const tree = this.view.digest(hashes);
     return Digest.root(new Grammar().byte(TEXT).raw(tree));
   }
 
-  /** Splice the view at visible scalar `at`: `remove` scalars out, then `insert` in. */
-  #splice(
-    nodes: Nodes,
-    at: number,
-    remove: number,
-    insert: readonly [Id, string] | undefined,
-  ): void {
-    const total = this.view.weight;
-    const count = this.view.leaves;
-    let low = 0;
-    let high = 0;
+  /** Mark visible ranks `at..at + removed` replaced by `inserted` scalars. */
+  #touch(at: number, removed: number, inserted: number): void {
+    const end = at + removed;
+    const shift = inserted - removed;
+    const stretches = this.#stretches;
+    let first = 0;
+    let high = stretches.length;
+    while (first < high) {
+      const middle = (first + high) >>> 1;
+      if ((stretches[middle] as Stretch).hi + NEAR < at) first = middle + 1;
+      else high = middle;
+    }
+    let last = first;
+    const joined: Stretch = { lo: at, hi: end, delta: 0 };
+    for (;;) {
+      const stretch = stretches[last];
+      if (stretch === undefined || stretch.lo > end + NEAR) break;
+      joined.lo = Math.min(joined.lo, stretch.lo);
+      joined.hi = Math.max(joined.hi, stretch.hi);
+      joined.delta += stretch.delta;
+      last += 1;
+    }
+    joined.hi = Math.max(joined.hi + shift, 0);
+    joined.delta += shift;
+    for (let index = last; index < stretches.length; index++) {
+      const stretch = stretches[index] as Stretch;
+      stretch.lo = Math.max(stretch.lo + shift, 0);
+      stretch.hi = Math.max(stretch.hi + shift, 0);
+    }
+    stretches.splice(first, last - first, joined);
+  }
+
+  /**
+   * Regenerate the view over every stretch the order changed since: its canonical leaves, from the
+   * order's text, and the pages over them.
+   */
+  project(): void {
+    if (this.#stretches.length === 0) return;
+    const stretches = this.#stretches;
+    this.#stretches = [];
+    let left = 0;
+    for (const stretch of stretches) left += stretch.delta;
+    for (let index = stretches.length - 1; index >= 0; index--) {
+      const stretch = stretches[index] as Stretch;
+      left -= stretch.delta;
+      const low = Math.max(stretch.lo - left, 0);
+      const high = Math.max(stretch.hi - stretch.lo - stretch.delta, 0) + low;
+      this.#reproject(low, high, left, stretch.delta);
+    }
+  }
+
+  /**
+   * Replace the view's leaves around its ranks `low..high`, which the order now holds `delta`
+   * scalars more of, by the order's text there; `left` is what the stretches before it shifted the
+   * view by.
+   */
+  #reproject(low: number, high: number, left: number, delta: number): void {
+    const view = this.view;
+    const total = view.weight;
+    const count = view.leaves;
+    let first = 0;
+    let last = 0;
     if (count > 0) {
-      low = at > 0 ? (this.view.locate(nodes, at - 1)?.[0] ?? 0) : 0;
-      high =
-        at + remove < total ? (this.view.locate(nodes, at + remove)?.[0] ?? count - 1) : count - 1;
+      first = low > 0 ? (view.locate(low - 1)?.[0] ?? 0) : 0;
+      last = high < total ? (view.locate(high)?.[0] ?? count - 1) : count - 1;
     }
-    const from = count === 0 ? 0 : Math.max(low - 1, 0);
-    const to = count === 0 ? 0 : Math.min(high + 2, count);
-    // The leaves strictly between the one before the edit and the one at its end hold only scalars
-    // it removes: they leave whole, read for their weight alone.
-    const skips = high > low + 1;
-    const [before, held] = this.view.span(nodes, from, skips ? low + 1 : to);
-    const left = held.length;
-    let skipped = 0;
+    const from = count === 0 ? 0 : Math.max(first - 1, 0);
+    const to = count === 0 ? 0 : Math.min(last + 2, count);
+    // The leaves strictly between the one before the stretch and the one at its end hold only what
+    // it replaced: they leave whole, never read.
+    const skips = last > first + 1;
+    const [before, held] = view.span(from, skips ? first + 1 : to);
+    const kept = held.length;
+    let end = before;
+    for (const leaf of held) end += leaf.weight;
     if (skips) {
-      const [after, right] = this.view.span(nodes, high, to);
-      let kept = 0;
-      for (const leaf of held) kept += leaf.weight;
-      skipped = after - before - kept;
-      held.push(...right);
+      const [after, right] = view.span(last, to);
+      end = after;
+      for (const leaf of right) {
+        end += leaf.weight;
+        held.push(leaf);
+      }
     }
-    const pieces = held.map((leaf) => Piece.decode(leaf));
-    const leaves = Piece.leaves(edit(pieces, at - before, remove - skipped, insert));
-    // Leaves the edit left as they were keep their place: only the changed ones are replaced.
-    const same = (kept: Leaf | undefined, made: Leaf | undefined): boolean =>
-      kept !== undefined &&
-      made !== undefined &&
-      Values.bytes(kept.key, made.key) === 0 &&
-      Values.bytes(kept.bytes, made.bytes) === 0;
-    const right = held.length - left;
-    const leading = Math.min(skips ? left : held.length, leaves.length);
+    const start = Math.max(before + left, 0);
+    const stop = Math.max(end + left + delta, 0);
+    let rest = this.#content.slice(start, stop);
+    const pieces: Piece[] = [];
+    this.order.pieces(start, stop, (id, len) => {
+      const cut = unit(rest, len);
+      pieces.push(new Piece(id, rest.slice(0, cut)));
+      rest = rest.slice(cut);
+    });
+    const leaves = Piece.leaves(pieces);
+    // Leaves the stretch left as they were keep their place: only the changed ones are replaced.
+    const right = held.length - kept;
+    const leading = Math.min(skips ? kept : held.length, held.length, leaves.length);
     let beforeEdit = 0;
-    while (beforeEdit < leading && same(held[beforeEdit], leaves[beforeEdit])) beforeEdit += 1;
+    while (beforeEdit < leading && sameLeaf(held[beforeEdit] as Leaf, leaves[beforeEdit] as Leaf))
+      beforeEdit += 1;
     const trailing = Math.min(
       skips ? right : held.length,
       held.length - beforeEdit,
@@ -288,55 +352,90 @@ export class Text {
     let afterEdit = 0;
     while (
       afterEdit < trailing &&
-      same(held[held.length - 1 - afterEdit], leaves[leaves.length - 1 - afterEdit])
+      sameLeaf(
+        held[held.length - 1 - afterEdit] as Leaf,
+        leaves[leaves.length - 1 - afterEdit] as Leaf,
+      )
     )
       afterEdit += 1;
-    this.view.replace(
-      nodes,
+    view.replace(
       from + beforeEdit,
       to - afterEdit,
       leaves.slice(beforeEdit, leaves.length - afterEdit),
     );
   }
 
-  /** Apply another writer's canonical op: an insert right after its left, a delete interval. */
-  /** `owner` is the writer a Head entry was written for, whose own its items are. */
-  apply(nodes: Nodes, op: TextOp, tag: Tag, owner: Writer | undefined): void {
+  /** Write the order's and the view's nodes changed since as pages: the version's tops. */
+  persist(nodes: Nodes, hashes: Hashes): Roots {
+    this.project();
+    return { order: this.order.persist(nodes), view: this.view.persist(nodes, hashes) };
+  }
+
+  /** The text a version's tops name, read whole from its pages, with the container's overrides and marks. */
+  static open(
+    container: number,
+    nodes: Nodes,
+    roots: Roots,
+    overrides: Override[],
+    marks: Mark[],
+  ): Text {
+    const text = new Text(container);
+    text.order = Order.open(container, nodes, roots.order);
+    text.view = View.open(container, nodes, roots.view);
+    text.overrides = overrides;
+    text.marks = marks;
+    for (const leaf of text.view.all()) {
+      const piece = Piece.decode(leaf);
+      text.#content.insert(text.#content.length, piece.text, leaf.weight);
+    }
+    return text;
+  }
+
+  /**
+   * Apply another writer's canonical op: an insert right after its left, a delete interval. `owner`
+   * is the writer a Head entry was written for, whose own its items are.
+   */
+  apply(op: TextOp, tag: Tag, owner: Writer | undefined): void {
     if (op.kind === "delete") {
-      this.#delete(nodes, op.interval, tag);
+      const [low, high] = this.#ends(op.interval.first, op.interval.last);
+      this.#delete(low, high, tag);
       return;
     }
-    let at = 0;
-    let depth = 0;
-    let rank = 0;
+    let spot: Spot | undefined;
     if (op.left !== undefined) {
-      const spot = this.order.locate(nodes, op.left);
+      spot = this.order.locate(op.left);
       if (spot === undefined)
         throw new EmbeddedInvariantError("sequence: an insert after an id the text does not hold");
       if (!spot.run.visible)
         throw new EmbeddedInvariantError("sequence: an insert after a scalar that does not render");
-      at = spot.total + 1;
-      depth = spot.depth + 1;
-      rank = spot.visible + 1;
     }
+    const depth = spot === undefined ? 0 : spot.depth + 1;
+    const rank = spot === undefined ? 0 : spot.visible + 1;
     const len = scalars(op.text);
     const run = new Run(op.first, len, op.left, depth, tag);
     if (owner !== undefined && !owner.equals(op.first.writer)) run.held().owner = owner;
-    this.order.insert(nodes, at, [run]);
-    this.#splice(nodes, rank, 0, [op.first, op.text]);
+    this.order.insertAfter(spot, run);
+    this.#content.insert(rank, op.text, len);
+    this.#touch(rank, 0, len);
   }
 
-  #delete(nodes: Nodes, interval: Interval, tag: Tag): readonly [number, number] {
-    const low = this.order.locate(nodes, interval.first);
-    const high = this.order.locate(nodes, interval.last);
+  #ends(first: Id, last: Id): readonly [Spot, Spot] {
+    const low = this.order.locate(first);
+    const high = this.order.locate(last);
     if (low === undefined || high === undefined)
       throw new EmbeddedInvariantError("sequence: a delete of an id the text does not hold");
+    return [low, high];
+  }
+
+  /** Take out the items from `low` through `high`, two reads of this version. */
+  #delete(low: Spot, high: Spot, tag: Tag): readonly [number, number] {
     const from = low.visible;
-    const to = this.order.visibleBefore(nodes, high.total + 1);
+    const to = high.visible + (high.run.visible ? 1 : 0);
     if (!low.run.visible || !high.run.visible || to <= from)
       throw new EmbeddedInvariantError("sequence: a delete interval whose ends do not render");
-    this.order.tag(nodes, low.total, high.total + 1, new Lazy(tag));
-    this.#splice(nodes, from, to - from, undefined);
+    this.order.tag(low.total, high.total + 1, new Lazy(tag));
+    this.#content.remove(from, to);
+    this.#touch(from, to - from, 0);
     return [from, to - from];
   }
 
@@ -344,69 +443,94 @@ export class Text {
    * Place a record's edit on `placing.writer`'s branch at the head (or on a `B` it folds into): the
    * canonical ops it becomes, numbered on from `op.next`.
    */
-  place(nodes: Nodes, edit: TextEdit, placing: Placing, op: { next: number }): Placed[] {
-    return edit.kind === "insert"
-      ? this.#insert(nodes, edit.left, edit.right, edit.first, edit.text, placing, op)
-      : this.#select(nodes, edit.range, placing, op);
+  place(edit: TextEdit, placing: Placing, op: { next: number }): Placed[] {
+    if (edit.kind === "delete") {
+      const ends = this.#ends(edit.range.first, edit.range.last);
+      return this.#select(edit.range, ends, placing, op);
+    }
+    const frame = Frame.of(this.order, placing.writer, this.overrides);
+    const spot = (id: Id | undefined): Spot | undefined => {
+      if (id === undefined) return undefined;
+      const found = this.order.locate(id);
+      if (found === undefined)
+        throw new EmbeddedInvariantError("sequence: an origin the order does not hold");
+      return found;
+    };
+    const left = spot(edit.left);
+    const right = spot(edit.right);
+    return this.#insert(frame, left, right, edit.first, edit.text, placing, op);
   }
 
+  /**
+   * Place an insert whose origins stand at `left` and `right`: the cursors a read of this version
+   * took, which integration and the insert both work from.
+   */
   #insert(
-    nodes: Nodes,
-    left: Id | undefined,
-    right: Id | undefined,
+    frame: Frame,
+    left: Spot | undefined,
+    right: Spot | undefined,
     first: Id,
     text: string,
     placing: Placing,
     op: { next: number },
   ): Placed[] {
-    const frame = Frame.of(this.order, nodes, placing.writer, this.overrides);
-    const placement = new Integrate(this.order, nodes, frame, placing.base).place(left, right);
+    const placement = new Integrate(this.order, frame, placing.base).place(left, right);
     const tag = new Tag(placing.seq, op.next);
     op.next += 1;
     const len = scalars(text);
-    const run = new Run(first, len, placement.canon, placement.depth, tag);
+    const canon = placement.cursor?.id;
+    const run = new Run(first, len, canon, placement.depth, tag);
     if (placing.own && !first.writer.equals(placing.writer)) run.held().owner = placing.writer;
-    if (placing.own && !same(placement.pred, placement.canon)) {
+    if (placing.own && !same(placement.pred, canon)) {
       const under: Under =
         placement.pred === undefined ? { kind: "start" } : { kind: "after", id: placement.pred };
       run.held().under = under;
       this.overrides.push({ writer: placing.writer, first, under, placed: tag });
     }
     const under = run.under;
-    this.order.insert(nodes, placement.at, [run]);
-    this.#splice(nodes, placement.rank, 0, [first, text]);
+    const at = placement.cursor === undefined ? 0 : placement.cursor.total + 1;
+    this.order.insertAfter(placement.cursor, run);
+    this.#content.insert(placement.rank, text, len);
+    this.#touch(placement.rank, 0, len);
     if (placing.names)
-      this.#name(nodes, placement.at, len, placement.rank, [left, right], under, placing.seq);
-    return [
-      {
-        op: { kind: "insert", left: placement.canon, first, text },
-        rank: placement.rank,
-        len,
-      },
-    ];
+      this.#name(at, len, placement.rank, [left?.id, right?.id], under, placing.seq);
+    return [{ op: { kind: "insert", left: canon, first, text }, rank: placement.rank, len }];
   }
 
-  /** A delete's range, expanded into the intervals it takes out here. */
-  #select(nodes: Nodes, range: Range, placing: Placing, op: { next: number }): Placed[] {
-    const frame = Frame.of(this.order, nodes, placing.writer, this.overrides);
-    const resolve = new Resolve(this.order, nodes, placing.writer, placing.base);
-    const passed = placing.own ? resolve.passed(frame, range.first, range.last) : [];
-    const intervals = resolve.intervals(frame, range.first, range.last);
+  /** A delete's range, its ends standing at `ends`, expanded into the intervals it takes out here. */
+  #select(
+    range: Range,
+    ends: readonly [Spot, Spot],
+    placing: Placing,
+    op: { next: number },
+  ): Placed[] {
+    const frame = Frame.of(this.order, placing.writer, this.overrides);
+    const resolve = new Resolve(this.order, placing.writer, placing.base);
+    const passed = placing.own ? resolve.passed(frame, ends[0], ends[1]) : [];
+    const intervals = resolve.intervals(frame, ends[0], ends[1]);
     if (passed.length > 0) {
       const writer = placing.writer;
       const seq = placing.seq;
       for (const [from, to] of passed)
-        this.order.update(nodes, from, to, (run) => {
+        this.order.update(from, to, (run) => {
           const extra = run.held();
           extra.authored = [...extra.authored, [writer, seq]];
         });
       this.marks.push({ writer, seq, first: range.first, last: range.last });
     }
     const out: Placed[] = [];
+    let held = passed.length === 0 && intervals.length === 1 ? ends : undefined;
     for (const interval of intervals) {
       const tag = new Tag(placing.seq, op.next);
       op.next += 1;
-      const [rank, len] = this.#delete(nodes, interval, tag);
+      // The range's own ends stand where the read found them until a write moves them.
+      const read = held;
+      held = undefined;
+      const [low, high] =
+        read !== undefined && read[0].id.equals(interval.first) && read[1].id.equals(interval.last)
+          ? read
+          : this.#ends(interval.first, interval.last);
+      const [rank, len] = this.#delete(low, high, tag);
       out.push({ op: { kind: "delete", interval }, rank, len });
     }
     return out;
@@ -418,7 +542,6 @@ export class Text {
    * is one lazy raise.
    */
   #name(
-    nodes: Nodes,
     at: number,
     len: number,
     rank: number,
@@ -428,14 +551,14 @@ export class Text {
   ): void {
     const raise = new Lazy(undefined, undefined, seq);
     const gap = at + len;
-    const next = this.order.seekVisible(nodes, rank + len)?.total ?? this.order.total;
-    if (next > gap) this.order.tag(nodes, gap, next, raise);
+    const next = this.order.seekVisible(rank + len)?.total ?? this.order.total;
+    if (next > gap) this.order.tag(gap, next, raise);
     const named: Id[] = [];
     for (const id of origins) if (id !== undefined) named.push(id);
     if (under?.kind === "after") named.push(under.id);
     for (const id of named) {
-      const spot = this.order.locate(nodes, id);
-      if (spot !== undefined) this.order.tag(nodes, spot.total, spot.total + 1, raise);
+      const spot = this.order.locate(id);
+      if (spot !== undefined) this.order.tag(spot.total, spot.total + 1, raise);
     }
   }
 
@@ -443,46 +566,31 @@ export class Text {
    * Resolve a record's positional changes on this `B` (its writer's branch at `base`, its in-flight
    * records folded), applying each as it goes: the record's edits.
    */
-  resolve(nodes: Nodes, changes: readonly Change[], placing: Placing, mint: Mint): TextEdit[] {
+  resolve(changes: readonly Change[], placing: Placing, mint: Mint): TextEdit[] {
     const out: TextEdit[] = [];
     const op = { next: 0 };
-    changes.forEach((change, frame) => {
-      let made: TextEdit;
+    changes.forEach((change, index) => {
       if (change.kind === "insert") {
         if (change.text === "") return;
-        const branch = Frame.of(this.order, nodes, placing.writer, this.overrides);
-        const [left, right] = new Resolve(this.order, nodes, placing.writer, placing.base).gap(
-          branch,
+        const frame = Frame.of(this.order, placing.writer, this.overrides);
+        const [left, right] = new Resolve(this.order, placing.writer, placing.base).gap(
+          frame,
           change.rank,
         );
-        const len = scalars(change.text);
-        made = { kind: "insert", left, right, first: mint.take(len), text: change.text };
+        const first = mint.take(scalars(change.text));
+        this.#insert(frame, left, right, first, change.text, placing, op);
+        out.push({ kind: "insert", left: left?.id, right: right?.id, first, text: change.text });
       } else if (change.kind === "delete") {
         if (change.len === 0) return;
-        const [first, last] = new Resolve(this.order, nodes, placing.writer, placing.base).range(
+        const ends = new Resolve(this.order, placing.writer, placing.base).range(
           change.rank,
           change.len,
         );
-        made = { kind: "delete", range: { first, last, frame } };
+        const range = { first: ends[0].id, last: ends[1].id, frame: index };
+        this.#select(range, ends, placing, op);
+        out.push({ kind: "delete", range });
       } else throw new EmbeddedInvalidArgumentError("a change a text does not take");
-      this.place(nodes, made, placing, op);
-      out.push(made);
     });
-    return out;
-  }
-
-  /** This version whole, in a store of its own: what a push reads as `B`'s start. */
-  load(nodes: Nodes): Memory {
-    const out = new Memory();
-    const pages: (readonly [Key, Page])[] = [];
-    this.order.nodes(nodes, pages);
-    this.view.nodes(nodes, pages);
-    for (const [key, page] of pages) {
-      if (page.tree === "order" && page.body.kind === "leaf")
-        for (const run of page.body.runs)
-          out.index(this.order.container, run.first, run.len, key.position);
-      out.adopt(key, page);
-    }
     return out;
   }
 

@@ -15,19 +15,18 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Id, Writer } from "../id";
 import type { Frame } from "./frame";
 import type { Order, Spot } from "./order";
-import type { Nodes } from "./store";
 import { Tag } from "./tag";
 
 /**
- * Where an insert lands: the shared position it goes to (right after its visible left), the
- * visible items before it, its visible left (`canon`, its shared parent) and the item before it in
- * its author's branch (`pred`, an override's target when it is not `canon`).
+ * Where an insert lands: right after its visible left (`cursor`, its shared parent, where the
+ * order inserts it; the container's start when none), the visible items before it, its depth, and
+ * the item before it in its author's branch (`pred`, an override's target when it is not the
+ * visible left).
  */
 export interface Placement {
-  readonly at: number;
+  readonly cursor: Spot | undefined;
   readonly rank: number;
   readonly depth: number;
-  readonly canon: Id | undefined;
   readonly pred: Id | undefined;
   /** Items the scan compared with. */
   readonly scanned: number;
@@ -53,7 +52,6 @@ export class Integrate {
 
   constructor(
     readonly order: Order,
-    readonly nodes: Nodes,
     readonly frame: Frame,
     readonly base: number,
   ) {}
@@ -67,7 +65,7 @@ export class Integrate {
   }
 
   #spot(id: Id): Spot {
-    const spot = this.order.locate(this.nodes, id);
+    const spot = this.order.locate(id);
     if (spot === undefined)
       throw new EmbeddedInvariantError("sequence: an origin the order does not hold");
     return spot;
@@ -83,29 +81,27 @@ export class Integrate {
    */
   #right(at: number, spot: Spot): number {
     const total = this.frame.total;
-    let end = this.frame.end(this.order, this.nodes, at, spot.depth);
+    let end = this.frame.end(this.order, at, spot.depth);
     while (end < total) {
-      const next = this.frame.seek(this.order, this.nodes, end);
+      const next = this.frame.seek(this.order, end);
       if (next === undefined)
         throw new EmbeddedInvariantError("sequence: a branch position past the order");
       if (Tag.compare(next.tag, spot.tag) <= 0) break;
-      end = this.frame.end(this.order, this.nodes, end, next.depth);
+      end = this.frame.end(this.order, end, next.depth);
     }
-    return this.frame.undropped(this.order, this.nodes, end);
+    return this.frame.undropped(this.order, end);
   }
 
-  /** Integrate an insert whose record resolved `left` and `right`. */
-  place(left: Id | undefined, right: Id | undefined): Placement {
+  /** Integrate an insert whose record resolved origins stand at `left` and `right`. */
+  place(leftSpot: Spot | undefined, right: Spot | undefined): Placement {
     const total = this.frame.total;
-    const leftSpot = left === undefined ? undefined : this.#spot(left);
     const myLeft = leftSpot === undefined ? undefined : this.frame.branch(leftSpot.total);
     const start = myLeft === undefined ? 0 : myLeft + 1;
     let rightAt = total;
     if (right !== undefined) {
-      const spot = this.#spot(right);
+      const spot = right;
       const raw = this.frame.branch(spot.total);
-      rightAt =
-        spot.run.dropped === undefined ? raw : this.frame.undropped(this.order, this.nodes, raw);
+      rightAt = spot.run.dropped === undefined ? raw : this.frame.undropped(this.order, raw);
     }
     const mine = myLeft ?? -1;
     let dest = start;
@@ -116,14 +112,11 @@ export class Integrate {
     for (;;) {
       if (!scanning) dest = passed;
       if (at >= total || at === rightAt) break;
-      const spot = this.frame.seek(this.order, this.nodes, at);
+      const spot = this.frame.seek(this.order, at);
       if (spot === undefined)
         throw new EmbeddedInvariantError("sequence: a branch position past the order");
       if (this.#absent(spot)) {
-        at = Math.min(
-          this.frame.present(this.order, this.nodes, at, this.base),
-          Math.max(rightAt, at + 1),
-        );
+        at = Math.min(this.frame.present(this.order, at, this.base), Math.max(rightAt, at + 1));
         continue;
       }
       if (this.#known(spot)) break;
@@ -143,26 +136,25 @@ export class Integrate {
     let pred: Spot | undefined;
     if (dest === 0) pred = undefined;
     else if (dest === start && leftSpot !== undefined) pred = leftSpot;
-    else pred = this.order.seek(this.nodes, this.frame.unbranch(dest - 1));
+    else pred = this.order.seek(this.frame.unbranch(dest - 1));
     let rank: number;
     let canon: Spot | undefined;
     if (pred?.run.visible === true) {
       rank = pred.visible + 1;
       canon = pred;
     } else {
-      rank = this.frame.visibleBefore(this.order, this.nodes, dest);
+      rank = this.frame.visibleBefore(this.order, dest);
       if (rank > 0) {
-        canon = this.order.seekVisible(this.nodes, rank - 1);
+        canon = this.order.seekVisible(rank - 1);
         if (canon === undefined)
           throw new EmbeddedInvariantError("sequence: a visible rank past the order");
       }
     }
     return {
-      at: canon === undefined ? 0 : canon.total + 1,
       rank,
       depth: canon === undefined ? 0 : canon.depth + 1,
-      canon: canon?.id,
       pred: pred?.id,
+      cursor: canon,
       scanned,
     };
   }

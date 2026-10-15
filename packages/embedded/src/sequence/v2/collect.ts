@@ -9,27 +9,26 @@
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Id, Writer } from "../id";
 import type { Order } from "./order";
-import type { Nodes } from "./store";
 import { Lazy } from "./summary";
 import type { Text } from "./text";
 
 export class Collect {
   /** Drop ids `first..first + len` at head seq `seq`: absent from every view standing past it. */
-  static drop(this: void, order: Order, nodes: Nodes, first: Id, len: number, seq: number): void {
-    const spot = order.locate(nodes, first);
+  static drop(this: void, order: Order, first: Id, len: number, seq: number): void {
+    const spot = order.locate(first);
     if (spot === undefined)
       throw new EmbeddedInvariantError("sequence: a drop of an id the order does not hold");
     let left = len;
     let at = spot.total;
     while (left > 0) {
-      const held = order.seek(nodes, at);
+      const held = order.seek(at);
       if (held === undefined) throw new EmbeddedInvariantError("sequence: a drop past the order");
       if (!held.id.equals(first.add(len - left)))
         throw new EmbeddedInvariantError(
           "sequence: a dropped run that is not consecutive in the order",
         );
       const count = Math.min(held.run.len - held.offset, left);
-      order.update(nodes, at, at + count, (run) => {
+      order.update(at, at + count, (run) => {
         run.dropped = seq;
       });
       at += count;
@@ -42,25 +41,24 @@ export class Collect {
    * the items they parent take their place under their parent, their subtree rises by as many
    * levels, and they leave. Origins naming them stay as they were.
    */
-  static purge(this: void, order: Order, nodes: Nodes, first: Id, len: number): void {
-    const spot = order.locate(nodes, first);
+  static purge(this: void, order: Order, first: Id, len: number): void {
+    const spot = order.locate(first);
     if (spot === undefined)
       throw new EmbeddedInvariantError("sequence: a purge of an id the order does not hold");
     if (spot.run.len - spot.offset < len || spot.run.dropped === undefined)
       throw new EmbeddedInvariantError("sequence: a purge of items that are not one dropped run");
     const start = spot.total;
     const count = len;
-    const ending = order.end(nodes, spot);
+    const ending = order.end(spot);
     const parent = spot.parent;
     const depth = spot.depth;
     if (start + count < ending)
-      order.tag(nodes, start + count, ending, new Lazy(undefined, undefined, 0, -len));
-    order.remove(nodes, start, start + count);
+      order.tag(start + count, ending, new Lazy(undefined, undefined, 0, -len));
+    order.remove(start, start + count);
     const end = ending - count;
     let at = start;
     while (at < end) {
       const found = order.find(
-        nodes,
         at,
         end,
         (summary) => summary.depth <= depth,
@@ -68,25 +66,25 @@ export class Collect {
         true,
       );
       if (found === undefined) break;
-      order.update(nodes, found, found + 1, (run) => {
+      order.update(found, found + 1, (run) => {
         run.parent = parent;
       });
-      const child = order.seek(nodes, found);
+      const child = order.seek(found);
       if (child === undefined)
         throw new EmbeddedInvariantError("sequence: a purged run's child past the order");
-      at = order.end(nodes, child);
+      at = order.end(child);
     }
   }
 
   /** Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5). */
-  static expire(this: void, text: Text, nodes: Nodes, writer: Writer, pin: number): number {
+  static expire(this: void, text: Text, writer: Writer, pin: number): number {
     let gone = 0;
     const kept = [];
     for (const held of text.overrides) {
       if (held.writer.equals(writer) && held.placed.seq <= pin) {
-        const spot = text.order.locate(nodes, held.first);
+        const spot = text.order.locate(held.first);
         if (spot !== undefined)
-          text.order.update(nodes, spot.total, spot.total + 1, (run) => {
+          text.order.update(spot.total, spot.total + 1, (run) => {
             if (run.extra !== undefined) run.extra.under = undefined;
             run.settle();
           });
@@ -97,10 +95,10 @@ export class Collect {
     const marks = [];
     for (const mark of text.marks) {
       if (mark.writer.equals(writer) && mark.seq <= pin) {
-        const low = text.order.locate(nodes, mark.first);
-        const high = text.order.locate(nodes, mark.last);
+        const low = text.order.locate(mark.first);
+        const high = text.order.locate(mark.last);
         if (low !== undefined && high !== undefined)
-          text.order.update(nodes, low.total, high.total + 1, (run) => {
+          text.order.update(low.total, high.total + 1, (run) => {
             if (run.extra !== undefined)
               run.extra.authored = run.extra.authored.filter(
                 ([author, seq]) => !(author.equals(mark.writer) && seq === mark.seq),

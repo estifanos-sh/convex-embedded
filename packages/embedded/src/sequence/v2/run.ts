@@ -52,8 +52,13 @@ export class Run {
    * each at the first's op; otherwise every item was placed by the first's.
    */
   stride = false;
-  /** The first entry that took the placement out. */
+  /** The first entry that took the first item out. */
   deleted: Tag | undefined;
+  /**
+   * How each later item's delete seq steps from the one before (−1, 0 or 1), at the first's op: a
+   * run deleted backwards or forwards a scalar an entry stays one run.
+   */
+  slope = 0;
   /** The head seq the drop that took the run out of every view was appended at. */
   dropped: number | undefined;
   /** The newest seq a placement made the run readable at (§8.3). */
@@ -76,6 +81,7 @@ export class Run {
     const out = new Run(this.first, this.len, this.parent, this.depth, this.placed);
     out.stride = this.stride;
     out.deleted = this.deleted;
+    out.slope = this.slope;
     out.dropped = this.dropped;
     out.named = this.named;
     out.extra = this.extra?.clone();
@@ -151,7 +157,8 @@ export class Run {
       this.tag(at),
     );
     tail.stride = this.stride;
-    tail.deleted = this.deleted;
+    tail.deleted = this.deletedAt(at);
+    tail.slope = this.slope;
     tail.dropped = this.dropped;
     tail.named = this.named;
     const extra = this.extra;
@@ -180,9 +187,61 @@ export class Run {
     );
   }
 
+  /** The tag that took the item at `offset` out. */
+  deletedAt(offset: number): Tag | undefined {
+    const tag = this.deleted;
+    return tag === undefined
+      ? undefined
+      : new Tag(Math.max(tag.seq + this.slope * offset, 0), tag.op);
+  }
+
+  /** The newest seq that took an item out, 0 when none did. */
+  get removed(): number {
+    return this.deletedAt(this.slope > 0 ? this.len - 1 : 0)?.seq ?? 0;
+  }
+
+  /** The offsets `from..to` of the items taken out after `base`. */
+  deletedAfter(base: number): readonly [number, number] | undefined {
+    const tag = this.deleted;
+    if (tag === undefined) return undefined;
+    const count = (seq: number): number => Math.min(seq, this.len);
+    if (this.slope === 0) return tag.seq > base ? [0, this.len] : undefined;
+    if (this.slope === 1) {
+      const from = count(Math.max(base + 1 - tag.seq, 0));
+      return from < this.len ? [from, this.len] : undefined;
+    }
+    const to = count(Math.max(tag.seq - base, 0));
+    return to > 0 ? [0, to] : undefined;
+  }
+
+  /**
+   * The slope the deletes of this run and `next` share as one run, when they do: −1, 0 or 1, read
+   * whole before it is kept, so no difference passes for one in range.
+   */
+  #sloped(next: Run): number | undefined {
+    const first = this.deleted;
+    const then = next.deleted;
+    if (first === undefined || then === undefined)
+      return first === undefined && then === undefined ? 0 : undefined;
+    let slope: number;
+    if (this.len > 1) slope = this.slope;
+    else if (next.len > 1) slope = next.slope;
+    else slope = then.seq - first.seq;
+    if (slope < -1 || slope > 1) return undefined;
+    const reach = first.seq + slope * this.len;
+    return then.op === first.op &&
+      then.seq === reach &&
+      (next.len === 1 || next.slope === slope) &&
+      (this.len === 1 || this.slope === slope)
+      ? slope
+      : undefined;
+  }
+
   /** The run `next` joined onto this one. */
   absorb(next: Run): void {
     this.stride = this.stride || next.stride || !next.placed.equals(this.placed);
+    const slope = this.#sloped(next);
+    if (slope !== undefined) this.slope = slope;
     this.len += next.len;
   }
 
@@ -194,7 +253,7 @@ export class Run {
       last.equals(next.parent) &&
       next.depth === this.depth + this.len &&
       this.#continues(next) &&
-      same(next.deleted, this.deleted) &&
+      this.#sloped(next) !== undefined &&
       next.dropped === this.dropped &&
       next.named === this.named &&
       this.extra?.item === undefined &&
@@ -218,7 +277,10 @@ export class Run {
     Codec.optId(out, this.parent);
     this.placed.write(out);
     out.bool(this.stride);
-    Codec.option(out, this.deleted, (held) => held.write(out));
+    Codec.option(out, this.deleted, (held) => {
+      held.write(out);
+      out.byte(this.slope === 0 ? 0 : this.slope === 1 ? 1 : 2);
+    });
     Codec.option(out, this.dropped, (held) => out.count(held));
     out.count(this.named);
     Codec.option(out, this.extra, (extra) => {
@@ -247,7 +309,14 @@ export class Run {
     run.parent = Codec.readOptId(reader);
     run.placed = Tag.read(reader);
     run.stride = reader.bool();
-    run.deleted = Codec.readOption(reader, () => Tag.read(reader));
+    let slope = 0;
+    run.deleted = Codec.readOption(reader, () => {
+      const tag = Tag.read(reader);
+      const held = reader.tag(3);
+      slope = held === 0 ? 0 : held === 1 ? 1 : -1;
+      return tag;
+    });
+    run.slope = slope;
     run.dropped = Codec.readOption(reader, () => Codec.number(reader, "a drop seq"));
     run.named = Codec.number(reader, "a named seq");
     run.extra = Codec.readOption(reader, () => {

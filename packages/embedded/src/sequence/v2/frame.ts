@@ -12,7 +12,8 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Id, Writer } from "../id";
 import { Integrate } from "./integrate";
 import type { Order, Spot } from "./order";
-import type { Nodes } from "./store";
+import type { Run } from "./run";
+import type { Summary } from "./summary";
 import { DEEPEST } from "./summary";
 import { Tag, type Under } from "./tag";
 
@@ -80,20 +81,21 @@ export class Frame {
   ) {}
 
   /** `writer`'s branch of `order`, from the container's overrides. */
-  static of(order: Order, nodes: Nodes, writer: Writer, overrides: readonly Override[]): Frame {
+  static of(order: Order, writer: Writer, overrides: readonly Override[]): Frame {
     const total = order.total;
+    if (!overrides.some((held) => held.writer.equals(writer))) return Frame.shared(writer, total);
     const blocks: Block[] = [];
     const unders: Placement[] = [];
     for (const held of overrides) {
       if (!held.writer.equals(writer)) continue;
-      const spot = order.locate(nodes, held.first);
+      const spot = order.locate(held.first);
       if (spot === undefined)
         throw new EmbeddedInvariantError("sequence: an override of a run the order does not hold");
-      const end = order.end(nodes, spot);
+      const end = order.end(spot);
       let at = -1;
       let depth = -1;
       if (held.under.kind === "after") {
-        const under = order.locate(nodes, held.under.id);
+        const under = order.locate(held.under.id);
         if (under === undefined)
           throw new EmbeddedInvariantError(
             "sequence: an override under a placement the order does not hold",
@@ -104,7 +106,6 @@ export class Frame {
       unders.push([at, depth, blocks.length]);
       blocks.push({ start: spot.total, end, depth: spot.depth, placed: held.placed });
     }
-    if (blocks.length === 0) return Frame.shared(writer, total);
     const placed = (index: number): Tag => blocks[index]?.placed ?? new Tag(0, 0);
     unders.sort((a, b) => a[0] - b[0] || Tag.compare(placed(b[2]), placed(a[2])));
     const events: (readonly [number, Event])[] = [];
@@ -128,6 +129,18 @@ export class Frame {
   /** The shared order as a branch with no overrides. */
   static shared(writer: Writer, total: number): Frame {
     return new Frame(writer, total, [{ from: 0, to: total, at: 0, shift: 0 }], [0]);
+  }
+
+  /** Whether the branch is the shared order itself: no override of its writer stands. */
+  get identity(): boolean {
+    const [segment, ...rest] = this.segments;
+    return (
+      segment !== undefined &&
+      rest.length === 0 &&
+      segment.from === 0 &&
+      segment.at === 0 &&
+      segment.shift === 0
+    );
   }
 
   #byShared(position: number): Segment | undefined {
@@ -160,11 +173,11 @@ export class Frame {
   }
 
   /** The item at branch position `position`, its depth that of the branch. */
-  seek(order: Order, nodes: Nodes, position: number): Spot | undefined {
+  seek(order: Order, position: number): Spot | undefined {
     const index = this.#byBranch(position);
     const segment = index === undefined ? undefined : this.segments[index];
     if (segment === undefined) return undefined;
-    const spot = order.seek(nodes, segment.from + position - segment.at);
+    const spot = order.seek(segment.from + position - segment.at);
     if (spot !== undefined) spot.run.depth = shifted(spot.run.depth, segment.shift);
     return spot;
   }
@@ -202,10 +215,9 @@ export class Frame {
   }
 
   /** FIX 2's read-through, in branch order. */
-  undropped(order: Order, nodes: Nodes, from: number): number {
+  undropped(order: Order, from: number): number {
     return this.#first(from, (start, end) =>
       order.find(
-        nodes,
         start,
         end,
         (summary) => summary.undropped > 0,
@@ -219,10 +231,9 @@ export class Frame {
    * The first branch position at or after `from` that a record at `base` holds: one no drop at or
    * before `base` took out.
    */
-  present(order: Order, nodes: Nodes, from: number, base: number): number {
+  present(order: Order, from: number, base: number): number {
     return this.#first(from, (start, end) =>
       order.find(
-        nodes,
         start,
         end,
         (summary) => summary.undropped > 0 || !Integrate.absent(summary.dropped, base),
@@ -233,19 +244,47 @@ export class Frame {
   }
 
   /**
+   * `present` from the item after `left` in the branch: the search starts at `left`'s cursor where
+   * the branch continues it in the shared order.
+   */
+  presentAfter(order: Order, left: Spot, base: number): number {
+    const test = (summary: Summary): boolean =>
+      summary.undropped > 0 || !Integrate.absent(summary.dropped, base);
+    const hit = (run: Run): boolean => !Integrate.absent(run.dropped, base);
+    let cursor: Spot | undefined = left;
+    return this.#first(this.branch(left.total) + 1, (start, end) => {
+      const held = cursor;
+      cursor = undefined;
+      return held !== undefined && held.total + 1 === start
+        ? order.findFrom(held, end, test, hit)
+        : order.find(start, end, test, hit, false);
+    });
+  }
+
+  /** `seek` of a branch position past `left`, read off `left`'s cursor where it can be. */
+  seekAfter(order: Order, position: number, left: Spot): Spot | undefined {
+    const index = this.#byBranch(position);
+    const segment = index === undefined ? undefined : this.segments[index];
+    if (segment === undefined) return undefined;
+    const shared = segment.from + position - segment.at;
+    const spot = shared > left.total ? order.seekFrom(left, shared) : order.seek(shared);
+    if (spot !== undefined) spot.run.depth = shifted(spot.run.depth, segment.shift);
+    return spot;
+  }
+
+  /**
    * The end of the branch subtree of the item at branch position `from`, at branch depth `depth`:
    * the first item after it no deeper.
    */
-  end(order: Order, nodes: Nodes, from: number, depth: number): number {
+  end(order: Order, from: number, depth: number): number {
     if (from + 1 >= this.total) return this.total;
     return this.#first(from + 1, (start, end, shift) => {
       const limit = depth - shift;
       if (limit < 0 || limit > DEEPEST) return undefined;
-      const spot = order.seek(nodes, start);
+      const spot = order.seek(start);
       if (spot !== undefined && spot.offset > 0) {
         if (spot.depth <= limit) return start;
         return order.find(
-          nodes,
           start + 1,
           end,
           (summary) => summary.depth <= limit,
@@ -254,7 +293,6 @@ export class Frame {
         );
       }
       return order.find(
-        nodes,
         start,
         end,
         (summary) => summary.depth <= limit,
@@ -265,17 +303,18 @@ export class Frame {
   }
 
   /**
-   * Visible items before branch position `position`. The branches show one visible order, so this
-   * is also the shared visible rank of the first visible item at or after it.
+   * Visible items before branch position `position`: those of the segments laid out before it. An
+   * override moves its run's items, visible ones included, so a branch's count can part from the
+   * shared order's.
    */
-  visibleBefore(order: Order, nodes: Nodes, position: number): number {
+  visibleBefore(order: Order, position: number): number {
     let out = 0;
     for (const segment of this.segments) {
       const len = segment.to - segment.from;
       if (segment.at >= position) break;
       const to = segment.from + Math.min(position - segment.at, len);
-      const from = segment.from === 0 ? 0 : order.visibleBefore(nodes, segment.from);
-      out += order.visibleBefore(nodes, to) - from;
+      const from = segment.from === 0 ? 0 : order.visibleBefore(segment.from);
+      out += order.visibleBefore(to) - from;
     }
     return out;
   }

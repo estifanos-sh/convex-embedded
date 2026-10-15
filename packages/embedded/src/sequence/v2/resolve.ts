@@ -11,7 +11,6 @@ import type { Id, Writer } from "../id";
 import type { Frame } from "./frame";
 import { FOLD } from "./integrate";
 import type { Order, Spot } from "./order";
-import type { Nodes } from "./store";
 
 /**
  * A selection as a record carries it: its first and last identities, and the index of the edit it
@@ -33,49 +32,40 @@ export interface Interval {
 export class Resolve {
   constructor(
     readonly order: Order,
-    readonly nodes: Nodes,
     readonly writer: Writer,
     readonly base: number,
   ) {}
-
-  #spot(id: Id): Spot {
-    const spot = this.order.locate(this.nodes, id);
-    if (spot === undefined)
-      throw new EmbeddedInvariantError("sequence: a range end the order does not hold");
-    return spot;
-  }
 
   /**
    * The origins of an insert at visible rank `rank` on `frame`: the visible item before it, and the
    * item after that in the branch, tombstones included, that the base holds.
    */
-  gap(frame: Frame, rank: number): readonly [Id | undefined, Id | undefined] {
-    let left: Id | undefined;
-    let from = 0;
-    if (rank > 0) {
-      const spot = this.order.seekVisible(this.nodes, rank - 1);
-      if (spot === undefined)
-        throw new EmbeddedInvariantError("sequence: an insert past the visible end");
-      left = spot.id;
-      from = frame.branch(spot.total) + 1;
+  gap(frame: Frame, rank: number): readonly [Spot | undefined, Spot | undefined] {
+    // The right origin's depth is its branch's; only its place and drop are read.
+    if (rank === 0) {
+      const at = frame.present(this.order, 0, this.base);
+      return [undefined, frame.seek(this.order, at)];
     }
-    const at = frame.present(this.order, this.nodes, from, this.base);
-    return [left, frame.seek(this.order, this.nodes, at)?.id];
+    const left = this.order.seekVisible(rank - 1);
+    if (left === undefined)
+      throw new EmbeddedInvariantError("sequence: an insert past the visible end");
+    const at = frame.presentAfter(this.order, left, this.base);
+    return [left, frame.seekAfter(this.order, at, left)];
   }
 
-  /** The identities that visible ranks `from..from + len` name. */
-  range(from: number, len: number): readonly [Id, Id] {
-    const first = this.order.seekVisible(this.nodes, from);
-    const last = this.order.seekVisible(this.nodes, from + len - 1);
+  /** The items visible ranks `from..from + len` begin and end at. */
+  range(from: number, len: number): readonly [Spot, Spot] {
+    const first = this.order.seekVisible(from);
+    const last = len === 1 ? first : this.order.seekVisible(from + len - 1);
     if (first === undefined || last === undefined)
       throw new EmbeddedInvariantError("sequence: a selection past the visible end");
-    return [first.id, last.id];
+    return [first, last];
   }
 
   /** The branch positions of `first` and `last`, ordered. */
-  #ends(frame: Frame, first: Id, last: Id): readonly [number, number] {
-    const low = frame.branch(this.#spot(first).total);
-    const high = frame.branch(this.#spot(last).total);
+  static #ends(frame: Frame, first: Spot, last: Spot): readonly [number, number] {
+    const low = frame.branch(first.total);
+    const high = frame.branch(last.total);
     return [Math.min(low, high), Math.max(low, high)];
   }
 
@@ -85,24 +75,24 @@ export class Resolve {
    * which only the branch orders as the record did; the items between them that render are a run
    * of visible ranks, the same in every branch.
    */
-  intervals(frame: Frame, first: Id, last: Id): Interval[] {
-    const [low, high] = this.#ends(frame, first, last);
-    const from = frame.visibleBefore(this.order, this.nodes, low);
-    const to = frame.visibleBefore(this.order, this.nodes, high + 1);
+  intervals(frame: Frame, first: Spot, last: Spot): Interval[] {
+    const [low, high] = Resolve.#ends(frame, first, last);
+    const [lower, upper] = first.total <= last.total ? [first, last] : [last, first];
+    // A branch that is the shared order reads its ranks off the ends' own spots.
+    const identity = frame.identity;
+    const readLower = identity && lower.run.visible;
+    const readUpper = identity && upper.run.visible;
+    const from = readLower ? lower.visible : frame.visibleBefore(this.order, low);
+    const to = readUpper ? upper.visible + 1 : frame.visibleBefore(this.order, high + 1);
     if (to <= from) return [];
-    const head = this.order.seekVisible(this.nodes, from);
-    const tail = this.order.seekVisible(this.nodes, to - 1);
-    if (head === undefined || tail === undefined)
-      throw new EmbeddedInvariantError("sequence: a visible rank past the order");
-    const start = head.total;
-    const end = tail.total + 1;
+    const start = readLower ? lower.total : this.#visibleAt(from).total;
+    const end = (readUpper ? upper.total : this.#visibleAt(to - 1).total) + 1;
     const cuts: (readonly [number, number])[] = [];
     let at = start;
     const base = this.base;
     const writer = this.writer;
     for (;;) {
       const found = this.order.find(
-        this.nodes,
         at,
         end,
         (summary) => summary.newest > base,
@@ -114,7 +104,7 @@ export class Resolve {
         false,
       );
       if (found === undefined) break;
-      const spot = this.order.seek(this.nodes, found);
+      const spot = this.order.seek(found);
       if (spot === undefined)
         throw new EmbeddedInvariantError("sequence: a found item past the order");
       const first = Math.max(spot.run.after(base) ?? 0, spot.offset);
@@ -136,9 +126,16 @@ export class Resolve {
     return out;
   }
 
+  #visibleAt(rank: number): Spot {
+    const spot = this.order.seekVisible(rank);
+    if (spot === undefined)
+      throw new EmbeddedInvariantError("sequence: a visible rank past the order");
+    return spot;
+  }
+
   #interval(from: number, to: number): Interval {
     const [first, last] = this.range(from, to - from);
-    return { first, last };
+    return { first: first.id, last: last.id };
   }
 
   /**
@@ -146,8 +143,8 @@ export class Resolve {
    * base and that another entry took out since: what its delete names though it is a no-op here
    * (FIX 4). Shared positions, a range a run.
    */
-  passed(frame: Frame, first: Id, last: Id): (readonly [number, number])[] {
-    const [low, high] = this.#ends(frame, first, last);
+  passed(frame: Frame, first: Spot, last: Spot): (readonly [number, number])[] {
+    const [low, high] = Resolve.#ends(frame, first, last);
     const base = this.base;
     const writer = this.writer;
     const out: (readonly [number, number])[] = [];
@@ -160,27 +157,32 @@ export class Resolve {
       const end = segment.from + Math.min(high + 1, segHigh) - segLow;
       for (;;) {
         const found = this.order.find(
-          this.nodes,
           at,
           end,
           (summary) => summary.removed > base,
           (run) =>
-            run.deleted !== undefined &&
-            run.deleted.seq > base &&
+            run.removed > base &&
             (run.author.equals(writer) || run.placed.seq <= base || run.placed.seq >= FOLD),
           false,
         );
         if (found === undefined) break;
-        const spot = this.order.seek(this.nodes, found);
+        const spot = this.order.seek(found);
         if (spot === undefined)
           throw new EmbeddedInvariantError("sequence: a found item past the order");
         const rest = spot.run.len - spot.offset;
         const known =
           spot.run.author.equals(writer) || spot.run.placed.seq >= FOLD
-            ? rest
-            : Math.max((spot.run.after(base) ?? spot.run.len) - spot.offset, 0);
-        const count = Math.min(known, end - found);
-        if (count > 0) out.push([found, found + count]);
+            ? spot.run.len
+            : (spot.run.after(base) ?? spot.run.len);
+        // The run's items another entry took out since the base, of those it knew.
+        const [taken, through] = spot.run.deletedAfter(base) ?? [0, 0];
+        const from = Math.max(taken, spot.offset);
+        const to = Math.min(through, known);
+        if (to > from) {
+          const start = found + (from - spot.offset);
+          const stop = Math.min(found + (to - spot.offset), end);
+          if (stop > start) out.push([start, stop]);
+        }
         at = found + Math.min(rest, end - found);
       }
     }

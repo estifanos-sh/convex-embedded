@@ -12,7 +12,7 @@ import { Side } from "./history";
 import type { Run } from "./log";
 import { Siblings } from "./siblings";
 import { Events, type Source } from "./source";
-import { INSERTED, leftAt, NONE, NOT_YET, PLACEHOLDER, Tree } from "./tree";
+import { INSERTED, leftAt, NONE, NOT_YET, PLACEHOLDER, Spans } from "./tree";
 
 /** One operation of the end version's content: what a replay emits. */
 export type Out<C> =
@@ -47,7 +47,7 @@ function pushReversed(list: [number, number][], start: number, end: number): voi
 }
 
 export class Walker {
-  readonly tree: Tree;
+  readonly tree: Spans;
   /**
    * Each placed insertion that does not continue the event before it, by left origin and right
    * parent: siblings under one pair stand in the order in rank order, since each was placed among
@@ -62,7 +62,7 @@ export class Walker {
     private version: readonly number[],
     len: number,
   ) {
-    this.tree = Tree.placeholder(len);
+    this.tree = Spans.placeholder(len);
   }
 
   #target(target: Target): void {
@@ -148,13 +148,13 @@ export class Walker {
     const before = at > 0 ? tree.locate("cur", at - 1) : undefined;
     if (before !== undefined) {
       cursor = tree.after(before);
-      left = tree.span(before).id + before.at;
+      left = tree.span(before).id + before.item;
     }
     const known = tree.before("known", cursor);
     let right = NONE;
     if (known < tree.count("known")) {
       const at = tree.locate("known", known);
-      if (at !== undefined) right = tree.span(at).id + at.at;
+      if (at !== undefined) right = tree.span(at).id + at.item;
     }
     let end = tree.before("end", cursor);
     let dest = cursor;
@@ -183,15 +183,15 @@ export class Walker {
         if (span.cur !== NOT_YET) break;
         // An origin shared with the new item has its rank: no walk up the tree. Concurrent
         // insertions into one gap all share both, so a scan past them costs a comparison each.
-        const origin = leftAt(span, other.at);
+        const origin = leftAt(span, other.item);
         const otherLeft = origin === left ? leftRank : tree.rank(origin);
         if (otherLeft < leftRank) break;
         if (otherLeft === leftRank) {
           const otherRight = span.right === right ? rightRank : tree.rankRight(span.right);
-          if (otherRight === rightRank && log.ranksBefore(id, span.id + other.at)) break;
+          if (otherRight === rightRank && log.ranksBefore(id, span.id + other.item)) break;
           scanning = otherRight < rightRank;
         }
-        if (!span.end) scanEnd += span.len - other.at;
+        if (!span.end) scanEnd += span.len - other.item;
         scan = tree.past(other);
         if (!scanning) {
           dest = scan;
@@ -221,7 +221,7 @@ export class Walker {
     const at = this.tree.find(next);
     if (at === undefined) return listed;
     const span = this.tree.span(at);
-    if (leftAt(span, at.at) !== left || span.right !== right || !log.ranksBefore(next, id))
+    if (leftAt(span, at.item) !== left || span.right !== right || !log.ranksBefore(next, id))
       return listed;
     return listed === undefined || log.ranksBefore(listed, next) ? next : listed;
   }
@@ -242,8 +242,8 @@ export class Walker {
       const at = tree.locate("cur", low);
       if (at === undefined) return;
       const span = tree.span(at);
-      const taken = Math.min(len - done, span.len - at.at);
-      const first = span.id + at.at;
+      const taken = Math.min(len - done, span.len - at.item);
+      const first = span.id + at.item;
       if (!span.end) out?.push({ kind: "delete", pos: tree.before("end", at), len: taken });
       tree.modify(first, taken, (held) => {
         held.cur = 1;

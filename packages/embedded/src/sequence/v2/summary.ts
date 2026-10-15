@@ -30,16 +30,32 @@ export class Summary {
   ) {}
 
   static of(run: Run): Summary {
+    return new Summary().load(run);
+  }
+
+  /** This summary made `run`'s. */
+  load(run: Run): this {
     const visible = run.visible;
-    return new Summary(
-      run.len,
-      visible ? run.len : 0,
-      run.dropped === undefined ? run.len : 0,
-      visible ? run.tag(run.len - 1).seq : 0,
-      run.depth,
-      run.dropped ?? 0,
-      run.deleted?.seq ?? 0,
-    );
+    const len = run.len;
+    this.total = len;
+    this.visible = visible ? len : 0;
+    this.undropped = run.dropped === undefined ? len : 0;
+    this.newest = visible ? run.placed.seq + (run.stride ? len - 1 : 0) : 0;
+    this.depth = run.depth;
+    this.dropped = run.dropped ?? 0;
+    this.removed = run.removed;
+    return this;
+  }
+
+  /** This summary made `other`'s. */
+  assign(other: Summary): void {
+    this.total = other.total;
+    this.visible = other.visible;
+    this.undropped = other.undropped;
+    this.newest = other.newest;
+    this.depth = other.depth;
+    this.dropped = other.dropped;
+    this.removed = other.removed;
   }
 
   clone(): Summary {
@@ -94,17 +110,22 @@ export class Summary {
   /** The summary once `lazy` covers the subtree. */
   under(lazy: Lazy): Summary {
     const out = this.clone();
-    if (lazy.delete !== undefined)
-      out.removed =
-        out.visible > 0 || (out.removed === 0 && out.total > 0)
-          ? lazy.delete.seq
-          : Math.min(out.removed, lazy.delete.seq);
-    if (lazy.delete !== undefined || lazy.retract !== undefined) {
-      out.visible = 0;
-      out.newest = 0;
-    }
-    if (out.depth !== DEEPEST) out.depth = shifted(out.depth, lazy.shift);
+    out.cover(lazy);
     return out;
+  }
+
+  /** This summary made what it is once `lazy` covers the subtree. */
+  cover(lazy: Lazy): void {
+    if (lazy.delete !== undefined)
+      this.removed =
+        this.visible > 0 || (this.removed === 0 && this.total > 0)
+          ? lazy.delete.seq
+          : Math.min(this.removed, lazy.delete.seq);
+    if (lazy.delete !== undefined || lazy.retract !== undefined) {
+      this.visible = 0;
+      this.newest = 0;
+    }
+    if (this.depth !== DEEPEST) this.depth = shifted(this.depth, lazy.shift);
   }
 }
 
@@ -173,7 +194,12 @@ export class Lazy {
   }
 
   apply(run: Run): void {
-    run.deleted = Tag.oldest(run.deleted, this.delete);
+    // A tag pending over a run is older than no delete under it: a write below it pushes it down
+    // first. So it takes out only what nothing took out yet.
+    if (run.deleted === undefined) {
+      run.deleted = this.delete;
+      run.slope = 0;
+    } else if (run.slope === 0) run.deleted = Tag.oldest(run.deleted, this.delete);
     const retract = this.retract;
     if (
       retract !== undefined &&
