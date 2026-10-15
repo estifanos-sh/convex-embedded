@@ -476,6 +476,13 @@ export class Text {
     if (owner !== undefined && !owner.equals(op.first.writer)) run.held().owner = owner;
     this.order.insertAfter(spot, run);
     this.#splice(rank, 0, new Chars(op.first, op.text, len));
+    // The left is the run's parent, which any branch reads as its left origin, so its `named`
+    // rises to the placement, as the sequencer's raise did (§8.3).
+    if (op.left !== undefined) {
+      const left = this.order.locate(op.left);
+      if (left !== undefined)
+        this.order.tag(left.total, left.total + 1, new Lazy(undefined, undefined, tag.seq));
+    }
   }
 
   #ends(first: Id, last: Id): readonly [Spot, Spot] {
