@@ -551,7 +551,8 @@ fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     let doc = layout
         .data
         .doc(&value::Value::Object(fields).encode(), 1.5, &[])?;
-    keys.documents(TABLE, IDENTITY, &layout).write(ROW, doc)
+    keys.documents(TABLE, IDENTITY, &layout)
+        .write(ROW, doc, false)
 }
 
 /// Writes one record of `table` through its keyspace writer. A table its writer fills beside

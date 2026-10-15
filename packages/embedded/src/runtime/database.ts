@@ -328,8 +328,9 @@ export class Writer<DM extends GenericDataModel>
     }
     assertMergeInitialValues(def, fields);
     const creationTime = this.store.clock.read();
-    writes.insert(def.name, id, view === "replicated");
+    writes.insert(def.name, id);
     if (view === "replicated") {
+      writes.push(writes.freshIds, { table: def.name, id });
       writes.map({
         table: def.name,
         localId: id,
@@ -491,6 +492,7 @@ export class Writer<DM extends GenericDataModel>
         data,
         creationTime,
         ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
+        ...(writes.fresh(def.name, id) ? { insert: true } : {}),
       },
     });
   }

@@ -734,16 +734,22 @@ impl Documents<'_, '_> {
     }
 
     /// Writes `doc` under `id`, replacing what the id held; of its index and order entries, only
-    /// those whose keys change are deleted and written.
-    pub(crate) fn write(&mut self, id: &str, doc: Doc) -> Result<(), StorageError> {
+    /// those whose keys change are deleted and written. An insert names an id the runtime minted
+    /// in this transaction, which no row holds, so nothing is read.
+    pub(crate) fn write(&mut self, id: &str, doc: Doc, insert: bool) -> Result<(), StorageError> {
         let prefix = self
             .partition(true)?
             .ok_or_else(|| decoded("a partition"))?;
         let row = self.row_key(&prefix, id);
-        // A write of the bytes the row holds (a collaborative field's edit, which the row does
-        // not carry) changes no entry: nothing is written.
-        let Some(old) = self.fetch_keys(&row, Some(doc.value()))? else {
-            return Ok(());
+        let old = if insert {
+            None
+        } else {
+            // A write of the bytes the row holds (a collaborative field's edit, which the row
+            // does not carry) changes no entry: nothing is written.
+            let Some(old) = self.fetch_keys(&row, Some(doc.value()))? else {
+                return Ok(());
+            };
+            old
         };
         for index in &self.layout.indexes {
             let base = self
@@ -769,7 +775,7 @@ impl Documents<'_, '_> {
             }
             None => self.write_order(&prefix, id, creation_time),
         }
-        self.search_write(&prefix, id, Some(&doc))?;
+        self.search_write(&prefix, id, Some(&doc), insert)?;
         self.keys.write(row.into_bytes(), doc.into_value());
         Ok(())
     }
@@ -791,7 +797,7 @@ impl Documents<'_, '_> {
             let entry = self.index_key(base, index, id, doc);
             self.keys.write(entry.into_bytes(), Vec::new());
         }
-        self.search_write(&prefix, id, Some(doc))
+        self.search_write(&prefix, id, Some(doc), false)
     }
 
     /// Replaces the data of the document `id` holds, keeping its columns; `false` when it holds
@@ -807,7 +813,7 @@ impl Documents<'_, '_> {
             return Ok(true);
         }
         let doc = Doc::of(held.creation_time(), data);
-        self.search_write(&prefix, id, Some(&doc))?;
+        self.search_write(&prefix, id, Some(&doc), false)?;
         let row = self.row_key(&prefix, id);
         self.keys.write(row.into_bytes(), doc.into_value());
         Ok(true)
@@ -829,7 +835,7 @@ impl Documents<'_, '_> {
                 self.keys.delete(entry.into_bytes());
             }
         }
-        self.search_write(&prefix, id, None)?;
+        self.search_write(&prefix, id, None, false)?;
         let order = self.order_key(&prefix, old.creation_time(), id);
         self.keys.delete(order.into_bytes());
         let row = self.row_key(&prefix, id);
@@ -1089,12 +1095,14 @@ impl Documents<'_, '_> {
         Ok(ordinal.map(|ordinal| prefix.clone().tag(SEARCH).ordinal(ordinal)))
     }
 
-    /// Makes every search index hold `doc` for `id`, or nothing once it is `None`.
+    /// Makes every search index hold `doc` for `id`, or nothing once it is `None`; an insert's
+    /// row holds no entry to read.
     fn search_write(
         &mut self,
         prefix: &Key,
         id: &str,
         doc: Option<&Doc>,
+        insert: bool,
     ) -> Result<(), StorageError> {
         let layout = self.layout;
         if layout.search.is_empty() {
@@ -1109,7 +1117,7 @@ impl Documents<'_, '_> {
                 .zip(fields.as_ref())
                 .map(|(doc, fields)| index.entry(fields, doc.creation_time()));
             let mut search = super::search::Search::new(self.keys, base, self.table);
-            let stored = search.head(id)?;
+            let stored = if insert { None } else { search.head(id)? };
             // A collaborative text's terms follow its edits; a write of its row moves the head.
             if let (Some(entry), Some(stored), true) = (&entry, &stored, index.merged) {
                 let head = super::search::Head {

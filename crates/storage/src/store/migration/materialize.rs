@@ -295,7 +295,7 @@ impl Txn<'_> {
         // The partition's entries were dropped as materialization entered it, so the write,
         // which skips entries whose keys it leaves unchanged, may not write them.
         self.documents(&table, |documents| documents.index(&row.id, &doc))?;
-        self.doc_put(&table, &row.id, doc)
+        self.doc_put(&table, &row.id, doc, false)
     }
 
     fn materialize_push_envelope(
@@ -345,7 +345,7 @@ impl Txn<'_> {
                     else {
                         continue;
                     };
-                    self.doc_put(&table, document_id, doc)?;
+                    self.doc_put(&table, document_id, doc, false)?;
                     RowChangeOp::Write
                 }
                 Image::Deleted { .. } => RowChangeOp::Delete,

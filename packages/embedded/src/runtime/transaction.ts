@@ -111,12 +111,10 @@ export class Staged {
   }
 
   /** Records a row this mutation created, which no stored row stands behind. */
-  insert(table: string, id: string, replicated: boolean): void {
+  insert(table: string, id: string): void {
     this.overlay(table).insert(id, true);
     this.journal.record(() => this.overlay(table).insert(id, false));
-    if (!replicated) return;
     const key = rowKey(table, id);
-    this.push(this.freshIds, { table, id });
     this.freshKeys.add(key);
     this.journal.record(() => this.freshKeys.delete(key));
   }
@@ -147,7 +145,7 @@ export class Staged {
     this.journal.record(() => this.mapped.delete(key));
   }
 
-  /** Whether this mutation inserted the replicated row `id`. */
+  /** Whether this mutation inserted the row `id`. */
   fresh(table: string, id: string): boolean {
     return this.freshKeys.has(rowKey(table, id));
   }

@@ -65,6 +65,8 @@ export interface DocWrite {
   data: Record<string, unknown>;
   creationTime: number;
   pendingCommitTs?: true;
+  /** The row's id was minted by this transaction's insert, so no stored row holds it. */
+  insert?: true;
 }
 
 export interface DeleteIn {

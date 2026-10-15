@@ -231,13 +231,15 @@ pub struct Row {
 /// A `doc_write`. Mirrors the TS `DocWrite`.
 ///
 /// `data` is the encoding of the document's object without the `_id`/`_creationTime` keys, which
-/// the store keeps in the row's key: a write stores it without building it.
+/// the store keeps in the row's key: a write stores it without building it. `insert` names a row
+/// whose id the runtime minted in this transaction, which no stored row holds.
 #[derive(Debug, Clone)]
 pub struct DocWrite<'a> {
     pub table: String,
     pub id: String,
     pub data: Cow<'a, [u8]>,
     pub creation_time: f64,
+    pub insert: bool,
 }
 
 /// A delete by id. Mirrors the TS `DeleteIn`.
@@ -375,6 +377,7 @@ impl DocWrite<'_> {
             data: Cow::Owned(value::Value::Object(fields).encode()),
             id: local_id.to_owned(),
             table: table.name.clone(),
+            insert: false,
         }
     }
 }

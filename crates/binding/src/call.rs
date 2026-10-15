@@ -426,6 +426,7 @@ pub struct DocWrite<'a> {
     pub data: &'a [u8],
     pub creation_time: f64,
     pub pending_commit_ts: bool,
+    pub insert: bool,
 }
 
 impl<'a> DocWrite<'a> {
@@ -436,6 +437,7 @@ impl<'a> DocWrite<'a> {
             data: Value::span(input)?,
             creation_time: input.f64()?,
             pending_commit_ts: input.bool()?,
+            insert: input.bool()?,
         })
     }
 }

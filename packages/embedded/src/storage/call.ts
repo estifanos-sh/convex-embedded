@@ -122,6 +122,7 @@ export interface DocWrite {
   data: ConvexValue;
   creationTime: number;
   pendingCommitTs?: boolean;
+  insert?: boolean;
 }
 export interface FieldWrite {
   table: string;
@@ -870,6 +871,7 @@ function writeDocWrite(out: Writer, value: DocWrite): void {
   out.value(value.data);
   out.f64(value.creationTime);
   out.bool(value.pendingCommitTs === true);
+  out.bool(value.insert === true);
 }
 function writeFieldWrite(out: Writer, value: FieldWrite): void {
   out.str(value.table);

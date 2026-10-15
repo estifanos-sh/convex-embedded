@@ -397,6 +397,7 @@ export function encodeBatch(batch: WriteBatch): {
         id: docWrite.id,
         data: staged(without(docWrite.data, written.get(`${docWrite.table}\u0000${docWrite.id}`))),
         creationTime: docWrite.creationTime,
+        ...(docWrite.insert === true ? { insert: true } : {}),
       };
       if (docWrite.pendingCommitTs === true) {
         pending = true;

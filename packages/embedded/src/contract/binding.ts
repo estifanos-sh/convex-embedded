@@ -137,6 +137,7 @@ export const BINDING_DECLARATION = {
         data: "document",
         creationTime: "f64",
         pendingCommitTs: "flag",
+        insert: "flag",
       },
     },
     FieldWrite: { fields: { table: "str", id: "str", field: "str", value: "value" } },

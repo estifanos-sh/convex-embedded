@@ -384,6 +384,7 @@ impl<'a> TryFrom<WriteBatch<'a>> for storage::WriteBatch<'a> {
                     table: write.table,
                     id: write.id,
                     creation_time: write.creation_time,
+                    insert: write.insert,
                 })
                 .collect(),
             deletes: batch

@@ -732,18 +732,19 @@ impl Txn<'_> {
             }
             return Ok(());
         }
-        self.doc_put(table, &doc_write.id, doc)
+        self.doc_put(table, &doc_write.id, doc, doc_write.insert)
     }
 
-    /// Writes `doc` under `id`.
+    /// Writes `doc` under `id`; an `insert` names a row no stored row holds.
     pub(super) fn doc_put(
         &self,
         table: &TableRuntime,
         id: &str,
         doc: Doc,
+        insert: bool,
     ) -> Result<(), StorageError> {
         self.creation_time_note(doc.creation_time());
-        self.documents(table, |documents| documents.write(id, doc))
+        self.documents(table, |documents| documents.write(id, doc, insert))
     }
 
     pub(super) fn write_delete(
