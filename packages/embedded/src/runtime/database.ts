@@ -37,6 +37,7 @@ import { commitTsPlaceholder } from "../lib/commit";
 import { Value, type RowData } from "./value";
 import type { Effects } from "./effects";
 import { System } from "./system";
+import type { Creation } from "./creation";
 
 /** A table as the runtime holds it: its definition and the id walk its document compiles to. */
 export type Table = TableDef & { readonly walk: Walk };
@@ -262,6 +263,7 @@ export class Writer<DM extends GenericDataModel>
     store: StoreBinding,
     schema: Schema,
     private readonly ids: Ids,
+    private readonly creation: Creation,
     private readonly writes: Staged = new Staged(),
     tracker?: ReadTracker,
     view: StoreView = "replicated",
@@ -327,7 +329,7 @@ export class Writer<DM extends GenericDataModel>
       );
     }
     assertMergeInitialValues(def, fields);
-    const creationTime = this.store.clock.read();
+    const creationTime = this.creation.next();
     writes.insert(def.name, id);
     if (view === "replicated") {
       writes.push(writes.freshIds, { table: def.name, id });

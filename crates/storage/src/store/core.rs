@@ -746,6 +746,8 @@ impl Txn<'_> {
     pub(super) fn transaction_commit(&self) -> Result<(), StorageError> {
         let creation_time = *self.store().creation_time_pending.lock();
         self.creation_time_floor_raise(creation_time)?;
+        // A transaction reads the clock once and steps each later insert past that reading.
+        self.store().clock.lock().observe(creation_time);
         let commit_seq = *self.store().commit_seq_pending.lock();
         self.commit_seq_high_raise(commit_seq)?;
         self.driver.commit()?;
