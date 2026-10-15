@@ -21,7 +21,7 @@ import { type At, type Index, type Kind, type Slot, Tree } from "../tree";
 import { Codec } from "./codec";
 import { Run } from "./run";
 import { Key, type Locator, Need, type Nodes, Position } from "./store";
-import { Lazy, Summary } from "./summary";
+import { DEEPEST, Lazy, Summary } from "./summary";
 import type { Tag } from "./tag";
 
 /** Children a page names at most, as the tree's leaves and nodes hold them. */
@@ -99,7 +99,8 @@ export class Child {
 
 /**
  * One item where it stands: the items and visible items before it, its run with every tag over it
- * applied, its offset in the run, and its place in the tree (a cursor, good until the next write).
+ * applied (the tree's own run when no tag is: read, never written), its offset in the run, and its
+ * place in the tree (a cursor, good until the next write).
  */
 export class Spot {
   constructor(
@@ -128,6 +129,15 @@ export class Spot {
   /** The item's parent: its run's parent for the first item, the item before it otherwise. */
   get parent(): Id | undefined {
     return this.offset === 0 ? this.run.parent : this.run.first.add(this.offset - 1);
+  }
+
+  /** The same item with its depth shifted by `by` (a branch segment's), its run copied to move. */
+  shift(by: number): Spot {
+    if (by === 0) return this;
+    const run = this.run.clone();
+    const depth = run.depth + by;
+    run.depth = depth < 0 || depth > DEEPEST ? 0 : depth;
+    return new Spot(this.total, this.visible, run, this.offset, this.at, this.lazy);
   }
 }
 
@@ -293,8 +303,12 @@ export class Order {
    * over its leaf.
    */
   #spot(at: At, before: Summary, lazy: Lazy): Spot {
-    const run = this.#tree.span(at).clone();
-    lazy.apply(run);
+    const held = this.#tree.span(at);
+    let run = held;
+    if (!lazy.empty) {
+      run = held.clone();
+      lazy.apply(run);
+    }
     const offset = at.item;
     return new Spot(
       before.total + offset,
@@ -348,8 +362,11 @@ export class Order {
       const len = unit.len;
       if (total < position + len) {
         if (total <= cursor.total) break;
-        const run = unit.clone();
-        cursor.lazy.apply(run);
+        let run = unit;
+        if (!cursor.lazy.empty) {
+          run = unit.clone();
+          cursor.lazy.apply(run);
+        }
         const offset = total - position;
         return new Spot(
           total,

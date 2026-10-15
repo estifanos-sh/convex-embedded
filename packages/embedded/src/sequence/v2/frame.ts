@@ -65,10 +65,8 @@ function partition<T>(list: readonly T[], before: (held: T) => boolean): number 
   return low;
 }
 
-function shifted(depth: number, shift: number): number {
-  const out = depth + shift;
-  return out < 0 || out > DEEPEST ? 0 : out;
-}
+/** The one segment of a branch that is the shared order. */
+const FIRST: readonly number[] = [0];
 
 export class Frame {
   private constructor(
@@ -83,7 +81,9 @@ export class Frame {
   /** `writer`'s branch of `order`, from the container's overrides. */
   static of(order: Order, writer: Writer, overrides: readonly Override[]): Frame {
     const total = order.total;
-    if (!overrides.some((held) => held.writer.equals(writer))) return Frame.shared(writer, total);
+    let own = false;
+    for (const held of overrides) if (held.writer.equals(writer)) own = true;
+    if (!own) return Frame.shared(writer, total);
     const blocks: Block[] = [];
     const unders: Placement[] = [];
     for (const held of overrides) {
@@ -128,7 +128,7 @@ export class Frame {
 
   /** The shared order as a branch with no overrides. */
   static shared(writer: Writer, total: number): Frame {
-    return new Frame(writer, total, [{ from: 0, to: total, at: 0, shift: 0 }], [0]);
+    return new Frame(writer, total, [{ from: 0, to: total, at: 0, shift: 0 }], FIRST);
   }
 
   /** Whether the branch is the shared order itself: no override of its writer stands. */
@@ -144,14 +144,28 @@ export class Frame {
   }
 
   #byShared(position: number): Segment | undefined {
-    const index = partition(this.shared, (at) => (this.segments[at]?.from ?? 0) <= position);
+    const shared = this.shared;
+    let index = 0;
+    let high = shared.length;
+    while (index < high) {
+      const middle = (index + high) >>> 1;
+      if ((this.segments[shared[middle] ?? 0]?.from ?? 0) <= position) index = middle + 1;
+      else high = middle;
+    }
     if (index === 0) return undefined;
     const segment = this.segments[this.shared[index - 1] ?? 0];
     return segment !== undefined && position < segment.to ? segment : undefined;
   }
 
   #byBranch(position: number): number | undefined {
-    const index = partition(this.segments, (segment) => segment.at <= position);
+    const segments = this.segments;
+    let index = 0;
+    let high = segments.length;
+    while (index < high) {
+      const middle = (index + high) >>> 1;
+      if ((segments[middle]?.at ?? 0) <= position) index = middle + 1;
+      else high = middle;
+    }
     if (index === 0) return undefined;
     const segment = this.segments[index - 1];
     return segment !== undefined && position < segment.at + (segment.to - segment.from)
@@ -177,9 +191,7 @@ export class Frame {
     const index = this.#byBranch(position);
     const segment = index === undefined ? undefined : this.segments[index];
     if (segment === undefined) return undefined;
-    const spot = order.seek(segment.from + position - segment.at);
-    if (spot !== undefined) spot.run.depth = shifted(spot.run.depth, segment.shift);
-    return spot;
+    return order.seek(segment.from + position - segment.at)?.shift(segment.shift);
   }
 
   /**
@@ -268,8 +280,7 @@ export class Frame {
     if (segment === undefined) return undefined;
     const shared = segment.from + position - segment.at;
     const spot = shared > left.total ? order.seekFrom(left, shared) : order.seek(shared);
-    if (spot !== undefined) spot.run.depth = shifted(spot.run.depth, segment.shift);
-    return spot;
+    return spot?.shift(segment.shift);
   }
 
   /**

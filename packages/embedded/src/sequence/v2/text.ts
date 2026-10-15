@@ -114,6 +114,7 @@ function scalars(text: string): number {
  * one starts at the same scalar.
  */
 class Chars implements Leaf {
+  #key: Uint8Array | undefined;
   #bytes: Uint8Array | undefined;
   #level: number | undefined;
 
@@ -121,24 +122,29 @@ class Chars implements Leaf {
     readonly first: Id,
     readonly text: string,
     readonly weight: number,
-    readonly twin?: Leaf,
-  ) {}
+    key?: Uint8Array,
+    level?: number,
+  ) {
+    this.#key = key;
+    this.#level = level;
+  }
 
   get key(): Uint8Array {
-    return this.first.bytes;
+    this.#key ??= this.first.bytes;
+    return this.#key;
   }
 
   get bytes(): Uint8Array {
     this.#bytes ??= new Grammar(ID + 7 + this.text.length * 3)
       .byte(TEXT)
-      .raw(this.first.bytes)
+      .raw(this.key)
       .u16(Math.min(this.weight, 0xffff))
       .lp(Values.utf8(this.text)).bytes;
     return this.#bytes;
   }
 
   get level(): number {
-    this.#level ??= this.twin?.level ?? Digest.level(this.key);
+    this.#level ??= Digest.level(this.key);
     return this.#level;
   }
 
@@ -176,7 +182,7 @@ class Chars implements Leaf {
     const first = Id.decode(leaf.bytes.subarray(1, ID + 1));
     if (first === undefined)
       throw new EmbeddedInvariantError("sequence: a text leaf with no first id");
-    return new Chars(first, decoder.decode(leaf.bytes.subarray(ID + 7)), leaf.weight, leaf);
+    return new Chars(first, decoder.decode(leaf.bytes.subarray(ID + 7)), leaf.weight, leaf.key);
   }
 
   /** `pieces` with `remove` scalars at `at` taken out and `insert` put there. */
@@ -215,39 +221,42 @@ class Chars implements Leaf {
     let start: Id | undefined;
     let len = 0;
     let text = "";
-    const close = (): void => {
-      if (start === undefined) return;
-      const first = start;
-      const twin = held.find((leaf) => leaf.first.equals(first));
-      out.push(twin !== undefined && twin.text === text ? twin : new Chars(first, text, len, twin));
-    };
     for (const piece of pieces) {
-      let first = piece.first;
+      const writer = piece.first.writer;
+      let clock = piece.first.clock;
       let offset = 0;
       while (offset < piece.weight) {
         const joins =
           start !== undefined &&
-          first.clock % LEAF !== 0 &&
-          start.clock + len === first.clock &&
-          start.writer.equals(first.writer);
+          clock % LEAF !== 0 &&
+          start.clock + len === clock &&
+          start.writer.equals(writer);
         if (!joins) {
-          close();
-          start = first;
+          if (start !== undefined) out.push(Chars.#close(start, text, len, held));
+          start = offset === 0 ? piece.first : new Id(writer, clock);
           len = 0;
           text = "";
         }
-        const taken = Math.min(LEAF - (first.clock % LEAF), piece.weight - offset);
+        const taken = Math.min(LEAF - (clock % LEAF), piece.weight - offset);
         text +=
           offset === 0 && taken === piece.weight
             ? piece.text
             : piece.text.slice(piece.unit(offset), piece.unit(offset + taken));
         len += taken;
         offset += taken;
-        first = first.add(taken);
+        clock += taken;
       }
     }
-    close();
+    if (start !== undefined) out.push(Chars.#close(start, text, len, held));
     return out;
+  }
+
+  /** The leaf `first..` of `text`: the held one when it is that leaf, else one taking its level. */
+  static #close(first: Id, text: string, len: number, held: readonly Chars[]): Chars {
+    for (const twin of held)
+      if (twin.first.equals(first))
+        return twin.text === text ? twin : new Chars(first, text, len, twin.key, twin.#level);
+    return new Chars(first, text, len);
   }
 }
 
@@ -301,23 +310,22 @@ export class Text {
     let low = 0;
     let high = 0;
     if (count > 0) {
-      low = at > 0 ? (view.locate(at - 1)?.[0] ?? 0) : 0;
-      high = at + remove < total ? (view.locate(at + remove)?.[0] ?? count - 1) : count - 1;
+      low = at > 0 ? (view.locate(at - 1) ?? 0) : 0;
+      high = at + remove < total ? (view.locate(at + remove) ?? count - 1) : count - 1;
     }
     const from = count === 0 ? 0 : Math.max(low - 1, 0);
     const to = count === 0 ? 0 : Math.min(high + 2, count);
     // The leaves strictly between the one before the edit and the one at its end hold only scalars
     // it removes: they leave whole, read for their weight alone.
     const skips = high > low + 1;
-    const [before, read] = view.span(from, skips ? low + 1 : to);
+    const read: Leaf[] = [];
+    const before = view.span(from, skips ? low + 1 : to, read);
     const kept = read.length;
     let skipped = 0;
     if (skips) {
-      const [after, right] = view.span(high, to);
       let weight = 0;
       for (const leaf of read) weight += leaf.weight;
-      skipped = after - before - weight;
-      for (const leaf of right) read.push(leaf);
+      skipped = view.span(high, to, read) - before - weight;
     }
     const held = read.map(Chars.of);
     const leaves = Chars.leaves(Chars.edit(held, at - before, remove - skipped, insert), held);
@@ -343,7 +351,9 @@ export class Text {
     view.replace(
       from + beforeEdit,
       to - afterEdit,
-      leaves.slice(beforeEdit, leaves.length - afterEdit),
+      beforeEdit === 0 && afterEdit === 0
+        ? leaves
+        : leaves.slice(beforeEdit, leaves.length - afterEdit),
     );
   }
 
@@ -557,9 +567,10 @@ export class Text {
   resolve(changes: readonly Change[], placing: Placing, mint: Mint): TextEdit[] {
     const out: TextEdit[] = [];
     const op = { next: 0 };
-    changes.forEach((change, index) => {
+    for (let index = 0; index < changes.length; index++) {
+      const change = changes[index] as Change;
       if (change.kind === "insert") {
-        if (change.text === "") return;
+        if (change.text === "") continue;
         const frame = Frame.of(this.order, placing.writer, this.overrides);
         const [left, right] = new Resolve(this.order, placing.writer, placing.base).gap(
           frame,
@@ -569,7 +580,7 @@ export class Text {
         this.#insert(frame, left, right, first, change.text, placing, op);
         out.push({ kind: "insert", left: left?.id, right: right?.id, first, text: change.text });
       } else if (change.kind === "delete") {
-        if (change.len === 0) return;
+        if (change.len === 0) continue;
         const ends = new Resolve(this.order, placing.writer, placing.base).range(
           change.rank,
           change.len,
@@ -578,7 +589,7 @@ export class Text {
         this.#select(range, ends, placing, op);
         out.push({ kind: "delete", range });
       } else throw new EmbeddedInvalidArgumentError("a change a text does not take");
-    });
+    }
     return out;
   }
 

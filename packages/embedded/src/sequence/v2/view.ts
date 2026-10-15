@@ -175,6 +175,8 @@ class Slot {
 }
 
 const EMPTY = new Uint8Array(0);
+/** No items, shared, never changed. */
+const NONE: readonly Slot[] = [];
 
 /** One container's view tree, by the item naming its top page. */
 export class View {
@@ -187,6 +189,10 @@ export class View {
   #owner: object = {};
   /** Every page that stood unloaded, by position: loading fills it in place, for every clone. */
   #where = new Map<string, Block>();
+  /** What `#pageAt` and `#region` answer beside the page or items: its first leaf, the weight before it, the end of a region. */
+  #start = 0;
+  #weight = 0;
+  #end = 0;
 
   constructor(readonly container: number) {}
 
@@ -237,8 +243,8 @@ export class View {
     return block;
   }
 
-  /** The leaf holding weight `at`: its index, the weight before it, and the leaf. */
-  locate(at: number): readonly [number, number, Leaf] | undefined {
+  /** The index of the leaf holding weight `at`. */
+  locate(at: number): number | undefined {
     const top = this.#top;
     if (top === undefined || at >= top.weight) return undefined;
     let slot = top;
@@ -246,7 +252,7 @@ export class View {
     let before = 0;
     for (;;) {
       const held = slot.held;
-      if (!(held instanceof Block)) return [index, before, held];
+      if (!(held instanceof Block)) return index;
       let next: Slot | undefined;
       for (const child of held.items) {
         if (at < before + child.weight) {
@@ -262,36 +268,12 @@ export class View {
     }
   }
 
-  /** The leaf at `index`, and the weight before it. */
-  leaf(index: number): readonly [number, Leaf] | undefined {
-    const top = this.#top;
-    if (top === undefined || index >= top.leaves) return undefined;
-    let slot = top;
-    let left = index;
-    let before = 0;
-    for (;;) {
-      const held = slot.held;
-      if (!(held instanceof Block)) return [before, held];
-      let next: Slot | undefined;
-      for (const child of held.items) {
-        if (left < child.leaves) {
-          next = child;
-          break;
-        }
-        left -= child.leaves;
-        before += child.weight;
-      }
-      if (next === undefined)
-        throw new EmbeddedInvariantError("sequence: a view page short of its leaves");
-      slot = next;
-    }
-  }
-
-  /** Leaves `from..to`, and the weight before them. */
-  span(from: number, to: number): readonly [number, Leaf[]] {
-    const out: Leaf[] = [];
-    if (from >= to) return [0, out];
-    let [block, at, weight] = this.#pageAt(0, from);
+  /** Leaves `from..to`, onto `out`: answers the weight before them. */
+  span(from: number, to: number, out: Leaf[]): number {
+    if (from >= to) return 0;
+    let block = this.#pageAt(0, from);
+    let at = this.#start;
+    let weight = this.#weight;
     let before: number | undefined;
     for (;;) {
       for (const slot of block.items) {
@@ -304,27 +286,30 @@ export class View {
         weight += slot.weight;
       }
       if (at >= to || at >= this.leaves) break;
-      const [next, start, held] = this.#pageAt(0, at);
-      if (start !== at)
+      block = this.#pageAt(0, at);
+      if (this.#start !== at)
         throw new EmbeddedInvariantError("sequence: view pages that do not tile their level");
-      block = next;
-      weight = held;
+      weight = this.#weight;
     }
-    return [before ?? weight, out];
+    return before ?? weight;
   }
 
   /**
    * The level-`level` page holding leaf `leaf` (the last page for the leaf past the end), the index
-   * of its first leaf and the weight before it.
+   * of its first leaf (`#start`) and the weight before it (`#weight`).
    */
-  #pageAt(level: number, leaf: number): readonly [Block, number, number] {
+  #pageAt(level: number, leaf: number): Block {
     const top = this.#top?.held;
     if (!(top instanceof Block)) throw new EmbeddedInvariantError("sequence: a view with no page");
     let block = top;
     let start = 0;
     let weight = 0;
     for (;;) {
-      if (block.level === level) return [block, start, weight];
+      if (block.level === level) {
+        this.#start = start;
+        this.#weight = weight;
+        return block;
+      }
       const slots = block.items;
       let next: Slot | undefined;
       for (let index = 0; index < slots.length; index++) {
@@ -344,10 +329,12 @@ export class View {
   }
 
   /**
-   * The items of the level-`level` page holding leaf `leaf`, moved out of the tree (its row
-   * retired), and the page. The pages above it stay as they are, to be replaced by the level above.
+   * The items of the level-`level` page holding leaf `leaf` (the last page for the leaf past the
+   * end), moved out of the tree (its row retired), the page added to `taken` and the index of its
+   * first leaf left in `#start`. The pages above it stay as they are, to be replaced by the level
+   * above.
    */
-  #take(level: number, leaf: number): readonly [Slot[], Block] {
+  #take(level: number, leaf: number, taken: Block[]): Slot[] {
     const top = this.#top;
     if (top === undefined || !(top.held instanceof Block))
       throw new EmbeddedInvariantError("sequence: a view with no page");
@@ -370,7 +357,9 @@ export class View {
     block.slots = [];
     if (block.written !== undefined)
       this.#gone.push(new Key(this.#position(level, block.anchor), block.written));
-    return [slots, block];
+    taken.push(block);
+    this.#start = start;
+    return slots;
   }
 
   /**
@@ -387,33 +376,35 @@ export class View {
     let below: Block[] = [];
     for (let level = 0; ; level++) {
       const taken: Block[] = [];
-      const [region, start, end] =
-        old !== undefined && level <= old
-          ? this.#region(level, low, high, slots, below, taken)
-          : ([slots, 0, total] as const);
+      let region = slots;
+      let start = 0;
+      let end = total;
+      if (old !== undefined && level <= old) {
+        region = this.#region(level, low, high, slots, below, taken);
+        start = this.#start;
+        end = this.#end;
+      }
       const whole = start === 0 && end >= total;
       if (region.length === 0 && whole) {
         this.#abandon(level, taken);
         this.#top = undefined;
         return;
       }
-      const sizes: number[] = [];
-      let open = 0;
-      for (const slot of region) {
-        open += 1;
-        if (slot.lvl > level) {
-          sizes.push(open);
-          open = 0;
-        }
-      }
-      const closed = sizes.length;
-      if (open > 0) sizes.push(open);
+      // A page closes after an item whose level exceeds the page's; a region that is one page is
+      // that page's items as they are.
       const pages: Slot[] = [];
-      let at = 0;
-      for (const size of sizes) {
-        pages.push(this.#page(level, region.slice(at, at + size)));
-        at += size;
-      }
+      let open = 0;
+      let closed = 0;
+      for (let at = 0; at < region.length; at++)
+        if ((region[at] as Slot).lvl > level) {
+          const items =
+            open === 0 && at + 1 === region.length ? region : region.slice(open, at + 1);
+          pages.push(this.#page(level, items));
+          open = at + 1;
+          closed += 1;
+        }
+      if (open < region.length)
+        pages.push(this.#page(level, open === 0 ? region : region.slice(open)));
       if (whole && closed === 0) {
         this.#abandon(level, taken);
         this.#top = pages.pop();
@@ -475,17 +466,21 @@ export class View {
     fresh: Slot[],
     below: readonly Block[],
     taken: Block[],
-  ): readonly [Slot[], number, number] {
+  ): Slot[] {
     const total = this.leaves;
-    let slots = fresh;
-    const [, start] = this.#pageAt(level, low);
+    let slots: readonly Slot[] = fresh;
     let region: Slot[] = [];
-    let at = start;
+    let start: number | undefined;
+    let at = 0;
     let placed = false;
     let next = low;
     for (;;) {
-      const [held, block] = this.#take(level, next);
-      taken.push(block);
+      const held = this.#take(level, next, taken);
+      const first = this.#start;
+      if (start === undefined) start = first;
+      else if (first < at || (next === at && first !== at))
+        throw new EmbeddedInvariantError("sequence: view pages that do not tile their level");
+      at = first;
       // The items of this page that fall in the replaced leaves, and where the new go.
       let cutFrom = held.length;
       let cutTo = held.length;
@@ -501,11 +496,11 @@ export class View {
         offset = end;
       }
       at = offset;
-      let added: Slot[] = [];
+      let added: readonly Slot[] = NONE;
       if (!(placed || (put === held.length && at < low))) {
         placed = true;
         added = slots;
-        slots = [];
+        slots = NONE;
       }
       const gone = Math.max(cutTo - cutFrom, 0);
       const into = gone > 0 ? cutFrom : put;
@@ -518,7 +513,7 @@ export class View {
       else for (const slot of held) region.push(slot);
       if (!placed && at >= low) {
         for (const slot of slots) region.push(slot);
-        slots = [];
+        slots = NONE;
         placed = true;
       }
       const last = region.at(-1);
@@ -526,14 +521,11 @@ export class View {
       if (at >= total || (at >= high && closes)) break;
       // Pages wholly inside the replaced leaves leave whole: the walk goes on from the one
       // holding the last of them, and the level above retires the rest.
-      const target = at < high ? Math.max(high - 1, at) : at;
-      const [, nextStart] = this.#pageAt(level, target);
-      if (nextStart < at || (target === at && nextStart !== at))
-        throw new EmbeddedInvariantError("sequence: view pages that do not tile their level");
-      at = nextStart;
-      next = target;
+      next = at < high ? Math.max(high - 1, at) : at;
     }
-    return [region, start, at];
+    this.#start = start ?? 0;
+    this.#end = at;
+    return region;
   }
 
   #page(level: number, slots: Slot[]): Slot {

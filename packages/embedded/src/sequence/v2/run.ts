@@ -16,6 +16,9 @@ import { type Id, WRITER, Writer } from "../id";
 import { Codec } from "./codec";
 import { Tag, type Under } from "./tag";
 
+/** No marks, shared by every run that holds none. */
+const NONE: readonly (readonly [Writer, number])[] = [];
+
 export class Extra {
   constructor(
     /** The item a move's placement places; absent when the placement is keyed by its item. */
@@ -23,7 +26,7 @@ export class Extra {
     public under?: Under,
     public retracted?: Tag,
     /** Per writer, the seq of a placed record of that writer that deleted the run (FIX 4). */
-    public authored: readonly (readonly [Writer, number])[] = [],
+    public authored: readonly (readonly [Writer, number])[] = NONE,
     /**
      * The writer whose branch placed the run as its own when its items are another writer's: a
      * Head written for that writer's record, minted under the record's Head writer.
@@ -129,7 +132,7 @@ export class Run {
   }
 
   get authored(): readonly (readonly [Writer, number])[] {
-    return this.extra?.authored ?? [];
+    return this.extra?.authored ?? NONE;
   }
 
   get visible(): boolean {
@@ -197,7 +200,10 @@ export class Run {
 
   /** The newest seq that took an item out, 0 when none did. */
   get removed(): number {
-    return this.deletedAt(this.slope > 0 ? this.len - 1 : 0)?.seq ?? 0;
+    const tag = this.deleted;
+    return tag === undefined
+      ? 0
+      : Math.max(tag.seq + this.slope * (this.slope > 0 ? this.len - 1 : 0), 0);
   }
 
   /** The offsets `from..to` of the items taken out after `base`. */
@@ -247,10 +253,14 @@ export class Run {
 
   /** Whether `next`, right after this run in the order, continues it. */
   joins(next: Run): boolean {
-    const last = this.last;
+    const end = this.first.clock + this.len;
+    const parent = next.parent;
     return (
-      last.precedes(next.first) &&
-      last.equals(next.parent) &&
+      next.first.clock === end &&
+      parent !== undefined &&
+      parent.clock === end - 1 &&
+      next.first.writer.equals(this.first.writer) &&
+      parent.writer.equals(this.first.writer) &&
       next.depth === this.depth + this.len &&
       this.#continues(next) &&
       this.#sloped(next) !== undefined &&
@@ -346,11 +356,12 @@ function sameAuthored(
   a: readonly (readonly [Writer, number])[],
   b: readonly (readonly [Writer, number])[],
 ): boolean {
-  return (
-    a.length === b.length &&
-    a.every(([writer, seq], at) => {
-      const other = b[at];
-      return other !== undefined && writer.equals(other[0]) && seq === other[1];
-    })
-  );
+  if (a.length !== b.length) return false;
+  for (let at = 0; at < a.length; at++) {
+    const mine = a[at];
+    const other = b[at];
+    if (mine === undefined || other === undefined) return false;
+    if (!mine[0].equals(other[0]) || mine[1] !== other[1]) return false;
+  }
+  return true;
 }
