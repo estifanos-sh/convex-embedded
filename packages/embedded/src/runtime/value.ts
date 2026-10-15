@@ -33,6 +33,13 @@ export interface RowData {
   readonly bytes: number;
 }
 
+/**
+ * What a checking walk answers: a copy of every array and object (`copy`), a copy frozen as it is
+ * built (`freeze`), or the value itself, copied only where an object must leave an absent field
+ * out (`share`), for a value that is copied on its way anyway.
+ */
+export type Copying = "copy" | "freeze" | "share";
+
 export interface Frozen {
   bytes: number;
   shareable: boolean;
@@ -156,9 +163,14 @@ export class Value {
    * A frozen binary-free tree can be shared unless it contains an observed view: its proxy must
    * stay inside the handler, while the returned snapshot must still pass through its read traps.
    */
-  static check(value: unknown, settled?: string, level = 0, freeze = false): ConvexValue {
+  static check(
+    value: unknown,
+    settled?: string,
+    level = 0,
+    copying: Copying = "copy",
+  ): ConvexValue {
     if (value === undefined) return null;
-    const walk: Walk = new Walk(undefined, freeze);
+    const walk: Walk = new Walk(undefined, copying);
     const copied = walk.visit(value, "value", level, true);
     walk.visited(copied);
     if (settled !== undefined && walk.pending) Value.unsettled(settled);
@@ -218,15 +230,14 @@ export class Value {
 
   /**
    * `value` checked as a Convex object; `level` is the nesting it stands at, 1 for a function's
-   * arguments, which travel inside one array. With `freeze`, every array and object of what it
-   * answers is frozen, as the walk that checks it copies them.
+   * arguments, which travel inside one array; `copying` says what it answers of it.
    */
   static object(
     value: unknown,
     level = 0,
-    freeze = false,
+    copying: Copying = "copy",
   ): Record<string, ConvexValue | undefined> {
-    const checked = Value.check(value, undefined, level, freeze);
+    const checked = Value.check(value, undefined, level, copying);
     if (
       typeof checked !== "object" ||
       checked === null ||
@@ -365,11 +376,11 @@ class Walk {
 
   /**
    * Measures every node the walk visits with `size`, when given; a stored document is then walked
-   * too. With `freezing`, each array and object a copying visit builds is frozen as it is built.
+   * too. `copying` says what a copying visit answers; see {@link Copying}.
    */
   constructor(
     private readonly size?: DocumentSize,
-    private readonly freezing = false,
+    private readonly copying: Copying = "copy",
   ) {}
 
   /** The path of the value the walk visits, as Convex's refusals print it. */
@@ -494,7 +505,7 @@ class Walk {
     }
     const frozen = Object.isFrozen(value);
     if (!frozen) this.aliasable = false;
-    const shared = frozen && !view;
+    const shared = (frozen || this.copying === "share") && !view;
     if (Array.isArray(value)) {
       if (value.length > LIMITS.arrayItems) {
         throw new EmbeddedInvalidArgumentError(
@@ -515,7 +526,7 @@ class Walk {
         if (out === undefined && next !== entry) out = value.slice(0, index);
         if (out !== undefined) out[index] = next;
       }
-      if (out !== undefined && this.freezing) Object.freeze(out);
+      if (out !== undefined && this.copying === "freeze") Object.freeze(out);
       return out ?? value;
     }
     const fields = Value.plain(value);
@@ -529,7 +540,11 @@ class Walk {
     for (let index = 0; index < keys.length; index += 1) {
       const key = keys[index] as string;
       const entry = fields[key];
-      if (entry === undefined) continue;
+      if (entry === undefined) {
+        // Convex holds no absent field: an object shared as it is leaves one out by copying.
+        if (copy) out ??= this.prefix(fields, keys, index);
+        continue;
+      }
       const refusal = fieldRefusal(key);
       if (refusal !== undefined)
         throw new EmbeddedInvalidArgumentError(`${this.#path()}: ${refusal}`);
@@ -540,7 +555,7 @@ class Walk {
       if (out === undefined && next !== entry) out = this.prefix(fields, keys, index);
       if (out !== undefined) Value.put(out, key, next);
     }
-    if (out !== undefined && this.freezing) Object.freeze(out);
+    if (out !== undefined && this.copying === "freeze") Object.freeze(out);
     return out ?? value;
   }
 

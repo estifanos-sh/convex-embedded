@@ -367,7 +367,7 @@ export class EmbeddedClient {
     const runner = await this.runner();
     const target = reference(query, runner.local.configured);
     const name = functionName(target);
-    const checked = frozen(args[0]);
+    const checked = this.args(args[0]);
     return await this.record("query", name, checked, async (live) => {
       const route = await this.route(runner, name, checked, "query");
       live.set({ route: route.execution });
@@ -449,7 +449,7 @@ export class EmbeddedClient {
     const runner = await this.runner();
     const target = reference(mutation, runner.local.configured);
     const name = functionName(target);
-    const checked = frozen(arg);
+    const checked = this.args(arg);
     return await this.record("mutation", name, checked, async (live) => {
       const route = await this.route(runner, name, checked, "mutation");
       live.set({ route: route.execution });
@@ -494,7 +494,7 @@ export class EmbeddedClient {
     const runner = await this.runner();
     const target = reference(action, runner.local.configured);
     const name = functionName(target);
-    const checked = frozen(args[0]);
+    const checked = this.args(args[0]);
     return await this.record("action", name, checked, async (live) => {
       const route = await this.route(runner, name, checked, "action");
       live.set({ route: route.execution });
@@ -538,7 +538,8 @@ export class EmbeddedClient {
   ): Watch<Awaited<LocalFunctionReturns<Query>>>;
   watch(query: QueryReference, ...args: [Record<string, Value>?]): Watch<unknown> {
     this.ensureOpen();
-    return new QueryWatch(this, query, frozen(args[0]));
+    // A watch holds its arguments while it lives, so it holds a frozen copy no caller holds.
+    return new QueryWatch(this, query, RuntimeValue.object(args[0] ?? {}, 1, "freeze"));
   }
 
   /**
@@ -751,6 +752,15 @@ export class EmbeddedClient {
   }
 
   /** Opens the runtime the client calls: here the runner another owner built. */
+  /**
+   * A call's arguments as this client hands them on: checked, every absent field left out. A page
+   * posts them to its worker, whose structured clone is the copy the handler runs on, so they are
+   * shared as they are.
+   */
+  protected args(args: Record<string, Value> | undefined): Record<string, Value | undefined> {
+    return RuntimeValue.object(args ?? {}, 1, "share");
+  }
+
   protected async launch(): Promise<ClientState> {
     const { runner } = this.options;
     if (runner === undefined)
@@ -1322,10 +1332,6 @@ class QueryWatch implements Watch<unknown> {
       }
     }
   }
-}
-
-function frozen(args: Record<string, Value> | undefined): Record<string, Value | undefined> {
-  return RuntimeValue.object(args ?? {}, 1, true);
 }
 
 function reference(

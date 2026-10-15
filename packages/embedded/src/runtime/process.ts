@@ -1,3 +1,4 @@
+import type { Value } from "convex/values";
 import type { StoreBinding } from "../storage/binding";
 import { Setup } from "../storage/setup";
 import type { StoreSchema } from "../storage/types";
@@ -12,6 +13,7 @@ import {
 import type { RuntimeFunctionManifest } from "./registry";
 import { Replication } from "./replicate";
 import { LocalRunner, type Runner } from "./runner";
+import { Value as RuntimeValue } from "./value";
 
 /** A store the client builds its local runtime over; `open` is the platform's one act of I/O. @internal */
 export interface EmbeddedStore {
@@ -40,6 +42,13 @@ export class ProcessClient extends EmbeddedClient {
   constructor(options: ProcessClientOptions) {
     super(options);
     this.source = options.store;
+  }
+
+  /** The handler runs in this realm, so it runs on a frozen copy no caller holds. */
+  protected override args(
+    args: Record<string, Value> | undefined,
+  ): Record<string, Value | undefined> {
+    return RuntimeValue.object(args ?? {}, 1, "freeze");
   }
 
   protected override delete(): Promise<void> {
