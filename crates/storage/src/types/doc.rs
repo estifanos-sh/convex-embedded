@@ -9,7 +9,7 @@ use crate::StorageError;
 /// stored as the order-preserving byte key produced by [`ColValue::encode_key`] (see below);
 /// `Undefined` is distinct from `Null` because Convex orders a missing field before an explicit
 /// null.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum ColValue {
     Undefined,
     Null,
@@ -20,6 +20,29 @@ pub enum ColValue {
     /// index key, so it must never reach a durable key encoder.
     PendingCommitTs,
     Bool(bool),
+}
+
+impl Clone for ColValue {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Undefined => Self::Undefined,
+            Self::Null => Self::Null,
+            Self::Text(text) => Self::Text(text.clone()),
+            Self::Real(value) => Self::Real(*value),
+            Self::Integer(value) => Self::Integer(*value),
+            Self::PendingCommitTs => Self::PendingCommitTs,
+            Self::Bool(value) => Self::Bool(*value),
+        }
+    }
+
+    /// A text taking another's keeps its buffer: a read that tracks the key it last walked past
+    /// copies each row's key into the one it holds without allocating.
+    fn clone_from(&mut self, source: &Self) {
+        match (self, source) {
+            (Self::Text(held), Self::Text(text)) => held.clone_from(text),
+            (held, source) => *held = source.clone(),
+        }
+    }
 }
 
 impl ColValue {
