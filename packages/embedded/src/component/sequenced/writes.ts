@@ -66,7 +66,7 @@ export class Writes extends Fields {
         name: place.field,
         roots: Bytes.buffer(encodeRoots(empty)),
       });
-      await Tops.write(this.db, field, 0, empty);
+      await Tops.write(this.db, field, 0, empty, { overrides: [], marks: [] });
     } else {
       const empty = new State(kind);
       const bytes = await new Bases(this.db, field, kind).write(0, empty);

@@ -4,6 +4,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import { Writer } from "../../sequence/id";
 import { Op } from "../../sequence/v2/ops";
 import type { Text } from "../../sequence/v2/text";
+import { Collect } from "../../sequence/v2/collect";
 import { Hashes } from "../../sequence/v2/view";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx } from "../server";
@@ -13,6 +14,7 @@ import type { Head, Placing, Row } from "./fields";
 import { Search } from "./search";
 import { Store } from "./store";
 import { Tops } from "./tops";
+import { Tracks } from "./tracks";
 
 /** What the placements of one transaction left: the seq reached and the entries logged. */
 interface Placed {
@@ -35,7 +37,11 @@ export class Place {
     if (doc.roots === undefined)
       throw new EmbeddedInvariantError("sequencer: a text with no roots");
     const store = new Store(this.ctx.db, doc.field, "", doc.seq);
-    const text = await Branch.open(store, decodeRoots(Bytes.of(doc.roots)));
+    const text = await Branch.open(
+      store,
+      decodeRoots(Bytes.of(doc.roots)),
+      Tracks.decode(doc.tracks),
+    );
     return { text, store };
   }
 
@@ -67,6 +73,8 @@ export class Place {
   /** Place `record` at `seq`: its entry as the log keeps it. */
   static #place(this: void, text: Text, record: Placing, seq: number): Row {
     const writer = new Writer(Bytes.of(record.writer));
+    // Its writer's overrides its pin reached were expired in its `B`, so they are here (§3.5).
+    if (record.pin !== undefined) Collect.expire(text, writer, record.pin);
     const op = { next: 0 };
     const ops: Op[] = [];
     for (const edit of decodeResolved(Bytes.of(record.changes)))
@@ -114,9 +122,14 @@ export class Place {
     store.stamp(seq);
     const roots = text.persist(store, new Hashes());
     await store.flush();
-    await Tops.write(db, doc.field, seq, roots);
+    const held = { overrides: text.overrides, marks: text.marks };
+    await Tops.write(db, doc.field, seq, roots, held);
     await db.insert("logPages", { field: doc.field, first: doc.seq + 1, last: seq, rows });
-    await db.patch(doc._id, { seq, roots: Bytes.buffer(encodeRoots(roots)) });
+    await db.patch(doc._id, {
+      seq,
+      roots: Bytes.buffer(encodeRoots(roots)),
+      tracks: Tracks.encode(held),
+    });
     if (doc.search !== undefined) await new Search(this.ctx).write(doc.search, text.render());
   }
 }

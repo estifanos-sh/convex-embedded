@@ -234,6 +234,7 @@ export const enqueue = mutation({
         changes: Bytes.buffer(queued.changes),
         removed: queued.removed,
         ...(queued.fixes === undefined ? {} : { fixes: queued.fixes }),
+        ...(queued.pin === undefined ? {} : { pin: queued.pin }),
       });
       await ctx.db.insert("queue", { field: queued.field, record, needs: queued.needs });
     });

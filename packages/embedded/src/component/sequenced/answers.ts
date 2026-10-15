@@ -99,6 +99,11 @@ export const baseValidator = v.object({
    */
   frame: v.optional(v.bytes()),
   folded: v.optional(v.number()),
+  /**
+   * A text's: the writer's pin when its device authored the record, the lowest base it stood on
+   * (§3.5): `B` holds only the writer's overrides it had not reached.
+   */
+  pin: v.optional(v.number()),
   state: v.optional(v.bytes()),
   fixes: v.optional(v.bytes()),
   token: v.string(),

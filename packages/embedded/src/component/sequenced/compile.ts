@@ -43,6 +43,8 @@ export interface Queued {
   /** A text's: what the changes' deletes take from `B`. */
   readonly removed: string;
   readonly fixes?: ArrayBuffer | undefined;
+  /** A text's: its writer's pin when the record was authored (`Based.pin`). */
+  readonly pin?: number | undefined;
   readonly needs: number;
 }
 
@@ -221,6 +223,7 @@ export class Compile {
       changes,
       removed: "",
       fixes: write.base.fixes,
+      pin: write.base.pin,
       needs: write.base.needs,
     };
   }

@@ -3,6 +3,7 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Id, Writer } from "../../sequence/id";
 import type { Override } from "../../sequence/v2/frame";
+import { Collect } from "../../sequence/v2/collect";
 import { FOLD } from "../../sequence/v2/integrate";
 import type { Edit } from "../../sequence/v2/ops";
 import { CAP, Child, Order, OrderPage } from "../../sequence/v2/order";
@@ -16,6 +17,7 @@ import { Bytes as Buffers } from "./bytes";
 import { Log } from "./log";
 import { Store } from "./store";
 import { Tops } from "./tops";
+import type { Held } from "./tracks";
 
 /** A record of the writer, as a branch folds it: its counter, base and edits. */
 export interface Folded {
@@ -34,7 +36,7 @@ export interface Folded {
  */
 export class Branch {
   /** The last branch read, which a later batch-mate's read at the same base folds on from. */
-  #held: { base: number; folded: number; text: Text } | undefined;
+  #held: { base: number; pin: number; folded: number; text: Text } | undefined;
 
   constructor(
     private readonly db: QueryCtx["db"],
@@ -43,17 +45,26 @@ export class Branch {
 
   /**
    * `B` at `base` with `folds`, the writer's records the branch lacks, in counter order: its text
-   * and its frame. A read at the base the last read stood on, folding on from it, folds only the
+   * and its frame. The writer's overrides its `pin` reached are expired first, as its device did. A read at the base the last read stood on, folding on from it, folds only the
    * records past those it folded.
    */
   async read(
     writer: Writer,
     base: number,
+    pin: number,
     folds: readonly Folded[],
   ): Promise<{ readonly text: string; readonly frame: Uint8Array }> {
     let held = this.#held;
-    if (held === undefined || held.base !== base || held.folded > folds.length) {
-      held = { base, folded: 0, text: await this.canonical(writer, base) };
+    if (
+      held === undefined ||
+      held.base !== base ||
+      held.pin !== pin ||
+      held.folded > folds.length
+    ) {
+      const text = await this.canonical(writer, base);
+      // The device expired its overrides at the pin it stood at when it authored the record.
+      Collect.expire(text, writer, pin);
+      held = { base, pin, folded: 0, text };
       this.#held = held;
     }
     for (; held.folded < folds.length; held.folded++)
@@ -103,20 +114,17 @@ export class Branch {
     return { overrides, marks: [...spans.values()] };
   }
 
-  /** The text whose version is `roots`, its pages read through `store`. */
-  static async open(this: void, store: Store, roots: Tops2): Promise<Text> {
+  /** The text whose version is `roots`, its pages read through `store`, with its overrides and marks. */
+  static async open(this: void, store: Store, roots: Tops2, held: Held): Promise<Text> {
     await store.load(Store.tops(roots));
-    const text = Text.open(0, store, roots, [], []);
-    const { overrides, marks } = Branch.tracks(text.order);
-    text.overrides = overrides;
-    text.marks = marks;
-    return text;
+    return Text.open(0, store, roots, [...held.overrides], [...held.marks]);
   }
 
   /** `C_w(seq)`: canonical at `seq` with the writer's overrides. */
   async canonical(writer: Writer, seq: number): Promise<Text> {
     const version = await new Tops(this.db, this.field).at(seq);
-    const text = await Branch.open(new Store(this.db, this.field, "", version.seq), version.roots);
+    const store = new Store(this.db, this.field, "", version.seq);
+    const text = await Branch.open(store, version.roots, version.held);
     for (const row of await new Log(this.db, this.field).rows(version.seq, seq))
       Branch.step(text, writer, row);
     return text;

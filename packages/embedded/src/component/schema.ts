@@ -49,6 +49,8 @@ export default defineSchema({
     ),
     /** A text's version tops at its seq (`sequence/v2/roots.ts`): the order's and the view's. */
     roots: v.optional(v.bytes()),
+    /** A text's standing overrides and FIX 4 marks (`sequenced/tracks.ts`). */
+    tracks: v.optional(v.bytes()),
     /** A text's row and its name there: a hosted read of a row reads its texts' heads in one range. */
     table: v.optional(v.string()),
     rowId: v.optional(v.string()),
@@ -125,6 +127,8 @@ export default defineSchema({
     field: v.string(),
     seq: v.number(),
     roots: v.bytes(),
+    /** Its standing overrides and FIX 4 marks (`sequenced/tracks.ts`). */
+    tracks: v.bytes(),
   }).index("by_field_and_seq", ["field", "seq"]),
   /** A field's whole state at `seq`, in parts: a base canonical(S) stands on for a kind other than text. */
   states: defineTable({
@@ -149,6 +153,11 @@ export default defineSchema({
     /** The first clock the field's edits mint: the record's own, or past its earlier fields'. */
     clock: v.number(),
     merged: v.boolean(),
+    /**
+     * A text's: its writer's pin when the record was authored, at which the sequencer expires the
+     * writer's overrides before placing it, as its `B` did (§3.5).
+     */
+    pin: v.optional(v.number()),
     /**
      * The field's edits: the record's when merged, the run's compile otherwise, minted under the
      * record's Head writer (`Writer.head`) from clock 0; empty for a field the record wrote that

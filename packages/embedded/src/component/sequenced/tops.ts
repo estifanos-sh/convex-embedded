@@ -3,6 +3,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Roots as Tops2 } from "../../sequence/v2/text";
 import type { MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
+import { type Held, Tracks } from "./tracks";
 
 /** A text's version roots (architecture v2 §3.3, `versions`): one a batch, by seq. */
 export class Tops {
@@ -12,7 +13,9 @@ export class Tops {
   ) {}
 
   /** The newest version at or below `seq`: its seq and tops. */
-  async at(seq: number): Promise<{ readonly seq: number; readonly roots: Tops2 }> {
+  async at(
+    seq: number,
+  ): Promise<{ readonly seq: number; readonly roots: Tops2; readonly held: Held }> {
     const row = await this.db
       .query("versions")
       .withIndex("by_field_and_seq", (q) => q.eq("field", this.field).lte("seq", seq))
@@ -20,7 +23,11 @@ export class Tops {
       .first();
     if (row === null)
       throw new EmbeddedInvariantError(`sequencer: no version of ${this.field} at or below ${seq}`);
-    return { seq: row.seq, roots: decodeRoots(Bytes.of(row.roots)) };
+    return {
+      seq: row.seq,
+      roots: decodeRoots(Bytes.of(row.roots)),
+      held: Tracks.decode(row.tracks),
+    };
   }
 
   /** Write the version at `seq`. */
@@ -30,7 +37,13 @@ export class Tops {
     field: string,
     seq: number,
     roots: Tops2,
+    held: Held,
   ): Promise<void> {
-    await db.insert("versions", { field, seq, roots: Bytes.buffer(encodeRoots(roots)) });
+    await db.insert("versions", {
+      field,
+      seq,
+      roots: Bytes.buffer(encodeRoots(roots)),
+      tracks: Tracks.encode(held),
+    });
   }
 }

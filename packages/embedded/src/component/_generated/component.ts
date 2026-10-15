@@ -365,6 +365,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               folded?: number;
               frame?: ArrayBuffer;
               needs: number;
+              pin?: number;
               root?: ArrayBuffer;
               state?: ArrayBuffer;
               text?: string;
@@ -448,6 +449,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               folded?: number;
               frame?: ArrayBuffer;
               needs: number;
+              pin?: number;
               root?: ArrayBuffer;
               state?: ArrayBuffer;
               text?: string;
@@ -534,6 +536,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               folded?: number;
               frame?: ArrayBuffer;
               needs: number;
+              pin?: number;
               root?: ArrayBuffer;
               state?: ArrayBuffer;
               text?: string;
@@ -682,6 +685,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   folded?: number;
                   frame?: ArrayBuffer;
                   needs: number;
+                  pin?: number;
                   root?: ArrayBuffer;
                   state?: ArrayBuffer;
                   text?: string;
@@ -823,6 +827,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               folded?: number;
               frame?: ArrayBuffer;
               needs: number;
+              pin?: number;
               root?: ArrayBuffer;
               state?: ArrayBuffer;
               text?: string;

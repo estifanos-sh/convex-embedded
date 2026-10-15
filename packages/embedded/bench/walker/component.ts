@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import { Writer } from "../../src/sequence/id";
 import { Diff } from "../../src/sequence/diff";
 import type { Change, Record as Pushed } from "../../src/sequence/op";
+import { Collect } from "../../src/sequence/v2/collect";
 import { FOLD } from "../../src/sequence/v2/integrate";
 import { Mint } from "../../src/sequence/v2/mint";
 import { Edit } from "../../src/sequence/v2/ops";
@@ -25,6 +26,7 @@ import { Base } from "../../src/component/sequenced/base";
 import { Compile } from "../../src/component/sequenced/compile";
 import { Place } from "../../src/component/sequenced/place";
 import { Store } from "../../src/component/sequenced/store";
+import { Tracks } from "../../src/component/sequenced/tracks";
 import { Writes } from "../../src/component/sequenced/writes";
 import { Deployment, Spent } from "./deployment";
 
@@ -53,6 +55,13 @@ class Device {
 
   constructor(readonly writer: Writer) {
     this.mint = new Mint(writer, 0);
+  }
+
+  /** The pin it would send: its lowest in-flight base, or the seq it holds. */
+  get pin(): number {
+    let pin = this.known;
+    for (const rec of this.inflight) pin = Math.min(pin, rec.base);
+    return pin;
   }
 
   /** Its `B`: canonical with every record in flight folded as its own. */
@@ -176,6 +185,7 @@ export class Simulation {
           clock: write.clock,
           merged: compiled.outcome === "merge",
           changes: Bytes.buffer(write.changes),
+          ...(write.pin === undefined ? {} : { pin: write.pin }),
         });
         await ctx.db.insert("queue", { field: write.field, record: id, needs: write.needs });
       }
@@ -208,6 +218,7 @@ export class Simulation {
       this.batch.add(placed.spent);
     }
     this.learn(w);
+    await this.pins();
   }
 
   /** Device `w` applies every entry up to the head: its own placed, the others applied. */
@@ -240,6 +251,24 @@ export class Simulation {
         });
       device.known = row.seq;
     }
+    Collect.expire(device.text, device.writer, device.pin);
+  }
+
+  /** Every device's pin, as its push carries it: the lowest base it still stands on. */
+  async pins(): Promise<void> {
+    await this.deployment.run("pin", async (ctx: MutationCtx) => {
+      for (const device of this.devices) {
+        const held = await ctx.db
+          .query("pins")
+          .withIndex("by_writer_and_field", (q) =>
+            q.eq("writer", device.writer.hex).eq("field", FIELD),
+          )
+          .unique();
+        if (held === null)
+          await ctx.db.insert("pins", { field: FIELD, writer: device.writer.hex, seq: device.pin });
+        else if (held.seq !== device.pin) await ctx.db.patch(held._id, { seq: device.pin });
+      }
+    });
   }
 
   async drain(): Promise<void> {
@@ -259,6 +288,7 @@ export class Simulation {
       const text = await Branch.open(
         new Store(ctx.db, FIELD, "", doc.seq),
         decodeRoots(Bytes.of(doc.roots)),
+        Tracks.decode(doc.tracks),
       );
       return { text: text.render(), root: Bytes.hex(text.root(new Hashes())) };
     });

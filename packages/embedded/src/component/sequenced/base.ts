@@ -97,7 +97,8 @@ export class Base {
         .fixed(Uint8Array.of(0))
         .text(read.text)
         .bytes(Bytes.of(read.frame ?? new ArrayBuffer(0)))
-        .fixed(Bytes.u64(read.folded ?? 0));
+        .fixed(Bytes.u64(read.folded ?? 0))
+        .fixed(Bytes.u64(read.pin ?? 0));
     else
       hasher
         .fixed(Uint8Array.of(1))
@@ -169,12 +170,14 @@ export class Base {
       const folded = mate?.kind === "text" ? mate.folded : rows.get(counter);
       if (folded !== undefined) folds.push(folded);
     }
-    const read = await branch.read(author, base, folds);
+    const pin = Math.min(base, ...folds.map((folded) => folded.base));
+    const read = await branch.read(author, base, pin, folds);
     return {
       base,
       text: read.text,
       frame: Bytes.buffer(read.frame),
       folded: folds.length,
+      pin,
       needs: base,
     };
   }
