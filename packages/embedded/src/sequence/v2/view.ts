@@ -147,6 +147,9 @@ class Block {
     public need: Need | undefined,
   ) {}
 
+  /** The edit that took the page out of the tree, once one did. */
+  took: object | undefined;
+
   /** Its items, loaded. */
   get items(): Slot[] {
     if (this.need !== undefined) throw new EmbeddedUnloadedError(this.need);
@@ -335,11 +338,11 @@ export class View {
 
   /**
    * The items of the level-`level` page holding leaf `leaf` (the last page for the leaf past the
-   * end), moved out of the tree (its row retired), the page added to `taken` and the index of its
+   * end), moved out of the tree (its row retired), the page marked taken by `edit` and the index of its
    * first leaf left in `#start`. The pages above it stay as they are, to be replaced by the level
    * above.
    */
-  #take(level: number, leaf: number, taken: Block[]): Slot[] {
+  #take(level: number, leaf: number, edit: object): Slot[] {
     const top = this.#top;
     if (top === undefined || !(top.held instanceof Block))
       throw new EmbeddedInvariantError("sequence: a view with no page");
@@ -361,7 +364,7 @@ export class View {
     const slots = block.slots;
     if (block.written !== undefined)
       this.#gone.push(new Key(this.#position(level, block.anchor), block.written));
-    taken.push(block);
+    block.took = edit;
     this.#start = start;
     return slots;
   }
@@ -377,25 +380,20 @@ export class View {
     let slots: Slot[] = leaves.map((leaf) => Slot.leaf(leaf));
     let low = from;
     let high = to;
-    // The pages the level below took, and those this level takes: two arrays, swapped a level.
-    let below: Block[] = [];
-    let taken: Block[] = [];
+    // What marks the pages this edit takes, at every level.
+    const edit = {};
     for (let level = 0; ; level++) {
-      const spare = below;
-      below = taken;
-      taken = spare;
-      taken.length = 0;
       let region = slots;
       let start = 0;
       let end = total;
       if (old !== undefined && level <= old) {
-        region = this.#region(level, low, high, slots, below, taken);
+        region = this.#region(level, low, high, slots, edit);
         start = this.#start;
         end = this.#end;
       }
       const whole = start === 0 && end >= total;
       if (region.length === 0 && whole) {
-        this.#abandon(level, taken);
+        this.#abandon(level, edit);
         this.#top = undefined;
         return;
       }
@@ -415,7 +413,7 @@ export class View {
       if (open < region.length)
         pages.push(this.#page(level, open === 0 ? region : region.slice(open)));
       if (whole && closed === 0) {
-        this.#abandon(level, taken);
+        this.#abandon(level, edit);
         this.#top = pages.pop();
         return;
       }
@@ -429,7 +427,7 @@ export class View {
    * The old tree's pages above `level`, which a tree that now tops out at `level` drops, and each
    * page of `level` under them that the edit did not take, whole.
    */
-  #abandon(level: number, taken: readonly Block[]): void {
+  #abandon(level: number, edit: object): void {
     const top = this.#top?.held;
     if (!(top instanceof Block) || top.level <= level) return;
     const stack = [top];
@@ -437,7 +435,7 @@ export class View {
       const block = stack.pop();
       if (block === undefined) return;
       if (block.level === level || block.need !== undefined) {
-        if (!taken.includes(block)) this.#dropTree(block);
+        if (block.took !== edit) this.#dropTree(block);
         continue;
       }
       this.#leave(block);
@@ -467,14 +465,7 @@ export class View {
     }
   }
 
-  #region(
-    level: number,
-    low: number,
-    high: number,
-    fresh: Slot[],
-    below: readonly Block[],
-    taken: Block[],
-  ): Slot[] {
+  #region(level: number, low: number, high: number, fresh: Slot[], edit: object): Slot[] {
     const total = this.leaves;
     let slots: readonly Slot[] = fresh;
     let region: Slot[] = [];
@@ -483,7 +474,7 @@ export class View {
     let placed = false;
     let next = low;
     for (;;) {
-      const held = this.#take(level, next, taken);
+      const held = this.#take(level, next, edit);
       const first = this.#start;
       if (start === undefined) start = first;
       else if (first < at || (next === at && first !== at))
@@ -515,7 +506,7 @@ export class View {
       // A child page the level below did not take was skipped whole: its subtree leaves.
       for (const slot of held.splice(into, gone, ...added)) {
         const child = slot.held;
-        if (child instanceof Block && !below.includes(child)) this.#dropTree(child);
+        if (child instanceof Block && child.took !== edit) this.#dropTree(child);
       }
       if (region.length === 0) region = held;
       else for (const slot of held) region.push(slot);
