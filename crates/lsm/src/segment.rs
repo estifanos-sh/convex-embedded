@@ -697,7 +697,16 @@ impl Keyed {
             }
             Bound::Unbounded => 0,
         };
-        let mut keys: Vec<u8> = Vec::with_capacity(entries - at);
+        // The keys rebuilt from `at` on, each its shared prefix and its suffix: what the entries
+        // say of their keys, never their values.
+        let mut size = 0;
+        let mut scan = at;
+        while scan < entries {
+            let (entry, next) = block.entry(scan)?;
+            size += entry.shared + entry.suffix.len();
+            scan = next;
+        }
+        let mut keys: Vec<u8> = Vec::with_capacity(size);
         let mut slots = Vec::with_capacity(block.restarts * RESTART);
         let (mut base, mut before) = (0, 0);
         while at < entries {
