@@ -654,6 +654,7 @@ export class Simulation {
     );
     const before = simulation.batch.documentsRead;
     const written = simulation.batch.documentsWritten;
+    const queries = simulation.batch.databaseQueries;
     const started = performance.now();
     const batches = simulation.batches;
     await simulation.sequence(1);
@@ -668,8 +669,9 @@ export class Simulation {
       batches: simulation.batches - batches,
       read: simulation.batch.documentsRead - before,
       written: simulation.batch.documentsWritten - written,
-      text: head.text.length,
-      expected: excluded,
+      queries: simulation.batch.databaseQueries - queries,
+      placed: head.text.length === excluded,
+      refused: head.text.length === size + excluded,
       converged: `${converged}/2`,
       runs: head.runs,
       ms: Math.round(performance.now() - started),
@@ -715,6 +717,7 @@ export class Simulation {
       const over = Math.max(count, 1);
       return {
         docs: +(spent.documentsRead / over).toFixed(1),
+        queries: +(spent.databaseQueries / over).toFixed(1),
         kb: +(spent.bytesRead / 1024 / over).toFixed(1),
         pageDocs: +(pageDocs / over).toFixed(1),
         otherDocs: +((spent.documentsRead - pageDocs) / over).toFixed(2),

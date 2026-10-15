@@ -10,6 +10,7 @@ import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
 import { Log } from "./log";
 import { Store } from "./store";
+import { Tops } from "./tops";
 import { Tracks } from "./tracks";
 
 /** A record's place among its writer's: the oldest it may fold (`since`) and its own counter. */
@@ -143,6 +144,8 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       folded: row.folded,
       open: async () => {
         const store = new Store(this.db, this.field, Folds.space(writer), FOLD + row.through, "");
+        await store.gather(Folds.space(writer), undefined);
+        await store.gather("", (await new Tops(this.db, this.field).at(row.base)).seq);
         const text = await Branch.open(
           store,
           decodeRoots(Bytes.of(row.roots)),

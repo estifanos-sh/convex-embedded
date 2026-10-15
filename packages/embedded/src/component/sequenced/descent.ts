@@ -2,6 +2,7 @@ import { decodeRoots } from "../../sequence/v2/roots";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { type Key, Need, Pages, type Page, type Position } from "../../sequence/v2/store";
 import { Text } from "../../sequence/v2/text";
+import type { Meter } from "../meter";
 import type { MutationCtx } from "../server";
 import { Bytes } from "./bytes";
 import type { Head } from "./fields";
@@ -16,6 +17,9 @@ import { Tracks } from "./tracks";
  * placement, never the whole text. An id no loaded leaf holds is found through `ids`.
  */
 export class Descent {
+  /** The last load signalled, so a placement asking for one twice breaks rather than spins. */
+  #last: string | undefined;
+
   private constructor(
     readonly store: Store<MutationCtx["db"]>,
     readonly ids: Ids,
@@ -44,29 +48,55 @@ export class Descent {
    * it writes, so a run cut by a signal leaves the head as it was.
    */
   async run<T>(work: (text: Text) => T): Promise<T> {
-    let last: string | undefined;
     for (;;) {
       const trial = this.text.clone();
       try {
         const out = work(trial);
         this.text = trial;
+        this.#last = undefined;
         return out;
       } catch (error) {
-        const lookup = Lookup.decode(error);
-        const need = Need.decode(error);
-        const named =
-          lookup !== undefined
-            ? `id ${lookup.id.writer.hex}:${lookup.id.clock}`
-            : need === undefined
-              ? undefined
-              : `${need.kind} ${need.key?.key ?? need.position.key}`;
-        if (named === undefined) throw error;
-        if (named === last) throw new EmbeddedInvariantError(`sequencer: ${named} asked for again`);
-        last = named;
-        if (lookup !== undefined) await this.ids.fetch(lookup.id);
-        else if (need !== undefined) await this.#load(need);
+        if (!(await this.#signalled(error))) throw error;
       }
     }
+  }
+
+  /**
+   * `run`, while the transaction holds `meter`'s step back: `undefined`, the head as it was, once a
+   * load would read into it. A placement is metered by the work it does, never by a constant.
+   */
+  async fit<T>(work: (text: Text) => T, meter: Meter): Promise<T | undefined> {
+    for (;;) {
+      if (await meter.spent()) return undefined;
+      const trial = this.text.clone();
+      try {
+        const out = work(trial);
+        this.text = trial;
+        this.#last = undefined;
+        return out;
+      } catch (error) {
+        if (!(await this.#signalled(error))) throw error;
+      }
+    }
+  }
+
+  /** Load what `error` signals for, when it is a load signal; a signal asked for twice breaks. */
+  async #signalled(error: unknown): Promise<boolean> {
+    const lookup = Lookup.decode(error);
+    const need = Need.decode(error);
+    const named =
+      lookup !== undefined
+        ? `id ${lookup.id.writer.hex}:${lookup.id.clock}`
+        : need === undefined
+          ? undefined
+          : `${need.kind} ${need.key?.key ?? need.position.key}`;
+    if (named === undefined) return false;
+    if (named === this.#last)
+      throw new EmbeddedInvariantError(`sequencer: ${named} asked for again`);
+    this.#last = named;
+    if (lookup !== undefined) await this.ids.fetch(lookup.id);
+    else if (need !== undefined) await this.#load(need);
+    return true;
   }
 
   /** Load the page `need` names, or the head's leaf at its position and its parents unloaded. */

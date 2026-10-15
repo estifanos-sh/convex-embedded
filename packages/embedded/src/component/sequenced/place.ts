@@ -1,5 +1,5 @@
 import { encodeRoots } from "../../sequence/v2/roots";
-import { decodeResolved, encodeEntry } from "../../sequence/op";
+import { decodeResolved, encodeEntry, resolvedBytes } from "../../sequence/op";
 import { type Id as Ident, Writer } from "../../sequence/id";
 import { Op } from "../../sequence/v2/ops";
 import type { Text } from "../../sequence/v2/text";
@@ -51,9 +51,14 @@ export class Place {
     let seq = doc.seq;
     for (const [at, { record, entry }] of waiting.entries()) {
       if (at > 0 && !(await meter.reserve(Meter.STEP))) break;
-      seq += 1;
-      const placed = seq;
-      rows.push(await head.run((text) => Place.#place(text, record, placed)));
+      const placed = seq + 1;
+      let row = await head.fit((text) => Place.#place(text, record, placed), meter);
+      // A record whose placement alone crosses a Convex limit is refused (D12): a Head that
+      // writes nothing, which its device archives, never placed in part. A later one waits.
+      if (row === undefined && at > 0) break;
+      row ??= await head.run((text) => Place.#refuse(text, record, placed));
+      seq = placed;
+      rows.push(row);
       await this.ctx.db.delete(entry);
       await named.unfile(record._id);
     }
@@ -149,6 +154,34 @@ export class Place {
     const floor = await new Retention(this.ctx).floor(doc, seq);
     await head.run((text) => Place.#expire(text, floor));
     await this.#publish(doc, head, { seq, rows: [row] }, floor);
+  }
+
+  /**
+   * `record` refused at `seq` for crossing a Convex limit: a Head entry of its Head writer that
+   * writes nothing, so its writer's branch holds none of it and its device archives its version.
+   */
+  static #refuse(this: void, text: Text, record: Placing, seq: number): Row {
+    const writer = new Writer(Bytes.of(record.writer));
+    const author = Writer.head(writer, record.counter);
+    const entry = encodeEntry({
+      seq,
+      writer: author,
+      counter: 0,
+      headOf: { writer, counter: record.counter },
+      root: text.root(new Hashes()),
+      ops: [],
+      resolved: [],
+    });
+    return {
+      seq,
+      base: record.base,
+      writer: Bytes.buffer(author.bytes),
+      counter: 0,
+      head: { writer: Bytes.buffer(writer.bytes), counter: record.counter },
+      changes: Bytes.buffer(resolvedBytes([])),
+      pin: record.pin ?? record.base,
+      entry: Bytes.buffer(entry),
+    };
   }
 
   /** Place `record` at `seq`: its entry as the log keeps it. */

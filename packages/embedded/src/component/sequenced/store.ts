@@ -1,9 +1,10 @@
 import { EmbeddedInvariantError } from "../../lib/error";
+import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { FOLD } from "../../sequence/v2/integrate";
 import { OrderPage } from "../../sequence/v2/order";
 import type { Run } from "../../sequence/v2/run";
-import { Key, type Nodes, type Page, type Position } from "../../sequence/v2/store";
+import { Key, type Nodes, type Page, Position } from "../../sequence/v2/store";
 import type { Roots } from "../../sequence/v2/text";
 import { ViewPage } from "../../sequence/v2/view";
 import type { Id, MutationCtx, QueryCtx } from "../server";
@@ -110,6 +111,41 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     const page = key.position.tree === "order" ? OrderPage.decode(data) : ViewPage.decode(data);
     this.#rows.set(key.key, { page, id: row._id, own });
     return page;
+  }
+
+  /**
+   * Read every row of `space` a version at `seq` holds, `undefined` for its live rows alone, in two
+   * index ranges a tree whatever the text's size: the rows no version replaced and those replaced
+   * past `seq`, keeping the ones written at or below it. A read of a whole version costs the
+   * head's pages and the pages rewritten since, never a range a page.
+   */
+  async gather(space: string, seq: number | undefined): Promise<void> {
+    const own = space === this.space;
+    for (const table of ["orderPages", "viewPages"] as const) {
+      const ranges = [
+        this.db
+          .query(table)
+          .withIndex("by_field_and_space_and_until", (q) =>
+            q.eq("field", this.field).eq("space", space).eq("until", undefined),
+          ),
+      ];
+      if (seq !== undefined)
+        ranges.push(
+          this.db
+            .query(table)
+            .withIndex("by_field_and_space_and_until", (q) =>
+              q.eq("field", this.field).eq("space", space).gt("until", seq),
+            ),
+        );
+      for (const range of ranges)
+        for await (const row of range) {
+          if (seq !== undefined && row.from > seq) continue;
+          const reader = new Reader(Buffers.of(row.position));
+          const key = new Key(Position.read(reader), row.from);
+          reader.finish();
+          if (!this.#rows.has(key.key)) this.#hold(key, row, own);
+        }
+    }
   }
 
   /** The head's row at `position`: the newest there, which no version has replaced. */

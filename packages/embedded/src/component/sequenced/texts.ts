@@ -91,6 +91,7 @@ export class Texts {
     after: number,
   ): Promise<{ pages: Uint8Array[]; next: number; done: boolean }> {
     const store = new Store(db, field, "", seq);
+    await store.gather("", seq);
     const keys: Key[] = [];
     const stack = Store.tops(roots).reverse();
     for (;;) {
