@@ -142,26 +142,12 @@ export class WasmInstance {
   }
 
   /**
-   * A block in linear memory holding `text` as UTF-8, and its length: encoded straight into the
-   * block (`TextEncoder.encodeInto` takes a shared view), with no buffer of its own between.
+   * A block in linear memory holding `text` as UTF-8, and its length. Encoded apart and copied in:
+   * Chromium refuses `TextEncoder.encodeInto` on a view of shared memory.
    */
   putText(text: string): { block: number; length: number } {
-    let length = 0;
-    for (let index = 0; index < text.length; index += 1) {
-      const unit = text.charCodeAt(index);
-      if (unit < 0x80) length += 1;
-      else if (unit < 0x800) length += 2;
-      else if (unit >= 0xd800 && unit < 0xdc00 && index + 1 < text.length) {
-        const next = text.charCodeAt(index + 1);
-        if (next >= 0xdc00 && next < 0xe000) {
-          length += 4;
-          index += 1;
-        } else length += 3;
-      } else length += 3;
-    }
-    const block = this.exports.binding_alloc(length);
-    this.encoder.encodeInto(text, this.view(block + length).subarray(block, block + length));
-    return { block, length };
+    const bytes = this.encoder.encode(text);
+    return { block: this.put(bytes), length: bytes.length };
   }
 
   /** The reply block at `block`, copied out and released; `undefined` for none. */
