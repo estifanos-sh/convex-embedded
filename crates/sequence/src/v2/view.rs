@@ -381,15 +381,13 @@ impl View {
             if open > 0 {
                 sizes.push(open);
             }
+            // Each page takes its items into a vector of its own size: a page cut off the front
+            // of the region would keep the region's whole capacity, and a level of them would
+            // hold the square of its items.
             let mut pages = Vec::with_capacity(sizes.len());
-            let mut rest = region;
+            let mut items = region.into_iter();
             for size in sizes {
-                let tail = if size < rest.len() {
-                    rest.split_off(size)
-                } else {
-                    Vec::new()
-                };
-                pages.push(Self::page(level, std::mem::replace(&mut rest, tail)));
+                pages.push(Self::page(level, items.by_ref().take(size).collect()));
             }
             if whole && closed == 0 {
                 self.abandon(level, &taken);

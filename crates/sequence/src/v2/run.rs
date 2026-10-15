@@ -233,24 +233,30 @@ impl Run {
         }
     }
 
-    /// The slope the deletes of this run and `next` share as one run, when they do.
+    /// The slope the deletes of this run and `next` share as one run, when they do: −1, 0 or 1,
+    /// read in a wide integer before it is narrowed, so no difference wraps into range.
     fn sloped(&self, next: &Self) -> Option<i8> {
         let (Some(first), Some(then)) = (self.deleted, next.deleted) else {
             return (self.deleted.is_none() && next.deleted.is_none()).then_some(0);
         };
+        let (first_seq, then_seq) = (
+            i64::try_from(first.seq).ok()?,
+            i64::try_from(then.seq).ok()?,
+        );
         let slope = if self.len > 1 {
-            self.slope
+            i64::from(self.slope)
         } else if next.len > 1 {
-            next.slope
+            i64::from(next.slope)
         } else {
-            i8::try_from(i64::try_from(then.seq).ok()? - i64::try_from(first.seq).ok()?).ok()?
+            then_seq - first_seq
         };
-        let reach = self.deleted_at(0).map(|tag| {
-            i64::try_from(tag.seq).unwrap_or(i64::MAX) + i64::from(slope) * i64::from(self.len)
-        })?;
-        (slope.abs() <= 1
-            && then.op == first.op
-            && i64::try_from(then.seq).ok()? == reach
+        if !(-1..=1).contains(&slope) {
+            return None;
+        }
+        let reach = first_seq + slope * i64::from(self.len);
+        let slope = i8::try_from(slope).ok()?;
+        (then.op == first.op
+            && then_seq == reach
             && (next.len == 1 || next.slope == slope)
             && (self.len == 1 || self.slope == slope))
             .then_some(slope)
