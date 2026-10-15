@@ -56,6 +56,13 @@ interface Rec {
   readonly edits: readonly TextEdit[];
 }
 
+/** What a replay's root reads leave: the roots read, by seq, and its shadow's parts and loads. */
+interface Reads {
+  readonly read: readonly (readonly [number, string])[];
+  readonly lazy: number;
+  readonly loads: number;
+}
+
 interface Entry {
   readonly writer: number;
   readonly rec: Rec;
@@ -90,7 +97,7 @@ class Device {
       for (const edit of rec.edits)
         text.place(
           edit,
-          { writer: this.writer, base: rec.base, seq: FOLD + at, own: true, names: false },
+          { writer: this.writer, base: rec.base, pin: 0, seq: FOLD + at, own: true, names: false },
           op,
         );
     });
@@ -152,6 +159,7 @@ export class Race {
       {
         writer: device.writer,
         base: device.known,
+        pin: 0,
         seq: FOLD + device.inflight.length,
         own: true,
         names: false,
@@ -174,7 +182,7 @@ export class Race {
     for (const edit of rec.edits)
       for (const placed of this.text.place(
         edit,
-        { writer: device.writer, base: rec.base, seq, own: true, names: true },
+        { writer: device.writer, base: rec.base, pin: 0, seq, own: true, names: true },
         op,
       ))
         ops.push(placed.op);
@@ -184,7 +192,7 @@ export class Race {
       for (const edit of rec.edits)
         for (const placed of text.place(
           edit,
-          { writer: device.writer, base: rec.base, seq, own: true, names: true },
+          { writer: device.writer, base: rec.base, pin: 0, seq, own: true, names: true },
           at,
         ))
           out.push(placed.op);
@@ -232,7 +240,7 @@ export class Race {
         for (const edit of entry.rec.edits)
           for (const placed of device.text.place(
             edit,
-            { writer: device.writer, base: entry.rec.base, seq, own: true, names: true },
+            { writer: device.writer, base: entry.rec.base, pin: 0, seq, own: true, names: true },
             op,
           ))
             ops.push(placed.op);
@@ -309,14 +317,26 @@ export class Race {
   }
 
   /** Replay the trace at `path` and answer its line. */
+  /**
+   * Replay the trace at `path` with roots read as `roots` say: the roots read, and what its shadow
+   * parted from the head on and loaded. Only these outlive the replay, so one race's trees are held
+   * at a time.
+   */
+  static #observe(path: string, writers: number, k: number, roots: Roots): Reads {
+    const race = Race.run(path, writers, k, roots);
+    const lazy =
+      race.lazy + (race.shadow.run((shadow) => shadow.render()) === race.text.render() ? 0 : 1);
+    return { read: race.read, lazy, loads: race.shadow.loads };
+  }
+
   static replay(path: string, writers: number, k: number): Record<string, unknown> {
+    // A root read after every placement, at batch ends, or once at the end is one root: the view
+    // spliced by every placement since the last read.
+    const every = Race.#observe(path, writers, k, { kind: "every" });
+    const batches = Race.#observe(path, writers, k, { kind: "batches", seed: 0x5eedn });
     const started = performance.now();
     const race = Race.run(path, writers, k, { kind: "end" });
     const ms = performance.now() - started;
-    // A root read after every placement, at batch ends, or once at the end is one root: the view
-    // projected over whatever changed since the last read.
-    const every = Race.run(path, writers, k, { kind: "every" });
-    const batches = Race.run(path, writers, k, { kind: "batches", seed: 0x5eedn });
     const roots = new Fnv();
     for (const [, root] of every.read) roots.bytes(Hex.decode(root) ?? []);
     const sampled = new Map(every.read);
@@ -353,8 +373,7 @@ export class Race {
     const text = new Fnv();
     text.bytes(new TextEncoder().encode(head));
     let lazy = race.lazy + every.lazy + batches.lazy;
-    for (const held of [race, every, batches])
-      if (held.shadow.run((shadow) => shadow.render()) !== head) lazy += 1;
+    if (race.shadow.run((shadow) => shadow.render()) !== head) lazy += 1;
     return {
       trace: path,
       writers,
@@ -371,7 +390,7 @@ export class Race {
       pages: pages.value,
       parted: race.parted,
       lazy,
-      loads: race.shadow.loads + every.shadow.loads + batches.shadow.loads,
+      loads: race.shadow.loads + every.loads + batches.loads,
       converged: `${converged}/${writers}`,
       ms,
     };

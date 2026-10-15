@@ -79,11 +79,16 @@ export interface Placed {
 /**
  * How an edit is placed: on whose branch, against what base, at what seq, whether the edit is that
  * writer's own (so it leaves overrides and FIX 4 marks), and whether its placement raises the
- * `named` watermark (only where collection reads it).
+ * `named` watermark (only where collection reads it). `pin` is the record's floor: the lowest base
+ * among its writer's records pending when it was authored, itself included. Its branch holds only
+ * the writer's overrides placed past it, so the branch a record is resolved and placed on is a
+ * function of the record, whichever side reads it and however each side's expiry (by the
+ * replica's pin, never above a pending record's floor) has run (§3.5).
  */
 export interface Placing {
   readonly writer: Writer;
   readonly base: number;
+  readonly pin: number;
   readonly seq: number;
   readonly own: boolean;
   readonly names: boolean;
@@ -387,6 +392,60 @@ export class Text {
     else this.view.load(page, key);
   }
 
+  /**
+   * A reclaim (§3.5): the fresh writer `to` takes `from`'s frame. Its overrides and FIX 4 marks
+   * become `to`'s, and every run `from` owns is owned by `to`: a moved record's `B` folds `from`'s
+   * records placed past its base, which stand on bases of their own, as far back as the writer's
+   * first, so no seq bounds the runs it must read as its own. A reclaim is rare, and this walks the
+   * order once.
+   */
+  reattribute(from: Writer, to: Writer): void {
+    this.overrides = this.overrides.map((held) =>
+      held.writer.equals(from) ? { ...held, writer: to } : held,
+    );
+    const moved: Mark[] = [];
+    this.marks = this.marks.map((mark) => {
+      if (!mark.writer.equals(from)) return mark;
+      moved.push(mark);
+      return { ...mark, writer: to };
+    });
+    for (const mark of moved) {
+      const low = this.order.locate(mark.first);
+      const high = this.order.locate(mark.last);
+      if (low !== undefined && high !== undefined)
+        this.order.update(low.total, high.total + 1, (run) => {
+          const extra = run.extra;
+          if (extra !== undefined)
+            extra.authored = extra.authored.map((held): readonly [Writer, number] =>
+              held[0].equals(from) && held[1] === mark.seq ? [to, held[1]] : held,
+            );
+        });
+    }
+    const total = this.order.total;
+    let at = 0;
+    for (;;) {
+      const found = this.order.find(
+        at,
+        total,
+        () => true,
+        (run) => run.author.equals(from),
+        false,
+      );
+      if (found === undefined) break;
+      const spot = this.order.seek(found);
+      if (spot === undefined)
+        throw new EmbeddedInvariantError("sequence: a found run past the order");
+      const end = found + spot.run.len - spot.offset;
+      this.order.update(found, end, (run) => {
+        if (run.first.writer.equals(to)) {
+          if (run.extra !== undefined) run.extra.owner = undefined;
+        } else run.held().owner = to;
+        run.settle();
+      });
+      at = end;
+    }
+  }
+
   /** Whether either tree holds the page at `position` loaded. */
   knows(position: Position): boolean {
     return position.tree === "order" ? this.order.knows(position) : this.view.knows(position);
@@ -447,7 +506,7 @@ export class Text {
       const ends = this.#ends(edit.range.first, edit.range.last);
       return this.#select(edit.range, ends, placing, op);
     }
-    const frame = Frame.of(this.order, placing.writer, this.overrides);
+    const frame = Frame.standing(this.order, placing.writer, this.overrides, placing.pin);
     const spot = (id: Id | undefined): Spot | undefined => {
       if (id === undefined) return undefined;
       const found = this.order.locate(id);
@@ -502,7 +561,7 @@ export class Text {
     placing: Placing,
     op: { next: number },
   ): Placed[] {
-    const frame = Frame.of(this.order, placing.writer, this.overrides);
+    const frame = Frame.standing(this.order, placing.writer, this.overrides, placing.pin);
     const resolve = new Resolve(this.order, placing.writer, placing.base);
     const passed = placing.own ? resolve.passed(frame, ends[0], ends[1]) : [];
     const intervals = resolve.intervals(frame, ends[0], ends[1]);
@@ -571,7 +630,7 @@ export class Text {
       const change = changes[index] as Change;
       if (change.kind === "insert") {
         if (change.text === "") continue;
-        const frame = Frame.of(this.order, placing.writer, this.overrides);
+        const frame = Frame.standing(this.order, placing.writer, this.overrides, placing.pin);
         const [left, right] = new Resolve(this.order, placing.writer, placing.base).gap(
           frame,
           change.rank,

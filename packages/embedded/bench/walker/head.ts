@@ -31,7 +31,14 @@ export class Head {
     this.#seq += 1;
     const edits = this.#text.resolve(
       changes,
-      { writer: this.#mint.writer, base: this.#seq - 1, seq: this.#seq, own: true, names: false },
+      {
+        writer: this.#mint.writer,
+        base: this.#seq - 1,
+        pin: 0,
+        seq: this.#seq,
+        own: true,
+        names: false,
+      },
       this.#mint,
     );
     return Bytes.encode((out) => {

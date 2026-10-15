@@ -80,14 +80,28 @@ export class Frame {
 
   /** `writer`'s branch of `order`, from the container's overrides. */
   static of(order: Order, writer: Writer, overrides: readonly Override[]): Frame {
+    return Frame.standing(order, writer, overrides, 0);
+  }
+
+  /**
+   * `writer`'s branch as a record of floor `pin` reads it: with the writer's overrides placed past
+   * the floor alone (`Placing.pin`).
+   */
+  static standing(
+    order: Order,
+    writer: Writer,
+    overrides: readonly Override[],
+    pin: number,
+  ): Frame {
     const total = order.total;
     let own = false;
-    for (const held of overrides) if (held.writer.equals(writer)) own = true;
+    for (const held of overrides)
+      if (held.writer.equals(writer) && held.placed.seq > pin) own = true;
     if (!own) return Frame.shared(writer, total);
     const blocks: Block[] = [];
     const unders: Placement[] = [];
     for (const held of overrides) {
-      if (!held.writer.equals(writer)) continue;
+      if (!held.writer.equals(writer) || held.placed.seq <= pin) continue;
       const spot = order.locate(held.first);
       if (spot === undefined)
         throw new EmbeddedInvariantError("sequence: an override of a run the order does not hold");

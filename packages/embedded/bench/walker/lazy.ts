@@ -167,6 +167,7 @@ export class Shadow {
     const rows = this.#rows;
     rows.memory.stamp(seq);
     const roots = this.run((text) => text.persist(rows, new Hashes()));
+    rows.memory.collect(seq);
     const text = this.text;
     this.text = Text.open(0, roots, [...text.overrides], [...text.marks], rows);
   }

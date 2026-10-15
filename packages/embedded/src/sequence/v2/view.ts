@@ -62,6 +62,37 @@ export class Item {
     readonly weight: number,
     readonly leaves: number,
   ) {}
+
+  /** `(0x00 lp(key) u64(weight) lp(bytes) | 0x01 key) opt(digest) u8(lvl) u64(weight) u64(leaves)`. */
+  write(out: Bytes): void {
+    const node = this.node;
+    if (node.kind === "leaf") {
+      out.byte(0);
+      out.bytes(node.leaf.key);
+      out.count(node.leaf.weight);
+      out.bytes(node.leaf.bytes);
+    } else {
+      out.byte(1);
+      node.key.write(out);
+    }
+    Codec.option(out, this.digest, (digest) => out.raw(digest));
+    out.byte(this.lvl);
+    out.count(this.weight);
+    out.count(this.leaves);
+  }
+
+  static read(this: void, reader: Reader): Item {
+    let node: Node;
+    if (reader.tag(2) === 0) {
+      const key = reader.bytes().slice();
+      const weight = Codec.number(reader, "a weight");
+      node = { kind: "leaf", leaf: new Row(key, weight, reader.bytes().slice()) };
+    } else node = { kind: "page", key: Key.read(reader) };
+    const digest = Codec.readOption(reader, () => reader.take(32).slice());
+    const lvl = reader.byte();
+    const weight = Codec.number(reader, "a weight");
+    return new Item(node, digest, lvl, weight, Codec.number(reader, "a leaf count"));
+  }
 }
 
 export class ViewPage {
@@ -80,22 +111,7 @@ export class ViewPage {
     return Bytes.encode((out) => {
       this.position.write(out);
       out.count(this.items.length);
-      for (const item of this.items) {
-        const node = item.node;
-        if (node.kind === "leaf") {
-          out.byte(0);
-          out.bytes(node.leaf.key);
-          out.count(node.leaf.weight);
-          out.bytes(node.leaf.bytes);
-        } else {
-          out.byte(1);
-          node.key.write(out);
-        }
-        Codec.option(out, item.digest, (digest) => out.raw(digest));
-        out.byte(item.lvl);
-        out.count(item.weight);
-        out.count(item.leaves);
-      }
+      for (const item of this.items) item.write(out);
     });
   }
 
@@ -104,18 +120,7 @@ export class ViewPage {
     const position = Position.read(reader);
     const count = reader.count();
     const items: Item[] = [];
-    for (let at = 0; at < count; at++) {
-      let node: Node;
-      if (reader.tag(2) === 0) {
-        const key = reader.bytes().slice();
-        const weight = Codec.number(reader, "a weight");
-        node = { kind: "leaf", leaf: new Row(key, weight, reader.bytes().slice()) };
-      } else node = { kind: "page", key: Key.read(reader) };
-      const digest = Codec.readOption(reader, () => reader.take(32).slice());
-      const lvl = reader.byte();
-      const weight = Codec.number(reader, "a weight");
-      items.push(new Item(node, digest, lvl, weight, Codec.number(reader, "a leaf count")));
-    }
+    for (let at = 0; at < count; at++) items.push(Item.read(reader));
     reader.finish();
     return new ViewPage(position, items);
   }
