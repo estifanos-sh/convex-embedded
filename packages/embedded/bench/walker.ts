@@ -9,6 +9,14 @@
  *   writes the measurements and the worst-case cost function fitted to them;
  * - `order <first seed> <histories> [events] [max writers]` checks that every path a replica merges
  *   by gives one content, whatever order it learned the events in (`walker/order.ts`);
+ * - `v2 <writers> <k> <trace.json>...` replays each trace through the v2 engine's text, as
+ *   `crates/sequence/examples/parity.rs v2` does: writers typing records in turn, `k` in flight
+ *   each (`walker/v2.ts`), one JSON line per trace whose digests must match;
+ * - `v2 head <none|op|batch> <trace.json>...` times each patch of a sequential trace placed as a record at the head,
+ *   as `crates/race` `V2` does (`walker/head.ts`);
+ * - `v2 chains` counts the nodes a read through a dropped chain and a `named` raise over it walk, at
+ *   chains of 0 to 10⁴ runs, as `crates/sequence/examples/kinds` `chains` does (G9,
+ *   `walker/chains.ts`);
  * - `frames` prints the wire fixtures, as `crates/sequence/examples/frames.rs` does;
  * - `wasi <parity.wasm> <argument>...` runs the Rust half built for `wasm32-wasip1`, so the walker
  *   compiled for a 32-bit WebAssembly target is held to the same digests as the native build.
@@ -24,6 +32,9 @@ import { Cost } from "./walker/cost";
 import { frames } from "./walker/frames";
 import { cost as kindsCost, Kinds } from "./walker/kinds";
 import { order } from "./walker/order";
+import { Chains } from "./walker/chains";
+import { Head } from "./walker/head";
+import { Race } from "./walker/v2";
 
 interface Txn {
   readonly parents?: readonly number[];
@@ -192,6 +203,16 @@ if (command === "replay") {
     const row = list ? replay(path, item) : replay(path, character);
     process.stdout.write(`${JSON.stringify(row)}\n`);
   }
+} else if (command === "v2" && rest[0] === "head" && rest[1] !== undefined) {
+  const roots = rest[1] === "op" || rest[1] === "batch" ? rest[1] : "none";
+  for (const path of rest.slice(2))
+    process.stdout.write(`${JSON.stringify(Head.replay(path, roots))}\n`);
+} else if (command === "v2" && rest[0] === "chains") {
+  for (const line of Chains.lines()) process.stdout.write(`${line}\n`);
+} else if (command === "v2" && rest.length > 2) {
+  const [writers = "10", k = "8", ...paths] = rest;
+  for (const path of paths)
+    process.stdout.write(`${JSON.stringify(Race.replay(path, Number(writers), Number(k)))}\n`);
 } else if (command === "kinds" && rest[0] === "run") {
   if (!Kinds.run(rest.slice(1))) process.exitCode = 1;
 } else if (command === "kinds" && rest[0] === "cost") {

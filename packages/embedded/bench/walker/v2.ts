@@ -1,0 +1,344 @@
+/**
+ * The v2 engine's parity driver (architecture v2 §11 G14), the TypeScript half of
+ * `crates/sequence/examples/parity.rs v2`: a trace's transactions are typed by `writers` devices in
+ * turn, each a record resolved on its device's `B` (its canonical copy with its in-flight records
+ * folded), and the sequencer places a device's oldest record at the head whenever it holds `k` in
+ * flight, after which that device learns the head. Every entry's canonical ops, the head's view
+ * root and every device's convergence are printed as one JSON line per trace, so the two ports and
+ * the Rust port's WebAssembly build are held to one digest.
+ */
+import { readFileSync } from "node:fs";
+
+import { Hex } from "../../src/lib/digest";
+import { EmbeddedInvariantError } from "../../src/lib/error";
+import { Writer as Bytes } from "../../src/lib/writer";
+import { Writer } from "../../src/sequence/id";
+import type { Change } from "../../src/sequence/op";
+import { Collect } from "../../src/sequence/v2/collect";
+import { FOLD } from "../../src/sequence/v2/integrate";
+import { Mint } from "../../src/sequence/v2/mint";
+import { Edit, Op } from "../../src/sequence/v2/ops";
+import { type Key, Memory, type Nodes, type Page, Pages } from "../../src/sequence/v2/store";
+import { Tag } from "../../src/sequence/v2/tag";
+import { Text, type TextEdit, type TextOp } from "../../src/sequence/v2/text";
+import { Hashes } from "../../src/sequence/v2/view";
+
+/** When a replay reads the head's root: after every placement, at batch ends drawn from a seed, or only at the end. */
+type Roots =
+  | { readonly kind: "every" }
+  | { readonly kind: "batches"; readonly seed: bigint }
+  | { readonly kind: "end" };
+
+/** FNV-1a over 32 bits, as the Rust half computes it. */
+class Fnv {
+  #hash = 0x811c9dc5;
+
+  bytes(bytes: Iterable<number>): void {
+    for (const byte of bytes) this.#hash = Math.imul(this.#hash ^ byte, 0x01000193) >>> 0;
+  }
+
+  get value(): number {
+    return this.#hash;
+  }
+}
+
+interface Txn {
+  readonly patches: readonly (readonly [number, number, string, unknown?])[];
+}
+
+/** A record as its device pushed it. */
+interface Rec {
+  readonly writer: number;
+  readonly base: number;
+  readonly edits: readonly TextEdit[];
+}
+
+interface Entry {
+  readonly writer: number;
+  readonly rec: Rec;
+  readonly ops: readonly TextOp[];
+}
+
+function scalars(text: string): number {
+  let count = 0;
+  for (const _ of text) count += 1;
+  return count;
+}
+
+/** One device: its canonical copy of the field, the head seq it holds, and its records in flight. */
+class Device {
+  readonly text = new Text(0);
+  readonly mint: Mint;
+  known = 0;
+  readonly inflight: Rec[] = [];
+
+  constructor(
+    readonly index: number,
+    readonly writer: Writer,
+  ) {
+    this.mint = new Mint(writer, 0);
+  }
+
+  /** Its `B`: the canonical copy with every record in flight folded, as its author placed it. */
+  overlay(): Text {
+    const text = this.text.clone();
+    this.inflight.forEach((rec, at) => {
+      const op = { next: 0 };
+      for (const edit of rec.edits)
+        text.place(
+          edit,
+          { writer: this.writer, base: rec.base, seq: FOLD + at, own: true, names: false },
+          op,
+        );
+    });
+    return text;
+  }
+
+  /** The pin it would send: its lowest in-flight base, or the seq it holds. */
+  get pin(): number {
+    let pin = this.known;
+    for (const rec of this.inflight) pin = Math.min(pin, rec.base);
+    return pin;
+  }
+}
+
+export class Race {
+  readonly text = new Text(0);
+  readonly entries: Entry[] = [];
+  readonly devices: Device[];
+  /** Own entries a device placed otherwise than the head did. */
+  parted = 0;
+  /** The roots read, by seq. */
+  readonly read: (readonly [number, string])[] = [];
+
+  constructor(
+    writers: number,
+    private readonly k: number,
+    private readonly roots: Roots,
+  ) {
+    this.devices = Array.from(
+      { length: writers },
+      (_, at) => new Device(at, Writer.replica(`w${at}`)),
+    );
+  }
+
+  /** Device `w` types `patches` as one record. */
+  author(w: number, patches: Txn["patches"]): void {
+    const device = this.#device(w);
+    const text = device.overlay();
+    let len = text.order.visible;
+    const changes: Change[] = [];
+    for (const [index, remove, insert] of patches) {
+      const pos = Math.min(index, len);
+      const del = Math.min(remove, len - pos);
+      if (del > 0) {
+        changes.push({ kind: "delete", rank: pos, len: del });
+        len -= del;
+      }
+      if (insert !== "") {
+        changes.push({ kind: "insert", rank: pos, text: insert });
+        len += scalars(insert);
+      }
+    }
+    if (changes.length === 0) return;
+    const edits = text.resolve(
+      changes,
+      {
+        writer: device.writer,
+        base: device.known,
+        seq: FOLD + device.inflight.length,
+        own: true,
+        names: false,
+      },
+      device.mint,
+    );
+    if (edits.length === 0) return;
+    device.inflight.push({ writer: w, base: device.known, edits });
+    while (device.inflight.length >= this.k) this.place(w);
+  }
+
+  /** The sequencer places device `w`'s oldest record at the head; the device then learns it. */
+  place(w: number): void {
+    const device = this.#device(w);
+    const rec = device.inflight.shift();
+    if (rec === undefined) return;
+    const seq = this.entries.length + 1;
+    const op = { next: 0 };
+    const ops: TextOp[] = [];
+    for (const edit of rec.edits)
+      for (const placed of this.text.place(
+        edit,
+        { writer: device.writer, base: rec.base, seq, own: true, names: true },
+        op,
+      ))
+        ops.push(placed.op);
+    if (this.#reads(seq)) this.read.push([seq, Hex.encode(this.text.root(new Hashes()))]);
+    this.entries.push({ writer: w, rec, ops });
+    this.learn(w);
+    Collect.expire(this.text, device.writer, device.pin);
+  }
+
+  /** Whether the head's root is read after placement `seq`. */
+  #reads(seq: number): boolean {
+    const roots = this.roots;
+    if (roots.kind === "every") return true;
+    if (roots.kind === "end") return false;
+    const wide = (1n << 64n) - 1n;
+    let mixed = ((roots.seed ^ BigInt(seq)) * 0x9e37_79b9_7f4a_7c15n) & wide;
+    mixed ^= mixed >> 29n;
+    return mixed % 7n === 0n;
+  }
+
+  /** Device `w` applies every entry up to the head: its own by placing them, as the head did. */
+  learn(w: number): void {
+    const device = this.#device(w);
+    while (device.known < this.entries.length) {
+      const seq = device.known + 1;
+      const entry = this.entries[seq - 1];
+      if (entry === undefined) break;
+      if (entry.writer === w) {
+        const op = { next: 0 };
+        const ops: TextOp[] = [];
+        for (const edit of entry.rec.edits)
+          for (const placed of device.text.place(
+            edit,
+            { writer: device.writer, base: entry.rec.base, seq, own: true, names: true },
+            op,
+          ))
+            ops.push(placed.op);
+        if (!Race.#same(ops, entry.ops)) this.parted += 1;
+      } else
+        entry.ops.forEach((op, index) => device.text.apply(op, new Tag(seq, index), undefined));
+      device.known = seq;
+    }
+    Collect.expire(device.text, device.writer, device.pin);
+  }
+
+  /** Place every record still in flight, writer by writer in turn, then let every device learn. */
+  drain(): void {
+    for (;;) {
+      let any = false;
+      for (const device of this.devices)
+        if (device.inflight.length > 0) {
+          this.place(device.index);
+          any = true;
+        }
+      if (!any) break;
+    }
+    for (const device of this.devices) this.learn(device.index);
+  }
+
+  static #same(a: readonly TextOp[], b: readonly TextOp[]): boolean {
+    return (
+      a.length === b.length &&
+      a.every((op, at) => {
+        const other = b[at];
+        return (
+          other !== undefined &&
+          Hex.encode(new Op(0, { kind: "text", op }).encode()) ===
+            Hex.encode(new Op(0, { kind: "text", op: other }).encode())
+        );
+      })
+    );
+  }
+
+  #device(w: number): Device {
+    const device = this.devices[w];
+    if (device === undefined) throw new EmbeddedInvariantError(`v2 race: no device ${w}`);
+    return device;
+  }
+
+  /** Replay the trace at `path` with the head's root read as `roots` says. */
+  static run(path: string, writers: number, k: number, roots: Roots): Race {
+    const loaded = JSON.parse(readFileSync(path, "utf8")) as { readonly txns: readonly Txn[] };
+    const race = new Race(writers, k, roots);
+    loaded.txns.forEach((txn, at) => race.author(at % writers, txn.patches));
+    race.drain();
+    return race;
+  }
+
+  /** Every page the tops reach, from `store`, top first, each tree's subtrees last child first. */
+  static pages(store: Nodes, tops: readonly Key[]): Page[] {
+    const out: Page[] = [];
+    for (const top of tops) {
+      const stack = [top];
+      for (;;) {
+        const key = stack.pop();
+        if (key === undefined) break;
+        const page = store.read(key);
+        if (page.tree === "order") {
+          const body = Pages.order(page).body;
+          if (body.kind === "branch") for (const child of body.children) stack.push(child.key);
+        } else
+          for (const item of Pages.view(page).items)
+            if (item.node.kind === "page") stack.push(item.node.key);
+        out.push(page);
+      }
+    }
+    return out;
+  }
+
+  /** Replay the trace at `path` and answer its line. */
+  static replay(path: string, writers: number, k: number): Record<string, unknown> {
+    const started = performance.now();
+    const race = Race.run(path, writers, k, { kind: "end" });
+    const ms = performance.now() - started;
+    // A root read after every placement, at batch ends, or once at the end is one root: the view
+    // projected over whatever changed since the last read.
+    const every = Race.run(path, writers, k, { kind: "every" });
+    const batches = Race.run(path, writers, k, { kind: "batches", seed: 0x5eedn });
+    const roots = new Fnv();
+    for (const [, root] of every.read) roots.bytes(Hex.decode(root) ?? []);
+    const sampled = new Map(every.read);
+    let rootsParted = batches.read.filter(([seq, root]) => sampled.get(seq) !== root).length;
+    const digest = new Fnv();
+    const edits = new Fnv();
+    let ops = 0;
+    for (const entry of race.entries) {
+      for (const op of entry.ops) {
+        digest.bytes(new Op(0, { kind: "text", op }).encode());
+        ops += 1;
+      }
+      digest.bytes([0xff]);
+      for (const edit of entry.rec.edits)
+        edits.bytes(Bytes.encode((out) => new Edit(0, { kind: "text", edit }).write(out)));
+      edits.bytes([0xff]);
+    }
+    const head = race.text.render();
+    const root = Hex.encode(race.text.root(new Hashes()));
+    if (every.read.at(-1)?.[1] !== root) rootsParted += 1;
+    // The head's pages, persisted once at its seq.
+    const store = new Memory();
+    store.stamp(race.entries.length);
+    const tops = race.text.persist(store, new Hashes());
+    const keys: Key[] = [];
+    if (tops.order !== undefined) keys.push(tops.order.key);
+    if (tops.view?.node.kind === "page") keys.push(tops.view.node.key);
+    const pages = new Fnv();
+    for (const page of Race.pages(store, keys)) pages.bytes(page.encode());
+    let converged = 0;
+    for (const device of race.devices)
+      if (device.text.render() === head && Hex.encode(device.text.root(new Hashes())) === root)
+        converged += 1;
+    const text = new Fnv();
+    text.bytes(new TextEncoder().encode(head));
+    return {
+      trace: path,
+      writers,
+      k,
+      records: race.entries.length,
+      ops,
+      digest: digest.value,
+      edits: edits.value,
+      text: text.value,
+      root,
+      roots: roots.value,
+      rootsRead: every.read.length + batches.read.length,
+      rootsParted,
+      pages: pages.value,
+      parted: race.parted,
+      converged: `${converged}/${writers}`,
+      ms,
+    };
+  }
+}

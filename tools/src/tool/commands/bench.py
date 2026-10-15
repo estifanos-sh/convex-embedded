@@ -17,6 +17,7 @@ import typer
 
 from tool.bench.checks import Checks
 from tool.bench.cost import Cost
+from tool.bench.engine import Engine
 from tool.bench.functions import Functions
 from tool.bench.kinds import Kinds
 from tool.bench.linear import Linear
@@ -572,6 +573,15 @@ class Bench(Command):
         (seed, 1_000 + seed * 397 % 5_000, seed % 7 + 2) for seed in range(10, 50)
     )
 
+    # The v2 engine's parity configurations (G14): (writers, in flight, whether the named traces
+    # run too). Every configuration replays the generated histories; the traces, at most a few
+    # hundred thousand records each, run at the in-flight depth the spike's gate 3 measured most.
+    ENGINES: ClassVar[tuple[tuple[int, int, bool], ...]] = (
+        (10, 8, True),
+        (10, 1, False),
+        (10, 64, False),
+    )
+
     def merge(self, prefix: Path, names: tuple[str, ...], *, browsers: list[Browser]) -> None:
         """Replay editing traces through each merge engine natively, then in each browser.
 
@@ -593,6 +603,7 @@ class Bench(Command):
         )
         runner = self.walker()
         self.parity(build.walker(), build.walker_wasm(), runner, traces, prefix)
+        self.engine(build.walker(), build.walker_wasm(), runner, traces, prefix)
         self.kinds(build.kinds(), runner, prefix)
         self.shell.run("node", runner, "cost", prefix.with_name(f"{prefix.name}.cost.json"))
         if browsers:
@@ -690,6 +701,51 @@ class Bench(Command):
         if failures:
             raise FailureError(
                 what="the walker's parity",
+                detail=f"its ports part on {', '.join(failures)}",
+            )
+
+    def engine(
+        self,
+        harness: Path,
+        wasm: Path,
+        runner: Path,
+        traces: Traces,
+        prefix: Path,
+    ) -> None:
+        """Hold the v2 engine's ports to one output (G14), failing on any part.
+
+        Each port types every trace and generated history as records of `writers` devices with
+        `k` in flight (`Bench.ENGINES`), placed at the head and learned by every device, and prints
+        the entries' canonical op digest, the text and view root, and whether every device
+        converged; the traces they part on are named.
+        """
+        histories = self.workspace.scratch / "bench/histories"
+        generated = [histories / f"seed-{seed}.json" for seed, _, _ in self.HISTORIES]
+        failures: list[str] = []
+        for writers, k, named in self.ENGINES:
+            config = f"{writers} writers, {k} in flight"
+            paths = (*traces.paths, *generated) if named else tuple(generated)
+            flags = ("v2", str(writers), str(k))
+            rust = self.shell.read(harness, *flags, *paths)
+            webassembly = self.shell.read(
+                "node",
+                "--no-warnings",
+                runner,
+                "wasi",
+                wasm,
+                *flags,
+                *paths,
+            )
+            typescript = self.shell.read("node", runner, *flags, *paths)
+            prefix.with_name(f"{prefix.name}.engine.{writers}.{k}.jsonl").write_text(
+                rust + webassembly + typescript,
+            )
+            engine = Engine.decode(config, rust, webassembly, typescript)
+            self.output.table(engine.table(str(histories)))
+            failures.extend(f"{config}: {trace}" for trace in engine.failures)
+        if failures:
+            raise FailureError(
+                what="the v2 engine's parity",
                 detail=f"its ports part on {', '.join(failures)}",
             )
 
