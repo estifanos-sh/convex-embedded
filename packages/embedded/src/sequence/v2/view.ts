@@ -13,6 +13,8 @@
  * weight and leaf count, until a read steps into it (`Need`, `load`).
  * `crates/sequence/src/v2/view.rs` is the same.
  */
+import { Hasher } from "../../lib/digest";
+import { Domain } from "../../lib/domain";
 import { EmbeddedInvariantError, EmbeddedUnloadedError } from "../../lib/error";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
@@ -28,8 +30,8 @@ export interface Leaf {
   readonly key: Uint8Array;
   readonly weight: number;
   readonly bytes: Uint8Array;
-  /** Its key's level, `Digest.level(key)`. */
-  readonly level: number;
+  /** Its key's level, `Digest.level(key)`, hashed in `hasher` when not yet known. */
+  level(hasher: Hasher): number;
 }
 
 /** A leaf as a page's row holds it. */
@@ -42,8 +44,8 @@ export class Row implements Leaf {
     readonly bytes: Uint8Array,
   ) {}
 
-  get level(): number {
-    this.#level ??= Digest.level(this.key);
+  level(hasher: Hasher): number {
+    this.#level ??= Digest.level(this.key, hasher);
     return this.#level;
   }
 }
@@ -167,8 +169,8 @@ class Slot {
     readonly leaves: number,
   ) {}
 
-  static leaf(leaf: Leaf): Slot {
-    return new Slot(leaf, undefined, leaf.level, leaf.weight, 1);
+  static leaf(leaf: Leaf, lvl: number): Slot {
+    return new Slot(leaf, undefined, lvl, leaf.weight, 1);
   }
 
   copy(): Slot {
@@ -201,8 +203,15 @@ export class View {
   #start = 0;
   #weight = 0;
   #end = 0;
+  /** The hash every leaf, level and page digest is taken in, made when first needed. */
+  #hashing: Hasher | undefined;
 
   constructor(readonly container: number) {}
+
+  #hasher(): Hasher {
+    this.#hashing ??= new Hasher(Domain.VISIBLE_LEAF);
+    return this.#hashing;
+  }
 
   /** The same tree, its pages shared until either view changes them. */
   clone(): View {
@@ -377,7 +386,8 @@ export class View {
     const top = this.#top?.held;
     const old = top instanceof Block ? top.level : undefined;
     const total = this.leaves;
-    let slots: Slot[] = leaves.map((leaf) => Slot.leaf(leaf));
+    const hasher = this.#hasher();
+    let slots: Slot[] = leaves.map((leaf) => Slot.leaf(leaf, leaf.level(hasher)));
     let low = from;
     let high = to;
     // What marks the pages this edit takes, at every level.
@@ -555,10 +565,10 @@ export class View {
       const digests: Uint8Array[] = [];
       for (const child of block.slots) digests.push(this.#fill(child, hashes));
       hashes.pages += 1;
-      digest = Digest.page(block.level, digests);
+      digest = Digest.page(block.level, digests, this.#hasher());
     } else {
       hashes.leaves += 1;
-      digest = Digest.leaf(held.bytes);
+      digest = Digest.leaf(held.bytes, this.#hasher());
     }
     slot.digest = digest;
     return digest;

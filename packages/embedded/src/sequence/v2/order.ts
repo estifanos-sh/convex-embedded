@@ -102,7 +102,7 @@ export class Child {
  * applied (the tree's own run when no tag is: read, never written), its offset in the run, and its
  * place in the tree (a cursor, good until the next write).
  */
-export class Spot {
+export class Spot implements At {
   #id: Id | undefined;
 
   constructor(
@@ -110,10 +110,16 @@ export class Spot {
     readonly visible: number,
     readonly run: Run,
     readonly offset: number,
-    readonly at: At,
+    /** Its leaf and its run's place there: with `offset`, the cursor. */
+    readonly leaf: number,
+    readonly span: number,
     /** The tags over its leaf. */
     readonly lazy: Lazy,
   ) {}
+
+  get item(): number {
+    return this.offset;
+  }
 
   get id(): Id {
     this.#id ??= this.offset === 0 ? this.run.first : this.run.first.add(this.offset);
@@ -140,7 +146,7 @@ export class Spot {
     const run = this.run.clone();
     const depth = run.depth + by;
     run.depth = depth < 0 || depth > DEEPEST ? 0 : depth;
-    return new Spot(this.total, this.visible, run, this.offset, this.at, this.lazy);
+    return new Spot(this.total, this.visible, run, this.offset, this.leaf, this.span, this.lazy);
   }
 }
 
@@ -318,7 +324,8 @@ export class Order {
       before.visible + (run.visible ? offset : 0),
       run,
       offset,
-      at,
+      at.leaf,
+      at.span,
       lazy,
     );
   }
@@ -333,10 +340,10 @@ export class Order {
     test: (summary: Summary) => boolean,
     hit: (run: Run) => boolean,
   ): number | undefined {
-    const units = this.#tree.leaf(cursor.at.leaf);
+    const units = this.#tree.leaf(cursor.leaf);
     let position = cursor.total + 1;
     let first = cursor.offset + 1;
-    for (let index = cursor.at.span; index < units.length; index++) {
+    for (let index = cursor.span; index < units.length; index++) {
       const unit = units[index] as Run;
       if (position >= to) return undefined;
       if (first < unit.len) {
@@ -357,10 +364,10 @@ export class Order {
 
   /** The item at `total`, past the cursor: read off the cursor's leaf when it holds it. */
   seekFrom(cursor: Spot, total: number): Spot | undefined {
-    const units = this.#tree.leaf(cursor.at.leaf);
+    const units = this.#tree.leaf(cursor.leaf);
     let position = cursor.total - cursor.offset;
     let visible = cursor.visible - (cursor.run.visible ? cursor.offset : 0);
-    for (let index = cursor.at.span; index < units.length; index++) {
+    for (let index = cursor.span; index < units.length; index++) {
       const unit = units[index] as Run;
       const len = unit.len;
       if (total < position + len) {
@@ -376,7 +383,8 @@ export class Order {
           visible + (run.visible ? offset : 0),
           run,
           offset,
-          { leaf: cursor.at.leaf, span: index, item: offset },
+          cursor.leaf,
+          index,
           cursor.lazy,
         );
       }
@@ -396,13 +404,13 @@ export class Order {
   /** The item at `total`. */
   seek(total: number): Spot | undefined {
     const found = this.#tree.seek(totalOf, total);
-    return found === undefined ? undefined : this.#spot(found.at, found.before, found.tag);
+    return found === undefined ? undefined : this.#spot(found, found.before, found.tag);
   }
 
   /** The `rank`-th visible item. */
   seekVisible(rank: number): Spot | undefined {
     const found = this.#tree.seek(visibleOf, rank);
-    return found === undefined ? undefined : this.#spot(found.at, found.before, found.tag);
+    return found === undefined ? undefined : this.#spot(found, found.before, found.tag);
   }
 
   /** Visible items before position `total`. */
@@ -515,7 +523,7 @@ export class Order {
    * read of this version made.
    */
   insertAfter(after: Spot | undefined, run: Run): void {
-    this.#tree.insert(after === undefined ? this.#tree.start() : this.#tree.after(after.at), run);
+    this.#tree.insert(after === undefined ? this.#tree.start() : this.#tree.after(after), run);
   }
 
   tag(from: number, to: number, lazy: Lazy): void {

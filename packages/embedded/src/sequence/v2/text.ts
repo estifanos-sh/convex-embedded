@@ -18,6 +18,7 @@
  * keeps the visible text in a rope beside the view and projects it into the view's leaves only
  * when a root is read: the leaves, pages and roots are one function of the visible text.
  */
+import type { Hasher } from "../../lib/digest";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
@@ -148,8 +149,8 @@ class Chars implements Leaf {
     return this.#bytes;
   }
 
-  get level(): number {
-    this.#level ??= Digest.level(this.key);
+  level(hasher: Hasher): number {
+    this.#level ??= Digest.level(this.key, hasher);
     return this.#level;
   }
 

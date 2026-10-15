@@ -47,6 +47,15 @@ export class Hasher {
     return hasher;
   }
 
+  /** This hash started again under `domain`, its buffers kept: a hash per call allocates none. */
+  reset(domain: Domain): this {
+    this.#words.set(INITIAL);
+    this.#held = 0;
+    this.#length = 0;
+    this.#outer = undefined;
+    return this.fixed(domain.bytes);
+  }
+
   /** Bytes absorbed so far, the domain's among them. */
   get length(): number {
     return this.#length;
@@ -76,9 +85,11 @@ export class Hasher {
     const length = part.length;
     let at = 0;
     this.#length += length;
+    const pending = this.#pending;
     if (this.#held > 0) {
       at = Math.min(BLOCK - this.#held, length);
-      this.#pending.set(at === length ? part : part.subarray(0, at), this.#held);
+      // A byte loop, not `set` of a subarray: a part crossing a block allocates no view.
+      for (let index = 0; index < at; index++) pending[this.#held + index] = part[index] as number;
       this.#held += at;
       if (this.#held < BLOCK) return this;
       this.#block(this.#pendingView(), 0);
@@ -88,7 +99,8 @@ export class Hasher {
       const view = new DataView(part.buffer, part.byteOffset, length);
       for (; length - at >= BLOCK; at += BLOCK) this.#block(view, at);
     }
-    if (at < length) this.#pending.set(at === 0 ? part : part.subarray(at));
+    if (at === 0) pending.set(part);
+    else for (let index = at; index < length; index++) pending[index - at] = part[index] as number;
     this.#held = length - at;
     return this;
   }

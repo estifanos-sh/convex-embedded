@@ -133,14 +133,22 @@ const leafSlot = (handle: number): Slot => ({ leaf: true, handle });
 const nodeSlot = (handle: number): Slot => ({ leaf: false, handle });
 
 /**
- * A position a descent or a walk up found: the item, the sum of everything before its run with
- * every tag over it applied (the tree's own, good until its next read), and the tags over its leaf
+ * A position a descent or a walk up found, the tree's own and good until its next read: the item,
+ * the sum of everything before its run with every tag over it applied, and the tags over its leaf
  * (good until the next write).
  */
-export interface Found<S, T> {
-  readonly at: At;
+export interface Found<S, T> extends At {
   readonly before: S;
   readonly tag: T;
+}
+
+/** The one `Found` a tree answers with, refilled by each read. */
+interface Cursor<S, T> {
+  leaf: number;
+  span: number;
+  item: number;
+  readonly before: S;
+  tag: T;
 }
 
 /** A node as its owner reads it: its children (leaves when `leaves`), their sums and their tags. */
@@ -180,6 +188,8 @@ export class Tree<U, S, T, K> {
   readonly #scratch: S;
   /** The sum a descent or a walk up answers as `before`. */
   readonly #before: S;
+  /** What a descent or a walk up answers. */
+  readonly #found: Cursor<S, T>;
   /** The empty tag, never changed: what a read answers over a leaf no tag covers. */
   readonly #none: T;
   /** The empty sum, never changed. */
@@ -193,6 +203,7 @@ export class Tree<U, S, T, K> {
   constructor(protected readonly kind: Kind<U, S, T, K>) {
     this.#scratch = kind.zero();
     this.#before = kind.zero();
+    this.#found = { leaf: 0, span: 0, item: 0, before: this.#before, tag: kind.none() };
     this.#zero = kind.zero();
     this.#total = kind.zero();
     this.#none = kind.none();
@@ -582,7 +593,7 @@ export class Tree<U, S, T, K> {
         const seen = this.#unit(tag, units[span] as U, bare);
         const here = measure(seen);
         // A run's items share one state, so it counts all of them or none.
-        if (index < here) return { at: { leaf: child, span, item: index }, before, tag };
+        if (index < here) return this.#at(child, span, index, tag);
         index -= here;
         kind.add(before, seen);
       }
@@ -625,7 +636,16 @@ export class Tree<U, S, T, K> {
       else kind.absorbTag(tag, this.#tag);
       kind.cover(this.#tag, sum);
     }
-    return { at, before: sum, tag: tag ?? this.#none };
+    return this.#at(at.leaf, at.span, at.item, tag ?? this.#none);
+  }
+
+  #at(leaf: number, span: number, item: number, tag: T): Found<S, T> {
+    const found = this.#found;
+    found.leaf = leaf;
+    found.span = span;
+    found.item = item;
+    found.tag = tag;
+    return found;
   }
 
   /** The item `key`, when a leaf the tree holds loaded holds it. */
@@ -1300,7 +1320,10 @@ export class Spans extends Tree<Span, Sum, undefined, number> {
 
   /** The `index`th item `count` counts. */
   locate(count: Count, index: number): At | undefined {
-    return this.seek((sum) => sum[count], index)?.at;
+    const found = this.seek((sum) => sum[count], index);
+    return found === undefined
+      ? undefined
+      : { leaf: found.leaf, span: found.span, item: found.item };
   }
 
   /** How many items `count` counts before `at`. */

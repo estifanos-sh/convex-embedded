@@ -96,15 +96,19 @@ export class Grammar {
   }
 }
 
+/** `domain`'s hash: `hasher` started again when one is handed, else a new one. */
+const start = (domain: Domain, hasher: Hasher | undefined): Hasher =>
+  hasher === undefined ? new Hasher(domain) : hasher.reset(domain);
+
 export class Digest {
-  /** `H(leaf, leaf bytes)`. */
-  static leaf(bytes: Uint8Array): Uint8Array {
-    return new Hasher(Domain.VISIBLE_LEAF).fixed(bytes).finish();
+  /** `H(leaf, leaf bytes)`, in `hasher` when one is handed. */
+  static leaf(bytes: Uint8Array, hasher?: Hasher): Uint8Array {
+    return start(Domain.VISIBLE_LEAF, hasher).fixed(bytes).finish();
   }
 
   /** `⌊clz256(H(level, key))/5⌋`, capped at 51: the content-defined boundary a key makes. */
-  static level(key: Uint8Array): number {
-    const hash = new Hasher(Domain.VISIBLE_LEVEL).fixed(key).finish();
+  static level(key: Uint8Array, hasher?: Hasher): number {
+    const hash = start(Domain.VISIBLE_LEVEL, hasher).fixed(key).finish();
     let zeros = 0;
     for (const byte of hash) {
       if (byte === 0) zeros += 8;
@@ -116,11 +120,19 @@ export class Digest {
     return Math.min(Math.floor(zeros / 5), LEVEL_CAP);
   }
 
-  /** `H(page, u8(level) ‖ u32be(count) ‖ child digests)`. */
-  static page(level: number, digests: readonly Uint8Array[]): Uint8Array {
-    const bytes = new Grammar(5 + 32 * digests.length).byte(level).u32(digests.length);
-    for (const digest of digests) bytes.raw(digest);
-    return new Hasher(Domain.VISIBLE_PAGE).fixed(bytes.bytes).finish();
+  /** `H(page, u8(level) ‖ u32be(count) ‖ child digests)`, in `hasher` when one is handed. */
+  static page(level: number, digests: readonly Uint8Array[], hasher?: Hasher): Uint8Array {
+    const count = digests.length;
+    const head = Uint8Array.of(
+      level,
+      count >>> 24,
+      (count >>> 16) & 0xff,
+      (count >>> 8) & 0xff,
+      count & 0xff,
+    );
+    const out = start(Domain.VISIBLE_PAGE, hasher).fixed(head);
+    for (const digest of digests) out.fixed(digest);
+    return out.finish();
   }
 
   /** `tree(L) = H(tree, u8(top) ‖ digest(top))`, `tree(∅) = H(tree, 0xFF)`. */
