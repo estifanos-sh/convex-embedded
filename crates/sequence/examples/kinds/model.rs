@@ -105,6 +105,7 @@ impl Deployment {
             let placing = Placing {
                 writer,
                 base: *base,
+                pin: 0,
                 seq: FOLD + counter,
                 own: true,
                 names: false,
@@ -129,6 +130,7 @@ impl Deployment {
         let placing = Placing {
             writer,
             base: record.base,
+            pin: 0,
             seq: FOLD + record.counter,
             own: true,
             names: false,
@@ -181,6 +183,7 @@ impl Deployment {
         let placing = Placing {
             writer,
             base: record.base,
+            pin: 0,
             seq,
             own: true,
             names: true,
@@ -307,6 +310,7 @@ impl Device {
             let placing = Placing {
                 writer: self.writer,
                 base: record.base,
+                pin: 0,
                 seq: FOLD + record.counter,
                 own: true,
                 names: false,
@@ -331,6 +335,7 @@ impl Device {
         let placing = Placing {
             writer: self.writer,
             base: self.seq,
+            pin: 0,
             seq: FOLD + self.counter,
             own: true,
             names: false,
@@ -372,6 +377,7 @@ impl Device {
             let placing = Placing {
                 writer: self.writer,
                 base: entry.base,
+                pin: 0,
                 seq: entry.seq,
                 own: true,
                 names: false,

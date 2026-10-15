@@ -166,6 +166,7 @@ impl V2 {
         let placing = Placing {
             writer: self.mint.writer,
             base: self.seq - 1,
+            pin: 0,
             seq: self.seq,
             own: true,
             names: false,

@@ -189,6 +189,7 @@ fn deleted(size: u64, len: u64) -> Result<(u64, u64), String> {
     let placing = Placing {
         writer: editor,
         base: seq,
+        pin: 0,
         seq: FOLD + 1,
         own: true,
         names: false,
@@ -209,6 +210,7 @@ fn deleted(size: u64, len: u64) -> Result<(u64, u64), String> {
     let placing = Placing {
         writer: editor,
         base: seq,
+        pin: 0,
         seq: seq + 1,
         own: true,
         names: true,
@@ -279,6 +281,7 @@ pub(crate) fn hashes(edits: u64) -> Result<Vec<String>, String> {
                 let placing = Placing {
                     writer: editor,
                     base: seq,
+                    pin: 0,
                     seq: FOLD + 1,
                     own: true,
                     names: false,
@@ -293,6 +296,7 @@ pub(crate) fn hashes(edits: u64) -> Result<Vec<String>, String> {
                 let placing = Placing {
                     writer: editor,
                     base: seq - 1,
+                    pin: 0,
                     seq,
                     own: true,
                     names: true,
@@ -350,6 +354,7 @@ pub(crate) fn dropcase() -> Result<Vec<String>, String> {
     let placing = Placing {
         writer: author,
         base: 3,
+        pin: 0,
         seq: 4,
         own: true,
         names: false,

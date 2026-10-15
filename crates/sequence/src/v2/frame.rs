@@ -62,10 +62,24 @@ pub struct Frame {
 impl Frame {
     /// `writer`'s branch of `order`, from the container's overrides.
     pub fn new(order: &Order, writer: Writer, overrides: &[Override]) -> Result<Self, Error> {
+        Self::standing(order, writer, overrides, 0)
+    }
+
+    /// `writer`'s branch as a record of floor `pin` reads it: with the writer's overrides placed
+    /// past the floor alone (`Placing::pin`).
+    pub fn standing(
+        order: &Order,
+        writer: Writer,
+        overrides: &[Override],
+        pin: u64,
+    ) -> Result<Self, Error> {
         let total = order.total();
         let mut blocks = Vec::new();
         let mut unders: Vec<(i64, i64, usize)> = Vec::new();
-        for held in overrides.iter().filter(|held| held.writer == writer) {
+        for held in overrides
+            .iter()
+            .filter(|held| held.writer == writer && held.placed.seq > pin)
+        {
             let spot = order
                 .locate(&held.first)?
                 .ok_or_else(|| Error::mismatch("an override of a run the order does not hold"))?;

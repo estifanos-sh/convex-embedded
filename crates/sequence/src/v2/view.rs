@@ -9,8 +9,8 @@
 //! are taken when a root is read, each new page hashed once, and `persist` writes the pages made
 //! since as rows.
 
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::OnceLock;
 
 use crate::digest::Digest;
 use crate::error::Error;
@@ -21,9 +21,9 @@ use super::store::{Key, Nodes, Page, Position, Tree};
 /// bytes in the grammar.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Leaf {
-    pub key: Rc<[u8]>,
+    pub key: Arc<[u8]>,
     pub weight: u64,
-    pub bytes: Rc<[u8]>,
+    pub bytes: Arc<[u8]>,
 }
 
 /// An item as a page's row holds it: a leaf, or a child page's key.
@@ -60,7 +60,7 @@ pub struct Hashes {
 #[derive(Clone, Debug)]
 enum Held {
     Leaf(Leaf),
-    Page(Rc<Block>),
+    Page(Arc<Block>),
 }
 
 /// One item of a page in memory.
@@ -78,9 +78,9 @@ struct Slot {
 #[derive(Clone, Debug)]
 struct Block {
     level: u8,
-    anchor: Rc<[u8]>,
+    anchor: Arc<[u8]>,
     slots: Vec<Slot>,
-    written: Cell<Option<u64>>,
+    written: OnceLock<u64>,
 }
 
 /// One container's view tree, by the item naming its top page.
@@ -104,17 +104,17 @@ impl Slot {
     }
 
     /// The key of the first leaf under the item.
-    fn first(&self) -> Rc<[u8]> {
+    fn first(&self) -> Arc<[u8]> {
         match &self.held {
-            Held::Leaf(leaf) => Rc::clone(&leaf.key),
-            Held::Page(block) => Rc::clone(&block.anchor),
+            Held::Leaf(leaf) => Arc::clone(&leaf.key),
+            Held::Page(block) => Arc::clone(&block.anchor),
         }
     }
 }
 
 /// A page's identity while it stands in the tree.
-fn identity(block: &Rc<Block>) -> usize {
-    Rc::as_ptr(block) as usize
+fn identity(block: &Arc<Block>) -> usize {
+    Arc::as_ptr(block) as usize
 }
 
 impl View {
@@ -149,12 +149,12 @@ impl View {
         }
     }
 
-    fn position(&self, level: u8, anchor: &Rc<[u8]>) -> Position {
+    fn position(&self, level: u8, anchor: &Arc<[u8]>) -> Position {
         Position {
             tree: Tree::View,
             container: self.container,
             level,
-            anchor: Rc::clone(anchor),
+            anchor: Arc::clone(anchor),
         }
     }
 
@@ -254,7 +254,7 @@ impl View {
 
     /// The level-`level` page holding leaf `leaf` (the last page for the leaf past the end), the
     /// index of its first leaf and the weight before it.
-    fn page_at(&self, level: u8, leaf: u64) -> Result<(Rc<Block>, u64, u64), Error> {
+    fn page_at(&self, level: u8, leaf: u64) -> Result<(Arc<Block>, u64, u64), Error> {
         let Some(Slot {
             held: Held::Page(top),
             ..
@@ -262,7 +262,7 @@ impl View {
         else {
             return Err(Error::mismatch("a view with no page"));
         };
-        let mut block = Rc::clone(top);
+        let mut block = Arc::clone(top);
         let mut start = 0u64;
         let mut weight = 0u64;
         loop {
@@ -280,7 +280,7 @@ impl View {
                 weight += child.weight;
             }
             block = match next.map(|child| &child.held) {
-                Some(Held::Page(child)) => Rc::clone(child),
+                Some(Held::Page(child)) => Arc::clone(child),
                 _ => return Err(Error::mismatch("a view page level out of order")),
             };
         }
@@ -304,7 +304,7 @@ impl View {
         else {
             return Err(Error::mismatch("a view with no page"));
         };
-        let mut block = Rc::make_mut(top);
+        let mut block = Arc::make_mut(top);
         let mut start = 0u64;
         while block.level != level {
             let count = block.slots.len();
@@ -317,7 +317,7 @@ impl View {
                 start += child.leaves;
             }
             block = match &mut block.slots[index].held {
-                Held::Page(child) => Rc::make_mut(child),
+                Held::Page(child) => Arc::make_mut(child),
                 Held::Leaf(_) => return Err(Error::mismatch("a view page level out of order")),
             };
         }
@@ -325,7 +325,7 @@ impl View {
         let gone = block
             .written
             .get()
-            .map(|version| (version, Rc::clone(&block.anchor)));
+            .map(|version| (*version, Arc::clone(&block.anchor)));
         let slots = std::mem::take(&mut block.slots);
         if let Some((version, anchor)) = gone {
             let position = self.position(level, &anchor);
@@ -415,7 +415,7 @@ impl View {
         if top.level <= level {
             return;
         }
-        let mut stack = vec![Rc::clone(top)];
+        let mut stack = vec![Arc::clone(top)];
         while let Some(block) = stack.pop() {
             if block.level == level {
                 if !taken.contains(&identity(&block)) {
@@ -426,7 +426,7 @@ impl View {
             self.leave(&block);
             for slot in &block.slots {
                 if let Held::Page(child) = &slot.held {
-                    stack.push(Rc::clone(child));
+                    stack.push(Arc::clone(child));
                 }
             }
         }
@@ -434,7 +434,7 @@ impl View {
 
     /// A page the tree stops holding: its row is retired once written.
     fn leave(&mut self, block: &Block) {
-        if let Some(version) = block.written.get() {
+        if let Some(version) = block.written.get().copied() {
             self.gone.push(Key {
                 position: self.position(block.level, &block.anchor),
                 version,
@@ -443,16 +443,16 @@ impl View {
     }
 
     /// A subtree the tree stops holding, every row of it retired.
-    fn drop_tree(&mut self, block: &Rc<Block>) {
-        let mut stack = vec![Rc::clone(block)];
+    fn drop_tree(&mut self, block: &Arc<Block>) {
+        let mut stack = vec![Arc::clone(block)];
         while let Some(block) = stack.pop() {
-            if block.written.get().is_none() {
+            if block.written.get().copied().is_none() {
                 continue;
             }
             self.leave(&block);
             for slot in &block.slots {
                 if let Held::Page(child) = &slot.held {
-                    stack.push(Rc::clone(child));
+                    stack.push(Arc::clone(child));
                 }
             }
         }
@@ -537,13 +537,15 @@ impl View {
         let lvl = slots.last().map_or(0, |slot| slot.lvl);
         let weight = slots.iter().map(|slot| slot.weight).sum();
         let leaves = slots.iter().map(|slot| slot.leaves).sum();
-        let anchor = slots.first().map_or_else(|| Rc::from(&[][..]), Slot::first);
+        let anchor = slots
+            .first()
+            .map_or_else(|| Arc::from(&[][..]), Slot::first);
         Slot {
-            held: Held::Page(Rc::new(Block {
+            held: Held::Page(Arc::new(Block {
                 level,
                 anchor,
                 slots,
-                written: Cell::new(None),
+                written: OnceLock::new(),
             })),
             digest: None,
             lvl,
@@ -563,7 +565,7 @@ impl View {
                 Digest::leaf(&leaf.bytes)
             }
             Held::Page(block) => {
-                let block = Rc::make_mut(block);
+                let block = Arc::make_mut(block);
                 let mut digests = Vec::with_capacity(block.slots.len());
                 for child in &mut block.slots {
                     digests.push(Self::fill(child, hashes));
@@ -626,7 +628,7 @@ impl View {
             Held::Leaf(leaf) => Node::Leaf(leaf.clone()),
             Held::Page(block) => {
                 let position = self.position(block.level, &block.anchor);
-                let key = if let Some(version) = block.written.get() {
+                let key = if let Some(version) = block.written.get().copied() {
                     Key { position, version }
                 } else {
                     let mut items = Vec::with_capacity(block.slots.len());
@@ -634,7 +636,7 @@ impl View {
                         items.push(self.store(nodes, child)?);
                     }
                     let key = nodes.write(Page::View(ViewPage { position, items }))?;
-                    block.written.set(Some(key.version));
+                    block.written.get_or_init(|| key.version);
                     key
                 };
                 Node::Page(key)
@@ -669,11 +671,11 @@ impl View {
                 for child in &page.items {
                     slots.push(Self::load(nodes, child)?);
                 }
-                Held::Page(Rc::new(Block {
+                Held::Page(Arc::new(Block {
                     level: key.position.level,
-                    anchor: Rc::clone(&key.position.anchor),
+                    anchor: Arc::clone(&key.position.anchor),
                     slots,
-                    written: Cell::new(Some(key.version)),
+                    written: OnceLock::from(key.version),
                 }))
             }
         };
@@ -687,31 +689,63 @@ impl View {
     }
 }
 
+impl Item {
+    /// `(0x00 lp(key) u64(weight) lp(bytes) | 0x01 key) opt(digest) u8(lvl) u64(weight)
+    /// u64(leaves)`.
+    pub fn write(&self, out: &mut value::Writer) {
+        match &self.node {
+            Node::Leaf(leaf) => {
+                out.byte(0);
+                out.bytes(&leaf.key);
+                out.u64(leaf.weight);
+                out.bytes(&leaf.bytes);
+            }
+            Node::Page(key) => {
+                out.byte(1);
+                key.write(out);
+            }
+        }
+        out.option(self.digest.as_ref(), &mut |out, digest| out.raw(digest));
+        out.byte(self.lvl);
+        out.u64(self.weight);
+        out.u64(self.leaves);
+    }
+
+    pub fn read(reader: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
+        let node = match reader.tag(2)? {
+            0 => Node::Leaf(Leaf {
+                key: Arc::from(reader.bytes()?),
+                weight: reader.u64()?,
+                bytes: Arc::from(reader.bytes()?),
+            }),
+            _ => Node::Page(Key::read(reader)?),
+        };
+        let digest = reader.option(&mut |reader| {
+            let at = reader.at();
+            reader
+                .take(32)?
+                .try_into()
+                .map_err(|_| reader.refusal_at(at, "a digest"))
+        })?;
+        Ok(Self {
+            node,
+            digest,
+            lvl: reader.byte()?,
+            weight: reader.u64()?,
+            leaves: reader.u64()?,
+        })
+    }
+}
+
 impl ViewPage {
-    /// `position count item*`, `item := (0x00 lp(key) u64(weight) lp(bytes) | 0x01 key)
-    /// opt(digest) u8(lvl) u64(weight) u64(leaves)`.
+    /// `position count item*`.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = value::Writer::new();
         self.position.write(&mut out);
         out.count(self.items.len());
         for item in &self.items {
-            match &item.node {
-                Node::Leaf(leaf) => {
-                    out.byte(0);
-                    out.bytes(&leaf.key);
-                    out.u64(leaf.weight);
-                    out.bytes(&leaf.bytes);
-                }
-                Node::Page(key) => {
-                    out.byte(1);
-                    key.write(&mut out);
-                }
-            }
-            out.option(item.digest.as_ref(), &mut |out, digest| out.raw(digest));
-            out.byte(item.lvl);
-            out.u64(item.weight);
-            out.u64(item.leaves);
+            item.write(&mut out);
         }
         out.finish()
     }
@@ -722,28 +756,7 @@ impl ViewPage {
         let count = reader.count()?;
         let mut items = Vec::with_capacity(count.min(256));
         for _ in 0..count {
-            let node = match reader.tag(2)? {
-                0 => Node::Leaf(Leaf {
-                    key: Rc::from(reader.bytes()?),
-                    weight: reader.u64()?,
-                    bytes: Rc::from(reader.bytes()?),
-                }),
-                _ => Node::Page(Key::read(&mut reader)?),
-            };
-            let digest = reader.option(&mut |reader| {
-                let at = reader.at();
-                reader
-                    .take(32)?
-                    .try_into()
-                    .map_err(|_| reader.refusal_at(at, "a digest"))
-            })?;
-            items.push(Item {
-                node,
-                digest,
-                lvl: reader.byte()?,
-                weight: reader.u64()?,
-                leaves: reader.u64()?,
-            });
+            items.push(Item::read(&mut reader)?);
         }
         reader.finish()?;
         Ok(Self { position, items })

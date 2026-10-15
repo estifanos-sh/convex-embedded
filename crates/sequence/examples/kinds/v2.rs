@@ -314,6 +314,20 @@ impl Full {
         out
     }
 
+    /// Take `branch`'s order for the items this branch holds: the order a record reads once its
+    /// writer's overrides at or below its floor stand expired. An item one holds and the other
+    /// does not (purged on one side only) keeps the full branch's order.
+    fn follow(&mut self, branch: &[Id]) {
+        let order: Vec<Id> = branch
+            .iter()
+            .filter(|id| self.items.contains_key(id))
+            .copied()
+            .collect();
+        if order.len() == self.order.len() {
+            self.order = order;
+        }
+    }
+
     fn drop_ids(&mut self, ids: &[Id], seq: u64) {
         for id in ids {
             if let Some(item) = self.items.get_mut(id) {
@@ -336,6 +350,9 @@ fn signed(value: usize) -> i64 {
 #[derive(Clone)]
 struct Folded {
     base: u64,
+    /// The record's floor (`Placing::pin`): its branch at every placement holds only the
+    /// overrides placed past it.
+    pin: u64,
     seq: u64,
     edits: Vec<TextEdit>,
     events: Vec<Event>,
@@ -438,9 +455,21 @@ impl Candidate {
         self.hashes
     }
 
-    /// `B` for `writer`'s record at `base`: the version root there, loaded, and the writer's
-    /// merged records placed past it folded on, in counter order. `devices` keeps only the
-    /// overrides the writer's device holds.
+    /// A record's floor: the lowest base among it and its writer's records its `B` folds, the
+    /// records pending when it was authored.
+    fn floor(&self, writer: Writer, base: u64, counter: u64) -> u64 {
+        self.folded
+            .range((writer, 0)..(writer, counter))
+            .filter(|((held, _), folded)| *held == writer && folded.seq > base)
+            .map(|(_, folded)| folded.base)
+            .min()
+            .unwrap_or(base)
+            .min(base)
+    }
+
+    /// `B` for `writer`'s record at `base`: the version root there, loaded with its overrides as
+    /// they stood, and the writer's merged records placed past it folded on, in counter order,
+    /// each at its own floor. `devices` keeps only the overrides the writer's device holds.
     fn base(&self, writer: Writer, base: u64, counter: u64, device: bool) -> Result<Text, String> {
         let (_, version) = self
             .versions
@@ -448,10 +477,6 @@ impl Candidate {
             .next_back()
             .ok_or("no version at or below the base")?;
         let mut text = version.clone();
-        // An override its writer's pin has passed since the version stands nowhere: the
-        // deployment expires it on the pin its push carries, as the device did on its own.
-        let live: HashSet<Id> = self.text.overrides.iter().map(|held| held.first).collect();
-        text.overrides.retain(|held| live.contains(&held.first));
         if device {
             let held = self.devices.get(&writer).cloned().unwrap_or_default();
             text.overrides
@@ -464,6 +489,7 @@ impl Candidate {
             let placing = Placing {
                 writer,
                 base: folded.base,
+                pin: folded.pin,
                 seq: FOLD + held_counter,
                 own: true,
                 names: false,
@@ -520,6 +546,7 @@ impl Candidate {
             }
         }
         let changes: Vec<Change> = own.edits.iter().map(|edit| edit.change.clone()).collect();
+        let floor = self.floor(writer, base, counter);
         let resolved = (|| -> Result<Vec<TextEdit>, String> {
             let mut text = self.base(writer, base, counter, false)?;
             let rendered = text.render().map_err(|error| error.to_string())?;
@@ -531,10 +558,15 @@ impl Candidate {
                     format!("B of {counter} at {base}: {rendered:?} oracle {b:?}"),
                 );
             }
+            // The writer's branch as this record reads it: its overrides placed at or below its
+            // floor stand expired, the item at its shared position, as `expire` resyncs a full
+            // branch once a pin passes them.
+            let branch = branch(&text, writer, floor)?;
             let mut mint = Mint::new(own.writer, own.clock);
             let placing = Placing {
                 writer,
                 base,
+                pin: floor,
                 seq: FOLD + counter,
                 own: true,
                 names: false,
@@ -543,6 +575,7 @@ impl Candidate {
                 .resolve(&changes, &placing, &mut mint)
                 .map_err(|error| format!("resolve: {error}"))?;
             let mut full = self.full_base(writer, base, counter);
+            full.follow(&branch);
             let events = full.resolve(&changes, own.clock, own.writer, FOLD + counter, base);
             self.gates.resolve_checked += 1;
             if !same(&edits, &events) {
@@ -576,6 +609,7 @@ impl Candidate {
                 (writer, counter),
                 Folded {
                     base,
+                    pin: floor,
                     seq,
                     edits: edits.clone(),
                     events,
@@ -594,6 +628,7 @@ impl Candidate {
         let placing = Placing {
             writer,
             base,
+            pin: floor,
             seq,
             own: true,
             names: true,
@@ -993,8 +1028,28 @@ impl Candidate {
     }
 }
 
+/// `writer`'s branch of `text` for a record of floor `pin`: the shared order, its runs spliced
+/// as the writer's overrides placed past the floor put them.
+fn branch(text: &Text, writer: Writer, pin: u64) -> Result<Vec<Id>, String> {
+    let shared = text.order.runs().map_err(|error| error.to_string())?;
+    let order: Vec<Id> = shared
+        .iter()
+        .flat_map(|run| (0..run.len).map(move |offset| run.first.add(offset)))
+        .collect();
+    let frame = sequence::v2::Frame::standing(&text.order, writer, &text.overrides, pin)
+        .map_err(|error| error.to_string())?;
+    let mut out = Vec::with_capacity(order.len());
+    for segment in frame.segments() {
+        out.extend_from_slice(
+            &order[usize::try_from(segment.from).unwrap_or(0)
+                ..usize::try_from(segment.to).unwrap_or(0)],
+        );
+    }
+    Ok(out)
+}
+
 /// Every page the roots reach, read from `store`.
-pub(crate) fn pages(store: &dyn Nodes, roots: &Roots) -> Result<Vec<std::rc::Rc<Page>>, String> {
+pub(crate) fn pages(store: &dyn Nodes, roots: &Roots) -> Result<Vec<std::sync::Arc<Page>>, String> {
     let mut out = Vec::new();
     let mut stack: Vec<sequence::v2::Key> = Vec::new();
     stack.extend(roots.order.iter().map(|top| top.key.clone()));

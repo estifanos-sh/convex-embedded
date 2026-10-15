@@ -9,7 +9,7 @@
 //! `named` tags a range write leaves on the nodes covering it. It lives in memory; `persist` writes
 //! the nodes changed since as pages, the page codec being only the persistence boundary.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::error::Error;
 use crate::id::Id;
@@ -106,12 +106,12 @@ pub struct Order {
         clippy::rc_buffer,
         reason = "a persist grows the records in place, and a clone shares them"
     )]
-    leaves: Rc<Vec<Option<Stored>>>,
+    leaves: Arc<Vec<Option<Stored>>>,
     #[expect(
         clippy::rc_buffer,
         reason = "a persist grows the records in place, and a clone shares them"
     )]
-    nodes: Rc<Vec<Option<Stored>>>,
+    nodes: Arc<Vec<Option<Stored>>>,
 }
 
 impl Default for Order {
@@ -140,8 +140,8 @@ impl Order {
         Self {
             container,
             tree: Tree::new(),
-            leaves: Rc::new(Vec::new()),
-            nodes: Rc::new(Vec::new()),
+            leaves: Arc::new(Vec::new()),
+            nodes: Arc::new(Vec::new()),
         }
     }
 
@@ -393,7 +393,7 @@ impl Order {
             tree: super::store::Tree::Order,
             container: self.container,
             level,
-            anchor: Rc::from(&anchor.bytes()[..]),
+            anchor: Arc::from(&anchor.bytes()[..]),
         }
     }
 
@@ -407,8 +407,8 @@ impl Order {
 
     fn keep(&mut self, slot: Slot, stored: Option<Stored>) {
         let (table, handle) = match slot {
-            Slot::Leaf(leaf) => (Rc::make_mut(&mut self.leaves), leaf),
-            Slot::Node(node) => (Rc::make_mut(&mut self.nodes), node),
+            Slot::Leaf(leaf) => (Arc::make_mut(&mut self.leaves), leaf),
+            Slot::Node(node) => (Arc::make_mut(&mut self.nodes), node),
         };
         if table.len() <= wide(handle) {
             table.resize(wide(handle) + 1, None);
@@ -552,8 +552,8 @@ impl Order {
             return Err(Error::mismatch("an order top that is a leaf"));
         };
         order.tree = Tree::assemble(shape.leaves, shape.nodes, root, top.lazy);
-        order.leaves = Rc::new(shape.stored_leaves);
-        order.nodes = Rc::new(shape.stored_nodes);
+        order.leaves = Arc::new(shape.stored_leaves);
+        order.nodes = Arc::new(shape.stored_nodes);
         Ok(order)
     }
 }

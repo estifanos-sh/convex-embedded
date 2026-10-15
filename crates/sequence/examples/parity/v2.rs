@@ -129,6 +129,7 @@ impl Race {
                 let placing = Placing {
                     writer: device.writer,
                     base: rec.base,
+                    pin: 0,
                     seq: FOLD + at as u64,
                     own: true,
                     names: false,
@@ -166,6 +167,7 @@ impl Race {
         let placing = Placing {
             writer: device.writer,
             base: device.known,
+            pin: 0,
             seq: FOLD + device.inflight.len() as u64,
             own: true,
             names: false,
@@ -197,6 +199,7 @@ impl Race {
             let placing = Placing {
                 writer,
                 base: rec.base,
+                pin: 0,
                 seq,
                 own: true,
                 names: true,
@@ -252,6 +255,7 @@ impl Race {
                     let placing = Placing {
                         writer: device.writer,
                         base: entry.rec.base,
+                        pin: 0,
                         seq,
                         own: true,
                         names: true,
@@ -311,7 +315,7 @@ impl Race {
 }
 
 /// Every page the tops reach, from `store`, top first, each tree's subtrees last child first.
-fn pages(store: &dyn Nodes, tops: &[Key]) -> Result<Vec<std::rc::Rc<Page>>, String> {
+fn pages(store: &dyn Nodes, tops: &[Key]) -> Result<Vec<std::sync::Arc<Page>>, String> {
     let mut out = Vec::new();
     for top in tops {
         let mut stack = vec![top.clone()];

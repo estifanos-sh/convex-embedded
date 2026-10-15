@@ -16,7 +16,7 @@
 //! visible text it changed; the view is that text projected into canonical leaves, regenerated
 //! over the marked stretches when a root is read or the trees persist.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::digest::{Digest, Grammar, TEXT};
 use crate::error::Error;
@@ -78,11 +78,16 @@ pub struct Placed {
 
 /// How an edit is placed: on whose branch, against what base, at what seq, whether the edit is
 /// that writer's own (so it leaves overrides and FIX 4 marks), and whether its placement raises
-/// the `named` watermark (only where collection reads it).
+/// the `named` watermark (only where collection reads it). `pin` is the record's floor: the
+/// lowest base among its writer's records pending when it was authored, itself included. Its
+/// branch holds only the writer's overrides placed past it, so the branch a record is resolved
+/// and placed on is a function of the record, whichever side reads it and however each side's
+/// expiry (by the replica's pin, never above a pending record's floor) has run (§3.5).
 #[derive(Clone, Copy, Debug)]
 pub struct Placing {
     pub writer: Writer,
     pub base: u64,
+    pub pin: u64,
     pub seq: u64,
     pub own: bool,
     pub names: bool,
@@ -111,6 +116,35 @@ struct Stretch {
 pub struct Roots {
     pub order: Option<Child>,
     pub view: Option<Item>,
+}
+
+impl Roots {
+    /// `opt(key summary lazy) opt(item)`: what a snapshot's last page names its pages by.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = value::Writer::new();
+        out.option(self.order.as_ref(), &mut |out, top| {
+            top.key.write(out);
+            top.summary.write(out);
+            top.lazy.write(out);
+        });
+        out.option(self.view.as_ref(), &mut |out, top| top.write(out));
+        out.finish()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, value::Refusal> {
+        let mut reader = value::Reader::new(bytes);
+        let order = reader.option(&mut |reader| {
+            Ok(Child {
+                key: super::store::Key::read(reader)?,
+                summary: super::summary::Summary::read(reader)?,
+                lazy: Lazy::read(reader)?,
+            })
+        })?;
+        let view = reader.option(&mut |reader| Item::read(reader))?;
+        reader.finish()?;
+        Ok(Self { order, view })
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -154,9 +188,9 @@ impl<'a> Piece<'a> {
             .u16(u16::try_from(len).unwrap_or(u16::MAX))
             .lp(text.as_bytes());
         Leaf {
-            key: Rc::from(&first.bytes()[..]),
+            key: Arc::from(&first.bytes()[..]),
             weight: len,
-            bytes: Rc::from(bytes.0),
+            bytes: Arc::from(bytes.0),
         }
     }
 
@@ -433,6 +467,20 @@ impl Text {
                 self.order.insert_after(spot.as_ref(), run)?;
                 self.content.insert(rank, text);
                 self.touch(rank, 0, u64::from(len));
+                // The left is the run's parent, which any branch reads as its left origin, so
+                // its `named` rises to the placement, as the sequencer's raise did (§8.3).
+                if let Some(id) = left {
+                    if let Some(spot) = self.order.locate(id)? {
+                        self.order.tag(
+                            spot.total,
+                            spot.total + 1,
+                            Lazy {
+                                named: tag.seq,
+                                ..Lazy::default()
+                            },
+                        )?;
+                    }
+                }
                 Ok(())
             }
             TextOp::Delete(interval) => {
@@ -491,7 +539,8 @@ impl Text {
                 first,
                 text,
             } => {
-                let frame = Frame::new(&self.order, placing.writer, &self.overrides)?;
+                let frame =
+                    Frame::standing(&self.order, placing.writer, &self.overrides, placing.pin)?;
                 let spot =
                     |id: &Option<Id>| -> Result<Option<Spot>, Error> {
                         match id {
@@ -582,7 +631,7 @@ impl Text {
         placing: &Placing,
         op: &mut u32,
     ) -> Result<Vec<Placed>, Error> {
-        let frame = Frame::new(&self.order, placing.writer, &self.overrides)?;
+        let frame = Frame::standing(&self.order, placing.writer, &self.overrides, placing.pin)?;
         let resolve = Resolve {
             order: &self.order,
             writer: placing.writer,
@@ -683,7 +732,8 @@ impl Text {
                     if text.is_empty() {
                         continue;
                     }
-                    let frame = Frame::new(&self.order, placing.writer, &self.overrides)?;
+                    let frame =
+                        Frame::standing(&self.order, placing.writer, &self.overrides, placing.pin)?;
                     let ends = Resolve {
                         order: &self.order,
                         writer: placing.writer,

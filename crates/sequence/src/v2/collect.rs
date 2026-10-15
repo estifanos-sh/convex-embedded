@@ -129,3 +129,64 @@ impl Text {
         Ok(gone)
     }
 }
+
+impl Text {
+    /// A reclaim (§3.5): the fresh writer `to` takes `from`'s frame. Its overrides and FIX 4 marks
+    /// become `to`'s, and every run `from` owns is owned by `to`: a moved record's `B` folds
+    /// `from`'s records placed past its base, which stand on bases of their own, as far back as
+    /// the writer's first, so no seq bounds the runs it must read as its own. A reclaim is rare,
+    /// and this walks the order once.
+    pub fn reattribute(&mut self, from: Writer, to: Writer) -> Result<(), Error> {
+        for held in &mut self.overrides {
+            if held.writer == from {
+                held.writer = to;
+            }
+        }
+        let mut marks = Vec::new();
+        for mark in &mut self.marks {
+            if mark.writer == from {
+                mark.writer = to;
+                marks.push((mark.first, mark.last, mark.seq));
+            }
+        }
+        for (first, last, seq) in marks {
+            let low = self.order.locate(&first)?;
+            let high = self.order.locate(&last)?;
+            if let (Some(low), Some(high)) = (low, high) {
+                self.order.update(low.total, high.total + 1, &mut |run| {
+                    if let Some(extra) = &mut run.extra {
+                        for held in &mut extra.authored {
+                            if *held == (from, seq) {
+                                held.0 = to;
+                            }
+                        }
+                    }
+                })?;
+            }
+        }
+        let total = self.order.total();
+        let mut at = 0;
+        while let Some(found) =
+            self.order
+                .find(at, total, &|_| true, &|run| run.author() == from, false)?
+        {
+            let spot = self
+                .order
+                .seek(found)?
+                .ok_or_else(|| Error::mismatch("a found run past the order"))?;
+            let end = found + u64::from(spot.run.len - spot.offset);
+            self.order.update(found, end, &mut |run| {
+                if run.first.writer == to {
+                    if let Some(extra) = &mut run.extra {
+                        extra.owner = None;
+                    }
+                } else {
+                    run.extra().owner = Some(to);
+                }
+                run.settle();
+            })?;
+            at = end;
+        }
+        Ok(())
+    }
+}

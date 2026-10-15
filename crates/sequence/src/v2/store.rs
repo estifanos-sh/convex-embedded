@@ -6,7 +6,7 @@
 //! run on.
 
 use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
@@ -29,7 +29,7 @@ pub struct Position {
     pub tree: Tree,
     pub container: u32,
     pub level: u8,
-    pub anchor: Rc<[u8]>,
+    pub anchor: Arc<[u8]>,
 }
 
 /// One version of a node: its position and the version that wrote it.
@@ -60,7 +60,7 @@ impl Position {
             tree,
             container: reader.u32()?,
             level: reader.byte()?,
-            anchor: Rc::from(reader.bytes()?),
+            anchor: Arc::from(reader.bytes()?),
         })
     }
 }
@@ -119,7 +119,7 @@ impl Page {
 }
 
 pub trait Nodes {
-    fn read(&self, key: &Key) -> Result<Rc<Page>, Error>;
+    fn read(&self, key: &Key) -> Result<Arc<Page>, Error>;
     /// Write a new version of the page's position.
     fn write(&mut self, page: Page) -> Result<Key, Error>;
     /// A row the roots written from now on no longer reach: collected once no retained root
@@ -130,7 +130,7 @@ pub trait Nodes {
 /// Pages held in memory, every version kept until collected.
 #[derive(Default)]
 pub struct Memory {
-    rows: FxHashMap<Key, Rc<Page>>,
+    rows: FxHashMap<Key, Arc<Page>>,
     version: u64,
     /// Rows the trees stopped reaching, with the version that dropped them (their `until`).
     retired: Vec<(Key, u64)>,
@@ -176,7 +176,7 @@ impl Memory {
 }
 
 impl Nodes for Memory {
-    fn read(&self, key: &Key) -> Result<Rc<Page>, Error> {
+    fn read(&self, key: &Key) -> Result<Arc<Page>, Error> {
         self.reads.set(self.reads.get() + 1);
         self.rows
             .get(key)
@@ -190,7 +190,7 @@ impl Nodes for Memory {
             version: self.version,
         };
         self.writes += 1;
-        self.rows.insert(key.clone(), Rc::new(page));
+        self.rows.insert(key.clone(), Arc::new(page));
         Ok(key)
     }
 
