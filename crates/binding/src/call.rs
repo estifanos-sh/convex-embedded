@@ -2137,7 +2137,7 @@ pub trait Handler {
         limit: u32,
     ) -> Result<Vec<IdMapping>, Failure>;
     fn file_stage(&self) -> Result<FileStage, Failure>;
-    fn file_append(&self, stage: i64, piece: Vec<u8>) -> Result<(), Failure>;
+    fn file_append(&self, stage: i64, piece: &[u8]) -> Result<(), Failure>;
     fn file_discard(&self, stage: i64) -> Result<(), Failure>;
     fn file_write(&self, stage: i64, input: FileStoreInput) -> Result<FileMetadata, Failure>;
     fn file_body(&self, sha256: String) -> Result<Option<FileBody>, Failure>;
@@ -3286,7 +3286,7 @@ fn answer_file_stage<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<
 #[inline(never)]
 fn answer_file_append<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
     let stage = input.i64()?;
-    let piece = input.bytes()?;
+    let piece = input.slice()?;
     input.finish()?;
     Ok(Reply::done(handler.file_append(stage, piece)))
 }

@@ -61,6 +61,8 @@ class Rust:
         "document": "Value::span(input)",
         "bytes": "input.bytes()",
     }
+    # A store operation borrows its bytes from the call they arrived in rather than copying them.
+    BORROWED: ClassVar[dict[str, tuple[str, str]]] = {"bytes": ("&[u8]", "input.slice()?")}
     binding: Binding
 
     @staticmethod
@@ -131,6 +133,12 @@ class Rust:
             case _:
                 inner = self.write(expression.wrapped, item, depth + 1)
                 return f"out.option({place}.as_ref(), &mut |out, {item}| {{ {inner}; }})"
+
+    def parameter(self, expression: Expression) -> tuple[str, str]:
+        """Return a store operation's argument type and the statement reading it from its call."""
+        if expression.kind == "scalar" and expression.name in self.BORROWED:
+            return self.BORROWED[expression.name]
+        return self.type(expression, "'_"), self.read(expression)
 
     def read(self, expression: Expression) -> str:
         return f"{self.result(expression)}?"
@@ -344,7 +352,9 @@ class Rust:
 
     def signature(self, operation: Operation, *, awaited: bool = False) -> str:
         args = "".join(
-            f", {self.field(n)}: {self.type(e, chr(39) + '_')}" for n, e in operation.args
+            f", {self.field(n)}: "
+            + (self.type(e, chr(39) + "_") if awaited else self.parameter(e)[0])
+            for n, e in operation.args
         )
         returns = "()" if operation.returns is None else self.type(operation.returns)
         result = f"Result<{returns}, Failure>"
@@ -371,7 +381,9 @@ class Rust:
 
     def handler(self, operation: Operation) -> str:
         """Return one store operation's answer: its arguments decoded, the call, its reply."""
-        reads = "".join(f"    let {self.local(n)} = {self.read(e)};\n" for n, e in operation.args)
+        reads = "".join(
+            f"    let {self.local(n)} = {self.parameter(e)[1]};\n" for n, e in operation.args
+        )
         names = ", ".join(self.local(name) for name, _ in operation.args)
         call = f"handler.{self.snake(operation.path)}({names})"
         return (

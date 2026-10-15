@@ -1250,8 +1250,8 @@ impl Handler for EmbeddedStore {
         })
     }
 
-    fn file_append(&self, stage: i64, piece: Vec<u8>) -> Result<(), Failure> {
-        Ok(self.stage().append(content(stage)?, &piece)?)
+    fn file_append(&self, stage: i64, piece: &[u8]) -> Result<(), Failure> {
+        Ok(self.stage().append(content(stage)?, piece)?)
     }
 
     fn file_discard(&self, stage: i64) -> Result<(), Failure> {
