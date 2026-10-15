@@ -11,6 +11,8 @@ import type { Id, Writer } from "../id";
 import type { Frame } from "./frame";
 import { FOLD } from "./integrate";
 import type { Order, Spot } from "./order";
+import type { Run } from "./run";
+import type { Summary } from "./summary";
 
 /**
  * A selection as a record carries it: its first and last identities, and the index of the edit it
@@ -76,8 +78,13 @@ export class Resolve {
    * of visible ranks, the same in every branch.
    */
   intervals(frame: Frame, first: Spot, last: Spot): Interval[] {
-    const [low, high] = Resolve.#ends(frame, first, last);
-    const [lower, upper] = first.total <= last.total ? [first, last] : [last, first];
+    const one = frame.branch(first.total);
+    const other = frame.branch(last.total);
+    const low = Math.min(one, other);
+    const high = Math.max(one, other);
+    const ordered = first.total <= last.total;
+    const lower = ordered ? first : last;
+    const upper = ordered ? last : first;
     // A branch that is the shared order reads its ranks off the ends' own spots.
     const identity = frame.identity;
     const readLower = identity && lower.run.visible;
@@ -87,22 +94,19 @@ export class Resolve {
     if (to <= from) return [];
     const start = readLower ? lower.total : this.#visibleAt(from).total;
     const end = (readUpper ? upper.total : this.#visibleAt(to - 1).total) + 1;
-    const cuts: (readonly [number, number])[] = [];
+    // Each cut's first and end visible rank, in turn.
+    const cuts: number[] = [];
     let at = start;
     const base = this.base;
     const writer = this.writer;
+    const test = (summary: Summary): boolean => summary.newest > base;
+    const hit = (run: Run): boolean =>
+      run.visible &&
+      !run.author.equals(writer) &&
+      run.placed.seq < FOLD &&
+      run.after(base) !== undefined;
     for (;;) {
-      const found = this.order.find(
-        at,
-        end,
-        (summary) => summary.newest > base,
-        (run) =>
-          run.visible &&
-          !run.author.equals(writer) &&
-          run.placed.seq < FOLD &&
-          run.after(base) !== undefined,
-        false,
-      );
+      const found = this.order.find(at, end, test, hit, false);
       if (found === undefined) break;
       const spot = this.order.seek(found);
       if (spot === undefined)
@@ -112,14 +116,16 @@ export class Resolve {
       const stop = Math.min(found + (spot.run.len - spot.offset), end);
       if (begin < stop) {
         const visible = spot.visible + (first - spot.offset);
-        cuts.push([visible, visible + stop - begin]);
+        cuts.push(visible, visible + stop - begin);
       }
       at = stop;
     }
-    cuts.push([to, to]);
+    cuts.push(to, to);
     const out: Interval[] = [];
     let open = from;
-    for (const [cut, stop] of cuts) {
+    for (let index = 0; index < cuts.length; index += 2) {
+      const cut = cuts[index] as number;
+      const stop = cuts[index + 1] as number;
       // An interval that starts or ends at a read end takes its id from that end's spot.
       if (cut > open) {
         const low = open === from && readLower ? lower : this.#visibleAt(open);
