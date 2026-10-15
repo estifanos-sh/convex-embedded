@@ -539,26 +539,27 @@ pub struct ReadSpec {
 /// A search read: the rows of `index` matching `query` and every filter, in relevance order,
 /// strictly past `after`, at most `limit`, with a mutation's `staged` rows laid over the store's.
 #[derive(Debug, Clone, Default)]
-pub struct SearchSpec {
+pub struct SearchSpec<'a> {
     pub table: String,
     pub index: String,
     pub query: String,
     /// Each equality filter's field, in order.
     pub filters: Vec<String>,
-    /// An object holding the `n`th filter's value under `f<n>`, absent for a missing field.
-    pub filter_values: Option<value::Value>,
+    /// The encoding of an object holding the `n`th filter's value under `f<n>`, absent for a
+    /// missing field.
+    pub filter_values: Option<&'a [u8]>,
     pub after: Option<SearchKey>,
     /// The mutation's staged rows of the table, and the ids it staged deletes of.
-    pub staged: Vec<SearchRow>,
+    pub staged: Vec<SearchRow<'a>>,
     pub deleted: Vec<String>,
 }
 
-/// A row a mutation staged, as a search reads it: its id, creation time and fields.
+/// A row a mutation staged, as a search reads it: its id, creation time and its fields' encoding.
 #[derive(Debug, Clone)]
-pub struct SearchRow {
+pub struct SearchRow<'a> {
     pub id: String,
     pub creation_time: f64,
-    pub fields: value::Value,
+    pub fields: &'a [u8],
 }
 
 /// A result's place in relevance order: its score, then its creation time, then its id.
@@ -569,53 +570,73 @@ pub struct SearchKey {
     pub id: String,
 }
 
-impl SearchSpec {
-    /// Reads a search's `overlay` as the binding carries it — `{ filters, filterValues, after?,
-    /// staged, deleted }`: the filter fields and their values, the cursor, and the mutation's
-    /// staged rows (`{ id, creationTime, fields }`) and deleted ids; `None` for any other shape.
+impl<'a> SearchSpec<'a> {
+    /// Reads a search's `overlay`, the encoding of `{ filters, filterValues, after?, staged,
+    /// deleted }` as the binding carries it: the filter fields and their values, the cursor, and
+    /// the mutation's staged rows (`{ id, creationTime, fields }`) and deleted ids; `None` for any
+    /// other shape.
     #[must_use]
     #[inline(never)]
-    pub fn overlaid(mut self, overlay: value::Value) -> Option<Self> {
-        let value::Value::Object(mut overlay) = overlay else {
-            return None;
+    pub fn overlaid(mut self, overlay: &'a [u8]) -> Option<Self> {
+        let text = |value: &[u8]| crate::data::Data::text(value).map(str::to_owned);
+        let number = |value: &[u8]| {
+            let mut input = value::Reader::new(value);
+            (input.byte().ok()? == value::Tag::FLOAT64).then(|| input.f64().ok())?
         };
-        let text = |value: Option<value::Value>| match value {
-            Some(value::Value::String(text)) => Some(text),
-            _ => None,
+        let items = |value: &'a [u8]| -> Option<Vec<&'a [u8]>> {
+            let mut input = value::Reader::new(value);
+            (input.byte().ok()? == value::Tag::ARRAY).then_some(())?;
+            (0..input.count().ok()?)
+                .map(|_| value::Value::span(&mut input).ok())
+                .collect()
         };
-        let number = |value: Option<value::Value>| match value {
-            Some(value::Value::Float64(number)) => Some(number),
-            _ => None,
+        let texts = |value: &'a [u8]| -> Option<Vec<String>> {
+            items(value)?.into_iter().map(text).collect()
         };
-        if let Some(value::Value::Object(mut after)) = overlay.remove("after") {
-            self.after = Some(SearchKey {
-                score: number(after.remove("score"))?,
-                creation_time: number(after.remove("creationTime"))?,
-                id: text(after.remove("id"))?,
-            });
-        }
-        let Some(value::Value::Array(rows)) = overlay.remove("staged") else {
-            return None;
-        };
-        for row in rows {
-            let value::Value::Object(mut row) = row else {
-                return None;
-            };
-            self.staged.push(SearchRow {
-                id: text(row.remove("id"))?,
-                creation_time: number(row.remove("creationTime"))?,
-                fields: row.remove("fields")?,
-            });
-        }
-        let texts = |value: Option<value::Value>| match value {
-            Some(value::Value::Array(items)) => {
-                items.into_iter().map(|item| text(Some(item))).collect()
+        let (mut staged, mut deleted, mut filters) = (None, None, None);
+        for (name, value) in value::Entries::new(overlay).ok()? {
+            match name {
+                "after" => {
+                    let (mut score, mut creation_time, mut id) = (None, None, None);
+                    for (name, value) in value::Entries::new(value).ok()? {
+                        match name {
+                            "score" => score = number(value),
+                            "creationTime" => creation_time = number(value),
+                            "id" => id = text(value),
+                            _ => {}
+                        }
+                    }
+                    self.after = Some(SearchKey {
+                        score: score?,
+                        creation_time: creation_time?,
+                        id: id?,
+                    });
+                }
+                "deleted" => deleted = Some(texts(value)?),
+                "filters" => filters = Some(texts(value)?),
+                "filterValues" => self.filter_values = Some(value),
+                "staged" => staged = Some(items(value)?),
+                _ => {}
             }
-            _ => None,
-        };
-        self.deleted = texts(overlay.remove("deleted"))?;
-        self.filters = texts(overlay.remove("filters"))?;
-        self.filter_values = overlay.remove("filterValues");
+        }
+        for row in staged? {
+            let (mut id, mut creation_time, mut fields) = (None, None, None);
+            for (name, value) in value::Entries::new(row).ok()? {
+                match name {
+                    "id" => id = text(value),
+                    "creationTime" => creation_time = number(value),
+                    "fields" => fields = Some(value),
+                    _ => {}
+                }
+            }
+            self.staged.push(SearchRow {
+                id: id?,
+                creation_time: creation_time?,
+                fields: fields?,
+            });
+        }
+        self.deleted = deleted?;
+        self.filters = filters?;
         Some(self)
     }
 }

@@ -386,20 +386,20 @@ impl PlanPage {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct SearchSpec {
+pub struct SearchSpec<'a> {
     pub table: String,
     pub index: String,
     pub query: String,
-    pub overlay: Value,
+    pub overlay: &'a [u8],
 }
 
-impl SearchSpec {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+impl<'a> SearchSpec<'a> {
+    pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
             index: input.str()?,
             query: input.str()?,
-            overlay: Value::read(input)?,
+            overlay: Value::span(input)?,
         })
     }
 }
@@ -2088,7 +2088,7 @@ pub trait Handler {
     fn doc_count_read(&self, spec: CountSpec) -> Result<Option<i64>, Failure>;
     fn doc_search_read(
         &self,
-        spec: SearchSpec,
+        spec: SearchSpec<'_>,
         rows: u32,
         merge: Option<Vec<String>>,
     ) -> Result<SearchRanked, Failure>;

@@ -13,7 +13,7 @@ use crate::types::{SearchRanked, SearchRow, SearchSpec};
 /// The rows a mutation staged over the table, each in id order as the caller sends them: the rows
 /// it wrote with their entries, and the ids it deleted.
 struct Staged<'s> {
-    rows: &'s [SearchRow],
+    rows: &'s [SearchRow<'s>],
     entries: Vec<Entry>,
     deleted: &'s [String],
 }
@@ -45,7 +45,7 @@ impl Txn<'_> {
     #[inline(never)]
     pub(super) fn search_read(
         &self,
-        spec: &SearchSpec,
+        spec: &SearchSpec<'_>,
         rows: usize,
         merge: Option<&[String]>,
     ) -> Result<SearchRanked, StorageError> {
@@ -63,18 +63,20 @@ impl Txn<'_> {
                 .iter()
                 .position(|held| held == field)
                 .ok_or_else(|| unsatisfiable("no search filter field", field))?;
-            let value = match &spec.filter_values {
-                Some(value::Value::Object(values)) => values.get(format!("f{nth}").as_str()),
-                _ => None,
-            };
+            let name = format!("f{nth}");
+            let value = spec
+                .filter_values
+                .and_then(|values| value::Entries::new(values).ok())
+                .and_then(|mut values| values.find(|(held, _)| *held == name))
+                .map(|(_, value)| value);
             wanted.push((at, search::filter_key(value)));
         }
         let mut entries = Vec::with_capacity(spec.staged.len());
         for row in &spec.staged {
-            let value::Value::Object(fields) = &row.fields else {
+            let Ok(mut fields) = value::Entries::new(row.fields) else {
                 return Err(unsatisfiable("a staged document is not an object", &row.id));
             };
-            entries.push(layout.entry(fields, row.creation_time));
+            entries.push(layout.entry(&mut fields, row.creation_time));
         }
         let staged = Staged {
             rows: &spec.staged,

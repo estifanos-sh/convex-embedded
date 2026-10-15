@@ -9,7 +9,6 @@ pub mod json;
 mod keyspace;
 #[cfg(target_arch = "wasm32")]
 pub mod opfs;
-mod paths;
 pub mod query;
 mod store;
 mod types;

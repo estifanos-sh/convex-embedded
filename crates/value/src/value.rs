@@ -97,6 +97,56 @@ impl Value {
         Ok(input.since(start))
     }
 
+    /// The value `bytes` encode with every pending commit timestamp in it written as `timestamp`,
+    /// copied off the encoding without building it.
+    pub fn resolve(bytes: &[u8], timestamp: i64) -> Result<Vec<u8>, Refusal> {
+        let mut input = Reader::new(bytes);
+        let mut out = Writer::with_capacity(bytes.len());
+        Self::resolved(&mut input, &mut out, timestamp, 0)?;
+        input.finish()?;
+        Ok(out.finish())
+    }
+
+    fn resolved(
+        input: &mut Reader<'_>,
+        out: &mut Writer,
+        timestamp: i64,
+        depth: usize,
+    ) -> Result<(), Refusal> {
+        let start = input.at();
+        let tag = input.clone().byte()?;
+        let named = match tag {
+            Tag::COMMIT_TS => {
+                input.byte()?;
+                out.byte(Tag::INT64);
+                out.i64(timestamp);
+                return Ok(());
+            }
+            Tag::ARRAY | Tag::OBJECT if depth >= Limits::VALUE_NESTING => {
+                return Err(input.refusal_at(start, "a value nested within the depth limit"));
+            }
+            Tag::ARRAY => false,
+            Tag::OBJECT => true,
+            _ => {
+                Self::skip(input)?;
+                out.raw(input.since(start));
+                return Ok(());
+            }
+        };
+        input.byte()?;
+        let count = input.count()?;
+        out.raw(input.since(start));
+        for _ in 0..count {
+            if named {
+                let name = input.at();
+                input.slice()?;
+                out.raw(input.since(name));
+            }
+            Self::resolved(input, out, timestamp, depth + 1)?;
+        }
+        Ok(())
+    }
+
     /// Reads past one value nested `depth` levels down; with `check`, refuses what
     /// [`Self::nested`] refuses.
     pub(crate) fn walk(input: &mut Reader<'_>, depth: usize, check: bool) -> Result<(), Refusal> {

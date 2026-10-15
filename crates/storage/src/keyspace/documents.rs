@@ -71,9 +71,9 @@ pub(crate) struct Layout {
 /// declared column's order key starts and ends, four bytes each, then the keys.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Doc {
-    bytes: Vec<u8>,
+    pub(crate) bytes: Vec<u8>,
     /// Where the stored value ends and the columns begin.
-    stored: usize,
+    pub(crate) stored: usize,
 }
 
 /// Where a document a scan found keeps its data in the scan's [`Found`].
@@ -356,13 +356,12 @@ fn read_column(fields: &mut Fields<'_>, table: &str, name: &str) -> Result<ColVa
 }
 
 impl Doc {
-    pub(crate) fn new(bytes: Vec<u8>, stored: usize) -> Self {
-        Self { bytes, stored }
-    }
-
     fn decode(value: &[u8]) -> Result<Self, StorageError> {
         stored_time(value)?;
-        Ok(Self::new(value.to_vec(), value.len()))
+        Ok(Self {
+            bytes: value.to_vec(),
+            stored: value.len(),
+        })
     }
 
     /// The document `data` holds, created at `creation_time`, with no column keys.
@@ -370,7 +369,10 @@ impl Doc {
         let mut bytes = Vec::with_capacity(8 + data.len());
         bytes.extend_from_slice(&creation_time.to_bits().to_be_bytes());
         bytes.extend_from_slice(data);
-        Self::new(bytes, 8 + data.len())
+        Self {
+            bytes,
+            stored: 8 + data.len(),
+        }
     }
 
     pub(crate) fn creation_time(&self) -> f64 {
@@ -1108,14 +1110,14 @@ impl Documents<'_, '_> {
         if layout.search.is_empty() {
             return Ok(());
         }
-        let fields = doc.map(|doc| layout.data.decode(doc.data())).transpose()?;
+        let fields = doc.map(|doc| layout.data.entries(doc.data())).transpose()?;
         for index in &layout.search {
             let Some(base) = self.search_base(prefix, index, doc.is_some())? else {
                 continue;
             };
             let entry = doc
-                .zip(fields.as_ref())
-                .map(|(doc, fields)| index.entry(fields, doc.creation_time()));
+                .zip(fields.clone())
+                .map(|(doc, mut fields)| index.entry(&mut fields, doc.creation_time()));
             let mut search = super::search::Search::new(self.keys, base, self.table);
             let stored = if insert { None } else { search.head(id)? };
             // A collaborative text's terms follow its edits; a write of its row moves the head.

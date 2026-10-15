@@ -113,19 +113,32 @@ pub(crate) struct Entry {
 }
 
 impl Layout {
-    /// The entry of a row whose fields are `fields`: a search field that holds no string has no
-    /// tokens, and a filter value that is no scalar matches no filter.
-    pub(crate) fn entry(&self, fields: &crate::data::Fields, creation_time: f64) -> Entry {
-        let text = match Data::path(fields, &self.field) {
-            Some(value::Value::String(text)) => text.as_str(),
-            _ => "",
-        };
-        let filters = self
-            .filters
-            .iter()
-            .map(|field| filter_key(Data::path(fields, field)))
-            .collect();
-        Entry::new(text, creation_time, filters)
+    /// The entry of a row whose fields `fields` hands out, each name and its value's encoding: a
+    /// search field that holds no string has no tokens, and a filter value that is no scalar
+    /// matches no filter.
+    pub(crate) fn entry(
+        &self,
+        fields: &mut dyn Iterator<Item = (&str, &[u8])>,
+        creation_time: f64,
+    ) -> Entry {
+        let mut text = None;
+        let mut filters = vec![None; self.filters.len()];
+        for (name, value) in fields {
+            if Data::head(&self.field) == name {
+                text = Data::at(&self.field, value).ok().flatten();
+            }
+            for (filter, held) in self.filters.iter().zip(&mut filters) {
+                if Data::head(filter) == name {
+                    *held = Data::at(filter, value).ok().flatten();
+                }
+            }
+        }
+        let text = text.and_then(Data::text).unwrap_or_default();
+        Entry::new(
+            text,
+            creation_time,
+            filters.into_iter().map(filter_key).collect(),
+        )
     }
 }
 
@@ -152,9 +165,19 @@ impl Entry {
     }
 }
 
-/// A filter value's order key; one no filter can name is a key no scalar encodes to.
-pub(crate) fn filter_key(value: Option<&value::Value>) -> Vec<u8> {
-    Data::col(value).map_or_else(|_| vec![0xFF, 0xFF], |value| value.encode_key())
+/// The order key of a filter value, encoded as `value` or missing; one no filter can name is a key
+/// no scalar encodes to.
+pub(crate) fn filter_key(value: Option<&[u8]>) -> Vec<u8> {
+    let mut key = Vec::new();
+    match value {
+        None => crate::types::ColValue::Undefined.write_key(&mut key),
+        Some(value) => {
+            if Data::key(value, &mut key).is_err() {
+                return vec![0xFF, 0xFF];
+            }
+        }
+    }
+    key
 }
 
 impl Head {

@@ -126,7 +126,7 @@ export const BINDING_DECLARATION = {
         table: "str",
         index: "str",
         query: "str",
-        overlay: "value",
+        overlay: "document",
       },
     },
     RowRef: { fields: { table: "str", id: "str" } },

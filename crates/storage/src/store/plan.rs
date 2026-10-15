@@ -9,19 +9,19 @@ use std::cmp::Ordering;
 use rustc_hash::FxHashSet;
 
 use super::documents::{doc_scan, doc_scan_run, page_merge_fields, TableRuntime};
-use super::{ColValue, StorageError, Txn, DEFAULT_READ_PAGE, READ_CAP};
+use super::{Arc, ColValue, StorageError, Txn, DEFAULT_READ_PAGE, READ_CAP};
 use crate::data::{Data, Fields, Records};
 use crate::keyspace::documents::{Body, Found, Hit};
 use crate::query::Filters;
 use crate::types::{Order, Page, Plan, PlanAnswer};
 
-/// The collaborative fields a read renders, and those of them its rows leave out: the run's, and
-/// each a filter reads that the run has not built, which the filter reads as the row stands and
-/// the row handed on builds on first read.
+/// The collaborative fields a read renders, and those of them its rows leave out, in ascending
+/// order: the run's, and each a filter reads that the run has not built, which the filter reads as
+/// the row stands and the row handed on builds on first read.
 fn rendering(
     table: &crate::types::TableDef,
     plan: &Plan,
-) -> (Vec<crate::types::MergeFieldDef>, crate::paths::Paths) {
+) -> (Vec<crate::types::MergeFieldDef>, Vec<Arc<str>>) {
     let built = page_merge_fields(table, plan.merge.as_deref());
     let mut paths = Vec::new();
     for filter in &plan.filters {
@@ -33,10 +33,14 @@ fn rendering(
         .filter(|field| !built.iter().any(|held| held.field == field.field))
         .cloned()
         .collect();
-    let paths = crate::paths::Paths::new(unbuilt.iter().map(|field| field.field.as_str()));
+    let mut names: Vec<Arc<str>> = unbuilt
+        .iter()
+        .map(|field| Arc::from(field.field.as_str()))
+        .collect();
+    names.sort_unstable();
     let mut rendered = built;
     rendered.extend(unbuilt);
-    (rendered, paths)
+    (rendered, names)
 }
 
 /// Two keys in the walk's order, compared column by column as the index orders them.
@@ -85,7 +89,7 @@ enum Next {
 struct Reading<'r> {
     runtime: &'r TableRuntime,
     rendered: &'r [crate::types::MergeFieldDef],
-    unbuilt: &'r crate::paths::Paths,
+    unbuilt: &'r [Arc<str>],
     shadowed: &'r FxHashSet<&'r str>,
     replicated: bool,
 }

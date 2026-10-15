@@ -15,9 +15,9 @@ pub(super) fn resolve_pending_commit_ts(
                 "commit timestamp document payload index {index} is out of range"
             ))
         })?;
-        let mut data = value::Value::decode(&write.data).map_err(crate::data::refused)?;
-        crate::data::Data::resolve_commit_ts(&mut data, timestamp);
-        write.data = std::borrow::Cow::Owned(data.encode());
+        write.data = std::borrow::Cow::Owned(
+            value::Value::resolve(&write.data, timestamp).map_err(crate::data::refused)?,
+        );
     }
     if options.mutation_result_commit_ts {
         match &mut options.mutation {

@@ -244,10 +244,10 @@ impl From<CountSpec> for storage::CountSpec {
     }
 }
 
-impl TryFrom<SearchSpec> for storage::SearchSpec {
+impl<'a> TryFrom<SearchSpec<'a>> for storage::SearchSpec<'a> {
     type Error = Failure;
 
-    fn try_from(spec: SearchSpec) -> Result<Self, Failure> {
+    fn try_from(spec: SearchSpec<'a>) -> Result<Self, Failure> {
         Self {
             table: spec.table,
             index: spec.index,
@@ -989,7 +989,7 @@ impl Handler for EmbeddedStore {
 
     fn doc_search_read(
         &self,
-        spec: SearchSpec,
+        spec: SearchSpec<'_>,
         rows: u32,
         merge: Option<Vec<String>>,
     ) -> Result<SearchRanked, Failure> {

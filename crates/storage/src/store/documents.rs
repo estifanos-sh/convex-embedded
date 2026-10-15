@@ -717,10 +717,8 @@ impl Txn<'_> {
         data_only: bool,
     ) -> Result<(), StorageError> {
         // The row stores its data without the collaborative fields, which the field store keeps.
-        let doc = table
-            .layout
-            .data
-            .doc(&doc_write.data, doc_write.creation_time, &table.merged)?;
+        let data = &table.layout.data;
+        let doc = data.stored(&doc_write.data, doc_write.creation_time, &table.merged)?;
         if data_only {
             if !self.documents(table, |documents| {
                 documents.update_data(&doc_write.id, doc.data())
@@ -732,6 +730,7 @@ impl Txn<'_> {
             }
             return Ok(());
         }
+        let doc = data.keyed(doc, &doc_write.data)?;
         self.doc_put(table, &doc_write.id, doc, doc_write.insert)
     }
 

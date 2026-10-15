@@ -61,38 +61,11 @@ pub(crate) struct Data {
     columns: Vec<Column>,
 }
 
-/// A declared column as a row's fields hold it.
+/// A declared column: the dotted path of the field it reads, and its place in declaration order.
 #[derive(Clone, Debug)]
 struct Column {
-    /// The top-level field it reads.
-    head: Arc<str>,
-    /// The dotted path beneath that field, when it reads inside it.
-    rest: Option<Arc<str>>,
-    /// Its place in declaration order.
+    field: Arc<str>,
     at: usize,
-}
-
-impl Column {
-    /// The encoding of the value this column reads in the value `head` holds, encoded as `value`.
-    fn read<'a>(&self, value: &'a [u8]) -> Result<Option<&'a [u8]>, StorageError> {
-        let Some(rest) = &self.rest else {
-            return Ok(Some(value));
-        };
-        let mut held = value;
-        for segment in rest.split('.') {
-            if held.first() != Some(&Tag::OBJECT) {
-                return Ok(None);
-            }
-            let found = Entries::new(held)
-                .map_err(refused)?
-                .find(|(name, _)| *name == segment);
-            let Some((_, inner)) = found else {
-                return Ok(None);
-            };
-            held = inner;
-        }
-        Ok(Some(held))
-    }
 }
 
 impl Data {
@@ -115,17 +88,12 @@ impl Data {
             .columns
             .iter()
             .enumerate()
-            .map(|(at, column)| {
-                let field = column.field.as_deref().unwrap_or(&column.name);
-                let (head, rest) = field.split_once('.').unzip();
-                Column {
-                    head: Arc::from(head.unwrap_or(field)),
-                    rest: rest.map(Arc::from),
-                    at,
-                }
+            .map(|(at, column)| Column {
+                field: Arc::from(column.field.as_deref().unwrap_or(&column.name)),
+                at,
             })
             .collect();
-        columns.sort_by(|left, right| left.head.cmp(&right.head));
+        columns.sort_by(|left, right| Self::head(&left.field).cmp(Self::head(&right.field)));
         Self {
             shape: Arc::new(Shape::new(names)),
             id: SHAPES.fetch_add(1, Ordering::Relaxed),
@@ -163,14 +131,10 @@ impl Data {
         self.shape.encode(fields)
     }
 
-    /// The row `fields` encode with the fields of `paths` left out: encoded as it stands when
-    /// every path is a top-level field, else from a copy without them.
-    pub(crate) fn encode_without(&self, fields: &Fields, paths: &crate::paths::Paths) -> Vec<u8> {
-        if paths.flat() {
-            self.shape.encode_without(fields, paths.names())
-        } else {
-            self.shape.encode(&paths.without(fields))
-        }
+    /// The row `fields` encode with the top-level fields `skip` names, in ascending order, left
+    /// out.
+    pub(crate) fn encode_without(&self, fields: &Fields, skip: &[Arc<str>]) -> Vec<u8> {
+        self.shape.encode_without(fields, skip)
     }
 
     /// The document the object `document` encodes as a write stores it, in one buffer: its
@@ -182,8 +146,25 @@ impl Data {
         creation_time: f64,
         skip: &[Arc<str>],
     ) -> Result<Doc, StorageError> {
+        self.keyed(self.stored(document, creation_time, skip)?, document)
+    }
+
+    /// `doc`, stored from the object `document` encodes, with its declared columns' order keys.
+    pub(crate) fn keyed(&self, mut doc: Doc, document: &[u8]) -> Result<Doc, StorageError> {
+        let mut fields = Entries::new(document).map_err(refused)?;
+        self.cols(&mut fields, &mut doc.bytes)?;
+        Ok(doc)
+    }
+
+    /// [`Self::doc`] without its columns' keys, for a write that moves none.
+    pub(crate) fn stored(
+        &self,
+        document: &[u8],
+        creation_time: f64,
+        skip: &[Arc<str>],
+    ) -> Result<Doc, StorageError> {
         // A row is no longer than its document and bitmap, and a column takes eight bytes of slot
-        // and a key at most nine bytes longer than its value, so the buffer is never grown.
+        // and a key at most nine bytes longer than its value, so the keys never grow the buffer.
         let width = self.shape.names().len().div_ceil(8);
         let mut out =
             Writer::with_capacity(8 + width + 2 * document.len() + 17 * self.columns.len());
@@ -191,11 +172,9 @@ impl Data {
         self.shape
             .write_encoded(document, skip, &mut out)
             .map_err(refused)?;
-        let mut bytes = out.finish();
+        let bytes = out.finish();
         let stored = bytes.len();
-        let mut fields = Entries::new(document).map_err(refused)?;
-        self.cols(&mut fields, &mut bytes)?;
-        Ok(Doc::new(bytes, stored))
+        Ok(Doc { bytes, stored })
     }
 
     /// The creation time and declared columns' order keys of the document stored as `value`, its
@@ -204,9 +183,8 @@ impl Data {
         let (time, data) = value.split_at_checked(8).ok_or_else(decoded_time)?;
         let mut bytes = Vec::with_capacity(8 + data.len() + 17 * self.columns.len());
         bytes.extend_from_slice(time);
-        let mut fields = self.shape.fields(data).map_err(refused)?;
-        self.cols(&mut fields, &mut bytes)?;
-        Ok(Doc::new(bytes, 8))
+        self.cols(&mut self.entries(data)?, &mut bytes)?;
+        Ok(Doc { bytes, stored: 8 })
     }
 
     /// Appends to `out` where each declared column's order key starts and ends, four bytes each,
@@ -220,13 +198,15 @@ impl Data {
         let slots = out.len();
         out.resize(slots + 8 * self.columns.len(), 0);
         for (name, value) in fields {
-            let first = self.columns.partition_point(|column| *column.head < *name);
+            let first = self
+                .columns
+                .partition_point(|column| Self::head(&column.field) < name);
             for column in self.columns[first..]
                 .iter()
-                .take_while(|column| *column.head == *name)
+                .take_while(|column| Self::head(&column.field) == name)
             {
                 let start = out.len();
-                match column.read(value)? {
+                match Self::at(&column.field, value)? {
                     Some(value) => Self::key(value, out)?,
                     None => ColValue::Undefined.write_key(out),
                 }
@@ -244,7 +224,7 @@ impl Data {
     }
 
     /// Appends the order key of the value encoded as `value`, as [`ColValue::encode_key`] keys it.
-    fn key(value: &[u8], out: &mut Vec<u8>) -> Result<(), StorageError> {
+    pub(crate) fn key(value: &[u8], out: &mut Vec<u8>) -> Result<(), StorageError> {
         let mut input = Reader::new(value);
         let column = match input.byte().map_err(refused)? {
             Tag::NULL => ColValue::Null,
@@ -263,6 +243,41 @@ impl Data {
         Ok(())
     }
 
+    /// The top-level field a dotted path starts at.
+    pub(crate) fn head(path: &str) -> &str {
+        path.split_once('.').map_or(path, |(head, _)| head)
+    }
+
+    /// The encoding of the value at the dotted `path`, whose top-level field holds the value
+    /// encoded as `value`; `None` where nothing stands at it.
+    pub(crate) fn at<'v>(path: &str, value: &'v [u8]) -> Result<Option<&'v [u8]>, StorageError> {
+        let mut held = value;
+        for segment in path.split('.').skip(1) {
+            if held.first() != Some(&Tag::OBJECT) {
+                return Ok(None);
+            }
+            let found = Entries::new(held)
+                .map_err(refused)?
+                .find(|(name, _)| *name == segment);
+            let Some((_, inner)) = found else {
+                return Ok(None);
+            };
+            held = inner;
+        }
+        Ok(Some(held))
+    }
+
+    /// The text of the string encoded as `value`, or `None` when it encodes another value.
+    pub(crate) fn text(value: &[u8]) -> Option<&str> {
+        let mut input = Reader::new(value);
+        (input.byte().ok()? == Tag::STRING).then(|| input.text().ok())?
+    }
+
+    /// The fields of the stored row `data`, each name and its value's encoding.
+    pub(crate) fn entries<'a>(&'a self, data: &'a [u8]) -> Result<value::Fields<'a>, StorageError> {
+        self.shape.fields(data).map_err(refused)
+    }
+
     pub(crate) fn decode(&self, bytes: &[u8]) -> Result<Fields, StorageError> {
         self.shape.decode(bytes).map_err(refused)
     }
@@ -271,19 +286,6 @@ impl Data {
     /// its bytes.
     pub(crate) fn measure(&self, bytes: &[u8]) -> Result<usize, StorageError> {
         self.shape.measure(bytes).map_err(refused)
-    }
-
-    /// The value at a dotted `path` of `fields`.
-    pub(crate) fn path<'v>(fields: &'v Fields, path: &str) -> Option<&'v Value> {
-        let mut segments = path.split('.');
-        let mut current = fields.get(segments.next()?)?;
-        for segment in segments {
-            let Value::Object(object) = current else {
-                return None;
-            };
-            current = object.get(segment)?;
-        }
-        Some(current)
     }
 
     /// The fields of a document value.
@@ -336,21 +338,6 @@ impl Data {
             top.push((head, Value::Object(child)));
         }
         fields.extend(top);
-    }
-
-    pub(crate) fn col(value: Option<&Value>) -> Result<ColValue, StorageError> {
-        Ok(match value {
-            None => ColValue::Undefined,
-            Some(Value::Null) => ColValue::Null,
-            Some(Value::Boolean(value)) => ColValue::Bool(*value),
-            Some(Value::String(value)) => ColValue::Text(value.clone()),
-            Some(Value::Float64(value)) => ColValue::Real(*value),
-            Some(Value::Int64(value)) => ColValue::Integer(*value),
-            Some(Value::CommitTs) => ColValue::PendingCommitTs,
-            Some(Value::Bytes(_) | Value::Array(_) | Value::Object(_)) => {
-                return Err(unindexable());
-            }
-        })
     }
 
     /// `value` with every pending commit timestamp resolved to `timestamp`.
