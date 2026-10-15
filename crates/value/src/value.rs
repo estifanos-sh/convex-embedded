@@ -82,10 +82,69 @@ impl Value {
         Self::nested(input, 0)
     }
 
-    /// Reads past one value without building it: a caller that wants a few fields of a row skips
-    /// the rest at the cost of their bytes, never of their allocations.
+    /// Reads past one value of bytes already known canonical without building it: a caller that
+    /// wants a few fields of a row skips the rest at the cost of their bytes, never of an
+    /// allocation.
     pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
-        Self::measure(input).map(drop)
+        Self::walk(input, 0, false)
+    }
+
+    /// Reads past one value, answering its bytes unbuilt: a document crosses into the store as
+    /// the encoding it arrived in, which [`crate::Entries`] checks as it reads it.
+    pub fn span<'a>(input: &mut Reader<'a>) -> Result<&'a [u8], Refusal> {
+        let start = input.at();
+        Self::walk(input, 0, false)?;
+        Ok(input.since(start))
+    }
+
+    /// Reads past one value nested `depth` levels down; with `check`, refuses what
+    /// [`Self::nested`] refuses.
+    pub(crate) fn walk(input: &mut Reader<'_>, depth: usize, check: bool) -> Result<(), Refusal> {
+        let at = input.at();
+        match input.byte()? {
+            Tag::NULL | Tag::FALSE | Tag::TRUE | Tag::COMMIT_TS => {}
+            Tag::INT64 => {
+                input.i64()?;
+            }
+            Tag::FLOAT64 => {
+                let value = input.f64()?;
+                if check && value.is_nan() && value.to_bits() != Tag::NAN {
+                    return Err(input.refusal_at(at, "a canonical NaN"));
+                }
+            }
+            Tag::STRING if check => {
+                input.text()?;
+            }
+            Tag::STRING | Tag::BYTES => {
+                input.slice()?;
+            }
+            Tag::ARRAY | Tag::OBJECT if depth >= Limits::VALUE_NESTING => {
+                return Err(input.refusal_at(at, "a value nested within the depth limit"));
+            }
+            Tag::ARRAY => {
+                for _ in 0..input.count()? {
+                    Self::walk(input, depth + 1, check)?;
+                }
+            }
+            Tag::OBJECT => {
+                let mut last: Option<&[u8]> = None;
+                for _ in 0..input.count()? {
+                    let at = input.at();
+                    let name = if check {
+                        input.text()?.as_bytes()
+                    } else {
+                        input.slice()?
+                    };
+                    if check && last.is_some_and(|last| last >= name) {
+                        return Err(input.refusal_at(at, "map keys in ascending order"));
+                    }
+                    last = Some(name);
+                    Self::walk(input, depth + 1, check)?;
+                }
+            }
+            _ => return Err(input.refusal_at(at, "a value tag")),
+        }
+        Ok(())
     }
 
     /// Reads past one value without building it, answering its [`Self::size`]: a row's Convex

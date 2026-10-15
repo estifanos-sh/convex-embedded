@@ -173,7 +173,7 @@ pub(super) fn adopt_batch(
     row: Option<Value>,
     local_id: &str,
     stale_document_ids: &FxHashSet<String>,
-) -> Result<WriteBatch, StorageError> {
+) -> Result<WriteBatch<'static>, StorageError> {
     let delete = |id: &str| DeleteIn {
         id: id.to_owned(),
         table: record.table.clone(),

@@ -1,6 +1,5 @@
-use crate::data::Data;
 use crate::keyspace::bootstrap::MaterializeState;
-use crate::keyspace::documents::{Doc, Stored};
+use crate::keyspace::documents::Stored;
 use crate::keyspace::memberships::Range;
 use crate::keyspace::record::{Record, Values};
 use crate::push::Image;
@@ -287,26 +286,16 @@ impl Txn<'_> {
                 "a device document targets non-device table {table_name}"
             )));
         }
-        let fields = source.decode(&row.doc.data)?;
-        let columns = crate::data::Data::cols(&table.def, &fields)?;
-        let entries = Doc {
-            creation_time: row.doc.creation_time,
-            data: table.layout.data.encode(&fields),
-            cols: table.key_cols(&columns),
-        };
-        self.doc_write(
-            &DocWrite {
-                table: table_name.to_owned(),
-                id: row.id.clone(),
-                data: crate::Value::Object(fields),
-                creation_time: row.doc.creation_time,
-            },
-            &table,
-            false,
+        let fields = source.decode(row.doc.data())?;
+        let doc = table.layout.data.doc(
+            &Value::Object(fields).encode(),
+            row.doc.creation_time(),
+            &table.merged,
         )?;
         // The partition's entries were dropped as materialization entered it, so the write,
-        // which skips entries whose keys it leaves unchanged, may not have written them.
-        self.documents(&table, |documents| documents.index(&row.id, &entries))
+        // which skips entries whose keys it leaves unchanged, may not write them.
+        self.documents(&table, |documents| documents.index(&row.id, &doc))?;
+        self.doc_put(&table, &row.id, doc)
     }
 
     fn materialize_push_envelope(
@@ -344,19 +333,19 @@ impl Txn<'_> {
                     creation_time,
                     ..
                 } => {
-                    let Value::Object(fields) = value else {
+                    if !matches!(value, Value::Object(_)) {
                         return Err(json_decode("push after-image value"));
-                    };
-                    if Data::cols(&table.def, fields).is_err() {
-                        continue;
                     }
-                    let doc_write = DocWrite {
-                        table: table_name.clone(),
-                        id: document_id.clone(),
-                        data: value.clone(),
-                        creation_time: *creation_time,
+                    // An after-image whose indexed column holds what no index can is not kept.
+                    let Ok(doc) =
+                        table
+                            .layout
+                            .data
+                            .doc(&value.encode(), *creation_time, &table.merged)
+                    else {
+                        continue;
                     };
-                    self.doc_write(&doc_write, &table, false)?;
+                    self.doc_put(&table, document_id, doc)?;
                     RowChangeOp::Write
                 }
                 Image::Deleted { .. } => RowChangeOp::Delete,

@@ -24,7 +24,7 @@ use crate::keyspace::bootstrap::{
     DELETED_GENERATIONS_KEY, LEADER_FENCE_KEY, NEXT_GENERATION_KEY,
 };
 use crate::keyspace::counts::Count;
-use crate::keyspace::documents::{Doc, Layout};
+use crate::keyspace::documents::Layout;
 use crate::keyspace::ledger::MutationRow;
 use crate::keyspace::marks::Mark;
 use crate::keyspace::memberships::Range;
@@ -548,16 +548,10 @@ fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             value::Value::String("Stored records".to_owned()),
         ),
     ]);
-    let doc = Doc {
-        creation_time: 1.5,
-        data: layout.data.encode(&fields),
-        cols: crate::data::Data::cols(&def, &fields)
-            .unwrap_or_default()
-            .iter()
-            .map(|(_, value)| value.encode_key())
-            .collect(),
-    };
-    keys.documents(TABLE, IDENTITY, &layout).write(ROW, &doc)
+    let doc = layout
+        .data
+        .doc(&value::Value::Object(fields).encode(), 1.5, &[])?;
+    keys.documents(TABLE, IDENTITY, &layout).write(ROW, doc)
 }
 
 /// Writes one record of `table` through its keyspace writer. A table its writer fills beside

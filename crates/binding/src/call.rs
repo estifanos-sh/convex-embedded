@@ -420,20 +420,20 @@ impl RowRef {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct DocWrite {
+pub struct DocWrite<'a> {
     pub table: String,
     pub id: String,
-    pub data: Value,
+    pub data: &'a [u8],
     pub creation_time: f64,
     pub pending_commit_ts: bool,
 }
 
-impl DocWrite {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+impl<'a> DocWrite<'a> {
+    pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
             id: input.str()?,
-            data: Value::read(input)?,
+            data: Value::span(input)?,
             creation_time: input.f64()?,
             pending_commit_ts: input.bool()?,
         })
@@ -667,8 +667,8 @@ impl Walk {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct WriteBatch {
-    pub doc_writes: Vec<DocWrite>,
+pub struct WriteBatch<'a> {
+    pub doc_writes: Vec<DocWrite<'a>>,
     pub deletes: Vec<RowRef>,
     pub field_writes: Vec<FieldWrite>,
     pub fresh_ids: Vec<RowRef>,
@@ -680,8 +680,8 @@ pub struct WriteBatch {
     pub file_deletes: Vec<String>,
 }
 
-impl WriteBatch {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+impl<'a> WriteBatch<'a> {
+    pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
         Ok(Self {
             doc_writes: input.list(&mut |input| DocWrite::decode(input))?,
             deletes: input.list(&mut |input| RowRef::decode(input))?,
@@ -2018,7 +2018,11 @@ impl UploadReply {
 /// What answers the store calls: one method per operation, its arguments decoded.
 pub trait Handler {
     fn setup(&self, schema: Schema) -> Result<(), Failure>;
-    fn commit(&self, batch: WriteBatch, options: CommitOptions) -> Result<CommitResult, Failure>;
+    fn commit(
+        &self,
+        batch: WriteBatch<'_>,
+        options: CommitOptions,
+    ) -> Result<CommitResult, Failure>;
     fn clear(&self) -> Result<(), Failure>;
     fn clock_read(&self) -> Result<f64, Failure>;
     fn identity_read(&self) -> Result<IdentityState, Failure>;

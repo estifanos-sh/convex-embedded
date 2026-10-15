@@ -6,6 +6,7 @@
 
 mod digest;
 mod domain;
+mod entries;
 mod lax;
 mod limits;
 mod object;
@@ -18,11 +19,12 @@ mod writer;
 use std::fmt;
 
 pub use digest::{Digest, Domain, Hasher, Hex, Keyed};
+pub use entries::Entries;
 pub use lax::Lax;
 pub use limits::Limits;
 pub use object::Object;
 pub use reader::Reader;
-pub use shape::Shape;
+pub use shape::{Fields, Shape};
 pub use tag::Tag;
 pub use value::Value;
 pub use writer::Writer;

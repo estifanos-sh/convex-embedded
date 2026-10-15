@@ -12,9 +12,9 @@ use crate::keyspace::documents::{Body, Doc, Documents, Found, Hit, Layout, Path,
 use crate::types::{Bound, IdMapping, IdMappingContent, RowKey};
 
 pub(super) struct TableRuntime {
-    pub(super) column_positions: FxHashMap<String, usize>,
-    /// Every collaborative field's path, which a row's durable copy leaves out.
-    pub(super) merge_paths: crate::paths::Paths,
+    /// Every collaborative field, each a top-level one, in ascending order: a row's durable copy
+    /// leaves them out.
+    pub(super) merged: Vec<Arc<str>>,
     pub(super) def: Arc<TableDef>,
     pub(super) layout: Layout,
     pub(super) walk: Option<Walk>,
@@ -22,50 +22,20 @@ pub(super) struct TableRuntime {
 
 impl TableRuntime {
     pub(super) fn new(def: TableDef) -> Self {
-        let column_positions = def
-            .columns
-            .iter()
-            .enumerate()
-            .map(|(index, column)| (column.name.clone(), index))
-            .collect();
         let layout = Layout::new(&def);
         let walk = def.document.as_ref().and_then(Walk::compile);
-        let merge_paths =
-            crate::paths::Paths::new(def.merge_fields.iter().map(|field| field.field.as_str()));
+        let mut merged: Vec<Arc<str>> = def
+            .merge_fields
+            .iter()
+            .map(|field| Arc::from(field.field.as_str()))
+            .collect();
+        merged.sort_unstable();
         Self {
-            column_positions,
-            merge_paths,
+            merged,
             def: Arc::new(def),
             layout,
             walk,
         }
-    }
-
-    /// The order key of every declared column, in declaration order. A column named by the
-    /// write takes its value; one named `""` is positional; the rest are undefined.
-    pub(super) fn key_cols(&self, cols: &[(String, ColValue)]) -> Vec<Vec<u8>> {
-        let in_order = cols.len() == self.def.columns.len()
-            && self
-                .def
-                .columns
-                .iter()
-                .zip(cols)
-                .all(|(column, (name, _))| name.is_empty() || column.name == *name);
-        if in_order {
-            return cols.iter().map(|(_, value)| value.encode_key()).collect();
-        }
-        let mut keys = vec![ColValue::Undefined; self.def.columns.len()];
-        for (index, (name, value)) in cols.iter().enumerate() {
-            let position = if name.is_empty() {
-                Some(index)
-            } else {
-                self.column_positions.get(name).copied()
-            };
-            if let Some(position) = position.filter(|position| *position < keys.len()) {
-                keys[position] = value.clone();
-            }
-        }
-        keys.iter().map(ColValue::encode_key).collect()
     }
 }
 
@@ -447,7 +417,7 @@ impl Txn<'_> {
             return Ok(None);
         };
         let data = &table.layout.data;
-        let mut fields = data.decode(&doc.data)?;
+        let mut fields = data.decode(doc.data())?;
         self.render_fields(
             &table.def,
             &page_merge_fields(&table.def, None),
@@ -458,7 +428,7 @@ impl Txn<'_> {
         fields.insert("_id".to_owned(), value::Value::String(id.to_owned()));
         fields.insert(
             "_creationTime".to_owned(),
-            value::Value::Float64(doc.creation_time),
+            value::Value::Float64(doc.creation_time()),
         );
         Ok(Some(value::Value::Object(fields)))
     }
@@ -528,7 +498,7 @@ impl Txn<'_> {
         })?;
         for (id, doc) in ids.iter().zip(docs) {
             let Some(doc) = doc else { continue };
-            let mut fields = data.decode(&doc.data)?;
+            let mut fields = data.decode(doc.data())?;
             self.render_fields(
                 &table.def,
                 &selected,
@@ -540,7 +510,7 @@ impl Txn<'_> {
                     super::dirty::Reader::Caller
                 },
             )?;
-            data.row(&mut rows, id, doc.creation_time, &data.encode(&fields))?;
+            data.row(&mut rows, id, doc.creation_time(), &data.encode(&fields))?;
         }
         Ok((self.store().shape_id(data), rows))
     }
@@ -742,22 +712,18 @@ impl Txn<'_> {
 
     pub(super) fn doc_write(
         &self,
-        doc_write: &DocWrite,
+        doc_write: &DocWrite<'_>,
         table: &TableRuntime,
         data_only: bool,
     ) -> Result<(), StorageError> {
-        let value::Value::Object(fields) = &doc_write.data else {
-            return Err(StorageError::Decode {
-                expected: "document data object",
-                index: 0,
-                got: "another value".to_owned(),
-            });
-        };
         // The row stores its data without the collaborative fields, which the field store keeps.
-        let data = table.layout.data.encode_without(fields, &table.merge_paths);
+        let doc = table
+            .layout
+            .data
+            .doc(&doc_write.data, doc_write.creation_time, &table.merged)?;
         if data_only {
             if !self.documents(table, |documents| {
-                documents.update_data(&doc_write.id, data)
+                documents.update_data(&doc_write.id, doc.data())
             })? {
                 return Err(StorageError::Unsatisfiable(format!(
                     "data-only update target was missing: {} {}",
@@ -766,13 +732,18 @@ impl Txn<'_> {
             }
             return Ok(());
         }
-        self.creation_time_note(doc_write.creation_time);
-        let doc = Doc {
-            creation_time: doc_write.creation_time,
-            data,
-            cols: table.key_cols(&Data::cols(&table.def, fields)?),
-        };
-        self.documents(table, |documents| documents.write(&doc_write.id, &doc))
+        self.doc_put(table, &doc_write.id, doc)
+    }
+
+    /// Writes `doc` under `id`.
+    pub(super) fn doc_put(
+        &self,
+        table: &TableRuntime,
+        id: &str,
+        doc: Doc,
+    ) -> Result<(), StorageError> {
+        self.creation_time_note(doc.creation_time());
+        self.documents(table, |documents| documents.write(id, doc))
     }
 
     pub(super) fn write_delete(

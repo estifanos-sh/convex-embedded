@@ -5,7 +5,7 @@ use super::{
 use crate::types::{Origin, OriginDisposition};
 
 pub(super) fn resolve_pending_commit_ts(
-    batch: &mut WriteBatch,
+    batch: &mut WriteBatch<'_>,
     options: &mut CommitOptions,
     timestamp: i64,
 ) -> Result<(), StorageError> {
@@ -15,7 +15,9 @@ pub(super) fn resolve_pending_commit_ts(
                 "commit timestamp document payload index {index} is out of range"
             ))
         })?;
-        crate::data::Data::resolve_commit_ts(&mut write.data, timestamp);
+        let mut data = value::Value::decode(&write.data).map_err(crate::data::refused)?;
+        crate::data::Data::resolve_commit_ts(&mut data, timestamp);
+        write.data = std::borrow::Cow::Owned(data.encode());
     }
     if options.mutation_result_commit_ts {
         match &mut options.mutation {

@@ -62,19 +62,18 @@ pub(crate) struct Index {
 pub(crate) struct Layout {
     pub(crate) indexes: Vec<Index>,
     pub(crate) search: Vec<super::search::Layout>,
-    /// The table whose documents these are, and whose declared columns index them.
-    def: TableDef,
     /// How the table's rows are encoded.
     pub(crate) data: Data,
 }
 
-/// A stored document: its creation time, data, and its declared columns' order keys, which only a
-/// write carries; a read derives them from the data when it needs them.
+/// A stored document in one buffer: the value its row holds (its creation time's eight bytes,
+/// then its data) and, for a document a write or its index keys are read from, where each
+/// declared column's order key starts and ends, four bytes each, then the keys.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Doc {
-    pub(crate) creation_time: f64,
-    pub(crate) data: Vec<u8>,
-    pub(crate) cols: Vec<Vec<u8>>,
+    bytes: Vec<u8>,
+    /// Where the stored value ends and the columns begin.
+    stored: usize,
 }
 
 /// Where a document a scan found keeps its data in the scan's [`Found`].
@@ -109,9 +108,6 @@ impl Found {
         })
     }
 }
-
-/// A stored row's creation time and its declared columns' order keys.
-type RowKeys = (f64, Vec<Vec<u8>>);
 
 /// What a visit hands a row it finds: its creation time and data.
 pub(crate) type Visitor<'f> = dyn FnMut(f64, &[u8]) -> Result<(), StorageError> + 'f;
@@ -218,19 +214,8 @@ impl Layout {
         Self {
             indexes,
             search,
-            def: def.clone(),
             data: Data::of(def),
         }
-    }
-
-    /// The declared columns' order keys a stored document's data holds.
-    fn cols(&self, data: &[u8]) -> Result<Vec<Vec<u8>>, StorageError> {
-        let fields = self.data.columns(data)?;
-        Ok(Data::cols(&self.def, &fields)
-            .unwrap_or_default()
-            .iter()
-            .map(|(_, value)| value.encode_key())
-            .collect())
     }
 
     /// Whether an index with these keys orders exactly as the rows do.
@@ -371,19 +356,71 @@ fn read_column(fields: &mut Fields<'_>, table: &str, name: &str) -> Result<ColVa
 }
 
 impl Doc {
-    fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(8 + self.data.len());
-        out.extend_from_slice(&self.creation_time.to_bits().to_be_bytes());
-        out.extend_from_slice(&self.data);
-        out
+    pub(crate) fn new(bytes: Vec<u8>, stored: usize) -> Self {
+        Self { bytes, stored }
     }
 
-    fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
-        Ok(Self {
-            creation_time: stored_time(bytes)?,
-            data: bytes[8..].to_vec(),
-            cols: Vec::new(),
-        })
+    fn decode(value: &[u8]) -> Result<Self, StorageError> {
+        stored_time(value)?;
+        Ok(Self::new(value.to_vec(), value.len()))
+    }
+
+    /// The document `data` holds, created at `creation_time`, with no column keys.
+    fn of(creation_time: f64, data: &[u8]) -> Self {
+        let mut bytes = Vec::with_capacity(8 + data.len());
+        bytes.extend_from_slice(&creation_time.to_bits().to_be_bytes());
+        bytes.extend_from_slice(data);
+        Self::new(bytes, 8 + data.len())
+    }
+
+    pub(crate) fn creation_time(&self) -> f64 {
+        stored_time(&self.bytes).unwrap_or_default()
+    }
+
+    pub(crate) fn data(&self) -> &[u8] {
+        self.bytes.get(8..self.stored).unwrap_or_default()
+    }
+
+    /// The value its row holds.
+    fn value(&self) -> &[u8] {
+        self.bytes.get(..self.stored).unwrap_or_default()
+    }
+
+    fn into_value(mut self) -> Vec<u8> {
+        self.bytes.truncate(self.stored);
+        self.bytes
+    }
+
+    /// The order key of the declared column `at`.
+    fn col(&self, at: usize) -> &[u8] {
+        let slot = self.stored + 8 * at;
+        let word = |at: usize| {
+            self.bytes
+                .get(at..at + 4)
+                .and_then(|word| word.try_into().ok())
+                .map_or(0, |word| u32::from_le_bytes(word) as usize)
+        };
+        self.bytes
+            .get(word(slot)..word(slot + 4))
+            .unwrap_or_default()
+    }
+
+    /// Records in `out`, whose column slots start at `slots`, that column `at`'s key runs from
+    /// `start` to the end of `out`.
+    pub(crate) fn slot(out: &mut [u8], slots: usize, at: usize, start: usize) {
+        let end = out.len();
+        let slot = slots + 8 * at;
+        for (offset, word) in [(0, start), (4, end)] {
+            let word = u32::try_from(word).unwrap_or(u32::MAX).to_le_bytes();
+            if let Some(held) = out.get_mut(slot + offset..slot + offset + 4) {
+                held.copy_from_slice(&word);
+            }
+        }
+    }
+
+    /// Whether column `at`'s slot in `out`, whose slots start at `slots`, holds no key yet.
+    pub(crate) fn unset(out: &[u8], slots: usize, at: usize) -> bool {
+        out.get(slots + 8 * at + 4..slots + 8 * at + 8) == Some(&[0; 4])
     }
 }
 
@@ -615,22 +652,14 @@ impl Documents<'_, '_> {
         Ok(ordinal.map(|ordinal| prefix.clone().tag(INDEX).ordinal(ordinal)))
     }
 
-    /// The key of `index`'s entry for the row `id` created at `creation_time` whose declared
-    /// columns' order keys are `cols`.
-    fn index_key(
-        &self,
-        base: Key,
-        index: &Index,
-        id: &str,
-        creation_time: f64,
-        cols: &[Vec<u8>],
-    ) -> Key {
+    /// The key of `index`'s entry for the row `id` that `doc` holds.
+    fn index_key(&self, base: Key, index: &Index, id: &str, doc: &Doc) -> Key {
         let mut key = base;
         for source in &index.columns {
             key = match source {
-                Source::CreationTime => key.fixed(&time(creation_time)),
+                Source::CreationTime => key.fixed(&time(doc.creation_time())),
                 Source::Id => id_field(key, self.table, id),
-                Source::Column(at) => key.bytes(cols.get(*at).map_or(&[0x00][..], Vec::as_slice)),
+                Source::Column(at) => key.bytes(doc.col(*at)),
             };
         }
         key
@@ -644,11 +673,9 @@ impl Documents<'_, '_> {
         doc.transpose()
     }
 
-    /// The creation time of the row `id` holds and, when the table has indexes, its declared
-    /// columns' order keys, read from the stored bytes where the engine keeps them, never
-    /// copied out whole.
-    /// The creation time and column keys of the row at `key`. With `unless`, `None` when the row
-    /// holds exactly those bytes, and `Some(None)` when it holds none.
+    /// The creation time and declared columns' order keys of the row at `key`, read from the
+    /// stored bytes where the engine keeps them, never copied out whole. With `unless`, `None`
+    /// when the row holds exactly those bytes, and `Some(None)` when it holds none.
     #[expect(
         clippy::option_option,
         reason = "a row that holds the bytes and one that holds nothing differ"
@@ -657,9 +684,8 @@ impl Documents<'_, '_> {
         &mut self,
         key: &Key,
         unless: Option<&[u8]>,
-    ) -> Result<Option<Option<RowKeys>>, StorageError> {
-        let indexed = !self.layout.indexes.is_empty();
-        let layout = &self.layout;
+    ) -> Result<Option<Option<Doc>>, StorageError> {
+        let data = &self.layout.data;
         let mut held = None;
         let mut same = false;
         self.keys.read_with(key.as_bytes(), &mut |value| {
@@ -667,14 +693,7 @@ impl Documents<'_, '_> {
                 same = true;
                 return;
             }
-            held = Some(stored_time(value).and_then(|time| {
-                let cols = if indexed {
-                    layout.cols(value.get(8..).unwrap_or_default())?
-                } else {
-                    Vec::new()
-                };
-                Ok((time, cols))
-            }));
+            held = Some(data.keys(value));
         })?;
         if same {
             return Ok(None);
@@ -716,24 +735,23 @@ impl Documents<'_, '_> {
 
     /// Writes `doc` under `id`, replacing what the id held; of its index and order entries, only
     /// those whose keys change are deleted and written.
-    pub(crate) fn write(&mut self, id: &str, doc: &Doc) -> Result<(), StorageError> {
+    pub(crate) fn write(&mut self, id: &str, doc: Doc) -> Result<(), StorageError> {
         let prefix = self
             .partition(true)?
             .ok_or_else(|| decoded("a partition"))?;
-        let encoded = doc.encode();
         let row = self.row_key(&prefix, id);
         // A write of the bytes the row holds (a collaborative field's edit, which the row does
         // not carry) changes no entry: nothing is written.
-        let Some(old) = self.fetch_keys(&row, Some(&encoded))? else {
+        let Some(old) = self.fetch_keys(&row, Some(doc.value()))? else {
             return Ok(());
         };
         for index in &self.layout.indexes {
             let base = self
                 .index_prefix(&prefix, index, true)?
                 .ok_or_else(|| decoded("an index"))?;
-            let entry = self.index_key(base.clone(), index, id, doc.creation_time, &doc.cols);
-            if let Some((creation_time, cols)) = &old {
-                let stale = self.index_key(base, index, id, *creation_time, cols);
+            let entry = self.index_key(base.clone(), index, id, &doc);
+            if let Some(old) = &old {
+                let stale = self.index_key(base, index, id, old);
                 if stale == entry {
                     continue;
                 }
@@ -741,17 +759,18 @@ impl Documents<'_, '_> {
             }
             self.keys.write(entry.into_bytes(), Vec::new());
         }
-        match &old {
-            Some((creation_time, _)) if creation_time.to_bits() == doc.creation_time.to_bits() => {}
-            Some((creation_time, _)) => {
-                let stale = self.order_key(&prefix, *creation_time, id);
+        let creation_time = doc.creation_time();
+        match old.as_ref().map(Doc::creation_time) {
+            Some(held) if held.to_bits() == creation_time.to_bits() => {}
+            Some(held) => {
+                let stale = self.order_key(&prefix, held, id);
                 self.keys.delete(stale.into_bytes());
-                self.write_order(&prefix, id, doc.creation_time);
+                self.write_order(&prefix, id, creation_time);
             }
-            None => self.write_order(&prefix, id, doc.creation_time),
+            None => self.write_order(&prefix, id, creation_time),
         }
-        self.search_write(&prefix, id, Some(doc))?;
-        self.keys.write(row.into_bytes(), encoded);
+        self.search_write(&prefix, id, Some(&doc))?;
+        self.keys.write(row.into_bytes(), doc.into_value());
         Ok(())
     }
 
@@ -769,7 +788,7 @@ impl Documents<'_, '_> {
             let base = self
                 .index_prefix(&prefix, index, true)?
                 .ok_or_else(|| decoded("an index"))?;
-            let entry = self.index_key(base, index, id, doc.creation_time, &doc.cols);
+            let entry = self.index_key(base, index, id, doc);
             self.keys.write(entry.into_bytes(), Vec::new());
         }
         self.search_write(&prefix, id, Some(doc))
@@ -777,20 +796,20 @@ impl Documents<'_, '_> {
 
     /// Replaces the data of the document `id` holds, keeping its columns; `false` when it holds
     /// none.
-    pub(crate) fn update_data(&mut self, id: &str, data: Vec<u8>) -> Result<bool, StorageError> {
+    pub(crate) fn update_data(&mut self, id: &str, data: &[u8]) -> Result<bool, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(false);
         };
-        let Some(mut doc) = self.fetch(&prefix, id)? else {
+        let Some(held) = self.fetch(&prefix, id)? else {
             return Ok(false);
         };
-        if doc.data == data {
+        if held.data() == data {
             return Ok(true);
         }
-        doc.data = data;
+        let doc = Doc::of(held.creation_time(), data);
         self.search_write(&prefix, id, Some(&doc))?;
         let row = self.row_key(&prefix, id);
-        self.keys.write(row.into_bytes(), doc.encode());
+        self.keys.write(row.into_bytes(), doc.into_value());
         Ok(true)
     }
 
@@ -801,17 +820,17 @@ impl Documents<'_, '_> {
             return Ok(false);
         };
         let row = self.row_key(&prefix, id);
-        let Some((creation_time, cols)) = self.fetch_keys(&row, None)?.flatten() else {
+        let Some(old) = self.fetch_keys(&row, None)?.flatten() else {
             return Ok(false);
         };
         for index in &self.layout.indexes {
             if let Some(base) = self.index_prefix(&prefix, index, false)? {
-                let entry = self.index_key(base, index, id, creation_time, &cols);
+                let entry = self.index_key(base, index, id, &old);
                 self.keys.delete(entry.into_bytes());
             }
         }
         self.search_write(&prefix, id, None)?;
-        let order = self.order_key(&prefix, creation_time, id);
+        let order = self.order_key(&prefix, old.creation_time(), id);
         self.keys.delete(order.into_bytes());
         let row = self.row_key(&prefix, id);
         self.keys.delete(row.into_bytes());
@@ -1081,14 +1100,14 @@ impl Documents<'_, '_> {
         if layout.search.is_empty() {
             return Ok(());
         }
-        let fields = doc.map(|doc| layout.data.decode(&doc.data)).transpose()?;
+        let fields = doc.map(|doc| layout.data.decode(doc.data())).transpose()?;
         for index in &layout.search {
             let Some(base) = self.search_base(prefix, index, doc.is_some())? else {
                 continue;
             };
             let entry = doc
                 .zip(fields.as_ref())
-                .map(|(doc, fields)| index.entry(fields, doc.creation_time));
+                .map(|(doc, fields)| index.entry(fields, doc.creation_time()));
             let mut search = super::search::Search::new(self.keys, base, self.table);
             let stored = search.head(id)?;
             // A collaborative text's terms follow its edits; a write of its row moves the head.

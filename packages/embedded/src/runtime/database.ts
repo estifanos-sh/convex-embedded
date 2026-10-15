@@ -338,7 +338,7 @@ export class Writer<DM extends GenericDataModel>
         updatedTime: Math.trunc(creationTime),
       });
     }
-    const visible = data(fields);
+    const visible = Value.data(fields);
     this.meter?.write(def, visible.bytes);
     this.stage(def, id, visible, creationTime);
     return id;

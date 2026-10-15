@@ -38,26 +38,6 @@ fn invalid(what: &str) -> Failure {
     StorageError::InvalidArgument(format!("invalid {what}")).into()
 }
 
-/// A document's data as the store takes it: an object.
-fn document(data: Value) -> Result<Value, Failure> {
-    if !matches!(data, Value::Object(_)) {
-        return Err(invalid(
-            "document data: stored document data must be an object",
-        ));
-    }
-    Ok(data)
-}
-
-/// Refuses data past Convex's document size once it holds an `_id` of the hosted length `id`
-/// (`"_id"`, its terminator, and the string's marker, text and terminator); the runtime measures
-/// the same (`packages/embedded/src/lib/size.ts`).
-fn sized(data: &Value, id: usize) -> Result<(), Failure> {
-    match storage::DocumentSize::refusal(storage::DocumentSize::measure(data, id)) {
-        Some(refusal) => Err(StorageError::InvalidArgument(refusal).into()),
-        None => Ok(()),
-    }
-}
-
 fn row(table: String, id: String) -> storage::RowKey {
     storage::RowKey {
         table,
@@ -383,10 +363,10 @@ impl TryFrom<storage::ScheduledJob> for ScheduledJob {
     }
 }
 
-impl TryFrom<WriteBatch> for storage::WriteBatch {
+impl<'a> TryFrom<WriteBatch<'a>> for storage::WriteBatch<'a> {
     type Error = Failure;
 
-    fn try_from(batch: WriteBatch) -> Result<Self, Failure> {
+    fn try_from(batch: WriteBatch<'a>) -> Result<Self, Failure> {
         let pending = |flags: &mut dyn Iterator<Item = bool>| {
             flags
                 .enumerate()
@@ -399,15 +379,13 @@ impl TryFrom<WriteBatch> for storage::WriteBatch {
             doc_writes: batch
                 .doc_writes
                 .into_iter()
-                .map(|write| {
-                    Ok(storage::DocWrite {
-                        data: document(write.data)?,
-                        table: write.table,
-                        id: write.id,
-                        creation_time: write.creation_time,
-                    })
+                .map(|write| storage::DocWrite {
+                    data: std::borrow::Cow::Borrowed(write.data),
+                    table: write.table,
+                    id: write.id,
+                    creation_time: write.creation_time,
                 })
-                .collect::<Result<_, Failure>>()?,
+                .collect(),
             deletes: batch
                 .deletes
                 .into_iter()
@@ -792,12 +770,13 @@ impl Handler for EmbeddedStore {
         Ok(EmbeddedStore::setup(self, &schema.try_into()?)?)
     }
 
-    fn commit(&self, batch: WriteBatch, options: CommitOptions) -> Result<CommitResult, Failure> {
+    fn commit(
+        &self,
+        batch: WriteBatch<'_>,
+        options: CommitOptions,
+    ) -> Result<CommitResult, Failure> {
         let include_changes = options.include_changes;
         let gate = options.gate;
-        for write in &batch.doc_writes {
-            sized(&write.data, self.id().hosted().length(&write.table)?)?;
-        }
         let batch = batch.try_into()?;
         let options = options.try_into()?;
         let result = self.doc().commit(batch, options)?;

@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use rustc_hash::FxHashSet;
 
 use super::CommitOptions;
@@ -34,17 +36,22 @@ impl ColValue {
     /// Convex tie-breaks by little-endian bits — unreachable without hand-built typed arrays.
     #[must_use]
     pub(crate) fn encode_key(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(9);
+        self.write_key(&mut out);
+        out
+    }
+
+    /// Appends [`Self::encode_key`]'s key to `out`.
+    pub(crate) fn write_key(&self, out: &mut Vec<u8>) {
         match self {
-            ColValue::Undefined => vec![0x00],
-            ColValue::Null => vec![0x01],
+            ColValue::Undefined => out.push(0x00),
+            ColValue::Null => out.push(0x01),
             ColValue::Integer(n) => {
-                let mut out = Vec::with_capacity(9);
                 out.push(0x02);
                 let bits = u64::from_be_bytes(n.to_be_bytes());
                 out.extend_from_slice(&(bits ^ 0x8000_0000_0000_0000).to_be_bytes());
-                out
             }
-            ColValue::PendingCommitTs => ColValue::Integer(i64::MAX).encode_key(),
+            ColValue::PendingCommitTs => ColValue::Integer(i64::MAX).write_key(out),
             ColValue::Real(f) => {
                 let bits = f.to_bits();
                 let key = if bits & 0x8000_0000_0000_0000 != 0 {
@@ -52,19 +59,18 @@ impl ColValue {
                 } else {
                     bits ^ 0x8000_0000_0000_0000
                 };
-                let mut out = Vec::with_capacity(9);
                 out.push(0x03);
                 out.extend_from_slice(&key.to_be_bytes());
-                out
             }
-            ColValue::Bool(b) => vec![0x04, u8::from(*b)],
-            ColValue::Text(s) => {
-                let mut out = Vec::with_capacity(1 + s.len());
-                out.push(0x05);
-                out.extend_from_slice(s.as_bytes());
-                out
-            }
+            ColValue::Bool(b) => out.extend_from_slice(&[0x04, u8::from(*b)]),
+            ColValue::Text(s) => Self::write_text(out, s.as_bytes()),
         }
+    }
+
+    /// Appends the key of text whose UTF-8 is `text`.
+    pub(crate) fn write_text(out: &mut Vec<u8>, text: &[u8]) {
+        out.push(0x05);
+        out.extend_from_slice(text);
     }
 
     /// Inverse of [`ColValue::encode_key`]; reconstructs the value from a stored order key so the
@@ -222,15 +228,15 @@ pub struct Row {
     pub row: Vec<u8>,
 }
 
-/// A `doc_write`: the document plus its extracted column values. Mirrors the TS `DocWrite`.
+/// A `doc_write`. Mirrors the TS `DocWrite`.
 ///
-/// `data` is the document's object without the `_id`/`_creationTime` keys, which the store keeps
-/// in the row's key.
+/// `data` is the encoding of the document's object without the `_id`/`_creationTime` keys, which
+/// the store keeps in the row's key: a write stores it without building it.
 #[derive(Debug, Clone)]
-pub struct DocWrite {
+pub struct DocWrite<'a> {
     pub table: String,
     pub id: String,
-    pub data: value::Value,
+    pub data: Cow<'a, [u8]>,
     pub creation_time: f64,
 }
 
@@ -246,8 +252,8 @@ const STORAGE_TABLES: [&str; 3] = ["_storage", "_pending_uploads", "_id_mappings
 
 /// A batch of `doc_writes` and deletes applied in one transaction. Mirrors the TS `WriteBatch`.
 #[derive(Debug, Clone, Default)]
-pub struct WriteBatch {
-    pub doc_writes: Vec<DocWrite>,
+pub struct WriteBatch<'a> {
+    pub doc_writes: Vec<DocWrite<'a>>,
     pub deletes: Vec<DeleteIn>,
     /// The value each collaborative field this batch writes holds once the mutation ends, which
     /// the commit diffs against the field's overlay and authors as the mutation's record. A row
@@ -267,7 +273,7 @@ pub struct WriteBatch {
     pub commit_ts_doc_writes: Vec<usize>,
 }
 
-impl WriteBatch {
+impl WriteBatch<'_> {
     /// The tables this batch touches, each once, in first-touch order: its rows' tables, then
     /// the system tables its effects write.
     pub(crate) fn tables(&self) -> Vec<String> {
@@ -332,10 +338,12 @@ impl WriteBatch {
     }
 }
 
-impl DocWrite {
+impl DocWrite<'_> {
     /// The document as a page reader would materialize it.
     pub(crate) fn row(&self) -> Result<value::Value, StorageError> {
-        let value::Value::Object(mut fields) = self.data.clone() else {
+        let value::Value::Object(mut fields) =
+            value::Value::decode(&self.data).map_err(crate::data::refused)?
+        else {
             return Err(StorageError::Decode {
                 expected: "document data object",
                 index: 0,
@@ -364,7 +372,7 @@ impl DocWrite {
         fields.remove("_id");
         Self {
             creation_time,
-            data: value::Value::Object(fields),
+            data: Cow::Owned(value::Value::Object(fields).encode()),
             id: local_id.to_owned(),
             table: table.name.clone(),
         }

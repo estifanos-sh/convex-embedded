@@ -30,6 +30,7 @@ class TypeScript:
         "f64": "number",
         "str": "string",
         "value": "ConvexValue",
+        "document": "ConvexValue",
         "bytes": "Uint8Array",
     }
     WRITE: ClassVar[dict[str, str]] = {
@@ -41,6 +42,7 @@ class TypeScript:
         "f64": "out.f64({0});",
         "str": "out.str({0});",
         "value": "out.value({0});",
+        "document": "out.value({0});",
         "bytes": "out.bytes({0});",
     }
     READ: ClassVar[dict[str, str]] = {
@@ -52,6 +54,7 @@ class TypeScript:
         "f64": "input.f64()",
         "str": "input.str()",
         "value": "input.value()",
+        "document": "input.value()",
         "bytes": "input.bytes()",
     }
     TRANSPORT: ClassVar[str] = """

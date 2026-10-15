@@ -134,7 +134,7 @@ export const BINDING_DECLARATION = {
       fields: {
         table: "str",
         id: "str",
-        data: "value",
+        data: "document",
         creationTime: "f64",
         pendingCommitTs: "flag",
       },

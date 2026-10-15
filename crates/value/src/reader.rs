@@ -6,7 +6,7 @@ use crate::{Fault, Lax, Refusal, Writer};
 /// varint without trailing zero groups, booleans and tags in range, UTF-8 text, map keys in
 /// ascending order, and no byte after the value, so every message it reads is the one its value
 /// encodes to.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
@@ -48,6 +48,12 @@ impl<'a> Reader<'a> {
 
     fn refuse<T>(&self, expected: &'static str) -> Result<T, Refusal> {
         self.fault(Fault::Malformed, expected)
+    }
+
+    /// The bytes read since offset `start`.
+    #[must_use]
+    pub fn since(&self, start: usize) -> &'a [u8] {
+        self.bytes.get(start..self.at).unwrap_or_default()
     }
 
     /// The bytes not yet read.
