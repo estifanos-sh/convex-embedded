@@ -6,7 +6,8 @@
 //! head's view root and every device's convergence are printed as one JSON line per trace. After
 //! every eighth placement the head collects at the floor every device's pin holds (§8.2, §8.3):
 //! the tombstones it has passed are dropped by an entry of their own, which every device applies,
-//! and the dropped runs it and their `named` watermark have passed are purged at the head unless
+//! unless a record still in flight names them (an origin or a delete's end: §8.2's rule 2), and
+//! the dropped runs it and their `named` watermark have passed are purged at the head unless
 //! an override carries or names them (FIX 3). Devices never purge. `walker/collect.ts` is the same.
 //! A rich replay types the same trace into a rich text and marks a span after every third
 //! transaction, by the rule `walker/v2.ts` `Race.marking` shares, so the marks are held to the same
@@ -308,7 +309,20 @@ impl Race {
             .map(Device::pin)
             .min()
             .unwrap_or(u64::MAX);
-        let drops = drops(&self.text, floor)?;
+        let mut held: Vec<Id> = Vec::new();
+        for device in &self.devices {
+            for rec in &device.inflight {
+                for edit in &rec.edits {
+                    match edit {
+                        TextEdit::Insert { left, right, .. } => {
+                            held.extend(left.iter().chain(right));
+                        }
+                        TextEdit::Delete(range) => held.extend([range.first, range.last]),
+                    }
+                }
+            }
+        }
+        let drops = drops(&self.text, floor, &held)?;
         if !drops.is_empty() {
             let seq = self.entries.len() as u64 + 1;
             drop_stretches(&mut self.text.order, &drops, seq)?;
@@ -402,8 +416,9 @@ impl Race {
     }
 }
 
-/// The tombstones the head may drop at `floor`, a run's rest at a time.
-fn drops(text: &Text, floor: u64) -> Result<Vec<(Id, u32)>, String> {
+/// The tombstones the head may drop at `floor`, a run's rest at a time: none in a run that holds
+/// an id a record in flight names (`held`).
+fn drops(text: &Text, floor: u64, held: &[Id]) -> Result<Vec<(Id, u32)>, String> {
     let order = &text.order;
     let mut out = Vec::new();
     let mut at = 0;
@@ -418,6 +433,7 @@ fn drops(text: &Text, floor: u64) -> Result<Vec<(Id, u32)>, String> {
                     && run.dropped.is_none()
                     && run.removed() <= floor
                     && run.named <= floor
+                    && !held.iter().any(|id| run.offset(id).is_some())
             },
             false,
         )

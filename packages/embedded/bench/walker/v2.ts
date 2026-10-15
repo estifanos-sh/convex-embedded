@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import { Hex } from "../../src/lib/digest";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Writer as Bytes } from "../../src/lib/writer";
-import { Writer } from "../../src/sequence/id";
+import { type Id, Writer } from "../../src/sequence/id";
 import type { Change } from "../../src/sequence/op";
 import { Collect } from "../../src/sequence/v2/collect";
 import { FOLD } from "../../src/sequence/v2/integrate";
@@ -255,8 +255,17 @@ export class Race {
    */
   #collect(): void {
     let floor = Number.MAX_SAFE_INTEGER;
-    for (const device of this.devices) floor = Math.min(floor, device.pin);
-    const drops = Collector.drops(this.text, floor);
+    const held: Id[] = [];
+    for (const device of this.devices) {
+      floor = Math.min(floor, device.pin);
+      for (const rec of device.inflight)
+        for (const edit of rec.edits)
+          if (edit.kind === "insert") {
+            if (edit.left !== undefined) held.push(edit.left);
+            if (edit.right !== undefined) held.push(edit.right);
+          } else held.push(edit.range.first, edit.range.last);
+    }
+    const drops = Collector.drops(this.text, floor, held);
     if (drops.length > 0) {
       const seq = this.entries.length + 1;
       Collector.drop(this.text.order, drops, seq);

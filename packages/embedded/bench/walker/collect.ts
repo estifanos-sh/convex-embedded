@@ -2,8 +2,9 @@
  * Collection in the v2 parity race (architecture v2 §8.2, §8.3), as `walker/v2.ts` and
  * `crates/sequence/examples/parity/v2.rs` run it at the head: a tombstone whose delete and `named`
  * watermark the floor (every device's pin) has passed is dropped by an entry of its own, which
- * every device applies, and a dropped run the floor and its `named` watermark have passed is
- * purged at the head unless an override carries it or names it (FIX 3). Devices never purge.
+ * every device applies, unless a record still in flight names it (an origin or a delete's end:
+ * §8.2's rule 2), and a dropped run the floor and its `named` watermark have passed is purged at
+ * the head unless an override carries it or names it (FIX 3). Devices never purge.
  */
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import type { Id } from "../../src/sequence/id";
@@ -16,8 +17,11 @@ import type { Text } from "../../src/sequence/v2/text";
 export type Dropped = readonly [Id, number];
 
 export class Collector {
-  /** The tombstones the head may drop at `floor`, a run's rest at a time. */
-  static drops(this: void, text: Text, floor: number): Dropped[] {
+  /**
+   * The tombstones the head may drop at `floor`, a run's rest at a time: none in a run that holds
+   * an id a record in flight names (`held`).
+   */
+  static drops(this: void, text: Text, floor: number, held: readonly Id[]): Dropped[] {
     const order = text.order;
     const out: Dropped[] = [];
     let at = 0;
@@ -31,7 +35,8 @@ export class Collector {
           run.retracted === undefined &&
           run.dropped === undefined &&
           run.removed <= floor &&
-          run.named <= floor,
+          run.named <= floor &&
+          !held.some((id) => run.offset(id) !== undefined),
         false,
       );
       if (found === undefined) break;
