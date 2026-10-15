@@ -3,15 +3,17 @@ import { v, type GenericId } from "convex/values";
 import { local } from "../convex/embedded.generated";
 
 /**
- * A file of `bytes` bytes stored on the device, built of text parts: React Native's `Blob` takes
- * strings and Blobs but no `ArrayBuffer` or typed array, and this runs there too.
+ * A file of `bytes` bytes stored on the device, built of one page's Blob: React Native's `Blob`
+ * takes strings and Blobs but no `ArrayBuffer` or typed array, and this runs there too. Its blob
+ * module turns each string part into a native string before it joins them, which for a file of
+ * text parts holds the file several times over; a Blob part it appends from the bytes it holds.
  */
 export const fileStore = local.action({
   args: { bytes: v.number() },
   handler: async (ctx, { bytes }): Promise<GenericId<"_storage">> => {
-    const page = "convex-embedded".padEnd(4096, ".");
-    const parts = Array.from({ length: Math.floor(bytes / page.length) }, () => page);
-    parts.push(page.slice(0, bytes % page.length));
+    const page = new Blob(["convex-embedded".padEnd(4096, ".")]);
+    const parts = Array.from({ length: Math.floor(bytes / page.size) }, () => page);
+    parts.push(page.slice(0, bytes % page.size));
     return await ctx.storage.store(new Blob(parts));
   },
 });
@@ -42,9 +44,9 @@ export const fileUrl = local.action({
 export const fileSalted = local.action({
   args: { bytes: v.number(), salt: v.string() },
   handler: async (ctx, { bytes, salt }): Promise<GenericId<"_storage">> => {
-    const page = `convex-embedded ${salt} `.padEnd(4096, ".");
-    const parts = Array.from({ length: Math.floor(bytes / page.length) }, () => page);
-    parts.push(page.slice(0, bytes % page.length));
+    const page = new Blob([`convex-embedded ${salt} `.padEnd(4096, ".")]);
+    const parts = Array.from({ length: Math.floor(bytes / page.size) }, () => page);
+    parts.push(page.slice(0, bytes % page.size));
     return await ctx.storage.store(new Blob(parts));
   },
 });
