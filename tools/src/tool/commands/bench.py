@@ -1,6 +1,7 @@
 import contextlib
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import cached_property
 import json
 import os
 from pathlib import Path
@@ -424,7 +425,7 @@ class Bench(Command):
                     "EMBEDDED_LINEAR_PORT": port,
                     "EMBEDDED_LINEAR_OUT": str(out),
                 }
-                with Monitor(self.shell) as monitor:
+                with Monitor(self.shell, ours=self.ours) as monitor:
                     code = self.vitest(f"linear-{browser}", env)
                 runs.add(
                     written,
@@ -1000,9 +1001,18 @@ class Bench(Command):
             if value is not None
         }
 
+    @cached_property
+    def ours(self) -> dict[int, str]:
+        """Every process seen as the race's own in this command, by pid, with its executable.
+
+        A browser's WebKit services outlive it a moment, so the next run's monitor, or the check
+        as a race ends, would otherwise find them running outside the race.
+        """
+        return {}
+
     def others(self) -> tuple[str, ...]:
-        """Return the heavy processes running now outside this process's own tree."""
-        monitor = Monitor(self.shell)
+        """Return the heavy processes running now outside the race's own processes."""
+        monitor = Monitor(self.shell, ours=self.ours)
         monitor.sample()
         return tuple(monitor.heavy)
 
