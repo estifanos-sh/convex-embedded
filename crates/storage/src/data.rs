@@ -109,21 +109,17 @@ impl Data {
         &self.shape
     }
 
-    /// Appends a document stored as `bytes` to a page's rows as [`crate::Page::rows`] reads it.
+    /// Appends a document stored as `bytes` to a page's rows as [`crate::Page::rows`] reads it;
+    /// answers its size as Convex measures it ([`value::Object::size`]), counted as it is copied.
     pub(crate) fn row(
         &self,
         records: &mut Records,
         id: &str,
         creation_time: f64,
         bytes: &[u8],
-    ) -> Result<(), StorageError> {
+    ) -> Result<usize, StorageError> {
         records
-            .push(
-                self.shape.names().len().div_ceil(8),
-                id,
-                creation_time,
-                bytes,
-            )
+            .push(self.shape.names(), id, creation_time, bytes)
             .map_err(refused)
     }
 
@@ -282,12 +278,6 @@ impl Data {
         self.shape.decode(bytes).map_err(refused)
     }
 
-    /// The size of the fields a stored row holds, as [`value::Object::size`] counts it, read off
-    /// its bytes.
-    pub(crate) fn measure(&self, bytes: &[u8]) -> Result<usize, StorageError> {
-        self.shape.measure(bytes).map_err(refused)
-    }
-
     /// The fields of a document value.
     pub(crate) fn fields(data: Value) -> Result<Fields, StorageError> {
         match data {
@@ -391,41 +381,55 @@ impl Default for Records {
 }
 
 impl Records {
-    /// Appends the row `bytes` encode under a shape whose presence bitmap is `width` bytes.
+    /// Appends the row `bytes` encode under a shape of `names`; answers the row's size as
+    /// [`value::Object::size`] counts it.
     fn push(
         &mut self,
-        width: usize,
+        names: &[Arc<str>],
         id: &str,
         creation_time: f64,
         bytes: &[u8],
-    ) -> Result<(), Refusal> {
+    ) -> Result<usize, Refusal> {
         let Self { text, rows, row } = self;
         Self::text(rows, text, id.as_bytes());
         rows.extend_from_slice(&creation_time.to_le_bytes());
         row.clear();
+        let width = names.len().div_ceil(8);
+        let bitmap = bytes.get(..width).unwrap_or_default();
         let mut input = Reader::new(bytes);
-        let mut values = 0usize;
         for _ in 0..width {
-            let byte = input.byte()?;
-            values += byte.count_ones() as usize;
-            row.push(byte);
+            row.push(input.byte()?);
         }
-        for _ in 0..values {
-            Self::value(&mut input, bytes, row, text)?;
+        let mut size = 2;
+        for (index, name) in names.iter().enumerate() {
+            if bitmap[index / 8] & (1 << (index % 8)) != 0 {
+                size += name.len() + 1 + Self::value(&mut input, bytes, row, text)?;
+            }
         }
         let at = input.at();
         let extras = input.count()?;
         row.extend_from_slice(&bytes[at..input.at()]);
         for _ in 0..extras {
             let at = input.at();
-            input.slice()?;
+            size += input.slice()?.len() + 1;
             row.extend_from_slice(&bytes[at..input.at()]);
-            Self::value(&mut input, bytes, row, text)?;
+            size += Self::value(&mut input, bytes, row, text)?;
         }
         input.finish()?;
         Self::count(rows, row.len());
         rows.extend_from_slice(row);
-        Ok(())
+        Ok(size)
+    }
+
+    /// Where the rows end now, which [`Self::truncate`] cuts back to.
+    pub(crate) fn mark(&self) -> (usize, usize) {
+        (self.text.len(), self.rows.len())
+    }
+
+    /// Drops every row appended since `mark`.
+    pub(crate) fn truncate(&mut self, (text, rows): (usize, usize)) {
+        self.text.truncate(text);
+        self.rows.truncate(rows);
     }
 
     /// Whether no row was appended.
@@ -446,17 +450,20 @@ impl Records {
     }
 
     /// Copies one value from `input` to `out`, each string's text moved to `text`: every other
-    /// byte is copied as it stands, an object's names among them.
+    /// byte is copied as it stands, an object's names among them. Answers its size as
+    /// Convex measures it.
     fn value(
         input: &mut Reader<'_>,
         bytes: &[u8],
         out: &mut Vec<u8>,
         text: &mut Vec<u8>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<usize, Refusal> {
         let at = input.at();
-        let Some(opened) = Self::item(input, bytes, out, text, at)? else {
-            return Ok(());
+        let (size, opened) = Self::item(input, bytes, out, text, at)?;
+        let Some(opened) = opened else {
+            return Ok(size);
         };
+        let mut size = size;
         // Each open array or object, with how many values it has left; an object's values each
         // follow their name.
         let mut open: Vec<(bool, usize)> = vec![opened];
@@ -469,48 +476,58 @@ impl Records {
             let named = *named;
             let at = input.at();
             if named {
-                input.slice()?;
+                size += input.slice()?.len() + 1;
             }
-            open.extend(Self::item(input, bytes, out, text, at)?);
+            let (item, opened) = Self::item(input, bytes, out, text, at)?;
+            size += item;
+            open.extend(opened);
         }
-        Ok(())
+        Ok(size)
     }
 
     /// Copies the value at `input`, from `at` (where its name starts, in an object), to `out`,
     /// a string's text moved to `text`; an array or object is copied up to its first value, and
-    /// answers whether its values are named and how many follow.
+    /// answers whether its values are named and how many follow. Answers the size
+    /// Convex measures for it, an array's or object's without its values.
     fn item(
         input: &mut Reader<'_>,
         bytes: &[u8],
         out: &mut Vec<u8>,
         text: &mut Vec<u8>,
         at: usize,
-    ) -> Result<Option<(bool, usize)>, Refusal> {
+    ) -> Result<(usize, Option<(bool, usize)>), Refusal> {
         let tag_at = input.at();
         let mut opened = None;
-        match input.byte()? {
+        let size = match input.byte()? {
             Tag::STRING => {
                 out.extend_from_slice(&bytes[at..input.at()]);
                 let string = input.slice()?;
                 Self::text(out, text, string);
-                return Ok(None);
+                return Ok((2 + string.len(), None));
             }
             Tag::INT64 => {
                 input.i64()?;
+                9
             }
             Tag::FLOAT64 => {
                 input.f64()?;
+                9
             }
-            Tag::BYTES => {
-                input.slice()?;
+            Tag::BYTES => 2 + input.slice()?.len(),
+            Tag::ARRAY => {
+                opened = Some((false, input.count()?));
+                2
             }
-            Tag::ARRAY => opened = Some((false, input.count()?)),
-            Tag::OBJECT => opened = Some((true, input.count()?)),
-            Tag::NULL | Tag::FALSE | Tag::TRUE | Tag::COMMIT_TS => {}
+            Tag::OBJECT => {
+                opened = Some((true, input.count()?));
+                2
+            }
+            Tag::COMMIT_TS => 9,
+            Tag::NULL | Tag::FALSE | Tag::TRUE => 1,
             _ => return Err(input.refusal_at(tag_at, "a value tag")),
-        }
+        };
         out.extend_from_slice(&bytes[at..input.at()]);
-        Ok(opened)
+        Ok((size, opened))
     }
 
     /// Writes a string's lengths to `out` and its text to `text`.

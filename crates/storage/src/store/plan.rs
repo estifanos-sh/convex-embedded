@@ -433,12 +433,16 @@ impl Txn<'_> {
             walk.after_at = Some(index);
             return Ok(false);
         }
+        // A row handed on as it is stored is copied into the answer as it is measured, and cut
+        // from it again when the walk does not hand it on: one walk of its bytes, not two.
+        let mark = walk.rows.mark();
         let size = match fields {
             Some(fields) => fields.size(),
-            None => data.measure(stored)?,
+            None => data.row(&mut walk.rows, id, hit.creation_time, stored)?,
         };
         let read = walk.answer.read;
         let mut written = Ok(());
+        let mut handed = false;
         walk.at = Place::Store(place, index);
         let next = walk.visit(
             key.as_deref(),
@@ -447,6 +451,7 @@ impl Txn<'_> {
             size,
             fields,
             |walk| {
+                handed = true;
                 written = match fields {
                     Some(fields) if !rendered.is_empty() => walk.hand(
                         data,
@@ -454,13 +459,20 @@ impl Txn<'_> {
                         hit.creation_time,
                         &data.encode_without(fields, unbuilt),
                     ),
-                    _ => walk.hand(data, id, hit.creation_time, stored),
+                    Some(_) => walk.hand(data, id, hit.creation_time, stored),
+                    None => {
+                        walk.answer.order.push(0);
+                        Ok(())
+                    }
                 };
                 if replicated {
                     walk.ids.push((place, index));
                 }
             },
         )?;
+        if !handed {
+            walk.rows.truncate(mark);
+        }
         written?;
         if walk.answer.read > read {
             walk.after_at = Some(index);

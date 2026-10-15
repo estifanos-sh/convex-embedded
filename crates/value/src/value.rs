@@ -203,12 +203,6 @@ impl Value {
         })
     }
 
-    /// Reads past one value without building it, answering its [`Self::size`]: a row's Convex
-    /// size is read off its bytes.
-    pub fn measure(input: &mut Reader<'_>) -> Result<usize, Refusal> {
-        Self::walk(input, 0, false)
-    }
-
     fn nested(input: &mut Reader<'_>, depth: usize) -> Result<Self, Refusal> {
         let at = input.at();
         Ok(match input.byte()? {

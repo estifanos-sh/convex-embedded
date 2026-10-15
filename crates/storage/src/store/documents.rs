@@ -472,12 +472,9 @@ impl Txn<'_> {
         let mut rows = Records::default();
         if selected.is_empty() {
             self.documents(&table, |documents| {
-                for id in ids {
-                    documents.visit(id, &mut |creation_time, bytes| {
-                        data.row(&mut rows, id, creation_time, bytes)
-                    })?;
-                }
-                Ok(())
+                documents.visit(ids, &mut |id, creation_time, bytes| {
+                    data.row(&mut rows, id, creation_time, bytes).map(drop)
+                })
             })?;
             return Ok((self.store().shape_id(data), rows));
         }

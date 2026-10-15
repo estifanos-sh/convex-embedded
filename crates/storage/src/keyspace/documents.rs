@@ -192,8 +192,8 @@ impl Found {
     }
 }
 
-/// What a visit hands a row it finds: its creation time and data.
-pub(crate) type Visitor<'f> = dyn FnMut(f64, &[u8]) -> Result<(), StorageError> + 'f;
+/// What a visit hands a row it finds: its id, creation time and data.
+pub(crate) type Visitor<'f> = dyn FnMut(&str, f64, &[u8]) -> Result<(), StorageError> + 'f;
 
 /// The key a document scan reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -336,22 +336,31 @@ impl Layout {
     }
 }
 
+/// Each byte's value as a lowercase hex digit, or `0xFF` for a byte that is none.
+const NIBBLES: [u8; 256] = {
+    let mut table = [0xFF; 256];
+    let mut digit = 0u8;
+    while digit < 16 {
+        table[b"0123456789abcdef"[digit as usize] as usize] = digit;
+        digit += 1;
+    }
+    table
+};
+
 /// The sixteen bytes of an id the runtime minted for `table`, if `id` is one.
 fn minted(table: &str, id: &str) -> Option<[u8; 16]> {
     let hex = id.strip_prefix(table)?.strip_prefix('|')?.as_bytes();
     if hex.len() != 32 {
         return None;
     }
-    let digit = |byte: u8| match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        _ => None,
-    };
     let mut out = [0u8; 16];
+    let mut invalid = 0;
     for (at, pair) in hex.as_chunks::<2>().0.iter().enumerate() {
-        out[at] = digit(pair[0])? << 4 | digit(pair[1])?;
+        let (high, low) = (NIBBLES[usize::from(pair[0])], NIBBLES[usize::from(pair[1])]);
+        invalid |= high | low;
+        out[at] = high << 4 | low;
     }
-    Some(out)
+    (invalid & 0xF0 == 0).then_some(out)
 }
 
 pub(crate) fn id_field(key: Key, table: &str, id: &str) -> Key {
@@ -783,25 +792,30 @@ impl Documents<'_, '_> {
         }
     }
 
-    /// Hands `found` the creation time and data of the row `id` holds, read where the engine
-    /// keeps them, never copied out; answers whether a row was found.
+    /// Hands `found` the id, creation time and data of each row `ids` names that a row holds, in
+    /// their order, read where the engine keeps them, never copied out. Every key is built in one
+    /// buffer.
     pub(crate) fn visit(
         &mut self,
-        id: &str,
+        ids: &[String],
         found: &mut Visitor<'_>,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<(), StorageError> {
         let Some(prefix) = self.partition(false)? else {
-            return Ok(false);
+            return Ok(());
         };
-        let key = self.row_key(&prefix, id);
-        let mut visited = Ok(false);
-        self.keys.read_with(key.as_bytes(), &mut |value| {
-            visited = stored_time(value).and_then(|time| {
-                found(time, value.get(8..).unwrap_or_default())?;
-                Ok(true)
-            });
-        })?;
-        visited
+        let mut key = prefix.tag(ROWS);
+        let width = key.as_bytes().len();
+        for id in ids {
+            key = id_field(key, self.table, id);
+            let mut visited = Ok(());
+            self.keys.read_with(key.as_bytes(), &mut |value| {
+                visited = stored_time(value)
+                    .and_then(|time| found(id, time, value.get(8..).unwrap_or_default()));
+            })?;
+            visited?;
+            key.truncate(width);
+        }
+        Ok(())
     }
 
     pub(crate) fn has(&mut self, id: &str) -> Result<bool, StorageError> {
