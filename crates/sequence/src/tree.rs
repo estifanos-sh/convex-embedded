@@ -1,15 +1,17 @@
-//! The walker's transient order (Eg-walker §3.3): every item a replay has placed, in document
-//! order, as runs of items in leaves of a counted B+tree. This is the W8 rope with Eg-walker's
-//! item: each item has a left origin and a right parent (`FugueMax`), a state at the version the
-//! replay stands at (`cur`: not yet inserted, inserted, or deleted some number of times) and
-//! whether it is deleted at the end (`end`).
+//! A counted B+tree of runs: the walker's transient order (Eg-walker §3.3) and the v2 order tree
+//! (architecture v2 §3.1) are both this tree, each over its own run (`Unit`). Every item is in
+//! document order, as runs of items in leaves; nodes keep each child's summary, so each position
+//! asked for is one descent, and runs are indexed by their first key, so an item named by its key
+//! is one ordered lookup, a scan of one leaf and a walk up the parents.
 //!
-//! A run is items `id..id + len` inserted together, each the left origin of the next, sharing one
-//! right parent and one state. Nodes count their subtree's items, the items known at the current
-//! version (inserted or deleted), the items inserted there, and the items visible at the end, so
-//! each position a replay asks for is one descent. Runs are indexed by their first id, so an item a
-//! retreat or advance names is one ordered lookup and a scan of one leaf.
+//! A run is items `key..` placed together, each continuing the one before, sharing one state. A
+//! node also keeps a tag pending over each child (the v2 order's lazy delete, retract and `named`
+//! tags; nothing for the walker), so a range write tags the O(log n) nodes covering it and pushes a
+//! tag down only along the paths it walks. Leaves and nodes are slots linked by handle, a leaf to
+//! its parent and its neighbours; each records whether it changed since its owner last wrote it
+//! out.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use crate::graph::Lv;
@@ -19,13 +21,69 @@ pub const NONE: Lv = Lv::MAX;
 /// Ids from here up are placeholders: the text as it stood before the replay began.
 pub const PLACEHOLDER: Lv = 1 << 31;
 
-const LEAF_SPANS: usize = 64;
 const NODE_CHILDREN: usize = 32;
 const NIL: u32 = u32::MAX;
 
 /// An item's state at the current version.
 pub(crate) const NOT_YET: i32 = -1;
 pub(crate) const INSERTED: i32 = 0;
+
+/// A run of items the tree holds.
+pub trait Unit: Clone {
+    type Key: Ord + Copy;
+    type Sum: Total;
+    type Tag: Tag<Self>;
+    /// Runs a leaf holds before it splits.
+    const CAP: usize;
+    /// Whether its tags can be pending at all.
+    const TAGGED: bool = true;
+    fn key(&self) -> Self::Key;
+    /// The key of its last item.
+    fn last(&self) -> Self::Key;
+    fn len(&self) -> u32;
+    /// The offset of the item `key` names, when the run holds it.
+    fn offset(&self, key: &Self::Key) -> Option<u32>;
+    /// The items from `at` on, as a run of their own; this run keeps those before.
+    #[must_use]
+    fn split(&mut self, at: u32) -> Self;
+    /// Whether `next`, right after this run, continues it as one run.
+    fn continues(&self, next: &Self) -> bool;
+    /// `next`, which continues this run, joined onto it.
+    fn absorb(&mut self, next: &Self);
+    fn sum(&self) -> Self::Sum;
+}
+
+/// What a node knows of a subtree: sums every part of it adds to.
+pub trait Total: Copy {
+    const ZERO: Self;
+    fn add(&mut self, other: &Self);
+    /// The items it counts.
+    fn items(&self) -> u64;
+}
+
+/// A tag pending over a subtree.
+pub trait Tag<U: Unit>: Copy + Default {
+    fn empty(&self) -> bool;
+    /// `outer` applied over this one: the two as one pending tag.
+    fn absorb(&mut self, outer: &Self);
+    fn apply(&self, unit: &mut U);
+    /// The sum of a subtree once this tag covers it.
+    fn under(&self, sum: U::Sum) -> U::Sum;
+}
+
+impl<U: Unit> Tag<U> for () {
+    fn empty(&self) -> bool {
+        true
+    }
+
+    fn absorb(&mut self, _outer: &Self) {}
+
+    fn apply(&self, _unit: &mut U) {}
+
+    fn under(&self, sum: U::Sum) -> U::Sum {
+        sum
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Span {
@@ -46,6 +104,30 @@ impl Span {
             self.id + at - 1
         }
     }
+}
+
+impl Unit for Span {
+    type Key = Lv;
+    type Sum = Sum;
+    type Tag = ();
+    const CAP: usize = 64;
+    const TAGGED: bool = false;
+
+    fn key(&self) -> Lv {
+        self.id
+    }
+
+    fn last(&self) -> Lv {
+        self.id + self.len - 1
+    }
+
+    fn len(&self) -> u32 {
+        self.len
+    }
+
+    fn offset(&self, key: &Lv) -> Option<u32> {
+        (self.id <= *key && *key < self.id + self.len).then(|| key - self.id)
+    }
 
     fn split(&mut self, at: u32) -> Self {
         let tail = Self {
@@ -58,17 +140,25 @@ impl Span {
         tail
     }
 
-    const fn continues(&self, next: &Self) -> bool {
+    fn continues(&self, next: &Self) -> bool {
         self.id + self.len == next.id
             && next.left == self.id + self.len - 1
             && self.right == next.right
             && self.cur == next.cur
             && self.end == next.end
     }
+
+    fn absorb(&mut self, next: &Self) {
+        self.len += next.len;
+    }
+
+    fn sum(&self) -> Sum {
+        Sum::of(self)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct Sum {
+pub struct Sum {
     items: u64,
     known: u64,
     cur: u64,
@@ -76,13 +166,6 @@ struct Sum {
 }
 
 impl Sum {
-    fn add(&mut self, other: &Self) {
-        self.items += other.items;
-        self.known += other.known;
-        self.cur += other.cur;
-        self.end += other.end;
-    }
-
     fn of(span: &Span) -> Self {
         let len = u64::from(span.len);
         Self {
@@ -91,6 +174,26 @@ impl Sum {
             cur: if span.cur == INSERTED { len } else { 0 },
             end: if span.end { 0 } else { len },
         }
+    }
+}
+
+impl Total for Sum {
+    const ZERO: Self = Self {
+        items: 0,
+        known: 0,
+        cur: 0,
+        end: 0,
+    };
+
+    fn add(&mut self, other: &Self) {
+        self.items += other.items;
+        self.known += other.known;
+        self.cur += other.cur;
+        self.end += other.end;
+    }
+
+    fn items(&self) -> u64 {
+        self.items
     }
 }
 
@@ -114,21 +217,28 @@ impl Count {
     }
 }
 
-struct Leaf {
-    spans: Vec<Span>,
+#[derive(Clone)]
+struct Leaf<U> {
+    units: Vec<U>,
     parent: u32,
+    prev: u32,
     next: u32,
+    dirty: bool,
 }
 
-struct Node {
+#[derive(Clone)]
+struct Node<U: Unit> {
     children: Vec<u32>,
-    sums: Vec<Sum>,
+    /// Each child's sum, its own tag applied.
+    sums: Vec<U::Sum>,
+    tags: Vec<U::Tag>,
     parent: u32,
     leaves: bool,
+    dirty: bool,
 }
 
-/// Item `item` of span `span` of leaf `leaf`, or, as an insertion point, the place before it;
-/// `span == spans.len()` is the leaf's end.
+/// Item `item` of run `span` of leaf `leaf`, or, as an insertion point, the place before it;
+/// `span == units.len()` is the leaf's end.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct At {
     pub leaf: u32,
@@ -136,15 +246,68 @@ pub struct At {
     pub item: u32,
 }
 
-pub struct Tree {
-    leaves: Vec<Leaf>,
-    nodes: Vec<Node>,
-    root: u32,
-    first: u32,
-    index: BTreeMap<Lv, u32>,
+/// A slot of the tree: a leaf or a node.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Slot {
+    Leaf(u32),
+    Node(u32),
 }
 
-impl Default for Tree {
+/// A position a descent found: the item, the sum of everything before its run with every tag
+/// over it applied, and the tags over its leaf.
+#[derive(Clone, Copy, Debug)]
+pub struct Found<S, T> {
+    pub at: At,
+    pub before: S,
+    pub tag: T,
+}
+
+/// A visit of the runs a range holds: each run, the tags over it, and the offset and count of
+/// its items in the range.
+pub(crate) type Visit<'a, U> = dyn FnMut(&U, &<U as Unit>::Tag, u32, u32) + 'a;
+
+/// A node as its owner reads it: its children (leaves when `leaves`), their sums and their tags.
+pub struct Branch<'a, U: Unit> {
+    pub children: &'a [u32],
+    pub sums: &'a [U::Sum],
+    pub tags: &'a [U::Tag],
+    pub leaves: bool,
+}
+
+/// A node as its owner lays it out to assemble a tree.
+pub struct Laid<U: Unit> {
+    pub children: Vec<u32>,
+    pub sums: Vec<U::Sum>,
+    pub tags: Vec<U::Tag>,
+    pub leaves: bool,
+}
+
+/// What a range write does to every run it covers.
+pub enum Write<'f, U: Unit> {
+    /// Leave a tag over the range: on the covering nodes, materialized only at its ends.
+    Tag(U::Tag),
+    /// Change every run of the range, its ends split off.
+    Change(&'f mut dyn FnMut(&mut U)),
+    Remove,
+}
+
+#[derive(Clone)]
+pub struct Tree<U: Unit = Span> {
+    leaves: Vec<Leaf<U>>,
+    nodes: Vec<Node<U>>,
+    root: u32,
+    first: u32,
+    /// The tag pending over the whole tree.
+    tag: U::Tag,
+    index: BTreeMap<U::Key, u32>,
+    free_leaves: Vec<u32>,
+    free_nodes: Vec<u32>,
+    /// Slots emptied since their owner last took them.
+    freed: Vec<Slot>,
+    steps: Cell<u64>,
+}
+
+impl Default for Tree<Span> {
     fn default() -> Self {
         Self::new()
     }
@@ -158,89 +321,134 @@ fn narrow(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
-impl Tree {
+fn wide(value: u32) -> usize {
+    value as usize
+}
+
+impl<U: Unit> Tree<U> {
     #[must_use]
     pub fn new() -> Self {
         Self {
             leaves: vec![Leaf {
-                spans: Vec::new(),
+                units: Vec::new(),
                 parent: 0,
+                prev: NIL,
                 next: NIL,
+                dirty: true,
             }],
             nodes: vec![Node {
                 children: vec![0],
-                sums: vec![Sum::default()],
+                sums: vec![U::Sum::ZERO],
+                tags: vec![U::Tag::default()],
                 parent: NIL,
                 leaves: true,
+                dirty: true,
             }],
             root: 0,
             first: 0,
+            tag: U::Tag::default(),
             index: BTreeMap::new(),
+            free_leaves: Vec::new(),
+            free_nodes: Vec::new(),
+            freed: Vec::new(),
+            steps: Cell::new(0),
         }
     }
 
-    /// A tree holding only `len` placeholder items, inserted and visible.
+    /// Nodes and leaves descents and walks have stepped onto so far.
     #[must_use]
-    pub fn placeholder(len: u32) -> Self {
-        let mut tree = Self::new();
-        if len > 0 {
-            let span = Span {
-                id: PLACEHOLDER,
-                len,
-                left: NONE,
-                right: NONE,
-                cur: INSERTED,
-                end: false,
-            };
-            tree.leaves[0].spans.push(span);
-            tree.index.insert(PLACEHOLDER, 0);
-            tree.refresh(0);
-        }
-        tree
+    pub fn steps(&self) -> u64 {
+        self.steps.get()
     }
 
-    fn total(&self, node: u32) -> Sum {
-        let mut sum = Sum::default();
-        for child in &self.nodes[node as usize].sums {
+    fn step(&self) {
+        self.steps.set(self.steps.get() + 1);
+    }
+
+    fn sum_of(&self, node: u32) -> U::Sum {
+        let mut sum = U::Sum::ZERO;
+        for child in &self.nodes[wide(node)].sums {
             sum.add(child);
         }
         sum
     }
 
-    #[must_use]
-    pub fn count(&self, count: Count) -> u64 {
-        count.of(&self.total(self.root))
+    fn leaf_sum(&self, leaf: u32) -> U::Sum {
+        let mut sum = U::Sum::ZERO;
+        for unit in &self.leaves[wide(leaf)].units {
+            sum.add(&unit.sum());
+        }
+        sum
     }
 
-    fn refresh(&mut self, leaf: u32) {
-        let mut sum = Sum::default();
-        for span in &self.leaves[leaf as usize].spans {
-            sum.add(&Sum::of(span));
+    /// The whole tree's sum.
+    #[must_use]
+    pub fn total(&self) -> U::Sum {
+        self.tag.under(self.sum_of(self.root))
+    }
+
+    /// The tree's height in levels, its leaves one.
+    #[must_use]
+    pub fn height(&self) -> u8 {
+        let mut height = 1;
+        let mut node = self.root;
+        loop {
+            height += 1;
+            let held = &self.nodes[wide(node)];
+            if held.leaves {
+                return height;
+            }
+            node = held.children[0];
         }
-        let node = self.leaves[leaf as usize].parent;
-        let held = &mut self.nodes[node as usize];
+    }
+
+    /// Recompute `leaf`'s entry in its parent, and every sum above it.
+    fn refresh(&mut self, leaf: u32) {
+        let sum = self.leaf_sum(leaf);
+        self.leaves[wide(leaf)].dirty = true;
+        let node = self.leaves[wide(leaf)].parent;
+        let held = &mut self.nodes[wide(node)];
         let at = index_of(&held.children, leaf);
-        held.sums[at] = sum;
+        held.sums[at] = held.tags[at].under(sum);
+        held.dirty = true;
         self.lift(node);
     }
 
     fn lift(&mut self, mut node: u32) {
         loop {
-            let parent = self.nodes[node as usize].parent;
+            let parent = self.nodes[wide(node)].parent;
             if parent == NIL {
                 return;
             }
-            let sum = self.total(node);
-            let held = &mut self.nodes[parent as usize];
+            let sum = self.sum_of(node);
+            let held = &mut self.nodes[wide(parent)];
             let at = index_of(&held.children, node);
-            held.sums[at] = sum;
+            held.sums[at] = held.tags[at].under(sum);
+            held.dirty = true;
             node = parent;
         }
     }
 
+    /// Add `delta`, what `leaf` gained, to every sum above it.
+    fn bump(&mut self, leaf: u32, delta: U::Sum) {
+        self.leaves[wide(leaf)].dirty = true;
+        let mut child = leaf;
+        let mut node = self.leaves[wide(leaf)].parent;
+        let mut delta = delta;
+        while node != NIL {
+            let held = &mut self.nodes[wide(node)];
+            let at = index_of(&held.children, child);
+            delta = held.tags[at].under(delta);
+            held.sums[at].add(&delta);
+            held.dirty = true;
+            child = node;
+            node = held.parent;
+        }
+    }
+
     #[must_use]
-    pub fn span(&self, at: At) -> &Span {
-        &self.leaves[at.leaf as usize].spans[at.span as usize]
+    pub fn span(&self, at: At) -> &U {
+        &self.leaves[wide(at.leaf)].units[wide(at.span)]
     }
 
     #[must_use]
@@ -256,8 +464,8 @@ impl Tree {
     #[must_use]
     pub fn item(&self, mut at: At) -> Option<At> {
         loop {
-            let leaf = &self.leaves[at.leaf as usize];
-            if (at.span as usize) < leaf.spans.len() {
+            let leaf = &self.leaves[wide(at.leaf)];
+            if wide(at.span) < leaf.units.len() {
                 return Some(at);
             }
             if leaf.next == NIL {
@@ -274,7 +482,7 @@ impl Tree {
     /// The place just after item `at`.
     #[must_use]
     pub fn after(&self, at: At) -> At {
-        if at.item + 1 < self.span(at).len {
+        if at.item + 1 < self.span(at).len() {
             At {
                 item: at.item + 1,
                 ..at
@@ -298,83 +506,1043 @@ impl Tree {
         }
     }
 
-    /// The `index`th item `count` counts.
-    #[must_use]
-    pub fn locate(&self, count: Count, mut index: u64) -> Option<At> {
+    /// The `index`th item `measure` counts, with every tag over it applied: the sum before its
+    /// run and the tags over its leaf.
+    pub fn seek(
+        &self,
+        measure: &dyn Fn(&U::Sum) -> u64,
+        mut index: u64,
+    ) -> Option<Found<U::Sum, U::Tag>> {
         let mut node = self.root;
+        let mut tag = self.tag;
+        let mut before = U::Sum::ZERO;
         loop {
-            let held = &self.nodes[node as usize];
-            let mut child = None;
-            for (sum, at) in held.sums.iter().zip(&held.children) {
-                let here = count.of(sum);
+            self.step();
+            let held = &self.nodes[wide(node)];
+            let mut found = None;
+            for ((sum, child), own) in held.sums.iter().zip(&held.children).zip(&held.tags) {
+                let seen = tag.under(*sum);
+                let here = measure(&seen);
                 if index < here {
-                    child = Some(*at);
+                    found = Some((*child, *own));
                     break;
                 }
                 index -= here;
+                before.add(&seen);
             }
-            let child = child?;
+            let (child, own) = found?;
+            let mut inner = own;
+            inner.absorb(&tag);
+            tag = inner;
             if !held.leaves {
                 node = child;
                 continue;
             }
-            for (span, held) in self.leaves[child as usize].spans.iter().enumerate() {
-                let here = count.of(&Sum::of(held));
-                // A span's items share one state, so it counts all of them or none.
+            self.step();
+            for (span, unit) in self.leaves[wide(child)].units.iter().enumerate() {
+                let seen = tag.under(unit.sum());
+                let here = measure(&seen);
+                // A run's items share one state, so it counts all of them or none.
                 if index < here {
-                    return Some(At {
-                        leaf: child,
-                        span: narrow(span),
-                        item: u32::try_from(index).ok()?,
+                    return Some(Found {
+                        at: At {
+                            leaf: child,
+                            span: narrow(span),
+                            item: u32::try_from(index).ok()?,
+                        },
+                        before,
+                        tag,
                     });
                 }
                 index -= here;
+                before.add(&seen);
             }
             return None;
         }
     }
 
+    /// The sum of everything before run `at.span` of its leaf, every tag over it applied, and
+    /// the tags over its leaf: one walk up the parents.
+    #[must_use]
+    pub fn prefix(&self, at: At) -> (U::Sum, U::Tag) {
+        self.step();
+        let leaf = &self.leaves[wide(at.leaf)];
+        let mut sum = U::Sum::ZERO;
+        for unit in &leaf.units[..wide(at.span).min(leaf.units.len())] {
+            sum.add(&unit.sum());
+        }
+        let mut tag = U::Tag::default();
+        let mut child = at.leaf;
+        let mut node = leaf.parent;
+        while node != NIL {
+            self.step();
+            let held = &self.nodes[wide(node)];
+            let upto = index_of(&held.children, child);
+            sum = held.tags[upto].under(sum);
+            tag.absorb(&held.tags[upto]);
+            for prior in &held.sums[..upto] {
+                sum.add(prior);
+            }
+            child = node;
+            node = held.parent;
+        }
+        tag.absorb(&self.tag);
+        (self.tag.under(sum), tag)
+    }
+
+    /// The item `key`, when the tree holds it.
+    #[must_use]
+    pub fn find(&self, key: U::Key) -> Option<At> {
+        let (_, leaf) = self.index.range(..=key).next_back()?;
+        let units = &self.leaves[wide(*leaf)].units;
+        let (span, offset) = units
+            .iter()
+            .enumerate()
+            .find_map(|(span, unit)| unit.offset(&key).map(|offset| (span, offset)))?;
+        Some(At {
+            leaf: *leaf,
+            span: narrow(span),
+            item: offset,
+        })
+    }
+
+    /// File every key of the run `key..=last` under `leaf`.
+    fn refile(&mut self, key: U::Key, last: U::Key, leaf: u32) {
+        for (_, held) in self.index.range_mut(key..=last) {
+            *held = leaf;
+        }
+        self.index.insert(key, leaf);
+    }
+
+    fn unfile(&mut self, unit: &U) {
+        let gone: Vec<U::Key> = self
+            .index
+            .range(unit.key()..=unit.last())
+            .map(|(key, _)| *key)
+            .collect();
+        for key in gone {
+            self.index.remove(&key);
+        }
+    }
+
+    /// Split the run at `at` before item `at.item`, without splitting the leaf; answers the
+    /// place of that item.
+    fn cut_in(&mut self, at: At) -> At {
+        if at.item == 0 {
+            return at;
+        }
+        let leaf = &mut self.leaves[wide(at.leaf)];
+        // The tail needs no entry of its own: the run before it, in the same leaf, holds the
+        // nearest entry below its keys until a split moves it (`refile`) or a removal takes the
+        // head (`change`).
+        let tail = leaf.units[wide(at.span)].split(at.item);
+        leaf.units.insert(wide(at.span) + 1, tail);
+        leaf.dirty = true;
+        At {
+            span: at.span + 1,
+            item: 0,
+            ..at
+        }
+    }
+
+    /// Split the run at `at` before item `at.item`; answers the place of that item.
+    fn cut(&mut self, at: At) -> At {
+        let at = self.cut_in(at);
+        if self.leaves[wide(at.leaf)].units.len() > U::CAP {
+            return self.split_leaf(at.leaf, at);
+        }
+        at
+    }
+
+    /// Push every tag pending over `leaf` down into it, top first, so its runs are as they read
+    /// and no entry on its path tags it.
+    fn unfold(&mut self, leaf: u32) {
+        if self.bare(leaf) {
+            return;
+        }
+        let mut path = Vec::new();
+        let mut node = self.leaves[wide(leaf)].parent;
+        while node != NIL {
+            path.push(node);
+            node = self.nodes[wide(node)].parent;
+        }
+        if !self.tag.empty() {
+            let tag = std::mem::take(&mut self.tag);
+            self.push(Slot::Node(self.root), &tag);
+        }
+        for (depth, node) in path.iter().enumerate().rev() {
+            let child = match depth.checked_sub(1) {
+                Some(below) => Slot::Node(path[below]),
+                None => Slot::Leaf(leaf),
+            };
+            let handle = match child {
+                Slot::Leaf(handle) | Slot::Node(handle) => handle,
+            };
+            let held = &mut self.nodes[wide(*node)];
+            let at = index_of(&held.children, handle);
+            if held.tags[at].empty() {
+                continue;
+            }
+            let tag = std::mem::take(&mut held.tags[at]);
+            held.dirty = true;
+            self.push(child, &tag);
+        }
+    }
+
+    /// Whether no tag is pending over `leaf`.
+    fn bare(&self, leaf: u32) -> bool {
+        if !U::TAGGED {
+            return true;
+        }
+        if !self.tag.empty() {
+            return false;
+        }
+        let mut child = leaf;
+        let mut node = self.leaves[wide(leaf)].parent;
+        while node != NIL {
+            let held = &self.nodes[wide(node)];
+            if !held.tags[index_of(&held.children, child)].empty() {
+                return false;
+            }
+            child = node;
+            node = held.parent;
+        }
+        true
+    }
+
+    /// Push `tag` one level down into a slot's children or runs.
+    fn push(&mut self, slot: Slot, tag: &U::Tag) {
+        if tag.empty() {
+            return;
+        }
+        match slot {
+            Slot::Leaf(leaf) => {
+                let held = &mut self.leaves[wide(leaf)];
+                for unit in &mut held.units {
+                    tag.apply(unit);
+                }
+                held.dirty = true;
+                // A leaf never holds two neighbours that continue each other; a tag can make
+                // them so.
+                let mut index = 0;
+                while index + 1 < held.units.len() {
+                    if held.units[index].continues(&held.units[index + 1]) {
+                        let next = held.units.remove(index + 1);
+                        held.units[index].absorb(&next);
+                    } else {
+                        index += 1;
+                    }
+                }
+            }
+            Slot::Node(node) => {
+                let held = &mut self.nodes[wide(node)];
+                for (own, sum) in held.tags.iter_mut().zip(&mut held.sums) {
+                    own.absorb(tag);
+                    *sum = tag.under(*sum);
+                }
+                held.dirty = true;
+            }
+        }
+    }
+
+    /// Place `unit` just before `at`, joined onto the run before it when it continues that run
+    /// and with the run after it when that continues it; answers where its first item landed.
+    pub fn insert(&mut self, at: At, unit: U) -> At {
+        let at = if self.bare(at.leaf) {
+            at
+        } else {
+            // Pushing tags down may join runs of the leaf: the place is kept by its item.
+            let item = self.leaves[wide(at.leaf)].units[..wide(at.span)]
+                .iter()
+                .map(|unit| u64::from(unit.len()))
+                .sum::<u64>()
+                + u64::from(at.item);
+            self.unfold(at.leaf);
+            self.place_of(at.leaf, item)
+        };
+        let at = self.cut(at);
+        let delta = unit.sum();
+        let index = wide(at.span);
+        let leaf = &mut self.leaves[wide(at.leaf)];
+        let (landed, into) = if index > 0 && leaf.units[index - 1].continues(&unit) {
+            let before = &mut leaf.units[index - 1];
+            let item = before.len();
+            before.absorb(&unit);
+            (
+                At {
+                    span: at.span - 1,
+                    item,
+                    ..at
+                },
+                index - 1,
+            )
+        } else {
+            leaf.units.insert(index, unit);
+            let key = leaf.units[index].key();
+            self.index.insert(key, at.leaf);
+            (at, index)
+        };
+        let leaf = &mut self.leaves[wide(at.leaf)];
+        if into + 1 < leaf.units.len() && leaf.units[into].continues(&leaf.units[into + 1]) {
+            let next = leaf.units.remove(into + 1);
+            leaf.units[into].absorb(&next);
+        }
+        if self.leaves[wide(at.leaf)].units.len() > U::CAP {
+            let landed = self.split_leaf(at.leaf, landed);
+            return landed;
+        }
+        self.bump(at.leaf, delta);
+        landed
+    }
+
+    fn alloc_leaf(&mut self, leaf: Leaf<U>) -> u32 {
+        if let Some(handle) = self.free_leaves.pop() {
+            self.leaves[wide(handle)] = leaf;
+            handle
+        } else {
+            self.leaves.push(leaf);
+            narrow(self.leaves.len() - 1)
+        }
+    }
+
+    fn alloc_node(&mut self, node: Node<U>) -> u32 {
+        if let Some(handle) = self.free_nodes.pop() {
+            self.nodes[wide(handle)] = node;
+            handle
+        } else {
+            self.nodes.push(node);
+            narrow(self.nodes.len() - 1)
+        }
+    }
+
+    fn split_leaf(&mut self, leaf: u32, landed: At) -> At {
+        let half = self.leaves[wide(leaf)].units.len() / 2;
+        let held = &mut self.leaves[wide(leaf)];
+        let units = held.units.split_off(half);
+        let parent = held.parent;
+        let next = held.next;
+        held.dirty = true;
+        let fresh = self.alloc_leaf(Leaf {
+            units,
+            parent,
+            prev: leaf,
+            next,
+            dirty: true,
+        });
+        self.leaves[wide(leaf)].next = fresh;
+        if next != NIL {
+            self.leaves[wide(next)].prev = fresh;
+        }
+        for at in 0..self.leaves[wide(fresh)].units.len() {
+            let (key, last) = {
+                let unit = &self.leaves[wide(fresh)].units[at];
+                (unit.key(), unit.last())
+            };
+            self.refile(key, last, fresh);
+        }
+        self.adopt(parent, leaf, fresh);
+        self.refresh(leaf);
+        self.refresh(fresh);
+        if wide(landed.span) >= half {
+            At {
+                leaf: fresh,
+                span: landed.span - narrow(half),
+                ..landed
+            }
+        } else {
+            landed
+        }
+    }
+
+    fn adopt(&mut self, node: u32, child: u32, fresh: u32) {
+        let held = &mut self.nodes[wide(node)];
+        let at = index_of(&held.children, child) + 1;
+        let tag = held.tags[at - 1];
+        held.children.insert(at, fresh);
+        held.sums.insert(at, U::Sum::ZERO);
+        held.tags.insert(at, tag);
+        held.dirty = true;
+        if held.children.len() <= NODE_CHILDREN {
+            return;
+        }
+        let half = held.children.len() / 2;
+        let children = held.children.split_off(half);
+        let sums = held.sums.split_off(half);
+        let tags = held.tags.split_off(half);
+        let leaves = held.leaves;
+        let parent = held.parent;
+        let split = self.alloc_node(Node {
+            children,
+            sums,
+            tags,
+            parent,
+            leaves,
+            dirty: true,
+        });
+        for at in 0..self.nodes[wide(split)].children.len() {
+            let moved = self.nodes[wide(split)].children[at];
+            if leaves {
+                let leaf = &mut self.leaves[wide(moved)];
+                leaf.parent = split;
+                leaf.dirty = true;
+            } else {
+                let node = &mut self.nodes[wide(moved)];
+                node.parent = split;
+                node.dirty = true;
+            }
+        }
+        if parent == NIL {
+            let sums = vec![self.sum_of(node), self.sum_of(split)];
+            let root = self.alloc_node(Node {
+                children: vec![node, split],
+                sums,
+                tags: vec![U::Tag::default(); 2],
+                parent: NIL,
+                leaves: false,
+                dirty: true,
+            });
+            self.nodes[wide(node)].parent = root;
+            self.nodes[wide(split)].parent = root;
+            self.root = root;
+        } else {
+            self.adopt(parent, node, split);
+            self.lift(node);
+            self.lift(split);
+        }
+    }
+
+    /// Every run in document order, as its leaf holds it (tags pending over it not applied).
+    pub fn spans(&self) -> impl Iterator<Item = &U> {
+        let mut leaf = self.first;
+        let mut units: std::slice::Iter<'_, U> = [].iter();
+        std::iter::from_fn(move || loop {
+            if let Some(unit) = units.next() {
+                return Some(unit);
+            }
+            if leaf == NIL {
+                return None;
+            }
+            units = self.leaves[wide(leaf)].units.iter();
+            leaf = self.leaves[wide(leaf)].next;
+        })
+    }
+
+    /// Every run in document order, every tag over it applied.
+    #[must_use]
+    pub fn runs(&self) -> Vec<U> {
+        let mut out = Vec::new();
+        self.gather(Slot::Node(self.root), &self.tag, &mut out);
+        out
+    }
+
+    fn gather(&self, slot: Slot, tag: &U::Tag, out: &mut Vec<U>) {
+        match slot {
+            Slot::Leaf(leaf) => {
+                for unit in &self.leaves[wide(leaf)].units {
+                    let mut unit = unit.clone();
+                    tag.apply(&mut unit);
+                    out.push(unit);
+                }
+            }
+            Slot::Node(node) => {
+                let held = &self.nodes[wide(node)];
+                for (child, own) in held.children.iter().zip(&held.tags) {
+                    let mut inner = *own;
+                    inner.absorb(tag);
+                    let slot = if held.leaves {
+                        Slot::Leaf(*child)
+                    } else {
+                        Slot::Node(*child)
+                    };
+                    self.gather(slot, &inner, out);
+                }
+            }
+        }
+    }
+
+    /// How many runs and leaves the tree holds.
+    #[must_use]
+    pub fn size(&self) -> (usize, usize) {
+        let units = self.leaves.iter().map(|leaf| leaf.units.len()).sum();
+        (units, self.leaves.len() - self.free_leaves.len())
+    }
+
+    /// The first position in `from..to` whose run `hit` accepts (every tag over it applied),
+    /// descending only into subtrees whose sum `test` accepts. With `starts`, a run the range
+    /// enters in its middle is passed over.
+    pub fn search(
+        &self,
+        (from, to): (u64, u64),
+        test: &dyn Fn(&U::Sum) -> bool,
+        hit: &dyn Fn(&U) -> bool,
+        starts: bool,
+    ) -> Option<u64> {
+        let to = to.min(self.total().items());
+        if from >= to || !test(&self.total()) {
+            return None;
+        }
+        self.scan(
+            Slot::Node(self.root),
+            &self.tag,
+            0,
+            (from, to),
+            test,
+            hit,
+            starts,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "one recursive descent")]
+    fn scan(
+        &self,
+        slot: Slot,
+        tag: &U::Tag,
+        start: u64,
+        (from, to): (u64, u64),
+        test: &dyn Fn(&U::Sum) -> bool,
+        hit: &dyn Fn(&U) -> bool,
+        starts: bool,
+    ) -> Option<u64> {
+        self.step();
+        let mut at = start;
+        match slot {
+            Slot::Node(node) => {
+                let held = &self.nodes[wide(node)];
+                for ((child, sum), own) in held.children.iter().zip(&held.sums).zip(&held.tags) {
+                    let end = at + sum.items();
+                    if end > from && at < to && test(&tag.under(*sum)) {
+                        let mut inner = *own;
+                        inner.absorb(tag);
+                        let slot = if held.leaves {
+                            Slot::Leaf(*child)
+                        } else {
+                            Slot::Node(*child)
+                        };
+                        if let Some(found) =
+                            self.scan(slot, &inner, at, (from, to), test, hit, starts)
+                        {
+                            return Some(found);
+                        }
+                    }
+                    at = end;
+                    if at >= to {
+                        break;
+                    }
+                }
+            }
+            Slot::Leaf(leaf) => {
+                for unit in &self.leaves[wide(leaf)].units {
+                    let end = at + u64::from(unit.len());
+                    if end > from && at < to && !(starts && at < from) {
+                        let found = if tag.empty() {
+                            hit(unit)
+                        } else {
+                            let mut unit = unit.clone();
+                            tag.apply(&mut unit);
+                            hit(&unit)
+                        };
+                        if found {
+                            return Some(at.max(from));
+                        }
+                    }
+                    at = end;
+                    if at >= to {
+                        break;
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Visit the runs holding the items `measure` counts in `from..to`: each run (its tags not
+    /// applied), the tags over it, and the offset and count of its items in the range.
+    pub fn each(
+        &self,
+        measure: &dyn Fn(&U::Sum) -> u64,
+        (from, to): (u64, u64),
+        visit: &mut Visit<'_, U>,
+    ) {
+        let mut skip = from;
+        let mut left = to.saturating_sub(from);
+        self.walk(
+            Slot::Node(self.root),
+            &self.tag,
+            measure,
+            &mut skip,
+            &mut left,
+            visit,
+        );
+    }
+
+    fn walk(
+        &self,
+        slot: Slot,
+        tag: &U::Tag,
+        measure: &dyn Fn(&U::Sum) -> u64,
+        skip: &mut u64,
+        left: &mut u64,
+        visit: &mut Visit<'_, U>,
+    ) {
+        match slot {
+            Slot::Node(node) => {
+                let held = &self.nodes[wide(node)];
+                for ((child, sum), own) in held.children.iter().zip(&held.sums).zip(&held.tags) {
+                    if *left == 0 {
+                        break;
+                    }
+                    let here = measure(&tag.under(*sum));
+                    if *skip >= here {
+                        *skip -= here;
+                        continue;
+                    }
+                    let mut inner = *own;
+                    inner.absorb(tag);
+                    let slot = if held.leaves {
+                        Slot::Leaf(*child)
+                    } else {
+                        Slot::Node(*child)
+                    };
+                    self.walk(slot, &inner, measure, skip, left, visit);
+                }
+            }
+            Slot::Leaf(leaf) => {
+                for unit in &self.leaves[wide(leaf)].units {
+                    if *left == 0 {
+                        break;
+                    }
+                    let here = measure(&tag.under(unit.sum()));
+                    if *skip >= here {
+                        *skip -= here;
+                        continue;
+                    }
+                    let take = (here - *skip).min(*left);
+                    visit(
+                        unit,
+                        tag,
+                        u32::try_from(*skip).unwrap_or(u32::MAX),
+                        u32::try_from(take).unwrap_or(u32::MAX),
+                    );
+                    *left -= take;
+                    *skip = 0;
+                }
+            }
+        }
+    }
+
+    /// Apply `write` to the items at positions `from..to`.
+    pub fn write(&mut self, from: u64, to: u64, write: &mut Write<'_, U>) {
+        let total = self.sum_of(self.root).items();
+        if let Write::Tag(tag) = write {
+            if from == 0 && to >= total {
+                self.tag.absorb(tag);
+                return;
+            }
+        }
+        if from >= to {
+            return;
+        }
+        if !self.tag.empty() {
+            let tag = std::mem::take(&mut self.tag);
+            self.push(Slot::Node(self.root), &tag);
+        }
+        let mut grown = Vec::new();
+        let mut emptied = Vec::new();
+        self.visit(self.root, (from, to), write, &mut grown, &mut emptied);
+        for leaf in emptied {
+            self.drop_leaf(leaf);
+        }
+        for leaf in grown {
+            if self.leaves[wide(leaf)].units.len() > U::CAP {
+                self.split_leaf(
+                    leaf,
+                    At {
+                        leaf,
+                        span: 0,
+                        item: 0,
+                    },
+                );
+            }
+        }
+        self.shrink();
+    }
+
+    fn visit(
+        &mut self,
+        node: u32,
+        (from, to): (u64, u64),
+        write: &mut Write<'_, U>,
+        grown: &mut Vec<u32>,
+        emptied: &mut Vec<u32>,
+    ) {
+        self.step();
+        let leaves = self.nodes[wide(node)].leaves;
+        let mut at = 0u64;
+        let count = self.nodes[wide(node)].children.len();
+        for index in 0..count {
+            let held = &self.nodes[wide(node)];
+            let (child, sum) = (held.children[index], held.sums[index]);
+            let end = at + sum.items();
+            if end > from && at < to {
+                if let (Write::Tag(tag), true) = (&*write, from <= at && end <= to) {
+                    let tag = *tag;
+                    let held = &mut self.nodes[wide(node)];
+                    held.tags[index].absorb(&tag);
+                    held.sums[index] = tag.under(held.sums[index]);
+                    held.dirty = true;
+                } else {
+                    let own = std::mem::take(&mut self.nodes[wide(node)].tags[index]);
+                    let range = (from.max(at) - at, to.min(end) - at);
+                    let fresh = if leaves {
+                        self.push(Slot::Leaf(child), &own);
+                        self.change(child, range, write, grown, emptied);
+                        self.leaf_sum(child)
+                    } else {
+                        self.push(Slot::Node(child), &own);
+                        self.visit(child, range, write, grown, emptied);
+                        self.sum_of(child)
+                    };
+                    let held = &mut self.nodes[wide(node)];
+                    held.sums[index] = fresh;
+                    held.dirty = true;
+                }
+            }
+            at = end;
+            if at >= to {
+                break;
+            }
+        }
+    }
+
+    fn change(
+        &mut self,
+        leaf: u32,
+        (from, to): (u64, u64),
+        write: &mut Write<'_, U>,
+        grown: &mut Vec<u32>,
+        emptied: &mut Vec<u32>,
+    ) {
+        self.step();
+        let low = self.place_of(leaf, from);
+        let low = self.cut_in(low);
+        let high = self.place_of(leaf, to);
+        let high = self.cut_in(high);
+        let (start, end) = (wide(low.span), wide(high.span));
+        let mut removed = Vec::new();
+        let held = &mut self.leaves[wide(leaf)];
+        held.dirty = true;
+        match write {
+            Write::Tag(tag) => {
+                for unit in &mut held.units[start..end] {
+                    tag.apply(unit);
+                }
+            }
+            Write::Change(change) => {
+                for unit in &mut held.units[start..end] {
+                    change(unit);
+                }
+            }
+            Write::Remove => removed = held.units.drain(start..end).collect(),
+        }
+        // Only runs the write touched, and their neighbours, can newly continue each other.
+        let mut index = start.saturating_sub(1);
+        let mut stop = if removed.is_empty() { end } else { start };
+        while index + 1 < held.units.len() && index <= stop {
+            if held.units[index].continues(&held.units[index + 1]) {
+                let next = held.units.remove(index + 1);
+                held.units[index].absorb(&next);
+                stop = stop.saturating_sub(1);
+            } else {
+                index += 1;
+            }
+        }
+        let (len, empty) = (held.units.len(), held.units.is_empty());
+        for unit in &removed {
+            self.unfile(unit);
+        }
+        if !removed.is_empty() {
+            let starts: Vec<U::Key> = self.leaves[wide(leaf)]
+                .units
+                .iter()
+                .map(Unit::key)
+                .collect();
+            for key in starts {
+                self.index.insert(key, leaf);
+            }
+        }
+        if empty {
+            emptied.push(leaf);
+        } else if len > U::CAP {
+            grown.push(leaf);
+        }
+    }
+
+    /// The insertion point before item `item` of `leaf`, counted from the leaf's start.
+    fn place_of(&self, leaf: u32, item: u64) -> At {
+        let mut start = 0u64;
+        for (span, unit) in self.leaves[wide(leaf)].units.iter().enumerate() {
+            let len = u64::from(unit.len());
+            if item < start + len {
+                return At {
+                    leaf,
+                    span: narrow(span),
+                    item: u32::try_from(item - start).unwrap_or(u32::MAX),
+                };
+            }
+            start += len;
+        }
+        At {
+            leaf,
+            span: narrow(self.leaves[wide(leaf)].units.len()),
+            item: 0,
+        }
+    }
+
+    /// Take an emptied leaf out of the tree, and every node it empties.
+    fn drop_leaf(&mut self, leaf: u32) {
+        let (prev, next, parent) = {
+            let held = &self.leaves[wide(leaf)];
+            (held.prev, held.next, held.parent)
+        };
+        if prev == NIL && next == NIL {
+            return;
+        }
+        if prev == NIL {
+            self.first = next;
+        } else {
+            self.leaves[wide(prev)].next = next;
+        }
+        if next != NIL {
+            self.leaves[wide(next)].prev = prev;
+        }
+        self.free_leaves.push(leaf);
+        self.freed.push(Slot::Leaf(leaf));
+        let mut child = leaf;
+        let mut node = parent;
+        while node != NIL {
+            let held = &mut self.nodes[wide(node)];
+            let at = index_of(&held.children, child);
+            held.children.remove(at);
+            held.sums.remove(at);
+            held.tags.remove(at);
+            held.dirty = true;
+            if !held.children.is_empty() {
+                self.lift(node);
+                return;
+            }
+            let parent = held.parent;
+            self.free_nodes.push(node);
+            self.freed.push(Slot::Node(node));
+            child = node;
+            node = parent;
+        }
+    }
+
+    /// Collapse a root over one node into that node.
+    fn shrink(&mut self) {
+        loop {
+            let held = &self.nodes[wide(self.root)];
+            if held.leaves || held.children.len() != 1 {
+                return;
+            }
+            let (child, own) = (held.children[0], held.tags[0]);
+            let mut tag = own;
+            tag.absorb(&self.tag);
+            self.tag = tag;
+            self.free_nodes.push(self.root);
+            self.freed.push(Slot::Node(self.root));
+            self.nodes[wide(child)].parent = NIL;
+            self.nodes[wide(child)].dirty = true;
+            self.root = child;
+        }
+    }
+
+    /// The root node.
+    #[must_use]
+    pub const fn root(&self) -> u32 {
+        self.root
+    }
+
+    /// The tag pending over the whole tree.
+    #[must_use]
+    pub const fn tag(&self) -> U::Tag {
+        self.tag
+    }
+
+    /// A node's children, their sums and their tags.
+    #[must_use]
+    pub fn node(&self, node: u32) -> Branch<'_, U> {
+        let held = &self.nodes[wide(node)];
+        Branch {
+            children: &held.children,
+            sums: &held.sums,
+            tags: &held.tags,
+            leaves: held.leaves,
+        }
+    }
+
+    #[must_use]
+    pub fn leaf(&self, leaf: u32) -> &[U] {
+        &self.leaves[wide(leaf)].units
+    }
+
+    /// Whether a slot changed since its owner last wrote it out, and that it now has.
+    #[must_use]
+    pub fn dirty(&self, slot: Slot) -> bool {
+        match slot {
+            Slot::Leaf(leaf) => self.leaves[wide(leaf)].dirty,
+            Slot::Node(node) => self.nodes[wide(node)].dirty,
+        }
+    }
+
+    pub fn clean(&mut self, slot: Slot) {
+        match slot {
+            Slot::Leaf(leaf) => self.leaves[wide(leaf)].dirty = false,
+            Slot::Node(node) => self.nodes[wide(node)].dirty = false,
+        }
+    }
+
+    /// The slots emptied since the last call.
+    pub fn freed(&mut self) -> Vec<Slot> {
+        std::mem::take(&mut self.freed)
+    }
+
+    /// A tree from its written shape: `leaves` its leaves' runs in order, `nodes` each node's
+    /// children (leaves when its flag says so), sums and tags, `root` among them, and the tag
+    /// over it.
+    #[must_use]
+    pub fn assemble(leaves: Vec<Vec<U>>, nodes: Vec<Laid<U>>, root: u32, tag: U::Tag) -> Self {
+        let mut tree = Self {
+            leaves: leaves
+                .into_iter()
+                .map(|units| Leaf {
+                    units,
+                    parent: NIL,
+                    prev: NIL,
+                    next: NIL,
+                    dirty: false,
+                })
+                .collect(),
+            nodes: nodes
+                .into_iter()
+                .map(|laid| Node {
+                    children: laid.children,
+                    sums: laid.sums,
+                    tags: laid.tags,
+                    parent: NIL,
+                    leaves: laid.leaves,
+                    dirty: false,
+                })
+                .collect(),
+            root,
+            first: 0,
+            tag,
+            index: BTreeMap::new(),
+            free_leaves: Vec::new(),
+            free_nodes: Vec::new(),
+            freed: Vec::new(),
+            steps: Cell::new(0),
+        };
+        let mut order = Vec::new();
+        tree.link(root, &mut order);
+        tree.first = order.first().copied().unwrap_or(0);
+        for pair in order.windows(2) {
+            tree.leaves[wide(pair[0])].next = pair[1];
+            tree.leaves[wide(pair[1])].prev = pair[0];
+        }
+        for leaf in order {
+            let units = tree.leaves[wide(leaf)].units.clone();
+            for unit in &units {
+                tree.index.insert(unit.key(), leaf);
+            }
+        }
+        tree
+    }
+
+    fn link(&mut self, node: u32, order: &mut Vec<u32>) {
+        let (children, leaves) = {
+            let held = &self.nodes[wide(node)];
+            (held.children.clone(), held.leaves)
+        };
+        for child in children {
+            if leaves {
+                self.leaves[wide(child)].parent = node;
+                order.push(child);
+            } else {
+                self.nodes[wide(child)].parent = node;
+                self.link(child, order);
+            }
+        }
+    }
+}
+
+impl Tree<Span> {
+    /// A tree holding only `len` placeholder items, inserted and visible.
+    #[must_use]
+    pub fn placeholder(len: u32) -> Self {
+        let mut tree = Self::new();
+        if len > 0 {
+            let span = Span {
+                id: PLACEHOLDER,
+                len,
+                left: NONE,
+                right: NONE,
+                cur: INSERTED,
+                end: false,
+            };
+            tree.leaves[0].units.push(span);
+            tree.index.insert(PLACEHOLDER, 0);
+            tree.refresh(0);
+        }
+        tree
+    }
+
+    #[must_use]
+    pub fn count(&self, count: Count) -> u64 {
+        count.of(&self.total())
+    }
+
+    /// The `index`th item `count` counts.
+    #[must_use]
+    pub fn locate(&self, count: Count, index: u64) -> Option<At> {
+        self.seek(&|sum| count.of(sum), index).map(|found| found.at)
+    }
+
     /// How many items `count` counts before `at`.
     #[must_use]
     pub fn before(&self, count: Count, at: At) -> u64 {
-        let leaf = &self.leaves[at.leaf as usize];
-        let mut total: u64 = leaf.spans[..(at.span as usize).min(leaf.spans.len())]
-            .iter()
-            .map(|span| count.of(&Sum::of(span)))
-            .sum();
-        if let Some(span) = leaf.spans.get(at.span as usize) {
+        let (sum, ()) = self.prefix(at);
+        let mut total = count.of(&sum);
+        if let Some(span) = self.leaves[wide(at.leaf)].units.get(wide(at.span)) {
             if count.of(&Sum::of(span)) > 0 {
                 total += u64::from(at.item);
             }
         }
-        let mut child = at.leaf;
-        let mut node = leaf.parent;
-        while node != NIL {
-            let held = &self.nodes[node as usize];
-            let upto = index_of(&held.children, child);
-            total += held.sums[..upto]
-                .iter()
-                .map(|sum| count.of(sum))
-                .sum::<u64>();
-            child = node;
-            node = held.parent;
-        }
         total
     }
 
-    /// The item `id`, when the tree holds it.
-    #[must_use]
-    pub fn find(&self, id: Lv) -> Option<At> {
-        let (_, leaf) = self.index.range(..=id).next_back()?;
-        let spans = &self.leaves[*leaf as usize].spans;
-        let span = spans
-            .iter()
-            .position(|span| span.id <= id && id < span.id + span.len)?;
-        Some(At {
-            leaf: *leaf,
-            span: narrow(span),
-            item: id - spans[span].id,
-        })
+    /// Change `len` items from `id` on with `change`, a span at a time.
+    pub fn modify(&mut self, id: Lv, len: u32, change: &mut dyn FnMut(&mut Span)) {
+        let mut id = id;
+        let mut left = len;
+        while left > 0 {
+            let Some(found) = self.find(id) else {
+                return;
+            };
+            let at = self.cut(found);
+            let held = self.span(at).len;
+            if left < held {
+                self.cut(At { item: left, ..at });
+            }
+            let at = self.find(id).unwrap_or(at);
+            let leaf = &mut self.leaves[wide(at.leaf)];
+            let span = &mut leaf.units[wide(at.span)];
+            let taken = span.len;
+            change(span);
+            self.refresh(at.leaf);
+            id += taken;
+            left -= taken.min(left);
+        }
     }
 
     /// Item `id`'s place among all items: `-1` for the start (`NONE` as a left origin).
@@ -392,174 +1560,5 @@ impl Tree {
             return i64::try_from(self.count(Count::Items)).unwrap_or(i64::MAX);
         }
         self.rank(id)
-    }
-
-    /// Split the span at `at` before item `at.item`; answers the place of that item.
-    fn cut(&mut self, at: At) -> At {
-        if at.item == 0 {
-            return at;
-        }
-        let leaf = &mut self.leaves[at.leaf as usize];
-        let tail = leaf.spans[at.span as usize].split(at.item);
-        leaf.spans.insert(at.span as usize + 1, tail);
-        self.index.insert(tail.id, at.leaf);
-        let at = At {
-            span: at.span + 1,
-            item: 0,
-            ..at
-        };
-        if self.leaves[at.leaf as usize].spans.len() > LEAF_SPANS {
-            return self.split_leaf(at.leaf, at);
-        }
-        at
-    }
-
-    /// Place `span` just before `at`, extending the span before it when it continues it; answers
-    /// where its first item landed.
-    pub fn insert(&mut self, at: At, span: Span) -> At {
-        let at = self.cut(at);
-        let index = at.span as usize;
-        let leaf = &mut self.leaves[at.leaf as usize];
-        if index > 0 && leaf.spans[index - 1].continues(&span) {
-            let before = &mut leaf.spans[index - 1];
-            before.len += span.len;
-            let landed = At {
-                span: at.span - 1,
-                item: before.len - span.len,
-                ..at
-            };
-            self.refresh(at.leaf);
-            return landed;
-        }
-        leaf.spans.insert(index, span);
-        self.index.insert(span.id, at.leaf);
-        if self.leaves[at.leaf as usize].spans.len() > LEAF_SPANS {
-            return self.split_leaf(at.leaf, at);
-        }
-        self.refresh(at.leaf);
-        at
-    }
-
-    /// Change `len` items from `id` on with `change`, a span at a time.
-    pub fn modify(&mut self, id: Lv, len: u32, change: &mut dyn FnMut(&mut Span)) {
-        let mut id = id;
-        let mut left = len;
-        while left > 0 {
-            let Some(found) = self.find(id) else {
-                return;
-            };
-            let at = self.cut(found);
-            let held = self.span(at).len;
-            if left < held {
-                self.cut(At { item: left, ..at });
-            }
-            let at = self.find(id).unwrap_or(at);
-            let leaf = &mut self.leaves[at.leaf as usize];
-            let span = &mut leaf.spans[at.span as usize];
-            let taken = span.len;
-            change(span);
-            self.refresh(at.leaf);
-            id += taken;
-            left -= taken.min(left);
-        }
-    }
-
-    fn split_leaf(&mut self, leaf: u32, landed: At) -> At {
-        let half = self.leaves[leaf as usize].spans.len() / 2;
-        let fresh = narrow(self.leaves.len());
-        let held = &mut self.leaves[leaf as usize];
-        let spans = held.spans.split_off(half);
-        let parent = held.parent;
-        let next = held.next;
-        held.next = fresh;
-        for span in &spans {
-            self.index.insert(span.id, fresh);
-        }
-        self.leaves.push(Leaf {
-            spans,
-            parent,
-            next,
-        });
-        self.adopt(parent, leaf, fresh);
-        self.refresh(leaf);
-        self.refresh(fresh);
-        if landed.span as usize >= half {
-            At {
-                leaf: fresh,
-                span: landed.span - narrow(half),
-                ..landed
-            }
-        } else {
-            landed
-        }
-    }
-
-    fn adopt(&mut self, node: u32, child: u32, fresh: u32) {
-        let held = &mut self.nodes[node as usize];
-        let at = index_of(&held.children, child) + 1;
-        held.children.insert(at, fresh);
-        held.sums.insert(at, Sum::default());
-        if held.children.len() <= NODE_CHILDREN {
-            return;
-        }
-        let half = held.children.len() / 2;
-        let children = held.children.split_off(half);
-        let sums = held.sums.split_off(half);
-        let leaves = held.leaves;
-        let parent = held.parent;
-        let split = narrow(self.nodes.len());
-        for moved in &children {
-            if leaves {
-                self.leaves[*moved as usize].parent = split;
-            } else {
-                self.nodes[*moved as usize].parent = split;
-            }
-        }
-        self.nodes.push(Node {
-            children,
-            sums,
-            parent,
-            leaves,
-        });
-        if parent == NIL {
-            let root = narrow(self.nodes.len());
-            let sums = vec![self.total(node), self.total(split)];
-            self.nodes.push(Node {
-                children: vec![node, split],
-                sums,
-                parent: NIL,
-                leaves: false,
-            });
-            self.nodes[node as usize].parent = root;
-            self.nodes[split as usize].parent = root;
-            self.root = root;
-        } else {
-            self.adopt(parent, node, split);
-            self.lift(node);
-            self.lift(split);
-        }
-    }
-
-    /// Every span in document order.
-    pub fn spans(&self) -> impl Iterator<Item = &Span> {
-        let mut leaf = self.first;
-        let mut spans: std::slice::Iter<'_, Span> = [].iter();
-        std::iter::from_fn(move || loop {
-            if let Some(span) = spans.next() {
-                return Some(span);
-            }
-            if leaf == NIL {
-                return None;
-            }
-            spans = self.leaves[leaf as usize].spans.iter();
-            leaf = self.leaves[leaf as usize].next;
-        })
-    }
-
-    /// How many spans and leaves the tree holds.
-    #[must_use]
-    pub fn size(&self) -> (usize, usize) {
-        let spans = self.leaves.iter().map(|leaf| leaf.spans.len()).sum();
-        (spans, self.leaves.len())
     }
 }
