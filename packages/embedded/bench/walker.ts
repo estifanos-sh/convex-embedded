@@ -19,6 +19,8 @@
  *   unloaded, at 10³ to 10⁵ scalars and a mark every tenth (`walker/markcost.ts`);
  * - `v2 component <writers> <k> <patches|all> <trace.json>...` types each trace through the component's text path
  *   over an in-memory deployment that counts every transaction (`walker/component.ts`);
+ * - `v2 drain <online> <records> <every> <call,...> <trace.json>...` types `online` records, then
+ *   `records` offline pushed in calls of each size, every `every`-th written otherwise (G13, G5);
  * - `v2 chains` counts the nodes a read through a dropped chain and a `named` raise over it walk, at
  *   chains of 0 to 10⁴ runs, as `crates/sequence/examples/kinds` `chains` does (G9,
  *   `walker/chains.ts`);
@@ -220,6 +222,17 @@ if (command === "replay") {
     process.stdout.write(
       `${JSON.stringify(await Simulation.replay(path, Number(writers), Number(k), limit === "all" ? Number.POSITIVE_INFINITY : Number(limit)))}\n`,
     );
+} else if (command === "v2" && rest[0] === "drain" && rest.length > 5) {
+  const [, online, records, every, calls, ...paths] = rest;
+  for (const path of paths)
+    for (const row of await Simulation.drain(
+      path,
+      Number(online),
+      Number(records),
+      Number(every),
+      (calls ?? "").split(",").map(Number),
+    ))
+      process.stdout.write(`${JSON.stringify(row)}\n`);
 } else if (command === "v2" && rest[0] === "chains") {
   for (const line of Chains.lines()) process.stdout.write(`${line}\n`);
 } else if (command === "v2" && rest[0] === "marks") {

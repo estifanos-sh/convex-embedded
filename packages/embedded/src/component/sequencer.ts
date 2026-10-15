@@ -25,6 +25,7 @@ import { Compile, type Written } from "./sequenced/compile";
 import { deletedValidator, Detached } from "./sequenced/detached";
 import { Driver } from "./sequenced/driver";
 import { Fields } from "./sequenced/fields";
+import { Folds } from "./sequenced/folds";
 import { Hosted } from "./sequenced/hosted";
 import { Insertions, Lineage } from "./sequenced/lineage";
 import { Log } from "./sequenced/log";
@@ -300,6 +301,35 @@ export const pin = mutation({
       identity,
       pins,
     ),
+});
+
+/**
+ * A push call its meter cut hands its fold on (architecture v2 §2.5): for each text field the call's
+ * records `counters` wrote, the writer's cursor at the base its last record stands on, through the
+ * last of `pending` (the replica's pending counters, the call's own among them), so the next call
+ * folds only its own records. It reads the call's record rows and the cursor it continues, and
+ * writes the pages the fold changed.
+ */
+export const fold = mutation({
+  args: { writer: v.bytes(), pending: v.array(v.number()), counters: v.array(v.number()) },
+  returns: v.null(),
+  handler: async (ctx, { writer, pending, counters }) => {
+    const author = new Writer(Bytes.of(writer));
+    const bases = new Map<string, number>();
+    for (const counter of counters)
+      for await (const row of ctx.db
+        .query("records")
+        .withIndex("by_hex_and_counter_and_field", (q) =>
+          q.eq("hex", author.hex).eq("counter", counter),
+        ))
+        bases.set(row.field, row.base);
+    for (const [field, base] of bases) {
+      const head = await new Fields(ctx.db).row(field);
+      if (head !== null && (head.kind === undefined || head.kind.kind === "text"))
+        await Folds.write(ctx, field, author, base, pending);
+    }
+    return null;
+  },
 });
 
 /**

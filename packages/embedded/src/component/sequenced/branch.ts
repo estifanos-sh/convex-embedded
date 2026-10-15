@@ -26,6 +26,13 @@ export interface Folded {
   readonly edits: readonly Edit[];
 }
 
+/** A fold cursor a read resumes from: the records it folded, and its text, opened when read. */
+export interface Cursor<D extends QueryCtx["db"] = QueryCtx["db"]> {
+  readonly key: string;
+  readonly folded: number;
+  open(): Promise<{ text: Text; store: Store<D> }>;
+}
+
 /**
  * A writer's branch of a text (architecture v2 §2.1): `B(r) = C_w(S) ⊕ fold(O)`. `C_w(S)` is the
  * newest version at or below S, its pages read whole (the handler reads the whole value), then the
@@ -34,13 +41,24 @@ export interface Folded {
  * placed as its own in counter order past every entry (`FOLD`), so a record is known to every
  * later one. Nothing recurses: no record is replayed at its own base.
  */
-export class Branch {
+export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
   /** The last branch read, which a later batch-mate's read at the same base folds on from. */
-  #held: { base: number; pin: number; folded: number; text: Text } | undefined;
+  #held:
+    | {
+        base: number;
+        pin: number;
+        cursor: string | undefined;
+        folded: number;
+        text: Text;
+        store: Store<D>;
+      }
+    | undefined;
 
   constructor(
-    private readonly db: QueryCtx["db"],
+    private readonly db: D,
     readonly field: string,
+    /** The fold space its nodes are written to, over the shared tree, when a cursor is written. */
+    private readonly space?: string,
   ) {}
 
   /**
@@ -53,23 +71,44 @@ export class Branch {
     base: number,
     pin: number,
     folds: readonly Folded[],
+    cursor?: Cursor<D>,
   ): Promise<{ readonly text: string; readonly frame: Uint8Array }> {
+    const { text } = await this.branch(writer, base, pin, folds, cursor);
+    return { text: text.render(), frame: Branch.frame(text.order) };
+  }
+
+  /**
+   * The branch `read` answers: from `cursor` when given (the writer's records it folded first),
+   * else canonical at `base` expired at `pin`, then `folds` folded on.
+   */
+  async branch(
+    writer: Writer,
+    base: number,
+    pin: number,
+    folds: readonly Folded[],
+    cursor?: Cursor<D>,
+  ): Promise<{ readonly text: Text; readonly store: Store<D> }> {
     let held = this.#held;
+    const start = cursor?.folded ?? 0;
     if (
       held === undefined ||
       held.base !== base ||
       held.pin !== pin ||
-      held.folded > folds.length
+      held.cursor !== cursor?.key ||
+      held.folded > start + folds.length
     ) {
-      const text = await this.canonical(writer, base);
-      // The device expired its overrides at the pin it stood at when it authored the record.
-      Collect.expire(text, writer, pin);
-      held = { base, pin, folded: 0, text };
+      let opened: { text: Text; store: Store<D> };
+      if (cursor === undefined) {
+        opened = await this.canonical(writer, base, this.space);
+        // The device expired its overrides at the pin it stood at when it authored the record.
+        Collect.expire(opened.text, writer, pin);
+      } else opened = await cursor.open();
+      held = { base, pin, cursor: cursor?.key, folded: start, ...opened };
       this.#held = held;
     }
-    for (; held.folded < folds.length; held.folded++)
-      Branch.fold(held.text, writer, folds[held.folded] as Folded, held.folded);
-    return { text: held.text.render(), frame: Branch.frame(held.text.order) };
+    for (; held.folded < start + folds.length; held.folded++)
+      Branch.fold(held.text, writer, folds[held.folded - start] as Folded, held.folded);
+    return held;
   }
 
   /** The writer's records `counters` as their rows hold them, one range a run of counters. */
@@ -120,14 +159,24 @@ export class Branch {
     return Text.open(0, store, roots, [...held.overrides], [...held.marks]);
   }
 
-  /** `C_w(seq)`: canonical at `seq` with the writer's overrides. */
-  async canonical(writer: Writer, seq: number): Promise<Text> {
+  /**
+   * `C_w(seq)`: canonical at `seq` with the writer's overrides, read through a store of the shared
+   * tree, or of `space` over it (a fold's).
+   */
+  async canonical(
+    writer: Writer,
+    seq: number,
+    space?: string,
+  ): Promise<{ text: Text; store: Store<D> }> {
     const version = await new Tops(this.db, this.field).at(seq);
-    const store = new Store(this.db, this.field, "", version.seq);
+    const store =
+      space === undefined
+        ? new Store(this.db, this.field, "", version.seq)
+        : new Store(this.db, this.field, space, version.seq, "");
     const text = await Branch.open(store, version.roots, version.held);
     for (const row of await new Log(this.db, this.field).rows(version.seq, seq))
       Branch.step(text, writer, row);
-    return text;
+    return { text, store };
   }
 
   /** One logged entry, as the writer's branch takes it: placed when its own, applied otherwise. */

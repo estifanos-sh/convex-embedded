@@ -11,6 +11,7 @@ import { Order } from "../../sequence/v2/order";
 import type { Doc, QueryCtx } from "../server";
 import type { Based } from "./answers";
 import { Branch, type Folded } from "./branch";
+import { Folds } from "./folds";
 import { Bytes } from "./bytes";
 import { Owns } from "./owns";
 import { Secret } from "./secret";
@@ -72,6 +73,8 @@ export class Base {
   readonly #versions = new Map<string, Versions>();
   /** Each text field's branch, which a later batch-mate's read of the field folds on from. */
   readonly #branches = new Map<string, Branch>();
+  /** Each text field's writer's records and fold cursor, read once a batch. */
+  readonly #cursors = new Map<string, Folds>();
 
   constructor(
     private readonly db: QueryCtx["db"],
@@ -160,23 +163,18 @@ export class Base {
     const author = new Writer(writer);
     const branch = this.#branches.get(field) ?? new Branch(this.db, field);
     this.#branches.set(field, branch);
-    const unread = pending.filter((counter) => !batch.has(batchedKey(counter, field)));
-    const rows = new Map(
-      (await branch.folds(author, unread)).map((folded) => [folded.counter, folded]),
-    );
-    const folds: Folded[] = [];
-    for (const counter of pending) {
+    const cursors = this.#cursors.get(field) ?? new Folds(this.db, field);
+    this.#cursors.set(field, cursors);
+    const { cursor, folds, pin } = await cursors.resume(author, base, pending, (counter) => {
       const mate = batch.get(batchedKey(counter, field));
-      const folded = mate?.kind === "text" ? mate.folded : rows.get(counter);
-      if (folded !== undefined) folds.push(folded);
-    }
-    const pin = Math.min(base, ...folds.map((folded) => folded.base));
-    const read = await branch.read(author, base, pin, folds);
+      return mate?.kind === "text" ? mate.folded : undefined;
+    });
+    const read = await branch.read(author, base, pin, folds, cursor);
     return {
       base,
       text: read.text,
       frame: Bytes.buffer(read.frame),
-      folded: folds.length,
+      folded: (cursor?.folded ?? 0) + folds.length,
       pin,
       needs: base,
     };

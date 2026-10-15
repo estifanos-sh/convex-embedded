@@ -188,6 +188,8 @@ export class Push {
     let woken = false;
     /** The counter the replica is settled through, once a record of this call was reclaimed. */
     let reclaimed: number | undefined;
+    /** The records the writer's fold cursors hold, from the call's first. */
+    let folded = 0;
     for (const [at, pushed] of request.records.entries()) {
       const push = envelopes[at];
       if (push === undefined) break;
@@ -197,7 +199,7 @@ export class Push {
       const fields = decodeRecord(new Uint8Array(pushed.record)).fields.length;
       const worst = Meter.plus(
         Meter.plus(Meter.SETTLE, Meter.record(fields)),
-        due ? Meter.CALL : {},
+        due ? Meter.plus(Meter.CALL, Meter.CALL) : {},
       );
       const short = await meter.shortfall(worst);
       if (short !== undefined) {
@@ -220,8 +222,11 @@ export class Push {
         }
         break;
       }
-      if (due)
+      if (due) {
+        if (at > folded)
+          folded = await this.#fold(ctx, writer, request, envelopes, meter, folded, at);
         prepared = await this.#prepare(ctx, request, writer, envelopes, meter, at, predicted);
+      }
       if (prepared.crossed !== undefined) {
         // The first record of a call settles refused, since no fresher call would hold it; a
         // later one ends the call at its boundary and goes again in the next.
@@ -323,8 +328,37 @@ export class Push {
         answers.push({ ...refused, rows: [] });
       }
     }
+    if (answers.length < request.records.length && answers.length > folded)
+      await this.#fold(ctx, writer, request, envelopes, meter, folded, answers.length);
     if (reclaimed !== undefined) await ctx.runMutation(component.sequencer.unpin, { replicaId });
     return { answers, pinned };
+  }
+
+  /**
+   * Hand the fold of the call's records `from..to` on to the writer's fold cursors (architecture v2
+   * §2.5), so the reads after them, in this call or the next, fold only the records past them.
+   * Answers the records the cursors then hold: `to`, or `from` when the call has no room for it.
+   */
+  async #fold(
+    ctx: Ctx,
+    writer: ArrayBuffer,
+    request: Batch,
+    envelopes: ReturnType<typeof Envelopes.of>[],
+    meter: Meter,
+    from: number,
+    to: number,
+  ): Promise<number> {
+    const counters = envelopes.slice(0, to).map((envelope) => envelope.mutationId);
+    try {
+      await ctx.runMutation(
+        this.installation.component.sequencer.fold,
+        { writer, pending: [...request.pending, ...counters], counters: counters.slice(from) },
+        { transactionLimits: await meter.residual(Meter.SETTLE) },
+      );
+      return to;
+    } catch {
+      return from;
+    }
   }
 
   /** The batch's pins, as many as half of what the call has left holds, so its records keep the rest. */

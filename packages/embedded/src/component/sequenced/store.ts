@@ -1,5 +1,6 @@
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Writer as Bytes } from "../../lib/writer";
+import { FOLD } from "../../sequence/v2/integrate";
 import { OrderPage } from "../../sequence/v2/order";
 import { Key, type Nodes, type Page, type Position } from "../../sequence/v2/store";
 import type { Roots } from "../../sequence/v2/text";
@@ -20,6 +21,8 @@ export class Missing extends Error {
 interface Held {
   readonly page: Page;
   readonly id: Id<Table>;
+  /** Whether the row is the store's own space's, not the space it reads over. */
+  readonly own: boolean;
 }
 
 /**
@@ -37,6 +40,8 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
   readonly #written = new Map<string, Page>();
   /** Rows a write of this version replaced, by key, until `flush` stamps them. */
   readonly #retired = new Map<string, Id<Table>>();
+  /** A fold's own rows a write replaced, which no reader keeps: `flush` deletes them. */
+  readonly #dropped = new Map<string, Id<Table>>();
   /** Documents read and written, and bytes read. */
   reads = 0;
   bytes = 0;
@@ -47,12 +52,12 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     readonly field: string,
     /** The space its writes land in: the shared tree's (`""`), a fold's or a stage's. */
     readonly space: string,
-    /** The seq this version is written at: every write's `from` and every stamp's `until`. */
-    private version: number,
     /**
-     * The space reads fall back to for a key this one has no row of: a fold's shared tree, read at
-     * the fold's base.
+     * The seq this version is written at: every write's `from` and every stamp's `until`; a fold's
+     * is `FOLD` past the counter it folded through.
      */
+    private version: number,
+    /** The space a fold reads its base's rows from: the shared tree's. */
     private readonly under?: string,
   ) {}
 
@@ -82,19 +87,23 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
       .unique();
   }
 
-  /** Fetch the row `key` names, unless held: the store's space first, then the one it reads over. */
+  /**
+   * Fetch the row `key` names, unless held. A fold writes its rows at `FOLD` and past, so a key below
+   * it names a row of the shared tree it reads over.
+   */
   async fetch(key: Key): Promise<Page> {
     const held = this.#rows.get(key.key)?.page ?? this.#written.get(key.key);
     if (held !== undefined) return held;
-    let row = await this.#find(this.space, key);
-    if (row === null && this.under !== undefined) row = await this.#find(this.under, key);
+    const under = key.version < FOLD ? this.under : undefined;
+    const own = under === undefined;
+    const row = await this.#find(under ?? this.space, key);
     if (row === null)
       throw new EmbeddedInvariantError(`sequencer: no page row at ${key.key} of ${this.field}`);
     this.reads += 1;
     this.bytes += row.data.byteLength;
     const data = Buffers.of(row.data);
     const page = key.position.tree === "order" ? OrderPage.decode(data) : ViewPage.decode(data);
-    this.#rows.set(key.key, { page, id: row._id });
+    this.#rows.set(key.key, { page, id: row._id, own });
     return page;
   }
 
@@ -138,7 +147,10 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     if (key.version === this.version && this.#written.delete(key.key)) return;
     const held = this.#rows.get(key.key);
     if (held === undefined) throw new Missing(key);
-    this.#retired.set(key.key, held.id);
+    // A fold reads the shared tree it stands on and never changes it; its own rows are its
+    // cursor's alone, read by nothing once replaced.
+    if (this.under === undefined) this.#retired.set(key.key, held.id);
+    else if (held.own) this.#dropped.set(key.key, held.id);
   }
 
   /** Insert the rows this version wrote and stamp the rows it replaced. */
@@ -159,7 +171,12 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
       this.writes += 1;
       await db.patch(id, { until: this.version });
     }
+    for (const id of this.#dropped.values()) {
+      this.writes += 1;
+      await db.delete(id);
+    }
     this.#written.clear();
     this.#retired.clear();
+    this.#dropped.clear();
   }
 }

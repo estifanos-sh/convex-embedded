@@ -518,6 +518,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Name
       >;
+      fold: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          counters: Array<number>;
+          pending: Array<number>;
+          writer: ArrayBuffer;
+        },
+        null,
+        Name
+      >;
       hosted: FunctionReference<
         "query",
         "internal",

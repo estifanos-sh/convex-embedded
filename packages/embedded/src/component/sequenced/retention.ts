@@ -1,6 +1,7 @@
 import type { Meter } from "../meter";
 import type { Id, MutationCtx } from "../server";
 import type { Head } from "./fields";
+import { Folds } from "./folds";
 import { Pins } from "./pins";
 import { Tops } from "./tops";
 
@@ -8,7 +9,8 @@ type Swept = "versions" | "orderPages" | "viewPages" | "logPages";
 
 /**
  * What a text keeps (architecture v2 §8.1, §8.4): the newest version at or below its floor, the
- * floor being the lowest pin, open snapshot and queued record's base, and everything past it. A
+ * floor being the lowest pin, open snapshot and queued record's base, everything past it, and the
+ * fold cursors standing at or past the floor. A
  * retained version `t` reads each node's row live at `t` (`from ≤ t < until`), so deleting the rows
  * whose `until` is at or below the version the floor stands on never takes a row a retained version
  * reads. Each row is deleted once, found by one index range, a slice the meter leaves room for.
@@ -56,6 +58,7 @@ export class Retention {
         for (const row of rows) await db.delete(row._id);
         if (rows.length < room) break;
       }
+    await Folds.collect(db, field, floor, meter);
   }
 
   /** The ranges of rows below `kept`, the version the floor stands on, by table. */

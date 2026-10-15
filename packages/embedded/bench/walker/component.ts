@@ -7,6 +7,7 @@
  */
 import { decodeRoots } from "../../src/sequence/v2/roots";
 import { decodeEntry, decodeResolved } from "../../src/sequence/op";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { Writer } from "../../src/sequence/id";
@@ -24,6 +25,7 @@ import { Branch } from "../../src/component/sequenced/branch";
 import { Bytes } from "../../src/component/sequenced/bytes";
 import { Base } from "../../src/component/sequenced/base";
 import { Compile } from "../../src/component/sequenced/compile";
+import { Folds } from "../../src/component/sequenced/folds";
 import { Place } from "../../src/component/sequenced/place";
 import { Store } from "../../src/component/sequenced/store";
 import { Tracks } from "../../src/component/sequenced/tracks";
@@ -32,6 +34,16 @@ import { Deployment, Spent } from "./deployment";
 
 interface Txn {
   readonly patches: readonly (readonly [number, number, string])[];
+}
+
+/** An offline drain's spend: each call's and each cursor write's, and the records folded in each. */
+interface Drain {
+  readonly records: number;
+  readonly calls: Spent[];
+  readonly folds: Spent[];
+  /** Records folded into a push's `B`, and into a cursor. */
+  applications: number;
+  folded: number;
 }
 
 /** A record in flight: its counter, base, edits and the value its device wrote. */
@@ -64,20 +76,42 @@ class Device {
     return pin;
   }
 
+  /** Its overlay so far, and the records in flight it folded; a learn starts it again. */
+  #overlay: { text: Text; folded: number } | undefined;
+
   /** Its `B`: canonical with every record in flight folded as its own. */
   overlay(): Text {
-    const text = this.text.clone();
-    this.inflight.forEach((rec, at) => {
+    const overlay = this.#overlay ?? { text: this.text.clone(), folded: 0 };
+    this.#overlay = overlay;
+    for (; overlay.folded < this.inflight.length; overlay.folded++) {
+      const rec = this.inflight[overlay.folded] as Rec;
       const op = { next: 0 };
       for (const edit of rec.edits)
         if (edit.form.kind === "text")
-          text.place(
+          overlay.text.place(
             edit.form.edit,
-            { writer: this.writer, base: rec.base, seq: FOLD + at, own: true, names: false },
+            {
+              writer: this.writer,
+              base: rec.base,
+              seq: FOLD + overlay.folded,
+              own: true,
+              names: false,
+            },
             op,
           );
-    });
-    return text;
+    }
+    return overlay.text;
+  }
+
+  /** Take `rec` in flight: its resolve already applied it to the overlay. */
+  take(rec: Rec): void {
+    this.inflight.push(rec);
+    if (this.#overlay !== undefined) this.#overlay.folded += 1;
+  }
+
+  /** Forget the overlay once the device's canonical text moved. */
+  moved(): void {
+    this.#overlay = undefined;
   }
 }
 
@@ -88,6 +122,10 @@ export class Simulation {
   readonly push = new Spent();
   readonly batch = new Spent();
   pushes = 0;
+  /** Every queued write's compiled bytes, in push order: a cut drain must queue what an uncut one does. */
+  readonly digest = createHash("sha256");
+  /** The counters whose run on the deployment writes otherwise than its device did. */
+  otherwise = new Set<number>();
   /** Bytes of the frames the pushes' tokens carried. */
   frame = 0;
   batches = 0;
@@ -109,6 +147,18 @@ export class Simulation {
   /** Device `w` types `patches` as one record, pushed at once. */
   async author(w: number, patches: Txn["patches"]): Promise<void> {
     const device = this.devices[w] as Device;
+    const rec = Simulation.#record(device, patches);
+    if (rec === undefined) return;
+    const { spent } = await this.deployment.run("push", async (ctx: MutationCtx) =>
+      this.#push(ctx, new Base(ctx.db, SECRET), device, rec),
+    );
+    this.push.add(spent);
+    device.take(rec);
+    if (device.inflight.length >= this.k) await this.sequence(w);
+  }
+
+  /** `patches` as one record on the device's overlay, authored by the write law. */
+  static #record(device: Device, patches: Txn["patches"]): Rec | undefined {
     const overlay = device.overlay();
     const before = [...overlay.render()];
     const after = [...before];
@@ -118,7 +168,7 @@ export class Simulation {
     }
     // The device authors by the write law, as the deployment compiles: a diff of the value.
     const changes: Change[] = Diff.textChanges(before.join(""), after.join(""));
-    if (changes.length === 0) return;
+    if (changes.length === 0) return undefined;
     const clock = device.mint.clock;
     const edits = overlay
       .resolve(
@@ -133,31 +183,73 @@ export class Simulation {
         device.mint,
       )
       .map((edit) => new Edit(0, { kind: "text", edit }));
-    if (edits.length === 0) return;
-    const rec: Rec = {
+    if (edits.length === 0) return undefined;
+    return {
       counter: device.next++,
       base: device.known,
       clock,
       edits,
       written: overlay.render(),
     };
-    await this.#push(device, rec);
-    device.inflight.push(rec);
-    if (device.inflight.length >= this.k) await this.sequence(w);
   }
 
-  /** One record's push: `B` read in the query, compiled and queued in the mutation. */
-  async #push(device: Device, rec: Rec): Promise<void> {
-    const pending = device.inflight.map((held) => held.counter);
-    const read = await this.deployment.run("prepare", async (ctx: MutationCtx) =>
-      new Base(ctx.db, SECRET).read(
-        FIELD,
-        undefined,
-        device.writer.bytes,
-        rec.base,
-        pending,
-        new Map(),
-      ),
+  /**
+   * G13 and G5: device `w` types `txns` offline, then pushes them in calls of `call` records, each
+   * one transaction whose reads share one `Base`; a call that leaves records behind hands its fold
+   * on (`Folds.write`, `sequencer.fold`). Then the sequencer places them all.
+   */
+  async offline(w: number, txns: readonly Txn[], call: number): Promise<Drain> {
+    const device = this.devices[w] as Device;
+    const recs: Rec[] = [];
+    for (const txn of txns) {
+      const rec = Simulation.#record(device, txn.patches);
+      if (rec === undefined) continue;
+      device.take(rec);
+      recs.push(rec);
+    }
+    const drain: Drain = { records: recs.length, calls: [], folds: [], applications: 0, folded: 0 };
+    const fold = Branch.fold;
+    let counting: "applications" | "folded" = "applications";
+    Branch.fold = (...args) => {
+      drain[counting] += 1;
+      fold(...args);
+    };
+    try {
+      for (let at = 0; at < recs.length; at += call) {
+        const slice = recs.slice(at, at + call);
+        counting = "applications";
+        const { spent } = await this.deployment.run("call", async (ctx: MutationCtx) => {
+          const base = new Base(ctx.db, SECRET);
+          for (const rec of slice) await this.#push(ctx, base, device, rec);
+        });
+        drain.calls.push(spent);
+        if (at + call >= recs.length) break;
+        counting = "folded";
+        const pending = recs.slice(0, at + call).map((rec) => rec.counter);
+        const folded = await this.deployment.run("fold", async (ctx: MutationCtx) =>
+          Folds.write(ctx, FIELD, device.writer, (slice.at(-1) as Rec).base, pending),
+        );
+        drain.folds.push(folded.spent);
+      }
+    } finally {
+      Branch.fold = fold;
+    }
+    await this.sequence(w);
+    return drain;
+  }
+
+  /** One record's push: `B` read, compiled and queued. */
+  async #push(ctx: MutationCtx, base: Base, device: Device, rec: Rec): Promise<void> {
+    const pending = device.inflight
+      .filter((held) => held.counter < rec.counter)
+      .map((held) => held.counter);
+    const read = await base.read(
+      FIELD,
+      undefined,
+      device.writer.bytes,
+      rec.base,
+      pending,
+      new Map(),
     );
     const record: Pushed = {
       counter: rec.counter,
@@ -170,30 +262,27 @@ export class Simulation {
         },
       ],
     };
-    const compiled = Compile.of(record, device.writer, [
-      { field: FIELD, base: read.result, written: rec.written },
-    ]);
+    // A record `otherwise` names is one the deployment's run of its handler writes otherwise.
+    const written = this.otherwise.has(rec.counter) ? `${rec.written}!` : rec.written;
+    const compiled = Compile.of(record, device.writer, [{ field: FIELD, base: read, written }]);
     this.outcomes[compiled.outcome] += 1;
-    this.frame += read.result.frame?.byteLength ?? 0;
-    const queued = await this.deployment.run("enqueue", async (ctx: MutationCtx) => {
-      for (const write of compiled.queued) {
-        const id = await ctx.db.insert("records", {
-          field: write.field,
-          writer: Bytes.buffer(device.writer.bytes),
-          hex: device.writer.hex,
-          counter: rec.counter,
-          base: write.base,
-          clock: write.clock,
-          merged: compiled.outcome === "merge",
-          changes: Bytes.buffer(write.changes),
-          ...(write.pin === undefined ? {} : { pin: write.pin }),
-        });
-        await ctx.db.insert("queue", { field: write.field, record: id, needs: write.needs });
-      }
-    });
+    this.frame += read.frame?.byteLength ?? 0;
+    for (const write of compiled.queued) {
+      this.digest.update(write.changes);
+      const id = await ctx.db.insert("records", {
+        field: write.field,
+        writer: Bytes.buffer(device.writer.bytes),
+        hex: device.writer.hex,
+        counter: rec.counter,
+        base: write.base,
+        clock: write.clock,
+        merged: compiled.outcome === "merge",
+        changes: Bytes.buffer(write.changes),
+        ...(write.pin === undefined ? {} : { pin: write.pin }),
+      });
+      await ctx.db.insert("queue", { field: write.field, record: id, needs: write.needs });
+    }
     this.pushes += 1;
-    this.push.add(read.spent);
-    this.push.add(queued.spent);
   }
 
   /** The sequencer places what is queued; device `w` then learns the head. */
@@ -256,6 +345,7 @@ export class Simulation {
       device.known = row.seq;
     }
     Collect.expire(device.text, device.writer, device.pin);
+    device.moved();
   }
 
   /** Every device's pin, as its push carries it: the lowest base it still stands on. */
@@ -282,7 +372,14 @@ export class Simulation {
   }
 
   /** The head's text and root, read whole. */
-  async head(): Promise<{ text: string; root: string }> {
+  async head(): Promise<{
+    text: string;
+    root: string;
+    runs: number;
+    items: number;
+    visible: number;
+    named: number;
+  }> {
     const { result } = await this.deployment.run("head", async (ctx: MutationCtx) => {
       const doc = await ctx.db
         .query("heads")
@@ -294,17 +391,26 @@ export class Simulation {
         decodeRoots(Bytes.of(doc.roots)),
         Tracks.decode(doc.tracks),
       );
-      return { text: text.render(), root: Bytes.hex(text.root(new Hashes())) };
+      const runs = text.order.runs();
+      return {
+        text: text.render(),
+        root: Bytes.hex(text.root(new Hashes())),
+        runs: runs.length,
+        items: text.order.total,
+        visible: text.order.visible,
+        named: runs.filter((run) => run.named > 0).length,
+      };
     });
     return result;
   }
 
   /**
-   * G7: every node of every retained version readable, and the page rows held exactly the
-   * distinct node versions those versions reach.
+   * G7: every node of every retained version and fold cursor readable, and the page rows held
+   * exactly the distinct node versions they reach.
    */
   async retained(): Promise<{
     versions: number;
+    cursors: number;
     reached: number;
     rows: number;
     unreadable: number;
@@ -316,9 +422,22 @@ export class Simulation {
         .query("versions")
         .withIndex("by_field_and_seq", (q) => q.eq("field", FIELD))
         .collect();
-      for (const version of versions) {
-        const store = new Store(ctx.db, FIELD, "", version.seq);
-        const stack = Store.tops(decodeRoots(Bytes.of(version.roots)));
+      const cursors = await ctx.db
+        .query("folds")
+        .withIndex("by_field_and_writer", (q) => q.eq("field", FIELD))
+        .collect();
+      const roots = [
+        ...versions.map((version) => ({
+          store: new Store(ctx.db, FIELD, "", version.seq),
+          roots: version.roots,
+        })),
+        ...cursors.map((cursor) => ({
+          store: new Store(ctx.db, FIELD, `fold:${cursor.writer}`, FOLD + cursor.through, ""),
+          roots: cursor.roots,
+        })),
+      ];
+      for (const { store, roots: held } of roots) {
+        const stack = Store.tops(decodeRoots(Bytes.of(held)));
         for (;;) {
           const key = stack.pop();
           if (key === undefined) break;
@@ -334,9 +453,91 @@ export class Simulation {
       const rows =
         this.deployment.tables.table("orderPages").docs.size +
         this.deployment.tables.table("viewPages").docs.size;
-      return { versions: versions.length, reached: reached.size, rows, unreadable };
+      return {
+        versions: versions.length,
+        cursors: cursors.length,
+        reached: reached.size,
+        rows,
+        unreadable,
+      };
     });
     return result;
+  }
+
+  /**
+   * G13 and G5: one writer types `online` records of the trace, pushed and placed as it goes, then
+   * `records` more offline, pushed in calls of each of `calls`; every `every`-th offline record's
+   * run from the first writes otherwise (a Head, and the cascade behind it). Every cut must queue the same bytes and
+   * reach the same head as the uncut drain.
+   */
+  static async drain(
+    path: string,
+    online: number,
+    records: number,
+    every: number,
+    calls: readonly number[],
+  ): Promise<Record<string, unknown>[]> {
+    const read = JSON.parse(readFileSync(path, "utf8")) as { readonly txns: readonly Txn[] };
+    const out: Record<string, unknown>[] = [];
+    let uncut: { digest: string; root: string } | undefined;
+    for (const call of [records, ...calls]) {
+      const simulation = new Simulation(1, 1);
+      await simulation.start();
+      for (const txn of read.txns.slice(0, online)) await simulation.author(0, txn.patches);
+      await simulation.drain();
+      const device = simulation.devices[0] as Device;
+      if (every > 0)
+        for (let at = 0; at < records; at += every) simulation.otherwise.add(device.next + at);
+      const placed = simulation.batch.documentsRead;
+      const started = performance.now();
+      const drained = await simulation.offline(0, read.txns.slice(online, online + records), call);
+      const ms = performance.now() - started;
+      const head = await simulation.head();
+      const digest = simulation.digest.digest("hex");
+      uncut ??= { digest, root: head.root };
+      const reads = drained.calls.map((spent) => spent.documentsRead);
+      const pages = drained.calls.map((spent) =>
+        ["orderPages", "viewPages"].reduce(
+          (sum, table) => sum + (spent.tables.get(table)?.docs ?? 0),
+          0,
+        ),
+      );
+      const g7 = await simulation.retained();
+      out.push({
+        trace: path,
+        online,
+        records: drained.records,
+        call,
+        calls: drained.calls.length,
+        ...simulation.outcomes,
+        applications: drained.applications,
+        folded: drained.folded,
+        callReads: {
+          mean: +(reads.reduce((a, b) => a + b, 0) / reads.length).toFixed(1),
+          max: Math.max(...reads),
+        },
+        callPages: {
+          mean: +(pages.reduce((a, b) => a + b, 0) / pages.length).toFixed(1),
+          max: Math.max(...pages),
+        },
+        foldReads: Math.max(0, ...drained.folds.map((spent) => spent.documentsRead)),
+        total: [...drained.calls, ...drained.folds].reduce(
+          (sum, spent) => sum + spent.documentsRead,
+          simulation.batch.documentsRead - placed,
+        ),
+        foldWrites: {
+          mean: +(
+            drained.folds.reduce((sum, spent) => sum + spent.documentsWritten, 0) /
+            Math.max(drained.folds.length, 1)
+          ).toFixed(1),
+          max: Math.max(0, ...drained.folds.map((spent) => spent.documentsWritten)),
+        },
+        cut: { digest: digest === uncut.digest, root: head.root === uncut.root },
+        g7,
+        ms: Math.round(ms),
+      });
+    }
+    return out;
   }
 
   static async replay(
@@ -392,6 +593,7 @@ export class Simulation {
       batch: per(simulation.batch, simulation.batches),
       rows: simulation.deployment.tables.counts(),
       g7,
+      order: { runs: head.runs, items: head.items, visible: head.visible, named: head.named },
       ms,
     };
   }
